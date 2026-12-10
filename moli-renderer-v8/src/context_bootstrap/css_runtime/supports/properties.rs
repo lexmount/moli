@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    css_style::{mask_compat_property_name, mask_compat_value_is_supported},
-    detached_css_style::css_style_declaration_exposes_property_name,
-    native_bridge::element::parse_cssom_style_property_entries_for_write,
-};
+use crate::detached_css_style::css_style_declaration_exposes_property_name;
 
 pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property_value(
     property: &str,
@@ -51,35 +47,15 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
         return true;
     }
 
-    if legacy_css_supports_property_value(&property_lower, &value_lower) {
-        return true;
-    }
-
-    if legacy_css_supports_property_name(&property_lower) {
-        return false;
-    }
-
-    cssom_write_compat_supports_property_value(&canonical_property, value_trimmed)
+    legacy_css_supports_property_value(&property_lower, &value_lower)
 }
 
 fn supports_css_wide_keywords(property: &str) -> bool {
     property.starts_with("--") || css_style_declaration_exposes_property_name(property)
 }
 
-fn cssom_write_compat_supports_property_value(property: &str, value: &str) -> bool {
-    css_style_declaration_exposes_property_name(property)
-        && parse_cssom_style_property_entries_for_write(property, value, false, None).is_some()
-}
-
 fn legacy_css_supports_property_value(property: &str, value: &str) -> bool {
-    match property {
-        "background-image" => values::is_legacy_webkit_background_image_like(value),
-        _ => mask_compat_value_is_supported(property, value),
-    }
-}
-
-fn legacy_css_supports_property_name(property: &str) -> bool {
-    mask_compat_property_name(property)
+    property == "background-image" && values::is_legacy_webkit_background_image_like(value)
 }
 
 #[cfg(test)]
@@ -223,9 +199,9 @@ mod tests {
     }
 
     #[test]
-    fn css_supports_accepts_outline_color_invert_via_cssom_write_path() {
-        assert!(css_supports_property_value("outline-color", "invert"));
-        assert!(css_supports_property_value("outline-color", "InVeRt"));
+    fn css_supports_rejects_outline_color_invert() {
+        assert!(!css_supports_property_value("outline-color", "invert"));
+        assert!(!css_supports_property_value("outline-color", "InVeRt"));
         assert!(!css_supports_property_value("outline-color", "invert red"));
     }
 

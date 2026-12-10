@@ -160,7 +160,7 @@ fn css_rule_family_exposes_cssom_rule_branding_and_style_rule_surface() {
 
     assert_eq!(
         result,
-        "0,function,function,function,[object CSSRuleList],true,false,[object CSSStyleRule],true,true,true,1,1,1,.a, main > .b { color: red; margin: 0px !important; },.a, main > .b,[object CSSStyleProperties],red,important,true,true|.c,.c { color: red; margin: 0px !important; }|.d,.d { display: block; },block,1|display: block; opacity: 0.5 !important;,.d { display: block; opacity: 0.5 !important; }|.d { opacity: 0.5 !important; display: inline; }|.d { display: inline; }|throw:TypeError,.d,throw:RangeError,null,null { display: inline; },throw:TypeError,null { display: inline; },throw:RangeError,null { display: inline; },throw:TypeError,throw:RangeError|true,2,main { color: blue; },true,aside { display: none; }"
+        "0,function,function,function,[object CSSRuleList],true,false,[object CSSStyleRule],true,true,true,1,1,1,.a, main > .b { color: red; margin: 0px !important; },.a, main > .b,[object CSSStyleProperties],red,important,true,true|.c,.c { color: red; margin: 0px !important; }|.d,.d { display: block; },block,1|display: block; opacity: 0.5 !important;,.d { display: block; opacity: 0.5 !important; }|.d { display: inline; opacity: 0.5 !important; }|.d { display: inline; }|throw:TypeError,.d,throw:RangeError,null,null { display: inline; },throw:TypeError,null { display: inline; },throw:RangeError,null { display: inline; },throw:TypeError,throw:RangeError|true,2,main { color: blue; },true,aside { display: none; }"
     );
 }
 #[test]
@@ -1905,7 +1905,7 @@ fn css_keyframes_rule_name_setter_serializes_reserved_names_as_strings() {
     );
 }
 #[test]
-fn rule_css_entries_expand_unresolved_box_shorthand_before_longhand_mutation() {
+fn rule_keeps_pending_box_longhands_in_place_after_a_single_property_write() {
     let mut vm = new_storage_test_vm("https://rule-style-unresolved-box-shorthand.test/");
 
     let result = vm
@@ -1942,13 +1942,11 @@ fn rule_css_entries_expand_unresolved_box_shorthand_before_longhand_mutation() {
 })()
 "#,
         )
-        .expect(
-            "rule style entries should expand unresolved box shorthand before longhand mutation",
-        );
+        .expect("rule style should keep the positions of pending shorthand longhands");
 
     assert_eq!(
         result,
-        "margin-right: ; margin-bottom: ; margin-left: ; margin-top: 10px;,,,10px,margin-right/margin-bottom/margin-left/margin-top|padding-top: ; padding-right: ; padding-bottom: ; padding-left: calc(1px);,,,calc(1px),padding-top/padding-right/padding-bottom/padding-left"
+        "margin-top: 10px; margin-right: ; margin-bottom: ; margin-left: ;,,,10px,margin-top/margin-right/margin-bottom/margin-left|padding-top: ; padding-right: ; padding-bottom: ; padding-left: calc(1px);,,,calc(1px),padding-top/padding-right/padding-bottom/padding-left"
     );
 }
 #[test]

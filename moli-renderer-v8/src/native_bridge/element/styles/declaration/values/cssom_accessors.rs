@@ -37,27 +37,6 @@ pub(in crate::native_bridge::element::styles) fn style_css_text_for_computed(
     String::new()
 }
 
-pub(super) fn specified_color_value_is_valid(value: &str) -> bool {
-    let value = value.trim();
-    if moli_css_parse::css_value_may_contain_env_function(value) {
-        return moli_css_parse::css_declaration_value_has_valid_env_functions(value);
-    }
-    matches!(
-        value.to_ascii_lowercase().as_str(),
-        "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "revert-rule"
-    ) || specified_color_component_value_is_valid(value)
-}
-
-fn specified_color_component_value_is_valid(value: &str) -> bool {
-    let value = value.trim();
-    value.eq_ignore_ascii_case("transparent")
-        || value.eq_ignore_ascii_case("currentcolor")
-        || ident_is_system_color(value)
-        || css_named_color_rgb(value).is_some()
-        || css_hex_color_rgb(value).is_some()
-        || ((value.starts_with("rgb(") || value.starts_with("rgba(")) && value.ends_with(')'))
-}
-
 pub(in crate::native_bridge::element::styles) fn style_property_names_with_context(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -154,8 +133,7 @@ mod tests {
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
         collect_custom_functions_from_css, custom_function_container_rule_texts, format_css_number,
         format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
-        normalize_computed_color_functions, normalize_css_integer_token, normalize_style_value,
-        simple_var_function_parts,
+        normalize_computed_color_functions, normalize_css_integer_token,
     };
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
@@ -248,74 +226,6 @@ mod tests {
     }
 
     #[test]
-    fn font_shorthand_slash_normalization_stays_renderer_local() {
-        assert_eq!(
-            normalize_style_value("font", "10px/1 Ahem"),
-            "10px / 1 Ahem"
-        );
-        assert_eq!(
-            normalize_style_value("font", "var(--font/size) / var(--line/height) Ahem"),
-            "var(--font/size) / var(--line/height) Ahem"
-        );
-    }
-
-    #[test]
-    fn content_value_normalization_stays_renderer_local() {
-        assert_eq!(normalize_style_value("content", "'string'"), r#""string""#);
-        assert_eq!(
-            normalize_style_value("content", "url(http://localhost/)"),
-            r#"url("http://localhost/")"#
-        );
-        assert_eq!(
-            normalize_style_value("content", "counter(par-num, decimal)"),
-            "counter(par-num)"
-        );
-        assert_eq!(
-            normalize_style_value("content", "attr( |bar )"),
-            "attr( |bar )"
-        );
-    }
-
-    #[test]
-    fn font_family_value_normalization_stays_renderer_local() {
-        assert_eq!(
-            normalize_style_value("font-family", "'Lucida Grande'"),
-            "Lucida Grande"
-        );
-        assert_eq!(
-            normalize_style_value("font-family", "'Twisty Tie'"),
-            "Twisty Tie"
-        );
-        assert_eq!(
-            normalize_style_value("font-family", "'Times New Roman'"),
-            "Times New Roman"
-        );
-        assert_eq!(
-            normalize_style_value("font-family", "'-Arial Bold'"),
-            "-Arial Bold"
-        );
-        assert_eq!(
-            normalize_style_value("font-family", "'Arial 2'"),
-            r#""Arial 2""#
-        );
-        assert_eq!(
-            normalize_style_value("font-family", "'Arial -'"),
-            r#""Arial -""#
-        );
-        assert_eq!(normalize_style_value("font-family", "'Arial'"), "Arial");
-        assert_eq!(normalize_style_value("font-family", "'-Arial'"), "-Arial");
-        assert_eq!(normalize_style_value("font-family", "'-'"), r#""-""#);
-        assert_eq!(normalize_style_value("font-family", "'--'"), r#""--""#);
-        assert_eq!(normalize_style_value("font-family", "'-1'"), r#""-1""#);
-        assert_eq!(normalize_style_value("font-family", "'34J'"), r#""34J""#);
-        assert_eq!(
-            normalize_style_value("font-family", "'serif'"),
-            r#""serif""#
-        );
-        assert_eq!(normalize_style_value("font-family", "'A  B'"), r#""A  B""#);
-    }
-
-    #[test]
     fn css_integer_token_normalization_stays_renderer_local() {
         assert_eq!(
             normalize_css_integer_token("1111111111111111111111111").as_deref(),
@@ -325,38 +235,6 @@ mod tests {
         assert_eq!(normalize_css_integer_token("-000").as_deref(), Some("0"));
         assert_eq!(normalize_css_integer_token("1.0"), None);
         assert_eq!(normalize_css_integer_token("1px"), None);
-    }
-
-    #[test]
-    fn simple_var_function_projection_stays_renderer_local() {
-        assert_eq!(
-            simple_var_function_parts("var(--x)")
-                .filter(|parts| parts.fallback.is_none())
-                .map(|parts| parts.name)
-                .as_deref(),
-            Some("--x")
-        );
-        assert_eq!(
-            simple_var_function_parts("var(--x, red)")
-                .and_then(|parts| parts.fallback)
-                .as_deref(),
-            Some("red")
-        );
-        assert_eq!(
-            simple_var_function_parts(" var( --x ) ")
-                .filter(|parts| parts.fallback.is_none())
-                .map(|parts| parts.name)
-                .as_deref(),
-            Some("--x")
-        );
-        assert!(
-            simple_var_function_parts("var(--x, 1)").is_some_and(|parts| parts.fallback.is_some())
-        );
-        assert_eq!(simple_var_function_parts("var(x)"), None);
-        assert_eq!(simple_var_function_parts("calc(var(--x))"), None);
-
-        assert_eq!(normalize_style_value("color", "var(--x)"), "var(--x)");
-        assert_eq!(normalize_style_value("z-index", "var(--z)"), "var(--z)");
     }
 
     #[test]
@@ -370,21 +248,6 @@ mod tests {
             vec!["spin", "fade-in"]
         );
         assert!(animation_shorthand_names("none").is_empty());
-    }
-
-    #[test]
-    fn anchor_size_normalization_stays_renderer_local() {
-        assert_eq!(
-            normalize_style_value(
-                "width",
-                "anchor-size(width, anchor-size(--foo height, 10px))"
-            ),
-            "anchor-size(width, anchor-size(--foo height, 10px))"
-        );
-        assert_eq!(
-            normalize_style_value("width", "anchor-size(width --target)"),
-            "anchor-size(--target width)"
-        );
     }
 
     #[test]

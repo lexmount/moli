@@ -32,9 +32,17 @@ pub(crate) fn css_rule_snapshot_type<'s>(
 pub(crate) struct DetachedCssRuleSnapshotEntry<'s> {
     pub(crate) snapshot: CssRuleSnapshot,
     pub(crate) child_snapshots: v8::Local<'s, v8::Array>,
+    encoded: v8::Local<'s, v8::Array>,
 }
 
 impl<'s> DetachedCssRuleSnapshotEntry<'s> {
+    pub(crate) fn take_declarations(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<moli_css_parse::CssDeclarationBlock> {
+        take_detached_rule_declarations(scope, self.encoded.into())
+    }
+
     pub(crate) fn complete_snapshot(mut self, scope: &mut v8::PinScope<'s, '_>) -> CssRuleSnapshot {
         self.snapshot.child_rules = decode_rule_snapshots(scope, self.child_snapshots);
         self.snapshot
@@ -93,15 +101,6 @@ pub(crate) fn set_detached_css_rule_snapshot_text<'s>(
     true
 }
 
-pub(crate) fn set_detached_css_rule_child_snapshots<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    snapshots: &[CssRuleSnapshot],
-) {
-    let snapshots = encode_rule_snapshots(scope, snapshots);
-    set_detached_css_rule_child_snapshot_array(scope, rule, snapshots);
-}
-
 pub(crate) fn set_detached_css_rule_child_snapshot_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -128,7 +127,7 @@ pub(crate) fn set_css_rule_list_detached_snapshots<'s>(
     list: v8::Local<'s, v8::Object>,
     snapshots: &[CssRuleSnapshot],
 ) {
-    let snapshots = encode_rule_snapshots(scope, snapshots);
+    let snapshots = encode_rule_snapshots(scope, snapshots, None);
     set_css_rule_list_detached_snapshot_array(scope, list, snapshots);
 }
 
@@ -206,13 +205,15 @@ pub(crate) fn detached_css_rule_snapshot_array_snapshots<'s>(
     decode_rule_snapshots(scope, snapshots)
 }
 
-fn encode_rule_snapshots<'s>(
+pub(crate) fn encode_rule_snapshots<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     snapshots: &[CssRuleSnapshot],
+    parent: Option<&crate::live_stylesheet::StylesheetRuleWrapperBinding>,
 ) -> v8::Local<'s, v8::Array> {
     let array = v8::Array::new(scope, snapshots.len() as i32);
     for (index, snapshot) in snapshots.iter().enumerate() {
-        let encoded = encode_rule_snapshot(scope, snapshot);
+        let binding = parent.and_then(|parent| parent.child_for_detach(index));
+        let encoded = encode_rule_snapshot(scope, snapshot, binding.as_ref());
         let _ = array.set_index(scope, index as u32, encoded.into());
     }
     array
@@ -221,6 +222,7 @@ fn encode_rule_snapshots<'s>(
 fn encode_rule_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     snapshot: &CssRuleSnapshot,
+    binding: Option<&crate::live_stylesheet::StylesheetRuleWrapperBinding>,
 ) -> v8::Local<'s, v8::Array> {
     let encoded = v8::Array::new(scope, SNAPSHOT_FIELD_COUNT);
     let rule_type =
@@ -229,7 +231,10 @@ fn encode_rule_snapshot<'s>(
     let prelude_text = optional_snapshot_string(scope, snapshot.prelude_text.as_deref());
     let selector_text = optional_snapshot_string(scope, snapshot.selector_text.as_deref());
     let declaration_text = optional_snapshot_string(scope, snapshot.declaration_text.as_deref());
-    let children = encode_rule_snapshots(scope, &snapshot.child_rules);
+    let children = encode_rule_snapshots(scope, &snapshot.child_rules, binding);
+    if let Some(block) = binding.and_then(|binding| binding.declarations()) {
+        store_detached_rule_declarations(scope, encoded.into(), block);
+    }
     let _ = encoded.set_index(scope, SNAPSHOT_RULE_TYPE_INDEX, rule_type.into());
     let _ = encoded.set_index(scope, SNAPSHOT_CSS_TEXT_INDEX, css_text);
     let _ = encoded.set_index(scope, SNAPSHOT_PRELUDE_TEXT_INDEX, prelude_text);
@@ -303,6 +308,7 @@ fn decode_rule_snapshot_entry<'s>(
             child_rules: Vec::new(),
         },
         child_snapshots,
+        encoded,
     })
 }
 

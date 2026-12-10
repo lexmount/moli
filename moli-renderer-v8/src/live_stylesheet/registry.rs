@@ -705,22 +705,10 @@ impl LiveStylesheetRegistry {
         lease.is_some_and(|lease| lease.borrow_mut().take().is_some())
     }
 
-    pub(crate) fn retained_rule_declarations_for_detach(
+    pub(crate) fn retained_rule_wrapper_for_detach(
         &self,
         id: StylesheetRuleWrapperLeaseId,
-    ) -> Option<moli_css_parse::CssDeclarationBlock> {
-        let lease = self
-            .rule_wrapper_leases
-            .borrow()
-            .get(&id)
-            .and_then(RcWeak::upgrade)?;
-        lease.borrow().as_ref()?.declarations()
-    }
-
-    pub(crate) fn retained_rule_wrapper_snapshot_for_detach(
-        &self,
-        id: StylesheetRuleWrapperLeaseId,
-    ) -> Option<CssRuleSnapshot> {
+    ) -> Option<StylesheetRuleWrapperBinding> {
         let lease = self
             .rule_wrapper_leases
             .borrow()
@@ -730,10 +718,15 @@ impl LiveStylesheetRegistry {
             self.rule_wrapper_leases.borrow_mut().remove(&id);
             return None;
         };
-        lease
-            .borrow()
-            .as_ref()
-            .map(StylesheetRuleWrapperBinding::snapshot)
+        lease.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_rule_wrapper_snapshot_for_detach(
+        &self,
+        id: StylesheetRuleWrapperLeaseId,
+    ) -> Option<CssRuleSnapshot> {
+        Some(self.retained_rule_wrapper_for_detach(id)?.snapshot())
     }
 
     pub(crate) fn with_attached_rule_wrapper<R>(

@@ -95,6 +95,7 @@ pub(crate) fn bind_css_rule_object_to_native_stylesheet_rule<'s>(
     // Attached rules read from the native lease. Keep a full cssText snapshot
     // only after the rule is detached and must outlive that native binding.
     clear_css_rule_detached_snapshot(scope, rule);
+    take_detached_rule_declarations(scope, rule);
     true
 }
 
@@ -111,7 +112,11 @@ pub(crate) fn detach_css_rule_object_from_native_stylesheet<'s>(
         return;
     };
     let host = unsafe { &*host_ptr };
-    retain_rule_declarations_before_releasing_native_lease(scope, rule, host, id);
+    if let Some(binding) = host.retained_live_stylesheet_rule_wrapper_for_detach(id)
+        && let Some(block) = binding.declarations()
+    {
+        store_detached_rule_declarations(scope, rule, block);
+    }
     host.release_live_stylesheet_rule_wrapper(id);
     set_private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT, 0);
 }
@@ -272,27 +277,14 @@ pub(crate) fn css_style_sheet_live_rule_wrapper_seed_at_path<'s>(
     css_style_sheet_live_stylesheet(scope, sheet)?.rule_wrapper_seed_at_path(path)
 }
 
-fn retain_rule_declarations_before_releasing_native_lease<'s>(
+pub(crate) fn css_rule_retained_native_binding_for_detach<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    host: &crate::native_bridge::PageScriptHost,
-    lease: crate::live_stylesheet::StylesheetRuleWrapperLeaseId,
-) {
-    if let Some(block) = host.retained_live_stylesheet_rule_declarations_for_detach(lease) {
-        let id = ensure_css_rule_stylo_declaration_block_id(scope, rule);
-        let detached = moli_css_parse::CssDeclarationBlock::new(block.into_inner());
-        crate::detached_css_style::edit_stored_rule_declarations(id, |block| *block = detached);
-    }
-}
-
-pub(crate) fn css_rule_retained_native_snapshot_for_detach<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssRuleSnapshot> {
+) -> Option<crate::live_stylesheet::StylesheetRuleWrapperBinding> {
     let lease_id = private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT)
         .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    unsafe { &*host_ptr }.retained_live_stylesheet_rule_wrapper_snapshot_for_detach(lease_id)
+    unsafe { &*host_ptr }.retained_live_stylesheet_rule_wrapper_for_detach(lease_id)
 }
 
 pub(crate) fn replace_css_style_sheet_live_stylesheet_from_text<'s>(
@@ -537,16 +529,6 @@ pub(crate) fn clear_css_style_sheet_live_font_feature_values_rule_map<'s>(
         .clear_font_feature_values_rule_map(rule_path, group)
 }
 
-pub(crate) fn set_css_style_sheet_live_style_rule_declarations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    declaration_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_style_rule_declarations(rule_path, declaration_text)
-}
-
 pub(crate) fn set_css_style_sheet_live_style_rule_selector<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
@@ -601,30 +583,6 @@ pub(crate) fn set_css_style_sheet_live_page_margin_rule_descriptors<'s>(
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet)
         .set_page_margin_rule_descriptors(rule_path, descriptor_text)
-}
-
-pub(crate) fn set_css_style_sheet_live_nested_declarations_rule_declarations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    declaration_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_nested_declarations_rule_declarations(rule_path, declaration_text)
-}
-
-pub(crate) fn set_css_style_sheet_live_keyframe_rule_declarations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    parent_path: &[usize],
-    index: usize,
-    declaration_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet).set_keyframe_rule_declarations(
-        parent_path,
-        index,
-        declaration_text,
-    )
 }
 
 pub(crate) fn set_css_style_sheet_live_keyframe_rule_selector<'s>(

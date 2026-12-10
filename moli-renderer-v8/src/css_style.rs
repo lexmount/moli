@@ -8,15 +8,8 @@ pub(crate) use moli_css_parse::{
 pub(crate) use moli_dom::native::inline_style::{
     CssInlineStyleDeclarationState, CssStyleEntry, CssomStyleAttribute, InlineStyleParseContext,
     box_shorthand_value_components, compress_box_components, css_declaration_list_property_value,
-    css_wide_keyword, ident_is_system_color, mask_compat_property_name,
-    mask_compat_value_is_supported,
-    normalize_cssom_component_value_serialization_with_spaced_slash,
-    normalize_cssom_flex_basis_value, normalize_cssom_flex_shorthand_value,
-    parse_css_declaration_list, pdb_mutation_value_for_style_entry, serialize_css_style_entries,
-    serialize_css_style_entries_with_pdb_block, serialize_text_decoration_shorthand_value,
-    stylo_declaration_block_property_names, stylo_mask_property_name, system_color_rgb,
-    top_level_comma_separated_component_values, webkit_transform_origin_compat_property_name,
-    webkit_transform_origin_compat_value_is_supported,
+    css_wide_keyword, mask_compat_property_name, parse_css_declaration_list,
+    serialize_css_style_entries, system_color_rgb, top_level_comma_separated_component_values,
 };
 
 /// Filter Stylo's names to the public CSS property surface. Accessor installation

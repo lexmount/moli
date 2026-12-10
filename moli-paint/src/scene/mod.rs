@@ -162,10 +162,17 @@ pub(crate) fn to_backend_blend_mode(
     };
     let compose = match composite {
         PaintCompositeMode::SrcOver => Compose::SrcOver,
+        PaintCompositeMode::Clear => Compose::Clear,
+        PaintCompositeMode::Copy => Compose::Copy,
+        PaintCompositeMode::DestOver => Compose::DestOver,
         PaintCompositeMode::DestIn => Compose::DestIn,
+        PaintCompositeMode::DestOut => Compose::DestOut,
         PaintCompositeMode::SrcOut => Compose::SrcOut,
         PaintCompositeMode::SrcIn => Compose::SrcIn,
+        PaintCompositeMode::SrcAtop => Compose::SrcAtop,
+        PaintCompositeMode::DestAtop => Compose::DestAtop,
         PaintCompositeMode::Xor => Compose::Xor,
+        PaintCompositeMode::PlusLighter => Compose::PlusLighter,
     };
     BlendMode::new(mix, compose)
 }

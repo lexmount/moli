@@ -56,11 +56,7 @@ pub(super) fn css_supports_callback<'s>(
 
 fn stylo_supports_property_value(property: &str, value: &str) -> bool {
     crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let mut block = moli_css_parse::CssDeclarationBlock::default();
-    block
-        .set_property_with_projection(property, value, false)
-        .set_result
-        != moli_css_parse::CssSetResult::ParseError
+    moli_css_parse::parse_cssom_property_without_document(property, value, false).is_some()
 }
 
 fn stylo_supports_condition_text(condition: &str) -> Option<bool> {

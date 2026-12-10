@@ -57,7 +57,7 @@ pub use media::{
 };
 pub use root_margin::{normalize_root_margin, root_margin_components};
 pub use style::moli_declaration_block::{
-    CssDeclarationEntry, CssMutationProjection, CssRemoveResult, CssSetResult, ParsedCssomProperty,
+    CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,
 };
 pub use stylesheet_imports::{
     StylesheetImportPlaceholderLoader, StylesheetImports,

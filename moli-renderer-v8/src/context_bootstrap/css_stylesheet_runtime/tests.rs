@@ -1,9 +1,8 @@
 use super::{
-    CssAtRuleKind, CssRuleOrderKind, CssRulePdbDeclarationKind, CssomSelectorNamespaceContext,
-    StyleRuleSelectorContext, canonical_css_at_rule_text, css_at_rule_kind,
-    css_function_rule_text_is_insertable, css_grouping_rule_child_snapshots,
-    css_keyframes_rule_child_snapshots, css_rule_child_snapshots_from_stylo_stylesheet_context,
-    css_rule_pdb_safe_declaration_block_from_declaration_text,
+    CssAtRuleKind, CssRuleOrderKind, CssomSelectorNamespaceContext, StyleRuleSelectorContext,
+    canonical_css_at_rule_text, css_at_rule_kind, css_function_rule_text_is_insertable,
+    css_grouping_rule_child_snapshots, css_keyframes_rule_child_snapshots,
+    css_rule_child_snapshots_from_stylo_stylesheet_context,
     css_rule_text_is_insertable_with_selector_context_and_rule_context, css_rule_text_order_kind,
     keyframe_rule_text_from_snapshot, nested_style_rule_block_text_if_has_rules,
     normalize_cssom_font_feature_values_families, normalize_insert_rule_index,
@@ -52,42 +51,6 @@ fn explicit_insert_rule_index_greater_than_length_is_rejected_by_contract() {
 fn explicit_insert_rule_index_at_or_below_length_is_allowed() {
     assert_eq!(normalize_insert_rule_index(1, 3), Some(1));
     assert_eq!(normalize_insert_rule_index(3, 3), Some(3));
-}
-
-#[test]
-fn rule_pdb_safe_seed_replays_canonical_webkit_aliases_through_pdb_mutation() {
-    let block = css_rule_pdb_safe_declaration_block_from_declaration_text(
-        "-webkit-transition: opacity 1s; -webkit-box-shadow: 1px 2px 3px red; -webkit-appearance: none; -webkit-user-select: text;",
-        CssRulePdbDeclarationKind::StyleRule,
-    )
-    .expect("canonical WebKit aliases should seed a PDB declaration block");
-
-    assert_eq!(
-        block.property_value("transition").as_deref(),
-        Some("opacity 1s")
-    );
-    assert_eq!(
-        block.property_value("box-shadow").as_deref(),
-        Some("red 1px 2px 3px")
-    );
-    assert_eq!(block.property_value("appearance").as_deref(), Some("none"));
-    assert_eq!(block.property_value("user-select").as_deref(), Some("text"));
-    assert_eq!(
-        block.css_text(),
-        "transition: opacity 1s; box-shadow: red 1px 2px 3px; appearance: none; user-select: text;"
-    );
-
-    let text_fill = css_rule_pdb_safe_declaration_block_from_declaration_text(
-        "-webkit-text-fill-color: red;",
-        CssRulePdbDeclarationKind::StyleRule,
-    )
-    .expect("the Moli Stylo fork should own -webkit-text-fill-color");
-    assert_eq!(
-        text_fill
-            .property_value("-webkit-text-fill-color")
-            .as_deref(),
-        Some("red")
-    );
 }
 
 #[test]

@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn unmaterialized_rules_keep_pending_declarations_when_their_parent_detaches() {
+    let mut vm = new_storage_test_vm("https://detached-cssom-child-declarations.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@media all { .x { margin: var(--gap) !important; margin-top: 1px !important; } }');
+  const media = sheet.cssRules[0];
+  sheet.deleteRule(0);
+  const rule = media.cssRules[0];
+  const style = rule.style;
+  const retained = style.length === 4 &&
+    style.getPropertyValue('margin') === '' &&
+    style.getPropertyValue('margin-left') === '' &&
+    style.getPropertyPriority('margin-left') === 'important';
+  style.setProperty('overflow', 'overlay');
+  style.setProperty('--token ', 'green', 'important');
+  return retained && style.getPropertyPriority('margin-left') === 'important' &&
+    style.getPropertyValue('overflow') === 'overlay' &&
+    style.getPropertyValue('--token ') === 'green' &&
+    style.getPropertyValue('--token') === '' &&
+    style.getPropertyPriority('--token ') === 'important' &&
+    media.cssText.includes('overflow: overlay;') &&
+    media.cssRules[0].style === style;
+})()
+"#,
+        )
+        .expect("a detached rule should retain the typed block of each child");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn inline_css_text_preserves_css_whitespace_and_priority_tokens() {
     let mut vm = new_storage_test_vm("https://cssom-tokens.test/");
     let result = vm
@@ -785,7 +818,7 @@ fn detached_css_text_setter_uses_stylo_declaration_block_semantics() {
 
     assert_eq!(
         result,
-        "6|color|padding-top|red|important|2px|1px 2px|0px|color: red !important; padding: 1px 2px; width: 0px;/2|width,display|flex|0px|width: 0px; display: flex;/6|--token,-webkit-text-fill-color,padding-top,padding-right,padding-bottom,padding-left|value||red|calc(1px) 2px|--token: value; -webkit-text-fill-color: red; padding: calc(1px) 2px;"
+        "6|padding-top|padding-right|red|important|2px|1px 2px|0px|padding: 1px 2px; width: 0px; color: red !important;/2|width,display|flex|0px|width: 0px; display: flex;/6|--token,-webkit-text-fill-color,padding-top,padding-right,padding-bottom,padding-left|value||red|calc(1px) 2px|--token: value; -webkit-text-fill-color: red; padding: calc(1px) 2px;"
     );
 }
 #[test]
@@ -914,7 +947,7 @@ fn inline_css_text_preserves_cssom_shorthand_entry_shape_after_stylo_validation(
 
     assert_eq!(
         result,
-        r#"10,color,background-color,blue,blue,color: red; background: blue;|url("http://example.com/image.png")|2,row-gap,column-gap,10px,10px,gap: 10px;|2,row-gap,column-gap,10px,10px,gap: 10px;|2,row-gap,column-gap,567px,567px,567px,567px,gap: 567px;|true,true,true,true,true,true,false,5,scroll-margin-top/scroll-padding-bottom/column-width/column-rule-width/shape-margin,0px,0px,0px,0px,0px,0px,0px,0px,0px,0px,scroll-margin-top: 0px; scroll-padding-bottom: 0px; column-width: 0px; column-rule-width: 0px; shape-margin: 0px;|1,scroll-snap-align,start,start,scroll-snap-align: start;|overlay hidden,overlay,hidden"#
+        r#"10,color,background-image,blue,blue,color: red; background: blue;|url("http://example.com/image.png")|2,row-gap,column-gap,10px,10px,gap: 10px;|2,row-gap,column-gap,10px,10px,gap: 10px;|2,row-gap,column-gap,567px,567px,567px,567px,gap: 567px;|true,true,true,true,true,true,false,5,scroll-margin-top/scroll-padding-bottom/column-width/column-rule-width/shape-margin,0px,0px,0px,0px,0px,0px,0px,0px,0px,0px,scroll-margin-top: 0px; scroll-padding-bottom: 0px; column-width: 0px; column-rule-width: 0px; shape-margin: 0px;|1,scroll-snap-align,start,start,scroll-snap-align: start;|overlay hidden,overlay,hidden"#
     );
 }
 #[test]

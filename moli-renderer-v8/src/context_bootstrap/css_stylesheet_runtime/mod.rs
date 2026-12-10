@@ -46,18 +46,12 @@ pub use types::*;
 use super::css_runtime::{css_supports_condition_text, resolved_promise};
 use super::*;
 use crate::css_custom_function::single_custom_css_function_projection;
-use crate::css_style::{parse_css_declaration_list, serialize_css_style_entries};
 use crate::detached_css_style::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_keyframe_style_declaration,
     build_lightweight_css_page_descriptors, build_lightweight_css_rule_style_declaration,
-    build_lightweight_css_style_declaration, create_lightweight_css_style_stylo_declaration_block,
-    lightweight_css_keyframe_declaration_write_uses_pdb,
-    lightweight_css_rule_declaration_write_uses_pdb, lightweight_css_style_css_text,
-    lightweight_css_style_uses_only_stylo_declaration_block,
-    remove_lightweight_css_style_stylo_declaration_block,
+    build_lightweight_css_style_declaration, lightweight_css_style_css_text,
     set_lightweight_css_style_change_callback, set_lightweight_css_style_css_text,
     set_lightweight_css_style_css_text_without_notify,
-    set_lightweight_css_style_stylo_declaration_block_id,
 };
 use crate::webidl;
 use crate::{

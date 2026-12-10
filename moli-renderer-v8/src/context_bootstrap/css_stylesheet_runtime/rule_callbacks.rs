@@ -828,44 +828,37 @@ pub(crate) fn set_css_rule_stylo_declaration_block_id<'s>(
     set_private_u64(scope, rule, CSS_RULE_STYLO_DECLARATION_BLOCK_ID_SLOT, id);
 }
 
-pub(crate) fn set_css_rule_stylo_declaration_block_valid<'s>(
+pub(crate) fn take_detached_rule_declarations<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    valid: bool,
-) {
-    let value = v8::Boolean::new(scope, valid);
-    set_private_value(
-        scope,
-        rule,
-        CSS_RULE_STYLO_DECLARATION_BLOCK_VALID_SLOT,
-        value.into(),
-    );
+) -> Option<moli_css_parse::CssDeclarationBlock> {
+    let id = css_rule_stylo_declaration_block_id(scope, rule)?;
+    set_css_rule_stylo_declaration_block_id(scope, rule, 0);
+    crate::detached_css_style::remove_detached_rule_declarations(id)
 }
 
-pub(crate) fn ensure_css_rule_stylo_declaration_block_id<'s>(
+pub(crate) fn store_detached_rule_declarations<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    block: moli_css_parse::CssDeclarationBlock,
+) {
+    let id = ensure_css_rule_stylo_declaration_block_id(scope, owner);
+    crate::detached_css_style::edit_stored_rule_declarations(id, |current| *current = block);
+}
+
+fn ensure_css_rule_stylo_declaration_block_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> u64 {
     if let Some(id) = css_rule_stylo_declaration_block_id(scope, rule) {
         return id;
     }
-    let id = create_lightweight_css_style_stylo_declaration_block(
-        &moli_css_parse::CssDeclarationBlock::default(),
-    );
+    let id = crate::detached_css_style::create_detached_rule_declarations();
     set_css_rule_stylo_declaration_block_id(scope, rule, id);
     crate::v8_finalizer::track_context_owned_v8_finalizer(scope, rule, move || {
-        remove_lightweight_css_style_stylo_declaration_block(id)
+        crate::detached_css_style::remove_detached_rule_declarations(id);
     });
     id
-}
-
-pub(crate) fn attach_css_rule_stylo_declaration_block_to_style<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    let id = ensure_css_rule_stylo_declaration_block_id(scope, rule);
-    let _ = set_lightweight_css_style_stylo_declaration_block_id(scope, style, id);
 }
 
 pub(crate) fn css_rule_stylo_declaration_block_css_text<'s>(
@@ -879,15 +872,6 @@ pub(crate) fn css_rule_stylo_declaration_block_css_text<'s>(
     )
 }
 
-pub(crate) fn sync_css_rule_stylo_declaration_block_validity_from_style<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    let valid = lightweight_css_style_uses_only_stylo_declaration_block(scope, style);
-    set_css_rule_stylo_declaration_block_valid(scope, rule, valid);
-}
-
 pub(crate) fn seed_css_rule_stylo_declaration_block_from_style_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -897,7 +881,6 @@ pub(crate) fn seed_css_rule_stylo_declaration_block_from_style_text<'s>(
     let Some(declaration_text) =
         css_rule_declaration_text_for_pdb_for_rule(scope, rule, style_text, kind)
     else {
-        set_css_rule_stylo_declaration_block_valid(scope, rule, false);
         return;
     };
     seed_css_rule_stylo_declaration_block_from_declaration_text(
@@ -914,7 +897,6 @@ pub(crate) fn seed_css_rule_stylo_declaration_block_from_declaration_text<'s>(
     declaration_text: &str,
     kind: CssRulePdbDeclarationKind,
 ) {
-    let id = ensure_css_rule_stylo_declaration_block_id(scope, rule);
     let rule_type = match kind {
         CssRulePdbDeclarationKind::StyleRule => CssRuleType::Style,
         CssRulePdbDeclarationKind::NestedDeclarations => CssRuleType::NestedDeclarations,
@@ -923,63 +905,7 @@ pub(crate) fn seed_css_rule_stylo_declaration_block_from_declaration_text<'s>(
     let block = with_rule_declaration_context(scope, rule, rule_type, |context| {
         moli_css_parse::CssDeclarationBlock::parse(declaration_text, context)
     });
-    crate::detached_css_style::edit_stored_rule_declarations(id, |current| *current = block);
-}
-
-pub(crate) fn css_rule_pdb_safe_declaration_block(
-    style_text: &str,
-    kind: CssRulePdbDeclarationKind,
-) -> Option<moli_css_parse::CssDeclarationBlock> {
-    let declaration_text = css_rule_declaration_text_for_pdb(style_text, kind)?;
-    css_rule_pdb_safe_declaration_block_from_declaration_text(&declaration_text, kind)
-}
-
-pub(crate) fn css_rule_pdb_safe_declaration_block_from_declaration_text(
-    declaration_text: &str,
-    kind: CssRulePdbDeclarationKind,
-) -> Option<moli_css_parse::CssDeclarationBlock> {
-    if declaration_text.trim().is_empty() {
-        return Some(moli_css_parse::CssDeclarationBlock::default());
-    }
-    let entries = parse_css_declaration_list(declaration_text);
-    if entries.is_empty() {
-        return None;
-    }
-    let mut block = moli_css_parse::CssDeclarationBlock::default();
-    for entry in entries {
-        let pdb_safe = match kind {
-            CssRulePdbDeclarationKind::StyleRule
-            | CssRulePdbDeclarationKind::NestedDeclarations => {
-                lightweight_css_rule_declaration_write_uses_pdb(&entry.name, &entry.value)
-            }
-            CssRulePdbDeclarationKind::KeyframeRule => {
-                lightweight_css_keyframe_declaration_write_uses_pdb(&entry.name, &entry.value)
-            }
-        };
-        if !pdb_safe {
-            return None;
-        }
-        let name = moli_css_parse::canonical_style_property_name(&entry.name);
-        let projection = block.set_property_with_projection(&name, &entry.value, entry.priority);
-        if projection.set_result == moli_css_parse::CssSetResult::ParseError {
-            return None;
-        }
-    }
-    Some(block)
-}
-
-pub(crate) fn css_rule_declaration_text_for_pdb(
-    style_text: &str,
-    kind: CssRulePdbDeclarationKind,
-) -> Option<String> {
-    match kind {
-        CssRulePdbDeclarationKind::StyleRule => {
-            css_style_rule_first_declaration_text_with_stylo(style_text)
-        }
-        CssRulePdbDeclarationKind::KeyframeRule | CssRulePdbDeclarationKind::NestedDeclarations => {
-            Some(style_text.to_owned())
-        }
-    }
+    store_detached_rule_declarations(scope, rule, block);
 }
 
 pub(crate) fn css_rule_declaration_text_for_pdb_for_rule<'s>(

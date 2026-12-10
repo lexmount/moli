@@ -329,7 +329,7 @@ test(function () {
   rule.style.setProperty("opacity", "0.5", "important");
   assert_equals(rule.cssText, ".reset { display: block; opacity: 0.5 !important; }");
   rule.style.display = "inline";
-  assert_equals(rule.cssText, ".reset { opacity: 0.5 !important; display: inline; }");
+  assert_equals(rule.cssText, ".reset { display: inline; opacity: 0.5 !important; }");
   assert_equals(rule.style.removeProperty("opacity"), "0.5");
   assert_equals(rule.cssText, ".reset { display: inline; }");
 }, "CSSStyleRule exposes selectorText, cssText, style, and CSSRule inheritance");

@@ -138,28 +138,11 @@ pub fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
 /// FontFaceSet queries use the font shorthand grammar, without cascade or
 /// custom-property substitution. Keep parsing shared with CSS declarations.
 pub fn font_load_query_is_valid(query: &str) -> bool {
-    // Servo's Stylo configuration does not parse system fonts. Their entire
-    // shorthand syntax is one of these six identifiers; use CSS tokens so
-    // escapes, comments and case folding work without accepting trailing input.
-    let input = query;
-    let mut parser = Parser::new(input);
-    if let Ok(name) = parser.expect_ident_cloned()
-        && matches!(
-            name.to_ascii_lowercase().as_str(),
-            "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar"
-        )
-        && parser.is_exhausted()
-    {
-        return true;
-    }
     if font_load_query_contains_css_wide_keyword(query) {
         return false;
     }
-    let mut block = crate::CssDeclarationBlock::default();
-    let projection = block.set_property_with_projection("font", query, false);
-    projection.set_result != crate::CssSetResult::ParseError
-        && !projection.has_unresolved_value
-        && !block.is_empty()
+    crate::parse_cssom_property_without_document("font", query, false)
+        .is_some_and(|property| !property.is_removal() && !property.has_unresolved_value())
 }
 
 pub fn font_load_query_family(query: &str) -> Option<String> {

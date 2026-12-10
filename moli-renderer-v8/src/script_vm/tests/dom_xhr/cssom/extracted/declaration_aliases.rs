@@ -136,8 +136,8 @@ fn css_style_declaration_exposes_compat_webkit_aliases() {
     );
 }
 #[test]
-fn css_style_declaration_webkit_transform_origin_compat_writes_use_pdb_gate() {
-    let mut vm = new_storage_test_vm("https://css-style-webkit-transform-origin-gate.test/");
+fn css_style_declaration_webkit_transform_origin_uses_canonical_name() {
+    let mut vm = new_storage_test_vm("https://css-style-webkit-transform-origin.test/");
 
     let result = vm
         .eval(
@@ -179,8 +179,8 @@ fn css_style_declaration_webkit_transform_origin_compat_writes_use_pdb_gate() {
     style.webkitTransformOrigin = '20px 30px';
     eq(`${label}-value`, style.getPropertyValue('-webkit-transform-origin'), '20px 30px');
     eq(`${label}-idl-get`, style.webkitTransformOrigin, '20px 30px');
-    ok(`${label}-name`, names(style).includes('-webkit-transform-origin'));
-    ok(`${label}-cssText`, style.cssText.includes('-webkit-transform-origin: 20px 30px;'));
+    ok(`${label}-name`, names(style).includes('transform-origin'));
+    ok(`${label}-cssText`, style.cssText.includes('transform-origin: 20px 30px;'));
 
     style.setProperty('-webkit-transform-origin', 'banana', 'important');
     eq(`${label}-invalid-preserves-value`, style.getPropertyValue('-webkit-transform-origin'), '20px 30px');
@@ -266,8 +266,8 @@ fn css_style_declaration_webkit_text_fill_color_writes_use_stylo_pdb() {
     assert_eq!(result, "PASS");
 }
 #[test]
-fn css_style_declaration_webkit_mask_compat_writes_use_narrow_gate() {
-    let mut vm = new_storage_test_vm("https://css-style-webkit-mask-compat-gate.test/");
+fn css_style_declaration_webkit_mask_aliases_use_native_declarations() {
+    let mut vm = new_storage_test_vm("https://css-style-webkit-mask-aliases.test/");
 
     let result = vm
         .eval(
@@ -321,13 +321,21 @@ fn css_style_declaration_webkit_mask_compat_writes_use_narrow_gate() {
       eq(`${label}-${property}-invalid-own-property`, Object.hasOwn(style, idl), false);
 
       style[idl] = valid;
-      eq(`${label}-${property}-value`, style.getPropertyValue(property), valid);
-      eq(`${label}-${property}-idl-get`, style[idl], valid);
-      ok(`${label}-${property}-name`, names(style).includes(property));
-      ok(`${label}-${property}-cssText`, style.cssText.includes(`${property}: ${valid};`));
+      const isBoxImage = property === '-webkit-mask-box-image';
+      const serialized = isBoxImage ? '' : valid;
+      const canonical = property.startsWith('-webkit-mask-box-image')
+        ? property : property.slice('-webkit-'.length);
+      const enumerated = canonical === 'mask' ? 'mask-image'
+        : canonical === 'mask-position' ? '-webkit-mask-position-x'
+        : isBoxImage ? '-webkit-mask-box-image-source' : canonical;
+      const serializedEntry = isBoxImage ? enumerated : canonical;
+      eq(`${label}-${property}-value`, style.getPropertyValue(property), serialized);
+      eq(`${label}-${property}-idl-get`, style[idl], serialized);
+      ok(`${label}-${property}-name`, names(style).includes(enumerated));
+      ok(`${label}-${property}-cssText`, style.cssText.includes(`${serializedEntry}: ${valid};`));
 
       style.setProperty(property, 'banana', 'important');
-      eq(`${label}-${property}-invalid-preserves-value`, style.getPropertyValue(property), valid);
+      eq(`${label}-${property}-invalid-preserves-value`, style.getPropertyValue(property), serialized);
       eq(`${label}-${property}-invalid-preserves-priority`, style.getPropertyPriority(property), '');
 
       style.setProperty(property, 'inherit', 'important');
