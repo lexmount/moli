@@ -291,10 +291,15 @@ fn css_color_conversion_sets_powerless_hues_to_missing() {
     ['hsl(from hwb(180 100% 25%) h s l)', 'hsl(none 0% 80%)'],
     ['hsl(from hwb(180 49.999% 50%) h calc(s * 1000) l)', 'hsl(none 0% 49.999%)'],
     ['hsl(from hwb(180 49.998% 50%) h 100% 50%)', 'color(srgb 0 1 1)'],
+    ['hsl(from color(srgb 0.000001 0.000007 0.000001) h s 50%)', 'hsl(none 0% 50%)'],
+    ['hsl(from color(srgb 0.999995 0.999999 0.999995) h s 50%)', 'hsl(none 0% 50%)'],
+    ['hsl(from color(srgb 0.000005 0.000025 0.000005) h 100% 50%)', 'color(srgb 0 1 0)'],
+    ['hsl(from color(srgb 0.999975 0.999995 0.999975) h 100% 50%)', 'color(srgb 0 1 0)'],
     ['hsl(from hsl(180 0% 50%) h 100% l)', 'color(srgb 0 1 1)'],
     ['lch(from lab(50 0.0015 0) l calc(c * 1000) h)', 'lch(50 0 none)'],
     ['oklch(from oklab(0.5 0.000004 0) l calc(c * 1000) h)', 'oklch(0.5 0 none)'],
     ['color-mix(in hsl, hwb(180 100% 25%), hsl(0 100% 20%))', 'color(srgb 0.75 0.25 0.25)'],
+    ['color-mix(in hsl, oklch(100% 0 0), blue)', 'color(srgb 0.625 0.625 0.875)'],
     ['hsl(from color(srgb -0.5 -0.1 -0.1) h 100% 50%)', 'color(srgb 1 0 0)'],
   ];
   for (const [source, expected] of cases) {
