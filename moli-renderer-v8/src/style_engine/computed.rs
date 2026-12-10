@@ -10,6 +10,7 @@ use style::{
     data::{ElementData, ElementStyles},
     dom::{TElement, TNode},
     invalidation::element::restyle_hints::RestyleHint,
+    matching::StyleChange,
     properties::{
         ComputedValues, PropertyId,
         longhands::{
@@ -841,6 +842,42 @@ fn child_restyle_scope(hint: RestyleHint) -> RestyleHint {
     }
 }
 
+/// Compare all computed properties after masking transform and opacity.
+pub(crate) fn visual_style_preserves_fragments(old: &ComputedValues, new: &ComputedValues) -> bool {
+    if old.effective_zoom != new.effective_zoom || old.writing_mode != new.writing_mode {
+        return false;
+    }
+    let mut compared = new.clone();
+    let old_box = old.get_box();
+    let new_box = new.get_box();
+    if old_box.transform != new_box.transform
+        || old_box.transform_origin != new_box.transform_origin
+        || old_box.translate != new_box.translate
+        || old_box.rotate != new_box.rotate
+        || old_box.scale != new_box.scale
+    {
+        let box_style = compared.mutate_box();
+        box_style.transform.clone_from(&old_box.transform);
+        box_style
+            .transform_origin
+            .clone_from(&old_box.transform_origin);
+        box_style.translate.clone_from(&old_box.translate);
+        box_style.rotate = old_box.rotate;
+        box_style.scale = old_box.scale;
+    }
+    if old.get_effects().opacity != new.get_effects().opacity {
+        compared.mutate_effects().opacity = old.get_effects().opacity;
+    }
+    ((old.flags ^ new.flags) - ComputedValueFlags::IS_IN_OPACITY_ZERO_SUBTREE).is_empty()
+        && matches!(
+            ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(
+                old, &compared,
+            )
+            .change,
+            StyleChange::Unchanged
+        )
+}
+
 fn record_screen_restyle<E: TElement>(
     world: &DocumentStyleWorld,
     element: E,
@@ -883,6 +920,19 @@ fn record_screen_restyle<E: TElement>(
                 .zip(data.styles.pseudos.as_array())
             {
                 damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
+            }
+            if damage.contains(ServoRestyleDamage::RELAYOUT)
+                && previous.pseudos.as_array().iter().all(Option::is_none)
+                && data.styles.pseudos.as_array().iter().all(Option::is_none)
+                && old_primary.zip(new_primary).is_some_and(|(old, new)| {
+                    old.get_box().has_transform_or_perspective()
+                        != new.get_box().has_transform_or_perspective()
+                        && visual_style_preserves_fragments(old, new)
+                })
+            {
+                // Projection checks every measured out-of-flow containing
+                // block before publishing a transform boundary change.
+                damage = ServoRestyleDamage::RECALCULATE_OVERFLOW;
             }
             Some(damage)
         })
