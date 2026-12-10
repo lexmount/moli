@@ -380,9 +380,10 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
     ) -> bool {
+        let host = unsafe { &mut *host_ptr };
         let (effects, prepublished_removals) =
-            if unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints() {
-                self.normalize_effects_with_dom_debugger(host_ptr, handle)
+            if host.has_dom_debugger_dom_breakpoints() || !host.live_ranges_is_empty() {
+                self.normalize_effects_with_runtime_updates(scope, host_ptr, handle)
             } else {
                 (self.dom_host.normalize_effects(handle), Vec::new())
             };
@@ -395,8 +396,9 @@ impl DocumentRuntime {
         )
     }
 
-    fn normalize_effects_with_dom_debugger(
+    fn normalize_effects_with_runtime_updates(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
     ) -> (
@@ -450,7 +452,12 @@ impl DocumentRuntime {
                         container,
                         child_handle,
                     ));
-                    effects.merge(self.dom_host.remove_child_effects(container, child_handle));
+                    effects.merge(self.remove_text_during_normalization(
+                        scope,
+                        host_ptr,
+                        container,
+                        child_handle,
+                    ));
                     child = next;
                     continue;
                 }
@@ -468,13 +475,24 @@ impl DocumentRuntime {
                         .and_then(Node::node_value)
                         .unwrap_or_default()
                         .to_owned();
+                    let mut merged = self
+                        .dom_host
+                        .node(child_handle)
+                        .and_then(Node::node_value)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let host = unsafe { &mut *host_ptr };
+                    if !host.live_ranges_is_empty() {
+                        let length =
+                            u32::try_from(merged.encode_utf16().count()).unwrap_or(u32::MAX);
+                        host.update_live_range_records_for_text_merge(
+                            scope,
+                            child_handle,
+                            sibling_handle,
+                            length,
+                        );
+                    }
                     if !sibling_value.is_empty() {
-                        let mut merged = self
-                            .dom_host
-                            .node(child_handle)
-                            .and_then(Node::node_value)
-                            .unwrap_or_default()
-                            .to_owned();
                         merged.push_str(&sibling_value);
                         let character_effects = self
                             .dom_host
@@ -490,10 +508,12 @@ impl DocumentRuntime {
                         container,
                         sibling_handle,
                     ));
-                    effects.merge(
-                        self.dom_host
-                            .remove_child_effects(container, sibling_handle),
-                    );
+                    effects.merge(self.remove_text_during_normalization(
+                        scope,
+                        host_ptr,
+                        container,
+                        sibling_handle,
+                    ));
                     adjacent = self
                         .dom_host
                         .node(child_handle)
@@ -503,6 +523,29 @@ impl DocumentRuntime {
             }
         }
         (effects, prepublished_removals)
+    }
+
+    fn remove_text_during_normalization(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        parent: DomHandle,
+        text: DomHandle,
+    ) -> DomMutationEffects {
+        if !unsafe { &mut *host_ptr }.live_ranges_is_empty()
+            && let Some(index) = self.dom_host.child_index(parent, text)
+        {
+            crate::context_bootstrap::live_ranges_child_removal(
+                scope,
+                host_ptr,
+                &self.dom_host,
+                parent,
+                text,
+                u32::try_from(index).unwrap_or(u32::MAX),
+                self.dom_host.previous_sibling(text),
+            );
+        }
+        self.dom_host.remove_child_effects(parent, text)
     }
 
     pub(crate) fn set_svg_base_value(
