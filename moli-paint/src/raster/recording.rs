@@ -280,7 +280,7 @@ impl RetainedPaintScene {
             let mut region_pixels = vec![0; stride * height as usize];
             let mut painter = raster_scene(dimensions.width, dimensions.height);
             let start = Instant::now();
-            let bindings = effects.bind(input, self.interest);
+            let bindings = effects.bind(input);
             paint_canvas(&mut painter, input.canvas_color, bounds);
             let regions = tiles.iter().map(|tile| tile.region).collect::<Vec<_>>();
             let ranges = self.chunks.visible_ranges(&regions);

@@ -3,7 +3,6 @@ use std::{collections::HashMap, ops::RangeInclusive, sync::Arc};
 use moli_layout::{PaintEffectId, PaintFragment, PaintSnapshot};
 use vello_cpu::RetainedFilterOutputs;
 
-use super::RasterRegion;
 use super::chunks::same_paint_command;
 
 #[derive(Default)]
@@ -16,7 +15,6 @@ pub(super) struct RetainedEffects {
 struct EffectSource {
     snapshot: Arc<PaintSnapshot>,
     scopes: HashMap<PaintEffectId, EffectScope>,
-    interest: Option<RasterRegion>,
 }
 
 struct EffectScope {
@@ -26,19 +24,17 @@ struct EffectScope {
 }
 
 impl RetainedEffects {
-    pub(super) fn bind(
-        &mut self,
-        snapshot: &Arc<PaintSnapshot>,
-        interest: Option<RasterRegion>,
-    ) -> HashMap<usize, u64> {
-        let previous = self.source.as_ref().filter(|source| {
-            source.snapshot.surface == snapshot.surface && source.interest == interest
-        });
+    pub(super) fn bind(&mut self, snapshot: &Arc<PaintSnapshot>) -> HashMap<usize, u64> {
+        // Pixel-moving effects replay their complete source scope. The tile
+        // interest only selects whether to replay that scope.
+        let previous = self
+            .source
+            .as_ref()
+            .filter(|source| source.snapshot.surface == snapshot.surface);
         let mut bindings = HashMap::new();
         let mut next = EffectSource {
             snapshot: Arc::clone(snapshot),
             scopes: HashMap::new(),
-            interest,
         };
         if !snapshot.retained_effects.is_empty() {
             let mut ancestors = Vec::new();
