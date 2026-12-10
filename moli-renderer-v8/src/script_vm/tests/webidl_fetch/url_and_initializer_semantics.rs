@@ -1572,7 +1572,7 @@ fn fetched_null_bodies_discard_payloads_without_registering_pending_streams() {
                         crate::network_host::enqueue_pending_network_body_chunk(scope, id, b"late bytes".to_vec());
                         crate::network_host::error_pending_network_body_stream(scope, id, "late error".to_owned());
                         crate::network_host::close_pending_network_body_stream(scope, id);
-                        match crate::network_host::materialize_response_object_body(scope, response, "null body") {
+                        match crate::network_host::materialize_response_object_body_preserving_error(scope, response, "null body").expect("null body materializes") {
                             MaterializedResponseBody::Ready(bytes) => assert!(bytes.is_empty()),
                             _ => panic!("null internal body must materialize immediately: {method}/{status}/{opaque}/{source}"),
                         }
