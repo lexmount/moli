@@ -244,11 +244,15 @@ pub(in crate::native_bridge) fn media_current_time_getter_function<'s>(
     };
     let host = unsafe { &*runtime_ptr };
     let element = host.dom_host().node(handle).and_then(Node::as_element);
-    if let Some(element) = element
-        && element.media_ready_state() == 0
-    {
-        rv.set(v8::Number::new(scope, element.media_default_start_position()).into());
-        return;
+    if let Some(element) = element {
+        if let Some(position) = element.media_default_start_position() {
+            rv.set(v8::Number::new(scope, position).into());
+            return;
+        }
+        if element.media_ready_state() == 0 {
+            rv.set(v8::Number::new(scope, 0.0).into());
+            return;
+        }
     }
     let value = element.map_or(0.0, Element::media_current_time);
     #[cfg(all(
@@ -280,7 +284,10 @@ pub(in crate::native_bridge) fn media_current_time_setter_function<'s>(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .is_some_and(|element| element.media_ready_state() == 0)
+        // Simulated playback can report readiness while the start position is pending.
+        .is_some_and(|element| {
+            element.media_ready_state() == 0 || element.media_default_start_position().is_some()
+        })
     {
         unsafe { &mut *runtime_ptr }
             .dom_host_mut()
