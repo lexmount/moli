@@ -1,9 +1,12 @@
+use std::collections::HashSet;
+
 use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{MediaLoadSequenceId, PageScriptHost, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::DomHandle,
     native_bridge::element::MediaLoadEventPhase,
     page_task_queue::{RendererPageMediaElementEventTaskId, RendererPageMediaElementEventTaskKind},
+    pending_ledger::PendingEntry,
 };
 
 pub(super) enum PendingMediaElementEventPayload {
@@ -44,11 +47,88 @@ pub(super) enum PendingMediaElementEventPayload {
     MediaSource(super::media_source_playback::MediaSourceEvent),
 }
 
-pub(super) type MediaElementEventState = ExactWindowDocumentTaskLedger<
-    RendererPageMediaElementEventTaskId,
+type MediaElementEventEntry = PendingEntry<
     RendererPageMediaElementEventTaskKind,
     PendingMediaElementEventPayload,
+    WindowDocumentTaskTarget,
 >;
+
+#[derive(Default)]
+pub(super) struct MediaElementEventState {
+    events: ExactWindowDocumentTaskLedger<
+        RendererPageMediaElementEventTaskId,
+        RendererPageMediaElementEventTaskKind,
+        PendingMediaElementEventPayload,
+    >,
+    text_track_changes: HashSet<(WindowDocumentTaskTarget, DomHandle)>,
+}
+
+impl MediaElementEventState {
+    fn insert(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        kind: RendererPageMediaElementEventTaskKind,
+        payload: PendingMediaElementEventPayload,
+    ) -> Option<RendererPageMediaElementEventTaskId> {
+        if let PendingMediaElementEventPayload::TextTrackListChange { media_handle } = &payload
+            && !self.text_track_changes.insert((target, *media_handle))
+        {
+            return None;
+        }
+        Some(self.events.insert(target, kind, payload))
+    }
+
+    pub(super) fn pending(
+        &self,
+        task: RendererPageMediaElementEventTaskId,
+    ) -> Option<&MediaElementEventEntry> {
+        self.events.pending(task)
+    }
+
+    pub(super) fn remove(
+        &mut self,
+        task: RendererPageMediaElementEventTaskId,
+    ) -> Option<MediaElementEventEntry> {
+        let pending = self.events.remove(task)?;
+        self.release_text_track_change(&pending);
+        Some(pending)
+    }
+
+    fn remove_exact(
+        &mut self,
+        task: RendererPageMediaElementEventTaskId,
+        target: WindowDocumentTaskTarget,
+        kind: RendererPageMediaElementEventTaskKind,
+    ) -> Option<MediaElementEventEntry> {
+        let pending = self.events.remove_exact(task, target, kind)?;
+        self.release_text_track_change(&pending);
+        Some(pending)
+    }
+
+    fn release_text_track_change(&mut self, pending: &MediaElementEventEntry) {
+        if let PendingMediaElementEventPayload::TextTrackListChange { media_handle } =
+            pending.payload()
+        {
+            self.text_track_changes
+                .remove(&(pending.target(), *media_handle));
+        }
+    }
+
+    #[cfg(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn discard_video_playback_events(&mut self) {
+        self.events.retain(|pending| {
+            !matches!(
+                pending.payload(),
+                PendingMediaElementEventPayload::VideoUpdate(_)
+                    | PendingMediaElementEventPayload::MediaSource(_)
+            )
+        });
+    }
+}
 
 impl PageScriptHost {
     pub(crate) fn queue_media_volume_change(
@@ -213,22 +293,7 @@ impl PageScriptHost {
             self.retire_media_element_event_payload(payload);
             return None;
         };
-        if let PendingMediaElementEventPayload::TextTrackListChange { media_handle } = &payload
-            && self
-                .media_element_events
-                .find_key(target, kind, |pending| {
-                    matches!(
-                        pending,
-                        PendingMediaElementEventPayload::TextTrackListChange {
-                            media_handle: pending_media,
-                        } if pending_media == media_handle
-                    )
-                })
-                .is_some()
-        {
-            return None;
-        }
-        let task_id = self.media_element_events.insert(target, kind, payload);
+        let task_id = self.media_element_events.insert(target, kind, payload)?;
         Some((target, task_id))
     }
 
@@ -387,5 +452,41 @@ impl PageScriptHost {
             | PendingMediaElementEventPayload::TextTrackListChange { .. }
             | PendingMediaElementEventPayload::TextTrackListEvent { .. } => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_bridge::context_host::{OwnerDispatchScope, WindowDocumentOwner};
+
+    #[test]
+    fn text_track_changes_are_coalesced_until_the_exact_event_is_removed() {
+        let mut events = MediaElementEventState::default();
+        let target = |owner| {
+            WindowDocumentTaskTarget::new(
+                WindowDocumentOwner::for_test(owner),
+                OwnerDispatchScope::Top,
+            )
+        };
+        let first = target(1);
+        let replacement = target(2);
+        let kind = RendererPageMediaElementEventTaskKind::TextTrackListChange;
+        let payload = || PendingMediaElementEventPayload::TextTrackListChange {
+            media_handle: DomHandle::new(0),
+        };
+
+        let first_task = events.insert(first, kind, payload()).unwrap();
+        assert!(events.insert(first, kind, payload()).is_none());
+        let replacement_task = events.insert(replacement, kind, payload()).unwrap();
+        assert!(events.remove_exact(first_task, replacement, kind).is_none());
+        assert!(events.insert(first, kind, payload()).is_none());
+
+        assert!(events.remove_exact(first_task, first, kind).is_some());
+        let later_task = events.insert(first, kind, payload()).unwrap();
+        assert_ne!(later_task, first_task);
+        assert!(events.insert(replacement, kind, payload()).is_none());
+        assert!(events.remove(replacement_task).is_some());
+        assert!(events.insert(replacement, kind, payload()).is_some());
     }
 }
