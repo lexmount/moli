@@ -1,6 +1,6 @@
 use super::{
     CssAtRuleKind, CssRuleOrderKind, CssomSelectorNamespaceContext, StyleRuleSelectorContext,
-    canonical_css_at_rule_text, css_at_rule_kind, css_function_rule_text_is_insertable,
+    canonical_css_at_rule_text, css_at_rule_kind,
     css_grouping_rule_child_snapshots, css_keyframes_rule_child_snapshots,
     css_rule_child_snapshots_from_stylo_stylesheet_context,
     css_rule_text_is_insertable_with_selector_context_and_rule_context, css_rule_text_order_kind,
@@ -502,18 +502,25 @@ fn css_insert_rule_validation_rejects_block_at_rules_without_blocks() {
         "@function --double() { result: 2px; }",
         &Default::default()
     ));
+    assert!(top_level_rule_is_insertable(
+        "@function --double(--size <length>: 1px) returns <length> { result: calc(2 * var(--size)); }",
+        &Default::default()
+    ));
     assert!(!top_level_rule_is_insertable(
         "@function color() { result: red; }",
         &Default::default()
     ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double();"
+    assert!(!top_level_rule_is_insertable(
+        "@function --double();",
+        &Default::default()
     ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double() { result: 2px; } @function --again() {}"
+    assert!(!top_level_rule_is_insertable(
+        "@function --double(--size <length>: red) {}",
+        &Default::default()
     ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double() { result: 2px; } div {}"
+    assert!(!top_level_rule_is_insertable(
+        "@function --double() { result: 2px; } div {}",
+        &Default::default()
     ));
     assert!(!top_level_rule_is_insertable(
         "@function --double() { result: 2px; } @function --again() {}",

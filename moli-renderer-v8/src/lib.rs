@@ -44,7 +44,6 @@ mod context_bootstrap;
 #[cfg(test)]
 pub(crate) use context_bootstrap::new_test_indexed_db_manager;
 mod cross_origin_isolation;
-mod css_custom_function;
 mod css_resource_urls;
 mod css_style;
 mod custom_elements;

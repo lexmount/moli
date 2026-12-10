@@ -131,7 +131,7 @@ mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
     use super::{
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        collect_custom_functions_from_css, custom_function_container_rule_texts, format_css_number,
+        collect_custom_functions_from_stylesheet, format_css_number,
         format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
         normalize_computed_color_functions, normalize_css_integer_token,
     };
@@ -251,41 +251,24 @@ mod tests {
     }
 
     #[test]
-    fn custom_css_function_parser_extracts_container_results() {
+    fn custom_css_function_uses_native_container_results() {
         let mut functions = HashMap::new();
-        collect_custom_functions_from_css(
+        let sheet = style::moli_rule_tree::parse_stylesheet_rule_tree(
             r#"
             @function --b() {
               @container --cont (width = 5px) { result: 5px; }
-              @container --cont (width = 10px) { result: 10px; }
+              @container --next (width = 10px) { result: 10px; }
             }
             "#,
-            &mut functions,
         );
+        collect_custom_functions_from_stylesheet(&sheet, &mut functions);
         let function = functions.get("--b").expect("custom function");
         assert_eq!(function.container_results.len(), 2);
         assert_eq!(function.container_results[0].container_name, "--cont");
         assert_eq!(function.container_results[0].width_px, 5.0);
         assert_eq!(function.container_results[0].result, "5px");
-    }
-
-    #[test]
-    fn custom_css_function_container_projection_uses_rule_local_css_text() {
-        let rules = custom_function_container_rule_texts(
-            r#"
-            @container --cont (width = 5px) { result: 5px; }
-            @container --next (width = 10px) { result: 10px; }
-            "#,
-        );
-        assert_eq!(rules.len(), 2);
-        assert_eq!(
-            rules[0].css_text,
-            "@container --cont (width = 5px) {result: 5px;}"
-        );
-        assert!(
-            !rules[0].css_text.contains("--next"),
-            "custom-function container projection must not capture trailing rules"
-        );
+        assert_eq!(function.container_results[1].container_name, "--next");
+        assert_eq!(function.container_results[1].result, "10px");
     }
 
     #[test]
