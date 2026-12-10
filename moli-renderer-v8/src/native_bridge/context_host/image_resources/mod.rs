@@ -220,6 +220,23 @@ impl super::PageScriptHost {
         });
     }
 
+    pub(crate) fn pending_image_request_matches_selection(&self, element: DomHandle) -> bool {
+        let Some(pending) = self.pending_image_load_event(element) else {
+            return false;
+        };
+        if pending.terminal_source().is_some()
+            || !self.pending_image_load_event_is_current(element, pending)
+        {
+            return false;
+        }
+        let Some(identity) = self.image_resources.identity(element) else {
+            return false;
+        };
+        identity.sequence == pending.id()
+            && crate::native_bridge::element::image_selected_request_key(self, element)
+                .is_some_and(|selected| selected == identity.request_key)
+    }
+
     pub(crate) fn retire_image_resource_for_element(&mut self, element: DomHandle) -> bool {
         self.with_image_layout_input_change(element, |host| {
             host.image_resources.retire_element(element)

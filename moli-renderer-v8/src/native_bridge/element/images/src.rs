@@ -628,7 +628,10 @@ pub(crate) fn apply_image_attribute_mutation_plan(
     {
         let runtime = unsafe { &mut *runtime_ptr };
         for &target in &targets {
-            reset_image_load_dispatch(runtime, target);
+            let keeps_pending_request = runtime.pending_image_request_matches_selection(target);
+            if !keeps_pending_request {
+                reset_image_load_dispatch(runtime, target);
+            }
         }
     }
     for target in targets {
