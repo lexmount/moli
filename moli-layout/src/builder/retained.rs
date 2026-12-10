@@ -2,7 +2,8 @@ use super::*;
 use crate::taffy_tree::{
     NumericTree,
     relayout_scope::{
-        BoundarySnapshot, RelayoutRejection, RelayoutScope, scope_members, validate_scope_member,
+        BoundarySnapshot, RelayoutRejection, RelayoutScope, scope_members,
+        source_contributions_are_within, validate_scope_member,
     },
 };
 use crate::{
@@ -461,15 +462,10 @@ where
     if members.iter().any(|&id| {
         let item = &world.boxes[id];
         item.owner == Some(node) && item.pseudo.is_some()
-    }) || damage.iter().any(|node| {
-        world
-            .source_box(*node)
-            .is_some_and(|id| !members.contains(&id))
-            || world
-                .display_contents_mapping
-                .get(node)
-                .is_some_and(|ids| ids.iter().any(|id| !members.contains(id)))
-    }) {
+    }) || damage
+        .iter()
+        .any(|&node| !source_contributions_are_within(world, node, &members))
+    {
         return Err(RelayoutRejection::ExternalInputsChanged);
     }
     RelayoutScope::prepare(world, tree, root, snapshot, members)

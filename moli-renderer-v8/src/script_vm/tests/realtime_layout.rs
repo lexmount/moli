@@ -122,7 +122,7 @@ fn realtime_layout_writes_and_reads_in_one_call_share_only_current_inputs() {
 }
 
 #[test]
-fn realtime_positioned_text_offset_size_does_not_publish_document_layout() {
+fn realtime_scoped_offset_size_does_not_publish_document_layout() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>
             body { margin: 0 }
@@ -171,7 +171,7 @@ fn realtime_positioned_text_offset_size_does_not_publish_document_layout() {
 }
 
 #[test]
-fn realtime_positioned_text_offset_size_observes_ancestor_selector_changes() {
+fn realtime_scoped_offset_size_observes_ancestor_selector_changes() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>
             #wrapper:has(#sample[style]) { display: none }
@@ -187,6 +187,41 @@ fn realtime_positioned_text_offset_size_observes_ancestor_selector_changes() {
         "0"
     );
     assert_eq!(vm.layout_pass_observability_for_test().1, builds + 1);
+}
+
+#[test]
+fn realtime_scoped_offset_size_replays_the_viewport_for_a_positioned_subtree() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #sample { position: absolute; right: 12.25%; top: 17.375px;
+                      max-width: 40%; padding: 3.25px; border: 1px solid }
+            #content { display: block; width: 40px; height: 12.375px }
+            </style>
+            <section><div id=sample><span id=content>Label</span></div></section>
+            <div id=other>Normal flow</div>"#,
+    );
+    let initial = vm
+        .eval("JSON.stringify([sample.offsetWidth,sample.offsetHeight])")
+        .unwrap();
+    let builds = vm.layout_pass_observability_for_test().1;
+    vm.eval(
+        r#"
+        function measure(forceLayout) {
+            return JSON.stringify(['72.484px', '700.125px', '13.49px'].map(width => {
+                content.style.width = width;
+                if (forceLayout) other.getBoundingClientRect();
+                return [sample.offsetWidth, sample.offsetHeight];
+            }));
+        }
+    "#,
+    )
+    .unwrap();
+    let scoped = vm.eval("measure(false)").unwrap();
+    let sizes: Vec<[i32; 2]> = serde_json::from_str(&scoped).unwrap();
+    let initial: [i32; 2] = serde_json::from_str(&initial).unwrap();
+    assert_ne!(sizes[0], initial);
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds);
+    assert_eq!(vm.eval("measure(true)").unwrap(), scoped);
 }
 
 #[test]

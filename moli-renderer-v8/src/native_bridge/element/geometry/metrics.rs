@@ -167,14 +167,15 @@ fn node_box_metric_from_object<'s>(
 ) -> Result<i32, moli_layout::LayoutError> {
     if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, object) {
         let runtime = unsafe { &*runtime_ptr };
-        if matches!(metric, "offsetWidth" | "offsetHeight")
-            && let Some(size) = runtime.measure_positioned_text_offset_size(handle)
-        {
-            return Ok(rounded_layout_value(if metric == "offsetWidth" {
-                size.width
-            } else {
-                size.height
-            }));
+        if matches!(metric, "offsetWidth" | "offsetHeight") {
+            let size = super::provider::read_offset_size(runtime, handle)?;
+            return Ok(rounded_layout_value(size.map_or(0.0, |size| {
+                if metric == "offsetWidth" {
+                    size.width
+                } else {
+                    size.height
+                }
+            })));
         }
         let metrics = read_element_metrics(runtime, handle)?;
         return Ok(metrics
@@ -208,8 +209,6 @@ fn layout_box_metric(metrics: &moli_layout::LayoutElementMetrics<DomHandle>, met
         "clientLeft" => metrics.client_border.x,
         "scrollWidth" => metrics.scroll_size.width,
         "scrollHeight" => metrics.scroll_size.height,
-        "offsetWidth" => metrics.offset_size.width,
-        "offsetHeight" => metrics.offset_size.height,
         "offsetTop" => metrics.offset_position.y,
         "offsetLeft" => metrics.offset_position.x,
         _ => 0.0,

@@ -19,7 +19,7 @@ use crate::{
     document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
     layout_renderer::{
-        DocumentLayoutRevisions, LayoutPassFeedback, PublishedDocumentLayout,
+        DocumentLayoutRevisions, LayoutPassFeedback, PublishedDocumentLayout, ScopedOffsetSize,
         ScreenLayoutEnvironment, build_screen_document_layout, screen_targets_allow_layout_reuse,
     },
     native_bridge::WindowDocumentOwner,
@@ -174,17 +174,17 @@ impl PageScriptHost {
         self.update_screen_layout(reason, None)
     }
 
-    pub(crate) fn measure_positioned_text_offset_size(
+    pub(crate) fn measure_screen_offset_size(
         &self,
         element: DomHandle,
     ) -> Option<moli_layout::LayoutSize> {
         let state = self.realtime_layout_state.as_ref()?;
         let host = self.dom_host();
         let document = self.document_handle();
-        if host.owner_document_handle(element) != Some(document)
+        if !host.is_connected(element)
+            || host.owner_document_handle(element) != Some(document)
             || host.containing_shadow_root(element).is_some()
             || !host.tracked_layout_changes_are_inline_style_only(document)
-            || !matches!(host.tracked_layout_targets(document)?.as_slice(), [(target, _)] if *target == element)
         {
             return None;
         }
@@ -192,35 +192,48 @@ impl PageScriptHost {
         let context = self.screen_layout_context(state).ok()?;
         let inputs = self.screen_document_inputs(document, None, context.environment);
         self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
-        if self
-            .style_engine
-            .screen_layout_style_targets(host, document)?
-            .iter()
-            .any(|&(target, _)| target != element)
-        {
-            return None;
-        }
         let layout = self.document_layout_state.borrow();
         let member = layout.latest_layout.member(document)?;
         let old = member.revisions?;
         if !inputs.revisions.permits_reuse()
             || !inputs.matches_member(member, context.viewport, false)
-            || old.environment != inputs.revisions.environment
-            || old.stylesheets != inputs.revisions.stylesheets
-            || old.resources != inputs.revisions.resources
+            || old.dom == inputs.revisions.dom
+            || !old.same_external_inputs(inputs.revisions)
         {
             return None;
         }
         let retained = member.work.as_deref()?;
-        self.with_font_services(document, |services| {
-            crate::layout_renderer::measure_positioned_text_offset_size(
+        let style_inputs = self
+            .style_engine
+            .visual_style_input_generation_for_document(document);
+        if style_inputs == u64::MAX {
+            return None;
+        }
+        if let Some(sample) = member.scoped_offset_size.get()
+            && sample.source == element
+            && sample.revisions == inputs.revisions
+            && sample.style_inputs == style_inputs
+        {
+            return Some(sample.size);
+        }
+        let (changes, _) = self.retained_box_tree_updates(document, inputs.root?)?;
+        let size = self.with_font_services(document, |services| {
+            crate::layout_renderer::measure_subtree_offset_size(
                 self,
                 element,
                 context.viewport,
                 retained,
                 services,
+                &changes,
             )
-        })
+        })?;
+        member.scoped_offset_size.set(Some(ScopedOffsetSize {
+            source: element,
+            revisions: inputs.revisions,
+            style_inputs,
+            size,
+        }));
+        Some(size)
     }
 
     pub(super) fn ensure_document_screen_layout(
@@ -732,9 +745,7 @@ impl PageScriptHost {
             (old, can_project)
         };
         let inline_update = can_project
-            && old.environment == input.revisions.environment
-            && old.stylesheets == input.revisions.stylesheets
-            && old.resources == input.revisions.resources
+            && old.same_external_inputs(input.revisions)
             && self
                 .dom_host()
                 .tracked_layout_changes_are_inline_style_only(document);

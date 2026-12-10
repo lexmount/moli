@@ -29,8 +29,8 @@ mod working_sets;
 #[cfg(test)]
 pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
 pub(crate) use working_sets::{
-    DocumentLayout, DocumentLayoutRevisions, PublishedDocumentLayout, ScreenLayoutEnvironment,
-    SvgViewportSample, SvgViewportSampleKey,
+    DocumentLayout, DocumentLayoutRevisions, PublishedDocumentLayout, ScopedOffsetSize,
+    ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
 };
 
 use std::{
@@ -186,12 +186,13 @@ pub(crate) fn build_screen_document_layout<'host>(
     )
 }
 
-pub(crate) fn measure_positioned_text_offset_size(
+pub(crate) fn measure_subtree_offset_size(
     runtime: &PageScriptHost,
     root: DomHandle,
     viewport: LayoutViewport,
     retained: &RetainedLayoutWorld<DomHandle>,
     services: &mut DocumentLayoutServices,
+    changes: &[moli_layout::LayoutSourceChange<DomHandle>],
 ) -> Option<moli_layout::LayoutSize> {
     let document = runtime.document_handle();
     let source = source_view::NativeLayoutSourceView::with_paint_resources(
@@ -202,7 +203,7 @@ pub(crate) fn measure_positioned_text_offset_size(
         None,
     );
     style_resolver::with_layout_styles(runtime, document, viewport, None, None, |styles| {
-        retained.measure_positioned_text_offset_size(&source, styles, services)
+        retained.measure_subtree_offset_size(&source, styles, services, changes)
     })
     .ok()
     .flatten()

@@ -667,10 +667,7 @@ where
             .is_some_and(|table| is_table_root(world.boxes[table].kind)))
 }
 
-pub(crate) fn original_parent_uses_block_layout<N>(
-    world: &LayoutWorld<N>,
-    parent: LayoutBoxId,
-) -> bool
+fn original_parent_uses_block_layout<N>(world: &LayoutWorld<N>, parent: LayoutBoxId) -> bool
 where
     N: Copy + Debug + Eq + Hash,
 {
@@ -1728,6 +1725,11 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             return compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
                 let mut output = compute_block_layout(world, node_id, inputs, None);
                 if inputs.run_mode == RunMode::PerformLayout {
+                    if node_id == world.viewport_taffy_node()
+                        && let Some(boundaries) = &mut world.relayout_boundaries
+                    {
+                        boundaries.observe_viewport_positioning(&output);
+                    }
                     taffy::compute_oof_layout(world, node_id, &mut output);
                 }
                 output
