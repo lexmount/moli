@@ -169,17 +169,22 @@ struct ScreencastPresentation {
     next_eligible: Option<TokioInstant>,
 }
 
+impl ScreencastPresentation {
+    fn capture_slot(&self, presented: Instant) -> TokioInstant {
+        let presented = TokioInstant::from_std(presented);
+        self.next_eligible
+            .map_or(presented, |next| next.max(presented))
+    }
+}
+
 impl PageScreencastSchedule {
     fn capture_deadline(&self) -> TokioInstant {
         let presented = self.presentation.as_ref().and_then(|presentation| {
             if !presentation.latest.has_changed().unwrap_or(false) {
                 return None;
             }
-            let deadline = (*presentation.latest.borrow()).map(TokioInstant::from_std)?;
-            presentation
-                .next_eligible
-                .is_none_or(|next| deadline >= next)
-                .then_some(deadline)
+            let rendered = (*presentation.latest.borrow())?;
+            Some(presentation.capture_slot(rendered))
         });
         presented.map_or(self.next_due_at, |deadline| deadline.min(self.next_due_at))
     }
@@ -189,14 +194,15 @@ impl PageScreencastSchedule {
         if !presentation.latest.has_changed().unwrap_or(false) {
             return None;
         }
-        (*presentation.latest.borrow_and_update()).map(TokioInstant::from_std)
+        let rendered = (*presentation.latest.borrow_and_update())?;
+        Some(presentation.capture_slot(rendered))
     }
 
-    fn note_started(&mut self, now: TokioInstant, sampled_before: Option<TokioInstant>) {
+    fn note_started(&mut self, now: TokioInstant, presentation_slot: Option<TokioInstant>) {
         let interval = if let Some(presentation) = &mut self.presentation {
-            // Pace render-driven captures against the sampled rendering tick.
+            // Pace render-driven captures against the eligible presentation slot.
             // Before the first tick, a timer-started capture still sets a limit.
-            let next = sampled_before.unwrap_or(now) + self.interval;
+            let next = presentation_slot.unwrap_or(now) + self.interval;
             if presentation
                 .next_eligible
                 .is_none_or(|previous| next > previous)
@@ -204,7 +210,7 @@ impl PageScreencastSchedule {
                 presentation.next_eligible = Some(next);
             }
             let fallback = self.interval.max(PAGE_SCREENCAST_IDLE_POLL_INTERVAL);
-            if sampled_before.is_some() {
+            if presentation_slot.is_some() {
                 self.next_due_at = now + fallback;
                 return;
             }
@@ -625,7 +631,7 @@ impl CdpScheduler {
                 PageScreencastSubscriptionStatus::CaptureInProgress
                 | PageScreencastSubscriptionStatus::AwaitingAck => {}
                 PageScreencastSubscriptionStatus::Ready => {
-                    let presented = self
+                    let presentation_slot = self
                         .page_screencasts
                         .get_mut(&session_id)
                         .expect("due screencast schedule must exist")
@@ -645,7 +651,7 @@ impl CdpScheduler {
                                 .page_screencasts
                                 .get_mut(&session_id)
                                 .expect("due screencast schedule must exist");
-                            schedule.note_started(now, presented);
+                            schedule.note_started(now, presentation_slot);
                             pending.push(capture);
                         }
                         PageScreencastCaptureStart::Retry => {

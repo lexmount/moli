@@ -594,12 +594,17 @@ fn scroll_does_not_advance_a_pending_or_reentrant_animation_frame() {
             page.vm_mut()
                 .eval("document.body.style.height='3000px'")
                 .unwrap();
+            let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+            // Realtime keeps the cadence of the last started visual frame across idle.
+            let start = if policy.is_realtime() {
+                page.next_rendering_opportunity_deadline_for_test().unwrap()
+            } else {
+                std::time::Instant::now()
+            };
+            host.borrow().set_realtime_opportunity_clock_for_test(start);
             drain_rendering_updates(&mut page, &loader).await;
 
-            let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
-            let start = std::time::Instant::now();
             let interval = std::time::Duration::from_nanos(16_666_667);
-            host.borrow().set_realtime_opportunity_clock_for_test(start);
             page.vm_mut()
                 .eval(
                     r#"

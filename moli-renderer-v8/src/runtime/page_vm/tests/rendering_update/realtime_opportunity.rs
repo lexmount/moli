@@ -318,17 +318,18 @@ fn realtime_opportunity_keeps_cadence_skips_missed_ticks_and_stops_when_idle() {
             Url::parse("https://example.com/realtime-cadence").unwrap(),
         );
         page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        let initial = page.next_rendering_opportunity_deadline_for_test().unwrap();
         run_opportunity(&mut page, &loader).await.unwrap();
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
         let interval = std::time::Duration::from_nanos(16_666_667);
         let work = std::time::Duration::from_millis(4);
-        let start = std::time::Instant::now();
+        let start = initial + work;
         host.borrow().set_realtime_opportunity_clock_for_test(start);
         page.vm_mut()
             .eval("window.calls=0;requestAnimationFrame(function frame(){if(++calls<3)requestAnimationFrame(frame)})")
             .unwrap();
         let first = page.next_rendering_opportunity_deadline_for_test().unwrap();
-        assert_eq!(first, start + interval);
+        assert_eq!(first, initial + interval);
 
         // Finish four milliseconds after the nominal first tick. Callback
         // work consumes the current interval instead of adding to it.
@@ -361,9 +362,10 @@ fn realtime_opportunity_keeps_cadence_skips_missed_ticks_and_stops_when_idle() {
                 .is_none()
         );
 
-        // A canceled last request leaves no scheduled work, and a new burst
-        // starts from its own clock sample rather than a canceled future tick.
-        let resumed = first + interval * 100;
+        // A new burst after idle rejoins the last started visual cadence.
+        // Canceling its first request leaves the same tick available.
+        let resumed = first + interval * 100 + work;
+        let next_tick = first + interval * 101;
         host.borrow()
             .set_realtime_opportunity_clock_for_test(resumed);
         page.vm_mut()
@@ -371,7 +373,7 @@ fn realtime_opportunity_keeps_cadence_skips_missed_ticks_and_stops_when_idle() {
             .unwrap();
         assert_eq!(
             page.next_rendering_opportunity_deadline_for_test(),
-            Some(resumed + interval)
+            Some(next_tick)
         );
         page.vm_mut().eval("cancelAnimationFrame(raf)").unwrap();
         assert!(
@@ -385,7 +387,7 @@ fn realtime_opportunity_keeps_cadence_skips_missed_ticks_and_stops_when_idle() {
             .unwrap();
         assert_eq!(
             page.next_rendering_opportunity_deadline_for_test(),
-            Some(resumed + work + interval)
+            Some(next_tick)
         );
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(page.vm_mut().eval("String(calls)").unwrap(), "4");
@@ -419,7 +421,7 @@ fn realtime_opportunity_consumes_successive_video_demands() {
         page.vm_mut()
             .eval("requestAnimationFrame(() => {})")
             .unwrap();
-        let mut last = start + period;
+        let mut last = page.next_rendering_opportunity_deadline_for_test().unwrap();
         host.borrow().set_realtime_opportunity_clock_for_test(last);
         run_opportunity(&mut page, &loader).await.unwrap();
 
@@ -450,10 +452,10 @@ fn realtime_opportunity_consumes_successive_video_demands() {
             .unwrap();
         assert_eq!(
             page.next_rendering_opportunity_deadline_for_test(),
-            Some(now + period)
+            Some(last + period)
         );
         host.borrow()
-            .set_realtime_opportunity_clock_for_test(now + period);
+            .set_realtime_opportunity_clock_for_test(last + period);
         run_opportunity(&mut page, &loader).await.unwrap();
         assert!(host.borrow().realtime_frame_is_idle_for_test());
     });
