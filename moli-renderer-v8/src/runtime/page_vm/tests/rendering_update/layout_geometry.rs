@@ -2,6 +2,54 @@
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_transform_updates_offset_parent_with_reused_geometry() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for sticky in ["", "<div style='position:sticky;top:0;height:10px'></div>"] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/transform-offset-parent.html")?,
+            );
+            let vm = page.vm_mut();
+            vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+            vm.eval(&format!(
+                r#"
+document.body.style.cssText = 'margin:0;min-height:950px';
+document.body.innerHTML = `{sticky}
+  <div id=wrapper style="margin-left:41px;width:150px;opacity:.8">
+    <div id=child style="margin-left:12px;width:71px;height:51px"></div>
+  </div>`;
+globalThis.readOffset = () => [
+  child.offsetParent.id || child.offsetParent.localName,
+  child.offsetLeft,
+  child.getBoundingClientRect().x,
+].join(',');
+readOffset();
+"#
+            ))?;
+            assert_eq!(vm.eval("readOffset()")?, "body,53,53");
+            let passes = vm.layout_pass_observability_for_test().1;
+            for (mutation, expected) in [
+                (
+                    "wrapper.style.transform = 'translateX(8px)'",
+                    "wrapper,12,61",
+                ),
+                ("wrapper.style.transform = 'none'", "body,53,53"),
+                ("wrapper.style.translate = '5px'", "wrapper,12,58"),
+                ("wrapper.style.translate = 'none'", "body,53,53"),
+            ] {
+                assert_eq!(vm.eval(&format!("{mutation}; readOffset()"))?, expected);
+            }
+            assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("offset parent follows the current containing block");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn block_absolute_static_position_counts_decorated_inline_edges() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
