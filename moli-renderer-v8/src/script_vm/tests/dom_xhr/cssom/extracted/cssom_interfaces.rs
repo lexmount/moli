@@ -84,11 +84,11 @@ fn custom_property_empty_values_and_escaped_names_in_cssom() {
   parent.append(child);
   root.append(parent);
 
-  const invalid = document.createElement('div');
-  invalid.style.setProperty('--bad ', 'green');
-  invalid.style.setProperty('--bad name', 'green');
-  invalid.style.setProperty('--ok', 'green');
-  root.append(invalid);
+  const named = document.createElement('div');
+  named.style.setProperty('--token ', 'green');
+  named.style.setProperty('--token name', 'green');
+  named.style.setProperty('--ok', 'green');
+  root.append(named);
 
   const cssom = document.createElement('div');
   cssom.style.setProperty('--blank', '  ', 'important');
@@ -108,7 +108,7 @@ fn custom_property_empty_values_and_escaped_names_in_cssom() {
 
   const parentComputed = getComputedStyle(parent);
   const childComputed = getComputedStyle(child);
-  const invalidComputed = getComputedStyle(invalid);
+  const namedComputed = getComputedStyle(named);
   const values = [
     parent.style.getPropertyValue('--empty'),
     parent.style.getPropertyValue('--space'),
@@ -119,18 +119,18 @@ fn custom_property_empty_values_and_escaped_names_in_cssom() {
     childComputed.getPropertyValue('--empty'),
     childComputed.getPropertyValue('--space'),
     childComputed.getPropertyValue('--overwrite'),
-    invalid.style.getPropertyValue('--bad '),
-    invalid.style.getPropertyValue('--bad name'),
-    invalidComputed.getPropertyValue('--bad '),
-    invalidComputed.getPropertyValue('--bad'),
-    invalidComputed.getPropertyValue('--bad name'),
-    invalidComputed.getPropertyValue('--ok'),
-    invalidComputed.getPropertyValue('--ok '),
+    named.style.getPropertyValue('--token '),
+    named.style.getPropertyValue('--token name'),
+    namedComputed.getPropertyValue('--token '),
+    namedComputed.getPropertyValue('--token'),
+    namedComputed.getPropertyValue('--token name'),
+    namedComputed.getPropertyValue('--ok'),
+    namedComputed.getPropertyValue('--ok '),
     blankBeforeRemove,
     blankAfterRemove
   ];
   parent.remove();
-  invalid.remove();
+  named.remove();
   return values.map(value => JSON.stringify(value)).join('|');
 })()
 "#,
@@ -139,7 +139,7 @@ fn custom_property_empty_values_and_escaped_names_in_cssom() {
 
     assert_eq!(
         result,
-        r#"""|""|""|" "|" "|" "|" "|" "|" "|"green"|"green"|""|""|""|"green"|""|"1,--blank,,important,--blank:  !important;"|"0,,""#
+        r#"""|""|""|" "|" "|" "|" "|" "|" "|"green"|"green"|"green"|""|"green"|"green"|""|"1,--blank,,important,--blank:  !important;"|"0,,""#
     );
 }
 #[test]

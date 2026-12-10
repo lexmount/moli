@@ -5,36 +5,28 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
     property: &str,
     value: &str,
 ) -> bool {
-    let property_trimmed = property.trim();
     let value_trimmed = value.trim();
-    if property_trimmed.is_empty()
-        || value_trimmed.is_empty()
-        || property_trimmed != property
-        || property_trimmed.contains(char::is_whitespace)
-        || property_trimmed.contains(':')
-        || property_trimmed.contains('\\')
+    if value_trimmed.is_empty()
         || value_trimmed.contains('\n')
         || moli_css_parse::split_important_priority(value_trimmed).1
+        || !moli_css_parse::css_declaration_value_has_valid_env_functions(value_trimmed)
     {
         return false;
     }
 
-    let property_lower = property_trimmed.to_ascii_lowercase();
-    let canonical_property = moli_css_parse::canonical_style_property_name(property_trimmed);
-    let value_lower = value_trimmed.to_ascii_lowercase();
+    if property.starts_with("--") {
+        return super::stylo_supports_property_value(property, value_trimmed);
+    }
 
-    if property_lower.starts_with("--")
-        && !moli_css_parse::is_cssom_custom_property_name(property_trimmed)
+    if property.is_empty()
+        || property.contains(char::is_whitespace)
+        || property.contains(':')
+        || property.contains('\\')
     {
         return false;
     }
-    if !property_lower.starts_with("--")
-        && !css_style_declaration_exposes_property_name(&canonical_property)
-    {
-        return false;
-    }
-
-    if !moli_css_parse::css_declaration_value_has_valid_env_functions(value_trimmed) {
+    let canonical_property = moli_css_parse::canonical_style_property_name(property);
+    if !css_style_declaration_exposes_property_name(&canonical_property) {
         return false;
     }
 
@@ -42,16 +34,12 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
         return true;
     }
 
-    if values::is_css_wide_keyword(&value_lower) && supports_css_wide_keywords(&canonical_property)
-    {
+    let value_lower = value_trimmed.to_ascii_lowercase();
+    if values::is_css_wide_keyword(&value_lower) {
         return true;
     }
 
-    legacy_css_supports_property_value(&property_lower, &value_lower)
-}
-
-fn supports_css_wide_keywords(property: &str) -> bool {
-    property.starts_with("--") || css_style_declaration_exposes_property_name(property)
+    legacy_css_supports_property_value(&property.to_ascii_lowercase(), &value_lower)
 }
 
 fn legacy_css_supports_property_value(property: &str, value: &str) -> bool {
@@ -95,6 +83,8 @@ mod tests {
         assert!(!css_supports_property_value("display", "block; color: red"));
         assert!(!css_supports_property_value("display", "block !important"));
         assert!(css_supports_property_value("--feature", "calc(1px + 2px)"));
+        assert!(css_supports_property_value("--feature ", "green"));
+        assert!(css_supports_property_value("--feature name", "green"));
         assert!(css_supports_property_value("link-parameters", "param(--a"));
         assert!(!css_supports_property_value("--", "initial"));
     }

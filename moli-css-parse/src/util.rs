@@ -61,7 +61,7 @@ pub fn canonical_style_property_name(property: &str) -> String {
 }
 
 pub fn is_cssom_custom_property_name(property: &str) -> bool {
-    property.starts_with("--") && property.len() > 2 && !property.chars().any(char::is_whitespace)
+    style::custom_properties::parse_name(property).is_ok()
 }
 
 pub fn serialize_style_property_name(property: &str) -> String {
@@ -463,8 +463,8 @@ mod tests {
         assert!(is_cssom_custom_property_name("--\\"));
 
         assert!(!is_cssom_custom_property_name("--"));
-        assert!(!is_cssom_custom_property_name("--x "));
-        assert!(!is_cssom_custom_property_name("--x y"));
+        assert!(is_cssom_custom_property_name("--x "));
+        assert!(is_cssom_custom_property_name("--x y"));
         assert!(!is_cssom_custom_property_name(" --x"));
     }
 }
