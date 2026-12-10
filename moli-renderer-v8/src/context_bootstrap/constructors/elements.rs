@@ -287,6 +287,13 @@ pub(crate) fn html_element_constructor_callback<'s>(
         throw_type_error(scope, "Invalid custom element constructor target");
         return;
     };
+    if (unsafe { &*host_ptr })
+        .pending_custom_element_constructor_interface(scope, new_target)
+        .is_some_and(|interface| interface != active_constructor_name)
+    {
+        throw_html_constructor_error(scope, &active_constructor_name, "Illegal constructor");
+        return;
+    }
     match unsafe { &mut *host_ptr }.take_pending_custom_element_wrapper_for(scope, new_target) {
         Some(custom_elements::PendingCustomElementConstruction::Wrapper(wrapper, _handle)) => {
             custom_elements::set_wrapper_custom_element_constructor_prototype(

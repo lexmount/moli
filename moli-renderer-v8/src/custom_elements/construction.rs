@@ -110,14 +110,16 @@ impl CustomElementConstructionStack {
         Some(PendingCustomElementConstruction::Wrapper(wrapper, handle))
     }
 
-    pub(super) fn has_pending_wrapper_for(
+    pub(super) fn pending_handle_for(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> bool {
-        self.stack.iter().any(|pending| {
+    ) -> Option<DomHandle> {
+        self.stack.iter().rev().find_map(|pending| {
             let constructor = v8::Local::new(scope, &pending.constructor);
-            constructor.strict_equals(new_target.into())
+            constructor
+                .strict_equals(new_target.into())
+                .then_some(pending.handle)
         })
     }
 

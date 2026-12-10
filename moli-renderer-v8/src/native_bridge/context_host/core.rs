@@ -2579,28 +2579,19 @@ impl PageScriptHost {
             })
     }
 
-    pub(crate) fn has_pending_custom_element_construction_for(
+    pub(crate) fn pending_custom_element_constructor_interface(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> bool {
-        if self
-            .custom_elements
-            .has_pending_wrapper_for(scope, new_target)
-        {
-            return true;
-        }
-        for store in self.child_custom_elements.values() {
-            if store.has_pending_wrapper_for(scope, new_target) {
-                return true;
-            }
-        }
-        for store in self.scoped_custom_elements.values() {
-            if store.has_pending_wrapper_for(scope, new_target) {
-                return true;
-            }
-        }
-        false
+    ) -> Option<&'static str> {
+        let handle = std::iter::once(&self.custom_elements)
+            .chain(self.child_custom_elements.values())
+            .chain(self.scoped_custom_elements.values())
+            .find_map(|store| store.pending_handle_for(scope, new_target))?;
+        let element = self.dom_host().node(handle)?.as_element()?;
+        Some(moli_dom::native::html_element_interface_name(
+            element.local_name(),
+        ))
     }
 
     pub(crate) fn renderer_backend_node_id_for_live_handle(
