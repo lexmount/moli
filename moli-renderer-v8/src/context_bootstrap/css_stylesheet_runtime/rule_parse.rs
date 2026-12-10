@@ -1311,6 +1311,7 @@ pub(crate) fn sync_css_keyframes_rule_css_text_from_rules<'s>(
     let Some(name) = css_keyframes_rule_current_name(scope, rule) else {
         return;
     };
+    let name = serialize_keyframes_name(&name);
     let nested = css_rule_list_current_css_text(scope, rules);
     let css_text = format!("@keyframes {name} {{ {nested} }}");
     set_detached_css_rule_snapshot_text(scope, rule, &css_text);
@@ -1330,10 +1331,24 @@ pub(crate) fn css_keyframes_rule_local_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
+    use cssparser::{Parser, Token};
+
     let css_text = css_rule_detached_snapshot_text(scope, rule);
-    css_keyframes_rule_view_from_css_text(&css_text)
-        .map(|view| view.name)
-        .or_else(|| css_at_rule_text_parts_from_object(scope, rule).map(|parts| parts.prelude))
+    let mut input = Parser::new(&css_text);
+    if !matches!(
+        input.next(),
+        Ok(Token::AtKeyword(name))
+            if name.eq_ignore_ascii_case("keyframes")
+                || name.eq_ignore_ascii_case("-webkit-keyframes")
+    ) {
+        return None;
+    }
+    let name = match input.next().ok()? {
+        Token::Ident(name) | Token::QuotedString(name) => name.to_string(),
+        _ => return None,
+    };
+    input.expect_curly_bracket_block().ok()?;
+    Some(name)
 }
 
 pub(crate) fn css_rule_list_css_texts<'s>(

@@ -1081,7 +1081,7 @@ fn css_rule_css_text_from_detached_children<'s>(
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
     if let Some(rules) = get_private_object(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT) {
-        let name = css_keyframes_rule_current_name(scope, rule)?;
+        let name = serialize_keyframes_name(&css_keyframes_rule_current_name(scope, rule)?);
         let nested = css_rule_list_current_css_text(scope, rules);
         return Some(format!("@keyframes {name} {{ {nested} }}"));
     }

@@ -31,6 +31,44 @@ fn detached_grouping_css_text_keeps_namespaced_children() {
 }
 
 #[test]
+fn detached_keyframes_css_text_serializes_the_name() {
+    let mut vm = new_storage_test_vm("https://detached-cssom-keyframes.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const name of ['initial', 'slide show', 'escape.me']) {
+    for (const access of [0, 1, 2]) {
+      const sheet = new CSSStyleSheet();
+      sheet.insertRule(`@keyframes "${name}" { from { opacity: 0; } }`);
+      const rule = sheet.cssRules[0];
+      if (access === 1) void rule.cssRules;
+      if (access === 2) void rule.cssRules[0];
+      sheet.deleteRule(0);
+
+      const copy = new CSSStyleSheet();
+      copy.insertRule(rule.cssText);
+      if (copy.cssRules[0].name !== name || copy.cssRules[0].cssRules.length !== 1) {
+        return rule.cssText;
+      }
+
+      rule.appendRule('to { opacity: 1; }');
+      copy.insertRule(rule.cssText);
+      if (rule.name !== name || copy.cssRules[0].name !== name ||
+          copy.cssRules[0].cssRules.length !== 2) {
+        return rule.cssText;
+      }
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("a detached keyframes name should survive serialization and reinsertion");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn unmaterialized_rules_keep_pending_declarations_when_their_parent_detaches() {
     let mut vm = new_storage_test_vm("https://detached-cssom-child-declarations.test/");
     let result = vm
