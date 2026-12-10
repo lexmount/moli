@@ -19,12 +19,6 @@ impl fmt::Debug for WebStorageStore {
     }
 }
 impl WebStorageStore {
-    /// An independent in-memory SQLite store, with the same area and snapshot
-    /// semantics as a temporary namespace.
-    pub fn in_memory() -> SharedWebStorageStore {
-        Arc::new(Self::default())
-    }
-
     /// A new, empty namespace in the same partition.
     pub fn create_session_namespace(&self) -> SharedWebStorageStore {
         self.backend

@@ -4384,7 +4384,7 @@ async fn repeated_start_invalidates_old_screencast_ack_generation() {
 #[tokio::test(flavor = "multi_thread")]
 async fn start_screencast_rejects_mock_layout_without_activating_state() {
     let conn = crate::conn::CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-        crate::conn::CdpInitialStoragePartition::memory(),
+        crate::conn::CdpInitialStoragePartition::temporary().unwrap(),
         moli_core::runtime::NavigationRuntimeConfig::new(
             moli_fetch::FetchConfig::default(),
             moli_core::OptionalResourceFetchMask::NONE,

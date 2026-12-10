@@ -105,7 +105,7 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
             );
             let (mut scheduler, mut receivers) =
                 CdpScheduler::new_with_initial_state_runtime_config(
-                    CdpInitialStoragePartition::memory(),
+                    CdpInitialStoragePartition::temporary().unwrap(),
                     config,
                 );
             // Target creation materializes a real initial Document. The registration
@@ -596,7 +596,7 @@ async fn bidi_context_listener_replay_leaves_peer_output_ready() {
         .run_until(async {
             let (mut scheduler, mut receivers) =
                 CdpScheduler::new_with_initial_state_runtime_config(
-                    moli_protocol::CdpInitialStoragePartition::memory(),
+                    moli_protocol::CdpInitialStoragePartition::temporary().unwrap(),
                     moli_core::runtime::NavigationRuntimeConfig::new(
                         moli_fetch::FetchConfig::default(),
                         moli_core::OptionalResourceFetchMask::NONE,
@@ -674,7 +674,7 @@ async fn bidi_subscription_forwards_peer_output_during_runtime_enable() {
         .run_until(async {
             let (mut scheduler, mut receivers) =
                 CdpScheduler::new_with_initial_state_runtime_config(
-                    moli_protocol::CdpInitialStoragePartition::memory(),
+                    moli_protocol::CdpInitialStoragePartition::temporary().unwrap(),
                     moli_core::runtime::NavigationRuntimeConfig::new(
                         moli_fetch::FetchConfig::default(),
                         moli_core::OptionalResourceFetchMask::NONE,
@@ -761,7 +761,7 @@ async fn classic_alert_timeout_does_not_wait_for_a_blocked_native_stop() {
             for operation in ["get", "set", "accept", "dismiss"] {
                 let (mut scheduler, mut receivers) =
                     CdpScheduler::new_with_initial_state_runtime_config(
-                        moli_protocol::CdpInitialStoragePartition::memory(),
+                        moli_protocol::CdpInitialStoragePartition::temporary().unwrap(),
                         moli_core::runtime::NavigationRuntimeConfig::new(
                             moli_fetch::FetchConfig::default(),
                             moli_core::OptionalResourceFetchMask::NONE,
@@ -1601,7 +1601,7 @@ async fn location_navigation_preserves_its_source_facts_behind_a_native_predeces
 
             let (mut scheduler, mut receivers) =
                 CdpScheduler::new_with_initial_state_runtime_config(
-                    moli_protocol::CdpInitialStoragePartition::memory(),
+                    moli_protocol::CdpInitialStoragePartition::temporary().unwrap(),
                     NavigationRuntimeConfig::new(
                         moli_fetch::FetchConfig::default(),
                         OptionalResourceFetchMask::NONE,
@@ -2287,7 +2287,7 @@ async fn external_load_wait_cannot_publish_post_load_before_held_load_output() {
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
             let (mut scheduler, mut receivers) = CdpScheduler::new_with_initial_state_runtime_config(
-                moli_protocol::CdpInitialStoragePartition::memory(),
+                moli_protocol::CdpInitialStoragePartition::temporary().unwrap(),
                 moli_core::runtime::NavigationRuntimeConfig::new(
                     moli_fetch::FetchConfig::default(), moli_core::OptionalResourceFetchMask::NONE,
                     true, moli_core::LayoutPolicy::Lazy,
@@ -2990,7 +2990,7 @@ async fn attachment_churn_needs_no_browser_readiness_waiter_and_reclaims_native_
         .run_until(async {
             let (mut scheduler, mut receivers) =
                 CdpScheduler::new_with_initial_state_runtime_config(
-                    moli_protocol::CdpInitialStoragePartition::memory(),
+                    moli_protocol::CdpInitialStoragePartition::temporary().unwrap(),
                     moli_core::runtime::NavigationRuntimeConfig::new(
                         moli_fetch::FetchConfig::default(),
                         moli_core::OptionalResourceFetchMask::NONE,

@@ -862,11 +862,7 @@ pub struct CdpInitialStoragePartition {
 }
 
 impl CdpInitialStoragePartition {
-    /// Explicit in-memory backing for embedders and backend-focused tests.
-    pub fn memory() -> Self {
-        Self::new(BrowserContextStoragePartitionHandles::memory())
-    }
-
+    /// A temporary disk-backed partition for standalone CDP connections.
     pub fn temporary() -> anyhow::Result<Self> {
         Ok(Self::new(
             BrowserContextStoragePartitionHandles::temporary()?

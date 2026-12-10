@@ -1,10 +1,10 @@
 use super::{
-    MemoryWebStorageArea, Result, SharedWebStorageStore, WEB_STORAGE_QUOTA_BYTES, WebStorageStore,
+    MemoryWebStorageArea, Result, SharedWebStorageStore, WEB_STORAGE_QUOTA_BYTES,
     sqlite::{Batch, ENTRIES_SCHEMA, encode, read_entries, sqlite_store},
     updated_storage_size,
 };
 use moli_sqlite::{
-    OpenMode, Runtime, RuntimeHandle,
+    OpenMode, RuntimeHandle,
     writeback::{WritebackClient, WritebackError, WritebackOwner, WritebackPolicy},
 };
 use parking_lot::Mutex;
@@ -24,16 +24,17 @@ const SESSION_WRITEBACK: WritebackPolicy = WritebackPolicy {
     early_commit_operations: Some(16),
 };
 
-impl Default for WebStorageStore {
-    fn default() -> Self {
-        static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-        let runtime = RUNTIME
-            .get_or_init(|| Runtime::new().expect("Web Storage SQLite runtime"))
-            .handle();
-        let client = WritebackClient::deferred_in_memory(runtime, SESSION_WRITEBACK, initialize)
-            .expect("in-memory Web Storage owner");
-        Self::new(client, Some(SessionNamespace::new(Arc::default())))
-    }
+#[cfg(any(test, feature = "test-support"))]
+pub fn new_test_web_storage_store() -> SharedWebStorageStore {
+    use moli_sqlite::Runtime;
+
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    let runtime = RUNTIME
+        .get_or_init(|| Runtime::new().expect("Web Storage test runtime"))
+        .handle();
+    let client = WritebackClient::deferred_in_memory(runtime, SESSION_WRITEBACK, initialize)
+        .expect("Web Storage test database");
+    sqlite_store(client, Some(SessionNamespace::new(Arc::default())))
 }
 
 /// A partition owns one ephemeral database for its top-level namespaces.

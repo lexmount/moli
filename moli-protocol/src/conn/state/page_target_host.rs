@@ -143,7 +143,7 @@ impl PageTargetHost {
 
     #[cfg(test)]
     pub(crate) fn empty_for_test(target_id: String) -> Self {
-        Self::empty(target_id, moli_core::network::WebStorageStore::in_memory())
+        Self::empty(target_id, moli_web_storage::new_test_web_storage_store())
     }
 
     #[cfg(test)]
@@ -160,7 +160,7 @@ impl PageTargetHost {
             security,
             Default::default(),
             TargetRuntimeSlot::from_page_slot(target_page_slot),
-            moli_core::network::WebStorageStore::in_memory(),
+            moli_web_storage::new_test_web_storage_store(),
         );
         host.set_committed_url_for_test(committed_url);
         host
@@ -178,7 +178,7 @@ impl PageTargetHost {
             TargetDocumentSecurityContext::default(),
             Default::default(),
             TargetRuntimeSlot::from_page_slot(TargetPageSlot::empty_for_test_fixture()),
-            moli_core::network::WebStorageStore::in_memory(),
+            moli_web_storage::new_test_web_storage_store(),
         );
         let url = url::Url::parse(&url).expect("valid fixture document URL");
         host.document.security = TargetDocumentSecurityContext::for_document_url(&url);

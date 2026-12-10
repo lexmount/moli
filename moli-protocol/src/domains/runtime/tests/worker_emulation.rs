@@ -127,7 +127,7 @@ async fn worker_user_agent_override(target_type: &str, create: &str) {
     );
     let mut ctx = TestContext::from_conn(
         CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-            CdpInitialStoragePartition::memory(),
+            CdpInitialStoragePartition::temporary().unwrap(),
             runtime_config,
         ),
     );

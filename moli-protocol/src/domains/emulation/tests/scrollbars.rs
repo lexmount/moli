@@ -347,7 +347,7 @@ async fn scrollbars_hidden_respects_session_noops_and_detach_cleanup() {
 #[tokio::test(flavor = "multi_thread")]
 async fn scrollbars_hidden_false_and_detach_preserve_the_browser_startup_flag() {
     let conn = crate::CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-        crate::CdpInitialStoragePartition::memory(),
+        crate::CdpInitialStoragePartition::temporary().unwrap(),
         moli_core::runtime::NavigationRuntimeConfig::new(
             moli_fetch::FetchConfig::default(),
             moli_core::OptionalResourceFetchMask::NONE,

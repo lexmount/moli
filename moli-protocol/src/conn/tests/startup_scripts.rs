@@ -18,7 +18,7 @@ fn assert_startup_scripts(context: &BrowserContext) {
 #[test]
 fn startup_scripts_survive_materialized_connection_initialization() {
     let mut conn = CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-        crate::CdpInitialStoragePartition::memory(),
+        crate::CdpInitialStoragePartition::temporary().unwrap(),
         startup_config(),
     );
     conn.insert_browser_context(conn.new_browser_context("default".to_owned()));
@@ -33,7 +33,7 @@ fn startup_scripts_survive_materialized_connection_initialization() {
 #[test]
 fn startup_scripts_survive_deferred_engine_materialization_reset_and_rebind() {
     let mut conn = CdpConnection::new_with_deferred_navigation_runtime(
-        crate::CdpInitialStoragePartition::memory(),
+        crate::CdpInitialStoragePartition::temporary().unwrap(),
         startup_config(),
     );
     assert!(!conn.standalone_navigation_engine.is_materialized());
@@ -54,7 +54,7 @@ fn startup_scripts_survive_deferred_engine_materialization_reset_and_rebind() {
 #[test]
 fn startup_scripts_do_not_share_protocol_preload_identifiers() {
     let mut conn = CdpConnection::new_with_deferred_navigation_runtime(
-        crate::CdpInitialStoragePartition::memory(),
+        crate::CdpInitialStoragePartition::temporary().unwrap(),
         startup_config(),
     );
     conn.insert_browser_context(conn.new_browser_context("default".to_owned()));

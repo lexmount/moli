@@ -5,9 +5,9 @@ use std::{
 
 use moli_cookie_jar::{
     BrowserCookieStore, CookieSource, NetworkCookieRequestContext, SharedBrowserCookieStore,
-    StoredCookie, StoredCookieQueryReport, new_shared_browser_cookie_store,
+    StoredCookie, StoredCookieQueryReport,
 };
-use moli_core::network::{SharedWebStorageStore, WebStorageStore};
+use moli_core::network::SharedWebStorageStore;
 use moli_core::runtime::{
     NavigationEngine, NavigationPageStorageHandles, NavigationResourceStorageHandles,
     NavigationRuntimeConfig, RendererBrowserContextRuntime, RendererBrowserContextRuntimeOwner,
@@ -16,7 +16,6 @@ use moli_core::runtime::{
 };
 use moli_core::storage::{
     SharedIndexedDbManager, SharedStorageBucketStore, StorageBucketIdentity, WeakIndexedDbManager,
-    new_shared_storage_bucket_store_with_indexed_db_manager,
 };
 use moli_shared_worker::SharedWorkerInstanceId;
 use serde_json::{Value, json};
@@ -121,7 +120,7 @@ pub(crate) struct BrowserContextStoragePartitionHandles {
     indexed_db_manager: SharedIndexedDbManager,
     storage_bucket_store: SharedStorageBucketStore,
     // Keep an owned partition alive for as long as a context uses these stores.
-    _partition_owner: Option<std::sync::Arc<StoragePartitionState>>,
+    _partition_owner: std::sync::Arc<StoragePartitionState>,
 }
 
 #[derive(Clone)]
@@ -218,23 +217,6 @@ impl BrowserContextStoragePartitionIdentity {
 }
 
 impl BrowserContextStoragePartitionHandles {
-    pub(crate) fn memory() -> Self {
-        let cookie_store = new_shared_browser_cookie_store();
-        let indexed_db_manager = moli_core::storage::new_indexed_db_manager(None)
-            .expect("in-memory IndexedDB manager should initialize");
-        let storage_bucket_store =
-            new_shared_storage_bucket_store_with_indexed_db_manager(&indexed_db_manager);
-        let web_storage_store = WebStorageStore::in_memory();
-        Self {
-            session_storage_seed: web_storage_store.create_session_namespace(),
-            cookie_store,
-            web_storage_store,
-            indexed_db_manager,
-            storage_bucket_store,
-            _partition_owner: None,
-        }
-    }
-
     pub(crate) fn temporary() -> anyhow::Result<Self> {
         let owner = std::sync::Arc::new(StoragePartitionState::open(None)?);
         Ok(Self::from_storage_partition(&owner))
@@ -258,7 +240,7 @@ impl BrowserContextStoragePartitionHandles {
             web_storage_store: shared.web_storage_store(),
             indexed_db_manager: shared.indexed_db_manager(),
             storage_bucket_store: shared.storage_bucket_store(),
-            _partition_owner: Some(storage_partition.clone()),
+            _partition_owner: storage_partition.clone(),
         }
     }
 
@@ -1843,7 +1825,7 @@ mod temporary_storage_tests {
     #[test]
     fn temporary_storage_handles_keep_the_partition_until_the_last_clone_drops() {
         let handles = BrowserContextStoragePartitionHandles::temporary().unwrap();
-        let owner = std::sync::Arc::downgrade(handles._partition_owner.as_ref().unwrap());
+        let owner = std::sync::Arc::downgrade(&handles._partition_owner);
         let sql = handles.indexed_db_manager.lock().sqlite_service();
         let retained = handles.clone();
 
