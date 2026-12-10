@@ -231,7 +231,7 @@ pub(super) fn computed_property_requires_stylesheet_sources(
     property.starts_with("--")
         && style
             .and_then(|style| style.property_value(property))
-            .is_some_and(|value| !dashed_no_arg_function_calls(&value).is_empty())
+            .is_some_and(|value| !dashed_function_calls(&value).is_empty())
 }
 
 pub(super) fn computed_style_property_value_with_prepared_inputs(

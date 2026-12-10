@@ -1766,14 +1766,14 @@ impl PageScriptHost {
         handle: DomHandle,
         caller_style: &style::properties::ComputedValues,
         caller_property: &style::Atom,
-        body: &style::stylesheets::function_rule::FunctionDeclarations,
+        invocation: style::properties::CustomFunctionInvocation<'_>,
     ) -> Option<Result<String, ()>> {
         self.style_engine.compute_css_function_body(
             self.dom_host(),
             handle,
             caller_style,
             caller_property,
-            body,
+            invocation,
         )
     }
 
