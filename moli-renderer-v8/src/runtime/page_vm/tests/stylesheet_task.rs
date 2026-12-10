@@ -1875,6 +1875,15 @@ document.head.append(first);
 
 #[tokio::test(flavor = "current_thread")]
 async fn failed_inline_import_transitions_from_null_to_an_empty_child_stylesheet() {
+    assert_failed_inline_import_completes(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_initial_inline_import_transitions_from_null_to_an_empty_child_stylesheet() {
+    assert_failed_inline_import_completes(true).await;
+}
+
+async fn assert_failed_inline_import_completes(initial_html: bool) {
     run_page_vm_async_test(async move {
         let (base_url, server) = spawn_path_response_http_server(vec![(
             "/missing.css",
@@ -1886,30 +1895,49 @@ async fn failed_inline_import_transitions_from_null_to_an_empty_child_stylesheet
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
         let document_url = Url::parse(&format!("{base_url}/page.html"))?;
+        let inline_style =
+            r#"<style id="failed-inline-import">@import url("/missing.css");</style>"#;
+        let head = if initial_html { inline_style } else { "" };
+        let html = format!("<!doctype html><html><head>{head}</head><body></body></html>");
         let (mut page_vm, _resource_source, mut wake_rx) =
-            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+            page_vm_with_bound_task_sources_for_html(&loader, document_url, &html);
+        let style = if initial_html {
+            "document.getElementById('failed-inline-import')"
+        } else {
+            "document.createElement('style')"
+        };
 
-        assert_eq!(
-            page_vm.vm_mut().eval(&format!(
-                r#"
+        page_vm.vm_mut().eval(&format!(
+            r#"
 (() => {{
   globalThis.__failedInlineImportEvents = [];
-  const style = document.createElement('style');
-  style.textContent = '@import url("{base_url}/missing.css");';
+  const style = {style};
   style.addEventListener('load', () => __failedInlineImportEvents.push('load'));
   style.addEventListener('error', () => __failedInlineImportEvents.push('error'));
-  document.head.append(style);
-  globalThis.__failedInlineImportRule = style.sheet.cssRules[0];
-  return String(__failedInlineImportRule.styleSheet);
+  if (!style.isConnected) {{
+    style.textContent = '@import url("/missing.css");';
+    document.head.append(style);
+  }}
+  globalThis.__failedInlineImportStyle = style;
 }})()
 "#,
-            ))?,
-            "null",
-            "Chromium exposes no child stylesheet while the import request is pending",
-        );
+        ))?;
+        if initial_html {
+            page_vm
+                .vm_mut()
+                .queue_initial_connected_style_loads_for_current_owner();
+        }
         page_vm
             .vm_mut()
             .prime_document_lifecycle_and_publish_stylesheets();
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                "globalThis.__failedInlineImportRule = __failedInlineImportStyle.sheet.cssRules[0];
+                 String(__failedInlineImportRule.styleSheet)",
+            )?,
+            "null",
+            "Chromium exposes no child stylesheet while the import request is pending",
+        );
 
         wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask).await;
         assert!(
@@ -1934,6 +1962,35 @@ async fn failed_inline_import_transitions_from_null_to_an_empty_child_stylesheet
             )?,
             "[object CSSStyleSheet]|0|true|",
             "a failed terminal must bind one empty child to the existing import rule wrapper",
+        );
+
+        let network = page_vm
+            .vm_mut()
+            .take_network_output()
+            .into_items()
+            .collect::<Vec<_>>();
+        let mut responses = network.iter().filter_map(|item| match item {
+            ScriptNetworkOutputItem::SubresourceResponseStarted(response)
+                if response.final_url().path() == "/missing.css" =>
+            {
+                Some(response)
+            }
+            _ => None,
+        });
+        let response = responses
+            .next()
+            .expect("the import must retain its HTTP response");
+        assert_eq!(response.status(), 404);
+        assert!(responses.next().is_none());
+        assert!(
+            network.iter().any(|item| matches!(
+                item,
+                ScriptNetworkOutputItem::SubresourceBodyFinished(terminal)
+                    if terminal.handle() == response.handle()
+                        && matches!(terminal.result(), SubresourceBodyFinishedResult::Ready(body)
+                            if body.bytes().as_ref() == b"missing")
+            )),
+            "the rejected stylesheet must retain its downloaded body"
         );
 
         let task = take_next_style_element_event_task_for_test(&mut page_vm)
