@@ -853,13 +853,13 @@ fn record_screen_restyle<E: TElement>(
     let new_primary = data.styles.get_primary();
     world
         .document_state
-        .record_screen_style_damage(handle, old_primary.is_some(), || {
+        .record_screen_style_damage(handle, old_primary.is_some(), |suppressed| {
             if !element.as_node().is_in_document() {
                 return Some(ServoRestyleDamage::empty());
             }
             // Text is laid out with its parent's refreshed style. Only
             // element descendants need to recascade their own styles.
-            if (child_hint.will_recascade_subtree()
+            let requires_full_layout = (child_hint.will_recascade_subtree()
                 && element
                     .traversal_children()
                     .any(|child| child.as_element().is_some()))
@@ -871,20 +871,41 @@ fn record_screen_restyle<E: TElement>(
                             .maybe_inherited()
                     };
                     layout_flags(old) != layout_flags(new)
-                })
+                });
+            let damage = if requires_full_layout {
+                None
+            } else {
+                let mut damage =
+                    data.damage | layout_damage_for_style_change(old_primary, new_primary);
+                for (old, new) in previous
+                    .pseudos
+                    .as_array()
+                    .iter()
+                    .zip(data.styles.pseudos.as_array())
+                {
+                    damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
+                }
+                Some(damage)
+            };
+            let display_none = |style: &ServoArc<ComputedValues>| style.clone_display().is_none();
+            if damage != Some(ServoRestyleDamage::empty())
+                && let Some(suppressed) = suppressed
+                && ((suppressed.contains(&handle)
+                    && old_primary.is_some_and(display_none)
+                    && new_primary.is_some_and(display_none))
+                    || std::iter::successors(element.as_node().traversal_parent(), |parent| {
+                        parent.as_node().traversal_parent()
+                    })
+                    .any(|parent| {
+                        suppressed.contains(&DomHandle::new(parent.as_node().debug_id()))
+                            && parent.borrow_data().is_some_and(|data| {
+                                data.styles.get_primary().is_some_and(display_none)
+                            })
+                    }))
             {
-                return None;
+                return Some(ServoRestyleDamage::empty());
             }
-            let mut damage = data.damage | layout_damage_for_style_change(old_primary, new_primary);
-            for (old, new) in previous
-                .pseudos
-                .as_array()
-                .iter()
-                .zip(data.styles.pseudos.as_array())
-            {
-                damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
-            }
-            Some(damage)
+            damage
         })
 }
 

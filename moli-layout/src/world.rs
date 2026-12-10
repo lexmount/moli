@@ -607,6 +607,8 @@ where
     pub(crate) source_mapping: HashMap<N, LayoutBoxId>,
     /// Ordered contributions used by scrolling and print-link queries.
     pub(crate) display_contents_mapping: HashMap<N, Vec<LayoutBoxId>>,
+    /// Hidden roots encountered in each constructed child stream.
+    pub(crate) display_suppression: HashMap<LayoutBoxId, Vec<N>>,
     pub(crate) root: LayoutBoxId,
     /// The root is the document element only for a complete document source.
     /// Subtree and synthetic sources still use the same internal root slot.
@@ -926,6 +928,7 @@ where
             native_grid_details: HashMap::new(),
             source_mapping: HashMap::new(),
             display_contents_mapping: HashMap::new(),
+            display_suppression: HashMap::new(),
             root,
             root_is_document_element,
             quirks_mode: style::context::QuirksMode::NoQuirks,
@@ -1077,13 +1080,19 @@ where
     }
 
     pub(crate) fn replace_retained_leaf(&mut self, id: LayoutBoxId, source: N) {
+        let appended = self.boxes.id_at(self.boxes.len() - 1);
+        let suppressed = self.display_suppression.remove(&appended);
         let replacement = self.boxes.pop().expect("the new leaf was appended");
         self.numeric_layout_touched_marks.pop();
         self.replace_retained_box(id, replacement);
+        if let Some(suppressed) = suppressed {
+            self.display_suppression.insert(id, suppressed);
+        }
         self.source_mapping.insert(source, id);
     }
 
     pub(crate) fn replace_retained_box(&mut self, id: LayoutBoxId, mut replacement: LayoutBox<N>) {
+        self.display_suppression.remove(&id);
         let previous = &mut self.boxes[id];
         if previous.kind == replacement.kind
             && previous.inline_layout.is_some()
@@ -1416,6 +1425,8 @@ where
             ids.retain(|id| live.contains_key(*id));
             !ids.is_empty()
         });
+        self.display_suppression
+            .retain(|id, _| live.contains_key(*id));
         self.compact_cache_slots();
         self.numeric_layout_touched_marks.clear();
         self.numeric_layout_touched_marks

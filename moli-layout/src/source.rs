@@ -1064,6 +1064,11 @@ where
         node: N,
     ) -> Result<Option<ResolvedLayoutElementStyles>, LayoutError>;
 
+    /// Request the suppressed source roots of the completed construction.
+    fn records_display_suppression(&self) -> bool {
+        false
+    }
+
     /// Check a principal's style before selecting a retained relayout boundary.
     fn can_reuse_element_style(&mut self, _node: N, _previous: &ResolvedLayoutStyle) -> bool {
         false

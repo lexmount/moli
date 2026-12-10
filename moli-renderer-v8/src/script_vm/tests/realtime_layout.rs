@@ -306,6 +306,71 @@ fn realtime_html_attribute_changes_reuse_native_inputs_and_respect_css_selectors
 }
 
 #[test]
+fn realtime_hidden_style_reads_keep_the_screen_layout_current() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>",
+        "#panel{display:none}#visible{width:60px}#child{color:rgb(1,2,3)}",
+        "#scope[data-update] #child{width:90px;color:rgb(12,34,56)}",
+        "body:has(#sibling.wider) #visible{width:110px}",
+        "</style><main id=scope><div id=visible></div><section id=panel>",
+        "<div><div id=child>Hidden</div><span id=sibling>Sibling</span></div>",
+        "</section></main><svg width=20 height=20><rect width=10 height=10/></svg>",
+    ));
+    assert_eq!(vm.eval("String(visible.offsetWidth)").unwrap(), "60");
+    let builds = vm.layout_pass_observability_for_test().1;
+    for (mutation, color) in [
+        ("scope.setAttribute('data-update','')", "rgb(12, 34, 56)"),
+        ("scope.removeAttribute('data-update')", "rgb(1, 2, 3)"),
+        ("scope.setAttribute('data-update','')", "rgb(12, 34, 56)"),
+    ] {
+        assert_eq!(
+            vm.eval(&format!(
+                "{mutation};String([getComputedStyle(child).color,visible.offsetWidth])"
+            ))
+            .unwrap(),
+            format!("{color},60")
+        );
+        assert_eq!(vm.layout_pass_observability_for_test().1, builds);
+    }
+    assert_eq!(
+        vm.eval(
+            "sibling.className='wider';getComputedStyle(sibling).color;String(visible.offsetWidth)"
+        )
+        .unwrap(),
+        "110"
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds + 1);
+    assert_eq!(
+        vm.eval("panel.style.display='block';String(child.offsetWidth)")
+            .unwrap(),
+        "90"
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds + 2);
+}
+
+#[test]
+fn realtime_hidden_svg_definitions_can_update_visible_instances() {
+    let mut vm = realtime_vm(
+        r##"<!doctype html>
+        <style>.wide{width:35px}</style>
+        <div style="display:none">
+          <svg><rect id="sourceRect" width="10" height="10"/></svg>
+        </div>
+        <svg width="100" height="25"><use id="instance" href="#sourceRect"/></svg>"##,
+    );
+    assert_eq!(vm.eval("String(instance.getBBox().width)").unwrap(), "10");
+    assert_eq!(
+        vm.eval(
+            r#"sourceRect.setAttribute('class','wide');
+               getComputedStyle(sourceRect).width;
+               String(instance.getBBox().width)"#
+        )
+        .unwrap(),
+        "35"
+    );
+}
+
+#[test]
 fn retained_layout_world_belongs_to_realtime_screen_publication() {
     for mode in [
         LayoutPolicy::Mock,

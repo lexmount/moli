@@ -1,7 +1,11 @@
 pub(crate) use moli_css_parse::ensure_stylo_browser_compat_prefs;
 #[cfg(test)]
 use std::sync::Arc as StdArc;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use crate::{document_runtime::DomHandle, dom::native::DomHost};
 use dom::ElementState as StyloElementState;
@@ -365,6 +369,16 @@ impl MoliStyleEngine {
             world.document_state.publish_screen_styles(coverage);
             self.dom_adapter
                 .consume_restyle_damage(document, world.document_state.consume_screen_style_work());
+        }
+    }
+
+    pub(crate) fn publish_screen_suppression(
+        &self,
+        document: DomHandle,
+        suppressed: HashSet<DomHandle>,
+    ) {
+        if let Some(world) = self.document_worlds.active_world(document) {
+            world.document_state.publish_screen_suppression(suppressed);
         }
     }
 

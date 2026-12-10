@@ -551,6 +551,21 @@ where
         let (mut style, before, after) = styles.into_parts();
         self.record_viewport_body_candidate(node, &semantics, &style);
         let participation = BoxParticipation::classify(&semantics, &style);
+        if matches!(participation, BoxParticipation::Suppressed)
+            && style.display() == LayoutDisplay::None
+            && stream.listbox_children.is_none()
+            && semantics.namespace == crate::LayoutNamespace::Html
+            && semantics.category == LayoutElementCategory::Generic
+            && !semantics.is_replaced()
+            && !semantics.is_html_element("body")
+            && self.styles.records_display_suppression()
+        {
+            world
+                .display_suppression
+                .entry(stream.parent)
+                .or_default()
+                .push(node);
+        }
         let fallback = self.prepare_image_fallback(node, &mut semantics, &mut style)?;
         style.apply_principal_box_semantics(&semantics);
         if listbox_scope.is_some()
@@ -856,6 +871,9 @@ where
         after: Option<ResolvedLayoutPseudoStyle>,
         children: &mut ChildBoxes,
     ) -> Result<(), LayoutError> {
+        if matches!(stream.inherited, InheritedStyle::Principal) {
+            world.display_suppression.remove(&stream.parent);
+        }
         if let Some((_, category)) = stream.listbox_children {
             match category {
                 LayoutElementCategory::FormControl(LayoutFormControlKind::Option) => {

@@ -103,6 +103,7 @@ pub(crate) struct ScreenRestyleTargets {
 pub(crate) struct ScreenStyleCoverage {
     context_generation: Option<u64>,
     pub(crate) lazy_pseudo_owners: HashSet<DomHandle>,
+    pub(crate) suppressed_subtrees: HashSet<DomHandle>,
 }
 
 pub(super) struct StyleDocumentState {
@@ -290,7 +291,7 @@ impl StyleDocumentState {
         &self,
         handle: DomHandle,
         has_previous_style: bool,
-        compare: impl FnOnce() -> Option<ServoRestyleDamage>,
+        compare: impl FnOnce(Option<&HashSet<DomHandle>>) -> Option<ServoRestyleDamage>,
     ) -> ServoRestyleDamage {
         let mut change = self.screen_style_invalidation.borrow_mut();
         if (!has_previous_style && matches!(*change, ScreenStyleInvalidation::Clean))
@@ -299,7 +300,13 @@ impl StyleDocumentState {
             return ServoRestyleDamage::empty();
         }
 
-        let Some(observed) = compare() else {
+        let coverage = self.screen_style_coverage.borrow();
+        let suppressed = coverage
+            .as_ref()
+            .filter(|_| !matches!(*change, ScreenStyleInvalidation::Full))
+            .map(|coverage| &coverage.suppressed_subtrees)
+            .filter(|roots| !roots.is_empty());
+        let Some(observed) = compare(suppressed) else {
             *change = ScreenStyleInvalidation::Full;
             return ServoRestyleDamage::empty();
         };
@@ -402,6 +409,12 @@ impl StyleDocumentState {
         *self.screen_style_coverage.borrow_mut() = Some(coverage);
     }
 
+    pub(super) fn publish_screen_suppression(&self, suppressed: HashSet<DomHandle>) {
+        if let Some(coverage) = self.screen_style_coverage.borrow_mut().as_mut() {
+            coverage.suppressed_subtrees = suppressed;
+        }
+    }
+
     pub(super) fn retire_screen_style_publication(&self) {
         self.screen_style_coverage.take();
         self.consume_screen_style_work();
@@ -417,6 +430,13 @@ impl StyleDocumentState {
             .borrow()
             .as_ref()
             .is_some_and(|coverage| coverage.lazy_pseudo_owners.contains(&handle))
+    }
+
+    pub(super) fn screen_suppresses_subtree(&self, handle: DomHandle) -> bool {
+        self.screen_style_coverage
+            .borrow()
+            .as_ref()
+            .is_some_and(|coverage| coverage.suppressed_subtrees.contains(&handle))
     }
 
     #[cfg(test)]
