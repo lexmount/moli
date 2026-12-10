@@ -6022,6 +6022,36 @@ fn form_top_and_parent_targets_queue_plain_top_level_navigation() {
     }
 }
 #[test]
+fn live_form_collection_lists_a_custom_control_after_upgrade() {
+    let mut vm = new_storage_html_test_vm("https://form-collection-upgrade.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.body.appendChild(document.createElement('form'));
+  form.innerHTML = '<listed-probe id="probe"></listed-probe>';
+  const control = form.firstElementChild;
+  const elements = form.elements;
+  const read = () => [elements.length, elements.namedItem('probe') === control];
+  const before = read();
+  let during;
+  customElements.define('listed-probe', class extends HTMLElement {
+    static formAssociated = true;
+    constructor() {
+      super();
+      during = read();
+      this.attachInternals();
+    }
+  });
+  return JSON.stringify([before, during, read(), form.elements === elements]);
+})()
+"#,
+        )
+        .expect("live form collection should reflect custom element upgrade");
+    assert_eq!(result, "[[0,false],[0,false],[1,true],true]");
+}
+
+#[test]
 fn form_elements_collection_exposes_named_item() {
     let mut vm = new_storage_test_vm("https://form-elements-named-item.test/");
 
