@@ -857,7 +857,12 @@ fn record_screen_restyle<E: TElement>(
             if !element.as_node().is_in_document() {
                 return Some(ServoRestyleDamage::empty());
             }
-            if child_hint.will_recascade_subtree()
+            // Text is laid out with its parent's refreshed style. Only
+            // element descendants need to recascade their own styles.
+            if (child_hint.will_recascade_subtree()
+                && element
+                    .traversal_children()
+                    .any(|child| child.as_element().is_some()))
                 || old_primary.zip(new_primary).is_some_and(|(old, new)| {
                     // Opacity-zero ancestry still propagates in Stylo. It is
                     // represented by the ancestor effect in the paint tree.

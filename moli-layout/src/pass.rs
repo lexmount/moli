@@ -617,6 +617,12 @@ where
         Ok(next)
     }
 
+    /// A successful scoped relayout preserves outside sizes and excludes
+    /// query containers from the scope itself.
+    pub fn preserves_query_container_sizes(&self) -> bool {
+        self.numeric_metrics.relayout_root.is_some()
+    }
+
     /// Untransformed content-box dimensions on the queryable physical axes.
     pub fn query_container_sizes(&self) -> impl Iterator<Item = (N, [Option<f32>; 2])> + '_ {
         let world = &self.prepared.world;
@@ -888,7 +894,14 @@ where
             world.inline_numeric_reuse = Some(Box::new(crate::inline::InlineNumericReuse::new()));
         }
     }
-    world.validate_invariants()?;
+    if matches!(plan, NumericLayoutPlan::Document(_))
+        || !world
+            .numeric_tree
+            .as_ref()
+            .is_some_and(|tree| tree.covers(world.len()))
+    {
+        world.validate_invariants()?;
+    }
     let mode = match plan {
         NumericLayoutPlan::Document(mode) => mode,
         NumericLayoutPlan::Subtree(scope) => {
@@ -915,9 +928,7 @@ where
     let root_inline_position = root_box.inline_static_position;
     let phase = Instant::now();
     let reused_inline_contexts =
-        crate::inline::prepare_inline_contexts_for_boxes(world, services, true, |id| {
-            scope.members.contains(&id)
-        });
+        crate::inline::prepare_inline_contexts_for_boxes(world, services, true, Some(root));
     // The local inline preparation does not revisit the outside context
     // that owns an explicitly positioned root.
     world.boxes[root].inline_context_owner = root_inline_owner;

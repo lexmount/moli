@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, fmt::Debug, hash::Hash};
+use std::{
+    collections::{HashMap, VecDeque},
+    fmt::Debug,
+    hash::Hash,
+};
 
 use crate::{
     LayoutBoxId, LayoutDisplay, LayoutOutputBoxId, LayoutPoint, LayoutRect, LayoutSize,
@@ -32,8 +36,56 @@ pub(crate) struct OverflowProjection {
     scrollable_overflow: Vec<LayoutRect>,
     parents: Vec<Option<LayoutOutputBoxId>>,
     children: Vec<Vec<LayoutOutputBoxId>>,
+    // Wide parents keep a binary union of their child contributions after
+    // their first retained refresh. Replacing an extreme can then shrink
+    // overflow without visiting the other siblings.
+    child_bounds: HashMap<usize, Vec<OverflowBounds>>,
     affected: Vec<bool>,
     remaining_affected_children: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct OverflowBounds {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl OverflowBounds {
+    const EMPTY: Self = Self {
+        left: f32::INFINITY,
+        top: f32::INFINITY,
+        right: f32::NEG_INFINITY,
+        bottom: f32::NEG_INFINITY,
+    };
+
+    fn from_rect(rect: LayoutRect) -> Self {
+        Self {
+            left: rect.x,
+            top: rect.y,
+            right: rect.right(),
+            bottom: rect.bottom(),
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
+    fn rect(self) -> LayoutRect {
+        LayoutRect::new(
+            self.left,
+            self.top,
+            (self.right - self.left).max(0.0),
+            (self.bottom - self.top).max(0.0),
+        )
+    }
 }
 
 impl OverflowProjection {
@@ -66,6 +118,7 @@ impl OverflowProjection {
             geometries,
             parents,
             children,
+            child_bounds: HashMap::new(),
             affected: vec![false; count],
             remaining_affected_children: vec![0; count],
         };
@@ -109,7 +162,11 @@ impl OverflowProjection {
         assert_eq!(self.geometries.len(), world.boxes.len());
         let mut affected = Vec::new();
         for touched in touched.iter().copied() {
-            let mut current = Some(world.output_id(touched));
+            let id = world.output_id(touched);
+            // A parent's own padding, direction or clipping can change
+            // contributions from children that were never laid out again.
+            self.child_bounds.remove(&id.index());
+            let mut current = Some(id);
             while let Some(id) = current {
                 let index = id.index();
                 if std::mem::replace(&mut self.affected[index], true) {
@@ -128,10 +185,9 @@ impl OverflowProjection {
             let geometry = project_box(world, viewport, world.boxes.id_at(index));
             self.geometries[index] = geometry;
             self.scrollable_overflow[index] = geometry.local_overflow;
-            self.remaining_affected_children[index] = self.children[index]
-                .iter()
-                .filter(|child| self.affected[child.index()])
-                .count();
+            if let Some(parent) = self.parents[index] {
+                self.remaining_affected_children[parent.index()] += 1;
+            }
         }
 
         let mut ready = affected
@@ -142,13 +198,11 @@ impl OverflowProjection {
         let mut resolved = 0usize;
         while let Some(id) = ready.pop_front() {
             let index = id.index();
-            self.resolve_one(world, index);
+            self.resolve_one(world, index, true);
             resolved = resolved.saturating_add(1);
             if let Some(parent) = self.parents[index] {
                 let parent_index = parent.index();
-                if !self.affected[parent_index] {
-                    continue;
-                }
+                self.update_child_bounds(world, parent_index, id);
                 let remaining = &mut self.remaining_affected_children[parent_index];
                 *remaining = remaining
                     .checked_sub(1)
@@ -185,7 +239,7 @@ impl OverflowProjection {
         let mut resolved = 0usize;
         while let Some(id) = ready.pop_front() {
             let index = id.index();
-            self.resolve_one(world, index);
+            self.resolve_one(world, index, false);
             resolved = resolved.saturating_add(1);
             if let Some(parent) = self.parents[index] {
                 let remaining = &mut remaining_children[parent.index()];
@@ -204,17 +258,78 @@ impl OverflowProjection {
         );
     }
 
-    fn resolve_one<N>(&mut self, world: &LayoutWorld<N>, index: usize)
+    fn resolve_one<N>(&mut self, world: &LayoutWorld<N>, index: usize, retain_child_bounds: bool)
     where
         N: Copy + Debug + Eq + Hash,
     {
-        let mut overflow = self.geometries[index].local_overflow;
-        for child in self.children[index].iter().copied() {
-            if let Some(contribution) = self.child_contribution(world, index, child.index()) {
-                overflow = overflow.union(contribution);
+        const WIDE_PARENT_CHILDREN: usize = 64;
+
+        let children = &self.children[index];
+        let descendent_bounds = if let Some(bounds) = self.child_bounds.get(&index) {
+            bounds[1]
+        } else if retain_child_bounds && children.len() >= WIDE_PARENT_CHILDREN {
+            let count = children.len();
+            let mut bounds = vec![OverflowBounds::EMPTY; 2 * count];
+            for (bound, &child) in bounds[count..].iter_mut().zip(children) {
+                *bound = self.child_bounds_for(world, index, child);
             }
+            for node in (1..count).rev() {
+                bounds[node] = bounds[node * 2].union(bounds[node * 2 + 1]);
+            }
+            let union = bounds[1];
+            self.child_bounds.insert(index, bounds);
+            union
+        } else {
+            children
+                .iter()
+                .fold(OverflowBounds::EMPTY, |bounds, &child| {
+                    bounds.union(self.child_bounds_for(world, index, child))
+                })
+        };
+        let local = OverflowBounds::from_rect(self.geometries[index].local_overflow);
+        self.scrollable_overflow[index] = local.union(descendent_bounds).rect();
+    }
+
+    fn update_child_bounds<N>(
+        &mut self,
+        world: &LayoutWorld<N>,
+        index: usize,
+        child: LayoutOutputBoxId,
+    ) where
+        N: Copy + Debug + Eq + Hash,
+    {
+        if !self.child_bounds.contains_key(&index) {
+            return;
         }
-        self.scrollable_overflow[index] = overflow;
+        let children = &self.children[index];
+        let position = children
+            .binary_search_by_key(&child.index(), |id| id.index())
+            .expect("overflow parent owns the child");
+        let updated = self.child_bounds_for(world, index, child);
+        let bounds = self
+            .child_bounds
+            .get_mut(&index)
+            .expect("retained child bounds");
+        let mut node = children.len() + position;
+        bounds[node] = updated;
+        while node > 1 {
+            node /= 2;
+            let union = bounds[node * 2].union(bounds[node * 2 + 1]);
+            bounds[node] = union;
+        }
+    }
+
+    fn child_bounds_for<N>(
+        &self,
+        world: &LayoutWorld<N>,
+        parent: usize,
+        child: LayoutOutputBoxId,
+    ) -> OverflowBounds
+    where
+        N: Copy + Debug + Eq + Hash,
+    {
+        self.child_contribution(world, parent, child.index())
+            .map_or(OverflowBounds::EMPTY, OverflowBounds::from_rect)
     }
 
     fn child_contribution<N>(

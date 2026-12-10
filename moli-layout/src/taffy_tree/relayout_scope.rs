@@ -65,12 +65,14 @@ impl<N> BoundarySnapshot<N> {
 #[derive(Debug)]
 pub(crate) struct BoundarySnapshots<N> {
     measurements: HashMap<LayoutBoxId, BoundarySnapshot<N>>,
+    pending: Vec<LayoutBoxId>,
 }
 
 impl<N> Default for BoundarySnapshots<N> {
     fn default() -> Self {
         Self {
             measurements: HashMap::new(),
+            pending: Vec::new(),
         }
     }
 }
@@ -90,6 +92,12 @@ impl<N: Copy + Debug + Eq + Hash> BoundarySnapshots<N> {
 
     pub(crate) fn clear(&mut self) {
         self.measurements.clear();
+        self.pending.clear();
+    }
+
+    fn record(&mut self, id: LayoutBoxId, snapshot: BoundarySnapshot<N>) {
+        self.measurements.insert(id, snapshot);
+        self.pending.push(id);
     }
 
     pub(crate) fn retain(&mut self, live: impl Fn(LayoutBoxId) -> bool) {
@@ -119,19 +127,20 @@ impl<N: Copy + Debug + Eq + Hash> BoundarySnapshots<N> {
         source: &impl LayoutSource<NodeId = N>,
         boxes: &LayoutBoxes<N>,
     ) {
-        self.measurements.retain(|&id, snapshot| {
-            let Some(parent) = boxes[id].source.and_then(|node| source.flat_parent(node)) else {
-                return false;
+        for id in self.pending.drain(..) {
+            let Some(snapshot) = self.measurements.get_mut(&id) else {
+                continue;
             };
-            if snapshot
-                .source_parent
-                .is_some_and(|previous| previous != parent)
+            if let Some(parent) = boxes
+                .get(id)
+                .and_then(|item| item.source)
+                .and_then(|node| source.flat_parent(node))
             {
-                return false;
+                snapshot.source_parent = Some(parent);
+            } else {
+                self.measurements.remove(&id);
             }
-            snapshot.source_parent = Some(parent);
-            true
-        });
+        }
     }
 }
 
@@ -186,6 +195,7 @@ pub(crate) struct RelayoutScope<N> {
     snapshot: BoundarySnapshot<N>,
     parent: Option<LayoutBoxId>,
     containing_block: Option<LayoutBoxId>,
+    previous_static_sources: std::sync::Arc<[PositionedStaticSource]>,
     placeholders: PlaceholderLayouts,
     probe_style: Option<Box<ResolvedLayoutStyle>>,
 }
@@ -454,40 +464,52 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         };
         for &id in &members {
             validate_scope_member(&world.boxes[id])?;
-        }
-        validate_numeric_dependencies(world, root, &members)?;
-        // A structural refresh can retire the probes before numeric layout.
-        // Their child and container keep stable handles across a rebuild.
-        let mut placeholders = PlaceholderLayouts::new();
-        for &source in &tree.positioned_static_sources {
-            match source {
-                PositionedStaticSource::BlockPlaceholder {
-                    child,
-                    placeholder,
-                    container,
-                } if (child == root || !members.contains(&child))
-                    && !members.contains(&container) =>
-                {
-                    let probe = &world.boxes[placeholder];
-                    placeholders.insert(
-                        (child, container),
-                        (probe.unrounded_layout, probe.final_layout),
-                    );
-                }
-                PositionedStaticSource::FlexContainer { child, container }
-                    if !members.contains(&child) && !members.contains(&container) => {}
-                _ => return Err(RelayoutRejection::OpenDependencies),
+            if tree.static_position_dependents.contains(&id) {
+                return Err(RelayoutRejection::OpenDependencies);
             }
         }
+        validate_numeric_dependencies(world, root, &members)?;
         Ok(Self {
             root,
             members,
             snapshot: snapshot.clone(),
             parent: world.boxes[root].layout_parent,
             containing_block: world.boxes[root].positioned_containing_block,
-            placeholders,
+            previous_static_sources: tree.positioned_static_sources.clone(),
+            placeholders: PlaceholderLayouts::new(),
             probe_style,
         })
+    }
+
+    pub(crate) fn capture_static_placeholders_if_topology_changed(
+        &mut self,
+        world: &LayoutWorld<N>,
+    ) {
+        if world
+            .numeric_tree
+            .as_ref()
+            .is_some_and(|tree| tree.covers(world.boxes.len()))
+        {
+            return;
+        }
+        // After rebuilding the numeric links, match probes by their child
+        // and formatting container. Capture the old geometry before pruning.
+        self.placeholders
+            .extend(self.previous_static_sources.iter().filter_map(|source| {
+                let PositionedStaticSource::BlockPlaceholder {
+                    child,
+                    placeholder,
+                    container,
+                } = *source
+                else {
+                    return None;
+                };
+                let probe = world.boxes.get(placeholder)?;
+                Some((
+                    (child, container),
+                    (probe.unrounded_layout, probe.final_layout),
+                ))
+            }));
     }
 
     pub(crate) fn measure(
@@ -572,8 +594,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             // A document retry recomputes block static-position probes.
             let can_reuse_outside = !graph_rebuilt
                 && world.numeric_tree.as_ref().is_some_and(|tree| {
-                    tree.overflow.is_some()
-                        && tree.positioned_static_placeholders().next().is_none()
+                    tree.overflow.is_some() && tree.static_placeholder_count() == 0
                 })
                 && !world.boxes.values().any(|item| {
                     item.style.is_floated() || !item.style.uses_horizontal_writing_mode()
@@ -603,7 +624,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             // Future document solves must see the positioned child's new overflow.
             let mut parent = self.parent;
             while let Some(id) = parent {
-                world.clear_layout_caches(id);
+                world.invalidate_layout_output(id);
                 parent = world.boxes[id].layout_parent;
             }
             world.viewport_layout.cache.clear();
@@ -801,8 +822,7 @@ pub(super) fn observe_positioning<N: Copy + Debug + Eq + Hash>(
                 .relayout_boundaries
                 .as_mut()
                 .expect("boundary tracking is enabled")
-                .measurements
-                .insert(
+                .record(
                     id,
                     BoundarySnapshot {
                         kind: BoundaryKind::IndependentPositioned,
@@ -847,7 +867,7 @@ fn record_in_flow_layout<N: Copy + Debug + Eq + Hash>(
         && output.size.width.is_finite()
         && output.size.height.is_finite()
     {
-        layouts.measurements.insert(
+        layouts.record(
             id,
             BoundarySnapshot {
                 kind: BoundaryKind::FixedSizeInFlow,
