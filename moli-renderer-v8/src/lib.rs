@@ -378,10 +378,7 @@ pub use runtime::{
     RendererViewportPointerInput, RendererViewportSubscription, RendererViewportWheelInput,
     RendererViewportWheelPhase,
 };
-pub use service_worker_runtime::{
-    ServiceWorkerResourceStore, SharedServiceWorkerResourceStore,
-    new_shared_service_worker_resource_store,
-};
+pub use service_worker_runtime::ServiceWorkerResourceStore;
 pub use shared_worker_runtime::RendererSharedWorkerRuntimeDiagnostics;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use types::SubresourceAuthCredentials;

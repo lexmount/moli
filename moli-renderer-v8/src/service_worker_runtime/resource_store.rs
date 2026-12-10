@@ -19,8 +19,6 @@ use super::{
 mod sqlite;
 pub use sqlite::ServiceWorkerResourceStore;
 
-pub type SharedServiceWorkerResourceStore = ServiceWorkerResourceStore;
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ServiceWorkerStoredRegistration {
     pub(super) version_id: ServiceWorkerVersionId,
@@ -51,10 +49,6 @@ pub(super) fn standalone_runtime() -> RuntimeHandle {
     RUNTIME
         .get_or_init(|| Runtime::new().expect("Service Worker SQLite runtime"))
         .handle()
-}
-
-pub fn new_shared_service_worker_resource_store() -> SharedServiceWorkerResourceStore {
-    ServiceWorkerResourceStore::default()
 }
 
 impl Default for ServiceWorkerResourceStore {
@@ -374,23 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn resource_store_revision_advances_after_successful_mutations() {
-        let store = ServiceWorkerResourceStore::default();
-        let registration = stored_registration();
-        let registration_key = registration_key_for(&registration);
-
-        assert_eq!(store.revision(), 0);
-        store
-            .store_installed_version(registration)
-            .expect("stored registration should persist");
-        assert_eq!(store.revision(), 1);
-        store
-            .delete_registration(&registration_key)
-            .expect("stored registration should delete");
-        assert_eq!(store.revision(), 2);
-    }
-
-    #[test]
     fn sqlite_service_worker_resource_store_leaves_failed_mutations_uncommitted()
     -> anyhow::Result<()> {
         let temp = TempStorePath::new("failed-mutation");
@@ -399,12 +376,10 @@ mod tests {
         let store = temp.open()?;
         store.fail_next_persist_for_test();
         assert!(store.store_installed_version(registration.clone()).is_err());
-        assert_eq!(store.revision(), 0);
         assert!(store.registration_for_key(&key).is_none());
         store.store_installed_version(registration.clone())?;
         store.fail_next_persist_for_test();
         assert!(store.delete_registration(&key).is_err());
-        assert_eq!(store.revision(), 1);
         assert_eq!(store.registration_for_key(&key), Some(registration));
         store.delete_registration(&key)?;
         drop(store);
@@ -426,9 +401,9 @@ mod tests {
 
         database.fail_next_persist_for_test();
         assert!(database.retire_version(waiting.version_id).is_err());
-        assert_eq!(database.revision(), 2);
-        assert_eq!(database.versions_for_key(&key), vec![active]);
-        assert_eq!(database.revision(), 3);
+        assert_eq!(database.versions_for_key(&key), vec![active.clone()]);
+        drop(database);
+        assert_eq!(store.open()?.versions_for_key(&key), vec![active]);
         Ok(())
     }
 

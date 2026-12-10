@@ -83,10 +83,7 @@ pub(crate) use registration::{
     ServiceWorkerUpdateViaCache,
 };
 pub(crate) use resource_store::InstalledScript;
-pub use resource_store::{
-    ServiceWorkerResourceStore, SharedServiceWorkerResourceStore,
-    new_shared_service_worker_resource_store,
-};
+pub use resource_store::ServiceWorkerResourceStore;
 pub(crate) use run_owner::ServiceWorkerRunOwner;
 pub(crate) use service::{
     ServiceWorkerRuntimeService,

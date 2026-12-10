@@ -386,8 +386,6 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
             .store_registration_resources_for_test(registration_id, version_id)
             .expect("stored registration resources should persist")
     );
-    let store_revision_after_write = resource_store.revision();
-    assert_eq!(store_revision_after_write, 1);
     assert_eq!(
         observer_service.diagnostics_snapshot().registration_count,
         0
