@@ -545,14 +545,27 @@ where
     }
 
     /// Part of the one rendered space of a collapsed whitespace run, measured
-    /// across that space, that `utf16_range` meets. Every character of the run
-    /// is that space, and a caret past its first character sits after it.
+    /// across that space, that `utf16_range` meets.
+    ///
+    /// Like Blink, the run's first character maps to the rendered space and
+    /// the remaining characters map to a zero-width region after it: a
+    /// selection that covers the first character includes the whole space,
+    /// while a selection entirely past it collapses onto the space's end
+    /// edge. A caret past the first character sits after the space.
     fn collapsed_space_part(
         run: &Range<usize>,
         utf16_range: &Range<usize>,
     ) -> Option<(usize, usize)> {
         if !utf16_range.is_empty() {
-            return (run.start < utf16_range.end && utf16_range.start < run.end).then_some((0, 1));
+            return if run.start < utf16_range.end && utf16_range.start < run.end {
+                if utf16_range.start > run.start {
+                    Some((1, 1))
+                } else {
+                    Some((0, 1))
+                }
+            } else {
+                None
+            };
         }
         match utf16_range.start {
             point if point < run.start || point > run.end => None,

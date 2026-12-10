@@ -3079,7 +3079,6 @@ struct PendingWhitespace {
     style_box: LayoutBoxId,
     ancestors: Vec<LayoutBoxId>,
     sources: Vec<SourceOrigin>,
-    contains_segment_break: bool,
 }
 
 struct PendingCarriageReturn {
@@ -3089,14 +3088,10 @@ struct PendingCarriageReturn {
     origin: SourceOrigin,
 }
 
-/// End of the collapsible whitespace run continuing at `start`, and whether
-/// the run holds a segment break. A carriage return ending the text is left
-/// out: it may pair with a line feed in the next text node.
-fn collapsible_whitespace_run(
-    text: &str,
-    start: usize,
-    mode: InlineWhiteSpaceCollapse,
-) -> (usize, bool) {
+/// End of the collapsible whitespace run continuing at `start`. A carriage
+/// return ending the text is left out: it may pair with a line feed in the
+/// next text node.
+fn collapsible_whitespace_run(text: &str, start: usize, mode: InlineWhiteSpaceCollapse) -> usize {
     let bytes = text.as_bytes();
     let collapse_segment_breaks = mode == InlineWhiteSpaceCollapse::Collapse;
     let mut end = start;
@@ -3109,11 +3104,7 @@ fn collapsible_whitespace_run(
         }
         end += 1;
     }
-    let segment_break = collapse_segment_breaks
-        && bytes[start..end]
-            .iter()
-            .any(|byte| byte.is_ascii_whitespace());
-    (end, segment_break)
+    end
 }
 
 /// Keeps text/control/object order even when several objects share a byte
@@ -3220,13 +3211,12 @@ impl InlineNormalizer {
             // the next text node.
             let trailing_carriage_return = source_char == '\r' && byte_end == text.len();
             if !trailing_carriage_return
-                && let TextCharacter::Collapsible { .. } =
-                    classify_text_character(source_char, mode)
+                && let TextCharacter::Collapsible = classify_text_character(source_char, mode)
             {
                 // A whitespace run collapses into one space and keeps the
                 // transform state at a word start, so it is queued as one
                 // source instead of one source per character.
-                let (run_end, segment_break) = collapsible_whitespace_run(text, byte_end, mode);
+                let run_end = collapsible_whitespace_run(text, byte_end, mode);
                 self.text_transform.reset();
                 self.queue_whitespace(
                     box_id,
@@ -3236,7 +3226,6 @@ impl InlineNormalizer {
                         byte_range: byte_offset..run_end,
                         utf16_range: utf16_start..utf16_start + (run_end - byte_offset),
                     }],
-                    segment_break,
                 );
                 utf16_offset = utf16_start + (run_end - byte_offset);
                 base = run_end;
@@ -3291,8 +3280,8 @@ impl InlineNormalizer {
         sources: Vec<SourceOrigin>,
     ) {
         match classify_text_character(character, mode) {
-            TextCharacter::Collapsible { segment_break } => {
-                self.queue_whitespace(style_box, ancestors, sources, segment_break);
+            TextCharacter::Collapsible => {
+                self.queue_whitespace(style_box, ancestors, sources);
             }
             TextCharacter::ForcedBreak { preserve_pending } => {
                 if preserve_pending {
@@ -3333,7 +3322,6 @@ impl InlineNormalizer {
         style_box: LayoutBoxId,
         ancestors: &[LayoutBoxId],
         sources: Vec<SourceOrigin>,
-        segment_break: bool,
     ) {
         let pending = self.pending.get_or_insert_with(|| PendingWhitespace {
             output_index: self.text.len(),
@@ -3344,10 +3332,8 @@ impl InlineNormalizer {
             style_box,
             ancestors: ancestors.to_vec(),
             sources: Vec::new(),
-            contains_segment_break: false,
         });
         pending.sources.extend(sources);
-        pending.contains_segment_break |= segment_break;
     }
 
     fn flush_pending(&mut self) {

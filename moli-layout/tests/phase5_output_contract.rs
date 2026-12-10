@@ -2940,10 +2940,16 @@ fn collapsed_whitespace_run_shares_the_geometry_of_its_single_space() {
 
     let space = rects(&single_render, 2..3);
     assert_eq!(space.len(), 1);
-    // A range meeting the run covers its space.
+    // Like Blink, the run's first character is the rendered space and the
+    // rest of the run is a zero-width region after it: a selection covering
+    // the first character includes the whole space, and a selection entirely
+    // past it is zero-width at the space's end edge.
     assert_rects(&rects(&output, 2..7), &space);
-    assert_rects(&rects(&output, 3..5), &space);
-    assert_rects(&rects(&output, 4..8), &rects(&single_render, 2..4));
+    assert_rects(&rects(&output, 3..5), &rects(&single_render, 3..3));
+    assert_rects(&rects(&output, 3..7), &rects(&single_render, 3..3));
+    // The tail's zero-width rect merges with the c rect, so a selection
+    // crossing both renders as c alone.
+    assert_rects(&rects(&output, 4..8), &rects(&single_render, 3..4));
     // A caret sits before the first character of the run and after its last.
     assert_rects(&rects(&output, 2..2), &rects(&single_render, 2..2));
     for offset in [3, 4, 5, 6, 7] {
