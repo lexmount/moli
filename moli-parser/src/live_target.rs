@@ -3395,7 +3395,9 @@ impl ParserStreamHtmlTreeSinkTarget {
         parser_flags: ParserElementFlags,
         script_nonceable: Option<bool>,
     ) -> ParseHandle {
-        if has_null_custom_element_registry_attribute {
+        if has_null_custom_element_registry_attribute
+            && token_namespace == "http://www.w3.org/1999/xhtml"
+        {
             self.pending_null_custom_element_registry_elements
                 .push(node_id);
         }

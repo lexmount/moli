@@ -2438,3 +2438,39 @@ fn child_document_write_constructs_predefined_custom_elements_without_a_body() {
         assert_eq!(result[method], expected, "document.{method}");
     }
 }
+
+#[test]
+fn parser_registry_marker_survives_adoption_and_import_until_initialization() {
+    let mut vm = new_storage_html_test_vm("https://registry-marker-adoption.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const container = document.createElement('div');
+  container.setHTMLUnsafe('<div customelementregistry><span customelementregistry></span></div>');
+  const root = container.firstElementChild;
+  const nodes = [root, root.firstElementChild];
+  const haveRegistry = registry => nodes.every(node => node.customElementRegistry === registry);
+  const observed = [haveRegistry(null)];
+
+  const detached = document.implementation.createHTMLDocument();
+  root.removeAttribute('customelementregistry');
+  const clone = root.cloneNode(true);
+  const imported = document.importNode(root, { customElementRegistry: customElements });
+  document.adoptNode(detached.adoptNode(clone));
+  observed.push(clone.customElementRegistry === null, imported.customElementRegistry === null);
+  document.adoptNode(detached.adoptNode(root));
+  observed.push(haveRegistry(null));
+  customElements.initialize(root);
+  observed.push(haveRegistry(customElements));
+  detached.adoptNode(root);
+  observed.push(haveRegistry(null));
+  document.adoptNode(root);
+  observed.push(haveRegistry(customElements));
+  return JSON.stringify(observed);
+})()
+"#,
+        )
+        .expect("registry marker adoption and import should be observable");
+    assert_eq!(result, "[true,true,true,true,true,true,true]");
+}

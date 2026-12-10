@@ -56,6 +56,13 @@ pub(crate) fn apply_parser_created_null_registry_associations(
 ) {
     let host = unsafe { &mut *host_ptr };
     for &handle in handles {
+        if let Some(element) = host
+            .dom_host_mut()
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+        {
+            element.set_keep_custom_element_registry_null(true);
+        }
         if should_record_import_clone_registry_association(host.dom_host(), handle) {
             host.set_custom_element_registry_association(
                 handle,
