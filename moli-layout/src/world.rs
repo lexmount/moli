@@ -952,13 +952,17 @@ where
     }
 
     pub(crate) fn clear_layout_caches(&mut self, id: LayoutBoxId) {
-        if let Some(boundaries) = &mut self.relayout_boundaries {
-            boundaries.remove(id);
-        }
         if let Some(tree) = &mut self.numeric_tree
             && tree.overflow.is_some()
         {
             tree.overflow_dirty.insert(id);
+        }
+        self.invalidate_layout_output(id);
+    }
+
+    pub(crate) fn invalidate_layout_output(&mut self, id: LayoutBoxId) {
+        if let Some(boundaries) = &mut self.relayout_boundaries {
+            boundaries.remove(id);
         }
         self.note_retained_cache_access(id, false);
         let layout_box = &mut self.boxes[id];
@@ -1346,9 +1350,16 @@ where
     pub(crate) fn boxes_in_tree_order(
         &self,
     ) -> impl Iterator<Item = (LayoutBoxId, &LayoutBox<N>, usize)> + '_ {
+        self.boxes_in_subtree_order(&self.root)
+    }
+
+    pub(crate) fn boxes_in_subtree_order<'a>(
+        &'a self,
+        root: &'a LayoutBoxId,
+    ) -> impl Iterator<Item = (LayoutBoxId, &'a LayoutBox<N>, usize)> + 'a {
         // Keep one iterator per level so a wide container doesn't copy all
         // of its children into a temporary stack.
-        let mut levels = vec![std::slice::from_ref(&self.root).iter()];
+        let mut levels = vec![std::slice::from_ref(root).iter()];
         std::iter::from_fn(move || {
             loop {
                 let depth = levels.len();

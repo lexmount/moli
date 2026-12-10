@@ -24,7 +24,7 @@ use taffy::{MaybeResolve as _, Point, Size};
 use crate::text_normalization::{TextCharacter, TextTransformState, classify_text_character};
 
 use crate::{
-    LayoutBoxId, LayoutBoxKind, LayoutWorld, PaintColor, PaintRect,
+    LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutWorld, PaintColor, PaintRect,
     style::{
         InlineDirection, InlineTextTransform, InlineUnicodeBidi, InlineVerticalAlign,
         InlineWhiteSpaceCollapse, LayoutInlineAlignment,
@@ -2423,14 +2423,14 @@ pub(crate) fn prepare_inline_contexts_with_retained_inputs<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
-    prepare_inline_contexts_for_boxes(world, services, retain_prepared, |_| true)
+    prepare_inline_contexts_for_boxes(world, services, retain_prepared, None)
 }
 
 pub(crate) fn prepare_inline_contexts_for_boxes<N>(
     world: &mut LayoutWorld<N>,
     services: &mut DocumentLayoutServices,
     retain_prepared: bool,
-    includes_box: impl Fn(LayoutBoxId) -> bool,
+    scope: Option<LayoutBoxId>,
 ) -> usize
 where
     N: Copy + Debug + Eq + Hash,
@@ -2447,26 +2447,27 @@ where
         .numeric_tree
         .as_ref()
         .is_some_and(|tree| tree.covers(world.boxes.len()));
-    for (id, layout_box) in world.boxes.keyed_mut() {
-        if !includes_box(id) {
-            continue;
-        }
+    let scoped_boxes = scope.map(|root| {
+        world
+            .boxes_in_subtree_order(&root)
+            .map(|(id, _, _)| id)
+            .collect::<Vec<_>>()
+    });
+    let reuse = &mut world.inline_numeric_reuse;
+    let mut reset = |id, layout_box: &mut LayoutBox<N>| {
         if layout_box
             .inline_layout
             .as_ref()
             .is_some_and(|context| context.repaint_brushes.is_some())
         {
-            if let Some(numeric) = &mut world.inline_numeric_reuse {
+            if let Some(numeric) = reuse {
                 numeric.discard_owner(id);
             }
             layout_box.inline_layout = None;
         }
         if retain_prepared {
             if let Some(context) = layout_box.inline_layout.as_mut() {
-                let preserve_numeric = world
-                    .inline_numeric_reuse
-                    .as_ref()
-                    .is_some_and(|reuse| reuse.contains(id));
+                let preserve_numeric = reuse.as_ref().is_some_and(|reuse| reuse.contains(id));
                 context.prepare_for_retention(preserve_numeric);
             }
         } else {
@@ -2477,14 +2478,26 @@ where
             layout_box.inline_flattened = false;
         }
         layout_box.inline_static_position = None;
+    };
+    if let Some(ids) = &scoped_boxes {
+        for &id in ids {
+            reset(id, &mut world.boxes[id]);
+        }
+    } else {
+        for (id, layout_box) in world.boxes.keyed_mut() {
+            reset(id, layout_box);
+        }
     }
 
-    let owners = world
-        .boxes_in_tree_order()
-        .filter_map(|(id, layout_box, _)| {
-            (includes_box(id) && layout_box.inline_formatting_context).then_some(id)
-        })
-        .collect::<Vec<_>>();
+    let owners = if let Some(mut ids) = scoped_boxes {
+        ids.retain(|&id| world.boxes[id].inline_formatting_context);
+        ids
+    } else {
+        world
+            .boxes_in_tree_order()
+            .filter_map(|(id, layout_box, _)| layout_box.inline_formatting_context.then_some(id))
+            .collect()
+    };
     let mut initialized = false;
     for owner in owners {
         // A normal inline descendant is already flattened into the ancestor's

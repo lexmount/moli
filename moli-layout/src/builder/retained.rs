@@ -250,6 +250,19 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                 .css_image_references
                 .retain(|image| !replaced_sources.contains(&image.source));
             world.css_image_references.append(&mut images);
+            if let Some(tree) = &world.numeric_tree
+                && tree.covers(world.boxes.len())
+            {
+                // Every change to the formatting links retires the numeric
+                // tree. When it survives, the previously reachable boxes
+                // and the numeric-only static position probes are still live.
+                let count = world.boxes.len()
+                    - tree.static_placeholder_count()
+                    - self.rebuilt_in_place.len();
+                let pruned = sources.len() - rebuilt_sources;
+                world.source_mapping = sources;
+                return Ok(Some((count, pruned, false)));
+            }
         } else {
             world.css_image_references = images;
         }
@@ -302,14 +315,7 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
         }
         let pruned_sources = sources.len() - rebuilt_sources;
         world.source_mapping = sources;
-        // A scoped refresh can keep the probes of an unchanged numeric tree.
-        // They are numeric children and do not appear in the formatting walk.
-        let probes = world
-            .numeric_tree
-            .as_ref()
-            .filter(|tree| replaced_sources.is_some() && tree.covers(world.boxes.len()))
-            .map_or(0, |tree| tree.positioned_static_placeholders().count());
-        if live_count + probes != world.boxes.len() {
+        if live_count != world.boxes.len() {
             let live = world
                 .boxes_in_tree_order()
                 .map(|(id, _, _)| (id, ()))
@@ -562,6 +568,7 @@ where
             return Ok(None);
         }
     }
+    scope.capture_static_placeholders_if_topology_changed(world);
     let retained = builder.retained.take().expect("scoped retained update");
     let Some((count, pruned, _)) = retained.finish(
         world,

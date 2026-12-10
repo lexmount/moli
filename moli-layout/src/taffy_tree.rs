@@ -1,4 +1,4 @@
-use std::{fmt::Debug, hash::Hash};
+use std::{collections::HashSet, fmt::Debug, hash::Hash, sync::Arc};
 
 use parley::{AlignmentOptions, PositionedLayoutItem, YieldData};
 use style::Atom;
@@ -46,7 +46,9 @@ pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
 pub(crate) struct NumericTree {
     box_count: usize,
     separate_fixed_viewport: bool,
-    positioned_static_sources: Vec<PositionedStaticSource>,
+    positioned_static_sources: Arc<[PositionedStaticSource]>,
+    static_position_dependents: HashSet<LayoutBoxId>,
+    static_placeholder_count: usize,
     table_roots: Vec<LayoutBoxId>,
     has_frames: bool,
     pub(crate) overflow: Option<Box<crate::overflow::OverflowProjection>>,
@@ -65,6 +67,10 @@ impl NumericTree {
                 PositionedStaticSource::BlockPlaceholder { placeholder, .. } => Some(placeholder),
                 PositionedStaticSource::FlexContainer { .. } => None,
             })
+    }
+
+    pub(crate) fn static_placeholder_count(&self) -> usize {
+        self.static_placeholder_count
     }
 }
 
@@ -213,10 +219,25 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
     let (positioned_static_sources, table_roots) =
         prepare_layout_tree(world, separate_fixed_viewport);
     validate_numeric_depth(world)?;
+    let mut static_position_dependents = HashSet::new();
+    let mut static_placeholder_count = 0;
+    for source in &positioned_static_sources {
+        match *source {
+            PositionedStaticSource::BlockPlaceholder { container, .. } => {
+                static_position_dependents.insert(container);
+                static_placeholder_count += 1;
+            }
+            PositionedStaticSource::FlexContainer { child, container } => {
+                static_position_dependents.extend([child, container]);
+            }
+        }
+    }
     Ok(NumericTree {
         box_count: world.boxes.len(),
         separate_fixed_viewport,
-        positioned_static_sources,
+        positioned_static_sources: positioned_static_sources.into(),
+        static_position_dependents,
+        static_placeholder_count,
         table_roots,
         has_frames: world.boxes.values().any(|item| {
             item.element_semantics()

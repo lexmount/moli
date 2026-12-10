@@ -412,7 +412,7 @@ fn measure_document_layout_pass<'host, R>(
         let mut measured = measure_prepared_layout_pass(prepared, services)?;
         let mut container_feedback = ContainerQueryFeedback::default();
         let mut first_swap = true;
-        loop {
+        while !measured.preserves_query_container_sizes() {
             let sizes: QueryContainerSizes = measured
                 .query_container_sizes()
                 .map(|(handle, [width, height])| {
