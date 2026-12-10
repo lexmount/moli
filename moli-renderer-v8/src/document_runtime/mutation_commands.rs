@@ -1895,6 +1895,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     devtools_dom_mutations: Vec<super::devtools_mutations::DevToolsDomMutationFact>,
     runtime_script_start_candidates: Vec<crate::mutation_coordinator::RuntimeScriptStartCandidate>,
     removed_open_popovers: Vec<DomHandle>,
+    changed_popover_attributes: Vec<DomHandle>,
     svg_use_mutations: super::svg_use::SvgUseMutations,
     disconnected_svg_use_roots: Vec<DomHandle>,
     changed_slots: Vec<DomHandle>,
@@ -1933,6 +1934,7 @@ pub(super) fn finish_runtime_mutation_effects(
         devtools_dom_mutations,
         runtime_script_start_candidates,
         removed_open_popovers,
+        changed_popover_attributes,
         svg_use_mutations,
         disconnected_svg_use_roots,
         changed_slots,
@@ -1945,6 +1947,13 @@ pub(super) fn finish_runtime_mutation_effects(
     unsafe { &mut *host_ptr }.retire_disconnected_svg_use_clients(disconnected_svg_use_roots);
     for handle in runtime.reconcile_svg_use_mutations(svg_use_mutations) {
         unsafe { &*host_ptr }.retire_computed_style_for_inactive_handle(handle);
+    }
+
+    for &popover in &removed_open_popovers {
+        unsafe { &mut *host_ptr }.remove_popover_close_watcher(popover);
+    }
+    for element in changed_popover_attributes {
+        unsafe { &mut *host_ptr }.sync_popover_close_watcher(element);
     }
 
     runtime.finish_meta_refresh_mutation_candidates(scope, host_ptr, meta_refresh_candidates);
@@ -2275,6 +2284,13 @@ pub(super) fn prepare_runtime_mutation_effects(
         devtools_dom_mutations,
         runtime_script_start_candidates: Vec::new(),
         removed_open_popovers: effects.tree().removed_open_popovers().to_vec(),
+        changed_popover_attributes: effects
+            .style()
+            .attribute_mutations()
+            .iter()
+            .filter(|mutation| mutation.namespace().is_none() && mutation.local_name() == "popover")
+            .map(|mutation| mutation.target())
+            .collect(),
         svg_use_mutations: super::svg_use::svg_use_mutations(dom_host, effects),
         disconnected_svg_use_roots: if dom_host.has_svg_use_candidates() {
             effects.tree().disconnected_roots().to_vec()

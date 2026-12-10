@@ -3,6 +3,8 @@ use super::{
     events::initialize_event_object, initialize_simple_event_target, mark_event_trusted,
     simple_object_event_set_handler, throw_dom_exception_value,
 };
+#[cfg(feature = "devtools")]
+use crate::native_bridge::{PageScriptHost, RegisteredCloseWatcher};
 use crate::{
     abort_signal_route::ResolvedAbortSignal,
     native_bridge::{OwnerDispatchScope, WindowExecutionContextIdentity},
@@ -329,11 +331,26 @@ pub(crate) fn process_close_watchers<'s>(
     };
     // Snapshot only the last group before invoking script. A listener may
     // destroy other watchers, create new groups, or retire this Window.
-    let watchers = unsafe { &*host_ptr }.close_watchers_to_process(scope, identity.owner());
+    let watchers = unsafe { &*host_ptr }.close_watchers_to_process(identity.owner());
     let processed = !watchers.is_empty();
     for watcher in watchers {
-        if !request_close(scope, watcher, true) {
-            break;
+        match watcher.as_ref() {
+            RegisteredCloseWatcher::Script { object, .. } => {
+                let object = v8::Local::new(scope, object);
+                if !request_close(scope, object, true) {
+                    break;
+                }
+            }
+            RegisteredCloseWatcher::Popover { document, element } => {
+                // A previous callback can hide and reopen the same element.
+                // Only the registration in this snapshot can receive the request.
+                if unsafe { &mut *host_ptr }.take_popover_close_watcher(identity.owner(), &watcher)
+                {
+                    PageScriptHost::close_popover_from_close_watcher(
+                        scope, host_ptr, *document, *element,
+                    );
+                }
+            }
         }
     }
     unsafe { &mut *host_ptr }.finish_close_watcher_processing(identity.owner());
