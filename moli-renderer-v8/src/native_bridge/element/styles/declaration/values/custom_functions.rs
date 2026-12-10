@@ -1,5 +1,6 @@
 use super::*;
-use crate::style_engine::CssFunctionResult;
+use crate::style_engine::{CssFunctionBody, CssFunctionGroup};
+use style::stylesheets::function_rule::FunctionDeclarations;
 
 pub(super) fn resolve_computed_custom_function_calls(
     runtime: &PageScriptHost,
@@ -8,8 +9,12 @@ pub(super) fn resolve_computed_custom_function_calls(
     value: &str,
     inputs: &FullStyleWorldSnapshot,
     context: StyleComputationContext,
+    prepared_style: Option<&StyloComputedStyleSnapshot>,
 ) -> String {
-    if !property.starts_with("--") || !value.contains("--") || !value.contains("()") {
+    let Ok(property_name) = style::custom_properties::parse_name(property) else {
+        return value.to_owned();
+    };
+    if !value.contains("--") || !value.contains("()") {
         return value.to_owned();
     }
     let calls = dashed_no_arg_function_calls(value);
@@ -32,21 +37,47 @@ pub(super) fn resolve_computed_custom_function_calls(
         return value.to_owned();
     };
     let shadow_chain = shadow_root_ancestor_chain(runtime, scope);
+    let viewport = StyleViewport {
+        width: context
+            .viewport_width()
+            .or_else(|| runtime.style_viewport().width),
+        ..runtime.style_viewport()
+    };
+    let Some(caller_style) = prepared_style
+        .map(StyloComputedStyleSnapshot::computed_values)
+        .or_else(|| {
+            runtime
+                .computed_style_snapshot_from_stylo_after_style_update(
+                    handle, inputs, document, viewport,
+                )
+                .map(|style| style.computed_values())
+        })
+    else {
+        return value.to_owned();
+    };
+    let caller_property = style::Atom::from(property_name);
     let mut resolved = value.to_owned();
-    let mut changed = false;
     for call in calls {
-        let results = runtime.retained_css_function_results(
+        let Some(body) = runtime.retained_css_function_body(
             document,
             &shadow_chain,
             &style::Atom::from(call.as_str()),
-        );
-        let Some(result) = evaluate_custom_function(runtime, handle, results, context) else {
+        ) else {
             continue;
         };
-        resolved = resolved.replace(&format!("{call}()"), &result);
-        changed = true;
+        let declarations = applicable_function_declarations(runtime, handle, body, context);
+        match runtime.compute_css_function_body(
+            handle,
+            &caller_style,
+            &caller_property,
+            &declarations,
+        ) {
+            Some(Ok(result)) => resolved = resolved.replace(&format!("{call}()"), &result),
+            Some(Err(())) => return String::new(),
+            None => {}
+        }
     }
-    if changed { resolved } else { value.to_owned() }
+    resolved
 }
 
 pub(super) fn dashed_no_arg_function_calls(value: &str) -> Vec<String> {
@@ -178,22 +209,34 @@ fn shadow_root_ancestor_chain(runtime: &PageScriptHost, scope: DomHandle) -> Vec
     chain
 }
 
-fn evaluate_custom_function(
+fn applicable_function_declarations(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    results: Vec<CssFunctionResult>,
+    body: CssFunctionBody,
     context: StyleComputationContext,
-) -> Option<String> {
-    results.into_iter().rev().find_map(|result| match result {
-        CssFunctionResult::Value(value) => Some(value),
-        CssFunctionResult::Container {
-            name,
-            width_px,
-            value,
-        } => named_container_width(runtime, handle, &name, context)
-            .is_some_and(|width| css_px_values_equal(width, width_px))
-            .then_some(value),
-    })
+) -> FunctionDeclarations {
+    let mut descriptors = Vec::new();
+    for group in body.groups {
+        match group {
+            CssFunctionGroup::Declarations(block) => descriptors.extend(block.descriptors),
+            CssFunctionGroup::Container {
+                name,
+                width_px,
+                declarations,
+            } => {
+                if named_container_width(runtime, handle, &name, context)
+                    .is_some_and(|width| css_px_values_equal(width, width_px))
+                {
+                    descriptors
+                        .extend(declarations.into_iter().flat_map(|block| block.descriptors));
+                }
+            }
+        }
+    }
+    FunctionDeclarations {
+        descriptors,
+        return_type: body.return_type,
+    }
 }
 
 fn named_container_width(

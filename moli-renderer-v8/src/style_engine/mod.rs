@@ -36,7 +36,7 @@ mod computed;
 mod custom_functions;
 #[cfg(test)]
 pub(crate) use computed::take_style_resolution_context_count_for_test;
-pub(crate) use custom_functions::CssFunctionResult;
+pub(crate) use custom_functions::{CssFunctionBody, CssFunctionGroup};
 mod document_world;
 mod drain;
 mod invalidation;
