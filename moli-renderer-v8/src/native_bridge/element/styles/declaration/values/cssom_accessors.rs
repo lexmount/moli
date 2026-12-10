@@ -131,13 +131,12 @@ mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
     use super::{
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        collect_custom_functions_from_stylesheet, format_css_number,
+        format_css_number,
         format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
         normalize_computed_color_functions, normalize_css_integer_token,
     };
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
-    use std::collections::HashMap;
 
     fn test_host() -> DomHost {
         DomHost::from_dom(NativeDom::new_html(
@@ -248,27 +247,6 @@ mod tests {
             vec!["spin", "fade-in"]
         );
         assert!(animation_shorthand_names("none").is_empty());
-    }
-
-    #[test]
-    fn custom_css_function_uses_native_container_results() {
-        let mut functions = HashMap::new();
-        let sheet = style::moli_rule_tree::parse_stylesheet_rule_tree(
-            r#"
-            @function --b() {
-              @container --cont (width = 5px) { result: 5px; }
-              @container --next (width = 10px) { result: 10px; }
-            }
-            "#,
-        );
-        collect_custom_functions_from_stylesheet(&sheet, &mut functions);
-        let function = functions.get("--b").expect("custom function");
-        assert_eq!(function.container_results.len(), 2);
-        assert_eq!(function.container_results[0].container_name, "--cont");
-        assert_eq!(function.container_results[0].width_px, 5.0);
-        assert_eq!(function.container_results[0].result, "5px");
-        assert_eq!(function.container_results[1].container_name, "--next");
-        assert_eq!(function.container_results[1].result, "10px");
     }
 
     #[test]

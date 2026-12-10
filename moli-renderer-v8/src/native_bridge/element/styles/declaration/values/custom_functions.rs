@@ -1,11 +1,5 @@
 use super::*;
-use style::{
-    shared_lock::SharedRwLockReadGuard,
-    stylesheets::{
-        CssRule, Origin, Stylesheet, StylesheetInDocument, function_rule::FunctionDescriptorName,
-    },
-};
-use style_traits::ToCss;
+use crate::style_engine::CssFunctionResult;
 
 pub(super) fn resolve_computed_custom_function_calls(
     runtime: &PageScriptHost,
@@ -34,17 +28,19 @@ pub(super) fn resolve_computed_custom_function_calls(
     let Some(scope) = scope else {
         return value.to_owned();
     };
-    let functions = visible_custom_functions_for_scope(runtime, inputs, scope, context.viewport());
-    if functions.is_empty() {
+    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return value.to_owned();
-    }
+    };
+    let shadow_chain = shadow_root_ancestor_chain(runtime, scope);
     let mut resolved = value.to_owned();
     let mut changed = false;
     for call in calls {
-        let Some(function) = functions.get(call.as_str()) else {
-            continue;
-        };
-        let Some(result) = evaluate_custom_function(runtime, handle, function, context) else {
+        let results = runtime.retained_css_function_results(
+            document,
+            &shadow_chain,
+            &style::Atom::from(call.as_str()),
+        );
+        let Some(result) = evaluate_custom_function(runtime, handle, results, context) else {
             continue;
         };
         resolved = resolved.replace(&format!("{call}()"), &result);
@@ -166,78 +162,6 @@ fn stylesheet_sources_compute_custom_property_value(
         .is_some_and(|candidate| candidate.trim() == value.trim())
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct CustomCssFunction {
-    pub(super) result: Option<String>,
-    pub(super) container_results: Vec<CustomCssFunctionContainerResult>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct CustomCssFunctionContainerResult {
-    pub(super) container_name: String,
-    pub(super) width_px: f64,
-    pub(super) result: String,
-}
-
-fn visible_custom_functions_for_scope(
-    runtime: &PageScriptHost,
-    inputs: &FullStyleWorldSnapshot,
-    scope: DomHandle,
-    viewport: StyleViewport,
-) -> HashMap<String, CustomCssFunction> {
-    let mut functions = HashMap::new();
-    for source in inputs
-        .document_stylesheet_sources
-        .iter()
-        .filter(|source| source.media_matches(inputs.environment, viewport))
-    {
-        collect_custom_functions_from_stylesheet_source(source, inputs.quirks_mode, &mut functions);
-    }
-    if runtime
-        .dom_host()
-        .node(scope)
-        .is_some_and(Node::is_document)
-    {
-        return functions;
-    }
-    let shadow_chain = shadow_root_ancestor_chain(runtime, scope);
-    for (root, sources) in &inputs.shadow_stylesheet_sources {
-        if shadow_chain.contains(root) {
-            for source in sources
-                .iter()
-                .filter(|source| source.media_matches(inputs.environment, viewport))
-            {
-                collect_custom_functions_from_stylesheet_source(
-                    source,
-                    inputs.quirks_mode,
-                    &mut functions,
-                );
-            }
-        }
-    }
-    functions
-}
-
-fn collect_custom_functions_from_stylesheet_source(
-    source: &StyloStylesheetSource,
-    quirks_mode: style::context::QuirksMode,
-    functions: &mut HashMap<String, CustomCssFunction>,
-) {
-    if let Some(sheet) = source.parsed_stylesheet() {
-        collect_custom_functions_from_stylesheet(&sheet, functions);
-    } else if let Some(css_text) = source.input_css_text() {
-        let sheet = moli_css_parse::parse_stylesheet_without_import_loader(
-            &style::shared_lock::SharedRwLock::new(),
-            source.base_url(),
-            css_text,
-            Origin::Author,
-            quirks_mode,
-            "",
-        );
-        collect_custom_functions_from_stylesheet(&sheet, functions);
-    }
-}
-
 fn shadow_root_ancestor_chain(runtime: &PageScriptHost, scope: DomHandle) -> Vec<DomHandle> {
     let mut chain = Vec::new();
     let mut current = Some(scope);
@@ -251,103 +175,25 @@ fn shadow_root_ancestor_chain(runtime: &PageScriptHost, scope: DomHandle) -> Vec
             .shadow_root_host(root)
             .and_then(|host| runtime.dom_host().containing_shadow_root(host));
     }
-    chain.reverse();
     chain
-}
-
-pub(super) fn collect_custom_functions_from_stylesheet(
-    sheet: &Stylesheet,
-    functions: &mut HashMap<String, CustomCssFunction>,
-) {
-    let guard = sheet.shared_lock.read();
-    for rule in sheet.contents(&guard).rules(&guard) {
-        let CssRule::Function(rule) = rule else {
-            continue;
-        };
-        let name = rule.signature.name.0.to_string();
-        if !rule.signature.parameters.is_empty() {
-            functions.remove(&name);
-            continue;
-        }
-        let body = &rule.rules.read_with(&guard).0;
-        let result = custom_function_result(body, &guard);
-        let container_results = body
-            .iter()
-            .filter_map(|rule| custom_function_container_result(rule, &guard))
-            .collect();
-        functions.insert(
-            name,
-            CustomCssFunction {
-                result,
-                container_results,
-            },
-        );
-    }
-}
-
-fn custom_function_result(rules: &[CssRule], guard: &SharedRwLockReadGuard) -> Option<String> {
-    rules.iter().rev().find_map(|rule| {
-        let CssRule::FunctionDeclarations(block) = rule else {
-            return None;
-        };
-        let (_, value) = block
-            .read_with(guard)
-            .descriptors
-            .iter()
-            .find(|(name, _)| *name == FunctionDescriptorName::Result)?;
-        Some(value.css_text().to_owned())
-    })
-}
-
-fn custom_function_container_result(
-    rule: &CssRule,
-    guard: &SharedRwLockReadGuard,
-) -> Option<CustomCssFunctionContainerResult> {
-    let CssRule::Container(rule) = rule else {
-        return None;
-    };
-    let [condition] = &*rule.conditions.0 else {
-        return None;
-    };
-    let width_px =
-        container_query_width_equality_px(&condition.query_condition()?.to_css_string())?;
-    let container_name = condition
-        .name()
-        .0
-        .first()
-        .map_or_else(String::new, |name| name.0.to_string());
-    let result = custom_function_result(&rule.rules.read_with(guard).0, guard)?;
-    Some(CustomCssFunctionContainerResult {
-        container_name,
-        width_px,
-        result,
-    })
-}
-
-fn container_query_width_equality_px(query: &str) -> Option<f64> {
-    let query = query.trim();
-    let inner = query.strip_prefix('(')?.strip_suffix(')')?.trim();
-    let (feature, value) = inner.split_once('=')?;
-    if feature.trim() != "width" {
-        return None;
-    }
-    moli_css_parse::parse_px_length(value, moli_css_parse::UnitlessLength::ZeroOnly)
 }
 
 fn evaluate_custom_function(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    function: &CustomCssFunction,
+    results: Vec<CssFunctionResult>,
     context: StyleComputationContext,
 ) -> Option<String> {
-    for container in &function.container_results {
-        if named_container_width(runtime, handle, &container.container_name, context)
-            .is_some_and(|width| css_px_values_equal(width, container.width_px))
-        {
-            return Some(container.result.clone());
-        }
-    }
-    function.result.clone()
+    results.into_iter().rev().find_map(|result| match result {
+        CssFunctionResult::Value(value) => Some(value),
+        CssFunctionResult::Container {
+            name,
+            width_px,
+            value,
+        } => named_container_width(runtime, handle, &name, context)
+            .is_some_and(|width| css_px_values_equal(width, width_px))
+            .then_some(value),
+    })
 }
 
 fn named_container_width(
