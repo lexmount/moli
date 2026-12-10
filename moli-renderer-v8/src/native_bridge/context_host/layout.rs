@@ -902,10 +902,7 @@ impl PageScriptHost {
                 .borrow()
                 .latest_layout
                 .main
-                .current
-                .as_ref()
-                .filter(|current| current.document == document)
-                .and_then(|current| current.measured.answer_numeric_query(query))
+                .answer_numeric_query(document, query)
             {
                 return Ok(answer);
             }
@@ -1241,7 +1238,7 @@ impl PageScriptHost {
                     .latest_layout
                     .slot(document)
                     .ok_or(LayoutError::NoLayoutSnapshot)?;
-                let work = slot.work.as_deref();
+                let work = slot.retained_work();
                 let mut services = slot.layout_services().borrow_mut();
                 resolved.extend(self.with_layout_font_declarations(
                     document,

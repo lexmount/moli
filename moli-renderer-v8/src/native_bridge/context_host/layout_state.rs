@@ -270,8 +270,8 @@ impl DocumentLayoutState {
     }
 
     #[cfg(feature = "devtools")]
-    pub(super) fn discard_screen_paint(&mut self) {
-        self.latest_layout.discard_paint();
+    pub(super) fn invalidate_screen_paint_inputs(&mut self) {
+        self.latest_layout.invalidate_paint_inputs();
     }
 
     pub(super) fn discard_full_screen_paint(&mut self) {
@@ -303,8 +303,8 @@ impl DocumentLayoutState {
     ) -> bool {
         self.latest_layout
             .main
-            .work
-            .as_deref_mut()
+            .publication_with_work_mut()
+            .and_then(|(_, work)| work)
             .is_some_and(|retained| retained.update_repaint_styles(styles))
     }
 
@@ -317,14 +317,10 @@ impl DocumentLayoutState {
         scroll_offset: impl Fn(DomHandle) -> LayoutPoint,
     ) -> bool {
         let slot = &mut self.latest_layout.main;
-        let Some(member) = slot.published.as_ref() else {
+        let Some((member, Some(work))) = slot.publication_with_work_mut() else {
             return false;
         };
-        let Some(tree) = slot
-            .work
-            .as_mut()
-            .and_then(|work| work.project_screen_styles(&member.tree, styles, scroll_offset))
-        else {
+        let Some(tree) = work.project_screen_styles(&member.tree, styles, scroll_offset) else {
             return false;
         };
         self.latest_layout.replace_projection(tree);
@@ -335,8 +331,7 @@ impl DocumentLayoutState {
     pub(super) fn has_reusable_layout(&self) -> bool {
         self.latest_layout
             .main
-            .work
-            .as_deref()
+            .retained_work()
             .is_some_and(|work| work.can_reuse_layout())
     }
 
@@ -344,8 +339,7 @@ impl DocumentLayoutState {
     pub(super) fn has_retained_paint_for_test(&self) -> bool {
         self.latest_layout
             .main
-            .work
-            .as_deref()
+            .retained_work()
             .is_some_and(|retained| retained.has_full_paint())
     }
 

@@ -5,13 +5,15 @@ use std::{
 };
 
 use moli_layout::{
-    DocumentLayoutServices, FrozenLayoutTree, LayoutSize, LayoutTransform2D, LayoutViewport,
-    MeasuredLayoutPass, RetainedLayoutWorld,
+    DocumentLayoutServices, FrozenLayoutTree, LayoutQuery, LayoutQueryAnswer, LayoutSize,
+    LayoutTransform2D, LayoutViewport, MeasuredLayoutPass, RetainedLayoutWorld,
 };
 
+use super::{LayoutPassFeedback, ScreenLayoutFeedback};
 use crate::{
     document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner,
-    style_engine::StyloStyleEnvironment,
+    native_bridge::WindowDocumentTaskTarget, style_engine::StyloStyleEnvironment,
+    window_document_identity::WindowDocumentOwner,
 };
 
 #[derive(Default)]
@@ -19,11 +21,15 @@ pub(crate) struct DocumentLayout {
     // Text shaping can consult published geometry while using these services.
     pub(crate) services: OnceCell<Rc<RefCell<DocumentLayoutServices>>>,
     pub(crate) published: Option<PublishedDocumentLayout>,
-    pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
-    pub(crate) current: Option<Box<CurrentDocumentLayout>>,
+    work: Option<DocumentLayoutWork>,
     pub(crate) resource_revision: u64,
     /// Measurements from the current inputs for Lazy SVG DOM queries.
     pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
+}
+
+enum DocumentLayoutWork {
+    Retained(Box<RetainedLayoutWorld<DomHandle>>),
+    Measured(Box<MeasuredDocumentLayout>),
 }
 
 impl DocumentLayout {
@@ -33,14 +39,51 @@ impl DocumentLayout {
 
     pub(crate) fn publish(&mut self, publication: DocumentLayoutPublication) {
         self.published = Some(publication.geometry);
-        self.work = publication.work;
-        self.current = None;
+        self.work = publication.work.map(DocumentLayoutWork::Retained);
     }
 
     pub(crate) fn clear_publication(&mut self) {
         self.published = None;
-        self.work = None;
-        self.current = None;
+        self.clear_work();
+    }
+
+    pub(crate) fn clear_work(&mut self) {
+        if matches!(self.work.take(), Some(DocumentLayoutWork::Measured(_)))
+            && let Some(published) = &mut self.published
+        {
+            // The measurement may have consumed style damage for newer geometry.
+            published.revisions = None;
+        }
+    }
+
+    pub(crate) fn is_owned_by(&self, owner: FrameDocumentTaskOwner) -> bool {
+        self.published
+            .as_ref()
+            .is_some_and(|member| member.owner == Some(owner))
+            || self
+                .pending_measurement()
+                .is_some_and(|current| current.input.owner() == Some(owner))
+    }
+
+    pub(crate) fn retained_work(&self) -> Option<&RetainedLayoutWorld<DomHandle>> {
+        match &self.work {
+            Some(DocumentLayoutWork::Retained(work)) => Some(work),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn publication_with_work_mut(
+        &mut self,
+    ) -> Option<(
+        &mut PublishedDocumentLayout,
+        Option<&mut RetainedLayoutWorld<DomHandle>>,
+    )> {
+        let publication = self.published.as_mut()?;
+        let work = match &mut self.work {
+            Some(DocumentLayoutWork::Retained(work)) => Some(work.as_mut()),
+            _ => None,
+        };
+        Some((publication, work))
     }
 
     pub(crate) fn take_work(
@@ -56,18 +99,178 @@ impl DocumentLayout {
         {
             return None;
         }
-        self.work.take()
+        match self
+            .work
+            .take_if(|work| matches!(work, DocumentLayoutWork::Retained(_)))
+        {
+            Some(DocumentLayoutWork::Retained(work)) => Some(work),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn take_work_for_measurement(
+        &mut self,
+        input: DocumentLayoutInputs,
+    ) -> (
+        Option<DocumentLayoutRevisions>,
+        Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    ) {
+        if let Some(current) = self.take_measurement() {
+            if !current.belongs_to(input) {
+                return (None, None);
+            }
+            return (
+                Some(current.input.revisions),
+                current.measured.into_retained_layout(),
+            );
+        }
+        let revisions = self.published.as_ref().and_then(|member| member.revisions);
+        let work = input
+            .owner()
+            .zip(input.root)
+            .and_then(|(owner, root)| self.take_work(input.frame, owner, root));
+        (revisions, work)
+    }
+
+    pub(crate) fn store_measurement(
+        &mut self,
+        input: DocumentLayoutInputs,
+        viewport: LayoutViewport,
+        measured: MeasuredLayoutPass<DomHandle>,
+        feedback: ScreenLayoutFeedback,
+    ) {
+        self.work = Some(DocumentLayoutWork::Measured(Box::new(
+            MeasuredDocumentLayout {
+                input,
+                viewport,
+                measured,
+                feedback,
+            },
+        )));
+    }
+
+    pub(crate) fn has_pending_measurement(&self) -> bool {
+        self.pending_measurement().is_some()
+    }
+
+    pub(crate) fn measurement_matches(
+        &self,
+        input: DocumentLayoutInputs,
+        viewport: LayoutViewport,
+    ) -> bool {
+        input.revisions.permits_reuse()
+            && self
+                .pending_measurement()
+                .is_some_and(|current| current.input == input && current.viewport == viewport)
+    }
+
+    pub(crate) fn answer_numeric_query(
+        &self,
+        document: DomHandle,
+        query: &LayoutQuery<DomHandle>,
+    ) -> Option<LayoutQueryAnswer<DomHandle>> {
+        self.pending_measurement()
+            .filter(|current| current.input.document == document)?
+            .measured
+            .answer_numeric_query(query)
+    }
+
+    pub(crate) fn take_measurement_for_publication(
+        &mut self,
+        input: DocumentLayoutInputs,
+        viewport: LayoutViewport,
+        feedback: &mut LayoutPassFeedback<'_>,
+    ) -> Option<MeasuredLayoutPass<DomHandle>> {
+        if !self.measurement_matches(input, viewport) {
+            return None;
+        }
+        let current = self.take_measurement()?;
+        feedback.resume(current.feedback);
+        Some(current.measured)
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn invalidate_paint_inputs(&mut self) {
+        // A pending pass sampled paint inputs during inline preparation.
+        if self.has_pending_measurement() {
+            self.clear_work();
+        }
+        self.discard_retained_paint();
+    }
+
+    pub(crate) fn discard_retained_paint(&mut self) {
+        if let Some(DocumentLayoutWork::Retained(work)) = &mut self.work {
+            if work.can_reuse_layout() {
+                work.discard_paint();
+            } else {
+                self.clear_work();
+            }
+        }
+    }
+
+    fn pending_measurement(&self) -> Option<&MeasuredDocumentLayout> {
+        match &self.work {
+            Some(DocumentLayoutWork::Measured(measurement)) => Some(measurement),
+            _ => None,
+        }
+    }
+
+    fn take_measurement(&mut self) -> Option<Box<MeasuredDocumentLayout>> {
+        match self.work.take() {
+            Some(DocumentLayoutWork::Measured(measurement)) => Some(measurement),
+            work => {
+                self.work = work;
+                None
+            }
+        }
     }
 }
 
-pub(crate) struct CurrentDocumentLayout {
+struct MeasuredDocumentLayout {
+    input: DocumentLayoutInputs,
+    viewport: LayoutViewport,
+    measured: MeasuredLayoutPass<DomHandle>,
+    feedback: ScreenLayoutFeedback,
+}
+
+impl MeasuredDocumentLayout {
+    fn belongs_to(&self, input: DocumentLayoutInputs) -> bool {
+        self.input.document == input.document
+            && self.input.frame == input.frame
+            && self.input.root == input.root
+            && self.input.target == input.target
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DocumentLayoutInputs {
     pub(crate) document: DomHandle,
-    pub(crate) root: DomHandle,
-    pub(crate) owner: FrameDocumentTaskOwner,
-    pub(crate) viewport: LayoutViewport,
+    pub(crate) frame: Option<DomHandle>,
+    pub(crate) root: Option<DomHandle>,
+    pub(crate) target: Option<WindowDocumentTaskTarget>,
     pub(crate) revisions: DocumentLayoutRevisions,
-    pub(crate) measured: MeasuredLayoutPass<DomHandle>,
-    pub(crate) feedback: super::ScreenLayoutFeedback,
+}
+
+impl DocumentLayoutInputs {
+    pub(crate) fn owner(self) -> Option<FrameDocumentTaskOwner> {
+        match self.target?.owner() {
+            WindowDocumentOwner::Frame(owner) => Some(owner),
+            WindowDocumentOwner::LightweightPopup(_) => None,
+        }
+    }
+
+    pub(crate) fn matches_member(
+        self,
+        member: &PublishedDocumentLayout,
+        viewport: LayoutViewport,
+    ) -> bool {
+        self.owner()
+            .is_some_and(|owner| member.owner == Some(owner))
+            && member.frame == self.frame
+            && self.root == Some(member.tree.source_root())
+            && member.tree.viewport == viewport
+            && member.tree.has_scroll_projection()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

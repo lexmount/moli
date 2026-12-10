@@ -89,7 +89,7 @@ impl LatestLayoutTreeCache {
     }
 
     pub(super) fn work(&self, document: DomHandle) -> Option<&RetainedLayoutWorld<DomHandle>> {
-        self.slot(document)?.work.as_deref()
+        self.slot(document)?.retained_work()
     }
 
     pub(super) fn member(&self, document: DomHandle) -> Option<&PublishedDocumentLayout> {
@@ -147,11 +147,10 @@ impl LatestLayoutTreeCache {
         let slot = self
             .slot_mut(document)
             .ok_or(LayoutError::NoLayoutSnapshot)?;
-        let member = slot
-            .published
-            .as_mut()
+        let (member, work) = slot
+            .publication_with_work_mut()
             .ok_or(LayoutError::NoLayoutSnapshot)?;
-        let solved = if slot.work.is_some() {
+        let solved = if work.is_some() {
             scenes.iter().map(|scene| scene.root).collect()
         } else {
             Vec::new()
@@ -160,7 +159,7 @@ impl LatestLayoutTreeCache {
             member
                 .tree
                 .append_inline_svg_geometry_with_metrics(root, scenes, &mut retention);
-        if let Some(work) = &mut slot.work {
+        if let Some(work) = work {
             for root in solved {
                 work.bind_inline_svg_layout(root, member.tree.svg_layout_result(root));
             }
@@ -254,62 +253,49 @@ impl LatestLayoutTreeCache {
 
     pub(super) fn clear_work(&mut self) {
         for slot in self.slots_mut() {
-            slot.work = None;
-            slot.current = None;
+            slot.clear_work();
         }
     }
 
     #[cfg(test)]
     pub(super) fn retire_work_for_test(&mut self, owner: FrameDocumentTaskOwner) {
-        if let Some(slot) = self.slots_mut().find(|slot| {
-            slot.published
-                .as_ref()
-                .is_some_and(|member| member.owner == Some(owner))
-        }) {
-            slot.work = None;
+        if let Some(slot) = self.slots_mut().find(|slot| slot.is_owned_by(owner)) {
+            slot.clear_work();
         }
     }
 
-    pub(super) fn retire_owner(&mut self, document: DomHandle, owner: FrameDocumentTaskOwner) {
-        if (self.document == Some(document)
-            && self
-                .main()
-                .is_some_and(|member| member.owner == Some(owner)))
-            || self
-                .main
-                .current
-                .as_ref()
-                .is_some_and(|layout| layout.document == document && layout.owner == owner)
-        {
+    pub(super) fn retire_owner(
+        &mut self,
+        document: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) -> bool {
+        if self.main.is_owned_by(owner) {
             self.clear();
-        } else if let Some(slot) = self.embedded.get_mut(&document)
-            && slot
-                .published
-                .as_ref()
-                .is_some_and(|member| member.owner == Some(owner))
+            return true;
+        }
+        if let Some(slot) = self.embedded.get_mut(&document)
+            && slot.is_owned_by(owner)
         {
             slot.clear_publication();
         }
+        false
     }
 
-    pub(super) fn discard_paint(&mut self) {
+    #[cfg(feature = "devtools")]
+    pub(super) fn invalidate_paint_inputs(&mut self) {
         for slot in self.slots_mut() {
-            if let Some(work) = &mut slot.work {
-                if work.can_reuse_layout() {
-                    work.discard_paint();
-                } else {
-                    slot.work = None;
-                }
-            }
+            slot.invalidate_paint_inputs();
         }
     }
 
     pub(super) fn discard_full_paint(&mut self) {
-        if self
-            .slots_mut()
-            .any(|slot| slot.work.as_ref().is_some_and(|work| work.has_full_paint()))
-        {
-            self.discard_paint();
+        if self.slots_mut().any(|slot| {
+            slot.retained_work()
+                .is_some_and(|work| work.has_full_paint())
+        }) {
+            for slot in self.slots_mut() {
+                slot.discard_retained_paint();
+            }
         }
     }
 
