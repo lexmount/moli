@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn detached_grouping_css_text_keeps_namespaced_children() {
+    let mut vm = new_storage_test_vm("https://detached-cssom-namespace.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const access of [0, 1, 2]) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('@namespace svg url("http://www.w3.org/2000/svg"); @media all { svg|rect { color: red; } }');
+    const media = sheet.cssRules[1];
+    const original = media.cssText;
+    if (access === 1) void media.cssRules;
+    if (access === 2) void media.cssRules[0];
+    sheet.deleteRule(1);
+    if (media.cssText !== original || media.cssRules.length !== 1) {
+      return JSON.stringify([access, media.cssText, original]);
+    }
+    const child = media.cssRules[0];
+    child.style.color = 'blue';
+    if (!media.cssText.includes('svg|rect { color: blue; }')) return media.cssText;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("a detached grouping rule should serialize retained child selectors");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn unmaterialized_rules_keep_pending_declarations_when_their_parent_detaches() {
     let mut vm = new_storage_test_vm("https://detached-cssom-child-declarations.test/");
     let result = vm
