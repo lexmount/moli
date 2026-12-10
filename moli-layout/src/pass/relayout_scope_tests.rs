@@ -891,6 +891,23 @@ fn handles_transparent_children_and_pseudos_without_retaining_old_mappings() {
 }
 
 #[test]
+fn visual_projection_shares_measured_grid_results() {
+    let mut services = DocumentLayoutServices::default();
+    let mut measured = Fixture::panel(true).cold(&mut services, request(true));
+    let tracks = measured.used_grid_tracks_for_source(2).unwrap();
+    let mut retained = measured.take_retained_layout().unwrap();
+    let projected = retained
+        .project_screen_styles(&measured.tree, Vec::new(), |_| LayoutPoint::ZERO)
+        .unwrap();
+
+    assert!(std::sync::Arc::ptr_eq(
+        measured.tree.numeric_layout.as_ref().unwrap(),
+        projected.numeric_layout.as_ref().unwrap(),
+    ));
+    assert_eq!(projected.used_grid_tracks_for_source(2), Some(tracks));
+}
+
+#[test]
 fn ordinary_grid_rebuilds_tracks_and_out_of_flow_geometry_across_passes() {
     let request = request(true);
     let mut services = DocumentLayoutServices::default();
@@ -974,6 +991,10 @@ fn ordinary_grid_rebuilds_tracks_and_out_of_flow_geometry_across_passes() {
     );
     assert_ne!(
         retained.used_grid_tracks_for_source(4),
+        Some(original_tracks.clone())
+    );
+    assert_eq!(
+        initial.used_grid_tracks_for_source(4),
         Some(original_tracks)
     );
     assert_ne!(retained.box_model_for_source(9), Some(original_position));

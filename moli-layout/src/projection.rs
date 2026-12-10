@@ -30,13 +30,15 @@ use std::{
     fmt::Debug,
     hash::Hash,
     num::NonZeroU32,
+    sync::Arc,
     time::Instant,
 };
 
 use taffy::ResolveOrZero;
 
 use crate::layout_tree::{
-    CssSizing, CssSizingBox, LayoutCoordinateSpace, LayoutScrollbarControls, PublishedSvgLayouts,
+    CssSizing, CssSizingBox, LayoutCoordinateSpace, LayoutScrollbarControls, NumericLayoutResult,
+    PublishedSvgLayouts,
 };
 use crate::overflow::{OverflowProjection, inset_rect, offset_rect, outset_rect};
 use crate::stacking::{PaintOrderEvent, build_paint_order};
@@ -98,6 +100,7 @@ where
     F: crate::EmbeddedFrameRenderer<N>,
 {
     let projection_started = Instant::now();
+    let numeric_layout = NumericLayoutResult::from_measured_world(&world);
     // Reuse the overflow geometry refreshed by a retained numeric pass.
     let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));
     let mut projection = OutputProjection::new(&world, viewport);
@@ -258,6 +261,7 @@ where
         content_size,
         embedded_frames,
         scroll_projection,
+        numeric_layout,
     );
     tree.install_svg_layouts(published_svg_layouts);
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
@@ -404,6 +408,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
 
     /// Refresh coordinates, overflow, clips, and paint order over the same
     /// numeric layout. Fall back when the box would change its layout role.
+    /// `old` is the current publication of this retained work tree.
     pub fn project_screen_styles(
         &mut self,
         old: &FrozenLayoutTree<N>,
@@ -429,7 +434,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             let size = projection.document_content_size();
             let metadata = include_paint.then(|| std::mem::take(&mut projection.paint_metadata));
             let diagnostics = include_paint.then(|| projection.diagnostics.clone());
-            let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
+            let mut tree = projection.into_frozen_tree(
+                old.source_root(),
+                size,
+                Vec::new(),
+                scroll,
+                old.numeric_layout.clone(),
+            );
             let mut svg = old.published_svg_layouts.clone();
             for layout in svg.iter_mut().flat_map(|svg| &mut svg.layouts) {
                 let viewport = &mut layout.viewport;
@@ -439,12 +450,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     .overflow_is_visible_along_both_axes();
             }
             tree.install_svg_layouts(svg);
-            // These track sizes came from the numeric layout being reused.
-            for (current, previous) in tree.boxes.iter_mut().zip(&old.boxes) {
-                current
-                    .resolved_grid_tracks
-                    .clone_from(&previous.resolved_grid_tracks);
-            }
             tree.refresh_scroll_projection(scroll_offset).ok()?;
             tree.validate_retention_budget().ok()?;
             Some((tree, diagnostics, metadata))
@@ -1631,6 +1636,7 @@ where
         content_size: LayoutSize,
         embedded_frames: Vec<crate::FrozenEmbeddedFrame<N>>,
         scroll_projection: Option<Box<ScrollProjection<N>>>,
+        numeric_layout: Option<Arc<NumericLayoutResult<N>>>,
     ) -> FrozenLayoutTree<N> {
         let root_box = LayoutOutputBoxId::from_index(self.world.boxes.index_of(self.world.root));
         let viewport_coordinate_space = FrozenCoordinateSpace::VIEWPORT;
@@ -1677,11 +1683,6 @@ where
                         },
                         horizontal: layout_box.style.uses_horizontal_writing_mode(),
                     });
-                    let resolved_grid_tracks = world
-                        .grid_layout_outputs
-                        .get(&self.world.boxes.id_at(geometry.id.index()))
-                        .and_then(|output| output.resolved_tracks.as_ref())
-                        .cloned();
                     FrozenLayoutBox {
                         display,
                         list_marker_position: layout_box.style.list_marker_position(),
@@ -1694,7 +1695,6 @@ where
                         pseudo: layout_box.pseudo,
                         css_sizing,
                         svg_layout: None,
-                        resolved_grid_tracks,
                     }
                 },
             )
@@ -1723,6 +1723,7 @@ where
             viewport_coordinate_space,
             self.clip_chain,
             embedded_frames,
+            numeric_layout,
         );
         tree.split_inline_boxes = split_inline_boxes;
         tree.scrollbar_controls = self.scrollbar_controls;
