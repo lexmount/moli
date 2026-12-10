@@ -171,6 +171,16 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
                 scope, prototype,
             );
         }
+        "CSSFunctionRule" => {
+            function_rules::CssFunctionRulePrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
+        "CSSFunctionDeclarations" => {
+            function_rules::CssFunctionDeclarationsPrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         "CSSFontFeatureValuesMap" => {
             CssFontFeatureValuesMapPrototypeDeclaration::initialize_prototype_template(
                 scope, prototype,

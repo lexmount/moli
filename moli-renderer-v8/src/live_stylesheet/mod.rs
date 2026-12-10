@@ -491,6 +491,8 @@ fn css_rules_ptr_eq(left: &CssRule, right: &CssRule) -> bool {
         || same_variant!(PositionTry)
         || same_variant!(NestedDeclarations)
         || same_variant!(ViewTransition)
+        || same_variant!(Function)
+        || same_variant!(FunctionDeclarations)
 }
 
 #[derive(Clone, Debug)]
@@ -723,6 +725,22 @@ impl StylesheetRuleWrapperBinding {
 
     pub(crate) fn page_rule_read(&self) -> Option<LiveStylesheetPageRuleRead> {
         self.rule.page_rule_read(&self.shared_lock)
+    }
+
+    pub(crate) fn function_signature(
+        &self,
+    ) -> Option<style::stylesheets::function_rule::FunctionSignature> {
+        let NativeStylesheetRule::Css(CssRule::Function(rule)) = &self.rule else {
+            return None;
+        };
+        Some(rule.signature.clone())
+    }
+
+    pub(crate) fn function_declarations(&self) -> Option<style::stylesheets::FunctionDeclarations> {
+        let NativeStylesheetRule::Css(CssRule::FunctionDeclarations(block)) = &self.rule else {
+            return None;
+        };
+        Some(block.read_with(&self.shared_lock.read()).clone())
     }
 
     #[cfg(test)]
@@ -2009,6 +2027,7 @@ fn stylesheet_eof_open_var_declaration_override(
 
 mod import_graph;
 mod mutation;
+pub(crate) use mutation::FunctionDescriptorMutation;
 mod registry;
 pub(crate) mod rule_operations;
 mod rule_views;

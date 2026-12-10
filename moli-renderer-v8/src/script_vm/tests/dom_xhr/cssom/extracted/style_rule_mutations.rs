@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn css_function_descriptors_preserve_live_rule_identity_and_detached_syntax() {
+    let mut vm = new_storage_test_vm("https://css-function-descriptors.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@function --size() returns <length> { --local: 1px; result: 2px; }');
+  const rule = sheet.cssRules[0];
+  const rules = rule.cssRules;
+  const declarations = rules[0];
+  const style = declarations.style;
+  style.setProperty('result', '3px');
+  style.setProperty('result', '4px', 'important');
+  style.result = 'red';
+  const getter = Object.getOwnPropertyDescriptor(CSSFunctionDescriptors.prototype, 'result').get;
+  let wrongReceiverError = '';
+  try {
+    getter.call(document.createElement('span').style);
+  } catch (error) {
+    wrongReceiverError = error.name;
+  }
+  const attached = [
+    style.result,
+    style.parentRule === declarations,
+    declarations.style === style,
+    wrongReceiverError,
+    rule.cssText,
+  ];
+
+  rule.insertRule('@supports (display: grid) { result: 5px; }', 1);
+  const inserted = rules[1].cssRules[0].style.result;
+  sheet.deleteRule(0);
+  rule.deleteRule(1);
+  const detached = [
+    rule.cssRules === rules,
+    rules.length,
+    rules[0] === declarations,
+    style.removeProperty('--local'),
+  ];
+  declarations.style = 'result: 6px; result: red;';
+  return [...attached, inserted, ...detached, style[0], rule.cssText].join('|');
+})()
+"#,
+        )
+        .expect(
+            "function descriptors should update the native rule and remain editable after removal",
+        );
+    assert_eq!(
+        result,
+        "3px|true|true|TypeError|@function --size() returns <length> { --local: 1px; result: 3px; }|5px|true|1|true|1px|result|@function --size() returns <length> { result: 6px; }"
+    );
+}
+
+#[test]
 fn custom_media_rule_query_mutations_update_the_cascade_and_survive_detachment() {
     let mut vm = new_storage_html_test_vm("https://custom-media-cssom.test/");
     let result = vm
