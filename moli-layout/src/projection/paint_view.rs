@@ -6,12 +6,15 @@ use crate::{
     LayoutReplacedKind, LayoutScrollExtent, LayoutViewport, LayoutWorld, PaintDiagnostic,
     SvgLayoutLookup,
     layout_tree::{LayoutScrollbarControls, PublishedSvgLayouts},
-    source::{CssImageLookup, LiveReplacedImageLookup},
+    source::CssImageLookup,
     stacking::PaintOrderEvent,
     style::ResolvedLayoutTransform,
 };
 
 use super::{OutputProjection, PaintSpace, RetainedPaintData, ScrollProjection};
+
+pub(super) type PaintImageLookup<'a, N> =
+    dyn Fn(N, LayoutReplacedKind, &crate::ResolvedLayoutStyle) -> Option<LayoutImageResource> + 'a;
 
 #[derive(Default)]
 pub(crate) struct BoxPaintMetadata {
@@ -62,7 +65,7 @@ where
     pub(crate) diagnostics: &'a [PaintDiagnostic],
     pub(crate) metadata: &'a PaintMetadata,
     pub(crate) css_images: &'a CssImageLookup<'a>,
-    live_replaced_images: Option<&'a LiveReplacedImageLookup<'a, N>>,
+    live_replaced_images: &'a PaintImageLookup<'a, N>,
     inline_svg: Option<InlineSvgPaint<'a, N>>,
     geometry: PaintGeometry<'a, N>,
 }
@@ -71,6 +74,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
     pub(super) fn from_layout_pass(
         pass: &'a OutputProjection<'_, N>,
         css_images: &'a CssImageLookup<'a>,
+        live_replaced_images: &'a PaintImageLookup<'a, N>,
         inline_svg: Option<InlineSvgPaint<'a, N>>,
     ) -> Self {
         Self {
@@ -82,7 +86,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             diagnostics: &pass.diagnostics,
             metadata: &pass.paint_metadata,
             css_images,
-            live_replaced_images: None,
+            live_replaced_images,
             inline_svg,
             geometry: PaintGeometry::LayoutPass {
                 boxes: &pass.boxes,
@@ -100,7 +104,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
         scroll: &'a ScrollProjection<N>,
         paint_spaces: &'a [PaintSpace],
         css_images: &'a CssImageLookup<'a>,
-        live_replaced_images: &'a LiveReplacedImageLookup<'a, N>,
+        live_replaced_images: &'a PaintImageLookup<'a, N>,
         inline_svg: InlineSvgPaint<'a, N>,
     ) -> Self {
         Self {
@@ -112,7 +116,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             diagnostics: &paint.diagnostics,
             metadata: &paint.paint_metadata,
             css_images,
-            live_replaced_images: Some(live_replaced_images),
+            live_replaced_images,
             inline_svg: Some(inline_svg),
             geometry: PaintGeometry::Published {
                 boxes: &tree.boxes,
@@ -173,10 +177,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
                             .map(Cow::Owned)
                     });
             }
-            if kind.is_live_paint_image()
-                && let Some(lookup) = self.live_replaced_images
-            {
-                return lookup(source, kind).map(Cow::Owned);
+            if kind.is_live_paint_image() {
+                return (self.live_replaced_images)(source, kind, &layout_box.style)
+                    .map(Cow::Owned);
             }
         }
         layout_box.replaced_image.as_deref().map(Cow::Borrowed)

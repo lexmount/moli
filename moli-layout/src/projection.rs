@@ -115,6 +115,8 @@ where
     let mut paint_snapshot = if let Some(request) = paint_capture {
         let capture = request.resolve(viewport, projection.viewport_scroll, content_size)?;
         let css_images = |url: &str| source.css_image_state(url);
+        let live_images =
+            |node, _, style: &crate::ResolvedLayoutStyle| source.replaced_image(node, style);
         let inline_svg = svg
             .solve
             .zip(svg.paint)
@@ -126,7 +128,7 @@ where
                 retain_world: retain_layout_world,
             });
         let paint_projection =
-            PaintProjection::from_layout_pass(&projection, &css_images, inline_svg);
+            PaintProjection::from_layout_pass(&projection, &css_images, &live_images, inline_svg);
         let mut paint_frame = |id, cull_rect| {
             let Some((source, child_viewport)) = embedded_viewports.remove(&id) else {
                 return Ok(None);
@@ -270,20 +272,12 @@ where
             reusable_layout,
             Some(overflow),
         );
-        retained.paint = if retain_screen_paint {
-            // Replaced images with live inputs are sampled during paint.
-            // Inline SVG scenes belong to the boxes that measured their viewports.
-            for layout_box in retained.world.boxes.values_mut() {
-                if layout_box.has_live_replaced_image() {
-                    layout_box.release_pass_local_replaced_image();
-                }
-            }
-            paint
-        } else if retained.world.release_paint_storage(reuse_published_paint) {
-            paint
-        } else {
-            None
-        };
+        retained.paint =
+            if retain_screen_paint || retained.world.release_paint_storage(reuse_published_paint) {
+                paint
+            } else {
+                None
+            };
         Box::new(retained)
     });
     Ok(LayoutPassResult::new(
@@ -614,6 +608,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             |_, _| {},
         )?;
         let document_images = |url: &str| css_images(tree.source_root(), url);
+        let live_images =
+            |node, kind, _: &crate::ResolvedLayoutStyle| live_replaced_images(node, kind);
         let projection = PaintProjection::from_publication(
             world,
             paint,
@@ -621,7 +617,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             scroll,
             &coordinates.paint_spaces,
             &document_images,
-            live_replaced_images,
+            &live_images,
             InlineSvgPaint {
                 root: tree.source_root(),
                 frozen: tree.published_svg_layouts.as_deref(),
