@@ -31,6 +31,7 @@ mod runtime;
 mod streaming_response;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "tls-certificate-exceptions")]
 mod tls_exceptions;
 mod url_pattern;
 

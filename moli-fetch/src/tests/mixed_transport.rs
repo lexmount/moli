@@ -243,6 +243,7 @@ async fn shared_fetch_shutdown_cancels_pending_http2_and_paused_wss() -> Result<
     mixed_http2_and_websocket(true, true).await
 }
 
+#[cfg(feature = "tls-certificate-exceptions")]
 #[tokio::test]
 async fn tls_certificate_exception_pins_wss_peer() -> Result<()> {
     use tokio::io::AsyncReadExt;
