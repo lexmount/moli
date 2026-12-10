@@ -317,16 +317,10 @@ impl PageScriptHost {
 
     pub(crate) fn mark_focus_changed(&mut self) {
         self.focus_change_epoch = self.focus_change_epoch.wrapping_add(1);
-        self.last_focus_change_was_removal = false;
-    }
-
-    pub(crate) fn mark_focus_cleared_on_removal(&mut self) {
-        self.mark_focus_changed();
-        self.last_focus_change_was_removal = true;
     }
 
     pub(crate) fn focus_change_prevents_navigation_reset(&self, epoch: u64) -> bool {
-        self.focus_change_epoch != epoch && !self.last_focus_change_was_removal
+        self.focus_change_epoch != epoch
     }
 }
 
@@ -636,7 +630,6 @@ impl PageScriptHost {
             focused_window: PendingWindowMessageEndpoint::TopWindow,
             focused_window_notified: true,
             focus_change_epoch: 0,
-            last_focus_change_was_removal: false,
             page_network_policy,
             active_subresource_requests: 0,
             pending_subresource_fetches: HashMap::new(),

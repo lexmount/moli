@@ -601,11 +601,10 @@ fn transition_focus(
     // still owns that focused element. Its element blur then runs in that Window.
     let window_before_blur =
         destination.frame_owner.is_some() && previous == destination.frame_owner;
-    // Mark the transition before blur dispatch so that a listener that
-    // moves focus can record its own ordinary focus change.
-    match change {
-        FocusChange::Ordinary => runtime.mark_focus_changed(),
-        FocusChange::Removal => runtime.mark_focus_cleared_on_removal(),
+    // Record ordinary transitions before blur handlers can reenter. Removal
+    // leaves any earlier ordinary change in the current navigation recorded.
+    if matches!(change, FocusChange::Ordinary) {
+        runtime.mark_focus_changed();
     }
     if window_before_blur {
         PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
