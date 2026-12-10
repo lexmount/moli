@@ -8,6 +8,7 @@ async fn focused_element_removal_allows_navigation_reset_until_author_focus_chan
         ("a.remove()", "", "c.focus()", "c"),
         ("a.remove()", "", "c.focus();c.blur()", "BODY"),
         ("a.remove()", "c.focus()", "", "c"),
+        ("c.remove()", "c.focus()", "", "BODY"),
     ] {
         let loader = static_http_loader([]);
         let mut vm = new_storage_page_task_executor_test_vm_with_loader(
