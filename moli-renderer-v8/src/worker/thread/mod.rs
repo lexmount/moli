@@ -3143,7 +3143,7 @@ async fn worker_main(
                 .and_then(|task| task.repeat(timer.delay_ms))
             {
                 timer.html_timer = Some(task);
-                timer.next_fire = tokio::time::Instant::now() + Duration::from_millis(delay_ms);
+                timer.next_fire = now + Duration::from_millis(delay_ms);
             } else {
                 to_remove.push(idx);
             }
