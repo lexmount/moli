@@ -1105,10 +1105,8 @@ impl Element {
         }
     }
 
-    pub fn media_default_start_position(&self) -> f64 {
-        self.control_state()
-            .media_default_start_position()
-            .unwrap_or(0.0)
+    pub fn media_default_start_position(&self) -> Option<f64> {
+        self.control_state().media_default_start_position()
     }
 
     pub fn set_media_default_start_position(&mut self, position: f64) -> bool {
@@ -1117,6 +1115,11 @@ impl Element {
         }
         self.control_state_mut()
             .set_media_default_start_position(position)
+    }
+
+    pub fn take_media_default_start_position(&mut self) -> Option<f64> {
+        self.media_default_start_position()?;
+        self.control_state_mut().take_media_default_start_position()
     }
 
     pub fn set_media_current_time(&mut self, current_time: f64) -> bool {

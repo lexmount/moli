@@ -656,6 +656,12 @@ impl DomHost {
             .is_some_and(|element| element.set_media_default_start_position(position))
     }
 
+    pub fn take_media_default_start_position(&mut self, handle: DomHandle) -> Option<f64> {
+        self.node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+            .and_then(Element::take_media_default_start_position)
+    }
+
     pub fn set_media_ready_state(&mut self, handle: DomHandle, ready_state: u32) -> bool {
         let did_change = {
             let Some(element) = self
