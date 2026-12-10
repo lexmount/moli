@@ -55,7 +55,7 @@ use super::super::{
     url_search_params_runtime::build_url_search_params_constructor_template,
     video_color_space::video_color_space_constructor_callback,
     web_audio_runtime::{
-        audio_buffer_constructor, audio_buffer_source_constructor_callback,
+        audio_buffer_constructor, audio_buffer_source_constructor_callback, biquad_constructor,
         build_audio_context_constructor_template, build_audio_worklet_node_constructor_template,
         channel_merger_constructor, channel_splitter_constructor,
         constant_source_constructor_callback, convolver_constructor, delay_constructor,
@@ -1104,6 +1104,14 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(1)
             .build(scope)
         }
+        ConstructorKind::BiquadFilterNode => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::BiquadFilterNode,
+                biquad_constructor
+            ))
+            .length(1)
+            .build(scope)
+        }
         ConstructorKind::IIRFilterNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::IIRFilterNode,
@@ -1188,7 +1196,6 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         | ConstructorKind::AudioDestinationNode
         | ConstructorKind::DynamicsCompressorNode
         | ConstructorKind::AnalyserNode
-        | ConstructorKind::BiquadFilterNode
         | ConstructorKind::AudioParam => {
             v8::FunctionTemplate::builder(illegal_constructor_callback)
                 .length(0)

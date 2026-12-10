@@ -16,6 +16,7 @@ use moli_webapi::web_audio::gain;
 
 pub(in crate::context_bootstrap) use convolver::constructor as convolver_constructor;
 pub(in crate::context_bootstrap) use iir::constructor as iir_constructor;
+pub(in crate::context_bootstrap) use moli_webapi::web_audio::biquad::constructor as biquad_constructor;
 use moli_webapi::web_audio::graph;
 use moli_webapi::web_audio::iir;
 use moli_webapi::web_audio::listener;

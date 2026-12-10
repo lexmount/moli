@@ -16,6 +16,7 @@ pub mod buffer;
 pub mod channel_nodes;
 mod compressor;
 pub mod convolver;
+mod filter_response;
 pub mod format;
 pub mod gain;
 pub mod graph;

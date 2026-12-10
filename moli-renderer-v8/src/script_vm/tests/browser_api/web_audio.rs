@@ -353,8 +353,27 @@ fn web_audio_biquad_and_existing_params_expose_native_readonly_metadata() {
       }
     }
     if (filter.gain.defaultValue !== 0 || filter.gain.minValue !== Math.fround(-3.4028234663852886e38) || !(filter.gain.maxValue > 1541 && filter.gain.maxValue < 1542)) errors.push('gain range');
-    try { filter.getFrequencyResponse(new Float32Array(1), new Float32Array(1), new Float32Array(1)); errors.push('fabricated frequency response'); }
-    catch (e) { if (e.name !== 'NotSupportedError') errors.push('response ' + e.name); }
+    const shared = new Float32Array([0, rate / 2, -1, 0]);
+    const phases = new Float32Array(3);
+    filter.getFrequencyResponse(shared.subarray(0, 3), shared.subarray(1), phases);
+    if (shared[1] !== 1 || shared[2] !== 0 || !Number.isNaN(shared[3]) ||
+        phases[0] !== 0 || !Number.isNaN(phases[2])) errors.push('overlapping response views');
+    try {
+      filter.getFrequencyResponse(new Float32Array(1), new Float32Array(1), new Float32Array(0));
+      errors.push('accepted unequal array lengths');
+    } catch (e) { if (e.name !== 'InvalidAccessError') errors.push('response ' + e.name); }
+    const configured = new BiquadFilterNode(ctx, {type: 'highpass', frequency: rate / 4, detune: 1200});
+    configured.type = 'unknown';
+    const magnitude = new Float32Array(1);
+    configured.getFrequencyResponse(new Float32Array([rate / 4]), magnitude, new Float32Array(1));
+    if (configured.type !== 'highpass' || configured.frequency.defaultValue !== 350 ||
+        configured.frequency.value !== rate / 4 || magnitude[0] !== 0) errors.push('configured response');
+    configured.type = 'highshelf';
+    configured.frequency.value = 2 ** -149;
+    configured.detune.value = -153600;
+    configured.gain.value = Math.fround(-3.4028234663852886e38);
+    configured.getFrequencyResponse(new Float32Array([0]), magnitude, new Float32Array(1));
+    if (magnitude[0] !== 1) errors.push('shelf response at DC');
   }
   return JSON.stringify(errors);
 })()
