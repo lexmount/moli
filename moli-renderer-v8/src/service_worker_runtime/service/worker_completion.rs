@@ -740,6 +740,8 @@ impl ServiceWorkerRuntimeService {
             {
                 return;
             }
+            // The import was admitted during classic bootstrap. The report
+            // can arrive after the independently delivered bootstrap result.
             if let Err(error) = self
                 .inner
                 .resource_store

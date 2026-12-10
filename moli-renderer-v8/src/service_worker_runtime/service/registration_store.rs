@@ -109,6 +109,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         version_id: ServiceWorkerVersionId,
         request_url: &Url,
+        evaluating_classic_bootstrap: bool,
     ) -> anyhow::Result<Option<InstalledScriptLookup>> {
         let state = self.inner.state.lock();
         let version = state
@@ -128,7 +129,11 @@ impl ServiceWorkerRuntimeService {
             .find(|script| script.metadata.request_url == *request_url);
         anyhow::ensure!(
             resource.is_some()
-                || (version.script_kind == WorkerScriptKind::Classic
+                || (evaluating_classic_bootstrap
+                    && matches!(
+                        version.running_state,
+                        ServiceWorkerVersionRunningState::Starting { .. }
+                    )
                     && request_url.scheme() == "data"),
             "Service Worker script `{request_url}` was not installed"
         );
@@ -145,9 +150,10 @@ impl ServiceWorkerRuntimeService {
         &self,
         version_id: ServiceWorkerVersionId,
         request_url: &Url,
+        evaluating_classic_bootstrap: bool,
     ) -> Result<Option<InstalledScript>, String> {
         let lookup = self
-            .installed_script_lookup(version_id, request_url)
+            .installed_script_lookup(version_id, request_url, evaluating_classic_bootstrap)
             .map_err(|error| error.to_string())?;
         let Some(lookup) = lookup else {
             return Ok(None);
@@ -168,7 +174,7 @@ impl ServiceWorkerRuntimeService {
         self.inner
             .resource_store
             .enqueue_installed_source(
-                move || service.installed_script_lookup(version_id, &request_url),
+                move || service.installed_script_lookup(version_id, &request_url, false),
                 move |result| complete(result.map_err(|error| error.to_string())),
             )
             .map_err(|error| error.to_string())

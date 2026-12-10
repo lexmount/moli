@@ -92,6 +92,9 @@ pub(crate) struct WorkerGlobalState {
     pub(in crate::worker) global_kind: crate::worker::thread::WorkerGlobalKind,
     /// Whether this worker was constructed as a classic or module worker.
     pub(in crate::worker) script_kind: crate::worker::thread::WorkerScriptKind,
+    /// Only the initial classic script evaluation can recover unrecorded
+    /// data: imports from an older Service Worker profile.
+    pub(in crate::worker) evaluating_classic_bootstrap: bool,
     /// Base URL used to resolve relative worker script fetches.
     pub(in crate::worker) current_script_url: Option<Url>,
     /// Referrer policy parsed from the top-level worker script response.

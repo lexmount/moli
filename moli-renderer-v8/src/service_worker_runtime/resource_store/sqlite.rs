@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fmt, fs,
     sync::{
         Arc,
@@ -79,12 +80,49 @@ pub struct ServiceWorkerResourceStore {
 
 struct ResourceDatabase {
     connection: parking_lot::Mutex<Option<Connection>>,
+    // Keep retired versions hidden until their rows can be deleted. Both
+    // deletion and registration reads are serialized by the connection lock.
+    pending_retirements: parking_lot::Mutex<BTreeSet<i64>>,
     next_version_id: AtomicU64,
     path: Option<PathBuf>,
     #[cfg(test)]
     revision: AtomicU64,
     #[cfg(test)]
-    fail_next_persist: std::sync::atomic::AtomicBool,
+    pending_persist_failures: std::sync::atomic::AtomicUsize,
+}
+
+impl ResourceDatabase {
+    fn reap_retired_versions(&self, connection: &Connection) -> Result<()> {
+        let mut pending = self.pending_retirements.lock();
+        while let Some(&version_id) = pending.first() {
+            connection.execute(
+                "DELETE FROM versions WHERE version_id=?1 AND slot IS NOT 'active'",
+                [version_id],
+            )?;
+            pending.remove(&version_id);
+            #[cfg(test)]
+            self.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn check_persist_failure(&self) -> Result<()> {
+        if self
+            .pending_persist_failures
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some("injected Service Worker persistence failure".into()),
+            )
+            .into());
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for ServiceWorkerResourceStore {
@@ -132,12 +170,13 @@ impl ServiceWorkerResourceStore {
         Ok(Self {
             database: Arc::new(ResourceDatabase {
                 connection: parking_lot::Mutex::new(Some(connection)),
+                pending_retirements: Default::default(),
                 next_version_id: AtomicU64::new(next_version_id),
                 path,
                 #[cfg(test)]
                 revision: AtomicU64::new(0),
                 #[cfg(test)]
-                fail_next_persist: Default::default(),
+                pending_persist_failures: Default::default(),
             }),
             runtime,
         })
@@ -167,11 +206,13 @@ impl ServiceWorkerResourceStore {
 
     fn with_connection<T>(&self, query: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         let mut connection = self.database.connection.lock();
-        query(
-            connection
-                .as_mut()
-                .context("Service Worker store is closed")?,
-        )
+        let connection = connection
+            .as_mut()
+            .context("Service Worker store is closed")?;
+        // The next storage operation retries cleanup on this same worker.
+        // Reads can still return live registrations while writes are blocked.
+        let _ = self.database.reap_retired_versions(connection);
+        query(connection)
     }
 
     pub fn close(&self) -> Result<()> {
@@ -180,7 +221,11 @@ impl ServiceWorkerResourceStore {
         self.runtime.wait(async move {
             runtime
                 .blocking(move || -> Result<()> {
-                    if let Some(connection) = database.connection.lock().take() {
+                    let mut slot = database.connection.lock();
+                    if let Some(connection) = slot.as_ref() {
+                        database.reap_retired_versions(connection)?;
+                    }
+                    if let Some(connection) = slot.take() {
                         connection.close().map_err(|(_, error)| error)?;
                     }
                     Ok(())
@@ -197,13 +242,7 @@ impl ServiceWorkerResourceStore {
         let database = self.database.clone();
         self.query(move |connection| {
             #[cfg(test)]
-            if database.fail_next_persist.swap(false, Ordering::Relaxed) {
-                return Err(rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                    Some("injected Service Worker persistence failure".into()),
-                )
-                .into());
-            }
+            database.check_persist_failure()?;
             operation(connection)?;
             #[cfg(test)]
             database.revision.fetch_add(1, Ordering::Relaxed);
@@ -347,20 +386,28 @@ impl ServiceWorkerResourceStore {
         &self,
         version_id: ServiceWorkerVersionId,
     ) -> Result<()> {
-        self.mutate(move |connection| {
-            connection.execute(
-                "DELETE FROM versions WHERE version_id=?1 AND slot IS NOT 'active'",
-                [i64::try_from(version_id.as_u64())?],
-            )?;
-            Ok(())
+        let database = self.database.clone();
+        self.query(move |connection| {
+            database
+                .pending_retirements
+                .lock()
+                .insert(i64::try_from(version_id.as_u64())?);
+            #[cfg(test)]
+            database.check_persist_failure()?;
+            database.reap_retired_versions(connection)
         })
     }
 
     #[cfg(test)]
     pub(in super::super) fn fail_next_persist_for_test(&self) {
+        self.fail_next_persists_for_test(1);
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn fail_next_persists_for_test(&self, count: usize) {
         self.database
-            .fail_next_persist
-            .store(true, Ordering::Relaxed);
+            .pending_persist_failures
+            .store(count, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -429,6 +476,7 @@ impl ServiceWorkerResourceStore {
         scope: Option<Url>,
         exact: bool,
     ) -> Result<Vec<ServiceWorkerStoredRegistration>> {
+        let database = self.database.clone();
         self.query(move |connection| {
             let (filter, args): (&str, Vec<&str>) = match (storage_key.as_deref(), scope.as_ref()) {
                 (Some(key), Some(scope)) if exact => (
@@ -454,9 +502,13 @@ impl ServiceWorkerResourceStore {
                     row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?,
                     row.get::<_, String>(5)?))
             })?;
+            let pending = database.pending_retirements.lock();
             let mut registrations = Vec::new();
             for candidate in candidates {
                 let (storage_key, scope, options, version, version_id, slot) = candidate?;
+                if slot != "active" && pending.contains(&version_id) {
+                    continue;
+                }
                 registrations.push(read_registration(
                     connection, storage_key, scope, &options, &version, version_id, &slot,
                 )?);

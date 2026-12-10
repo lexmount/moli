@@ -445,6 +445,26 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_service_worker_read_retries_failed_retirement() -> anyhow::Result<()> {
+        let store = TempStorePath::new("retire-retry");
+        let active = stored_registration();
+        let key = registration_key_for(&active);
+        let mut waiting = stored_registration();
+        waiting.version_id = ServiceWorkerVersionId(2);
+        waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        let database = store.open()?;
+        database.store_installed_version(active.clone())?;
+        database.store_installed_version(waiting.clone())?;
+
+        database.fail_next_persist_for_test();
+        assert!(database.retire_version(waiting.version_id).is_err());
+        assert_eq!(database.revision(), 2);
+        assert_eq!(database.versions_for_key(&key), vec![active]);
+        assert_eq!(database.revision(), 3);
+        Ok(())
+    }
+
+    #[test]
     fn sqlite_service_worker_resource_store_keys_same_scope_by_storage_key() {
         let temp = TempStorePath::new("storage-key");
         let first = stored_registration();

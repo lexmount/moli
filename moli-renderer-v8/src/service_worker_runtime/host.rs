@@ -108,6 +108,7 @@ impl RendererServiceWorkerHost {
                         .load_installed_script_for_run(
                             params.run_owner.version_id(),
                             &params.script_url,
+                            false,
                         )
                         .and_then(|installed| {
                             if let Some((resource, bytes)) = installed {

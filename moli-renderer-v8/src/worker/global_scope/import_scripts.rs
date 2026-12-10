@@ -75,13 +75,13 @@ fn materialize_worker_import_source(
             WorkerGlobalKind::Service { version_id, .. } => state
                 .service_worker_runtime
                 .clone()
-                .map(|runtime| (runtime, version_id)),
+                .map(|runtime| (runtime, version_id, state.evaluating_classic_bootstrap)),
             _ => None,
         }
     };
-    if let Some((runtime, version)) = &service
+    if let Some((runtime, version, bootstrap)) = &service
         && let Some((resource, bytes)) = runtime
-            .load_installed_script_for_run(*version, script_url)
+            .load_installed_script_for_run(*version, script_url, *bootstrap)
             .map_err(WorkerImportScriptError::network)?
     {
         let (head, source) = resource.into_installed_response(bytes).into_text_parts();
