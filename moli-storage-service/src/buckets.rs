@@ -1354,6 +1354,7 @@ fn storage_bucket_cache_file_path(
     ))
 }
 
+#[cfg(test)]
 fn storage_bucket_cache_bucket_dir(
     root: &Path,
     storage_key: &str,
@@ -1363,6 +1364,7 @@ fn storage_bucket_cache_bucket_dir(
         .join(format!("bucket-{}", bucket_id.get()))
 }
 
+#[cfg(test)]
 fn legacy_storage_bucket_cache_bucket_dir(
     root: &Path,
     storage_key: &str,
@@ -1507,6 +1509,7 @@ fn recover_storage_bucket_cache_root(root: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn encode_storage_bucket_cache_component(value: &str) -> String {
     percent_encoding::percent_encode(value.as_bytes(), percent_encoding::NON_ALPHANUMERIC)
         .to_string()
@@ -1663,14 +1666,10 @@ fn open_bucket_database(path: &Path, root: Option<&Path>) -> Result<BucketDataba
     }
     let mut database = BucketDatabase::open(Some(path))?;
     database.reap_abandoned_cache_storage()?;
-    let import_caches = database.needs_cache_import()?;
-    if let Some(root) = root.filter(|_| import_caches) {
-        recover_storage_bucket_cache_root(root)?;
-    }
     let legacy_path = path.with_extension("json");
     let mut layout = None;
     if database.needs_import()? {
-        let (snapshot, legacy_layout) = read_legacy_snapshot(&legacy_path, root)?;
+        let (snapshot, legacy_layout) = read_legacy_snapshot(&legacy_path)?;
         let records = snapshot.origins.iter().flat_map(|(storage_key, buckets)| {
             buckets.iter().map(|(name, metadata)| {
                 (
@@ -1690,37 +1689,37 @@ fn open_bucket_database(path: &Path, root: Option<&Path>) -> Result<BucketDataba
         )?;
         layout = Some(legacy_layout);
     }
-    if import_caches {
-        if let Some(root) = root
-            && storage_bucket_cache_path_exists(root)?
-        {
-            let layout = if storage_bucket_cache_path_exists(&root.join(CACHE_LAYOUT_MARKER))? {
-                LegacyCacheLayout {
-                    by_bucket_id: true,
-                    shared_default: false,
-                }
-            } else if let Some(layout) = layout {
-                layout
-            } else {
-                read_legacy_snapshot(&legacy_path, Some(root))?.1
-            };
-            cache_migration::import_legacy_caches(root, &mut database, layout)?;
+    if let Some(root) = root {
+        let import_caches = database.needs_cache_import()?;
+        if import_caches {
+            recover_storage_bucket_cache_root(root)?;
         }
-        database.finish_cache_import()?;
-    }
-    if let Some(root) = root
-        && storage_bucket_cache_path_exists(root)?
-    {
-        remove_storage_bucket_cache_path_if_exists(root, "imported")?;
-        sync_storage_bucket_cache_parent(root)?;
+        let has_legacy_caches = storage_bucket_cache_path_exists(root)?;
+        if import_caches {
+            if has_legacy_caches {
+                let layout = if storage_bucket_cache_path_exists(&root.join(CACHE_LAYOUT_MARKER))? {
+                    LegacyCacheLayout {
+                        by_bucket_id: true,
+                        shared_default: false,
+                    }
+                } else if let Some(layout) = layout {
+                    layout
+                } else {
+                    read_legacy_snapshot(&legacy_path)?.1
+                };
+                cache_migration::import_legacy_caches(root, &mut database, layout)?;
+            }
+            database.finish_cache_import()?;
+        }
+        if has_legacy_caches {
+            remove_storage_bucket_cache_path_if_exists(root, "imported")?;
+            sync_storage_bucket_cache_parent(root)?;
+        }
     }
     Ok(database)
 }
 
-fn read_legacy_snapshot(
-    path: &Path,
-    root: Option<&Path>,
-) -> Result<(LegacyBucketSnapshot, LegacyCacheLayout)> {
+fn read_legacy_snapshot(path: &Path) -> Result<(LegacyBucketSnapshot, LegacyCacheLayout)> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -1782,26 +1781,6 @@ fn read_legacy_snapshot(
         by_bucket_id: cache_paths_use_bucket_ids,
         shared_default: version <= 3,
     };
-    if layout.shared_default
-        && let Some(root) = root
-    {
-        for (storage_key, buckets) in &mut snapshot.origins {
-            let Some(shared) = buckets.get("default") else {
-                continue;
-            };
-            let id = shared
-                .bucket_id
-                .context("missing imported default bucket ID")?;
-            let name_dir = legacy_storage_bucket_cache_bucket_dir(root, storage_key, "default");
-            let id_dir = storage_bucket_cache_bucket_dir(root, storage_key, id);
-            if [name_dir, id_dir].iter().any(|dir| dir.is_dir()) {
-                buckets
-                    .entry(IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME.to_owned())
-                    .or_default();
-            }
-        }
-        snapshot.assign_missing_bucket_ids()?;
-    }
     Ok((snapshot, layout))
 }
 
@@ -3189,6 +3168,14 @@ mod tests {
         let legacy = br#"{"version":3,"nextBucketId":2,"origins":{"https://a.test":{"default":{"bucketId":1}}}}"#;
         fs::write(&temp.path, legacy)?;
 
+        let metadata_only = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        assert_eq!(
+            metadata_only.lock().bucket_id("https://a.test", "default"),
+            StorageBucketId::new(1)
+        );
+        drop(metadata_only);
+        assert!(path.exists());
+
         let store =
             new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
         let mut store = store.lock();
@@ -3655,6 +3642,9 @@ mod tests {
                     },
                 )]),
             )?;
+            drop(new_shared_sqlite_storage_bucket_store(&temp.path)?);
+            assert!(path.exists());
+
             let store =
                 new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
             let store = store.lock();
