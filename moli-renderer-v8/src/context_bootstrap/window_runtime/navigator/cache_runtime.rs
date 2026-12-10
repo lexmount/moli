@@ -242,10 +242,17 @@ pub(in crate::context_bootstrap) fn settle_cache_storage_result<'s>(
             reject_storage_bucket_unknown_error(scope, resolver, "cache.put");
             return;
         }
-        Ok(
-            CacheStorageResult::Complete
-            | CacheStorageResult::WriteFinished(StorageBucketCachePutOutcome::Stored),
-        ) => v8::undefined(scope).into(),
+        Ok(CacheStorageResult::Complete) => {
+            // Each append acknowledges one fragment of the source chunk.
+            let owner = get_private_value(scope, resolver.into(), PUT_OWNER)
+                .and_then(|value| v8::Local::try_from(value).ok())
+                .expect("cache append completion has a write owner");
+            write_chunk_fragment(scope, owner, resolver);
+            return;
+        }
+        Ok(CacheStorageResult::WriteFinished(StorageBucketCachePutOutcome::Stored)) => {
+            v8::undefined(scope).into()
+        }
     };
     let _ = resolver.resolve(scope, value);
 }
@@ -369,19 +376,6 @@ pub(crate) fn write_cache_body_chunk<'s>(
     Ok(done.get_promise(scope))
 }
 
-fn on_chunk_ready<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    // The native append continuation supplies this fragment's resolver.
-    let done = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(args.data()) };
-    let owner = get_private_value(scope, done.into(), PUT_OWNER)
-        .and_then(|value| v8::Local::try_from(value).ok())
-        .expect("cache put owner");
-    write_chunk_fragment(scope, owner, done);
-}
-
 fn write_chunk_fragment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
@@ -405,16 +399,7 @@ fn write_chunk_fragment<'s>(
         )
     });
     match batch {
-        Some(Some(batch)) => {
-            let Some(saved) = v8::PromiseResolver::new(scope) else {
-                reject_type_error(scope, done, "Cache could not write the body chunk.");
-                return;
-            };
-            let next = continuation(scope, done.into(), on_chunk_ready);
-            let failed = rejection(scope, done);
-            let _ = saved.get_promise(scope).then2(scope, next, failed);
-            dispatch_cache_operation(scope, saved, batch);
-        }
+        Some(Some(batch)) => dispatch_cache_operation(scope, done, batch),
         Some(None) => {
             let _ = done.resolve(scope, v8::undefined(scope).into());
         }
@@ -440,21 +425,4 @@ fn continuation<'s>(
         .data(data.into())
         .build(scope)
         .expect("cache continuation allocation")
-}
-
-fn rejection<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-) -> v8::Local<'s, v8::Function> {
-    continuation(scope, resolver.into(), reject_cache_promise)
-}
-
-fn reject_cache_promise<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    // The callback data is the native resolver supplied by rejection().
-    let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(args.data()) };
-    let _ = resolver.reject(scope, args.get(0));
 }

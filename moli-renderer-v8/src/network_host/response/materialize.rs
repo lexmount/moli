@@ -338,25 +338,6 @@ pub(crate) fn build_filtered_cached_response_object<'s>(
     Some(obj)
 }
 
-pub(crate) fn stream_response_into_cache<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    response: v8::Local<'s, v8::Object>,
-    owner: v8::Local<'s, v8::Object>,
-    admission: v8::Local<'s, v8::Promise>,
-) -> Result<Option<v8::Local<'s, v8::Promise>>, v8::Local<'s, v8::Value>> {
-    match crate::network_host::body_source::forward_response_body_chunks(
-        scope, response, owner, admission,
-    ) {
-        NetworkBodyConsumption::Pending(promise) => Ok(Some(promise)),
-        NetworkBodyConsumption::Ready(_) => Ok(None),
-        NetworkBodyConsumption::Rejected(reason) => Err(reason),
-        NetworkBodyConsumption::Failed => Err(v8::Exception::type_error(
-            scope,
-            v8str(scope, "Could not read the cache response body"),
-        )),
-    }
-}
-
 #[cfg(test)]
 use moli_fetch_types::FetchResponse as MaterializedResponseObject;
 pub(crate) use moli_fetch_types::FetchResponseHead as MaterializedResponseHead;

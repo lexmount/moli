@@ -224,17 +224,19 @@ fn import_entry(
         }
         database.append_cache_body(body, std::iter::once(&chunk[..count]))?;
     }
-    let retired = database.publish_cache_entry(database::StagedCacheEntry {
-        cache,
-        body,
-        url,
-        url_without_fragment: cache_request_key_without_fragment(url),
-        url_without_search: cache_request_key_without_search_or_fragment(url),
-        request: &request,
-        response_head: &head,
-        usage_bytes,
-        legacy_position: Some(position),
-    })?;
+    let retired = database.publish_imported_cache_entry(
+        database::StagedCacheEntry {
+            cache,
+            body,
+            url,
+            url_without_fragment: cache_request_key_without_fragment(url),
+            url_without_search: cache_request_key_without_search_or_fragment(url),
+            request: &request,
+            response_head: &head,
+            usage_bytes,
+        },
+        position,
+    )?;
     if let Some(id) = retired {
         database.reap_cache_body(id)?;
     }

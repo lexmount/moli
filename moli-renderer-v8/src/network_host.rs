@@ -74,6 +74,7 @@ pub(in crate::network_host) use self::body_source::{
     set_filtered_response_internal_body_from_response_body, set_network_body_owned_bytes,
     take_network_body_bytes_from_object, try_network_body_bytes_from_object,
 };
+pub(crate) use self::body_source::stream_response_into_cache;
 pub(crate) use self::browser_response::{
     LocalUrlError, local_url_response, local_url_response_result,
 };
@@ -172,7 +173,7 @@ pub(crate) use self::response::{
     materialize_response_object_body_with_chunk_sink, materialize_response_object_head,
     materialize_response_object_head_for_service_worker_respond_with,
     materialized_body_bytes_from_value, network_response_filter, response_constructor_callback,
-    stream_response_into_cache, validate_cors_preflight_response, validate_cors_response_chain,
+    validate_cors_preflight_response, validate_cors_response_chain,
     validate_cross_origin_embedder_and_document_isolation_policy,
     validate_cross_origin_resource_policy, validate_fetch_response_security_policy,
     validate_fetch_response_security_policy_with_body,
