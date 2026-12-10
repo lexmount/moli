@@ -7,6 +7,7 @@ edition = "2024"
 [features]
 default = []
 test-support = ["moli-cookie-jar/test-support"]
+tls-certificate-exceptions = ["moli-curl/tls-certificate-exceptions"]
 
 [dependencies]
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }

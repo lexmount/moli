@@ -294,10 +294,12 @@ impl FetchConfig {
         &self.tls
     }
 
+    #[cfg(feature = "tls-certificate-exceptions")]
     pub fn enable_tls_certificate_exceptions(&mut self) {
         self.tls.certificate_exceptions.get_or_insert_default();
     }
 
+    #[cfg(feature = "tls-certificate-exceptions")]
     pub fn has_tls_certificate_exception(&self, url: &url::Url) -> bool {
         self.tls
             .certificate_exceptions
@@ -307,6 +309,7 @@ impl FetchConfig {
 
     /// Call from a blocking thread after the user approves an untrusted HTTPS
     /// navigation. Verify subsequent connections against the observed key.
+    #[cfg(feature = "tls-certificate-exceptions")]
     pub fn approve_tls_certificate(&self, url: &url::Url) -> anyhow::Result<()> {
         let store = self.tls.certificate_exceptions.as_ref().ok_or_else(|| {
             anyhow::anyhow!("certificate exceptions are disabled for this browser")

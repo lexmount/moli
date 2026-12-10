@@ -4,6 +4,9 @@ name = "moli-curl"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+tls-certificate-exceptions = ["dep:openssl"]
+
 [dependencies]
 anyhow = "1.0.100"
 cidr = "0.3.2"
@@ -12,7 +15,7 @@ curl = { version = "0.4.51", default-features = false, features = ["apple-sectru
 curl-sys = { version = "0.4.91", default-features = false }
 moli-header-field = { path = "../moli-header-field" }
 moli-dns-resolver = { path = "../moli-dns-resolver" }
-openssl = "0.10"
+openssl = { version = "0.10", optional = true }
 openssl-sys = { version = "0.9", features = ["aws-lc"] }
 parking_lot = "0.12"
 tracing = "0.1.41"

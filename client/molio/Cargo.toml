@@ -15,7 +15,7 @@ gpui = { package = "gpui-ce", git = "https://github.com/lexmount/gpui-ce", rev =
 gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/lexmount/gpui-ce", rev = "1d433ddc675f9946ca91e0c705e4bc9b0360a78c", features = ["wayland", "x11"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 moli-core = { path = "../../moli-core", features = ["molio", "media-ext"] }
-moli-fetch = { path = "../../moli-fetch" }
+moli-fetch = { path = "../../moli-fetch", features = ["tls-certificate-exceptions"] }
 moli-image = { path = "../../moli-image" }
 moli-layout = { path = "../../moli-layout" }
 moli-paint = { path = "../../moli-paint" }
