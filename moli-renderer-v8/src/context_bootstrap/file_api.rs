@@ -30,6 +30,11 @@ pub(crate) use data_transfer::drag::{
 pub(crate) use data_transfer::{
     DragDataStoreMode, native_data_transfer_get_data, native_set_drag_drop_effect,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use data_transfer::{
+    build_clipboard_data_transfer, clipboard_data_transfer_contents,
+    disable_clipboard_data_transfer,
+};
 pub(crate) use data_transfer::{
     data_transfer_clear_data_callback, data_transfer_get_data_callback,
     data_transfer_item_get_as_file_callback, data_transfer_item_list_add_callback,

@@ -15,6 +15,8 @@ mod broadcast_channel;
 mod cache_add;
 mod cache_query_init;
 mod chrome;
+#[cfg(feature = "devtools")]
+mod clipboard_input;
 mod clipboard_storage;
 #[cfg(feature = "devtools")]
 mod compat_mouse_targets;

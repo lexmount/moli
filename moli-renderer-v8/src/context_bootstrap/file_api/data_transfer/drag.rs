@@ -12,7 +12,7 @@ use moli_webapi::drag_data_values::{
     DataTransferDirectoryItemObjectDeclaration, FileSystemDirectoryEntryObjectDeclaration,
 };
 
-fn set_data_transfer_mode<'s>(
+pub(super) fn set_data_transfer_mode<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     mode: DragDataStoreMode,
