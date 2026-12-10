@@ -1,5 +1,6 @@
 use super::*;
-use crate::style_engine::CssFunctionResult;
+use crate::style_engine::{CssFunctionBody, CssFunctionGroup};
+use style::stylesheets::function_rule::FunctionDeclarations;
 
 impl ComputedStyleRead<'_> {
     /// Evaluate the token stream already selected by the style sample. Only
@@ -12,44 +13,49 @@ impl ComputedStyleRead<'_> {
         value: &str,
         serialize: impl FnOnce(&[&str]) -> String,
     ) -> Option<String> {
-        if !property.starts_with("--") || !value.contains('(') {
-            return None;
-        }
+        let property_name = style::custom_properties::parse_name(property).ok()?;
+        let runtime = self.runtime;
         let mut calls = Vec::new();
         collect_custom_calls(&mut Parser::new(value), &mut calls).ok()?;
         if calls.is_empty() {
             return None;
         }
-        let scope = self
-            .runtime
-            .custom_property_scope(handle, style?, property)
-            .or_else(|| self.runtime.dom_host().containing_shadow_root(handle))
-            .or_else(|| self.runtime.dom_host().owner_document_handle(handle))?;
-        let document = self.runtime.dom_host().owner_document_handle(handle)?;
-        let shadow_chain = shadow_root_ancestor_chain(self.runtime, scope);
+
+        let caller_style = style?;
+        let document = runtime.dom_host().owner_document_handle(handle)?;
+        let scope = runtime
+            .custom_property_scope(handle, caller_style, property)
+            .or_else(|| runtime.dom_host().containing_shadow_root(handle))
+            .unwrap_or(document);
+        let shadow_chain = shadow_root_ancestor_chain(runtime, scope);
+        let caller_property = style::Atom::from(property_name);
         // A definition with container queries can require a style walk.
         // Evaluate each distinct name once, including failed lookups.
         let mut evaluated = HashMap::new();
         for (_, name) in &calls {
             evaluated.entry(name.as_ref()).or_insert_with(|| {
-                let function = self.runtime.retained_css_function_results(
+                let function = self.runtime.retained_css_function_body(
                     document,
                     &shadow_chain,
                     &style::Atom::from(name.as_ref()),
-                );
-                if function
-                    .iter()
-                    .any(|result| matches!(result, CssFunctionResult::Container { .. }))
-                {
-                    let _ = self.read_after_measuring_containers();
-                }
-                evaluate_custom_function(self.runtime, handle, function)
+                )?;
+                let declarations =
+                    applicable_function_declarations(runtime, handle, function, self);
+                runtime.compute_css_function_body(
+                    handle,
+                    caller_style,
+                    &caller_property,
+                    &declarations,
+                )
             });
         }
         let mut parts = Vec::new();
         let mut offset = 0;
         for (range, name) in &calls {
-            if let Some(replacement) = evaluated[name.as_ref()].as_deref() {
+            if let Some(result) = &evaluated[name.as_ref()] {
+                let Ok(replacement) = result else {
+                    return Some(String::new());
+                };
                 parts.push(&value[offset..range.start]);
                 parts.push(replacement);
                 offset = range.end;
@@ -113,26 +119,46 @@ fn shadow_root_ancestor_chain(runtime: &PageScriptHost, scope: DomHandle) -> Vec
     chain
 }
 
-fn evaluate_custom_function(
+fn applicable_function_declarations(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    results: Vec<CssFunctionResult>,
-) -> Option<String> {
-    results.into_iter().rev().find_map(|result| match result {
-        CssFunctionResult::Value(value) => Some(value),
-        CssFunctionResult::Container { conditions, value } => runtime
-            .with_query_containers(handle, |stylist, element| {
-                let mut flags = style::computed_value_flags::ComputedValueFlags::empty();
-                conditions
-                    .0
-                    .iter()
-                    .any(|condition| {
-                        condition
-                            .matches(stylist, element, None, &mut flags)
-                            .to_bool(false)
+    body: CssFunctionBody,
+    read: &ComputedStyleRead<'_>,
+) -> FunctionDeclarations {
+    if body
+        .groups
+        .iter()
+        .any(|group| matches!(group, CssFunctionGroup::Container { .. }))
+    {
+        let _ = read.read_after_measuring_containers();
+    }
+    let mut descriptors = Vec::new();
+    for group in body.groups {
+        match group {
+            CssFunctionGroup::Declarations(block) => descriptors.extend(block.descriptors),
+            CssFunctionGroup::Container {
+                conditions,
+                declarations,
+            } => {
+                if runtime
+                    .with_query_containers(handle, |stylist, element| {
+                        let mut flags = style::computed_value_flags::ComputedValueFlags::empty();
+                        conditions.0.iter().any(|condition| {
+                            condition
+                                .matches(stylist, element, None, &mut flags)
+                                .to_bool(false)
+                        })
                     })
-                    .then_some(value)
-            })
-            .flatten(),
-    })
+                    .unwrap_or(false)
+                {
+                    descriptors
+                        .extend(declarations.into_iter().flat_map(|block| block.descriptors));
+                }
+            }
+        }
+    }
+    FunctionDeclarations {
+        descriptors,
+        return_type: body.return_type,
+    }
 }
