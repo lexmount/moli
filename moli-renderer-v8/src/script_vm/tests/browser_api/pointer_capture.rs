@@ -78,3 +78,41 @@ fn pointer_capture_queries_pending_target_before_native_dispatch() {
         "pointerdown@first|gotpointercapture@first|pointermove@first|lostpointercapture@first|gotpointercapture@second|pointermove@second|lostpointercapture@second|pointermove@first|pointerup@first"
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn native_drag_uses_html_draggable_state_when_pressing_svg() {
+    for (attribute_value, expected_source) in [("false", ""), ("TrUe", "outer")] {
+        let html = format!(
+            r#"<!doctype html>
+<style>body {{ margin: 0; user-select: none }}</style>
+<div id="outer" draggable="{attribute_value}">
+  <svg width="200" height="160" draggable="true">
+    <rect width="200" height="160" fill="green"></rect>
+  </svg>
+</div>"#
+        );
+        let mut vm = new_rendered_test_vm("https://drag-html-state.test/", &html);
+        vm.eval(
+            r#"
+globalThis.dragSources = [];
+document.addEventListener('dragstart', event => {
+  dragSources.push(event.target.id || event.target.localName);
+  event.preventDefault();
+});
+"#,
+        )
+        .unwrap();
+        vm.publish_layout_for_test().unwrap();
+        for (kind, x, button, buttons) in [
+            ("mousemove", 80.0, -1, 0),
+            ("mousedown", 80.0, 0, 1),
+            ("mousemove", 96.0, 0, 1),
+            ("mouseup", 96.0, 0, 0),
+        ] {
+            vm.dispatch_mouse_event_at_point(x, 80.0, kind, button, Some(buttons), 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(vm.eval("dragSources.join(',')").unwrap(), expected_source);
+    }
+}
