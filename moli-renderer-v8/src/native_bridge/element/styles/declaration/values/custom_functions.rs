@@ -1,10 +1,11 @@
 use super::*;
 use crate::style_engine::{CssFunctionBody, CssFunctionGroup};
-use cssparser::{CowRcStr, ParseError, Token};
+use cssparser::{ParseError, Token};
+use std::collections::HashMap;
 use std::ops::Range;
 use style::{
-    properties::CustomFunctionInvocation,
-    stylesheets::function_rule::{FunctionDeclarations, FunctionParameter},
+    properties::{CustomFunctionDefinition, CustomFunctionInvocation},
+    stylesheets::function_rule::FunctionDeclarations,
     values::Parser,
 };
 
@@ -33,29 +34,35 @@ impl ComputedStyleRead<'_> {
             .unwrap_or(document);
         let shadow_chain = shadow_root_ancestor_chain(runtime, scope);
         let caller_property = style::Atom::from(property_name);
+        let definitions = prepare_custom_function_definitions(
+            runtime,
+            document,
+            handle,
+            &shadow_chain,
+            &calls,
+            self,
+        );
+        let lookup = |scope, name: &style::Atom| {
+            definitions
+                .get(&(scope, name.clone()))
+                .and_then(Option::as_ref)
+        };
         // Keep replacements alive until all token boundaries have been joined.
         let mut replacements = Vec::new();
         for call in &calls {
-            let computed = runtime
-                .retained_css_function_body(
-                    document,
-                    &shadow_chain,
-                    &style::Atom::from(call.name.as_ref()),
+            let computed = lookup(0, &call.name).and_then(|_| {
+                runtime.compute_css_function_body(
+                    handle,
+                    caller_style,
+                    &caller_property,
+                    CustomFunctionInvocation {
+                        name: &call.name,
+                        arguments: call.arguments,
+                        scope: 0,
+                        lookup: &lookup,
+                    },
                 )
-                .and_then(|body| {
-                    let (parameters, declarations) =
-                        applicable_function_declarations(runtime, handle, body, self);
-                    runtime.compute_css_function_body(
-                        handle,
-                        caller_style,
-                        &caller_property,
-                        CustomFunctionInvocation {
-                            parameters: &parameters,
-                            arguments: call.arguments,
-                            body: &declarations,
-                        },
-                    )
-                });
+            });
             match computed {
                 Some(Ok(result)) => replacements.push((call.range.clone(), result)),
                 Some(Err(())) => return Some(String::new()),
@@ -82,8 +89,55 @@ impl ComputedStyleRead<'_> {
     }
 }
 
+fn prepare_custom_function_definitions(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    handle: DomHandle,
+    shadow_chain: &[DomHandle],
+    calls: &[CssFunctionCall<'_>],
+    read: &ComputedStyleRead<'_>,
+) -> HashMap<(usize, style::Atom), Option<CustomFunctionDefinition>> {
+    let mut pending = Vec::new();
+    let mut argument_lists = Vec::new();
+    for call in calls {
+        pending.push((0, call.name.clone()));
+        argument_lists.push(call.arguments);
+    }
+    // Arguments are authored in the caller's scope, including the arguments
+    // of nested calls in the same list.
+    while let Some(arguments) = argument_lists.pop() {
+        for call in dashed_function_calls(arguments) {
+            pending.push((0, call.name));
+            argument_lists.push(call.arguments);
+        }
+    }
+
+    // Resolve stylesheet conditions before binding the Stylo element for
+    // evaluation. Function bodies look up other functions in their own scope.
+    let mut definitions = HashMap::new();
+    while let Some((scope, name)) = pending.pop() {
+        definitions.entry((scope, name.clone())).or_insert_with(|| {
+            let body =
+                runtime.retained_css_function_body(document, &shadow_chain[scope..], &name)?;
+            let definition = applicable_function_declarations(runtime, handle, body, read, scope);
+            let referenced = definition
+                .parameters
+                .iter()
+                .filter_map(|p| p.default_value.as_ref())
+                .chain(definition.body.descriptors.iter().map(|(_, value)| value));
+            for value in referenced {
+                value.for_each_custom_function(|name| {
+                    pending.push((definition.scope, name.clone()))
+                });
+            }
+            Some(definition)
+        });
+    }
+    definitions
+}
+
 struct CssFunctionCall<'i> {
-    name: CowRcStr<'i>,
+    name: style::Atom,
     range: Range<usize>,
     arguments: &'i str,
 }
@@ -114,7 +168,7 @@ fn collect_dashed_function_calls<'i>(
                     Ok(input.slice_from(start))
                 })?;
                 calls.push(CssFunctionCall {
-                    name,
+                    name: style::Atom::from(name.as_ref()),
                     range: start..input.position().byte_index(),
                     arguments,
                 });
@@ -152,7 +206,8 @@ fn applicable_function_declarations(
     handle: DomHandle,
     body: CssFunctionBody,
     read: &ComputedStyleRead<'_>,
-) -> (Vec<FunctionParameter>, FunctionDeclarations) {
+    base_scope: usize,
+) -> CustomFunctionDefinition {
     if body
         .groups
         .iter()
@@ -185,11 +240,12 @@ fn applicable_function_declarations(
             }
         }
     }
-    (
-        body.parameters,
-        FunctionDeclarations {
+    CustomFunctionDefinition {
+        scope: base_scope + body.scope_index,
+        parameters: body.parameters,
+        body: FunctionDeclarations {
             descriptors,
             return_type: body.return_type,
         },
-    )
+    }
 }
