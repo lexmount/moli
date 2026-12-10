@@ -1194,8 +1194,8 @@ pub(crate) enum ServiceWorkerNativeBody {
     Blob(BlobData),
 }
 
-/// Transfer an untouched native source. A clone's tee or an author stream
-/// must still be read through its selected branch.
+/// Transfer an untouched native source when its reader owns cancellation.
+/// Shared captures must still be read through the selected stream branch.
 pub(crate) fn take_service_worker_native_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     response: v8::Local<'s, v8::Object>,
@@ -1214,13 +1214,21 @@ pub(crate) fn take_service_worker_native_body<'s>(
         }
         BODY_SOURCE_KIND_PENDING_STREAM => {
             let id = registry_body_source_id(scope, source)?;
-            let worker = get_worker_state(scope)?;
-            let worker = worker.borrow();
-            let pending = worker.pending_network_body_sources.get(&id)?;
-            if pending.tee.is_some() || pending.stream_offset != 0 || pending.error.is_some() {
-                return None;
-            }
-            ServiceWorkerNativeBody::Captured((*pending.capture()?).clone())
+            let capture = with_pending_body_maps(scope, |_, sources, clones| {
+                let pending = sources.get(&id)?;
+                if pending.tee.is_some() || pending.stream_offset != 0 || pending.error.is_some() {
+                    return None;
+                }
+                // Filtered Response clones share a capture without a CaptureTee.
+                if !clones.is_empty() {
+                    let root = pending_body_clone_root(clones, id);
+                    if pending_body_active_branch_count(sources, clones, root) > 1 {
+                        return None;
+                    }
+                }
+                pending.capture()
+            })??;
+            ServiceWorkerNativeBody::Captured((*capture).clone())
         }
         _ => return None,
     };

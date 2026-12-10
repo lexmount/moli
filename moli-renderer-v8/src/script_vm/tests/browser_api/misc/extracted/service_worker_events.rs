@@ -1908,6 +1908,184 @@ async fn navigator_service_worker_fetch_response_body_abort_uses_abort_reason() 
         .expect("service worker body abort reason server should finish");
 }
 #[tokio::test]
+async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
+    use crate::network_host::{BodyChunkSink, MaterializedResponseBody, ServiceWorkerNativeBody};
+    use crate::util::v8str;
+
+    fn body_sink<'s>(collect_body: bool) -> BodyChunkSink<'s> {
+        BodyChunkSink {
+            write: std::rc::Rc::new(|_, _, _| Ok(None)),
+            admission: None,
+            collect_body,
+        }
+    }
+
+    let loader = static_http_loader(std::iter::empty::<String>());
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://opaque-clone.test/", &loader);
+    let id = crate::network_host::new_network_body_source_id();
+    let (chunks, body_chunks) = tokio::sync::mpsc::channel(1);
+    let (finished, completion) = tokio::sync::oneshot::channel();
+    let upstream_cancel = moli_fetch::FetchCancelHandle::new();
+    let body = crate::network::ResourceInterceptionBody::from_pipe(
+        body_chunks,
+        completion,
+        upstream_cancel.clone(),
+        None,
+    );
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        // Supply a live opaque body independently of the page's abort signal.
+        // The network loader may otherwise buffer this response for ORB.
+        let response =
+            crate::network_host::build_fetch_response_object_from_stream_for_request_mode(
+                scope,
+                &Url::parse("https://opaque-clone.test/").unwrap(),
+                crate::network_host::FetchResponseRequest {
+                    method: "GET",
+                    mode: moli_fetch::RequestMode::NoCors,
+                },
+                moli_fetch::ResponseHead {
+                    final_url: Url::parse("https://upstream.test/body").unwrap(),
+                    status: 200,
+                    status_text: None,
+                    headers: Vec::new(),
+                    request_cookie_report: None,
+                    cookie_set_reports: Vec::new(),
+                    redirected: false,
+                    redirect_chain: Vec::new(),
+                    from_cache: false,
+                    cache_state: Default::default(),
+                    negotiated_http_version: None,
+                },
+                id,
+            );
+        crate::network_host::bind_pending_network_body_capture(scope, id, body.clone());
+        let global = scope.get_current_context().global(scope);
+        let _ = global.set(
+            scope,
+            v8str(scope, "upstreamResponse").into(),
+            response.into(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(
+        r#"
+        globalThis.forwardedResponse = upstreamResponse.clone();
+        (async () => {
+          const cache = await caches.open('opaque-clone');
+          const put = cache.put('/entry', upstreamResponse);
+          globalThis.cachePutStarted = true;
+          await put;
+          globalThis.cachedResponse = await cache.match('/entry');
+        })();
+        "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.cachePutStarted)",
+        "true",
+        "opaque clone starts caching",
+    )
+    .await;
+
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let response = global
+            .get(scope, v8str(scope, "forwardedResponse").into())
+            .unwrap();
+        let response = v8::Local::<v8::Object>::try_from(response).unwrap();
+        match crate::network_host::take_service_worker_native_body(scope, response) {
+            Some(ServiceWorkerNativeBody::Captured(transfer)) => transfer.cancel(),
+            Some(ServiceWorkerNativeBody::Blob(_)) => panic!("expected a live response body"),
+            None => {
+                let (_, reader) =
+                    crate::network_host::materialize_response_object_body_with_chunk_sink(
+                        scope,
+                        response,
+                        "FetchEvent.respondWith",
+                        body_sink(false),
+                    );
+                let reader =
+                    v8::Local::new(scope, reader.expect("opaque clone has its own reader"));
+                let reason = v8::undefined(scope);
+                crate::context_bootstrap::cancel_readable_stream(scope, reader, reason.into());
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        !upstream_cancel.is_cancelled(),
+        "cancelled the cache branch's upstream"
+    );
+
+    let payload = "complete cached response";
+    chunks.try_send(payload.as_bytes().to_vec()).unwrap();
+    drop(chunks);
+    finished.send(Ok(())).unwrap();
+    body.capture(usize::MAX).await.unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        crate::network_host::announce_pending_network_body_bytes(scope, id, payload.len());
+        crate::network_host::close_pending_network_body_stream(scope, id);
+        Ok(())
+    })
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.cachedResponse?.type)",
+        "opaque",
+        "opaque clone completes caching after page abort",
+    )
+    .await;
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let cached = global
+            .get(scope, v8str(scope, "cachedResponse").into())
+            .unwrap();
+        let cached = v8::Local::<v8::Object>::try_from(cached).unwrap();
+        let (body, _) = crate::network_host::materialize_response_object_body_with_chunk_sink(
+            scope,
+            cached,
+            "cached opaque response",
+            body_sink(true),
+        );
+        let body: v8::Local<'_, v8::Value> = match body {
+            MaterializedResponseBody::Ready(bytes) => {
+                crate::blob::array_buffer_from_bytes(scope, bytes)
+                    .unwrap()
+                    .into()
+            }
+            MaterializedResponseBody::Pending(promise) => promise.into(),
+            MaterializedResponseBody::Failure(error) => {
+                panic!("could not read cached body: {error}")
+            }
+        };
+        let _ = global.set(scope, v8str(scope, "cachedBody").into(), body);
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(
+        r#"Promise.resolve(cachedBody).then(
+            bytes => globalThis.cachedText = new TextDecoder().decode(bytes),
+            error => globalThis.cachedText = String(error)
+        );"#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.cachedText)",
+        payload,
+        "cached opaque body after page abort",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn navigator_service_worker_respond_with_fetch_resolves_before_body_chunk() {
     let (base_url, server, release_body) = spawn_service_worker_headers_first_body_server().await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
