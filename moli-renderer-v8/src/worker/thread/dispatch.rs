@@ -2374,7 +2374,10 @@ fn service_worker_respond_with_settled<'s>(
                     collect_body: false,
                 };
                 let (body, reader) = materialize_response_object_body_with_chunk_sink(
-                    scope, response, "FetchEvent.respondWith", sink,
+                    scope,
+                    response,
+                    "FetchEvent.respondWith",
+                    sink,
                 );
                 match body {
                     MaterializedResponseBody::Ready(body) => {
@@ -2962,7 +2965,10 @@ fn write_service_worker_response_chunk<'s>(
         return Ok(None);
     };
     let resolver = v8::PromiseResolver::new(scope).ok_or_else(|| {
-        v8::Exception::type_error(scope, v8str(scope, "Could not write Service Worker response body"))
+        v8::Exception::type_error(
+            scope,
+            v8str(scope, "Could not write Service Worker response body"),
+        )
     })?;
     let resolver_handle = v8::Global::new(scope, resolver);
     let (wake, chunks, cancel) = {
