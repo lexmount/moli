@@ -141,7 +141,8 @@ impl HttpCacheStore {
         &self.root
     }
 
-    pub(crate) fn max_bytes(&self) -> Option<u64> {
+    /// Configured byte limit for this cache.
+    pub fn max_bytes(&self) -> Option<u64> {
         self.max_bytes
     }
 

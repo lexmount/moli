@@ -3835,8 +3835,7 @@ async fn storage_clear_data_for_origin_uses_browser_context_http_cache_owner() {
         clear_config,
     ));
     let mut browser_context = BrowserContext::new("BID-cache-owner".into());
-    browser_context.http_cache_root = Some(cache_root.path.clone());
-    browser_context.http_cache_max_bytes = seed_config.http_cache_max_bytes();
+    browser_context.http_cache = seed_config.http_cache_store().cloned();
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser_context));
 
     let app_origin = Url::parse(&app_url)
