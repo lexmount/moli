@@ -14,6 +14,149 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
+fn realtime_positioned_size_reads_publish_the_same_solve_on_demand() {
+    use moli_layout::LayoutQueryAnswer;
+
+    for (position, top) in [
+        ("static", "17.375px"),
+        ("relative", "17.375px"),
+        ("relative", "auto"),
+    ] {
+        let markup = format!(
+            r#"<!doctype html><style>
+            #containing {{ position:{position}; margin-left:7.375px; width:300.25px;
+                          padding:6.25px; border:2px solid }}
+            #sample {{ position:absolute; right:12.25%; top:{top};
+                        max-width:80%; padding:3.25px; border:1px solid }}
+            #content {{ display:block; width:40px; height:12.375px }}
+            </style>
+            <section id=containing><div style="height:5.1875px"></div>
+                <div style="height:18.375px"><div id=sample><span id=content>Label</span></div></div>
+            </section><div id=other>Normal flow</div>"#
+        );
+        let mut vm = realtime_vm(&markup);
+        vm.publish_layout_for_test().unwrap();
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        let sample = vm.document_runtime.get_element_by_id("sample").unwrap();
+        let published_size = || host.borrow().published_offset_size_for_test(sample);
+        let initial_snapshot = published_size();
+        assert!(matches!(
+            initial_snapshot,
+            LayoutQueryAnswer::OffsetSize(Some(_))
+        ));
+        let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+        let initial_solves = solves();
+        let publications = vm.layout_pass_observability_for_test().1;
+        let size = "JSON.stringify([sample.offsetWidth,sample.offsetHeight])";
+        let geometry = "(() => {const r=sample.getBoundingClientRect();\
+            return JSON.stringify([sample.offsetWidth,sample.offsetHeight,r.x,r.y,r.width,r.height])})()";
+        let edit = "content.style.width='700.125px';content.style.height='28.125px';";
+        let updated = vm.eval(&format!("{edit}{size}")).unwrap();
+        assert_eq!(solves(), initial_solves + 1);
+        assert_eq!(vm.eval(size).unwrap(), updated);
+        assert_eq!(solves(), initial_solves + 1);
+        assert_eq!(vm.layout_pass_observability_for_test().1, publications);
+        assert_eq!(published_size(), initial_snapshot);
+
+        let mut cold = realtime_vm(&markup);
+        let expected = cold
+            .eval(&format!("{edit}sample.getBoundingClientRect();{geometry}"))
+            .unwrap();
+        assert_eq!(vm.eval(geometry).unwrap(), expected);
+        assert_eq!(solves(), initial_solves + 1);
+        let (_, builds, _, last) = vm.layout_pass_observability_for_test();
+        assert_eq!(builds, publications + 1);
+        assert_eq!(
+            last.unwrap().subtree_layout_root_count,
+            1,
+            "{position}, {top}"
+        );
+        assert_ne!(published_size(), initial_snapshot);
+    }
+}
+
+#[test]
+fn realtime_positioned_size_reads_keep_inherited_font_changes_local() {
+    let markup = r#"<!doctype html>
+        <style>
+            #containing { position:relative; width:850px; border:2px solid }
+            #sample { position:absolute; left:12.25%; font:32px serif; padding:2px }
+        </style>
+        <section id=containing><div style="height:25px"><div id=sample>
+            <span>Text with a varying width</span>
+        </div></div></section><div>Outside the containing block</div>"#;
+    let mut vm = realtime_vm(markup);
+    vm.publish_layout_for_test().unwrap();
+    let query = "JSON.stringify([sample.offsetWidth,sample.offsetHeight])";
+    let initial = vm.eval(query).unwrap();
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let before = host.borrow().realtime_main_numeric_solves_for_test();
+    let published = vm.layout_pass_observability_for_test().1;
+    for (index, font_size) in ["18px", "32px", "18px"].into_iter().enumerate() {
+        let change = format!("sample.style.fontSize='{font_size}';");
+        let mut cold = realtime_vm(markup);
+        let expected = cold
+            .eval(&format!("{change}sample.getBoundingClientRect();{query}"))
+            .unwrap();
+        let actual = vm.eval(&format!("{change}{query}")).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual == initial, font_size == "32px");
+        assert_eq!(vm.layout_pass_observability_for_test().1, published);
+        assert_eq!(
+            host.borrow().realtime_main_numeric_solves_for_test(),
+            before + index + 1
+        );
+    }
+    vm.eval("sample.getBoundingClientRect()").unwrap();
+    let (_, commits, _, metrics) = vm.layout_pass_observability_for_test();
+    assert_eq!(commits, published + 1);
+    assert_eq!(
+        host.borrow().realtime_main_numeric_solves_for_test(),
+        before + 3
+    );
+    assert_eq!(metrics.unwrap().subtree_layout_root_count, 1);
+}
+
+#[test]
+fn realtime_positioned_size_respects_box_generation_and_ancestor_selectors() {
+    let markup = r#"<!doctype html>
+        <style>
+            #outer { position:relative; width:250px }
+            #outer:has(#target[style*="green"]) { width:160px }
+            #target { position:absolute; inset:0 10% auto 20%; height:24px }
+        </style>
+        <section id=outer><div id=target>Label</div></section>"#;
+    let mut vm = realtime_vm(markup);
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("target.offsetWidth").unwrap(), "175");
+    assert_eq!(
+        vm.eval("target.style.display='contents';String([target.offsetWidth,target.offsetHeight])")
+            .unwrap(),
+        "0,0"
+    );
+    assert_eq!(
+        vm.eval("Math.round(target.getBoundingClientRect().width)")
+            .unwrap(),
+        "0"
+    );
+    assert_eq!(
+        vm.eval("target.style.display='block';target.offsetWidth")
+            .unwrap(),
+        "175"
+    );
+    assert_eq!(
+        vm.eval("target.style.color='green';String([outer.offsetWidth,target.offsetWidth])")
+            .unwrap(),
+        "160,112"
+    );
+    assert_eq!(
+        vm.eval("Math.round(target.getBoundingClientRect().width)")
+            .unwrap(),
+        "112"
+    );
+}
+
+#[test]
 fn realtime_layout_recovers_after_rejecting_excessive_depth() {
     std::thread::Builder::new()
         .stack_size(crate::render_runtime::RENDER_RUNTIME_STACK_SIZE_BYTES)

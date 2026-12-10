@@ -108,6 +108,8 @@ pub(super) struct RealtimeLayoutState {
     last_solved_documents: RefCell<HashSet<DomHandle>>,
     #[cfg(test)]
     last_checked_documents: RefCell<Vec<DomHandle>>,
+    #[cfg(test)]
+    main_numeric_solves: Cell<usize>,
     pub(super) frame: RefCell<RealtimeFrameState>,
     pub(super) animation_frames: RefCell<RealtimeAnimationFrames>,
     pub(super) environment: RefCell<RealtimeEnvironmentState>,
@@ -131,6 +133,8 @@ impl Default for RealtimeLayoutState {
             last_solved_documents: RefCell::default(),
             #[cfg(test)]
             last_checked_documents: RefCell::default(),
+            #[cfg(test)]
+            main_numeric_solves: Cell::new(0),
             frame: RefCell::new(RealtimeFrameState::default()),
             animation_frames: RefCell::new(RealtimeAnimationFrames::default()),
             environment: RefCell::new(RealtimeEnvironmentState::default()),
