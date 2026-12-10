@@ -628,10 +628,7 @@ fn navigation_preload_state_updates_active_registration_and_store() {
 }
 #[test]
 fn navigation_preload_state_rolls_back_when_store_fails() {
-    let temp_store = TempJsonStorePath::new("navigation-preload-state-failure");
-    let resource_store =
-        crate::new_shared_json_service_worker_resource_store(temp_store.store_path())
-            .expect("json resource store should open");
+    let resource_store = ServiceWorkerResourceStore::default();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),

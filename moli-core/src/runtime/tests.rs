@@ -685,28 +685,26 @@ async fn fetch_allow_http_error_materializes_error_status_pages() -> Result<()> 
     Ok(())
 }
 
-const LEGACY_DATA_IMPORT_WORKER: &str = r#"importScripts("data:text/javascript,self.recovered='recovered';");
-Promise.resolve().then(() => {
-  importScripts("data:text/javascript,self.recoveredInMicrotask='microtask';");
-}).catch(error => { self.recoveredInMicrotask = error.name; });
-self.addEventListener("fetch", event => {
-  let lateHttp, lateData;
-  try { importScripts("./unknown.js"); } catch (error) { lateHttp = error.name; }
-  try { importScripts("data:text/javascript,self.recovered='late';"); }
-  catch (error) { lateData = error.name; }
-  event.respondWith(new Response([self.recovered, self.recoveredInMicrotask, lateHttp, lateData].join(":"), {
-    headers: {"Content-Type": "text/html"}
-  }));
-});"#;
-
 #[tokio::test(flavor = "multi_thread")]
-async fn legacy_service_worker_recovers_unrecorded_data_import_on_reopen() -> Result<()> {
+async fn browser_profile_upgrade_discards_legacy_service_workers() -> Result<()> {
     let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
-    let profile = TempProfileDir::new("legacy-service-worker-data-import");
+    let profile = TempProfileDir::new("legacy-service-worker-registration");
     let paths = BrowserProfilePaths::new(&profile.path);
     fs::create_dir_all(&paths.partition_root)?;
-    let scope = format!("{base_url}/legacy-data/");
-    let worker_url = format!("{scope}worker.js");
+    let scope = format!("{base_url}/app/");
+    let worker_url = format!("{scope}legacy-worker.js");
+    let mut previous = moli_browser_profile::BrowserProfileManifest::default_for_paths(&paths);
+    previous.version = 7;
+    previous.partitions[0].storage_buckets = moli_browser_profile::ProfileBackendManifest {
+        backend: moli_browser_profile::ProfileBackendKind::Json,
+        path: Some("partitions/default/storage-buckets.json".into()),
+    };
+    previous.partitions[0].service_worker_resources =
+        moli_browser_profile::ProfileBackendManifest {
+            backend: moli_browser_profile::ProfileBackendKind::Json,
+            path: Some("partitions/default/service-worker-resources.json".into()),
+        };
+    fs::write(&paths.manifest_path, serde_json::to_vec(&previous)?)?;
     fs::write(
         paths.service_worker_resources_path.with_extension("json"),
         serde_json::to_vec(&serde_json::json!({
@@ -719,38 +717,78 @@ async fn legacy_service_worker_recovers_unrecorded_data_import_on_reopen() -> Re
                 "lifecycleState": "activated",
                 "fetchHandlerExistence": "exists",
                 "fetchHandlerType": "not-skippable",
-                "lastUpdateCheckTimeMs": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
                 "mainScriptResource": {
                     "requestUrl": worker_url,
                     "finalUrl": worker_url,
                     "kind": "javascript",
                     "status": 200,
                     "headers": [],
-                    "bodyLen": LEGACY_DATA_IMPORT_WORKER.len(),
-                    "bodySha256": "5209786765e64f60c8440cc30cc1f38560757a5571f15df1a6e9d44818f3d880",
+                    "bodyLen": 0,
+                    "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
                     "responseTimeMs": 0
                 },
                 "importedScriptResources": {}
             }}
         }))?,
     )?;
+    {
+        let sqlite = moli_sqlite::Runtime::new()?;
+        let (storage, owner) = moli_web_storage::new_sqlite_web_storage_store(
+            paths.local_storage_path.clone(),
+            moli_sqlite::OpenMode::Create,
+            sqlite.handle(),
+        )?;
+        let key = first_party_storage_key_for_url(&Url::parse(&scope)?);
+        assert!(storage.set_item(&key, "persisted", "site-data"));
+        owner.close()?;
+    }
+
     let mut config = AppConfig::default();
     config.set_profile_dir(Some(profile.path.clone()));
-    for _ in 0..2 {
+    let controlled_url = format!("{scope}controlled.html");
+    {
         let browser = Browser::new(config.clone())?;
-        let mut page = browser.fetch(&format!("{scope}probe.html")).await?;
+        let mut page = browser.fetch(&controlled_url).await?;
         assert_eq!(
             page.evaluate_runtime_expression_async("document.body.textContent")
                 .await?["value"],
-            "recovered:microtask:NetworkError:NetworkError"
+            "network controlled"
         );
+        assert_eq!(
+            page.evaluate_runtime_expression_with_await_async(
+                "navigator.serviceWorker.getRegistrations().then(
+                   registrations => registrations.length + '|' + localStorage.getItem('persisted')
+                 )",
+                true,
+            )
+            .await?["value"],
+            "0|site-data"
+        );
+        let mut registration_page = browser.fetch(&format!("{scope}register.html")).await?;
+        browser
+            .wait_for_script_truthy(
+                &mut registration_page,
+                "globalThis.__mainResourceSwReady === 'ready:true'",
+                Duration::from_secs(5),
+            )
+            .await?;
     }
+
+    let browser = Browser::new(config)?;
+    let mut page = browser.fetch(&controlled_url).await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async(
+            "document.body.textContent + '|' + localStorage.getItem('persisted')"
+        )
+        .await?["value"],
+        "sw-main:document:navigate|site-data"
+    );
     assert!(
-        !requests
+        requests
             .lock()
             .await
             .iter()
-            .any(|request| { request_path(request).as_deref() == Some("/legacy-data/unknown.js") })
+            .all(|request| { request_path(request).as_deref() != Some("/app/legacy-worker.js") })
     );
     server.abort();
     Ok(())
@@ -6480,8 +6518,6 @@ navigator.serviceWorker.register("worker.js?" + new URLSearchParams({installedBl
   .catch(error => { globalThis.registrationResult = String(error); });
 </script>"#,
         ),
-        "/legacy-data/worker.js" => ("200 OK", "text/javascript", LEGACY_DATA_IMPORT_WORKER),
-        "/legacy-data/probe.html" => ("200 OK", "text/html", "<body>network fallback</body>"),
         "/installed/worker.js" => (
             "200 OK",
             "text/javascript",

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Measure fresh browser processes opening profiles with dormant Service Workers."""
 from argparse import ArgumentParser
+from contextlib import closing
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import sqlite3
 import statistics
 import subprocess
 import tempfile
@@ -61,48 +64,78 @@ def sample(binary, profile, url):
                 profile_bytes=sum(file.stat().st_size for file in profile.rglob("*") if file.is_file()))
 
 
-def script_resource(url):
+IMPORTS = [f"script-{part}.js" for part in range(12)]
+WORKER_SCRIPT = (
+    "importScripts(" + ", ".join(json.dumps(name) for name in IMPORTS) + ");\n"
+    "self.addEventListener('fetch', () => {});\n"
+).encode()
+IMPORTED_SCRIPT = b"// Installed dependency\n"
+
+
+def script_row(version_id, name, url, body):
+    digest = hashlib.sha256(body).hexdigest()
     return {
-        "requestUrl": url,
-        "finalUrl": url,
-        "kind": "javascript",
-        "status": 200,
-        "headers": [["content-type", list(b"text/javascript")]],
-        "bodyLen": 64 * 1024,
-        "bodySha256": "0" * 64,
-        "responseTimeMs": 1536660123456,
-        "mimeType": "text/javascript",
+        "version_id": version_id,
+        "name": name,
+        "request_url": url,
+        "digest": digest,
+        "properties": json.dumps({
+            "requestUrl": url,
+            "finalUrl": url,
+            "kind": "javascript",
+            "status": 200,
+            "headers": [["content-type", list(b"text/javascript")]],
+            "bodyLen": len(body),
+            "bodySha256": digest,
+            "responseTimeMs": 1536660123456,
+            "mimeType": "text/javascript",
+        }, separators=(",", ":")),
+        "body": body,
     }
 
 
 def seed(profile, count):
-    partition = profile / "partitions/default"
-    partition.mkdir(parents=True, exist_ok=True)
-    file = partition / "service-worker-resources.json"
-    with file.open("w") as stream:
-        stream.write('{"version":2,"registrations":{')
-        for index in range(count):
-            if index:
-                stream.write(",")
-            scope = f"https://worker-{index}.example/app/"
-            url = scope + "sw.js"
-            stream.write(json.dumps(scope) + ":")
-            json.dump({
-                "scopeUrl": scope,
-                "scriptUrl": url,
-                "scriptKind": "classic",
-                "updateViaCache": "imports",
-                "lifecycleState": "activated",
-                "fetchHandlerExistence": "exists",
-                "fetchHandlerType": "not-skippable",
-                "mainScriptResource": script_resource(url),
-                "importedScriptResources": {
-                    resource: script_resource(resource)
-                    for resource in (f"{scope}script-{part}.js" for part in range(12))
-                },
-            }, stream, separators=(",", ":"))
-        stream.write("}}")
-    return file.stat().st_size
+    path = profile / "partitions/default/service-worker-resources.sqlite"
+    options = json.dumps({
+        "update_via_cache": "imports",
+        "navigation_preload_state": {"enabled": False, "headerValue": "true"},
+        "last_update_check_time_ms": 1536660123456,
+    }, separators=(",", ":"))
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        with db:
+            for version_id in range(1, count + 1):
+                origin = f"https://worker-{version_id}.example"
+                scope = origin + "/app/"
+                storage_key = f"storage-key:v1;origin={origin};top-level-site={origin}"
+                url = scope + "sw.js"
+                db.execute(
+                    "INSERT INTO registrations (storage_key, scope_url, options) VALUES (?, ?, ?)",
+                    (storage_key, scope, options),
+                )
+                properties = json.dumps({
+                    "script_url": url,
+                    "script_kind": "classic",
+                    "fetch_handler_existence": "exists",
+                    "fetch_handler_type": "empty-fetch-handler",
+                }, separators=(",", ":"))
+                db.execute(
+                    "INSERT INTO versions (storage_key, scope_url, version_id, slot, properties) "
+                    "VALUES (?, ?, ?, 'active', ?)",
+                    (storage_key, scope, version_id, properties),
+                )
+                scripts = [script_row(version_id, "", url, WORKER_SCRIPT)]
+                scripts.extend(
+                    script_row(version_id, scope + name, scope + name, IMPORTED_SCRIPT)
+                    for name in IMPORTS
+                )
+                db.executemany(
+                    "INSERT INTO script_resources "
+                    "(version_id, name, request_url, digest, properties, body) "
+                    "VALUES (:version_id, :name, :request_url, :digest, :properties, :body)",
+                    scripts,
+                )
+    return path.stat().st_size
 
 
 def main():
@@ -119,17 +152,15 @@ def main():
         for count in options.counts:
             with tempfile.TemporaryDirectory(dir=options.root, prefix="moli-sw-storage-") as root:
                 profile = Path(root)
+                assert sample(options.binary.resolve(), profile, url)["ok"]
                 size = seed(profile, count)
-                first = sample(options.binary.resolve(), profile, url)
                 results = [sample(options.binary.resolve(), profile, url)
                            for _ in range(options.iterations)]
-                assert first["ok"]
-                print(json.dumps(dict(first, count=count, legacy_input_bytes=size, stage="first")),
-                      flush=True)
                 assert all(result["ok"] for result in results)
                 keys = ("wall_ms", "peak_kib", "wchar", "write_bytes")
                 medians = {key: statistics.median(result[key] for result in results) for key in keys}
-                print(json.dumps(dict(medians, count=count, legacy_input_bytes=size, stage="subsequent-median")), flush=True)
+                print(json.dumps(dict(medians, count=count, script_db_bytes=size,
+                                      stage="startup-median")), flush=True)
         server.shutdown()
 
 

@@ -136,9 +136,6 @@ impl StoragePartitionState {
         .context("failed to initialize partition sessionStorage database")?;
         let service_worker_resource_store = ServiceWorkerResourceStore::open(
             Some(root.join("service-worker-resources.sqlite")),
-            profile
-                .as_ref()
-                .map(|_| root.join("service-worker-resources.json")),
             sqlite_runtime.handle(),
         )
         .context("failed to initialize partition Service Worker storage")?;

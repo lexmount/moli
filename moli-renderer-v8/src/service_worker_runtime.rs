@@ -85,7 +85,7 @@ pub(crate) use registration::{
 pub(crate) use resource_store::InstalledScript;
 pub use resource_store::{
     ServiceWorkerResourceStore, SharedServiceWorkerResourceStore,
-    new_shared_json_service_worker_resource_store, new_shared_service_worker_resource_store,
+    new_shared_service_worker_resource_store,
 };
 pub(crate) use run_owner::ServiceWorkerRunOwner;
 pub(crate) use service::{

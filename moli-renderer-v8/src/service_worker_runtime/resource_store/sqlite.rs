@@ -18,12 +18,8 @@ use crate::worker::WorkerScriptMetadata;
 use super::*;
 
 const APPLICATION_ID: i32 = 0x4d4c5357; // MLSW
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const SERVICE_WORKER_SCHEMA: &str = "
-CREATE TABLE store_state (
-    imported INTEGER NOT NULL CHECK(imported IN (0, 1))
-) STRICT;
-INSERT INTO store_state VALUES (0);
 CREATE TABLE registrations (
     storage_key TEXT NOT NULL,
     scope_url TEXT NOT NULL,
@@ -68,8 +64,6 @@ struct StoredVersion {
     script_kind: String,
     fetch_handler_existence: ServiceWorkerFetchHandlerExistence,
     fetch_handler_type: ServiceWorkerFetchHandlerType,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    legacy_metadata_only: bool,
 }
 
 #[derive(Clone)]
@@ -135,11 +129,7 @@ impl fmt::Debug for ServiceWorkerResourceStore {
 
 impl ServiceWorkerResourceStore {
     /// Opens a partition database, or an in-memory store when no path is supplied.
-    pub fn open(
-        path: Option<PathBuf>,
-        legacy: Option<PathBuf>,
-        runtime: RuntimeHandle,
-    ) -> Result<Self> {
+    pub fn open(path: Option<PathBuf>, runtime: RuntimeHandle) -> Result<Self> {
         let options = ConnectionOptions {
             cache_kib: 256,
             statement_cache_capacity: 16,
@@ -161,7 +151,7 @@ impl ServiceWorkerResourceStore {
                         }
                         None => moli_sqlite::open_private_memory(options)?,
                     };
-                    initialize(&mut connection, legacy.as_deref())?;
+                    initialize(&mut connection)?;
                     let next = next_version_id(&connection)?;
                     Ok((connection, next))
                 })
@@ -257,7 +247,7 @@ impl ServiceWorkerResourceStore {
         let database = self.database.clone();
         self.mutate(move |connection| {
             let tx = connection.transaction()?;
-            write_registration(&tx, &registration, false)?;
+            write_registration(&tx, &registration)?;
             tx.commit()?;
             database
                 .next_version_id
@@ -300,36 +290,6 @@ impl ServiceWorkerResourceStore {
                 params![id, serde_json::to_string(&version)?],
             )?;
             tx.commit()?;
-            Ok(())
-        })
-    }
-
-    pub(in super::super) fn store_recovered_data_script(
-        &self,
-        version_id: ServiceWorkerVersionId,
-        resource: WorkerScriptResource,
-    ) -> Result<()> {
-        self.mutate(move |connection| {
-            let request_url = &resource.metadata.request_url;
-            ensure!(request_url.scheme() == "data", "expected a legacy data import");
-            let body = resource.staged_body().context("missing recovered script body")?;
-            let written = connection.execute(
-                "INSERT INTO script_resources (version_id, name, request_url, digest, properties, body)
-                 SELECT version_id, ?2, ?2, ?3, ?4, ?5 FROM versions
-                 WHERE version_id=?1 AND json_extract(properties, '$.legacy_metadata_only')=1
-                 ON CONFLICT(version_id, name) DO UPDATE
-                 SET body=coalesce(script_resources.body, excluded.body)
-                 WHERE script_resources.digest=excluded.digest",
-                params![
-                    i64::try_from(version_id.as_u64())?,
-                    request_url.as_str(),
-                    resource.metadata.body_sha256,
-                    serde_json::to_string(&resource.metadata)?,
-                    body.as_ref()
-                ],
-            )?;
-            ensure!(written == 1, "cannot recover data import for this Service Worker version");
-            resource.release_staged_body();
             Ok(())
         })
     }
@@ -541,7 +501,7 @@ impl ServiceWorkerResourceStore {
     pub(in super::super) fn read_installed_source(
         &self,
         lookup: InstalledScriptLookup,
-    ) -> Result<Option<InstalledScript>> {
+    ) -> Result<InstalledScript> {
         self.query(move |connection| read_installed_source(connection, lookup))
     }
 
@@ -558,7 +518,9 @@ impl ServiceWorkerResourceStore {
                     let Some(lookup) = locate()? else {
                         return Ok(None);
                     };
-                    store.with_connection(|connection| read_installed_source(connection, lookup))
+                    store
+                        .with_connection(|connection| read_installed_source(connection, lookup))
+                        .map(Some)
                 })
                 .await;
             complete(
@@ -574,29 +536,18 @@ impl ServiceWorkerResourceStore {
 fn read_installed_source(
     connection: &Connection,
     lookup: InstalledScriptLookup,
-) -> Result<Option<InstalledScript>> {
-    let (properties, body, legacy_metadata_only) = connection
+) -> Result<InstalledScript> {
+    let (properties, body) = connection
         .query_row(
-            "SELECT resource.properties, resource.body,
-                    coalesce(json_extract(version.properties, '$.legacy_metadata_only'), 0)
-             FROM versions AS version
-             LEFT JOIN script_resources AS resource
-               ON resource.version_id=version.version_id AND resource.request_url=?2
-               AND (?3 IS NULL OR resource.digest=?3)
-             WHERE version.version_id=?1
-             ORDER BY resource.name LIMIT 1",
+            "SELECT properties, body FROM script_resources
+             WHERE version_id=?1 AND request_url=?2 AND digest=?3
+             ORDER BY name LIMIT 1",
             params![
                 i64::try_from(lookup.version_id.as_u64())?,
                 lookup.request_url.as_str(),
                 lookup.digest,
             ],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<Vec<u8>>>(1)?,
-                    row.get::<_, bool>(2)?,
-                ))
-            },
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?)),
         )
         .optional()?
         .with_context(|| {
@@ -605,38 +556,21 @@ fn read_installed_source(
                 lookup.request_url
             )
         })?;
-    let recover_data_import = lookup.digest.is_none();
-    ensure!(
-        !recover_data_import || (legacy_metadata_only && lookup.request_url.scheme() == "data"),
-        "Service Worker script `{}` was not installed",
-        lookup.request_url
-    );
-    let Some(properties) = properties else {
-        if recover_data_import {
-            return Ok(None);
-        }
-        anyhow::bail!(
-            "installed Service Worker script `{}` is missing",
-            lookup.request_url
-        );
-    };
-    let Some(bytes) = body else {
-        ensure!(
-            legacy_metadata_only,
+    let bytes = body.with_context(|| {
+        format!(
             "installed Service Worker script `{}` has no body",
             lookup.request_url
-        );
-        return Ok(None);
-    };
+        )
+    })?;
     let resource: WorkerScriptMetadata = serde_json::from_str(&properties)?;
     ensure!(
         resource.body_len == bytes.len() && resource.body_sha256 == moli_crypto::sha256_hex(&bytes),
         "stored Service Worker script does not match its recorded bytes"
     );
-    Ok(Some((WorkerScriptResource::new(resource), bytes.into())))
+    Ok((WorkerScriptResource::new(resource), bytes.into()))
 }
 
-fn initialize(connection: &mut Connection, legacy: Option<&Path>) -> Result<()> {
+fn initialize(connection: &mut Connection) -> Result<()> {
     connection.pragma_update(None, "foreign_keys", true)?;
     let application: i32 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -651,17 +585,24 @@ fn initialize(connection: &mut Connection, legacy: Option<&Path>) -> Result<()> 
             application == APPLICATION_ID,
             "not a Service Worker database"
         );
-        moli_sqlite::require_schema_version(connection, SCHEMA_VERSION)?;
-    }
-    let imported: bool =
-        connection.query_row("SELECT imported FROM store_state", [], |row| row.get(0))?;
-    if !imported {
-        let tx = connection.transaction()?;
-        if let Some(path) = legacy.filter(|path| path.exists()) {
-            migration::import(&tx, path)?;
+        if version == 2 {
+            // Earlier SQLite builds could import registrations without their scripts.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "DELETE FROM versions WHERE json_extract(properties, '$.legacy_metadata_only') = 1;
+                 DELETE FROM registrations WHERE NOT EXISTS (
+                     SELECT 1 FROM versions
+                     WHERE versions.storage_key = registrations.storage_key
+                       AND versions.scope_url = registrations.scope_url
+                       AND versions.slot IS NOT NULL
+                 );
+                 DROP TABLE store_state;",
+            )?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        } else {
+            moli_sqlite::require_schema_version(connection, SCHEMA_VERSION)?;
         }
-        tx.execute("UPDATE store_state SET imported=1", [])?;
-        tx.commit()?;
     }
     // A previous process may have acknowledged unregister before the last
     // controlled client went away. Those clients are gone when we reopen.
@@ -675,7 +616,7 @@ fn initialize(connection: &mut Connection, legacy: Option<&Path>) -> Result<()> 
     Ok(())
 }
 
-pub(super) fn next_version_id(connection: &Connection) -> Result<u64> {
+fn next_version_id(connection: &Connection) -> Result<u64> {
     let largest: i64 = connection.query_row(
         "SELECT coalesce(max(version_id), 0) FROM versions",
         [],
@@ -696,10 +637,9 @@ fn encode_registration_options(
     })?)
 }
 
-pub(super) fn write_registration(
+fn write_registration(
     connection: &Connection,
     registration: &ServiceWorkerStoredRegistration,
-    legacy_metadata_only: bool,
 ) -> Result<()> {
     let scope = registration.scope_url.as_str();
     let storage_key = &registration.storage_key;
@@ -723,7 +663,6 @@ pub(super) fn write_registration(
         .to_owned(),
         fetch_handler_existence: registration.fetch_handler_existence,
         fetch_handler_type: registration.fetch_handler_type,
-        legacy_metadata_only,
     })?;
     // A new installation for this key can replace a tombstone left by
     // failed physical deletion, without reviving that generation's scripts.
@@ -766,19 +705,19 @@ pub(super) fn write_registration(
     let mut write = connection
         .prepare_cached("INSERT INTO script_resources VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
     for (name, resource) in all_resources {
-        let body = resource.staged_body();
-        ensure!(
-            legacy_metadata_only || body.is_some(),
-            "cannot install Service Worker script `{}` without its body",
-            resource.metadata.request_url
-        );
+        let body = resource.staged_body().with_context(|| {
+            format!(
+                "cannot install Service Worker script `{}` without its body",
+                resource.metadata.request_url
+            )
+        })?;
         write.execute(params![
             version_id,
             name,
             resource.metadata.request_url.as_str(),
             resource.metadata.body_sha256,
             serde_json::to_string(&resource.metadata)?,
-            body.as_deref()
+            body.as_ref()
         ])?;
     }
     Ok(())

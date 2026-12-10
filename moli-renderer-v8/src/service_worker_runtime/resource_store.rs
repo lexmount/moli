@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::OnceLock,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::OnceLock};
 
 use anyhow::Result;
 use moli_sqlite::{Runtime, RuntimeHandle};
@@ -20,7 +16,6 @@ use super::{
     },
 };
 
-mod migration;
 mod sqlite;
 pub use sqlite::ServiceWorkerResourceStore;
 
@@ -48,11 +43,10 @@ pub(crate) type InstalledScript = (WorkerScriptResource, bytes::Bytes);
 pub(super) struct InstalledScriptLookup {
     pub(super) version_id: ServiceWorkerVersionId,
     pub(super) request_url: Url,
-    /// A missing digest requests recovery of an unrecorded legacy data import.
-    pub(super) digest: Option<String>,
+    pub(super) digest: String,
 }
 
-fn standalone_runtime() -> RuntimeHandle {
+pub(super) fn standalone_runtime() -> RuntimeHandle {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME
         .get_or_init(|| Runtime::new().expect("Service Worker SQLite runtime"))
@@ -63,23 +57,9 @@ pub fn new_shared_service_worker_resource_store() -> SharedServiceWorkerResource
     ServiceWorkerResourceStore::default()
 }
 
-/// Opens the new database alongside an older standalone store and imports it
-/// once. Existing embedders may continue to supply the old location.
-pub fn new_shared_json_service_worker_resource_store(
-    legacy: impl AsRef<Path>,
-) -> Result<SharedServiceWorkerResourceStore> {
-    let path = legacy.as_ref();
-    ServiceWorkerResourceStore::open(
-        Some(path.with_extension("sqlite")),
-        Some(path.to_path_buf()),
-        standalone_runtime(),
-    )
-}
-
 impl Default for ServiceWorkerResourceStore {
     fn default() -> Self {
-        Self::open(None, None, standalone_runtime())
-            .expect("in-memory standalone Service Worker store")
+        Self::open(None, standalone_runtime()).expect("in-memory standalone Service Worker store")
     }
 }
 
@@ -96,7 +76,7 @@ mod tests {
     use super::{
         InstalledScriptLookup, ServiceWorkerResourceStore, ServiceWorkerStoredRegistration,
         ServiceWorkerUpdateViaCache, ServiceWorkerVersionLifecycleState, WorkerScriptKind,
-        WorkerScriptResource, new_shared_json_service_worker_resource_store,
+        WorkerScriptResource,
     };
     use crate::service_worker_runtime::{
         ServiceWorkerNavigationPreloadState,
@@ -117,25 +97,20 @@ mod tests {
                 .expect("system clock should be after epoch")
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "moli-service-worker-resource-store-{name}-{}-{nonce}.json",
+                "moli-service-worker-resource-store-{name}-{}-{nonce}.sqlite",
                 std::process::id()
             ));
             Self { path }
         }
 
         fn open(&self) -> anyhow::Result<ServiceWorkerResourceStore> {
-            ServiceWorkerResourceStore::open(
-                Some(self.path.with_extension("sqlite")),
-                Some(self.path.clone()),
-                super::standalone_runtime(),
-            )
+            ServiceWorkerResourceStore::open(Some(self.path.clone()), super::standalone_runtime())
         }
     }
 
     impl Drop for TempStorePath {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.path);
-            let _ = fs::remove_file(self.path.with_extension("sqlite"));
         }
     }
 
@@ -157,7 +132,7 @@ mod tests {
                 .expect("stored registration should persist");
         }
 
-        let file = fs::read(temp.path.with_extension("sqlite")).expect("SQLite store should exist");
+        let file = fs::read(&temp.path).expect("SQLite store should exist");
         assert!(file.starts_with(b"SQLite format 3\0"));
 
         let reopened = temp
@@ -190,26 +165,24 @@ mod tests {
         for resource in std::iter::once(&registration.main_script_resource)
             .chain(registration.imported_script_resources.values())
         {
-            let (_, restored) = store
-                .read_installed_source(InstalledScriptLookup {
-                    version_id: registration.version_id,
-                    request_url: resource.metadata.request_url.clone(),
-                    digest: Some(resource.metadata.body_sha256.clone()),
-                })?
-                .expect("installed script");
+            let (_, restored) = store.read_installed_source(InstalledScriptLookup {
+                version_id: registration.version_id,
+                request_url: resource.metadata.request_url.clone(),
+                digest: resource.metadata.body_sha256.clone(),
+            })?;
             assert_eq!(restored, source);
             assert!(
                 store
                     .read_installed_source(InstalledScriptLookup {
                         version_id: registration.version_id,
                         request_url: resource.metadata.request_url.clone(),
-                        digest: Some("different digest".into()),
+                        digest: "different digest".into(),
                     })
                     .is_err()
             );
         }
         store.close()?;
-        rusqlite::Connection::open(temp.path.with_extension("sqlite"))?
+        rusqlite::Connection::open(&temp.path)?
             .execute("UPDATE script_resources SET body=NULL WHERE name=''", [])?;
         let store = temp.open()?;
         let error = store
@@ -220,13 +193,11 @@ mod tests {
                     .metadata
                     .request_url
                     .clone(),
-                digest: Some(
-                    registration
-                        .main_script_resource
-                        .metadata
-                        .body_sha256
-                        .clone(),
-                ),
+                digest: registration
+                    .main_script_resource
+                    .metadata
+                    .body_sha256
+                    .clone(),
             })
             .unwrap_err();
         assert!(error.to_string().contains("has no body"));
@@ -259,7 +230,7 @@ mod tests {
             store.store_installed_version(active.clone())?;
             store.store_installed_version(waiting.clone())?;
         }
-        rusqlite::Connection::open(temp.path.with_extension("sqlite"))?.execute_batch(
+        rusqlite::Connection::open(&temp.path)?.execute_batch(
             "CREATE TRIGGER forbid_promotion_script_insert BEFORE INSERT ON script_resources
                 WHEN NEW.version_id = 2
                 BEGIN SELECT RAISE(ABORT, 'promotion rewrote a script'); END;
@@ -287,16 +258,13 @@ mod tests {
             store.read_installed_source(InstalledScriptLookup {
                 version_id: registration.version_id,
                 request_url: script.metadata.request_url.clone(),
-                digest: Some(script.metadata.body_sha256.clone()),
+                digest: script.metadata.body_sha256.clone(),
             })
         };
         let active_import = active.imported_script_resources.values().next().unwrap();
+        assert_eq!(read(&active, active_import)?.1, b"active".as_slice());
         assert_eq!(
-            read(&active, active_import)?.unwrap().1,
-            b"active".as_slice()
-        );
-        assert_eq!(
-            read(&waiting, &waiting.main_script_resource)?.unwrap().1,
+            read(&waiting, &waiting.main_script_resource)?.1,
             b"waiting".as_slice()
         );
         // A later installation can take the waiting slot while this version
@@ -319,7 +287,7 @@ mod tests {
         assert_eq!(store.versions_for_key(&key), vec![waiting.clone(), newer]);
         assert!(read(&active, active_import).is_err());
         assert_eq!(
-            read(&waiting, &waiting.main_script_resource)?.unwrap().1,
+            read(&waiting, &waiting.main_script_resource)?.1,
             b"waiting".as_slice()
         );
         Ok(())
@@ -369,7 +337,7 @@ mod tests {
                 .expect("stored registration should persist");
         }
 
-        let file = fs::read(temp.path.with_extension("sqlite")).expect("SQLite store should exist");
+        let file = fs::read(&temp.path).expect("SQLite store should exist");
         assert!(file.starts_with(b"SQLite format 3\0"));
 
         let reopened = temp
@@ -496,84 +464,44 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_service_worker_resource_store_normalizes_legacy_bare_origin_storage_key() {
-        let temp = TempStorePath::new("legacy-storage-key");
-        let expected = stored_registration();
-        let expected_key = registration_key_for(&expected);
-        let contents = serde_json::json!({
-            "version": 2,
-            "registrations": {"legacy": {
-                "storageKey": "https://service-worker-resources.test",
-                "scopeUrl": expected.scope_url.as_str(),
-                "scriptUrl": expected.script_url.as_str(),
-                "scriptKind": "classic",
-                "updateViaCache": "none",
-                "lifecycleState": "activated",
-                "fetchHandlerExistence": "does-not-exist",
-                "fetchHandlerType": "no-handler",
-                "lastUpdateCheckTimeMs": 42,
-                "navigationPreloadState": {"enabled": true, "headerValue": "custom-preload"},
-                "mainScriptResource": expected.main_script_resource.metadata,
-                "importedScriptResources": expected.imported_script_resources.iter()
-                    .map(|(key, value)| (key, &value.metadata))
-                    .collect::<std::collections::BTreeMap<_, _>>()
-            }}
-        });
-        fs::write(&temp.path, serde_json::to_vec(&contents).unwrap()).unwrap();
-
-        let reopened = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("SQLite service worker resource store should reopen");
-        let restored = reopened.registration_for_key(&expected_key).unwrap();
-        assert_eq!(restored, expected);
-        for resource in std::iter::once(&restored.main_script_resource)
-            .chain(restored.imported_script_resources.values())
+    fn sqlite_service_worker_upgrade_discards_imported_versions() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("discard-imported");
+        let legacy = stored_registration();
+        let mut installed = stored_registration();
+        installed.version_id = ServiceWorkerVersionId(2);
+        installed.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        let mut legacy_only = stored_registration();
+        legacy_only.version_id = ServiceWorkerVersionId(3);
+        legacy_only.storage_key = "https://embedder.test".to_owned();
+        let legacy_only_key = registration_key_for(&legacy_only);
         {
-            assert!(
-                reopened
-                    .read_installed_source(InstalledScriptLookup {
-                        version_id: restored.version_id,
-                        request_url: resource.metadata.request_url.clone(),
-                        digest: Some(resource.metadata.body_sha256.clone()),
-                    })
-                    .unwrap()
-                    .is_none(),
-                "known legacy script can be fetched when its saved body is missing"
-            );
+            let store = temp.open()?;
+            store.store_installed_version(legacy)?;
+            store.store_installed_version(installed.clone())?;
+            store.store_installed_version(legacy_only)?;
         }
-        assert!(
-            reopened
-                .read_installed_source(InstalledScriptLookup {
-                    version_id: restored.version_id,
-                    request_url: restored.scope_url.join("unknown.js").unwrap(),
-                    digest: Some(restored.main_script_resource.metadata.body_sha256),
-                })
-                .is_err()
-        );
-        let data_url = "data:text/javascript,self.recovered=1";
-        let source = bytes::Bytes::from_static(b"self.recovered=1");
-        let lookup = || InstalledScriptLookup {
-            version_id: restored.version_id,
-            request_url: data_url.parse().unwrap(),
-            digest: None,
-        };
-        assert!(reopened.read_installed_source(lookup()).unwrap().is_none());
-        let mut resource = script_resource(data_url, WorkerScriptResourceKind::JavaScript);
-        resource.metadata.body_len = source.len();
-        resource.metadata.body_sha256 = moli_crypto::sha256_hex(&source);
-        resource.stage_body(source.clone());
-        reopened
-            .store_recovered_data_script(restored.version_id, resource.clone())
-            .unwrap();
-        assert!(resource.staged_body().is_none());
-        reopened.close().unwrap();
-
-        let reopened = temp.open().unwrap();
-        let restored = reopened.registration_for_key(&expected_key).unwrap();
-        assert_eq!(restored.imported_script_resources[data_url], resource);
+        rusqlite::Connection::open(&temp.path)?.execute_batch(
+            "PRAGMA user_version=2;
+             CREATE TABLE store_state (imported INTEGER NOT NULL);
+             INSERT INTO store_state VALUES (1);
+             UPDATE versions SET properties=json_set(properties, '$.legacy_metadata_only', 1)
+             WHERE version_id IN (1, 3);
+             UPDATE script_resources SET body=NULL WHERE version_id IN (1, 3);",
+        )?;
+        let store = temp.open()?;
+        assert_eq!(store.registration_count(), 1);
+        assert!(store.versions_for_key(&legacy_only_key).is_empty());
         assert_eq!(
-            reopened.read_installed_source(lookup()).unwrap().unwrap().1,
-            source
+            store.versions_for_key(&registration_key_for(&installed)),
+            vec![installed.clone()]
         );
+        let (_, body) = store.read_installed_source(InstalledScriptLookup {
+            version_id: installed.version_id,
+            request_url: installed.script_url.clone(),
+            digest: installed.main_script_resource.metadata.body_sha256,
+        })?;
+        assert_eq!(body, b"hello world".as_slice());
+        Ok(())
     }
 
     fn registration_key_for(

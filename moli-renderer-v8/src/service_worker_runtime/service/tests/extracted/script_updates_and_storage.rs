@@ -423,11 +423,8 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
 }
 #[test]
 fn unregister_persists_removal_before_releasing_controlled_scripts() {
-    let path = TempJsonStorePath::new("unregister-fault");
-    let sqlite_path = path.store_path().with_extension("sqlite");
-    let sqlite = moli_sqlite::Runtime::new().unwrap();
-    let resource_store =
-        ServiceWorkerResourceStore::open(Some(sqlite_path.clone()), None, sqlite.handle()).unwrap();
+    let path = TempSqliteStorePath::new("unregister-fault");
+    let resource_store = path.open();
     let document_url = url("https://example.test/app/page.html");
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
@@ -495,7 +492,7 @@ fn unregister_persists_removal_before_releasing_controlled_scripts() {
     assert_eq!(resource_store.registration_count(), 1);
     assert_eq!(
         service
-            .load_installed_script_for_run(version_id, &script_url, false)
+            .load_installed_script_for_run(version_id, &script_url)
             .unwrap()
             .unwrap()
             .1
@@ -518,8 +515,7 @@ fn unregister_persists_removal_before_releasing_controlled_scripts() {
     );
     drop(service);
     resource_store.close().unwrap();
-    let reopened =
-        ServiceWorkerResourceStore::open(Some(sqlite_path), None, sqlite.handle()).unwrap();
+    let reopened = path.open();
     assert_eq!(reopened.registration_count(), 0);
 }
 
