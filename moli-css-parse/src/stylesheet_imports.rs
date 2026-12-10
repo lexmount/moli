@@ -9,7 +9,7 @@ use style::{
     stylesheets::{
         AllowImportRules, CssRule, Origin, Stylesheet, StylesheetContents, StylesheetInDocument,
         StylesheetLoader, UrlExtraData,
-        import_rule::{ImportLayer, ImportRule, ImportSheet, ImportSupportsCondition},
+        import_rule::{ImportModifiers, ImportRule, ImportSheet},
     },
     values::CssUrl,
 };
@@ -28,9 +28,13 @@ impl StylesheetLoader for StylesheetImportPlaceholderLoader {
         location: SourceLocation,
         lock: &SharedRwLock,
         media: Arc<Locked<MediaList>>,
-        supports: Option<ImportSupportsCondition>,
-        layer: ImportLayer,
+        modifiers: ImportModifiers,
     ) -> Arc<Locked<ImportRule>> {
+        let ImportModifiers {
+            layer,
+            scope,
+            supports,
+        } = modifiers;
         let stylesheet = match url.url() {
             Some(base) if supports.as_ref().is_none_or(|condition| condition.enabled) => {
                 let contents = StylesheetContents::from_str(
@@ -58,6 +62,7 @@ impl StylesheetLoader for StylesheetImportPlaceholderLoader {
             stylesheet,
             supports,
             layer,
+            scope,
             source_location: location,
         }))
     }
@@ -113,6 +118,7 @@ pub fn clone_detached_stylesheet_contents_with_stylo(
                         stylesheet: ImportSheet::new(Arc::new(child)),
                         supports: rule.supports.clone(),
                         layer: rule.layer.clone(),
+                        scope: rule.scope.clone(),
                         source_location: rule.source_location,
                     }))),
                 ))
@@ -198,6 +204,34 @@ pub fn stylesheet_import_urls_with_stylo(css_text: &str, base_url: &Url) -> Vec<
 mod tests {
     use super::*;
     use style::shared_lock::ToCssWithGuard;
+
+    #[test]
+    fn detached_stylesheet_clone_preserves_import_modifiers() {
+        let base = Url::parse("https://example.test/").unwrap();
+        let stylesheet = parse_detached_author_stylesheet_with_stylo(
+            r#"@import "implicit.css" scope;
+               @import "root.css" scope(.card);
+               @import "bounded.css" supports((display: block)) scope((.card) to (.stop)) layer(theme) screen;"#,
+            &base,
+            QuirksMode::NoQuirks,
+        );
+        let lock = SharedRwLock::new();
+        let copy = clone_detached_stylesheet_contents_with_stylo(&stylesheet, &lock);
+        let guard = lock.read();
+        let serialized: Vec<_> = copy
+            .rules(&guard)
+            .iter()
+            .map(|rule| rule.to_css_string(&guard))
+            .collect();
+        assert_eq!(
+            serialized,
+            [
+                r#"@import url("implicit.css") scope;"#,
+                r#"@import url("root.css") scope((.card));"#,
+                r#"@import url("bounded.css") layer(theme) scope((.card) to (.stop)) supports((display: block)) screen;"#,
+            ]
+        );
+    }
 
     #[test]
     fn detached_stylesheet_clone_preserves_nested_declarations() {
