@@ -169,6 +169,10 @@ pub enum LayoutQuery<N> {
     ElementMetrics {
         source: N,
     },
+    /// Untransformed CSSOM View offset dimensions for one source.
+    OffsetSize {
+        source: N,
+    },
     /// Physical content dimensions and logical CSS content/border sizes for RO.
     ResizeObserverMetrics {
         source: N,
@@ -201,6 +205,13 @@ pub enum LayoutQuery<N> {
     },
 }
 
+impl<N> LayoutQuery<N> {
+    /// Whether a current numeric layout can answer this query directly.
+    pub fn can_use_numeric_layout(&self) -> bool {
+        matches!(self, Self::OffsetSize { .. })
+    }
+}
+
 /// A high-level batch that must be answered from one full layout pass.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutQueryBatch<N> {
@@ -226,6 +237,7 @@ pub enum LayoutQueryAnswer<N> {
     ContentQuads(Vec<LayoutQuad>),
     TextRangeRects(Vec<LayoutQuad>),
     ElementMetrics(Option<LayoutElementMetrics<N>>),
+    OffsetSize(Option<LayoutSize>),
     ResizeObserverMetrics(Option<LayoutResizeObserverMetrics>),
     UsedGridTracks(Option<LayoutResolvedGridTracks>),
     ScrollIntoViewGeometry(Option<LayoutScrollIntoViewGeometry<N>>),
@@ -363,6 +375,9 @@ where
             ),
             LayoutQuery::ElementMetrics { source } => {
                 LayoutQueryAnswer::ElementMetrics(self.element_metrics_for_source(*source))
+            }
+            LayoutQuery::OffsetSize { source } => {
+                LayoutQueryAnswer::OffsetSize(self.offset_size_for_source(*source))
             }
             LayoutQuery::ResizeObserverMetrics { source } => {
                 LayoutQueryAnswer::ResizeObserverMetrics(

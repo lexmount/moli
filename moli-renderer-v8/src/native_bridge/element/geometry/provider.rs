@@ -241,6 +241,17 @@ pub(crate) fn read_element_metrics(
     }
 }
 
+pub(super) fn read_offset_size(
+    runtime: &PageScriptHost,
+    source: DomHandle,
+) -> Result<Option<moli_layout::LayoutSize>, LayoutError> {
+    match query_source(runtime, source, LayoutQuery::OffsetSize { source })? {
+        Some(LayoutQueryAnswer::OffsetSize(size)) => Ok(size),
+        None => Ok(None),
+        _ => Err(provider_contract_error("offset size")),
+    }
+}
+
 pub(crate) fn observable_used_grid_tracks(
     runtime: &PageScriptHost,
     source: DomHandle,

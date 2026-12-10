@@ -114,6 +114,9 @@ pub(crate) fn answer_query(
         LayoutQuery::ElementMetrics { source } => {
             LayoutQueryAnswer::ElementMetrics(mock_element_metrics(runtime, *source))
         }
+        LayoutQuery::OffsetSize { source } => LayoutQueryAnswer::OffsetSize(
+            mock_element_metrics(runtime, *source).map(|metrics| metrics.offset_size),
+        ),
         LayoutQuery::ResizeObserverMetrics { source } => {
             // Keep Mock's existing approximate physical-as-logical contract.
             LayoutQueryAnswer::ResizeObserverMetrics(mock_element_metrics(runtime, *source).map(

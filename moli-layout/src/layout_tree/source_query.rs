@@ -6,9 +6,9 @@ use crate::LayoutPosition;
 
 use super::{
     model::{
-        LayoutBoxModel, LayoutCoordinateSpaceId, LayoutFragmentBoxModel, LayoutFragmentKind,
-        LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutRect, LayoutResolvedGridTracks,
-        LayoutSize, LayoutTransform2D, LayoutUsedSize,
+        LayoutBoxGeometry, LayoutBoxModel, LayoutCoordinateSpaceId, LayoutFragmentBoxModel,
+        LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad,
+        LayoutRect, LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutUsedSize,
     },
     query::{
         LayoutElementMetrics, LayoutNodeOutput, LayoutResizeObserverMetrics,
@@ -134,6 +134,14 @@ where
 
     pub fn element_metrics_for_source(&self, source: N) -> Option<LayoutElementMetrics<N>> {
         self.element_metrics_for_source_with_offset_parent_filter(source, |_| true)
+    }
+
+    pub(super) fn offset_size_for_source(&self, source: N) -> Option<LayoutSize> {
+        let (tree, layout_box) = self.principal_box_for_source(source)?;
+        // Inline box fragments are registered on the box they belong to.
+        let inline = tree.inline_offset_geometry(layout_box.id, &layout_box.fragments);
+        let size = offset_border_box_size(layout_box, inline);
+        Some(CssomAbsoluteZoom::new(layout_box.effective_zoom).size(size))
     }
 
     /// Returns the principal CSS box and the tree that owns its local box IDs.
@@ -273,15 +281,11 @@ where
                 }
             })
             .unwrap_or(LayoutPoint::ZERO);
-        let inline_offset_geometry = self.inline_offset_geometry(&output, box_id);
+        let inline_offset_geometry = self.inline_offset_geometry(box_id, &output.fragments);
         let layout_origin = inline_offset_geometry
             .map(|geometry| geometry.layout_origin_in_document)
             .unwrap_or(geometry.layout_origin_in_document);
-        let offset_size = inline_offset_geometry
-            .map(|geometry| geometry.size)
-            .unwrap_or_else(|| {
-                LayoutSize::new(geometry.border_box.width, geometry.border_box.height)
-            });
+        let offset_size = offset_border_box_size(geometry, inline_offset_geometry);
         let border_origin_in_viewport_ignoring_css_transforms = inline_offset_geometry
             .map(|geometry| geometry.border_origin_in_viewport_ignoring_css_transforms)
             .unwrap_or_else(|| {
@@ -790,6 +794,16 @@ impl CssomAbsoluteZoom {
     }
 }
 
+fn offset_border_box_size(
+    geometry: &LayoutBoxGeometry,
+    inline: Option<InlineOffsetGeometry>,
+) -> LayoutSize {
+    inline.map_or_else(
+        || LayoutSize::new(geometry.border_box.width, geometry.border_box.height),
+        |geometry| geometry.size,
+    )
+}
+
 impl<N> FrozenLayoutTree<N>
 where
     N: Copy + Debug + Eq + Hash,
@@ -803,13 +817,13 @@ where
     /// system while intentionally excluding transforms and scrolling.
     fn inline_offset_geometry(
         &self,
-        output: &LayoutNodeOutput,
         box_id: LayoutOutputBoxId,
+        fragments: &[LayoutFragmentId],
     ) -> Option<InlineOffsetGeometry> {
         let mut first_fragment = None;
         let mut bounds = None::<LayoutRect>;
 
-        for id in &output.fragments {
+        for id in fragments {
             let Some(fragment) = self.fragment(*id) else {
                 continue;
             };
@@ -985,8 +999,7 @@ fn axis_aligned_union(left: LayoutQuad, right: LayoutQuad) -> LayoutQuad {
 mod tests {
     use super::*;
     use crate::layout_tree::{
-        FrozenCoordinateSpace, FrozenLayoutBox, LayoutBoxGeometry, LayoutFragment,
-        LayoutFragmentId, LayoutScrollExtent, LayoutViewport,
+        FrozenCoordinateSpace, FrozenLayoutBox, LayoutFragment, LayoutScrollExtent, LayoutViewport,
     };
 
     fn identity_space(owner: Option<LayoutOutputBoxId>) -> FrozenCoordinateSpace {
@@ -1180,6 +1193,11 @@ mod tests {
         assert!(tree.principal_box_for_source(12).is_some());
         assert!(tree.svg_dom_metrics(11).unwrap().local_transform.is_some());
         assert_eq!(tree.client_rects_for_source(11), vec![quad]);
+        assert_eq!(
+            tree.offset_size_for_source(12),
+            Some(LayoutSize::new(0.0, 5.0))
+        );
+        assert_eq!(tree.offset_size_for_source(11), None);
     }
 
     #[test]
@@ -1286,17 +1304,13 @@ mod tests {
     fn inline_offset_geometry_skips_unprojectable_fragments_and_keeps_one_dimensional_bounds() {
         let tree = inline_fragment_tree();
         let box_id = LayoutOutputBoxId::from_index(0);
-        let skipped_fragment = LayoutFragmentId::from_index(0);
-        let valid_fragment = LayoutFragmentId::from_index(1);
-        let output = LayoutNodeOutput {
-            principal_box: Some(box_id),
-            fragments: vec![skipped_fragment, valid_fragment],
-            scroll_proxy_boxes: Vec::new(),
-            object_geometry: Vec::new(),
-        };
+        let fragments = [
+            LayoutFragmentId::from_index(0),
+            LayoutFragmentId::from_index(1),
+        ];
 
         let geometry = tree
-            .inline_offset_geometry(&output, box_id)
+            .inline_offset_geometry(box_id, &fragments)
             .expect("the valid fragment after the skipped entry must contribute geometry");
 
         assert_eq!(
@@ -1308,6 +1322,30 @@ mod tests {
             LayoutPoint::new(3.0, 4.0)
         );
         assert_eq!(geometry.size, LayoutSize::new(0.0, 5.0));
+    }
+
+    #[test]
+    fn offset_size_query_uses_unzoomed_inline_and_principal_box_sizes() {
+        use crate::{LayoutQuery, LayoutQueryAnswer};
+
+        let mut tree = inline_fragment_tree();
+        tree.boxes[0].geometry.effective_zoom = 2.0;
+        tree.boxes[0].geometry.border_box = LayoutRect::new(0.0, 0.0, 70.5, 41.0);
+        let query = LayoutQuery::OffsetSize { source: 1 };
+        assert_eq!(
+            tree.answer_query(&query),
+            LayoutQueryAnswer::OffsetSize(Some(LayoutSize::new(0.0, 2.5)))
+        );
+
+        tree.boxes[0].geometry.fragments.clear();
+        assert_eq!(
+            tree.answer_query(&query),
+            LayoutQueryAnswer::OffsetSize(Some(LayoutSize::new(35.25, 20.5)))
+        );
+        assert_eq!(
+            tree.answer_query(&LayoutQuery::OffsetSize { source: 2 }),
+            LayoutQueryAnswer::OffsetSize(None)
+        );
     }
     #[test]
     fn split_inline_queries_use_construction_order_for_all_fragments() {

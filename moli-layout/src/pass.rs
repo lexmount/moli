@@ -489,6 +489,97 @@ where
         self.prepared.world.len()
     }
 
+    /// Commit the constraints against the source whose damage was just handled.
+    pub fn accept_layout(&mut self, source: &impl LayoutSource<NodeId = N>) {
+        let world = &mut self.prepared.world;
+        if let Some(boundaries) = &mut world.relayout_boundaries {
+            boundaries.accept(source, &world.boxes);
+        }
+    }
+
+    /// Retain accepted numeric results when a newer layout demand supersedes this pass.
+    pub fn into_retained_layout(self) -> Option<Box<RetainedLayoutWorld<N>>> {
+        let Self {
+            prepared,
+            overflow_projection,
+            ..
+        } = self;
+        let PreparedLayoutPass {
+            mut world, request, ..
+        } = prepared;
+        if !request.retains_layout_world() || !crate::builder::can_retain_root(&world) {
+            return None;
+        }
+        world.native_grid_details.clear();
+        if let Some(tree) = &mut world.numeric_tree {
+            tree.overflow = overflow_projection.map(Box::new);
+        }
+        Some(Box::new(RetainedLayoutWorld {
+            world,
+            viewport: request.viewport,
+            reusable_layout: true,
+            paint: None,
+        }))
+    }
+
+    /// Apply the publication demand to a pass already solved for these inputs.
+    pub fn with_publication_request(
+        mut self,
+        request: LayoutPassRequest,
+    ) -> Result<Self, LayoutError> {
+        let previous = self.prepared.request;
+        if request.viewport != previous.viewport
+            || request.environment != previous.environment
+            || request.is_print_layout() != previous.is_print_layout()
+        {
+            return Err(LayoutError::source_contract(
+                "layout publication",
+                "numeric inputs changed",
+            ));
+        }
+        self.prepared.request = request;
+        Ok(self)
+    }
+
+    /// Answer queries from a scoped update before publication. A document
+    /// solve proceeds through the normal screen barrier, including embedded
+    /// document geometry and post-layout resource work.
+    pub fn answer_numeric_query(
+        &self,
+        query: &crate::LayoutQuery<N>,
+    ) -> Option<crate::LayoutQueryAnswer<N>> {
+        self.numeric_metrics.relayout_root?;
+        let crate::LayoutQuery::OffsetSize { source } = *query else {
+            return None;
+        };
+        let world = &self.prepared.world;
+        let id = world.source_box(source)?;
+        let item = &world.boxes[id];
+        if id == world.root
+            || world.is_viewport_defining_body(id)
+            || item.inline_flattened
+            || !matches!(
+                item.kind,
+                crate::LayoutBoxKind::PrincipalBlock
+                    | crate::LayoutBoxKind::PrincipalFlowRoot
+                    | crate::LayoutBoxKind::PrincipalFlex
+                    | crate::LayoutBoxKind::PrincipalGrid
+            )
+            || matches!(
+                item.style.display(),
+                crate::LayoutDisplay::None | crate::LayoutDisplay::Contents
+            )
+            || item.is_replaced()
+        {
+            return None;
+        }
+        let size = item.final_layout.size;
+        let zoom = item.style.effective_zoom();
+        Some(crate::LayoutQueryAnswer::OffsetSize(Some(
+            crate::LayoutSize::new(size.width / zoom, size.height / zoom),
+        )))
+    }
+
     /// Rebuild after style feedback, keeping the cost of the discarded layout.
     pub fn remeasure(
         self,
