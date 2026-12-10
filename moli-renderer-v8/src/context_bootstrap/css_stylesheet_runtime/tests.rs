@@ -516,6 +516,8 @@ fn css_insert_rule_validation_rejects_block_at_rules_without_blocks() {
         CssRuleType::Function
     );
     assert!(insert("@function color() { result: red; }").is_err());
+    assert!(insert("@function --double(--size <length>: 1px) returns <length> { result: calc(2 * var(--size)); }").is_ok());
+    assert!(insert("@function --double(--size <length>: red) {}").is_err());
     assert!(insert("@function --double();").is_err());
     assert!(insert("@function --double() { result: 2px; } @function --again() {}").is_err());
     assert!(insert("@function --double() { result: 2px; } div {}").is_err());

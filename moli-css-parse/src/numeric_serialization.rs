@@ -108,6 +108,30 @@ fn shortest_number(value: f64) -> String {
     output
 }
 
+/// Join substituted CSS token streams without merging adjacent tokens.
+pub fn join_css_token_streams(streams: &[&str]) -> String {
+    let mut output = String::new();
+    let mut previous = cssparser::TokenSerializationType::Nothing;
+    for &stream in streams {
+        let mut remaining = stream;
+        while !remaining.is_empty() {
+            let mut parser = cssparser::Parser::new(remaining);
+            let Ok(token) = parser.next_including_whitespace_and_comments().cloned() else {
+                break;
+            };
+            let (raw, rest) = remaining.split_at(parser.position().byte_index());
+            let next = token.serialization_type();
+            if previous.needs_separator_when_before(next) {
+                output.push_str("/**/");
+            }
+            output.push_str(raw);
+            previous = next;
+            remaining = rest;
+        }
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -44,7 +44,17 @@ pub(super) fn computed_style_property_value_after_style_update(
                 .or_else(|| resolved_longhand(snapshot, property, id))
         })
         .or_else(|| computed_style_property_value_from_moli(runtime, handle, property, id));
-    raw_value.unwrap_or_default()
+    let value = raw_value.unwrap_or_default();
+    resolution
+        .observation
+        .resolve_custom_functions(
+            handle,
+            property,
+            prepared_style.map(StyloComputedStyleSnapshot::computed_values_ref),
+            &value,
+            moli_css_parse::join_css_token_streams,
+        )
+        .unwrap_or(value)
 }
 
 pub(super) fn resolved_longhand(
