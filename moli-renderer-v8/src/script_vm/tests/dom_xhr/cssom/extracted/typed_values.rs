@@ -238,6 +238,48 @@ fn css_color_conversion_carries_missing_analogous_components() {
 }
 
 #[test]
+fn css_color_conversion_sets_powerless_hues_to_missing() {
+    let mut vm = new_parsed_test_vm(
+        "https://powerless-color-hue.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const cases = [
+    ['hsl(from hwb(180 100% 25%) h s l)', 'hsl(none 0% 80%)'],
+    ['hsl(from hwb(180 49.999% 50%) h calc(s * 1000) l)', 'hsl(none 0% 49.999%)'],
+    ['hsl(from hwb(180 49.998% 50%) h 100% 50%)', 'color(srgb 0 1 1)'],
+    ['hsl(from hsl(180 0% 50%) h 100% l)', 'color(srgb 0 1 1)'],
+    ['lch(from lab(50 0.0015 0) l calc(c * 1000) h)', 'lch(50 0 none)'],
+    ['oklch(from oklab(0.5 0.000004 0) l calc(c * 1000) h)', 'oklch(0.5 0 none)'],
+    ['color-mix(in hsl, hwb(180 100% 25%), hsl(0 100% 20%))', 'color(srgb 0.75 0.25 0.25)'],
+    ['hsl(from color(srgb -0.5 -0.1 -0.1) h 100% 50%)', 'color(srgb 1 0 0)'],
+  ];
+  for (const [source, expected] of cases) {
+    target.style.color = '';
+    target.style.color = source;
+    for (const actual of [computed.color, String(computedMap.get('color'))]) {
+      if (actual !== expected) throw new Error(source + ': expected ' + expected + ', got ' + actual);
+    }
+  }
+  target.style.color = 'hsl(180 0.001% 50%)';
+  for (const actual of [target.style.color, computed.color]) {
+    if (actual !== 'rgb(127, 128, 128)') throw new Error('authored HSL rounded to ' + actual);
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
