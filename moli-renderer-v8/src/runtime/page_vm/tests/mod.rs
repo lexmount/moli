@@ -559,6 +559,22 @@ fn page_vm_with_bound_task_sources_and_owner_wake(
     crate::page_task_queue::RendererPageResourceCompletionTestSource,
     tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
 ) {
+    page_vm_with_bound_task_sources_for_html(
+        loader,
+        document_url,
+        "<!doctype html><html><head></head><body></body></html>",
+    )
+}
+
+fn page_vm_with_bound_task_sources_for_html(
+    loader: &crate::network::ResourceRequestClient,
+    document_url: Url,
+    html: &str,
+) -> (
+    PageVm,
+    crate::page_task_queue::RendererPageResourceCompletionTestSource,
+    tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
+) {
     let (wake_tx, wake_rx) = tokio::sync::mpsc::unbounded_channel();
     let owner_wake = crate::page_task_queue::RendererOwnerWakeSender::new(
         wake_tx,
@@ -567,8 +583,16 @@ fn page_vm_with_bound_task_sources_and_owner_wake(
     let hooks = PageVmRuntimeHooks::standalone_with_owner_wake_without_owner_reservation_for_test(
         owner_wake,
     );
-    let page_vm =
-        test_page_vm_with_loader_document_url_and_hooks(loader, Vec::new(), document_url, hooks);
+    let dom_host =
+        DomHost::from_dom(HtmlParser::SCRIPTING_ENABLED.parse(document_url, html.to_owned()));
+    let page_vm = test_page_vm_with_loader_dom_host_hooks_and_response_referrer_policy(
+        loader,
+        Vec::new(),
+        dom_host,
+        hooks,
+        None,
+        None,
+    );
     let queue = page_vm.page_resource_completion_queue();
     (page_vm, queue, wake_rx)
 }

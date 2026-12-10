@@ -957,7 +957,8 @@ async fn browser_fetch_main_resource_navigation_uses_service_worker_response() -
             RenderedDomWaitUntil::Load,
             Duration::from_secs(5),
         )
-        .await?;
+        .await
+        .context("each in-scope redirect hop should complete its own navigation preload")?;
     assert_eq!(
         preload_redirect_to_scope_page
             .evaluate_runtime_expression_async("document.body.textContent")
@@ -6454,17 +6455,17 @@ self.addEventListener("fetch", event => {
 	    event.respondWith(event.preloadResponse);
 	  } else if (url.pathname === "/app/preload-redirect-follow.html") {
 	    event.respondWith(event.preloadResponse);
-	  } else if (url.pathname === "/app/preload-redirect-to-scope.html") {
-	    event.respondWith(event.preloadResponse);
-	  } else if (url.pathname === "/app/preload-redirect-to-scope-2.html") {
+	  } else if ([
+	    "/app/preload-redirect-to-scope.html",
+	    "/app/preload-redirect-to-scope-2.html",
+	    "/app/preload-redirect-to-scope-3.html"
+	  ].includes(url.pathname)) {
 	    event.respondWith(event.preloadResponse.then(preload => {
-	      if (preload.redirected || preload.url !== url.href) {
-	        throw new Error("Navigation preload must expose the current hop");
+	      if (preload.type !== "opaqueredirect" || preload.redirected || preload.url !== url.href) {
+	        throw new Error("expected an unfollowed preload response for " + url.href);
 	      }
 	      return preload;
 	    }));
-	  } else if (url.pathname === "/app/preload-redirect-to-scope-3.html") {
-	    event.respondWith(event.preloadResponse);
 	  } else if (url.pathname === "/app/preload-body-error.html") {
 	    event.respondWith((async () => {
 	      const preload = await event.preloadResponse;
