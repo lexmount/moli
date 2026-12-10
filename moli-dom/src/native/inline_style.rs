@@ -669,7 +669,7 @@ fn function_is_color(name: &str) -> bool {
 }
 
 pub fn ident_is_system_color(value: &str) -> bool {
-    moli_css_parse::css_system_color_srgb(value).is_some()
+    moli_css_parse::is_css_system_color_keyword(value)
 }
 
 pub fn system_color_rgb(value: &str) -> Option<(u8, u8, u8)> {

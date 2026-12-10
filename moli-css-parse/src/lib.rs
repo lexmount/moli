@@ -8,6 +8,7 @@ mod counter_style;
 mod cssom_block;
 mod cssom_property;
 mod declaration;
+mod device;
 mod font_face;
 mod font_palette;
 mod font_selection;
@@ -23,8 +24,9 @@ mod util;
 mod value;
 
 pub use color::{
-    css_system_color_srgb, parse_absolute_css_color, parse_css_color_scheme_flags,
-    parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes,
+    css_system_color_srgb, is_css_system_color_keyword, parse_absolute_css_color,
+    parse_css_color_scheme_flags, parse_css_color_to_opaque_srgb_hex,
+    parse_css_color_to_srgb_bytes,
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
@@ -33,6 +35,7 @@ pub use declaration::{
     CssDeclaration, DeclarationParseOptions, parse_declaration_list,
     parse_declaration_list_with_source_check,
 };
+pub use device::create_device as create_media_query_device;
 pub use font_face::{
     CssFontFace, CssFontFamily, CssFontShorthand, CssFontSource, font_family_name_key,
     font_load_query_contains_css_wide_keyword, font_load_query_family, font_load_query_is_valid,
@@ -51,9 +54,8 @@ pub use math::{
 };
 pub use media::{
     CssCustomMediaQuery, CssCustomMediaRuleView, append_media_query_list_medium,
-    create_media_query_device, delete_media_query_list_medium, evaluate_media_query_list,
-    media_query_list_items, normalize_media_query_list, parse_media_query_list_with_context,
-    screen_media_query_matches,
+    delete_media_query_list_medium, evaluate_media_query_list, media_query_list_items,
+    normalize_media_query_list, parse_media_query_list_with_context, screen_media_query_matches,
 };
 pub use root_margin::{normalize_root_margin, root_margin_components};
 pub use style::moli_declaration_block::{
