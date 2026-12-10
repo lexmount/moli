@@ -1389,9 +1389,10 @@ async fn page_vm_child_parser_late_stylesheet_owners_reuse_fresh_responses_throu
 async fn child_stylesheet_cache_test_server(
     cache_control: &'static str,
     fail_first: bool,
-) -> (String, JoinHandle<Vec<String>>) {
+) -> (String, oneshot::Sender<()>, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let (release_script, script_release) = oneshot::channel();
     let request_count = if cache_control == "max-age=3600" {
         2
     } else {
@@ -1400,6 +1401,8 @@ async fn child_stylesheet_cache_test_server(
     let server = tokio::spawn(async move {
         let mut paths = Vec::new();
         let mut css_count = 0;
+        let mut script_release = Some(script_release);
+        let mut script_response = None;
         for _ in 0..request_count {
             let (mut stream, _) = listener.accept().await.unwrap();
             let request = read_http_request_head(&mut stream).await.unwrap();
@@ -1436,11 +1439,23 @@ async fn child_stylesheet_cache_test_server(
                 "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nCache-Control: {cache_control}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len(),
             );
-            stream.write_all(response.as_bytes()).await.unwrap();
+            if path == "/hold.js" {
+                let release = script_release.take().expect("single hold.js request");
+                script_response = Some(tokio::spawn(async move {
+                    release.await.expect("release the parser-blocking script");
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }));
+            } else {
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
         }
+        script_response
+            .expect("hold.js must be requested")
+            .await
+            .expect("hold.js response should complete");
         paths
     });
-    (format!("http://{address}"), server)
+    (format!("http://{address}"), release_script, server)
 }
 
 async fn child_parser_late_stylesheet_owner(
@@ -1449,7 +1464,8 @@ async fn child_parser_late_stylesheet_owner(
     fail_first: bool,
 ) {
     run_page_vm_async_test(async move {
-        let (base_url, server) = child_stylesheet_cache_test_server(cache_control, fail_first).await;
+        let (base_url, release_script, server) =
+            child_stylesheet_cache_test_server(cache_control, fail_first).await;
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())
             .expect("loader");
         let document_url = Url::parse(&format!("{base_url}/page")).unwrap();
@@ -1489,6 +1505,7 @@ async fn child_parser_late_stylesheet_owner(
             apply_stylesheet_networking_task(&mut page_vm).await?;
             dispatch_stylesheet_event(&mut page_vm, &loader, imports).await?;
             assert_eq!(page_vm.vm_mut().eval("__sharedStylesheetEvents.join('|')")?, "");
+            release_script.send(()).expect("hold.js must still be waiting");
             tokio::time::timeout(Duration::from_secs(2), wait_for_typed_page_resource_completion(&mut page_vm)).await?;
             let script = run_next_resource_completion_as_typed_page_turn(&mut page_vm)?;
             assert_eq!(script.action.source(), RendererOwnerResourceActivitySource::ChildClassicScript);
