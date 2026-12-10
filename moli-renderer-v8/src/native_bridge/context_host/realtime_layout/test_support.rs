@@ -73,8 +73,7 @@ impl PageScriptHost {
             .document_layout_state
             .borrow()
             .latest_layout
-            .member(document)
-            .and_then(|member| member.work.as_ref())
+            .work(document)
             .is_some_and(|work| work.can_reuse_layout())
         {
             return None;
@@ -83,21 +82,21 @@ impl PageScriptHost {
     }
 
     pub(crate) fn realtime_layout_working_set_frames_for_test(&self) -> HashSet<DomHandle> {
-        self.document_layout_state
-            .borrow()
+        let state = self.document_layout_state.borrow();
+        state
             .latest_layout
             .members()
-            .filter(|(_, member)| member.work.is_some())
+            .filter(|(document, _)| state.latest_layout.work(*document).is_some())
             .filter_map(|(_, member)| member.frame)
             .collect()
     }
 
     pub(crate) fn realtime_layout_working_set_count_for_test(&self) -> usize {
-        self.document_layout_state
-            .borrow()
+        let state = self.document_layout_state.borrow();
+        state
             .latest_layout
             .members()
-            .filter(|(_, member)| member.work.is_some())
+            .filter(|(document, _)| state.latest_layout.work(*document).is_some())
             .count()
     }
 
@@ -108,16 +107,13 @@ impl PageScriptHost {
         document: DomHandle,
         root: DomHandle,
     ) -> bool {
-        self.document_layout_state
-            .borrow()
-            .latest_layout
-            .member(document)
-            .is_some_and(|member| {
-                member.owner == Some(owner)
-                    && member.frame == Some(frame)
-                    && member.tree.source_root() == root
-                    && member.work.is_some()
-            })
+        let state = self.document_layout_state.borrow();
+        state.latest_layout.member(document).is_some_and(|member| {
+            member.owner == Some(owner)
+                && member.frame == Some(frame)
+                && member.tree.source_root() == root
+                && state.latest_layout.work(document).is_some()
+        })
     }
 
     pub(crate) fn retire_realtime_layout_working_set_for_test(

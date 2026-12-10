@@ -287,7 +287,7 @@ impl DocumentLayoutState {
         &RetainedLayoutWorld<DomHandle>,
     )> {
         let member = self.latest_layout.member(document)?;
-        let retained = member.work.as_deref()?;
+        let retained = self.latest_layout.work(document)?;
         if !retained.has_paint() {
             return None;
         }
@@ -302,8 +302,9 @@ impl DocumentLayoutState {
         )>,
     ) -> bool {
         self.latest_layout
-            .main_mut()
-            .and_then(|member| member.work.as_deref_mut())
+            .main
+            .work
+            .as_deref_mut()
             .is_some_and(|retained| retained.update_repaint_styles(styles))
     }
 
@@ -315,10 +316,11 @@ impl DocumentLayoutState {
         )>,
         scroll_offset: impl Fn(DomHandle) -> LayoutPoint,
     ) -> bool {
-        let Some(member) = self.latest_layout.main_mut() else {
+        let slot = &mut self.latest_layout.main;
+        let Some(member) = slot.published.as_ref() else {
             return false;
         };
-        let Some(tree) = member
+        let Some(tree) = slot
             .work
             .as_mut()
             .and_then(|work| work.project_screen_styles(&member.tree, styles, scroll_offset))
@@ -332,16 +334,18 @@ impl DocumentLayoutState {
 
     pub(super) fn has_reusable_layout(&self) -> bool {
         self.latest_layout
-            .main()
-            .and_then(|member| member.work.as_deref())
+            .main
+            .work
+            .as_deref()
             .is_some_and(|work| work.can_reuse_layout())
     }
 
     #[cfg(all(test, feature = "devtools"))]
     pub(super) fn has_retained_paint_for_test(&self) -> bool {
         self.latest_layout
-            .main()
-            .and_then(|member| member.work.as_deref())
+            .main
+            .work
+            .as_deref()
             .is_some_and(|retained| retained.has_full_paint())
     }
 

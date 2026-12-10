@@ -109,7 +109,7 @@ impl ScriptVm {
         };
         prepare_inspection_svg_geometry(&runtime, &mut pass.tree)?;
         for member in layout_feedback.embedded.values_mut() {
-            prepare_inspection_svg_geometry(&runtime, &mut member.tree)?;
+            prepare_inspection_svg_geometry(&runtime, &mut member.geometry.tree)?;
         }
         visit_inspection_layout(&runtime, &pass.tree, &layout_feedback.embedded, visitor);
         Ok(true)
@@ -198,7 +198,7 @@ fn prepare_inspection_svg_geometry(
 fn visit_inspection_layout(
     runtime: &crate::native_bridge::PageScriptHost,
     tree: &FrozenLayoutTree<DomHandle>,
-    embedded: &HashMap<DomHandle, crate::layout_renderer::PublishedDocumentLayout>,
+    embedded: &HashMap<DomHandle, crate::layout_renderer::DocumentLayoutPublication>,
     visitor: &mut dyn FnMut(&FrozenLayoutTree<DomHandle>),
 ) {
     visitor(tree);
@@ -206,7 +206,7 @@ fn visit_inspection_layout(
         if let Some(document) = runtime.child_browsing_context_document_handle(frame.source)
             && let Some(child) = embedded.get(&document)
         {
-            visit_inspection_layout(runtime, &child.tree, embedded, visitor);
+            visit_inspection_layout(runtime, &child.geometry.tree, embedded, visitor);
         }
     }
 }

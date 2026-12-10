@@ -19,6 +19,7 @@ pub(crate) struct DocumentLayout {
     // Text shaping can consult published geometry while using these services.
     pub(crate) services: OnceCell<Rc<RefCell<DocumentLayoutServices>>>,
     pub(crate) published: Option<PublishedDocumentLayout>,
+    pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
     pub(crate) resource_revision: u64,
     /// Measurements from the current inputs for Lazy SVG DOM queries.
     pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
@@ -27,6 +28,32 @@ pub(crate) struct DocumentLayout {
 impl DocumentLayout {
     pub(crate) fn layout_services(&self) -> &Rc<RefCell<DocumentLayoutServices>> {
         self.services.get_or_init(Rc::default)
+    }
+
+    pub(crate) fn publish(&mut self, publication: DocumentLayoutPublication) {
+        self.published = Some(publication.geometry);
+        self.work = publication.work;
+    }
+
+    pub(crate) fn clear_publication(&mut self) {
+        self.published = None;
+        self.work = None;
+    }
+
+    pub(crate) fn take_work(
+        &mut self,
+        frame: Option<DomHandle>,
+        owner: FrameDocumentTaskOwner,
+        root: DomHandle,
+    ) -> Option<Box<RetainedLayoutWorld<DomHandle>>> {
+        let geometry = self.published.as_ref()?;
+        if geometry.frame != frame
+            || geometry.owner != Some(owner)
+            || geometry.tree.source_root() != root
+        {
+            return None;
+        }
+        self.work.take()
     }
 }
 
@@ -51,12 +78,17 @@ pub(crate) struct PublishedDocumentLayout {
     pub(crate) frame: Option<DomHandle>,
     pub(crate) owner: Option<FrameDocumentTaskOwner>,
     pub(crate) tree: Box<FrozenLayoutTree<DomHandle>>,
-    pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
     pub(crate) revisions: Option<DocumentLayoutRevisions>,
     pub(crate) retention: moli_layout::LayoutTreeRetentionMetrics,
 }
 
-impl PublishedDocumentLayout {
+/// A pending publication transfers the snapshot and its matching work to a Document slot.
+pub(crate) struct DocumentLayoutPublication {
+    pub(crate) geometry: PublishedDocumentLayout,
+    work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+}
+
+impl DocumentLayoutPublication {
     pub(crate) fn new(
         frame: Option<DomHandle>,
         owner: Option<FrameDocumentTaskOwner>,
@@ -69,25 +101,15 @@ impl PublishedDocumentLayout {
             work.prune_inline_svg_layouts(&tree);
         }
         Self {
-            frame,
-            owner,
-            tree: Box::new(tree),
+            geometry: PublishedDocumentLayout {
+                frame,
+                owner,
+                tree: Box::new(tree),
+                revisions,
+                retention,
+            },
             work,
-            revisions,
-            retention,
         }
-    }
-
-    pub(crate) fn take_work(
-        &mut self,
-        frame: Option<DomHandle>,
-        owner: FrameDocumentTaskOwner,
-        root: DomHandle,
-    ) -> Option<Box<RetainedLayoutWorld<DomHandle>>> {
-        if self.frame != frame || self.owner != Some(owner) || self.tree.source_root() != root {
-            return None;
-        }
-        self.work.take()
     }
 }
 

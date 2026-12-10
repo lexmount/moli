@@ -447,9 +447,9 @@ impl PageScriptHost {
                     ))
                 });
                 let mut services = layouts.slot(document)?.layout_services().borrow_mut();
-                self.with_inline_svg_font_declarations(document, &mut services, |services| {
+                self.with_layout_font_declarations(document, &mut services, |services| {
                     crate::layout_renderer::solve_svg_layout(
-                        self, reads, node, style, size, options, services,
+                        self, reads, node, style, size, options, services?,
                     )
                 })
             };
@@ -502,7 +502,7 @@ impl PageScriptHost {
                         && child.frame == Some(frame.source)
                         && child.tree.source_root() == root
                         && child.tree.viewport == frame.viewport)
-                        .then_some((child.work.as_deref()?, child.tree.as_ref()))
+                        .then_some((layouts.work(document)?, child.tree.as_ref()))
                 };
                 let (work, child_tree) =
                     placement().ok_or(LayoutError::PaintProjectionNotRequested)?;
