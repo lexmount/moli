@@ -10,10 +10,7 @@ use style_traits::ToCss;
 
 use super::super::{source_id::StyleSourceId, source_key::StyleSourceKey};
 use super::shared_cache::{SharedStyleSourceContents, shared_style_source_contents};
-use crate::{
-    document_runtime::DomHandle,
-    style_engine::{StyleViewport, StyloStyleEnvironment},
-};
+use crate::document_runtime::DomHandle;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StylesheetFontFaceDescriptor {
@@ -202,20 +199,6 @@ impl StyloStylesheetSource {
                 super::super::stylesheet::stylesheet_may_have_css_lifecycle(stylesheet)
             }),
         }
-    }
-
-    /// Whether this installed source's top-level media list is effective for
-    /// compatibility paths that inspect serialized CSS outside Stylo.
-    pub(crate) fn media_matches(
-        &self,
-        environment: StyloStyleEnvironment,
-        viewport: StyleViewport,
-    ) -> bool {
-        crate::style_engine::source_owner::stylesheet_source_media_matches(
-            &self.media_text,
-            environment,
-            viewport,
-        )
     }
 
     /// Projects this source into an independently parsed text source.

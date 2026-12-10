@@ -1704,6 +1704,49 @@ fn computed_custom_functions_resolve_shadow_scoped_container_queries() {
 }
 
 #[test]
+fn custom_function_definitions_follow_layer_order_across_stylesheets_and_cssom_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-layers.test/",
+        r#"<!doctype html>
+        <style>
+          @layer theme, base;
+          @layer theme { @function --answer() { result: red; } }
+          #target { --answer-color: --answer(); }
+        </style>
+        <style id="definitions">
+          @layer base {
+            @supports (display: grid) {
+              @function --answer() { result: green; }
+            }
+          }
+          @layer theme { @function --answer() { result: blue; } }
+        </style>
+        <div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const read = () => getComputedStyle(target).getPropertyValue('--answer-color');
+  const sheet = document.getElementById('definitions').sheet;
+  const original = read();
+  const base = sheet.cssRules[0];
+  base.cssRules[0].cssRules[0].cssRules[0].style.result = 'purple';
+  const updated = read();
+  sheet.insertRule('@function --answer() { result: orange; }', 0);
+  const unlayered = read();
+  sheet.deleteRule(0);
+  sheet.deleteRule(0);
+  return [original, updated, unlayered, read()].join('|');
+})()
+"#,
+        )
+        .expect("custom function definitions should follow the live cascade");
+    assert_eq!(result, "green|purple|orange|blue");
+}
+
+#[test]
 fn custom_function_provenance_probe_preserves_the_retained_style_world() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-retained-world.test/",
