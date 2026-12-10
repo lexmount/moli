@@ -265,6 +265,19 @@ impl NativeStylesheetRule {
         }
     }
 
+    pub(super) fn declaration_block(
+        &self,
+        lock: &SharedRwLock,
+    ) -> Option<ServoArc<Locked<PropertyDeclarationBlock>>> {
+        let guard = lock.read();
+        Some(match self {
+            Self::Css(CssRule::Style(rule)) => rule.read_with(&guard).block.clone(),
+            Self::Css(CssRule::NestedDeclarations(rule)) => rule.read_with(&guard).block.clone(),
+            Self::Keyframe(rule) => rule.read_with(&guard).block.clone(),
+            _ => return None,
+        })
+    }
+
     fn style_selector_text(&self, shared_lock: &SharedRwLock) -> Option<String> {
         let Self::Css(CssRule::Style(rule)) = self else {
             return None;
@@ -497,6 +510,13 @@ impl StylesheetRuleWrapperBinding {
 
     pub(crate) fn css_text(&self) -> String {
         self.rule.css_text(&self.shared_lock)
+    }
+
+    pub(crate) fn declarations(&self) -> Option<moli_css_parse::CssDeclarationBlock> {
+        Some(moli_css_parse::CssDeclarationBlock::from_shared(
+            self.rule.declaration_block(&self.shared_lock)?,
+            self.shared_lock.clone(),
+        ))
     }
 
     pub(crate) fn style_selector_text(&self) -> Option<String> {

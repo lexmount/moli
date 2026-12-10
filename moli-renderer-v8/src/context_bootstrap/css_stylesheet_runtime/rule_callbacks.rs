@@ -842,14 +842,6 @@ pub(crate) fn set_css_rule_stylo_declaration_block_valid<'s>(
     );
 }
 
-pub(crate) fn css_rule_stylo_declaration_block_is_valid<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    get_private_value(scope, rule, CSS_RULE_STYLO_DECLARATION_BLOCK_VALID_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-}
-
 pub(crate) fn ensure_css_rule_stylo_declaration_block_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -880,10 +872,11 @@ pub(crate) fn css_rule_stylo_declaration_block_css_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    css_rule_stylo_declaration_block_is_valid(scope, rule)
-        .then(|| css_rule_stylo_declaration_block_id(scope, rule))
-        .flatten()
-        .and_then(lightweight_css_style_stylo_declaration_block_css_text)
+    let id = css_rule_stylo_declaration_block_id(scope, rule)?;
+    crate::detached_css_style::with_stored_rule_declarations(
+        id,
+        moli_css_parse::CssDeclarationBlock::css_text,
+    )
 }
 
 pub(crate) fn sync_css_rule_stylo_declaration_block_validity_from_style<'s>(
@@ -922,14 +915,15 @@ pub(crate) fn seed_css_rule_stylo_declaration_block_from_declaration_text<'s>(
     kind: CssRulePdbDeclarationKind,
 ) {
     let id = ensure_css_rule_stylo_declaration_block_id(scope, rule);
-    let Some(block) =
-        css_rule_pdb_safe_declaration_block_from_declaration_text(declaration_text, kind)
-    else {
-        set_css_rule_stylo_declaration_block_valid(scope, rule, false);
-        return;
+    let rule_type = match kind {
+        CssRulePdbDeclarationKind::StyleRule => CssRuleType::Style,
+        CssRulePdbDeclarationKind::NestedDeclarations => CssRuleType::NestedDeclarations,
+        CssRulePdbDeclarationKind::KeyframeRule => CssRuleType::Keyframe,
     };
-    store_lightweight_css_style_stylo_declaration_block(id, &block);
-    set_css_rule_stylo_declaration_block_valid(scope, rule, true);
+    let block = with_rule_declaration_context(scope, rule, rule_type, |context| {
+        moli_css_parse::CssDeclarationBlock::parse(declaration_text, context)
+    });
+    crate::detached_css_style::edit_stored_rule_declarations(id, |current| *current = block);
 }
 
 pub(crate) fn css_rule_pdb_safe_declaration_block(
@@ -1150,57 +1144,16 @@ pub(crate) fn css_rule_current_css_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> String {
-    css_rule_css_text_from_materialized_wrapper(scope, rule)
-        .or_else(|| {
-            css_rule_attached_native_style_has_child_rules(scope, rule)
-                .filter(|has_child_rules| *has_child_rules)
-                .and_then(|_| css_rule_attached_native_css_text(scope, rule))
-        })
+    css_rule_attached_native_css_text(scope, rule)
         .or_else(|| css_rule_css_text_from_stylo_declaration_block(scope, rule))
-        .or_else(|| css_rule_attached_native_css_text(scope, rule))
+        .or_else(|| css_rule_css_text_from_detached_children(scope, rule))
         .unwrap_or_else(|| css_rule_detached_snapshot_text(scope, rule))
 }
 
-fn css_rule_css_text_from_materialized_wrapper<'s>(
+fn css_rule_css_text_from_detached_children<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    if !css_rule_materialized_subtree_has_pdb_side_entries(scope, rule) {
-        return None;
-    }
-
-    if let Some(style) = get_private_object(scope, rule, CSS_STYLE_RULE_STYLE_OBJECT_SLOT) {
-        let selector = css_style_rule_current_selector(scope, rule)?;
-        let declarations = lightweight_css_style_object_css_text(scope, style);
-        if let Some(rules) = get_private_object(scope, rule, CSS_STYLE_RULE_NESTED_RULES_SLOT) {
-            let nested = css_rule_list_current_css_texts(scope, rules).join("\n");
-            let block = join_css_rule_blocks(&declarations, &nested);
-            return Some(serialize_nested_style_rule_css_text_from_block(
-                &selector, &block,
-            ));
-        }
-        let selector_context = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-            .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
-            .unwrap_or_default();
-        return Some(serialize_style_rule_css_text_with_context(
-            &selector,
-            &declarations,
-            &selector_context,
-        ));
-    }
-
-    if let Some(style) = get_private_object(scope, rule, CSS_KEYFRAME_RULE_STYLE_OBJECT_SLOT) {
-        let key_text = css_rule_attached_native_keyframe_selector_text(scope, rule)
-            .unwrap_or_else(|| private_string(scope, rule, CSS_KEYFRAME_RULE_KEY_TEXT_SLOT));
-        let declarations = lightweight_css_style_object_css_text(scope, style);
-        return Some(format!("{key_text} {{ {declarations} }}"));
-    }
-
-    if let Some(style) = get_private_object(scope, rule, CSS_NESTED_DECLARATIONS_STYLE_OBJECT_SLOT)
-    {
-        return Some(lightweight_css_style_object_css_text(scope, style));
-    }
-
     if let Some(rules) = get_private_object(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT) {
         let name = css_keyframes_rule_current_name(scope, rule)?;
         let nested = css_rule_list_current_css_text(scope, rules);
@@ -1239,43 +1192,6 @@ fn css_rule_css_text_from_materialized_wrapper<'s>(
     }
 
     None
-}
-
-fn css_rule_materialized_subtree_has_pdb_side_entries<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    let mut pending = vec![rule];
-    while let Some(rule) = pending.pop() {
-        for slot in [
-            CSS_STYLE_RULE_STYLE_OBJECT_SLOT,
-            CSS_KEYFRAME_RULE_STYLE_OBJECT_SLOT,
-            CSS_NESTED_DECLARATIONS_STYLE_OBJECT_SLOT,
-            CSS_AT_RULE_STYLE_OBJECT_SLOT,
-        ] {
-            if get_private_object(scope, rule, slot)
-                .is_some_and(|style| lightweight_css_style_has_pdb_side_entries(scope, style))
-            {
-                return true;
-            }
-        }
-
-        for slot in [
-            CSS_STYLE_RULE_NESTED_RULES_SLOT,
-            CSS_KEYFRAMES_RULE_RULES_SLOT,
-            CSS_AT_RULE_NESTED_RULES_SLOT,
-        ] {
-            let Some(rules) = get_private_object(scope, rule, slot) else {
-                continue;
-            };
-            pending.extend(
-                css_rule_list_materialized_entries(scope, rules)
-                    .into_iter()
-                    .map(|(_, rule)| rule),
-            );
-        }
-    }
-    false
 }
 
 pub(crate) fn css_condition_rule_condition_text_getter_callback<'s>(

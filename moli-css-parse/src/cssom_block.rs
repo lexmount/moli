@@ -22,7 +22,7 @@ pub struct CssDeclarationBlock(BlockStorage);
 #[derive(Clone, Debug)]
 enum BlockStorage {
     Owned(PropertyDeclarationBlock),
-    Published(Arc<Locked<PropertyDeclarationBlock>>),
+    Published(Arc<Locked<PropertyDeclarationBlock>>, SharedRwLock),
 }
 
 impl Default for CssDeclarationBlock {
@@ -40,6 +40,11 @@ impl PartialEq for CssDeclarationBlock {
 impl CssDeclarationBlock {
     pub fn new(block: PropertyDeclarationBlock) -> Self {
         Self(BlockStorage::Owned(block))
+    }
+
+    /// Borrow the declaration already owned by a stylesheet rule.
+    pub fn from_shared(block: Arc<Locked<PropertyDeclarationBlock>>, lock: SharedRwLock) -> Self {
+        Self(BlockStorage::Published(block, lock))
     }
 
     /// Parse author source, including the text of a style attribute.
@@ -62,20 +67,19 @@ impl CssDeclarationBlock {
     pub fn into_inner(self) -> PropertyDeclarationBlock {
         match self.0 {
             BlockStorage::Owned(block) => block,
-            BlockStorage::Published(block) => {
-                block.read_with(&SharedRwLock::read_only().read()).clone()
-            }
+            BlockStorage::Published(block, lock) => block.read_with(&lock.read()).clone(),
         }
     }
 
     pub fn publish(&mut self) -> Arc<Locked<PropertyDeclarationBlock>> {
-        if let BlockStorage::Published(block) = &self.0 {
+        if let BlockStorage::Published(block, _) = &self.0 {
             return block.clone();
         }
         // A read-only Stylo lock permits use with the consuming style system's
         // read guard. No selector or stylesheet can mutate these declarations.
-        let block = Arc::new(SharedRwLock::read_only().wrap(std::mem::take(self).into_inner()));
-        self.0 = BlockStorage::Published(block.clone());
+        let lock = SharedRwLock::read_only();
+        let block = Arc::new(lock.wrap(std::mem::take(self).into_inner()));
+        self.0 = BlockStorage::Published(block.clone(), lock);
         block
     }
 
@@ -85,9 +89,7 @@ impl CssDeclarationBlock {
     ) -> T {
         match &self.0 {
             BlockStorage::Owned(block) => read(block),
-            BlockStorage::Published(block) => {
-                read(block.read_with(&SharedRwLock::read_only().read()))
-            }
+            BlockStorage::Published(block, lock) => read(block.read_with(&lock.read())),
         }
     }
 

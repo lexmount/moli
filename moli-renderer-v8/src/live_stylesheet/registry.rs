@@ -705,6 +705,18 @@ impl LiveStylesheetRegistry {
         lease.is_some_and(|lease| lease.borrow_mut().take().is_some())
     }
 
+    pub(crate) fn retained_rule_declarations_for_detach(
+        &self,
+        id: StylesheetRuleWrapperLeaseId,
+    ) -> Option<moli_css_parse::CssDeclarationBlock> {
+        let lease = self
+            .rule_wrapper_leases
+            .borrow()
+            .get(&id)
+            .and_then(RcWeak::upgrade)?;
+        lease.borrow().as_ref()?.declarations()
+    }
+
     pub(crate) fn retained_rule_wrapper_snapshot_for_detach(
         &self,
         id: StylesheetRuleWrapperLeaseId,

@@ -673,28 +673,8 @@ impl LiveStylesheet {
         rule_path: &[usize],
         declaration_text: &str,
     ) -> Result<(), CssRuleInsertError> {
-        if !matches!(
-            self.native_rule_at_path(rule_path),
-            Some(NativeStylesheetRule::Css(CssRule::Style(_)))
-        ) {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        }
-        let declarations = self.parse_declaration_block(declaration_text, CssRuleType::Style);
-        self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::Style(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let block = {
-            let guard = self.stylesheet.shared_lock.read();
-            rule.read_with(&guard).block.clone()
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        *block.write_with(&mut guard) = declarations;
-        drop(guard);
-        self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::StyleRuleDeclarations);
-        Ok(())
+        let block = self.parse_declaration_block(declaration_text, CssRuleType::Style);
+        self.set_declarations(rule_path, CssRuleType::Style, block)
     }
 
     pub(crate) fn set_nested_declarations_rule_declarations(
@@ -702,28 +682,8 @@ impl LiveStylesheet {
         rule_path: &[usize],
         declaration_text: &str,
     ) -> Result<(), CssRuleInsertError> {
-        if !matches!(
-            self.native_rule_at_path(rule_path),
-            Some(NativeStylesheetRule::Css(CssRule::NestedDeclarations(_)))
-        ) {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        }
-        let declarations = self.parse_declaration_block(declaration_text, CssRuleType::Style);
-        self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::NestedDeclarations(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let block = {
-            let guard = self.stylesheet.shared_lock.read();
-            rule.read_with(&guard).block.clone()
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        *block.write_with(&mut guard) = declarations;
-        drop(guard);
-        self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
-        Ok(())
+        let block = self.parse_declaration_block(declaration_text, CssRuleType::Style);
+        self.set_declarations(rule_path, CssRuleType::NestedDeclarations, block)
     }
 
     pub(crate) fn set_keyframe_rule_declarations(
@@ -732,27 +692,45 @@ impl LiveStylesheet {
         index: usize,
         declaration_text: &str,
     ) -> Result<(), CssRuleInsertError> {
-        let rule_path = child_rule_path(parent_path, index);
-        if !matches!(
-            self.native_rule_at_path(&rule_path),
-            Some(NativeStylesheetRule::Keyframe(_))
-        ) {
-            return Err(CssRuleInsertError::IndexSize);
+        let block = self.parse_declaration_block(declaration_text, CssRuleType::Keyframe);
+        self.set_declarations(
+            &child_rule_path(parent_path, index),
+            CssRuleType::Keyframe,
+            block,
+        )
+    }
+
+    pub(crate) fn set_declarations(
+        &self,
+        path: &[usize],
+        rule_type: CssRuleType,
+        declarations: PropertyDeclarationBlock,
+    ) -> Result<(), CssRuleInsertError> {
+        let error = if rule_type == CssRuleType::Keyframe {
+            CssRuleInsertError::IndexSize
+        } else {
+            CssRuleInsertError::HierarchyRequest
+        };
+        if !self
+            .native_rule_at_path(path)
+            .is_some_and(|rule| rule.rule_type() == rule_type)
+        {
+            return Err(error);
         }
-        let declarations = self.parse_declaration_block(declaration_text, CssRuleType::Keyframe);
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Keyframe(rule)) = self.native_rule_at_path(&rule_path)
+        let Some(block) = self
+            .native_rule_at_path(path)
+            .and_then(|rule| rule.declaration_block(&self.stylesheet.shared_lock))
         else {
-            return Err(CssRuleInsertError::IndexSize);
+            return Err(error);
         };
-        let block = {
-            let guard = self.stylesheet.shared_lock.read();
-            rule.read_with(&guard).block.clone()
+        *block.write_with(&mut self.stylesheet.shared_lock.write()) = declarations;
+        let (notification_path, change_kind) = match rule_type {
+            CssRuleType::Style => (path, RuleChangeKind::StyleRuleDeclarations),
+            CssRuleType::Keyframe => (&path[..path.len() - 1], RuleChangeKind::Generic),
+            _ => (path, RuleChangeKind::Generic),
         };
-        let mut guard = self.stylesheet.shared_lock.write();
-        *block.write_with(&mut guard) = declarations;
-        drop(guard);
-        self.note_rule_value_mutation_at_path(parent_path, RuleChangeKind::Generic);
+        self.note_rule_value_mutation_at_path(notification_path, change_kind);
         Ok(())
     }
 
@@ -1097,7 +1075,7 @@ impl LiveStylesheet {
             .map_err(css_rule_insert_error)
     }
 
-    fn with_parser_context<R>(
+    pub(crate) fn with_parser_context<R>(
         &self,
         rule_type: CssRuleType,
         parse_relative_rule_type: Option<CssRuleType>,
