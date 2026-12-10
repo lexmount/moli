@@ -2793,7 +2793,7 @@ mod tests {
         tokio::task::LocalSet::new().run_until(async {
             for legacy_transport in [false, true] {
                 let (mut scheduler, mut receivers) = CdpScheduler::new_with_initial_state_runtime_config(
-                    moli_protocol::CdpInitialStoragePartition::memory(),
+                    moli_protocol::CdpInitialStoragePartition::temporary().unwrap(),
                     moli_core::runtime::NavigationRuntimeConfig::default(),
                 );
                 let handle = scheduler.state.handle();

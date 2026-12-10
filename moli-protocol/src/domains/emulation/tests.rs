@@ -2300,7 +2300,7 @@ async fn set_user_agent_override_applies_complete_chromium_identity_profile() {
     );
     let mut ctx = TestContext::from_conn(
         CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-            CdpInitialStoragePartition::memory(),
+            CdpInitialStoragePartition::temporary().unwrap(),
             runtime_config,
         ),
     );

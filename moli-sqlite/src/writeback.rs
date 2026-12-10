@@ -230,8 +230,8 @@ impl<B: WriteBatch> Drop for WritebackOwner<B> {
     }
 }
 impl<B: WriteBatch> WritebackClient<B> {
-    /// A private SQLite database whose connection lifetime follows its clients.
-    /// The first query or commit opens it on the SQLite worker.
+    /// A private SQLite database for test fixtures. Its connection follows its clients.
+    #[cfg(feature = "test-support")]
     pub fn deferred_in_memory(
         runtime: RuntimeHandle,
         policy: WritebackPolicy,

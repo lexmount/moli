@@ -28,6 +28,8 @@ pub use sqlite::{
     new_lazy_sqlite_web_storage_store, new_sqlite_web_storage_store,
 };
 pub use sqlite_namespaces::SqliteWebStorageNamespaces;
+#[cfg(any(test, feature = "test-support"))]
+pub use sqlite_namespaces::new_test_web_storage_store;
 
 const WEB_STORAGE_QUOTA_BYTES: usize = 5 * 1024 * 1024;
 
@@ -234,7 +236,7 @@ fn storage_area_size(values: &HashMap<WebStorageString, WebStorageString>) -> us
 mod tests {
     use super::{
         WEB_STORAGE_QUOTA_BYTES, WebStorageAreaKind, WebStorageMutation, WebStorageMutationError,
-        WebStorageMutationRecord, WebStorageStore, WebStorageString,
+        WebStorageMutationRecord, WebStorageStore, WebStorageString, new_test_web_storage_store,
         web_storage_partitioned_area_key,
     };
 
@@ -312,12 +314,12 @@ mod tests {
 
     #[test]
     fn memory_quota_counts_keys_and_values_for_insert_replace_remove_and_clear() {
-        assert_key_and_value_quota(&WebStorageStore::default());
+        assert_key_and_value_quota(&new_test_web_storage_store());
     }
 
     #[test]
     fn usage_counts_utf16_code_units_for_keys_and_values() {
-        let store = WebStorageStore::default();
+        let store = new_test_web_storage_store();
         let area = "https://utf16-quota.test";
         // ASCII, non-ASCII BMP, a surrogate pair, NUL and lone surrogates all
         // consume two bytes per UTF-16 code unit, in either a key or a value.
@@ -337,7 +339,7 @@ mod tests {
 
     #[test]
     fn memory_web_storage_preserves_sorted_key_and_quota_behavior() {
-        let store = WebStorageStore::default();
+        let store = new_test_web_storage_store();
         let area_key = first_party_area_key("https://a.test");
         assert!(store.set_item(&area_key, "b", "2"));
         assert!(store.set_item(&area_key, "a", "1"));
@@ -359,7 +361,7 @@ mod tests {
 
     #[test]
     fn mutation_subscription_reports_only_successful_observable_changes() {
-        let store = WebStorageStore::default();
+        let store = new_test_web_storage_store();
         let area_key = first_party_area_key("https://a.test");
         let subscription = store.subscribe_mutations(WebStorageAreaKind::Local);
 
@@ -442,8 +444,8 @@ mod tests {
     #[test]
     fn one_mutation_subscription_preserves_cross_store_order_and_deduplicates_registration() {
         let area_key = first_party_area_key("https://a.test");
-        let local = WebStorageStore::default();
-        let session = WebStorageStore::default();
+        let local = new_test_web_storage_store();
+        let session = new_test_web_storage_store();
         let subscription = local.subscribe_mutations(WebStorageAreaKind::Local);
         local.add_mutation_subscription(WebStorageAreaKind::Local, &subscription);
         session.add_mutation_subscription(WebStorageAreaKind::Session, &subscription);
@@ -469,7 +471,7 @@ mod tests {
 
     #[test]
     fn snapshot_keeps_all_areas_and_isolates_subsequent_mutations() {
-        let source = WebStorageStore::in_memory();
+        let source = new_test_web_storage_store();
         let a_area_key = first_party_area_key("https://a.test");
         let b_area_key = first_party_area_key("https://b.test");
         {
@@ -523,7 +525,7 @@ mod tests {
 
     #[test]
     fn web_storage_usage_tracks_key_and_value_bytes_by_storage_key() {
-        let store = WebStorageStore::default();
+        let store = new_test_web_storage_store();
         let a_area_key = first_party_area_key("https://a.test");
         let b_area_key = first_party_area_key("https://b.test");
         assert_eq!(store.usage_bytes(&a_area_key), 0);
@@ -555,7 +557,7 @@ mod tests {
             "https://sibling.example.test",
             "https://top-a.example.test",
         );
-        let store = WebStorageStore::default();
+        let store = new_test_web_storage_store();
         assert!(store.set_item(&first_party, "fp", "a"));
         assert!(store.set_item(&top_a, "a", "bb"));
         assert!(store.set_item(&top_b, "b", "ccc"));

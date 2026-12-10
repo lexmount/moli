@@ -156,7 +156,7 @@ fn real_layout_test_runtime_config(
 
 pub(crate) fn real_layout_test_connection() -> CdpConnection {
     CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-        CdpInitialStoragePartition::memory(),
+        CdpInitialStoragePartition::temporary().unwrap(),
         real_layout_test_runtime_config(OptionalResourceFetchMask::NONE),
     )
 }
@@ -831,7 +831,7 @@ impl TestContext {
 
     pub fn new_with_layout_policy(layout_policy: LayoutPolicy) -> Self {
         let conn = CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-            CdpInitialStoragePartition::memory(),
+            CdpInitialStoragePartition::temporary().unwrap(),
             NavigationRuntimeConfig::new(
                 FetchConfig::default(),
                 OptionalResourceFetchMask::NONE,
@@ -861,7 +861,7 @@ impl TestContext {
         optional_resource_fetch_mask: OptionalResourceFetchMask,
     ) -> Self {
         let mut conn = CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-            CdpInitialStoragePartition::memory(),
+            CdpInitialStoragePartition::temporary().unwrap(),
             real_layout_test_runtime_config(optional_resource_fetch_mask),
         );
         set_test_target_discovery(&mut conn, target_discovery_enabled);

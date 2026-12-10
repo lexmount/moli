@@ -5547,6 +5547,7 @@ dependencies = [
  "moli-v8-init",
  "moli-v8-platform",
  "moli-web-mime",
+ "moli-web-storage",
  "parking_lot",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "rcgen",

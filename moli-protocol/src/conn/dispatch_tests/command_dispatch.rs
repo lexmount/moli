@@ -789,7 +789,7 @@ fn command_dispatch_reports_no_document_for_default_page_screenshot() {
 #[test]
 fn command_dispatch_preserves_page_screenshot_unsupported_for_mock_layout() {
     let mut conn = CdpConnection::new_with_initial_storage_partition_and_runtime_config(
-        crate::CdpInitialStoragePartition::memory(),
+        crate::CdpInitialStoragePartition::temporary().unwrap(),
         moli_core::runtime::NavigationRuntimeConfig::new(
             moli_fetch::FetchConfig::default(),
             moli_core::OptionalResourceFetchMask::NONE,

@@ -28,7 +28,7 @@ use moli_fetch::{
     StreamingRawResponse,
 };
 use moli_page_types::{LayoutPolicy, OptionalResourceFetchMask};
-use moli_web_storage::WebStorageStore;
+use moli_web_storage::new_test_web_storage_store;
 use std::{
     fs,
     path::PathBuf,
@@ -1649,9 +1649,9 @@ fn browser_profile_lock_refuses_browser_start_when_external_guard_is_held() -> R
 async fn navigation_engine_keeps_network_runtime_when_web_storage_changes() -> Result<()> {
     let mut engine = NavigationEngine::new();
     let cookie_store = new_shared_browser_cookie_store();
-    let session_storage_store = WebStorageStore::in_memory();
-    let first_store = WebStorageStore::in_memory();
-    let second_store = WebStorageStore::in_memory();
+    let session_storage_store = new_test_web_storage_store();
+    let first_store = new_test_web_storage_store();
+    let second_store = new_test_web_storage_store();
     let url = Url::parse("http://example.test/")?;
 
     let mut first_page = engine

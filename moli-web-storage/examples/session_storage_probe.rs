@@ -1,12 +1,11 @@
 //! Measures one top-level namespace with many previously accessed origins.
 //! Run on Linux with `cargo run -p moli-web-storage --example session_storage_probe
-//! -- sqlite 128 path/on/disk`. Both modes use SQLite. `memory` opens an in-memory
-//! database, and `sqlite` opens a temporary database on disk.
+//! -- 128 path/on/disk` to place the temporary database on the filesystem being measured.
 use std::{path::Path, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use moli_sqlite::Runtime;
-use moli_web_storage::{SqliteWebStorageNamespaces, WebStorageStore};
+use moli_web_storage::SqliteWebStorageNamespaces;
 
 fn linux_metric(file: &str, name: &str) -> Result<u64> {
     let report = std::fs::read_to_string(file)?;
@@ -20,18 +19,13 @@ fn linux_metric(file: &str, name: &str) -> Result<u64> {
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    const USAGE: &str = "session_storage_probe <memory|sqlite> <area-count> [directory]
-\
-        memory  SQLite in-memory database
-\
-        sqlite  temporary SQLite database on disk";
-    let backend = args.next().context(USAGE)?;
-    if matches!(backend.as_str(), "-h" | "--help") {
+    const USAGE: &str = "session_storage_probe <area-count> [directory]";
+    let area_count = args.next().context(USAGE)?;
+    if matches!(area_count.as_str(), "-h" | "--help") {
         println!("{USAGE}");
         return Ok(());
     }
-    ensure!(matches!(backend.as_str(), "memory" | "sqlite"), "{USAGE}");
-    let area_count: usize = args.next().context("expected an area count")?.parse()?;
+    let area_count: usize = area_count.parse().context("expected an area count")?;
     ensure!(
         area_count > 0,
         "an opener must have at least one storage area"
@@ -39,15 +33,9 @@ fn main() -> Result<()> {
     let directory = args.next().unwrap_or_else(|| ".".into());
     let dir = tempfile::tempdir_in(Path::new(&directory))?;
     let runtime = Runtime::new()?;
-    let database = (backend == "sqlite")
-        .then(|| {
-            SqliteWebStorageNamespaces::new(dir.path().join("session.sqlite"), runtime.handle())
-        })
-        .transpose()?;
-    let storage = database.as_ref().map_or_else(
-        WebStorageStore::in_memory,
-        SqliteWebStorageNamespaces::create_store,
-    );
+    let database =
+        SqliteWebStorageNamespaces::new(dir.path().join("session.sqlite"), runtime.handle())?;
+    let storage = database.create_store();
 
     let start = Instant::now();
     let value = "ச".repeat(8192);
@@ -57,14 +45,7 @@ fn main() -> Result<()> {
             assert!(storage.try_set_item(&origin, &format!("item-{key}"), &value)?);
         }
     }
-    if let Some(database) = &database {
-        database.flush()?;
-    } else {
-        // Reading a snapshot waits for the admitted writes to reach SQLite.
-        storage
-            .snapshot_session_namespace(None)
-            .preload_area("https://storage-0.example")?;
-    }
+    database.flush()?;
     let populate_us = start.elapsed().as_micros();
     let cold_kib = linux_metric("/proc/self/status", "VmRSS:")?;
     let origin = "https://storage-0.example";
@@ -77,14 +58,12 @@ fn main() -> Result<()> {
     let first_use_us = start.elapsed().as_micros();
 
     println!(
-        "backend={backend} areas={area_count} cold_kib={cold_kib} peak_kib={} populate_us={populate_us} clone_admission_us={clone_admission_us} first_use_us={first_use_us} write_bytes={}",
+        "backend=sqlite areas={area_count} cold_kib={cold_kib} peak_kib={} populate_us={populate_us} clone_admission_us={clone_admission_us} first_use_us={first_use_us} write_bytes={}",
         linux_metric("/proc/self/status", "VmHWM:")?,
         linux_metric("/proc/self/io", "write_bytes:")?,
     );
     drop(clone);
     drop(storage);
-    if let Some(database) = database {
-        database.close()?;
-    }
+    database.close()?;
     Ok(())
 }
