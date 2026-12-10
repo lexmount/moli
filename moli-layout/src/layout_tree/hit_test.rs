@@ -5,11 +5,87 @@ use std::{collections::HashSet, fmt::Debug, hash::Hash};
 use super::{
     model::{
         FramePlacement, LayoutBoxModel, LayoutClipChainId, LayoutClipNode, LayoutCoordinateSpaceId,
-        LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad,
-        LayoutRect, LayoutSize, LayoutTransform2D,
+        LayoutFragment, LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint,
+        LayoutQuad, LayoutRect, LayoutSize, LayoutTransform2D,
     },
     tree::{FrozenLayoutTree, InlineSvgLayoutId},
 };
+
+pub(crate) const HIT_TEST_BLOCK_SIZE: usize = 32;
+const MAX_INDEXED_COORDINATE: f64 = 1_048_576.0;
+
+/// A broad phase for consecutive fragments in storage order. Root scrolling
+/// just translates the query into the document band. Every admitted fragment
+/// still uses the normal inverse transform, clip and paint-order checks.
+pub(crate) struct HitTestBlock {
+    viewport: [f64; 2],
+    document: [f64; 2],
+}
+
+impl HitTestBlock {
+    const EMPTY_BAND: [f64; 2] = [f64::INFINITY, f64::NEG_INFINITY];
+    const UNFILTERED: Self = Self {
+        viewport: [f64::NEG_INFINITY, f64::INFINITY],
+        document: Self::EMPTY_BAND,
+    };
+
+    fn new<N: Copy + Debug + Eq + Hash>(
+        tree: &FrozenLayoutTree<N>,
+        projection: &crate::projection::ScrollProjection<N>,
+        fragments: &[LayoutFragment],
+    ) -> Self {
+        let mut block = Self {
+            viewport: Self::EMPTY_BAND,
+            document: Self::EMPTY_BAND,
+        };
+        for fragment in fragments {
+            if matches!(fragment.kind, LayoutFragmentKind::Line { .. }) {
+                continue;
+            }
+            let Some(index) = fragment.coordinate_space.index().checked_sub(1) else {
+                return Self::UNFILTERED;
+            };
+            let Some(layout_box) = tree.boxes.get(index) else {
+                return Self::UNFILTERED;
+            };
+            // A visible SVG can hit a descendant outside its CSS fragment.
+            if tree
+                .hit_test_entry(fragment)
+                .is_some_and(|entry| entry.svg_layout.is_some())
+            {
+                return Self::UNFILTERED;
+            }
+            let Some(anchored) = projection.hit_test_viewport_anchored(index) else {
+                return Self::UNFILTERED;
+            };
+            let [a, b, c, d, _, y] = layout_box.coordinate_space.local_to_viewport.coefficients;
+            let top = f64::from(fragment.rect.y);
+            let bottom = f64::from(fragment.rect.bottom());
+            if [a, b, c, d] != [1.0, 0.0, 0.0, 1.0]
+                || ![top, bottom, y]
+                    .into_iter()
+                    .all(|value| value.abs() <= MAX_INDEXED_COORDINATE)
+            {
+                return Self::UNFILTERED;
+            }
+            let band = if anchored {
+                &mut block.viewport
+            } else {
+                &mut block.document
+            };
+            // Pad beyond the f32 rounding at these magnitudes. Hit testing
+            // compares the rounded local point against the half-open rect.
+            band[0] = band[0].min(top + y - 1.0);
+            band[1] = band[1].max(bottom + y + 1.0);
+        }
+        block
+    }
+
+    fn contains(&self, viewport_y: f64, document_y: f64) -> bool {
+        (self.viewport[0] <= viewport_y && viewport_y <= self.viewport[1])
+            || (self.document[0] <= document_y && document_y <= self.document[1])
+    }
+}
 
 /// One point-resolved surface in the exact front-to-back paint stack.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,9 +203,9 @@ where
     ) -> Option<LayoutHit<N>> {
         let mut clips = PointClipQuery::new(self, point);
         let mut foremost: Option<LayoutHit<N>> = None;
-        for entry in self.hit_test_entries() {
+        self.visit_hit_test_entries(point, |entry| {
             if foremost.is_some_and(|hit| hit.paint_order >= Some(entry.paint_order)) {
-                continue;
+                return;
             }
             let svg_hit = entry.svg_layout.and_then(|id| {
                 let (layout, size, point) = self.svg_hit_context(id, &entry, &mut clips)?;
@@ -142,7 +218,7 @@ where
             if let Some(hit) = hit {
                 foremost = Some(hit);
             }
-        }
+        });
         foremost
     }
 
@@ -177,7 +253,7 @@ where
     ) -> Vec<LayoutHit<N>> {
         let mut clips = PointClipQuery::new(self, point);
         let mut hits = Vec::new();
-        for entry in self.hit_test_entries() {
+        self.visit_hit_test_entries(point, |entry| {
             if let Some(id) = entry.svg_layout
                 && let Some((layout, size, point)) = self.svg_hit_context(id, &entry, &mut clips)
             {
@@ -190,7 +266,7 @@ where
             if let Some(hit) = self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips) {
                 hits.push(hit);
             }
-        }
+        });
         hits
     }
 
@@ -293,7 +369,7 @@ where
         let mut clips = PointClipQuery::new(self, viewport_point);
         // Caret distance ties follow front-to-back order. Keep that ordering
         // local to the caret query rather than sorting every point query.
-        let mut entries = self.hit_test_entries().collect::<Vec<_>>();
+        let mut entries = self.hit_test_entries(&self.fragments).collect::<Vec<_>>();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.paint_order));
         let top_entry = entries
             .iter()
@@ -339,37 +415,73 @@ where
         })
     }
 
-    /// Streams candidates directly from canonical geometry, without retaining
-    /// an index or duplicating the fragment set into a query-local vector.
-    ///
-    /// Fragment storage order is not paint order; callers select or sort by
-    /// the explicit paint ordinal only after resolving geometric hits.
-    fn hit_test_entries(&self) -> impl Iterator<Item = LayoutHitTestEntry<N>> + '_ {
-        self.fragments.iter().filter_map(|fragment| {
-            let paint_order = fragment.paint_order?;
-            let (box_id, is_text) = match fragment.kind {
-                LayoutFragmentKind::Box { box_id }
-                | LayoutFragmentKind::InlineBox { box_id, .. } => (box_id, false),
-                LayoutFragmentKind::Text { box_id, .. } => (box_id, true),
-                LayoutFragmentKind::Line { .. } => return None,
-            };
-            let layout_box = self.boxes.get(box_id.index())?;
-            let source = layout_box.hit_source?;
-            if !layout_box.visible && layout_box.svg_layout.is_none() {
-                return None;
-            }
-            Some(LayoutHitTestEntry {
-                source,
-                fragment: fragment.id,
-                coordinate_space: fragment.coordinate_space,
-                clip_chain: fragment.clip_chain,
-                local_rect: fragment.rect,
-                paint_order,
-                svg_layout: layout_box.svg_layout,
-                is_text,
-                visible: layout_box.visible,
-                pointer_events: layout_box.pointer_events,
+    #[inline]
+    fn visit_hit_test_entries(
+        &self,
+        point: LayoutPoint,
+        mut visit: impl FnMut(LayoutHitTestEntry<N>),
+    ) {
+        let y = f64::from(point.y);
+        let scroll = f64::from(self.viewport_scroll.y);
+        if let Some(projection) = &self.scroll_projection
+            && self.fragments.len() >= 2 * HIT_TEST_BLOCK_SIZE
+            && y.abs() <= MAX_INDEXED_COORDINATE
+            && scroll.abs() <= MAX_INDEXED_COORDINATE
+            && let Some(bounds) = projection.hit_test_bounds(|| {
+                self.fragments
+                    .chunks(HIT_TEST_BLOCK_SIZE)
+                    .map(|block| HitTestBlock::new(self, projection, block))
+                    .collect()
             })
+        {
+            for (index, block) in self.fragments.chunks(HIT_TEST_BLOCK_SIZE).enumerate() {
+                if bounds
+                    .get(index)
+                    .is_none_or(|bound| bound.contains(y, y + scroll))
+                {
+                    self.hit_test_entries(block).for_each(&mut visit);
+                }
+            }
+        } else {
+            self.hit_test_entries(&self.fragments).for_each(visit);
+        }
+    }
+
+    #[inline]
+    fn hit_test_entries<'a>(
+        &'a self,
+        fragments: &'a [LayoutFragment],
+    ) -> impl Iterator<Item = LayoutHitTestEntry<N>> + 'a {
+        fragments
+            .iter()
+            .filter_map(|fragment| self.hit_test_entry(fragment))
+    }
+
+    #[inline]
+    fn hit_test_entry(&self, fragment: &LayoutFragment) -> Option<LayoutHitTestEntry<N>> {
+        let paint_order = fragment.paint_order?;
+        let (box_id, is_text) = match fragment.kind {
+            LayoutFragmentKind::Box { box_id } | LayoutFragmentKind::InlineBox { box_id, .. } => {
+                (box_id, false)
+            }
+            LayoutFragmentKind::Text { box_id, .. } => (box_id, true),
+            LayoutFragmentKind::Line { .. } => return None,
+        };
+        let layout_box = self.boxes.get(box_id.index())?;
+        if !layout_box.visible && layout_box.svg_layout.is_none() {
+            return None;
+        }
+        Some(LayoutHitTestEntry {
+            source: layout_box.hit_source?,
+            fragment: fragment.id,
+            coordinate_space: fragment.coordinate_space,
+            clip_chain: fragment.clip_chain,
+            local_rect: fragment.rect,
+            paint_order,
+            svg_layout: layout_box.svg_layout,
+            is_text,
+            visible: layout_box.visible,
+            pointer_events: layout_box.pointer_events,
         })
     }
 

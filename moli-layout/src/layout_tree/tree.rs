@@ -660,11 +660,9 @@ where
                 self.embedded_frames.capacity(),
             ))
             .saturating_add(box_allocations)
-            .saturating_add(
-                self.scroll_projection
-                    .as_ref()
-                    .map_or(0, |projection| projection.estimated_bytes()),
-            );
+            .saturating_add(self.scroll_projection.as_ref().map_or(0, |projection| {
+                projection.estimated_bytes(self.fragments.len())
+            }));
         let own = LayoutTreeRetentionMetrics {
             box_count: self.boxes.len(),
             fragment_count: self
