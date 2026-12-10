@@ -37,6 +37,7 @@ impl LayoutTargetChange {
 pub(super) enum LayoutInputChange {
     Native(LayoutTargetChange),
     InlineStyle(LayoutTargetChange),
+    Scroll,
 }
 
 /// Inputs changed since the last successful publication of this working world.
@@ -44,10 +45,24 @@ pub(super) enum LayoutInputChange {
 pub(super) struct TrackedLayoutChanges {
     document: DomHandle,
     root: DomHandle,
-    targets: IndexMap<DomHandle, LayoutTargetChange>,
-    has_native_changes: bool,
+    targets: IndexMap<DomHandle, TrackedLayoutTarget>,
     svg_id_changes: Option<HashSet<(DomHandle, Arc<str>)>>,
     updates: HashMap<DomHandle, LayoutUpdateScope>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TrackedLayoutTarget {
+    native: Option<LayoutTargetChange>,
+    inline_style: Option<LayoutTargetChange>,
+    scroll: bool,
+}
+
+impl TrackedLayoutTarget {
+    fn change(&self) -> LayoutTargetChange {
+        self.native
+            .max(self.inline_style)
+            .unwrap_or(LayoutTargetChange::Scroll)
+    }
 }
 
 impl TrackedLayoutChanges {
@@ -81,6 +96,16 @@ impl TrackedLayoutChanges {
             scope = LayoutUpdateScope::Descendants;
         }
     }
+
+    fn rebuild_paths(&mut self, host: &DomHost) -> Option<()> {
+        self.updates.clear();
+        let targets = std::mem::take(&mut self.targets);
+        let result = targets.iter().try_for_each(|(&node, target)| {
+            self.mark_path(host, node, target.change().update_scope())
+        });
+        self.targets = targets;
+        result
+    }
 }
 
 impl DomHost {
@@ -101,7 +126,6 @@ impl DomHost {
             && tracked.root == root
         {
             tracked.targets.clear();
-            tracked.has_native_changes = false;
             tracked.updates.clear();
             tracked.svg_id_changes = Some(HashSet::new());
         } else {
@@ -109,7 +133,6 @@ impl DomHost {
                 document,
                 root,
                 targets: IndexMap::new(),
-                has_native_changes: false,
                 updates: HashMap::new(),
                 svg_id_changes: Some(HashSet::new()),
             }));
@@ -161,7 +184,7 @@ impl DomHost {
                 tracked
                     .targets
                     .iter()
-                    .map(|(&node, &change)| (node, change))
+                    .map(|(&node, target)| (node, target.change()))
                     .collect()
             })
     }
@@ -231,16 +254,35 @@ impl DomHost {
             .as_ref()
             .is_some_and(|tracked| {
                 tracked.document == document
-                    && !tracked.targets.is_empty()
-                    && !tracked.has_native_changes
+                    && tracked
+                        .targets
+                        .values()
+                        .all(|target| target.native.is_none())
+                    && tracked
+                        .targets
+                        .values()
+                        .any(|target| target.inline_style.is_some())
             })
     }
 
     pub fn note_tracked_scroll_target(&self, target: DomHandle) {
-        self.note_tracked_target(
-            target,
-            LayoutInputChange::Native(LayoutTargetChange::Scroll),
-        );
+        self.note_tracked_target(target, LayoutInputChange::Scroll);
+    }
+
+    pub fn consume_tracked_inline_style_changes(&self, document: DomHandle) {
+        let mut tracking = self.tracked_layout_changes.borrow_mut();
+        if let Some(tracked) = tracking
+            .as_mut()
+            .filter(|tracked| tracked.document == document)
+        {
+            tracked.targets.retain(|_, target| {
+                target.inline_style = None;
+                target.native.is_some() || target.scroll
+            });
+            if tracked.rebuild_paths(self).is_none() {
+                *tracking = None;
+            }
+        }
     }
 
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
@@ -269,6 +311,21 @@ impl DomHost {
         }
     }
 
+    /// Inline SVG source construction reads the style attribute, including on
+    /// HTML descendants inside a foreignObject.
+    fn layout_uses_inline_style_attribute(&self, handle: DomHandle) -> bool {
+        const HTML: &str = "http://www.w3.org/1999/xhtml";
+        const SVG: &str = "http://www.w3.org/2000/svg";
+        self.element(handle)
+            .is_none_or(|element| element.namespace() != HTML)
+            || std::iter::successors(self.parent_node(handle), |&node| self.parent_node(node)).any(
+                |node| {
+                    self.element(node)
+                        .is_some_and(|element| element.namespace() == SVG)
+                },
+            )
+    }
+
     pub(super) fn record_tracked_layout_target(
         &self,
         document: DomHandle,
@@ -280,16 +337,19 @@ impl DomHost {
             .as_mut()
             .filter(|tracked| tracked.document == document)
         {
-            let target_change = match change {
-                LayoutInputChange::Native(change) => {
-                    tracked.has_native_changes = true;
-                    change
+            let input = tracked.targets.entry(target).or_default();
+            match change {
+                LayoutInputChange::InlineStyle(change)
+                    if !self.layout_uses_inline_style_attribute(target) =>
+                {
+                    input.inline_style = input.inline_style.max(Some(change));
                 }
-                LayoutInputChange::InlineStyle(change) => change,
-            };
-            let strongest = tracked.targets.entry(target).or_insert(target_change);
-            *strongest = (*strongest).max(target_change);
-            let scope = strongest.update_scope();
+                LayoutInputChange::Native(change) | LayoutInputChange::InlineStyle(change) => {
+                    input.native = input.native.max(Some(change));
+                }
+                LayoutInputChange::Scroll => input.scroll = true,
+            }
+            let scope = input.change().update_scope();
             if tracked.targets.len() > MAX_TRACKED_LAYOUT_TARGETS
                 || tracked.mark_path(self, target, scope).is_none()
             {

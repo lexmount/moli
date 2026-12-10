@@ -107,10 +107,6 @@ impl LatestLayoutTreeCache {
         self.member(document).map(|member| member.tree.as_ref())
     }
 
-    pub(super) fn main_mut(&mut self) -> Option<&mut PublishedDocumentLayout> {
-        self.main.published.as_mut()
-    }
-
     pub(super) fn main(&self) -> Option<&PublishedDocumentLayout> {
         self.main.published.as_ref()
     }
@@ -233,12 +229,6 @@ impl LatestLayoutTreeCache {
                 .or_default()
                 .publish(publication);
         }
-    }
-
-    pub(super) fn replace_projection(&mut self, tree: FrozenLayoutTree<DomHandle>) {
-        let member = self.main_mut().expect("projection needs published layout");
-        member.retention = tree.retention_metrics();
-        *member.tree = tree;
     }
 
     pub(super) fn take_document_work(
