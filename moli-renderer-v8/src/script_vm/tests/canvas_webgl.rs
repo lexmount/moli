@@ -139,14 +139,16 @@ fn canvas_styles_round_trip_hsl_and_hwb_with_non_finite_components() {
     const ctx = canvas.getContext('2d');
     for (const [input, expected] of [
       ['hsl(from red none calc(infinity * 1%) 50%)',
-       'hsl(from black none calc(infinity * 1%) 50%)'],
+       'hsl(none calc(infinity * 1%) 50%)'],
       ['hwb(from red none calc(infinity * 1%) 20%)',
-       'hwb(from black none calc(infinity * 1%) 20%)'],
+       'hwb(none calc(infinity * 1%) 20%)'],
       ['hwb(from red 120 none calc(-infinity * 1%) / 0.5)',
-       'hwb(from black 120 none calc(-infinity * 1%) / 0.5)'],
+       'hwb(120 none calc(-infinity * 1%) / 0.5)'],
       ['hsl(120 none calc(NaN * 1%))', 'hsl(120 none calc(NaN * 1%))'],
       ['hwb(calc(infinity) 10% none)', 'hwb(calc(NaN) 10% none)'],
-      ['hsl(from red none 125% 30% / none)', 'hsl(from black none 125% 30% / none)'],
+      ['hsl(from red none 125% 30% / none)', 'hsl(none 125% 30% / none)'],
+      ['hsl(from red 120 none 125% / 0.5)', 'hsl(120 none 125% / 0.5)'],
+      ['hsl(from red 120 -25% none)', 'hsl(from black 120 -25% none)'],
     ]) {
       for (const property of ['fillStyle', 'strokeStyle']) {
         ctx[property] = 'white';

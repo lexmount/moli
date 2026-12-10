@@ -238,6 +238,43 @@ fn css_color_conversion_carries_missing_analogous_components() {
 }
 
 #[test]
+fn css_hsl_colors_round_trip_extended_components() {
+    let mut vm = new_parsed_test_vm(
+        "https://extended-hsl.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  for (const [source, expected] of [
+    ['hsl(from lch(none 20 180) h s l)', 'hsl(339.803 266.585% none)'],
+    ['color-mix(in hsl, oklch(0.2 0.2 none))', 'hsl(none 250.473% 8.44444%)'],
+    ['hsl(120 150% 40% / none)', 'hsl(120 150% 40% / none)'],
+    ['hsl(120 none 120%)', 'hsl(120 none 120%)'],
+    ['hsl(120 none -15%)', 'hsl(120 none -15%)'],
+    ['hsl(120 -20% none)', 'hsl(120 0% none)'],
+    ['color(from hsl(0, 150%, 50%) srgb r g b)', 'color(srgb 1.25 -0.25 -0.25)'],
+    ['color(from hsl(0 50% 125%) srgb r g b)', 'color(srgb 1.125 1.375 1.375)'],
+  ]) {
+    target.style.color = '';
+    target.style.color = source;
+    const resolved = computed.color;
+    if (resolved !== expected) throw new Error(source + ' computed as ' + resolved);
+    target.style.color = resolved;
+    if (computed.color !== expected) throw new Error(resolved + ' reparsed as ' + computed.color);
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_color_conversion_sets_powerless_hues_to_missing() {
     let mut vm = new_parsed_test_vm(
         "https://powerless-color-hue.test/",
