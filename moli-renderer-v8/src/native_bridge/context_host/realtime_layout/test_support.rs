@@ -9,6 +9,26 @@ use crate::{
 };
 
 impl PageScriptHost {
+    pub(crate) fn published_offset_size_for_test(
+        &self,
+        source: DomHandle,
+    ) -> moli_layout::LayoutQueryAnswer<DomHandle> {
+        self.answer_layout_query_for_document(
+            self.document_handle(),
+            &moli_layout::LayoutQuery::OffsetSize { source },
+            super::super::LayoutQueryMode::Published,
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn realtime_main_numeric_solves_for_test(&self) -> usize {
+        self.realtime_layout_state
+            .as_ref()
+            .expect("realtime layout")
+            .main_numeric_solves
+            .get()
+    }
+
     #[cfg(feature = "devtools")]
     pub(crate) fn has_screencast_paint_for_test(&self) -> bool {
         self.document_layout_state

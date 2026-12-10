@@ -1224,6 +1224,51 @@ fn fixed_size_flex_and_grid_retry_when_visible_overflow_changes() {
 }
 
 #[test]
+fn shrinks_and_grows_overflow_across_a_wide_retained_containing_block() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut previous = Fixture::panel(true);
+    previous.styles.get_mut(&1).unwrap().1.overflow = taffy::Point {
+        x: Overflow::Hidden,
+        y: Overflow::Hidden,
+    };
+    let sample = &mut previous.styles.get_mut(&3).unwrap().1;
+    sample.size = Size::auto();
+    sample.inset.left = LengthPercentageAuto::length(0.0);
+    previous.children.get_mut(&1).unwrap().extend(8..88);
+    for sibling in 8..88 {
+        previous.set_size(sibling, if sibling == 8 { 260.0 } else { 40.0 }, 1.0);
+    }
+    let mut pass = previous.cold(&mut services, request);
+    for (width, expected) in [
+        (440.0, 440.0),
+        (72.0, 260.0),
+        (310.0, 310.0),
+        (180.0, 260.0),
+    ] {
+        let mut next = previous.clone();
+        next.set_size(4, width, 20.0);
+        pass = relayout(
+            &previous,
+            &next,
+            &mut pass,
+            &[LayoutSourceChange::ElementStyle(4)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
+        assert_eq!(
+            pass.element_metrics_for_source(1)
+                .unwrap()
+                .scroll_size
+                .width,
+            expected
+        );
+        previous = next;
+    }
+}
+
+#[test]
 fn verifies_flow_root_baselines_before_accepting_a_numeric_trial() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();

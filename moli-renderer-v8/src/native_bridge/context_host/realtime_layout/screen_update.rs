@@ -269,6 +269,10 @@ impl PageScriptHost {
         if !self.screen_source_matches(state, context, &[input]) {
             return Err(screen_source_changed());
         }
+        #[cfg(test)]
+        state
+            .main_numeric_solves
+            .set(state.main_numeric_solves.get() + 1);
         let mut feedback = feedback.commit();
         if let Some(coverage) = feedback.documents.get_mut(&document).and_then(Option::take) {
             self.style_engine.publish_screen_styles(document, coverage);
@@ -504,6 +508,12 @@ impl PageScriptHost {
                     )?;
                     (pass, resumed_layout)
                 };
+                #[cfg(test)]
+                if frame.is_none() && !resumed_layout {
+                    state
+                        .main_numeric_solves
+                        .set(state.main_numeric_solves.get() + 1);
+                }
                 if resumed_layout && state.dirty_scroll_documents.borrow().contains(&document) {
                     pass.tree.refresh_scroll_projection(|source| {
                         crate::layout_renderer::native_scroll_offset(self.dom_host(), source)

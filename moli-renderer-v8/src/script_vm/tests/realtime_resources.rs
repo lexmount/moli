@@ -532,6 +532,71 @@ async fn realtime_font_selection_observes_cssom_removal_and_restore_in_the_same_
 }
 
 #[tokio::test]
+async fn realtime_retained_positioned_layout_uses_current_stylesheet_fonts() {
+    let mut vm = font_selection_fixture("all");
+    assert_eq!(
+        vm.eval(r#"
+            const wrapper = document.createElement('section');
+            target.before(wrapper);
+            wrapper.append(target);
+            target.style.cssText = 'display:block;position:absolute;left:10px;top:20px;font:20px CurrentFont,serif';
+            target.offsetWidth;
+        "#).unwrap(),
+        "48"
+    );
+    let removed = vm
+        .eval(
+            r#"
+            const sheet = document.styleSheets[0];
+            const faceRule = sheet.cssRules[0].cssText;
+            sheet.deleteRule(0);
+            Math.round(target.getBoundingClientRect().width);
+            "#,
+        )
+        .unwrap();
+    assert_ne!(removed, "48");
+    assert_eq!(
+        vm.eval("target.style.lineHeight='27px';target.offsetWidth")
+            .unwrap(),
+        removed
+    );
+    assert_eq!(
+        vm.eval("Math.round(target.getBoundingClientRect().width)")
+            .unwrap(),
+        removed
+    );
+    assert_eq!(
+        vm.layout_pass_observability_for_test()
+            .3
+            .unwrap()
+            .subtree_layout_root_count,
+        1
+    );
+    assert_eq!(
+        vm.eval("sheet.insertRule(faceRule,0);target.offsetWidth")
+            .unwrap(),
+        "48"
+    );
+    assert_eq!(
+        vm.eval("target.style.lineHeight='31px';target.offsetWidth")
+            .unwrap(),
+        "48"
+    );
+    assert_eq!(
+        vm.eval("Math.round(target.getBoundingClientRect().width)")
+            .unwrap(),
+        "48"
+    );
+    assert_eq!(
+        vm.layout_pass_observability_for_test()
+            .3
+            .unwrap()
+            .subtree_layout_root_count,
+        1
+    );
+}
+
+#[tokio::test]
 async fn realtime_font_selection_uses_the_new_child_viewport_in_the_same_call() {
     let mut vm = font_selection_fixture("screen and (min-width:200px)");
     let builds = vm.layout_pass_observability_for_test().1;

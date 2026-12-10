@@ -61,6 +61,54 @@ fn realtime_publication_temporary_viewport_preserves_screen_and_child_geometry()
 }
 
 #[cfg(feature = "devtools")]
+#[test]
+fn realtime_paint_consumes_the_numeric_result_after_offset_reads() {
+    let (mut vm, viewport) = fixture(
+        r#"<!doctype html><style>
+        html, body { margin: 0 }
+        #containing { position: relative; width: 200px; height: 50px }
+        #sample { position: absolute; left: 0; top: 0; background: lime }
+        #content { width: 20px; height: 30px }
+        </style>
+        <section id=containing><div id=sample><div id=content></div></div></section>"#,
+    );
+    vm.publish_layout_for_test().unwrap();
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    let before = solves();
+    assert_eq!(
+        vm.eval("content.style.width='140px';sample.offsetWidth")
+            .unwrap(),
+        "140"
+    );
+    assert_eq!(solves(), before + 1);
+    let snapshot = vm
+        .paint_current_screen_layout(
+            None,
+            viewport,
+            moli_layout::PaintCaptureRequest::viewport(),
+            LayoutFlushReason::Screenshot,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(solves(), before + 1);
+    let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
+    assert_eq!(&painted.rgba[120 * 4..121 * 4], [0, 255, 0, 255]);
+    assert_eq!(
+        vm.eval("document.elementFromPoint(120,1).id").unwrap(),
+        "content"
+    );
+    assert_eq!(solves(), before + 1);
+    assert_eq!(
+        vm.layout_pass_observability_for_test()
+            .3
+            .unwrap()
+            .subtree_layout_root_count,
+        1
+    );
+}
+
+#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn realtime_publication_hover_refreshes_screen_after_temporary_viewport() {
     tokio::task::LocalSet::new()
