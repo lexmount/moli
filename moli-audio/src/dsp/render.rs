@@ -3,7 +3,7 @@ use super::{Compressor, MAX_FFT_SIZE, Oscillator, Param, Waveform, oscillator::W
 const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
 // amount of sample processing a single offline render can request.
-const MAX_PCM_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_PCM_BYTES: usize = 128 * 1024 * 1024;
 const MAX_SAMPLE_OPERATIONS: usize = 128 * 1024 * 1024;
 const SAMPLE_BYTES: usize = size_of::<f32>();
 
@@ -28,6 +28,7 @@ pub enum Processor {
     Iir(Box<super::IirFilter>),
     Analyser,
     Destination,
+    WaveShaper(Box<super::WaveShaper>),
     Unsupported { generates_signal: bool },
 }
 
@@ -178,6 +179,9 @@ pub fn render(
                         right[..block_length].copy_from_slice(&left[..block_length]);
                     }
                 }
+                Processor::WaveShaper(shaper) => {
+                    shaper.render(block_length, input_width, buffer);
+                }
                 Processor::Analyser if end > history_start => {
                     let mut mono = [[0.0; BLOCK]];
                     mix(buffer, &mut mono, block_length, true);
@@ -286,6 +290,9 @@ fn prepare(
         active[id] = match node.processor {
             Processor::Oscillator(_) => true,
             Processor::Silent | Processor::Unsupported { .. } => false,
+            Processor::WaveShaper(ref shaper) => {
+                shaper.generates_signal() || !node.inputs.is_empty()
+            }
             _ => !node.inputs.is_empty(),
         };
         if !active[id] {
@@ -294,6 +301,11 @@ fn prepare(
         storage_samples = storage_samples.saturating_add(output * BLOCK);
         let retained = match &node.processor {
             Processor::Analyser => processing_length.min(MAX_FFT_SIZE),
+            Processor::WaveShaper(shaper) => {
+                work_per_frame =
+                    work_per_frame.saturating_add(shaper.work_per_channel().saturating_mul(output));
+                shaper.storage_samples(output)
+            }
             Processor::Compressor(_) => input * Compressor::delay_frames(rate),
             Processor::Oscillator(oscillator) => {
                 waveforms[oscillator.waveform() as usize] = true;

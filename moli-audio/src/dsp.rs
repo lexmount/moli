@@ -8,6 +8,7 @@ mod iir;
 mod oscillator;
 mod param;
 mod render;
+mod wave_shaper;
 
 pub use biquad::{BiquadFilterType, BiquadFrequencyResponse};
 pub use compressor::Compressor;
@@ -22,6 +23,9 @@ pub use render::{
     ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, Rendered,
     render,
 };
+
+pub use render::MAX_PCM_BYTES;
+pub use wave_shaper::{Oversampling, WaveShaper};
 
 pub const MAX_FFT_SIZE: usize = 32768;
 
