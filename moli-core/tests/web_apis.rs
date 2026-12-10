@@ -1232,6 +1232,55 @@ async fn message_port_ignores_page_tampered_queue_microtask() -> Result<()> {
 }
 
 #[tokio::test]
+async fn html_timer_nesting_clamps_window_and_worker_timers() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let source = r#"
+      function measure(repeat, useString) {
+        return new Promise(resolve => {
+          let previous = performance.now();
+          let count = 0;
+          let shortest = Infinity;
+          function tick() {
+            const now = performance.now();
+            if (++count > 6) shortest = Math.min(shortest, now - previous);
+            previous = now;
+            if (count === 18) {
+              if (repeat) clearInterval(id);
+              delete globalThis.timerNestingTick;
+              resolve(shortest);
+            } else if (!repeat) {
+              setTimeout(handler, 0);
+            }
+          }
+          globalThis.timerNestingTick = tick;
+          const handler = useString ? "timerNestingTick()" : tick;
+          const id = repeat ? setInterval(handler, 0) : setTimeout(handler, 0);
+        });
+      }
+
+      (async () => {
+        const delays = [];
+        for (const repeat of [false, true]) {
+          for (const useString of [false, true]) delays.push(await measure(repeat, useString));
+        }
+        finish(delays);
+      })();
+    "#;
+    for target in ["window", "worker"] {
+        let observed = event_dispatch::run_probe(&browser, &server, target, source).await?;
+        let delays: [f64; 4] = serde_json::from_value(observed)?;
+        // performance.now() has 0.1 ms resolution in these contexts.
+        assert!(
+            delays.iter().all(|&delay| delay >= 3.8),
+            "{target} timers fired early after the sixth callback: {delays:?}",
+        );
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn shared_worker_message_port_checkpoints_between_queued_messages() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

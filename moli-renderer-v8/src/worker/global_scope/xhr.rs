@@ -90,7 +90,7 @@ pub(in crate::worker) fn schedule_worker_xhr_timeout<'s>(
             scope, callback,
         ),
         delay_ms,
-        is_interval: false,
+        html_timer: None,
         extra_args: Vec::new(),
     };
     if let Some(timers) = worker_isolate_timer_queues(scope) {

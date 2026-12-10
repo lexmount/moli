@@ -6,6 +6,7 @@ use crate::v8_execution_watchdog::{
 use crate::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
     document_runtime::DomHandle,
+    html_timer::{HtmlTimerTask, schedule_html_timer, with_html_timer_task},
     native_bridge::{
         CALLBACK_ERROR_WINDOW_HANDLE_SLOT, OwnerDispatchScope, ResourceTimingBufferId,
         RuntimeObservableContextToken, WindowExecutionContextBinding,
@@ -196,7 +197,7 @@ impl ScheduledWindowTimerTarget {
 struct ScheduledTimerTask {
     callback: ScheduledTimerCallback,
     owner: ScheduledTimerOwner,
-    is_interval: bool,
+    html_timer: Option<HtmlTimerTask>,
     extra_args: Vec<v8::Global<v8::Value>>,
 }
 
@@ -294,7 +295,7 @@ impl HostTimeoutScheduler {
             ScheduledTimerTask {
                 callback: ScheduledTimerCallback::InternalFunction(callback),
                 owner,
-                is_interval: false,
+                html_timer: None,
                 extra_args: Vec::new(),
             },
             delay_ms,
@@ -318,7 +319,7 @@ impl HostTimeoutScheduler {
             ScheduledTimerTask {
                 callback: ScheduledTimerCallback::SchedulerTask(Box::new(task)),
                 owner: ScheduledTimerOwner::Window(target),
-                is_interval: false,
+                html_timer: None,
                 extra_args: Vec::new(),
             },
             delay_ms,
@@ -370,7 +371,7 @@ impl HostTimeoutScheduler {
                 ScheduledTimerTask {
                     callback: ScheduledTimerCallback::Function(callback),
                     owner,
-                    is_interval: false,
+                    html_timer: None,
                     extra_args,
                 },
                 delay_ms,
@@ -518,17 +519,22 @@ impl HostTimeoutScheduler {
         ) else {
             return 0;
         };
+        let delay_ms = u64::from(delay_ms);
+        let (html_timer, delay_ms) = if matches!(kind, WindowWebIdlCallbackTaskKind::Timer) {
+            let (task, delay_ms) = schedule_html_timer(scope, delay_ms, is_interval);
+            (Some(task), delay_ms)
+        } else {
+            (None, delay_ms)
+        };
         let task = ScheduledTimerTask {
             callback: ScheduledTimerCallback::WindowWebIdl(callback),
             owner,
-            is_interval,
+            html_timer,
             extra_args,
         };
-        let now = Instant::now();
-        let id = self
-            .scheduler
-            .schedule_after(task, u64::from(delay_ms), now);
-        id.get()
+        self.scheduler
+            .schedule_after(task, delay_ms, Instant::now())
+            .get()
     }
 
     pub(crate) fn queue_source_with_receiver<'s>(
@@ -563,6 +569,7 @@ impl HostTimeoutScheduler {
         } else {
             timer_context_realm_token(scope, context)
         };
+        let (html_timer, delay_ms) = schedule_html_timer(scope, u64::from(delay_ms), is_interval);
         self.scheduler
             .schedule_after(
                 ScheduledTimerTask {
@@ -578,10 +585,10 @@ impl HostTimeoutScheduler {
                         ),
                     }),
                     owner,
-                    is_interval,
+                    html_timer: Some(html_timer),
                     extra_args,
                 },
-                u64::from(delay_ms),
+                delay_ms,
                 Instant::now(),
             )
             .get()
@@ -618,7 +625,7 @@ impl HostTimeoutScheduler {
                 ScheduledTimerTask {
                     callback: ScheduledTimerCallback::Networking(callback),
                     owner,
-                    is_interval: false,
+                    html_timer: None,
                     extra_args: Vec::new(),
                 },
                 0,
@@ -652,7 +659,7 @@ impl HostTimeoutScheduler {
                         buffer_id,
                     },
                     owner,
-                    is_interval: false,
+                    html_timer: None,
                     extra_args: Vec::new(),
                 },
                 0,
@@ -810,7 +817,6 @@ impl HostTimeoutScheduler {
     ) -> HostTimeoutRunResult {
         let timer_id = timer.id;
         let timer_delay_ms = timer.delay_ms;
-        let timer_is_interval = timer.payload.is_interval;
         if let Some(target) = timer.payload.owner.window_target_mut() {
             match prepare_window_timer_target(scope, target) {
                 WindowTimerTargetPreparation::Ready => {}
@@ -868,11 +874,9 @@ impl HostTimeoutScheduler {
             let scope = &mut v8::ContextScope::new(scope, execution_context);
             let previous_dispatch_scope =
                 execution_dispatch_scope.map(|dispatch_scope| dispatch_scope.enter(scope));
-            let callback_result = run_window_timer_callback(
-                scope,
-                &timer.payload.callback,
-                &timer.payload.extra_args,
-            );
+            let callback_result = with_html_timer_task(scope, timer.payload.html_timer, |scope| {
+                run_window_timer_callback(scope, &timer.payload.callback, &timer.payload.extra_args)
+            });
             let target_remains_current =
                 target_binding.is_none_or(|binding| window_timer_target_is_current(scope, binding));
             let callback_remains_current =
@@ -904,11 +908,18 @@ impl HostTimeoutScheduler {
             )
         };
         self.running_timer = None;
-        if timer_is_interval && target_remains_current && callback_remains_current {
+        if target_remains_current
+            && callback_remains_current
+            && let Some((task, delay_ms)) = timer
+                .payload
+                .html_timer
+                .and_then(|task| task.repeat(timer_delay_ms.max(1)))
+        {
+            timer.payload.html_timer = Some(task);
             self.scheduler.reschedule_running_after(
                 timer_id,
                 timer.payload,
-                timer_delay_ms.max(1),
+                delay_ms,
                 Instant::now(),
             );
         } else {

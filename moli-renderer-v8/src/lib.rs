@@ -70,6 +70,7 @@ mod font_loading;
 mod frame_owner_model;
 mod host;
 mod host_bindings;
+mod html_timer;
 mod inspector_microtasks;
 mod inspector_session;
 mod javascript_url;
