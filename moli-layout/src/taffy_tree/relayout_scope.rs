@@ -6,19 +6,21 @@ use std::collections::{HashMap, HashSet};
 use std::{fmt::Debug, hash::Hash, time::Instant};
 
 use taffy::{
-    AlignItemsKeyword, CoreStyle, ExpandedDimension, Layout, LayoutInput, LayoutOutput,
-    LayoutPartialTree, OofItemStyle, Point, SizingMode, SizingPurpose, round_layout_with_origin,
+    CoreStyle, ExpandedDimension, Layout, LayoutInput, LayoutOutput, LayoutPartialTree,
+    OofCandidate, OofPositioningArea, Point, SizingMode, SizingPurpose, round_layout_with_origin,
 };
 
 use crate::{
-    LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutElementCategory, LayoutError, LayoutNamespace,
-    LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld, overflow::OverflowProjection,
-    style::LayoutOverflowMode, world::LayoutBoxes,
+    LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutDisplay, LayoutElementCategory, LayoutError,
+    LayoutNamespace, LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld,
+    ResolvedLayoutStyle, overflow::OverflowProjection, style::LayoutOverflowMode,
+    world::LayoutBoxes,
 };
 
 use super::{
-    DocumentLayoutMode, NumericTree, PositionedStaticSource, finish_inline_positioned_layout,
-    original_parent_uses_block_layout, rebuild_numeric_tree,
+    DocumentLayoutMode, NumericTree, PositionedStaticSource, StaticPositionInputs,
+    apply_static_position, finish_inline_positioned_layout, original_parent_uses_block_layout,
+    rebuild_numeric_tree,
 };
 use crate::LAYOUT_SUBPIXELS_PER_CSS_PIXEL;
 
@@ -34,8 +36,30 @@ pub(crate) struct BoundarySnapshot<N> {
     // Filled when this layout is published. This is the flat-tree parent,
     // including transparent wrappers that do not have a box of their own.
     pub(crate) source_parent: Option<N>,
-    inputs: LayoutInput,
-    output: LayoutOutput,
+    inputs: BoundaryInputs,
+}
+
+#[derive(Clone, Debug)]
+enum BoundaryInputs {
+    InFlow {
+        inputs: LayoutInput,
+        output: LayoutOutput,
+    },
+    Positioned(PositioningConstraint),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PositioningConstraint {
+    owner: Option<LayoutBoxId>,
+    area: OofPositioningArea,
+    candidate: OofCandidate,
+    static_position: Option<StaticPositionInputs>,
+}
+
+impl<N> BoundarySnapshot<N> {
+    pub(crate) fn permits_root_style_change(&self) -> bool {
+        matches!(self.inputs, BoundaryInputs::Positioned(_))
+    }
 }
 
 #[derive(Debug)]
@@ -69,7 +93,25 @@ impl<N: Copy + Debug + Eq + Hash> BoundarySnapshots<N> {
     }
 
     pub(crate) fn retain(&mut self, live: impl Fn(LayoutBoxId) -> bool) {
-        self.measurements.retain(|&id, _| live(id));
+        self.measurements.retain(|&id, snapshot| {
+            live(id)
+                && match snapshot.inputs {
+                    BoundaryInputs::InFlow { .. } => true,
+                    BoundaryInputs::Positioned(constraint) => constraint.owner.is_none_or(&live),
+                }
+        });
+    }
+
+    pub(super) fn observe_static_position(
+        &mut self,
+        child: LayoutBoxId,
+        position: StaticPositionInputs,
+    ) {
+        if let Some(snapshot) = self.measurements.get_mut(&child)
+            && let BoundaryInputs::Positioned(constraint) = &mut snapshot.inputs
+        {
+            constraint.static_position = Some(position);
+        }
     }
 
     pub(crate) fn accept(
@@ -145,6 +187,7 @@ pub(crate) struct RelayoutScope<N> {
     parent: Option<LayoutBoxId>,
     containing_block: Option<LayoutBoxId>,
     placeholders: PlaceholderLayouts,
+    probe_style: Option<Box<ResolvedLayoutStyle>>,
 }
 
 #[inline]
@@ -153,6 +196,7 @@ fn boundary_candidate<N>(item: &LayoutBox<N>) -> Option<BoundaryKind> {
         LayoutBoxKind::PrincipalBlock
         | LayoutBoxKind::PrincipalFlowRoot
         | LayoutBoxKind::PrincipalFlex
+        | LayoutBoxKind::PrincipalGrid
             if item.style.is_absolute_positioned() =>
         {
             Some(BoundaryKind::IndependentPositioned)
@@ -189,6 +233,10 @@ impl BoundaryKind {
         let item = &world.boxes[id];
         if id == world.root
             || item.source.is_none()
+            || matches!(
+                item.style.display(),
+                LayoutDisplay::None | LayoutDisplay::Contents
+            )
             || !item.style.uses_horizontal_writing_mode()
             || item.style.has_deferred_intrinsic_sizing()
             || !item.element_semantics().is_some_and(|element| {
@@ -201,7 +249,25 @@ impl BoundaryKind {
         }
         match self {
             Self::IndependentPositioned => {
-                !item.style.has_auto_inset_axis() && has_independent_size(&item.style.numeric())
+                !world.is_viewport_defining_body(id)
+                    && item.inline_context_owner.is_none()
+                    && item.layout_parent == item.positioned_containing_block
+                    && item.parent.is_some_and(|parent| {
+                        world.boxes[parent].style.uses_horizontal_writing_mode()
+                            && (item.parent == item.layout_parent
+                                && !item.style.has_auto_inset_axis()
+                                || original_parent_uses_block_layout(world, parent))
+                    })
+                    && item.layout_parent.is_none_or(|parent| {
+                        let owner = &world.boxes[parent];
+                        parent != world.root
+                            && !world.is_viewport_defining_body(parent)
+                            && owner.style.uses_horizontal_writing_mode()
+                            && !owner.style.display().is_grid_container()
+                            && !owner.inline_formatting_context
+                            && !owner.inline_flattened
+                            && !owner.is_replaced()
+                    })
             }
             Self::FixedSizeInFlow => {
                 matches!(
@@ -246,42 +312,6 @@ fn has_fixed_size(style: &impl CoreStyle) -> bool {
         matches!(dimension.expand(), ExpandedDimension::Auto)
             || matches!(dimension.expand(), ExpandedDimension::Length(px) if px.is_finite())
     })
-}
-
-fn has_independent_size(style: &impl OofItemStyle) -> bool {
-    // Final layout inputs contain a width even when the parent's absolute
-    // layout resolved it through a fit-content probe. Admit only sizes the
-    // containing block could resolve before measuring this box's children.
-    let size = style.size();
-    let min_size = style.min_size();
-    let max_size = style.max_size();
-    if [
-        size.width,
-        size.height,
-        min_size.width.into(),
-        min_size.height.into(),
-        max_size.width.into(),
-        max_size.height.into(),
-    ]
-    .into_iter()
-    .any(taffy::Dimension::is_sizing_keyword)
-    {
-        return false;
-    }
-
-    let stretch = [style.align_self(), style.justify_self()]
-        .into_iter()
-        .flatten()
-        .all(|align| {
-            matches!(
-                align.keyword,
-                AlignItemsKeyword::Normal | AlignItemsKeyword::Stretch
-            )
-        });
-
-    let inset = style.inset();
-    (!size.width.is_auto() || (stretch && !inset.left.is_auto() && !inset.right.is_auto()))
-        && (!size.height.is_auto() || (stretch && !inset.top.is_auto() && !inset.bottom.is_auto()))
 }
 
 pub(crate) fn validate_scope_member<N>(layout_box: &LayoutBox<N>) -> Result<(), RelayoutRejection> {
@@ -356,7 +386,8 @@ fn validate_numeric_dependencies<N: Copy + Debug + Eq + Hash>(
         // A direct positioned Grid child gets its anchor and track positions
         // from the grid being laid out here. Other auto insets can require a
         // separate static-position pass.
-        if item.style.is_out_of_flow()
+        if id != root
+            && item.style.is_out_of_flow()
             && item.style.has_auto_inset_axis()
             && !item.parent.is_some_and(|parent| {
                 item.positioned_containing_block == Some(parent)
@@ -388,12 +419,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         if !tree.table_roots.is_empty() {
             return Err(RelayoutRejection::DocumentHasTable);
         }
-        if world.boxes.values().any(|item| {
-            item.element_semantics()
-                .is_some_and(|element| element.replaced == Some(LayoutReplacedKind::Frame))
-        }) {
-            return Err(RelayoutRejection::DocumentHasFrame);
-        }
         Ok(tree)
     }
 
@@ -407,6 +432,26 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         if boundary_kind(world, root) != Some(snapshot.kind) {
             return Err(RelayoutRejection::ExternalInputsChanged);
         }
+        let item = &world.boxes[root];
+        let probe_style = match snapshot.inputs {
+            BoundaryInputs::InFlow { .. } if tree.has_frames => {
+                return Err(RelayoutRejection::DocumentHasFrame);
+            }
+            BoundaryInputs::Positioned(constraint) => {
+                if constraint.owner != item.layout_parent {
+                    return Err(RelayoutRejection::ExternalInputsChanged);
+                }
+                if item.style.has_auto_inset_axis() {
+                    if constraint.static_position.is_none() && item.parent != item.layout_parent {
+                        return Err(RelayoutRejection::OpenDependencies);
+                    }
+                    Some(Box::new(item.style.clone()))
+                } else {
+                    None
+                }
+            }
+            BoundaryInputs::InFlow { .. } => None,
+        };
         for &id in &members {
             validate_scope_member(&world.boxes[id])?;
         }
@@ -420,7 +465,9 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                     child,
                     placeholder,
                     container,
-                } if !members.contains(&child) && !members.contains(&container) => {
+                } if (child == root || !members.contains(&child))
+                    && !members.contains(&container) =>
+                {
                     let probe = &world.boxes[placeholder];
                     placeholders.insert(
                         (child, container),
@@ -439,6 +486,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             parent: world.boxes[root].layout_parent,
             containing_block: world.boxes[root].positioned_containing_block,
             placeholders,
+            probe_style,
         })
     }
 
@@ -460,6 +508,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                 && restore_outside_static_positions(
                     world,
                     &tree.positioned_static_sources,
+                    self.root,
                     members,
                     self.placeholders,
                 );
@@ -474,6 +523,12 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         if root.layout_parent != self.parent
             || root.positioned_containing_block != self.containing_block
             || boundary_kind(world, self.root) != Some(self.snapshot.kind)
+            || (self.snapshot.permits_root_style_change()
+                && (self.probe_style.is_some() != root.style.has_auto_inset_axis()
+                    || self
+                        .probe_style
+                        .as_ref()
+                        .is_some_and(|style| !style.same_static_position_inputs(&root.style))))
         {
             return Ok(ScopeAttempt::retry_fresh(
                 RelayoutRejection::ExternalInputsChanged,
@@ -493,12 +548,17 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             world.clear_layout_caches(id);
         }
         let solve_started = profile.then(Instant::now);
-        let output = world.compute_child_layout(self.root.to_taffy(), self.snapshot.inputs);
-        if !self
-            .snapshot
-            .kind
-            .same_outer_layout(&self.snapshot.output, &output, world, self.root)
-        {
+        let compatible = match &self.snapshot.inputs {
+            BoundaryInputs::InFlow { inputs, output } => {
+                let updated = world.compute_child_layout(self.root.to_taffy(), *inputs);
+                world.boxes[self.root]
+                    .unrounded_layout
+                    .scrollable_overflow_rect = updated.scrollable_overflow_rect;
+                same_in_flow_layout(output, &updated, world, self.root)
+            }
+            BoundaryInputs::Positioned(constraint) => constraint.replay(world, self.root),
+        };
+        if !compatible {
             let touched = world.finish_numeric_layout_tracking();
             if touched.iter().any(|id| !members.contains(id)) {
                 return Ok(ScopeAttempt::retry_fresh(
@@ -530,14 +590,24 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                 mode,
             ));
         }
-        // The root keeps its accepted placement. Its descendants may acquire
-        // inline positions during remeasurement, including nested adapters.
+        // Descendants may acquire inline positions during remeasurement.
         finish_inline_positioned_layout(world, viewport, Some(self.root));
         let mut touched = world.finish_numeric_layout_tracking();
+        if touched.iter().any(|id| !members.contains(id)) {
+            return Ok(ScopeAttempt::retry_fresh(
+                RelayoutRejection::OpenDependencies,
+            ));
+        }
         let solve_us = solve_started.map(|started| started.elapsed().as_micros());
-        world.boxes[self.root]
-            .unrounded_layout
-            .scrollable_overflow_rect = output.scrollable_overflow_rect;
+        if self.snapshot.permits_root_style_change() {
+            // Future document solves must see the positioned child's new overflow.
+            let mut parent = self.parent;
+            while let Some(id) = parent {
+                world.clear_layout_caches(id);
+                parent = world.boxes[id].layout_parent;
+            }
+            world.viewport_layout.cache.clear();
+        }
         round_subtree(world, self.root);
         let overflow_started = profile.then(Instant::now);
         let tree = world
@@ -559,6 +629,11 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                 graph_build_count = usize::from(graph_rebuilt), graph_us, solve_us,
                 overflow_us = started.elapsed().as_micros());
         }
+        if self.snapshot.permits_root_style_change()
+            && let Some(boundaries) = &mut world.relayout_boundaries
+        {
+            boundaries.measurements.insert(self.root, self.snapshot);
+        }
         Ok(ScopeAttempt::Applied {
             overflow,
             graph_rebuilt,
@@ -566,9 +641,39 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
     }
 }
 
+impl PositioningConstraint {
+    fn replay<N: Copy + Debug + Eq + Hash>(
+        &self,
+        world: &mut LayoutWorld<N>,
+        root: LayoutBoxId,
+    ) -> bool {
+        let owner = self
+            .owner
+            .map_or_else(|| world.viewport_taffy_node(), LayoutBoxId::to_taffy);
+        let direction = world.get_core_container_style(owner).direction();
+        let result = taffy::compute::compute_oof_layout_for_area(
+            world,
+            owner,
+            std::slice::from_ref(&self.candidate),
+            self.area,
+            direction,
+            taffy::ContainingBlockClaims::ALL,
+        );
+        if let Some(position) = self.static_position {
+            apply_static_position(world, root, position);
+        }
+        let size = world.boxes[root].unrounded_layout.size;
+        result.hoisted == [root.to_taffy()]
+            && result.unclaimed.is_empty()
+            && size.width.is_finite()
+            && size.height.is_finite()
+    }
+}
+
 fn restore_outside_static_positions<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     sources: &[PositionedStaticSource],
+    root: LayoutBoxId,
     members: &HashSet<LayoutBoxId>,
     mut placeholders: PlaceholderLayouts,
 ) -> bool {
@@ -578,7 +683,7 @@ fn restore_outside_static_positions<N: Copy + Debug + Eq + Hash>(
                 child,
                 placeholder,
                 container,
-            } if !members.contains(&child) && !members.contains(&container) => {
+            } if (child == root || !members.contains(&child)) && !members.contains(&container) => {
                 let Some((unrounded, rounded)) = placeholders.remove(&(child, container)) else {
                     return false;
                 };
@@ -617,66 +722,44 @@ fn round_subtree<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>, root: 
     );
 }
 
-impl BoundaryKind {
-    fn same_outer_layout<N: Copy + Debug + Eq + Hash>(
-        self,
-        previous: &LayoutOutput,
-        current: &LayoutOutput,
-        world: &LayoutWorld<N>,
-        root: LayoutBoxId,
-    ) -> bool {
-        if previous == current {
-            return true;
-        }
-        // A scroll container or two clipped axes isolate changes to overflow
-        // in a normal-flow boundary. Visible overflow may reach the parent.
-        let clips_overflow = self == Self::FixedSizeInFlow
-            && (world.establishes_scroll_container(root)
-                || world.boxes[root].style.overflow_modes() == [LayoutOverflowMode::Clip; 2]);
-        if previous.scrollable_overflow_rect != current.scrollable_overflow_rect
-            && !clips_overflow
-            && (!inside_border_box(previous) || !inside_border_box(current))
-        {
-            return false;
-        }
-        let mut current = current.clone();
-        if self == Self::IndependentPositioned {
-            // An out-of-flow box does not supply a baseline to its
-            // containing block or to the inline static-position probe.
-            current.baselines = previous.baselines;
-            current.horizontal_baselines = previous.horizontal_baselines;
-        }
-        // Only the table adapter consumes the internal flow content edge.
-        current.block_content_end = previous.block_content_end;
-        current.scrollable_overflow_rect = previous.scrollable_overflow_rect;
-        *previous == current
+fn same_in_flow_layout<N: Copy + Debug + Eq + Hash>(
+    previous: &LayoutOutput,
+    current: &LayoutOutput,
+    world: &LayoutWorld<N>,
+    root: LayoutBoxId,
+) -> bool {
+    if previous == current {
+        return true;
     }
+    let clips_overflow = world.establishes_scroll_container(root)
+        || world.boxes[root].style.overflow_modes() == [LayoutOverflowMode::Clip; 2];
+    if previous.scrollable_overflow_rect != current.scrollable_overflow_rect
+        && !clips_overflow
+        && (!inside_border_box(previous) || !inside_border_box(current))
+    {
+        return false;
+    }
+    let mut current = current.clone();
+    // Only the table adapter consumes the internal flow content edge.
+    current.block_content_end = previous.block_content_end;
+    current.scrollable_overflow_rect = previous.scrollable_overflow_rect;
+    *previous == current
+}
 
-    fn can_replay(self, inputs: LayoutInput) -> bool {
-        let definite = |dimension: Option<f32>, definite: bool| {
-            dimension.is_none_or(|value| definite && value.is_finite())
-        };
-        let independent = match self {
-            Self::IndependentPositioned => {
-                inputs.known_dimensions.width.is_some() && inputs.known_dimensions.height.is_some()
-            }
-            // The authored lengths prove the size in normal block layout
-            // even if the caller omits one or both known dimensions.
-            Self::FixedSizeInFlow => {
-                inputs.sizing_mode == SizingMode::InherentSize
-                    && inputs.sizing_purpose == SizingPurpose::Layout
-            }
-        };
-        independent
-            && definite(
-                inputs.known_dimensions.width,
-                inputs.known_dimensions_are_definite.width,
-            )
-            && definite(
-                inputs.known_dimensions.height,
-                inputs.known_dimensions_are_definite.height,
-            )
-    }
+fn can_replay_in_flow(inputs: LayoutInput) -> bool {
+    let definite = |dimension: Option<f32>, definite: bool| {
+        dimension.is_none_or(|value| definite && value.is_finite())
+    };
+    inputs.sizing_mode == SizingMode::InherentSize
+        && inputs.sizing_purpose == SizingPurpose::Layout
+        && definite(
+            inputs.known_dimensions.width,
+            inputs.known_dimensions_are_definite.width,
+        )
+        && definite(
+            inputs.known_dimensions.height,
+            inputs.known_dimensions_are_definite.height,
+        )
 }
 
 fn inside_border_box(output: &LayoutOutput) -> bool {
@@ -689,6 +772,48 @@ fn inside_border_box(output: &LayoutOutput) -> bool {
         && rect.bottom <= output.size.height
 }
 
+pub(super) fn observe_positioning<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    owner: Option<LayoutBoxId>,
+    output: &LayoutOutput,
+) {
+    let Some(area) = output.oof_positioning_area else {
+        return;
+    };
+    if world.relayout_boundaries.is_none() {
+        return;
+    }
+    for &candidate in output.oof_candidates.as_slice() {
+        if candidate.position != taffy::Position::Absolute {
+            continue;
+        }
+        let id = LayoutBoxId::from_taffy(candidate.node);
+        if world.boxes[id].layout_parent == owner
+            && boundary_kind(world, id) == Some(BoundaryKind::IndependentPositioned)
+        {
+            let constraint = PositioningConstraint {
+                owner,
+                area,
+                candidate,
+                static_position: None,
+            };
+            world
+                .relayout_boundaries
+                .as_mut()
+                .expect("boundary tracking is enabled")
+                .measurements
+                .insert(
+                    id,
+                    BoundarySnapshot {
+                        kind: BoundaryKind::IndependentPositioned,
+                        source_parent: None,
+                        inputs: BoundaryInputs::Positioned(constraint),
+                    },
+                );
+        }
+    }
+}
+
 #[inline]
 pub(super) fn observe_boundary_layout<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
@@ -697,28 +822,27 @@ pub(super) fn observe_boundary_layout<N: Copy + Debug + Eq + Hash>(
     output: &LayoutOutput,
 ) {
     if world.relayout_boundaries.is_some()
-        && let Some(kind) = boundary_candidate(&world.boxes[id])
+        && boundary_candidate(&world.boxes[id]) == Some(BoundaryKind::FixedSizeInFlow)
     {
-        record_boundary_layout(world, id, kind, *inputs, output);
+        record_in_flow_layout(world, id, *inputs, output);
     }
 }
 
 #[inline(never)]
-fn record_boundary_layout<N: Copy + Debug + Eq + Hash>(
+fn record_in_flow_layout<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     id: LayoutBoxId,
-    kind: BoundaryKind,
     inputs: LayoutInput,
     output: &LayoutOutput,
 ) {
-    if !kind.accepts_box(world, id) {
+    if !BoundaryKind::FixedSizeInFlow.accepts_box(world, id) {
         return;
     }
     let layouts = world
         .relayout_boundaries
         .as_mut()
         .expect("boundary tracking is enabled");
-    if kind.can_replay(inputs)
+    if can_replay_in_flow(inputs)
         && output.oof_candidates.is_empty()
         && output.size.width.is_finite()
         && output.size.height.is_finite()
@@ -726,10 +850,12 @@ fn record_boundary_layout<N: Copy + Debug + Eq + Hash>(
         layouts.measurements.insert(
             id,
             BoundarySnapshot {
-                kind,
+                kind: BoundaryKind::FixedSizeInFlow,
                 source_parent: None,
-                inputs,
-                output: output.clone(),
+                inputs: BoundaryInputs::InFlow {
+                    inputs,
+                    output: output.clone(),
+                },
             },
         );
     } else {
@@ -739,44 +865,10 @@ fn record_boundary_layout<N: Copy + Debug + Eq + Hash>(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BoundaryKind, RelayoutRejection, has_independent_size, round_subtree, validate_scope_member,
-    };
+    use super::{RelayoutRejection, can_replay_in_flow, round_subtree, validate_scope_member};
     use crate::taffy_tree::round_layout_to_css_subpixels;
     use crate::{LayoutBoxKind, LayoutDisplay, LayoutWorld, PaintColor, ResolvedLayoutStyle};
-    use taffy::{AlignSelf, Dimension, Layout, LengthPercentageAuto, Rect, Size, Style};
-
-    #[test]
-    fn positioned_sizes_require_fixed_or_stretched_axes() {
-        let inset = LengthPercentageAuto::length(0.0);
-        let stretch = Style::<style::Atom> {
-            inset: Rect {
-                left: inset,
-                right: inset,
-                top: inset,
-                bottom: inset,
-            },
-            ..Style::default()
-        };
-        assert!(has_independent_size(&stretch));
-
-        let mut style = stretch.clone();
-        style.justify_self = Some(AlignSelf::CENTER);
-        assert!(!has_independent_size(&style));
-
-        style = stretch.clone();
-        style.inset.right = LengthPercentageAuto::auto();
-        assert!(!has_independent_size(&style));
-
-        style.size = Size {
-            width: Dimension::length(480.0),
-            height: Dimension::length(80.0),
-        };
-        assert!(has_independent_size(&style));
-
-        style.size.width = Dimension::max_content();
-        assert!(!has_independent_size(&style));
-    }
+    use taffy::{Layout, Size, Style};
 
     #[test]
     fn fixed_size_in_flow_boundary_can_replay_without_parent_assigned_dimensions() {
@@ -785,8 +877,7 @@ mod tests {
             sizing_mode: taffy::SizingMode::InherentSize,
             ..taffy::LayoutInput::HIDDEN
         };
-        assert!(BoundaryKind::FixedSizeInFlow.can_replay(inputs));
-        assert!(!BoundaryKind::IndependentPositioned.can_replay(inputs));
+        assert!(can_replay_in_flow(inputs));
     }
 
     #[test]

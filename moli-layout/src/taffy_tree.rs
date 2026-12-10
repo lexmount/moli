@@ -48,6 +48,7 @@ pub(crate) struct NumericTree {
     separate_fixed_viewport: bool,
     positioned_static_sources: Vec<PositionedStaticSource>,
     table_roots: Vec<LayoutBoxId>,
+    has_frames: bool,
     pub(crate) overflow: Option<Box<crate::overflow::OverflowProjection>>,
     pub(crate) overflow_dirty: std::collections::HashSet<LayoutBoxId>,
 }
@@ -217,6 +218,10 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
         separate_fixed_viewport,
         positioned_static_sources,
         table_roots,
+        has_frames: world.boxes.values().any(|item| {
+            item.element_semantics()
+                .is_some_and(|element| element.replaced == Some(crate::LayoutReplacedKind::Frame))
+        }),
         overflow: None,
         overflow_dirty: std::collections::HashSet::new(),
     })
@@ -916,6 +921,13 @@ struct PositionedContainingArea {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct StaticPositionInputs {
+    area_origin: Point<f32>,
+    position: PhysicalStaticPosition,
+    parent_origin: Point<f32>,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum PositionedStaticSource {
     /// A block formatting context computes the hypothetical position through
     /// a zero-sized out-of-flow probe in the original formatting parent.
@@ -954,12 +966,19 @@ fn finish_positioned_static_layout<N>(
             }
         };
         let area = positioned_containing_area(world, child, viewport);
-        let static_in_area = static_global.relative_to(area.origin);
-        let numeric_parent_origin = world.boxes[child]
-            .layout_parent
-            .map(|parent| unrounded_global_origin(world, parent))
-            .unwrap_or(Point::ZERO);
-        apply_static_position(world, child, area, static_in_area, numeric_parent_origin);
+        let inputs = StaticPositionInputs {
+            area_origin: area.origin,
+            position: static_global.relative_to(area.origin),
+            parent_origin: world.boxes[child]
+                .layout_parent
+                .map_or(Point::ZERO, |parent| unrounded_global_origin(world, parent)),
+        };
+        if matches!(source, PositionedStaticSource::BlockPlaceholder { .. })
+            && let Some(boundaries) = &mut world.relayout_boundaries
+        {
+            boundaries.observe_static_position(child, inputs);
+        }
+        apply_static_position(world, child, inputs);
     }
 }
 
@@ -1139,17 +1158,19 @@ fn finish_inline_positioned_layout<N>(
             apply_static_position(
                 world,
                 child,
-                area,
-                PhysicalStaticPosition::new(
-                    static_in_area,
-                    if area.direction == taffy::Direction::Rtl && static_position.inline_level {
-                        HorizontalStaticEdge::Right
-                    } else {
-                        HorizontalStaticEdge::Left
-                    },
-                    VerticalStaticEdge::Top,
-                ),
-                numeric_parent_origin,
+                StaticPositionInputs {
+                    area_origin: area.origin,
+                    position: PhysicalStaticPosition::new(
+                        static_in_area,
+                        if area.direction == taffy::Direction::Rtl && static_position.inline_level {
+                            HorizontalStaticEdge::Right
+                        } else {
+                            HorizontalStaticEdge::Left
+                        },
+                        VerticalStaticEdge::Top,
+                    ),
+                    parent_origin: numeric_parent_origin,
+                },
             );
         }
     }
@@ -1270,9 +1291,7 @@ where
 fn apply_static_position<N>(
     world: &mut LayoutWorld<N>,
     child: LayoutBoxId,
-    area: PositionedContainingArea,
-    static_position: PhysicalStaticPosition,
-    numeric_parent_origin: Point<f32>,
+    inputs: StaticPositionInputs,
 ) where
     N: Copy + Debug + Eq + Hash,
 {
@@ -1283,12 +1302,14 @@ fn apply_static_position<N>(
         return;
     }
     let layout = &mut world.boxes[child].unrounded_layout;
-    let origin = static_position.margin_box_origin(layout.size, layout.margin);
+    let origin = inputs
+        .position
+        .margin_box_origin(layout.size, layout.margin);
     if both_horizontal_insets_auto {
-        layout.location.x = area.origin.x + origin.x - numeric_parent_origin.x;
+        layout.location.x = inputs.area_origin.x + origin.x - inputs.parent_origin.x;
     }
     if both_vertical_insets_auto {
-        layout.location.y = area.origin.y + origin.y - numeric_parent_origin.y;
+        layout.location.y = inputs.area_origin.y + origin.y - inputs.parent_origin.y;
     }
 }
 
@@ -1725,7 +1746,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             return compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
                 let mut output = compute_block_layout(world, node_id, inputs, None);
                 if inputs.run_mode == RunMode::PerformLayout {
-                    taffy::compute_oof_layout(world, node_id, &mut output);
+                    world.layout_out_of_flow_children(node_id, &mut output);
                 }
                 output
             });
@@ -2092,9 +2113,18 @@ where
         let mut output =
             self.compute_child_layout_for_box(node_id, inputs, block_context, measured_sizes);
         if inputs.run_mode == RunMode::PerformLayout {
-            taffy::compute_oof_layout(self, node_id, &mut output);
+            self.layout_out_of_flow_children(node_id, &mut output);
         }
         output
+    }
+
+    fn layout_out_of_flow_children(&mut self, node: NodeId, output: &mut LayoutOutput) {
+        if node == self.viewport_taffy_node() {
+            relayout_scope::observe_positioning(self, None, output);
+        } else if !self.is_viewport_taffy_node(node) {
+            relayout_scope::observe_positioning(self, Some(LayoutBoxId::from_taffy(node)), output);
+        }
+        taffy::compute_oof_layout(self, node, output);
     }
 
     fn compute_child_layout_for_box(
