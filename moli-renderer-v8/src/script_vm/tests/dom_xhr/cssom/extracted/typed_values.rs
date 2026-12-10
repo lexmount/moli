@@ -198,6 +198,46 @@ fn css_relative_colors_preserve_missing_channel_references() {
 }
 
 #[test]
+fn css_color_conversion_carries_missing_analogous_components() {
+    let mut vm = new_parsed_test_vm(
+        "https://analogous-color-components.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const cases = [
+    ['hsl(from hwb(none 25% 25%) h s l)', 'hsl(none 50% 50%)'],
+    ['hsl(from hwb(180 none none) h s l)', 'hsl(180 none none)'],
+    ['lch(from lab(50 none none) l c h)', 'lch(50 none none)'],
+    ['rgb(from color(display-p3 none 0 0) r g b)', 'color(srgb none 0 0)'],
+    ['color(from color(display-p3 none none none / none) xyz-d65 x y z / alpha)',
+      'color(xyz-d65 none none none / none)'],
+    ['color(from lab(0 none 0) display-p3 r g b)', 'color(display-p3 0 0 0)'],
+    ['color-mix(in hsl, hwb(180 none none))', 'hsl(180 none none)'],
+    ['color-mix(in srgb, color(display-p3 none 0 0), color(srgb 0.5 0 0))',
+      'color(srgb 0.5 0 0)'],
+  ];
+  for (const [source, expected] of cases) {
+    target.style.color = '';
+    target.style.color = source;
+    for (const actual of [computed.color, String(computedMap.get('color'))]) {
+      if (actual !== expected) throw new Error(source + ': expected ' + expected + ', got ' + actual);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
