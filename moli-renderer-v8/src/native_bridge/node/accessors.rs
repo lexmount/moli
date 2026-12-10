@@ -375,11 +375,17 @@ pub(super) fn node_text_content_setter_function<'s>(
                     &value.utf16_units(),
                 );
             } else {
-                set_text_content_in_reaction_scope(
+                crate::custom_elements::with_custom_element_reaction_scope(
                     scope,
                     node.runtime_ptr,
-                    node.handle,
-                    value.as_str_lossy(),
+                    |scope| {
+                        unsafe { &mut *node.runtime_ptr }.replace_text_content_with_dom_string(
+                            scope,
+                            node.runtime_ptr,
+                            node.handle,
+                            &value,
+                        )
+                    },
                 );
             }
             if let Some(removed_count) = removed_count {

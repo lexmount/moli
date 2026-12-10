@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn text_content_replacement_constructs_lossless_text_children() {
+    let mut vm = new_storage_html_test_vm("https://text-content-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const xml = document.implementation.createDocument(null, 'root', null);
+  return [document.createElement('div'), document.createDocumentFragment(), xml.documentElement]
+    .every(parent => {
+      const owner = parent.ownerDocument;
+      const removed = parent.appendChild(owner.createComment('old'));
+      const expected = 'a\uD800\uD801b';
+      let conversions = 0;
+      parent.textContent = {toString() { ++conversions; return expected; }};
+      const text = parent.firstChild;
+      if (conversions !== 1 || removed.parentNode !== null || parent.childNodes.length !== 1 ||
+          text.nodeType !== Node.TEXT_NODE || text.data !== expected || text.ownerDocument !== owner) {
+        return false;
+      }
+      parent.textContent = null;
+      return parent.firstChild === null && text.data === expected;
+    });
+})()
+"#,
+        )
+        .expect("container textContent should create text with the original code units");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn attr_owner_document_tracks_element_adoption() {
     let mut vm = new_storage_test_vm("https://attr-owner-document.test/");
 

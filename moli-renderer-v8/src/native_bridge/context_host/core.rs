@@ -1483,6 +1483,11 @@ impl PageScriptHost {
         &self.bridge
     }
 
+    pub(crate) fn store_replacement_text_code_units(&mut self, handle: DomHandle, units: &[u16]) {
+        self.character_data_utf16_overrides
+            .insert(handle, U16String::from_vec(units.to_vec()));
+    }
+
     pub(crate) fn retire_web_mcp_document(
         &mut self,
         owner: crate::native_bridge::WindowDocumentOwner,
