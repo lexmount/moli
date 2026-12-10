@@ -70,7 +70,7 @@ pub(super) fn import_legacy_caches(
 }
 
 fn find_bucket(
-    database: &BucketDatabase,
+    database: &mut BucketDatabase,
     storage_key: &str,
     directory: &str,
     layout: LegacyCacheLayout,
@@ -93,14 +93,18 @@ fn find_bucket(
     let Some(name) = original_name else {
         return Ok(None);
     };
-    let name = if layout.shared_default && name == "default" {
-        IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME
-    } else {
-        &name
+    let Some((id, _)) = database.by_name(storage_key, &name)? else {
+        return Ok(None);
     };
-    Ok(database
-        .by_name(storage_key, name)?
-        .map(|(id, _)| StorageBucketIdentity::new(storage_key, name, id)))
+    if layout.shared_default && name == "default" {
+        let (implicit, _) = database.open_bucket(
+            storage_key,
+            IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME,
+            BucketOptions::default(),
+        )?;
+        return Ok(Some(implicit));
+    }
+    Ok(Some(StorageBucketIdentity::new(storage_key, &name, id)))
 }
 
 struct CacheFileImporter<'db> {
