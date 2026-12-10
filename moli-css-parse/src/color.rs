@@ -1,15 +1,34 @@
 //! CSS color parsing helpers shared by HTML and CSS observable surfaces.
 
 use cssparser::Parser;
+use euclid::{Scale, Size2D};
 use style::{
     color::{AbsoluteColor, ColorSpace},
     context::QuirksMode,
     custom_properties::AttrTaint,
+    device::Device,
+    media_queries::MediaType,
     parser::{Parse, ParserContext},
+    queries::values::PrefersColorScheme,
     stylesheets::{CssRuleType, Origin, UrlExtraData},
-    values::specified::color::{Color, ColorScheme, ColorSchemeFlags, SystemColor},
+    values::{
+        computed::{Color as ComputedColor, Context},
+        specified::color::{Color, ColorScheme, ColorSchemeFlags},
+    },
 };
 use style_traits::ParsingMode;
+
+thread_local! {
+    static INITIAL_COLOR_DEVICE: Device = crate::media::create_media_query_device(
+        MediaType::screen(),
+        QuirksMode::NoQuirks,
+        Size2D::zero(),
+        Size2D::zero(),
+        Scale::new(1.0),
+        PrefersColorScheme::Light,
+        Default::default(),
+    );
+}
 
 /// Parse a CSS color and serialize its opaque sRGB channels as lowercase
 /// `#rrggbb`.
@@ -30,15 +49,21 @@ pub fn parse_css_color_to_opaque_srgb_hex(value: &str) -> Option<String> {
 /// serialization.
 pub fn parse_css_color_to_srgb_bytes(value: &str) -> Option<[u8; 4]> {
     let color = parse_specified_color(value)?;
-    let absolute = match color {
-        Color::CurrentColor => AbsoluteColor::BLACK,
-        Color::System(system) => system_color_absolute(system),
-        color => color
-            .to_computed_color(None)
-            .ok()?
-            .resolve_to_absolute(&AbsoluteColor::BLACK),
-    };
-    Some(absolute_srgb_bytes(absolute))
+    let computed = color
+        .to_computed_color(None)
+        .or_else(|_| compute_color_with_initial_values(&color))
+        .ok()?;
+    Some(absolute_srgb_bytes(
+        computed.resolve_to_absolute(&AbsoluteColor::BLACK),
+    ))
+}
+
+fn compute_color_with_initial_values(color: &Color) -> Result<ComputedColor, ()> {
+    INITIAL_COLOR_DEVICE.with(|device| {
+        Context::for_media_query_evaluation(device, device.quirks_mode(), |context| {
+            color.to_computed_color(Some(context))
+        })
+    })
 }
 
 /// Parse a context-independent CSS color and retain its color space and alpha.
@@ -51,10 +76,11 @@ pub fn parse_absolute_css_color(value: &str) -> Option<AbsoluteColor> {
 /// Resolve a CSS system-color keyword through the headless Servo light
 /// palette.
 pub fn css_system_color_srgb(value: &str) -> Option<(u8, u8, u8)> {
-    let Color::System(system) = parse_specified_color(value)? else {
+    let color @ Color::System(_) = parse_specified_color(value)? else {
         return None;
     };
-    let [red, green, blue, _alpha] = absolute_srgb_bytes(system_color_absolute(system));
+    let computed = compute_color_with_initial_values(&color).ok()?;
+    let [red, green, blue, _alpha] = absolute_srgb_bytes(*computed.as_absolute()?);
     Some((red, green, blue))
 }
 
@@ -99,51 +125,6 @@ fn parse_specified_color(value: &str) -> Option<Color> {
     Parser::new(input)
         .parse_entirely(|input| Color::parse(&context, input))
         .ok()
-}
-
-fn system_color_absolute(system: SystemColor) -> AbsoluteColor {
-    let (red, green, blue) = match system {
-        SystemColor::Accentcolor | SystemColor::Selecteditem => (0, 102, 204),
-        SystemColor::Accentcolortext | SystemColor::Selecteditemtext => (255, 255, 255),
-        SystemColor::Activetext => (238, 0, 0),
-        SystemColor::Linktext => (0, 0, 238),
-        SystemColor::Visitedtext => (85, 26, 139),
-        SystemColor::Buttonborder
-        | SystemColor::Activeborder
-        | SystemColor::Inactiveborder
-        | SystemColor::Threeddarkshadow
-        | SystemColor::Threedshadow
-        | SystemColor::Windowframe => (169, 169, 169),
-        SystemColor::Buttonface
-        | SystemColor::Buttonhighlight
-        | SystemColor::Buttonshadow
-        | SystemColor::Threedface
-        | SystemColor::Threedhighlight
-        | SystemColor::Threedlightshadow => (220, 220, 220),
-        SystemColor::Buttontext
-        | SystemColor::Canvastext
-        | SystemColor::Captiontext
-        | SystemColor::Fieldtext
-        | SystemColor::Highlighttext
-        | SystemColor::Infotext
-        | SystemColor::Marktext
-        | SystemColor::Menutext
-        | SystemColor::Windowtext => (0, 0, 0),
-        SystemColor::Canvas
-        | SystemColor::Activecaption
-        | SystemColor::Appworkspace
-        | SystemColor::Background
-        | SystemColor::Field
-        | SystemColor::Inactivecaption
-        | SystemColor::Infobackground
-        | SystemColor::Menu
-        | SystemColor::Scrollbar
-        | SystemColor::Window => (255, 255, 255),
-        SystemColor::Graytext | SystemColor::Inactivecaptiontext => (109, 109, 109),
-        SystemColor::Highlight => (0, 65, 198),
-        SystemColor::Mark => (255, 235, 59),
-    };
-    AbsoluteColor::srgb_legacy(red, green, blue, 1.0)
 }
 
 fn absolute_srgb_bytes(color: AbsoluteColor) -> [u8; 4] {
@@ -243,6 +224,25 @@ mod tests {
         assert_eq!(css_system_color_srgb("MenuText"), Some((0, 0, 0)));
         assert_eq!(css_system_color_srgb("ActiveBorder"), Some((169, 169, 169)));
         assert_eq!(css_system_color_srgb("red"), None);
+    }
+
+    #[test]
+    fn css_color_functions_resolve_against_initial_values() {
+        for (value, expected) in [
+            ("rgb(from AccentColor r g b / .5)", [0, 102, 204, 128]),
+            ("color-mix(in srgb, AccentColor, red)", [128, 51, 102, 255]),
+            ("light-dark(AccentColor, white)", [0, 102, 204, 255]),
+            (
+                "color-mix(in srgb, AccentColor, currentcolor)",
+                [0, 51, 102, 255],
+            ),
+        ] {
+            assert_eq!(
+                parse_css_color_to_srgb_bytes(value),
+                Some(expected),
+                "{value}"
+            );
+        }
     }
 
     #[test]
