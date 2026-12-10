@@ -1946,8 +1946,6 @@ css/css-values/if-media-invalidation.html
 css/css-values/if-style-invalidation.html
 css/css-values/if-supports-quirks.html
 css/css-values/inherit-function-basic.html
-css/css-values/inherit-function-invalidation.html
-css/css-values/inherit-function-parsing.html
 css/css-values/integer_interpolation_round_half_001.html
 css/css-values/integer_interpolation_round_half_002.html
 css/css-values/integer_interpolation_round_half_towards_positive_infinity_order.html
