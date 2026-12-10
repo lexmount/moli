@@ -268,58 +268,18 @@ fn get_frequency_response<'s>(
     let Some(parsed) = webidl::parse_args::<ResponseArgs>(scope, &args) else {
         return;
     };
-    let length = parsed.frequencies.length();
-    if parsed.magnitudes.length() != length || parsed.phases.length() != length {
-        throw_dom_exception(
-            scope,
-            "InvalidAccessError",
-            15,
-            "Frequency response arrays must have equal lengths.",
-        );
+    let Some(arrays) = filter_response::ResponseArrays::nonempty(
+        scope,
+        parsed.frequencies,
+        parsed.magnitudes,
+        parsed.phases,
+    ) else {
         return;
-    }
-    if length == 0 {
-        return;
-    }
+    };
     let context =
         graph::node_context(scope, args.this()).expect("IIRFilterNode should have a context");
     let rate = audio_context_sample_rate(scope, context);
     let feedforward = coefficients(scope, args.this(), FEEDFORWARD);
     let feedback = coefficients(scope, args.this(), FEEDBACK);
-    let frequency_store = parsed
-        .frequencies
-        .get_backing_store()
-        .expect("Frequencies should have storage");
-    let offset = parsed.frequencies.byte_offset();
-    // Snapshot frequency inputs before outputs: legal views may overlap them.
-    let frequencies: Vec<_> = frequency_store[offset..offset + parsed.frequencies.byte_length()]
-        .as_chunks::<{ size_of::<f32>() }>()
-        .0
-        .iter()
-        .map(|bytes| f32::from_ne_bytes(std::array::from_fn(|index| bytes[index].get())))
-        .collect();
-    let magnitudes = parsed
-        .magnitudes
-        .get_backing_store()
-        .expect("Magnitudes should have storage");
-    let phases = parsed
-        .phases
-        .get_backing_store()
-        .expect("Phases should have storage");
-    for (index, frequency) in frequencies.into_iter().enumerate() {
-        let (magnitude, phase) =
-            dsp::iir_frequency_response(&feedforward, &feedback, f64::from(frequency), rate);
-        for (store, offset, value) in [
-            (&magnitudes, parsed.magnitudes.byte_offset(), magnitude),
-            (&phases, parsed.phases.byte_offset(), phase),
-        ] {
-            let start = offset + index * size_of::<f32>();
-            for (target, byte) in store[start..start + size_of::<f32>()]
-                .iter()
-                .zip(value.to_ne_bytes())
-            {
-                target.set(byte);
-            }
-        }
-    }
+    arrays.write(|frequency| dsp::iir_frequency_response(&feedforward, &feedback, frequency, rate));
 }

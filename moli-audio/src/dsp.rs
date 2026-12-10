@@ -1,12 +1,14 @@
 //! Offline signal processing. The host snapshots nodes and controls before
 //! rendering, and publishes output only after the graph has completed.
 
+mod biquad;
 mod compressor;
 mod fft;
 mod iir;
 mod oscillator;
 mod render;
 
+pub use biquad::{BiquadFilterType, BiquadFrequencyResponse};
 pub use compressor::Compressor;
 pub use fft::spectrum;
 pub use iir::frequency_response as iir_frequency_response;

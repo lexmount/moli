@@ -192,12 +192,19 @@ fn audio_param_set_value_at_time_callback<'s>(
     rv.set(param.into());
 }
 
+pub(super) fn intrinsic_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+) -> f64 {
+    web_audio_number_slot(scope, param, VALUE).expect("AudioParam value")
+}
+
 pub(super) fn render_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     param: v8::Local<'s, v8::Object>,
     rate: f64,
 ) -> dsp::Param {
-    let value = web_audio_number_slot(scope, param, VALUE).expect("AudioParam value") as f32;
+    let value = intrinsic_value(scope, param) as f32;
     let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
     let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
     let k_rate = get_private_value(scope, param, AUTOMATION_RATE)
