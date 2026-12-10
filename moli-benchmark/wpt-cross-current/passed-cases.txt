@@ -3009,6 +3009,7 @@ css/css-mixins/function-in-media.html
 css/css-mixins/function-layer.html
 css/css-mixins/function-media-dynamic.html
 css/css-mixins/function-shadow-container.html
+css/css-mixins/local-var-substitution.html
 css/css-nesting/block-skipping.html
 css/css-nesting/delete-other-rule-crash.html
 css/css-nesting/double-parent-pseudo-in-placeholder-crash.html
