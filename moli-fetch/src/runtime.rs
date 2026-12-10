@@ -3105,10 +3105,12 @@ fn complete_cached_streaming_raw_job(
 
     if let Some(body_tx) = job.body_tx {
         let completion_tx = job.completion_tx;
+        let cancel = job.cancel_handle;
         // Keep cached raw-stream hits reader-backed past the cache boundary
         // instead of rebuilding a full RawResponse body in memory.
-        thread::spawn(move || {
-            let completion = send_cached_raw_body_chunks(body, &body_tx);
+        moli_file_api::body_data::spawn_body_read_task(async move {
+            let completion = send_cached_raw_body_chunks(body, &body_tx, &cancel).await;
+            drop(body_tx);
             response_timing.finish();
             let _ = completion_tx.send(completion);
         });
@@ -3118,19 +3120,38 @@ fn complete_cached_streaming_raw_job(
     }
 }
 
-fn send_cached_raw_body_chunks(
+async fn send_cached_raw_body_chunks(
     body: moli_file_api::body_data::BodyData,
     body_tx: &mpsc::Sender<Vec<u8>>,
+    cancel: &FetchCancelHandle,
 ) -> Result<()> {
     let mut offset = 0;
     while offset < body.len() {
-        let bytes = body
-            .read_range(offset, 16 * 1024)
-            .context("failed to read cached raw streaming response body")?;
+        let permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(crate::FetchCancelled.into()),
+            permit = body_tx.reserve() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return Ok(()),
+            },
+        };
+        let backing = body.clone();
+        let (read_tx, read_rx) = oneshot::channel();
+        moli_file_api::body_data::read_body_on_worker(move || {
+            if !read_tx.is_closed() {
+                let _ = read_tx.send(backing.read_range(offset, 16 * 1024));
+            }
+        });
+        let bytes = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(crate::FetchCancelled.into()),
+            () = body_tx.closed() => return Ok(()),
+            result = read_rx => result
+                .context("cached raw response reader closed")?
+                .context("failed to read cached raw streaming response body")?,
+        };
         offset += bytes.len();
-        if body_tx.blocking_send(bytes).is_err() {
-            break;
-        }
+        permit.send(bytes);
     }
     Ok(())
 }
@@ -3724,6 +3745,66 @@ mod tests {
     use super::*;
     use crate::ScriptFetchRequestMetadata;
     use moli_cookie_jar::new_shared_browser_cookie_store;
+
+    #[tokio::test]
+    async fn cached_raw_response_cancels_with_an_unread_full_queue() -> Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("moli-full-cached-body-{}", std::process::id()));
+        std::fs::write(&path, vec![b'x'; 64 * 1024])?;
+        let url = "https://example.test/cached";
+        let cached = CachedStreamingResponseLookup {
+            key: "cache-key".into(),
+            metadata: moli_http_cache::HttpCacheEntryMetadata::new(
+                url.into(),
+                url.into(),
+                200,
+                Vec::new(),
+                0,
+                None,
+                Vec::new(),
+            ),
+            final_url: url.into(),
+            status: 200,
+            headers: Vec::new(),
+            body: std::io::BufReader::new(std::fs::File::open(&path)?),
+            expires_at_unix_ms: None,
+            force_validate: false,
+            allow_stale: false,
+            cache_state: crate::ResponseCacheState::Local,
+        };
+        let (started_tx, started_rx) = oneshot::channel();
+        let (body_tx, body_rx) = mpsc::channel(1);
+        let (completion_tx, completion_rx) = oneshot::channel();
+        let cancel = FetchCancelHandle::new();
+        let job = StreamingRawRuntimeJob::new(
+            Request::get(url)?,
+            started_tx,
+            body_tx,
+            completion_tx,
+            cancel.clone(),
+        );
+        complete_cached_streaming_raw_job(job, cached, None);
+        let started = started_rx.await??;
+        assert!(started.from_cache);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while body_rx.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .context("the cached producer should fill the queue")?;
+
+        cancel.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(2), completion_rx)
+            .await
+            .context("cancellation must end the producer without draining the queue")??
+            .expect_err("the cached response was cancelled");
+        assert!(error.is::<crate::FetchCancelled>());
+        assert_eq!(body_rx.len(), 1);
+        drop(started);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
 
     fn request_with_priority(fetch_priority: Option<crate::FetchPriorityHint>) -> Request {
         let metadata = fetch_priority.map(|priority| ScriptFetchRequestMetadata {
