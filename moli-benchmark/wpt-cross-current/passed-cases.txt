@@ -957,6 +957,7 @@ css/css-color/parsing/color-valid.html
 css/css-color/parsing/contrast-color-function-calc-container.html
 css/css-color/parsing/opacity-computed.html
 css/css-color/parsing/opacity-invalid.html
+css/css-color/parsing/opacity-valid.html
 css/css-color/parsing/relative-color-out-of-gamut.html
 css/css-color/relative-color-with-zoom.html
 css/css-color/relative-currentcolor-visited-getcomputedstyle.html
