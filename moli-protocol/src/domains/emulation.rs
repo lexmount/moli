@@ -2033,16 +2033,7 @@ fn start_user_agent_override_for_current_route(
     let pending = conn
         .start_set_base_user_agent_override_for_owner(&owner, user_agent)
         .map_err(devtools_emulation_owner_error)?;
-    if let Some(pending) = pending {
-        return Ok(Some(PendingEmulationPageCommand {
-            scope: None,
-            target,
-            operation: PendingEmulationPageOperation::ReplaceBrowserResourceRuntime,
-            pending,
-            runtime_response_rx: None,
-        }));
-    }
-    start_user_agent_loader_update_for_current_route(conn, route)
+    Ok(pending.map(|pending| pending_browser_resource_runtime_replacement(target, pending)))
 }
 
 fn start_user_agent_loader_update_for_current_route(
@@ -2051,23 +2042,23 @@ fn start_user_agent_loader_update_for_current_route(
 ) -> Result<Option<PendingEmulationPageCommand>, DevToolsError> {
     let target = pending_emulation_target_for_route(conn, route)?;
     let owner = CommandOwnerScope::for_route(route.clone());
-    let load_inputs = conn.navigation_load_inputs_for_owner(&owner);
-    let resource_runtime = conn
-        .build_registered_browser_resource_runtime_for_navigation_load_inputs(&load_inputs)
-        .map_err(|error| DevToolsError::new(DevToolsErrorKind::Internal, format!("{error:#}")))?;
-    let Some(page) = conn.loaded_page_mut_for_owner(&owner) else {
-        return Ok(None);
-    };
-    let pending = page
-        .start_replace_browser_resource_runtime(&resource_runtime)
-        .map_err(|error| DevToolsError::new(DevToolsErrorKind::Internal, error.to_string()))?;
-    Ok(Some(PendingEmulationPageCommand {
+    let pending = conn
+        .start_rebuild_resource_runtime_for_owner(&owner)
+        .map_err(devtools_emulation_owner_error)?;
+    Ok(pending.map(|pending| pending_browser_resource_runtime_replacement(target, pending)))
+}
+
+fn pending_browser_resource_runtime_replacement(
+    target: PendingEmulationPageTarget,
+    pending: PendingPageCommand,
+) -> PendingEmulationPageCommand {
+    PendingEmulationPageCommand {
         scope: None,
         target,
         operation: PendingEmulationPageOperation::ReplaceBrowserResourceRuntime,
         pending,
         runtime_response_rx: None,
-    }))
+    }
 }
 
 /// One process cannot promise independent BiDi environments. Reject a batch
