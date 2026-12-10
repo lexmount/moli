@@ -24,6 +24,7 @@ use crate::content_security_policy::{
 };
 use crate::context_bootstrap::flush_one_pending_file_reading_task;
 use crate::exception_reporting::build_event_handler_exception_report;
+use crate::html_timer::HtmlTimerTask;
 #[cfg(test)]
 use crate::network::ResourceRequestClientOwner;
 use crate::network::{
@@ -589,8 +590,8 @@ mod worker_script_kind_tests {
 pub(super) struct ActiveTimer {
     id: WorkerTimerId,
     callback: super::timer_callback::WorkerTimerCallback,
-    delay: Duration,
-    is_interval: bool,
+    delay_ms: u64,
+    html_timer: Option<HtmlTimerTask>,
     extra_args: Vec<v8::Global<v8::Value>>,
     next_fire: tokio::time::Instant,
 }
@@ -1986,14 +1987,13 @@ async fn worker_main(
         // Collect newly registered timers from JS.
         {
             for timer in worker_timer_queues.drain_pending() {
-                let delay = Duration::from_millis(timer.delay_ms);
                 active_timers.push(ActiveTimer {
                     id: timer.id,
                     callback: timer.callback,
-                    delay,
-                    is_interval: timer.is_interval,
+                    delay_ms: timer.delay_ms,
+                    html_timer: timer.html_timer,
                     extra_args: timer.extra_args,
-                    next_fire: tokio::time::Instant::now() + delay,
+                    next_fire: tokio::time::Instant::now() + Duration::from_millis(timer.delay_ms),
                 });
             }
         }
@@ -3122,11 +3122,12 @@ async fn worker_main(
 
         // Fire ready callbacks by deadline. A callback or its microtasks
         // can cancel another timer before it runs.
-        for &idx in &fired_ids {
+        let mut to_remove = Vec::new();
+        for idx in fired_ids {
             if !state.borrow().callback_task_delivery_allowed() {
                 break;
             }
-            let timer = &active_timers[idx];
+            let timer = &mut active_timers[idx];
             if worker_timer_queues.is_cancelled(timer.id) {
                 continue;
             }
@@ -3136,13 +3137,13 @@ async fn worker_main(
                 &parent_tx,
                 &script_url,
             );
-        }
 
-        // Update or remove fired timers.
-        let mut to_remove = Vec::new();
-        for &idx in fired_ids.iter() {
-            if active_timers[idx].is_interval {
-                active_timers[idx].next_fire = now + active_timers[idx].delay;
+            if let Some((task, delay_ms)) = timer
+                .html_timer
+                .and_then(|task| task.repeat(timer.delay_ms))
+            {
+                timer.html_timer = Some(task);
+                timer.next_fire = tokio::time::Instant::now() + Duration::from_millis(delay_ms);
             } else {
                 to_remove.push(idx);
             }

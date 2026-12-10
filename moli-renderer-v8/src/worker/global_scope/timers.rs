@@ -1,5 +1,6 @@
 use super::super::timer_callback::WorkerTimerCallback;
 use super::*;
+use crate::html_timer::{HtmlTimerTask, schedule_html_timer};
 use crate::scheduling::ScheduledTask;
 use moli_time::TimerId;
 use std::collections::HashSet;
@@ -48,11 +49,12 @@ pub(super) fn worker_set_timeout_callback<'s>(
             .map(|i| v8::Global::new(scope, args.get(i)))
             .collect();
 
+        let (html_timer, delay_ms) = schedule_html_timer(scope, delay_ms, false);
         let timer_info = TimerInfo {
             id: WorkerTimerId::Timer(timer_id),
             callback,
             delay_ms,
-            is_interval: false,
+            html_timer: Some(html_timer),
             extra_args,
         };
         if let Some(timers) = worker_isolate_timer_queues(scope) {
@@ -95,11 +97,12 @@ pub(super) fn worker_set_interval_callback<'s>(
             .map(|i| v8::Global::new(scope, args.get(i)))
             .collect();
 
+        let (html_timer, delay_ms) = schedule_html_timer(scope, delay_ms, true);
         let timer_info = TimerInfo {
             id: WorkerTimerId::Timer(timer_id),
             callback,
             delay_ms,
-            is_interval: true,
+            html_timer: Some(html_timer),
             extra_args,
         };
         if let Some(timers) = worker_isolate_timer_queues(scope) {
@@ -257,7 +260,7 @@ pub(super) fn worker_request_animation_frame_callback<'s>(
             target_timestamp,
         ),
         delay_ms: 16,
-        is_interval: false,
+        html_timer: None,
         extra_args: Vec::new(),
     };
     if let Some(timers) = worker_isolate_timer_queues(scope) {
@@ -362,7 +365,7 @@ pub(in crate::worker) struct TimerInfo {
     pub(in crate::worker) id: WorkerTimerId,
     pub(in crate::worker) callback: WorkerTimerCallback,
     pub(in crate::worker) delay_ms: u64,
-    pub(in crate::worker) is_interval: bool,
+    pub(in crate::worker) html_timer: Option<HtmlTimerTask>,
     pub(in crate::worker) extra_args: Vec<v8::Global<v8::Value>>,
 }
 
@@ -380,7 +383,7 @@ pub(crate) fn queue_worker_scheduler_task(
         id: WorkerTimerId::SchedulerTask(id.get()),
         callback: WorkerTimerCallback::scheduler_task(task),
         delay_ms,
-        is_interval: false,
+        html_timer: None,
         extra_args: Vec::new(),
     });
     Some(id)
