@@ -10,6 +10,7 @@ mod media_list;
 mod mutations;
 mod native_stylesheet;
 mod rule_callbacks;
+mod rule_declarations;
 mod rule_helpers;
 mod rule_list;
 mod rule_parse;
@@ -33,6 +34,7 @@ pub(crate) use media_list::*;
 pub(crate) use mutations::*;
 pub(crate) use native_stylesheet::*;
 pub(crate) use rule_callbacks::*;
+pub(crate) use rule_declarations::*;
 pub(crate) use rule_helpers::*;
 pub(crate) use rule_list::*;
 pub(crate) use rule_parse::*;
@@ -51,14 +53,11 @@ use crate::detached_css_style::{
     build_lightweight_css_style_declaration, create_lightweight_css_style_stylo_declaration_block,
     lightweight_css_keyframe_declaration_write_uses_pdb,
     lightweight_css_rule_declaration_write_uses_pdb, lightweight_css_style_css_text,
-    lightweight_css_style_has_pdb_side_entries,
-    lightweight_css_style_stylo_declaration_block_css_text,
     lightweight_css_style_uses_only_stylo_declaration_block,
     remove_lightweight_css_style_stylo_declaration_block,
     set_lightweight_css_style_change_callback, set_lightweight_css_style_css_text,
     set_lightweight_css_style_css_text_without_notify,
     set_lightweight_css_style_stylo_declaration_block_id,
-    store_lightweight_css_style_stylo_declaration_block,
 };
 use crate::webidl;
 use crate::{

@@ -266,35 +266,6 @@ pub(crate) fn lightweight_css_style_object_css_text<'s>(
     })
 }
 
-pub(crate) fn parent_nested_rule_block_with_stylo_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent: v8::Local<'s, v8::Object>,
-    parent_style_text_slot: &'static str,
-    parent_style_text: &str,
-) -> Option<CssDetachedRuleListMutation> {
-    if parent_style_text_slot == CSS_STYLE_RULE_STYLE_TEXT_SLOT {
-        return css_style_rule_block_with_stylo_context(scope, parent, parent_style_text);
-    }
-    if parent_style_text_slot != CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT {
-        return None;
-    }
-    let parent_style_sheet = get_private_value(scope, parent, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let rule_type = css_rule_current_stylo_rule_type_from_object(scope, parent)?;
-    let kind = css_at_rule_kind_for_stylo_rule_type(rule_type)?;
-    let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, Some(parent));
-    let child_context = nested_grouping_rule_child_selector_context(kind, style_rule_context);
-    css_nested_rule_block_with_stylo_context(
-        scope,
-        parent_style_sheet,
-        parent,
-        parent_style_text,
-        rule_type,
-        child_context,
-        false,
-    )
-}
-
 pub(crate) fn sync_parent_rule_from_child_change<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     child: v8::Local<'s, v8::Object>,

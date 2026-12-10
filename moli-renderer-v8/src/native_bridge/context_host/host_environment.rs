@@ -279,6 +279,14 @@ impl PageScriptHost {
         self.live_stylesheets.release_rule_wrapper(id)
     }
 
+    pub(crate) fn retained_live_stylesheet_rule_declarations_for_detach(
+        &self,
+        id: crate::live_stylesheet::StylesheetRuleWrapperLeaseId,
+    ) -> Option<moli_css_parse::CssDeclarationBlock> {
+        self.live_stylesheets
+            .retained_rule_declarations_for_detach(id)
+    }
+
     pub(crate) fn retained_live_stylesheet_rule_wrapper_snapshot_for_detach(
         &self,
         id: crate::live_stylesheet::StylesheetRuleWrapperLeaseId,

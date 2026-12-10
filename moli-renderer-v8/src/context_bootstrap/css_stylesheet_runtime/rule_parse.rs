@@ -682,14 +682,6 @@ pub(crate) fn css_text_single_keyframe_child_snapshot(rule_text: &str) -> Option
     child_rules.next().is_none().then_some(rule)
 }
 
-pub(crate) fn sync_css_style_rule_css_text_from_parts<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) {
-    let css_text = css_style_rule_css_text_from_parts(scope, object);
-    set_detached_css_rule_snapshot_text(scope, object, &css_text);
-}
-
 pub(crate) fn css_style_rule_css_text_from_parts<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -817,23 +809,27 @@ pub(crate) fn css_rule_css_text_from_stylo_declaration_block<'s>(
     }
 
     get_private_value(scope, rule, CSS_STYLE_RULE_SELECTOR_TEXT_SLOT)?;
-    let stored_style = private_string(scope, rule, CSS_STYLE_RULE_STYLE_TEXT_SLOT);
-    let has_materialized_nested_rules =
-        get_private_value(scope, rule, CSS_STYLE_RULE_NESTED_RULES_SLOT)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .is_some_and(|rules| css_rule_list_length(scope, rules) > 0);
-    if has_materialized_nested_rules || local_nested_style_block_text_contains_rules(&stored_style)
-    {
-        return None;
-    }
     let selector = private_string(scope, rule, CSS_STYLE_RULE_SELECTOR_TEXT_SLOT);
-    let style = css_rule_stylo_declaration_block_css_text(scope, rule)?;
-    let style = style.trim();
-    Some(if style.is_empty() {
-        format!("{selector} {{ }}")
-    } else {
-        format!("{selector} {{ {style} }}")
-    })
+    let declarations = css_rule_stylo_declaration_block_css_text(scope, rule)?;
+    let children =
+        if let Some(rules) = get_private_object(scope, rule, CSS_STYLE_RULE_NESTED_RULES_SLOT) {
+            css_rule_list_current_css_texts(scope, rules)
+        } else if let Some(snapshots) = detached_css_rule_child_snapshot_array(scope, rule) {
+            detached_css_rule_snapshot_array_texts(scope, snapshots)
+        } else {
+            Vec::new()
+        };
+    if children.is_empty() {
+        return Some(if declarations.is_empty() {
+            format!("{selector} {{ }}")
+        } else {
+            format!("{selector} {{ {declarations} }}")
+        });
+    }
+    let block = join_css_rule_blocks(&declarations, &children.join("\n"));
+    Some(serialize_nested_style_rule_css_text_from_block(
+        &selector, &block,
+    ))
 }
 
 pub(crate) fn css_style_rule_current_selector<'s>(

@@ -40,6 +40,42 @@ use moli_webapi::css_declarations::{
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
+use crate::context_bootstrap::css_stylesheet_runtime::{
+    remove_rule_style_property, replace_rule_style_css_text, set_rule_style_property,
+    with_rule_style_declarations,
+};
+
+const STYLE_RULE_OWNER: &str = "__moliStyleRuleOwner";
+
+pub(crate) fn bind_style_declaration_to_rule<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    rule: v8::Local<'s, v8::Object>,
+) {
+    set_private_value(scope, style, STYLE_RULE_OWNER, rule.into());
+}
+
+fn style_rule_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    crate::util::get_private_object(scope, style, STYLE_RULE_OWNER)
+}
+
+pub(crate) fn with_stored_rule_declarations<R>(
+    id: u64,
+    read: impl FnOnce(&moli_css_parse::CssDeclarationBlock) -> R,
+) -> Option<R> {
+    STYLO_DECLARATION_BLOCKS.with(|blocks| blocks.borrow().get(&id).map(read))
+}
+
+pub(crate) fn edit_stored_rule_declarations<R>(
+    id: u64,
+    edit: impl FnOnce(&mut moli_css_parse::CssDeclarationBlock) -> R,
+) -> Option<R> {
+    STYLO_DECLARATION_BLOCKS.with(|blocks| blocks.borrow_mut().get_mut(&id).map(edit))
+}
+
 const STYLE_INDEXED_LENGTH_SLOT: &str = "__moliStyleIndexedLength";
 const STYLE_CHANGE_CALLBACK_SLOT: &str = "__moliStyleChangeCallback";
 const STYLE_STYLO_DECLARATION_BLOCK_SLOT: &str = "__moliStyleStyloDeclarationBlock";
@@ -104,20 +140,6 @@ pub(crate) fn create_lightweight_css_style_stylo_declaration_block(
         blocks.borrow_mut().insert(id, block.clone());
     });
     id
-}
-
-pub(crate) fn store_lightweight_css_style_stylo_declaration_block(
-    id: u64,
-    block: &moli_css_parse::CssDeclarationBlock,
-) {
-    STYLO_DECLARATION_BLOCKS.with(|blocks| {
-        blocks.borrow_mut().insert(id, block.clone());
-    });
-}
-
-pub(crate) fn lightweight_css_style_stylo_declaration_block_css_text(id: u64) -> Option<String> {
-    crate::style_engine::ensure_stylo_browser_compat_prefs();
-    STYLO_DECLARATION_BLOCKS.with(|blocks| blocks.borrow().get(&id).map(|block| block.css_text()))
 }
 
 pub(crate) fn remove_lightweight_css_style_stylo_declaration_block(id: u64) {
@@ -662,18 +684,75 @@ pub(crate) fn build_lightweight_css_style_declaration<'s>(
 pub(crate) fn build_lightweight_css_rule_style_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let style = build_lightweight_css_style_declaration(scope);
-    set_style_uses_stylo_declaration_block(scope, style);
+    let template = v8::ObjectTemplate::new(scope);
+    template.set_indexed_property_handler(
+        v8::IndexedPropertyHandlerConfiguration::new()
+            .getter(rule_style_indexed_getter)
+            .query(rule_style_indexed_query)
+            .enumerator(rule_style_indexed_enumerator),
+    );
+    let style = template
+        .new_instance(scope)
+        .expect("rule style declaration object");
+    initialize_lightweight_css_style_declaration(scope, style);
     style
 }
 
 pub(crate) fn build_lightweight_css_keyframe_style_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let style = build_lightweight_css_style_declaration(scope);
+    let style = build_lightweight_css_rule_style_declaration(scope);
     set_style_interface(scope, style, "CSSKeyframeProperties");
-    set_style_uses_stylo_declaration_block(scope, style);
     style
+}
+
+fn rule_style_indexed_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    index: u32,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) -> v8::Intercepted {
+    let name = style_rule_owner(scope, args.holder()).and_then(|rule| {
+        with_rule_style_declarations(scope, rule, |block| block.item(index as usize)).flatten()
+    });
+    let Some(value) = name.as_deref().and_then(|name| v8_string(scope, name)) else {
+        return v8::Intercepted::kNo;
+    };
+    rv.set(value.into());
+    v8::Intercepted::kYes
+}
+
+fn rule_style_indexed_query<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    index: u32,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Integer>,
+) -> v8::Intercepted {
+    let exists = style_rule_owner(scope, args.holder()).and_then(|rule| {
+        with_rule_style_declarations(scope, rule, |block| (index as usize) < block.len())
+    });
+    if exists == Some(true) {
+        rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
+        v8::Intercepted::kYes
+    } else {
+        v8::Intercepted::kNo
+    }
+}
+
+fn rule_style_indexed_enumerator<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Array>,
+) {
+    let length = style_rule_owner(scope, args.holder())
+        .and_then(|rule| {
+            with_rule_style_declarations(scope, rule, moli_css_parse::CssDeclarationBlock::len)
+        })
+        .unwrap_or_default();
+    let keys = (0..length)
+        .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
+        .collect::<Vec<_>>();
+    rv.set(v8::Array::new_with_elements(scope, &keys));
 }
 
 pub(crate) fn install_css_style_declaration_template_bindings<'s>(
@@ -742,6 +821,13 @@ pub(crate) fn lightweight_css_style_css_text<'s>(
     if !is_lightweight_style_object(scope, style) {
         return None;
     }
+    if let Some(rule) = style_rule_owner(scope, style) {
+        return with_rule_style_declarations(
+            scope,
+            rule,
+            moli_css_parse::CssDeclarationBlock::css_text,
+        );
+    }
     if let Some(css_text) = stylo_declaration_block_css_text_for_getter(scope, style) {
         return Some(css_text);
     }
@@ -776,6 +862,12 @@ fn set_lightweight_css_style_css_text_internal<'s>(
     let Some(style) = lightweight_style_receiver(scope, style) else {
         return false;
     };
+    if let Some(rule) = style_rule_owner(scope, style) {
+        if notify {
+            replace_rule_style_css_text(scope, rule, css_text);
+        }
+        return true;
+    }
     clear_style_entries(scope, style);
     let use_stylo_declaration_block = style_uses_stylo_declaration_block(scope, style);
     if use_stylo_declaration_block
@@ -804,18 +896,6 @@ pub(crate) fn lightweight_css_style_uses_only_stylo_declaration_block<'s>(
         && lightweight_style_interface_uses_standard_declarations(scope, style)
         && raw_style_entries(scope, style).is_empty()
         && stored_stylo_declaration_block(scope, style).is_some()
-}
-
-pub(crate) fn lightweight_css_style_has_pdb_side_entries<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> bool {
-    is_lightweight_style_object(scope, style)
-        && style_uses_stylo_declaration_block(scope, style)
-        && lightweight_style_interface_uses_standard_declarations(scope, style)
-        && raw_style_entries(scope, style).iter().any(|entry| {
-            crate::native_bridge::element::cssom_style_entry_is_pdb_supplemental_side_entry(entry)
-        })
 }
 
 pub(crate) fn lightweight_css_rule_declaration_write_uses_pdb(name: &str, value: &str) -> bool {
@@ -992,20 +1072,6 @@ fn install_descriptor_prototype_template_properties<'s>(
     }
 }
 
-fn set_style_uses_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    let value = v8::Boolean::new(scope, true);
-    set_style_private_value(
-        scope,
-        style,
-        STYLE_STYLO_DECLARATION_BLOCK_SLOT,
-        value.into(),
-    );
-    ensure_stylo_declaration_block(scope, style);
-}
-
 fn style_uses_stylo_declaration_block<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
@@ -1154,6 +1220,14 @@ fn style_property_names<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
 ) -> Vec<String> {
+    if let Some(rule) = style_rule_owner(scope, style) {
+        return with_rule_style_declarations(scope, rule, |block| {
+            (0..block.len())
+                .filter_map(|index| block.item(index))
+                .collect()
+        })
+        .unwrap_or_default();
+    }
     let names = style_names(scope, style);
     if let Some(block) = stored_stylo_declaration_block(scope, style)
         && raw_style_entries(scope, style).is_empty()
@@ -1267,6 +1341,11 @@ fn style_property_value<'s>(
     style: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> String {
+    if let Some(rule) = style_rule_owner(scope, style) {
+        return with_rule_style_declarations(scope, rule, |block| block.property_value(name))
+            .flatten()
+            .unwrap_or_default();
+    }
     let stylo_value = stylo_style_property_value_for_query(scope, style, name);
     style_property_value_with_stylo_value(scope, style, name, stylo_value)
 }
@@ -2029,6 +2108,10 @@ fn set_style_entry<'s>(
     value: &str,
     priority: bool,
 ) {
+    if let Some(rule) = style_rule_owner(scope, style) {
+        set_rule_style_property(scope, rule, name, value, priority);
+        return;
+    }
     let name = canonical_style_property_name(name);
     if name.is_empty() {
         return;
@@ -2487,6 +2570,13 @@ fn style_length_getter_callback<'s>(
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
+    if let Some(rule) = style_rule_owner(scope, style) {
+        let length =
+            with_rule_style_declarations(scope, rule, moli_css_parse::CssDeclarationBlock::len)
+                .unwrap_or_default();
+        rv.set(v8::Integer::new(scope, length as i32).into());
+        return;
+    }
     let length = style_property_names(scope, style).len() as i32;
     rv.set(v8::Integer::new(scope, length).into());
 }
@@ -2503,6 +2593,10 @@ fn style_parent_rule_getter_callback<'s>(
     let Some(_) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
+    if let Some(rule) = style_rule_owner(scope, args.this()) {
+        rv.set(rule.into());
+        return;
+    }
     rv.set_null();
 }
 
@@ -2789,6 +2883,15 @@ fn style_remove_property_callback<'s>(
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
+    if let Some(rule) = style_rule_owner(scope, style) {
+        let previous = remove_rule_style_property(scope, rule, &parsed.property);
+        rv.set(
+            v8_string(scope, &previous)
+                .unwrap_or_else(|| v8::String::empty(scope))
+                .into(),
+        );
+        return;
+    }
     let previous = style_property_value(scope, style, &name);
     let previous = if name == "text-decoration"
         && cssom_text_decoration_line_value_is_compat(&style_property_value(
@@ -2856,6 +2959,10 @@ fn style_property_priority_for_query<'s>(
     style: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> bool {
+    if let Some(rule) = style_rule_owner(scope, style) {
+        return with_rule_style_declarations(scope, rule, |block| block.property_priority(name))
+            .unwrap_or_default();
+    }
     let stylo_priority = stylo_style_property_priority_for_query(scope, style, name);
     style_property_priority_for_query_with_stylo_priority(scope, style, name, stylo_priority)
 }
@@ -2962,6 +3069,17 @@ fn style_item_callback<'s>(
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
+    if let Some(rule) = style_rule_owner(scope, style) {
+        let name =
+            with_rule_style_declarations(scope, rule, |block| block.item(parsed.index as usize))
+                .flatten();
+        let value = name
+            .as_deref()
+            .and_then(|name| v8_string(scope, name))
+            .unwrap_or_else(|| v8::String::empty(scope));
+        rv.set(value.into());
+        return;
+    }
     let Some(name) = style_property_names(scope, style)
         .get(parsed.index as usize)
         .cloned()

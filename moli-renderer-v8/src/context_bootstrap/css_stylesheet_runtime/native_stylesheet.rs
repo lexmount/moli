@@ -85,6 +85,7 @@ pub(crate) fn bind_css_rule_object_to_native_stylesheet_rule<'s>(
     else {
         return false;
     };
+    record_rule_declaration_base(scope, rule, &stylesheet);
     set_private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT, id.get());
     if let Some(lease) = lease {
         crate::v8_finalizer::track_context_owned_v8_finalizer(scope, rule, move || {
@@ -109,7 +110,9 @@ pub(crate) fn detach_css_rule_object_from_native_stylesheet<'s>(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    unsafe { &*host_ptr }.release_live_stylesheet_rule_wrapper(id);
+    let host = unsafe { &*host_ptr };
+    retain_rule_declarations_before_releasing_native_lease(scope, rule, host, id);
+    host.release_live_stylesheet_rule_wrapper(id);
     set_private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT, 0);
 }
 
@@ -131,6 +134,13 @@ fn with_css_rule_attached_native_binding<'s, R>(
         .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     unsafe { &*host_ptr }.with_attached_live_stylesheet_rule_wrapper(lease_id, stylesheet_id, read)
+}
+
+pub(crate) fn css_rule_attached_native_declarations<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+) -> Option<moli_css_parse::CssDeclarationBlock> {
+    with_css_rule_attached_native_binding(scope, rule, |binding| binding.declarations())?
 }
 
 pub(crate) fn css_rule_attached_native_rule_type<'s>(
@@ -260,6 +270,19 @@ pub(crate) fn css_style_sheet_live_rule_wrapper_seed_at_path<'s>(
     path: &[usize],
 ) -> Option<crate::live_stylesheet::LiveStylesheetRuleWrapperSeed> {
     css_style_sheet_live_stylesheet(scope, sheet)?.rule_wrapper_seed_at_path(path)
+}
+
+fn retain_rule_declarations_before_releasing_native_lease<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+    host: &crate::native_bridge::PageScriptHost,
+    lease: crate::live_stylesheet::StylesheetRuleWrapperLeaseId,
+) {
+    if let Some(block) = host.retained_live_stylesheet_rule_declarations_for_detach(lease) {
+        let id = ensure_css_rule_stylo_declaration_block_id(scope, rule);
+        let detached = moli_css_parse::CssDeclarationBlock::new(block.into_inner());
+        crate::detached_css_style::edit_stored_rule_declarations(id, |block| *block = detached);
+    }
 }
 
 pub(crate) fn css_rule_retained_native_snapshot_for_detach<'s>(

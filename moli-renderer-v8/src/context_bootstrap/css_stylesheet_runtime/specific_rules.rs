@@ -856,238 +856,6 @@ pub(crate) fn nested_style_rule_block_text_if_has_rules(
         .then(|| nested_rule_block_text_from_stylo_mutation(mutation))
 }
 
-pub(crate) fn sync_css_style_rule_from_style_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    sync_css_rule_stylo_declaration_block_validity_from_style(scope, rule, style);
-    if apply_live_stylesheet_rule_declaration_block_mutation(
-        scope,
-        rule,
-        CssRulePdbDeclarationKind::StyleRule,
-    ) {
-        return;
-    }
-    let style_text = lightweight_css_style_object_css_text(scope, style);
-    if apply_live_stylesheet_rule_declaration_text_mutation(
-        scope,
-        rule,
-        CssRulePdbDeclarationKind::StyleRule,
-        &style_text,
-    ) {
-        return;
-    }
-    let rules = css_style_rule_rules_array(scope, rule);
-    let nested_rules = css_rule_list_current_css_text(scope, rules);
-    let style_text = join_css_rule_blocks(&style_text, &nested_rules);
-    set_private_string(scope, rule, CSS_STYLE_RULE_STYLE_TEXT_SLOT, &style_text);
-    sync_css_style_rule_css_text_from_parts(scope, rule);
-    sync_parent_rule_from_child_change(scope, rule);
-}
-
-pub(crate) fn sync_css_nested_declarations_from_style_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    sync_css_rule_stylo_declaration_block_validity_from_style(scope, rule, style);
-    if apply_live_stylesheet_rule_declaration_block_mutation(
-        scope,
-        rule,
-        CssRulePdbDeclarationKind::NestedDeclarations,
-    ) {
-        return;
-    }
-    let style_text = lightweight_css_style_object_css_text(scope, style);
-    if apply_live_stylesheet_rule_declaration_text_mutation(
-        scope,
-        rule,
-        CssRulePdbDeclarationKind::NestedDeclarations,
-        &style_text,
-    ) {
-        return;
-    }
-    let old_style_text = private_string(scope, rule, CSS_NESTED_DECLARATIONS_STYLE_TEXT_SLOT);
-    let css_text = css_rule_stylo_declaration_block_css_text(scope, rule)
-        .unwrap_or_else(|| style_text.clone());
-    set_detached_css_rule_snapshot_text(scope, rule, &css_text);
-    set_private_string(
-        scope,
-        rule,
-        CSS_NESTED_DECLARATIONS_STYLE_TEXT_SLOT,
-        &style_text,
-    );
-    let Some(parent) = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    let Some(parent_style_text_slot) = nested_declarations_parent_style_text_slot(scope, parent)
-    else {
-        return;
-    };
-    if sync_css_nested_declarations_parent_from_existing_rule_list(
-        scope,
-        rule,
-        parent,
-        parent_style_text_slot,
-        &old_style_text,
-    ) {
-        return;
-    }
-    let Some(next_style_text) = replaced_nested_declarations_parent_style_text_with_stylo(
-        scope,
-        parent,
-        parent_style_text_slot,
-        old_style_text.as_str(),
-        style_text.as_str(),
-    ) else {
-        return;
-    };
-    set_private_string(scope, parent, parent_style_text_slot, &next_style_text);
-    if parent_style_text_slot == CSS_STYLE_RULE_STYLE_TEXT_SLOT {
-        sync_css_style_rule_css_text_from_parts(scope, parent);
-        sync_parent_rule_from_child_change(scope, parent);
-    } else if let Some(rules) = get_private_value(scope, parent, CSS_AT_RULE_NESTED_RULES_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        sync_css_grouping_rule_css_text_from_rules(scope, parent, rules);
-    }
-}
-
-pub(crate) fn replaced_nested_declarations_parent_style_text_with_stylo<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent: v8::Local<'s, v8::Object>,
-    parent_style_text_slot: &'static str,
-    old_style_text: &str,
-    style_text: &str,
-) -> Option<String> {
-    let parent_style_text = private_string(scope, parent, parent_style_text_slot);
-    let mutation = parent_nested_rule_block_with_stylo_context(
-        scope,
-        parent,
-        parent_style_text_slot,
-        &parent_style_text,
-    )?;
-    Some(replaced_nested_declarations_in_stylo_block(
-        mutation,
-        old_style_text,
-        style_text,
-    ))
-}
-
-pub(crate) fn replaced_nested_declarations_in_stylo_block(
-    mutation: CssDetachedRuleListMutation,
-    old_style_text: &str,
-    style_text: &str,
-) -> String {
-    let mut parts = Vec::new();
-    let mut replaced = false;
-    if let Some(first_declarations) = mutation.first_declaration_text {
-        push_replaced_nested_declarations_part(
-            &mut parts,
-            &mut replaced,
-            first_declarations.trim(),
-            old_style_text,
-            style_text,
-        );
-    }
-    for rule in mutation.rules {
-        push_replaced_nested_declarations_part(
-            &mut parts,
-            &mut replaced,
-            rule.css_text.trim(),
-            old_style_text,
-            style_text,
-        );
-    }
-    if !replaced && !style_text.is_empty() {
-        parts.push(style_text.to_owned());
-    }
-    parts.join(" ")
-}
-
-pub(crate) fn push_replaced_nested_declarations_part(
-    parts: &mut Vec<String>,
-    replaced: &mut bool,
-    item_text: &str,
-    old_style_text: &str,
-    style_text: &str,
-) {
-    if item_text.is_empty() {
-        return;
-    }
-    if !*replaced && item_text == old_style_text {
-        *replaced = true;
-        if !style_text.is_empty() {
-            parts.push(style_text.to_owned());
-        }
-    } else {
-        parts.push(item_text.to_owned());
-    }
-}
-
-pub(crate) fn sync_css_nested_declarations_parent_from_existing_rule_list<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    parent: v8::Local<'s, v8::Object>,
-    parent_style_text_slot: &'static str,
-    old_style_text: &str,
-) -> bool {
-    if parent_style_text_slot == CSS_STYLE_RULE_STYLE_TEXT_SLOT {
-        let rules = css_style_rule_rules_array(scope, parent);
-        let _ = replace_css_rule_list_nested_declarations_rule(scope, rules, rule, old_style_text);
-        sync_css_style_rule_style_text_from_nested_rules(scope, parent, rules);
-        return true;
-    }
-    if parent_style_text_slot == CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT {
-        let Some(rules) = get_private_value(scope, parent, CSS_AT_RULE_NESTED_RULES_SLOT)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        else {
-            return false;
-        };
-        let _ = replace_css_rule_list_nested_declarations_rule(scope, rules, rule, old_style_text);
-        sync_css_grouping_rule_css_text_from_rules(scope, parent, rules);
-        return true;
-    }
-    false
-}
-
-pub(crate) fn replace_css_rule_list_nested_declarations_rule<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rules: v8::Local<'s, v8::Object>,
-    rule: v8::Local<'s, v8::Object>,
-    old_style_text: &str,
-) -> bool {
-    for (index, candidate) in css_rule_list_materialized_entries(scope, rules) {
-        if candidate.strict_equals(rule.into()) {
-            return true;
-        }
-        if get_private_value(scope, candidate, CSS_NESTED_DECLARATIONS_STYLE_TEXT_SLOT).is_some()
-            && private_string(scope, candidate, CSS_NESTED_DECLARATIONS_STYLE_TEXT_SLOT)
-                == old_style_text
-        {
-            set_css_rule_list_materialized_rule(scope, rules, index, rule);
-            return true;
-        }
-    }
-    false
-}
-
-pub(crate) fn nested_declarations_parent_style_text_slot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent: v8::Local<'s, v8::Object>,
-) -> Option<&'static str> {
-    if get_private_value(scope, parent, CSS_STYLE_RULE_STYLE_TEXT_SLOT).is_some() {
-        return Some(CSS_STYLE_RULE_STYLE_TEXT_SLOT);
-    }
-    if get_private_value(scope, parent, CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT).is_some() {
-        return Some(CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT);
-    }
-    None
-}
-
 pub(crate) fn sync_css_style_rule_style_text_from_nested_rules<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -1116,66 +884,6 @@ pub(crate) fn sync_css_style_rule_style_text_from_nested_rules<'s>(
     let css_text = serialize_nested_style_rule_css_text_from_block(&selector, &block);
     set_detached_css_rule_snapshot_text(scope, rule, &css_text);
     sync_parent_rule_from_child_change(scope, rule);
-}
-
-pub(crate) fn sync_css_keyframe_rule_from_style_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    sync_css_rule_stylo_declaration_block_validity_from_style(scope, rule, style);
-    if apply_live_stylesheet_rule_declaration_block_mutation(
-        scope,
-        rule,
-        CssRulePdbDeclarationKind::KeyframeRule,
-    ) {
-        return;
-    }
-    let style_text = lightweight_css_style_object_css_text(scope, style);
-    if apply_live_stylesheet_rule_declaration_text_mutation(
-        scope,
-        rule,
-        CssRulePdbDeclarationKind::KeyframeRule,
-        &style_text,
-    ) {
-        return;
-    }
-    set_private_string(scope, rule, CSS_KEYFRAME_RULE_STYLE_TEXT_SLOT, &style_text);
-    sync_css_keyframe_rule_css_text_from_parts(scope, rule);
-    sync_parent_rule_from_child_change(scope, rule);
-}
-
-pub(crate) fn css_style_rule_style_changed_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok(rule) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    sync_css_style_rule_from_style_object(scope, rule, args.this());
-}
-
-pub(crate) fn css_nested_declarations_style_changed_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok(rule) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    sync_css_nested_declarations_from_style_object(scope, rule, args.this());
-}
-
-pub(crate) fn css_keyframe_rule_style_changed_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok(rule) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    sync_css_keyframe_rule_from_style_object(scope, rule, args.this());
 }
 
 pub(crate) fn sync_css_keyframe_rule_state_from_parsed_css_text<'s>(
@@ -2250,16 +1958,7 @@ fn css_keyframe_rule_style_object_in_current_context<'s>(
     rule: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
     let style = build_lightweight_css_keyframe_style_declaration(scope);
-    let style_text = private_string(scope, rule, CSS_KEYFRAME_RULE_STYLE_TEXT_SLOT);
-    attach_css_rule_stylo_declaration_block_to_style(scope, rule, style);
-    set_style_object_css_text(scope, style, &style_text);
-    sync_css_rule_stylo_declaration_block_validity_from_style(scope, rule, style);
-    if let Some(callback) = v8::Function::builder(css_keyframe_rule_style_changed_callback)
-        .data(rule.into())
-        .build(scope)
-    {
-        set_lightweight_css_style_change_callback(scope, style, callback);
-    }
+    crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(
         scope,
         rule,
@@ -2334,16 +2033,7 @@ pub(crate) fn css_style_rule_style_object<'s>(
         return style;
     }
     let style = build_lightweight_css_rule_style_declaration(scope);
-    let style_text = private_string(scope, rule, CSS_STYLE_RULE_STYLE_TEXT_SLOT);
-    attach_css_rule_stylo_declaration_block_to_style(scope, rule, style);
-    set_style_object_css_text(scope, style, &style_text);
-    sync_css_rule_stylo_declaration_block_validity_from_style(scope, rule, style);
-    if let Some(callback) = v8::Function::builder(css_style_rule_style_changed_callback)
-        .data(rule.into())
-        .build(scope)
-    {
-        set_lightweight_css_style_change_callback(scope, style, callback);
-    }
+    crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(scope, rule, CSS_STYLE_RULE_STYLE_OBJECT_SLOT, style.into());
     style
 }
@@ -2490,16 +2180,7 @@ pub(crate) fn css_nested_declarations_style_object<'s>(
         return style;
     }
     let style = build_lightweight_css_rule_style_declaration(scope);
-    let style_text = private_string(scope, rule, CSS_NESTED_DECLARATIONS_STYLE_TEXT_SLOT);
-    attach_css_rule_stylo_declaration_block_to_style(scope, rule, style);
-    set_style_object_css_text(scope, style, &style_text);
-    sync_css_rule_stylo_declaration_block_validity_from_style(scope, rule, style);
-    if let Some(callback) = v8::Function::builder(css_nested_declarations_style_changed_callback)
-        .data(rule.into())
-        .build(scope)
-    {
-        set_lightweight_css_style_change_callback(scope, style, callback);
-    }
+    crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(
         scope,
         rule,

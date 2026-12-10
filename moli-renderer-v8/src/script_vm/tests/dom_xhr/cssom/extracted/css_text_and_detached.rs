@@ -1395,3 +1395,65 @@ fn inline_pending_shorthand_keeps_the_typed_block_after_unrelated_cssom_edits() 
         r#"["--gap: 7px; MARGIN: var(--gap) !important",["var(--gap)","","important","7px"],["var(--gap)","important","7px","--gap: 7px; MARGIN: var(--gap) !important"],["","important","3px","7px"],["","7px"]]"#,
     );
 }
+
+#[test]
+fn rule_declarations_preserve_pending_sources_through_cssom_edits_and_detachment() {
+    let mut vm = new_parsed_test_vm(
+        "https://rule-pending-variables.test/",
+        "<!doctype html><div id='box'></div>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync(`
+                #box {
+                    --gap: 7px;
+                    margin: var(--gap) !important;
+                    &.active { color: red; }
+                    padding: var(--gap);
+                }
+                @keyframes motion { from { opacity: .2 !important; color: red; } }
+            `);
+            document.adoptedStyleSheets = [sheet];
+            const box = document.getElementById('box');
+            const rule = sheet.cssRules[0];
+            const before = rule.cssText;
+            const style = rule.style;
+            if (before !== rule.cssText || style !== rule.style || style.parentRule !== rule)
+                throw new Error('ordinary rule wrapper identity');
+            if (!style.cssText.includes('margin: var(--gap) !important;') ||
+                style.getPropertyValue('margin-top') !== '' || style.getPropertyPriority('margin-top') !== 'important' ||
+                style.item(0) !== style[0]) throw new Error('raw pending margin');
+            style.setProperty('overflow', 'overlay');
+            if (!rule.cssText.includes('margin: var(--gap) !important;') || getComputedStyle(box).marginTop !== '7px')
+                throw new Error('pending margin after unrelated edit');
+            style.setProperty('margin-top', '3px', 'important');
+            const nested = rule.cssRules[1];
+            const nestedBefore = nested.cssText;
+            const nestedStyle = nested.style;
+            if (nestedBefore !== nested.cssText || nestedStyle.getPropertyValue('padding') !== 'var(--gap)')
+                throw new Error('nested rule serialization');
+            nestedStyle.setProperty('display', 'block');
+            if (getComputedStyle(box).marginRight !== '7px' || getComputedStyle(box).paddingTop !== '7px' ||
+                style.getPropertyValue('margin') !== '' || style.getPropertyPriority('margin') !== 'important')
+                throw new Error('partial shorthand and cascade');
+            const frame = sheet.cssRules[1].cssRules[0];
+            const frameBefore = frame.cssText;
+            const frameStyle = frame.style;
+            if (frameBefore !== frame.cssText || frameStyle.opacity !== '') throw new Error('keyframe parse mode');
+            frameStyle.setProperty('opacity', '.5', 'important');
+            if (frameStyle.getPropertyPriority('opacity') !== 'important' || !frame.cssText.includes('opacity: 0.5 !important;'))
+                throw new Error('keyframe mutation');
+            sheet.deleteRule(0);
+            if (rule.parentStyleSheet !== null || style !== rule.style || nested.style !== nestedStyle ||
+                nestedStyle.getPropertyValue('padding') !== 'var(--gap)' || style.getPropertyPriority('margin-left') !== 'important')
+                throw new Error('retained declaration blocks');
+            style.setProperty('margin', 'var(--gap)', 'important');
+            nestedStyle.setProperty('color', 'blue');
+            if (style.getPropertyValue('margin') !== 'var(--gap)' || !rule.cssText.includes('color: blue;'))
+                throw new Error('detached declaration mutation');
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
