@@ -36,12 +36,12 @@ use super::super::{
     ClickEventSource, InputEventCoordinates, NodePublicEventDispatchOutcome, TextEditInputType,
     closed_details_ancestors_to_reveal, construct_click_event, construct_command_event,
     construct_input_event, construct_simple_event, contenteditable_editing_host,
-    dispatch_beforeinput, dispatch_popover_toggle_events, dispatch_public_event, element_attribute,
-    element_has_attribute, form_associated_form_owner, is_disabled_form_control, is_focusable,
-    is_valid_submit_button, label_activation_control_handle,
-    perform_popover_invoker_default_action, perform_summary_click_default_action,
-    resolved_reflected_element_attribute_handle, scroll_node_into_view_at_start,
-    set_reflected_boolean_attribute, submit_form_with_submit_event, update_focus,
+    dispatch_beforeinput, dispatch_public_event, element_attribute, element_has_attribute,
+    form_associated_form_owner, is_disabled_form_control, is_focusable, is_valid_submit_button,
+    label_activation_control_handle, perform_popover_invoker_default_action,
+    perform_summary_click_default_action, resolved_reflected_element_attribute_handle,
+    scroll_node_into_view_at_start, set_reflected_boolean_attribute, submit_form_with_submit_event,
+    update_focus,
 };
 use super::targets::{
     SpecialBrowsingContextTarget, browsing_context_window_for_dispatch_scope,
@@ -1330,7 +1330,9 @@ fn perform_click_default_action(
     {
         return None;
     }
-    dispatch_button_command_event_if_needed(scope, runtime_ptr, handle);
+    if dispatch_button_command_event_if_needed(scope, runtime_ptr, handle) {
+        return None;
+    }
     if apply_button_popover_action_if_needed(scope, runtime_ptr, handle) {
         return None;
     }
@@ -1402,30 +1404,57 @@ fn dispatch_button_command_event_if_needed(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-) {
+) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     if !runtime.dom_host().is_html_element_named(handle, "button") {
-        return;
+        return false;
     }
     let Some(command) =
         element_attribute(runtime, handle, "command").filter(|value| !value.is_empty())
     else {
-        return;
+        return false;
     };
     let Some(target) = command_for_element_target(runtime_ptr, handle) else {
-        return;
+        return false;
     };
+    let normalized = command.to_ascii_lowercase();
+    let popover_action = match normalized.as_str() {
+        "show-popover" => Some("show"),
+        "hide-popover" => Some("hide"),
+        "toggle-popover" => Some("toggle"),
+        _ => None,
+    };
+    if popover_action.is_some() && !element_has_attribute(runtime, target, "popover") {
+        return true;
+    }
     let Some(source) = node_wrapper_from_handle(scope, handle) else {
-        return;
+        return popover_action.is_some();
     };
-    let Some(event) = construct_command_event(scope, &command, source.into()) else {
-        return;
+    let command = if popover_action.is_some() {
+        &normalized
+    } else {
+        &command
+    };
+    let Some(event) = construct_command_event(scope, command, source.into()) else {
+        return popover_action.is_some();
     };
     if dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
-        && command.eq_ignore_ascii_case("toggle-popover")
+        && let Some(action) = popover_action
     {
-        dispatch_popover_toggle_events(scope, runtime_ptr, target, handle);
+        let runtime = unsafe { &*runtime_ptr };
+        if runtime.dom_host().is_connected(target)
+            && element_has_attribute(runtime, target, "popover")
+        {
+            super::super::popover::apply_popover_invoker_action(
+                scope,
+                runtime_ptr,
+                handle,
+                target,
+                action,
+            );
+        }
     }
+    popover_action.is_some()
 }
 
 fn apply_button_popover_action_if_needed(
