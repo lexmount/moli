@@ -540,13 +540,18 @@ pub fn needs_rendering_backend<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> bool {
-    if web_api_interfaces::ConstantSourceNode::is_instance(scope, node)
-        || oscillator::needs_rendering_backend(scope, node)
-    {
+    if oscillator::needs_rendering_backend(scope, node) {
         return true;
     }
     web_api_interfaces::AudioBufferSourceNode::is_instance(scope, node)
         && web_audio_number_slot(scope, node, START_DURATION) != Some(0.0)
         && (web_audio_object_slot(scope, node, BUFFER).is_some()
             || web_audio_object_slot(scope, node, ACQUIRED_BUFFER).is_some())
+}
+
+pub(super) fn constant_source_offset<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    web_audio_object_slot(scope, node, OFFSET).expect("ConstantSourceNode offset parameter")
 }

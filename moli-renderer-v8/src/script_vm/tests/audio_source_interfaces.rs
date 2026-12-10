@@ -24,4 +24,8 @@ fn new_sources_do_not_reuse_the_oscillator_rendering_fingerprint() {
         "[]"
     );
     assert_eq!(vm.eval("__audioSourceDone").unwrap(), "true");
+    assert_eq!(
+        vm.eval("__constantSourceEnded.join(',')").unwrap(),
+        "disconnected,connected"
+    );
 }

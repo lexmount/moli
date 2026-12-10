@@ -2,12 +2,14 @@
 //! rendering, and publishes output only after the graph has completed.
 
 mod compressor;
+mod constant_source;
 mod fft;
 mod iir;
 mod oscillator;
 mod render;
 
 pub use compressor::Compressor;
+pub use constant_source::ConstantSource;
 pub use fft::spectrum;
 pub use iir::frequency_response as iir_frequency_response;
 pub use oscillator::{Oscillator, Waveform};

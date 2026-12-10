@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 const CONTEXT: &str = "__moliAudioNodeContext";
 const ANALYSERS: &str = "__moliAudioContextActiveAnalysers";
+const SCHEDULED_CONSTANT_SOURCES: &str = "__moliOfflineAudioScheduledConstantSources";
 const DESTINATION: &str = "__moliAudioContextDestination";
 const INPUTS: &str = "__moliAudioNodeInputs";
 const OUTPUTS: &str = "__moliAudioNodeOutputs";
@@ -101,6 +102,15 @@ fn add_edge<'s>(
     if objects(scope, node, slot).contains(&other) {
         return;
     }
+    append_object(scope, node, slot, other);
+}
+
+fn append_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    slot: &'static str,
+    other: v8::Local<'s, v8::Object>,
+) {
     let array = web_audio_array_slot(scope, node, slot).unwrap_or_else(|| {
         let array = v8::Array::new(scope, 0);
         set_private_value(scope, node, slot, array.into());
@@ -380,6 +390,14 @@ pub fn start_source<'s>(
         return false;
     }
     set_web_audio_number_slot(scope, node, START_TIME, when);
+    if web_api_interfaces::ConstantSourceNode::is_instance(scope, node)
+        && let Some(context) = web_audio_object_slot(scope, node, CONTEXT)
+        && web_api_interfaces::OfflineAudioContext::is_instance(scope, context)
+        && get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_none()
+    {
+        // A scheduled source can finish even without an audio connection.
+        append_object(scope, context, SCHEDULED_CONSTANT_SOURCES, node);
+    }
     true
 }
 
@@ -407,6 +425,7 @@ pub fn stop_source<'s>(
 pub struct OfflineRender<'s> {
     pub buffer: v8::Local<'s, v8::Object>,
     pub observations: v8::Local<'s, v8::Array>,
+    pub ended_sources: Vec<v8::Local<'s, v8::Object>>,
 }
 
 pub fn render_offline<'s>(
@@ -484,6 +503,10 @@ pub fn render_offline<'s>(
     for (id, observation) in rendered.observations {
         let node = objects_by_id[id];
         match observation {
+            dsp::Observation::ConstantSourceOffset(value) => {
+                let offset = source::constant_source_offset(scope, node);
+                stage_parameters(scope, &mut observations, [offset], [value]);
+            }
             dsp::Observation::Waveform(samples) => {
                 observations.push(node.into());
                 observations.push(buffer::sample_view(scope, samples).into());
@@ -507,7 +530,33 @@ pub fn render_offline<'s>(
     Some(OfflineRender {
         buffer,
         observations: v8::Array::new_with_elements(scope, &observations),
+        ended_sources: take_ended_constant_sources(scope, context, length, rate),
     })
+}
+
+fn take_ended_constant_sources<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    output_length: usize,
+    rate: f64,
+) -> Vec<v8::Local<'s, v8::Object>> {
+    let sources = objects(scope, context, SCHEDULED_CONSTANT_SOURCES);
+    set_private_value(
+        scope,
+        context,
+        SCHEDULED_CONSTANT_SOURCES,
+        v8::undefined(scope).into(),
+    );
+    let mut ended: Vec<_> = sources
+        .into_iter()
+        .filter_map(|source| {
+            let stop = web_audio_number_slot(scope, source, STOP_TIME)?;
+            (stop.is_finite() && dsp::first_frame(stop, rate) <= output_length)
+                .then_some((stop, source))
+        })
+        .collect();
+    ended.sort_by(|(a, _), (b, _)| a.partial_cmp(b).expect("finite stop time"));
+    ended.into_iter().map(|(_, source)| source).collect()
 }
 
 fn processor<'s>(
@@ -532,8 +581,18 @@ fn processor<'s>(
     }
     if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
         let stop = web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
-        if dsp::first_frame(start, rate) >= dsp::first_frame(stop, rate).min(processing_length) {
+        let first = dsp::first_frame(start, rate);
+        let end = dsp::first_frame(stop, rate);
+        if first >= end.min(processing_length) {
             return dsp::Processor::Silent;
+        }
+        if web_api_interfaces::ConstantSourceNode::is_instance(scope, node) {
+            let offset = source::constant_source_offset(scope, node);
+            return dsp::Processor::ConstantSource(Box::new(dsp::ConstantSource::new(
+                audio_param::render_value(scope, offset, rate),
+                first,
+                end,
+            )));
         }
         if source::needs_rendering_backend(scope, node) {
             return dsp::Processor::Unsupported {
