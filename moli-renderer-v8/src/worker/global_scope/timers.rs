@@ -2,8 +2,8 @@ use super::super::timer_callback::WorkerTimerCallback;
 use super::*;
 use crate::html_timer::{HtmlTimerTask, schedule_html_timer};
 use crate::scheduling::ScheduledTask;
-use moli_time::TimerId;
-use std::collections::HashSet;
+use moli_time::{TimerId, TimerScheduler};
+use std::time::Duration;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DedicatedWorkerGlobalScope.requestAnimationFrame")]
@@ -19,98 +19,63 @@ struct WorkerRequestAnimationFrameArgs {
 pub(super) fn worker_set_timeout_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(state) = get_worker_state(scope) else {
-        return;
-    };
-    let timer_id = {
-        let mut s = state.borrow_mut();
-        s.next_timer_id += 1;
-        s.next_timer_id
-    };
-
-    if args.length() > 0 {
-        let Some((handler, delay_ms)) = prepare_worker_timer_arguments(scope, &args, "setTimeout")
-        else {
-            return;
-        };
-        let callback = match worker_timer_callback_from_arg(scope, handler, "setTimeout") {
-            Ok(Some(callback)) => callback,
-            Ok(None) => {
-                rv.set_uint32(0);
-                return;
-            }
-            Err(()) => return,
-        };
-
-        // Collect extra arguments to pass to the callback
-        let extra_args: Vec<v8::Global<v8::Value>> = (2..args.length())
-            .map(|i| v8::Global::new(scope, args.get(i)))
-            .collect();
-
-        let (html_timer, delay_ms) = schedule_html_timer(scope, delay_ms, false);
-        let timer_info = TimerInfo {
-            id: WorkerTimerId::Timer(timer_id),
-            callback,
-            delay_ms,
-            html_timer: Some(html_timer),
-            extra_args,
-        };
-        if let Some(timers) = worker_isolate_timer_queues(scope) {
-            timers.push_pending(timer_info);
-        }
-    }
-
-    rv.set(v8::Integer::new(scope, timer_id as i32).into());
+    queue_worker_html_timer(scope, args, rv, false);
 }
 
 pub(super) fn worker_set_interval_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(state) = get_worker_state(scope) else {
+    queue_worker_html_timer(scope, args, rv, true);
+}
+
+fn queue_worker_html_timer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+    repeating: bool,
+) {
+    let Some(timers) = worker_timer_scheduler(scope) else {
         return;
     };
-    let timer_id = {
-        let mut s = state.borrow_mut();
-        s.next_timer_id += 1;
-        s.next_timer_id
+    if args.length() == 0 {
+        let id = timers.borrow_mut().allocate_id();
+        rv.set_int32(id.get() as i32);
+        return;
+    }
+    let timer_name = if repeating {
+        "setInterval"
+    } else {
+        "setTimeout"
     };
-
-    if args.length() > 0 {
-        let Some((handler, delay_ms)) = prepare_worker_timer_arguments(scope, &args, "setInterval")
-        else {
+    let Some((handler, delay_ms)) = prepare_worker_timer_arguments(scope, &args, timer_name) else {
+        return;
+    };
+    let callback = match worker_timer_callback_from_arg(scope, handler, timer_name) {
+        Ok(Some(callback)) => callback,
+        Ok(None) => {
+            rv.set_uint32(0);
             return;
-        };
-        let callback = match worker_timer_callback_from_arg(scope, handler, "setInterval") {
-            Ok(Some(callback)) => callback,
-            Ok(None) => {
-                rv.set_uint32(0);
-                return;
-            }
-            Err(()) => return,
-        };
-
-        let extra_args: Vec<v8::Global<v8::Value>> = (2..args.length())
-            .map(|i| v8::Global::new(scope, args.get(i)))
-            .collect();
-
-        let (html_timer, delay_ms) = schedule_html_timer(scope, delay_ms, true);
-        let timer_info = TimerInfo {
-            id: WorkerTimerId::Timer(timer_id),
+        }
+        Err(()) => return,
+    };
+    let extra_args = (2..args.length())
+        .map(|i| v8::Global::new(scope, args.get(i)))
+        .collect();
+    let (html_timer, delay_ms) = schedule_html_timer(scope, delay_ms, repeating);
+    let id = schedule_worker_timer(
+        &timers,
+        WorkerTimerTask {
             callback,
-            delay_ms,
             html_timer: Some(html_timer),
             extra_args,
-        };
-        if let Some(timers) = worker_isolate_timer_queues(scope) {
-            timers.push_pending(timer_info);
-        }
-    }
-
-    rv.set(v8::Integer::new(scope, timer_id as i32).into());
+        },
+        delay_ms,
+    );
+    rv.set_int32(id.get() as i32);
 }
 
 fn prepare_worker_timer_arguments<'s>(
@@ -135,7 +100,7 @@ fn prepare_worker_timer_arguments<'s>(
     };
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
-    let delay_ms = worker_timer_delay_ms(&mut scope, args, prefix);
+    let delay_ms = u64::from(webidl::timer_milliseconds_arg(&mut scope, args, 1, prefix));
     if scope.has_caught() {
         let _ = scope.rethrow();
         return None;
@@ -208,20 +173,20 @@ pub(super) fn worker_clear_timeout_callback(
     args: v8::FunctionCallbackArguments<'_>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if args.length() > 0 {
-        let id = args.get(0).uint32_value(scope).unwrap_or(0);
-        if let Some(timers) = worker_isolate_timer_queues(scope) {
-            timers.clear_pending_and_active(id);
-        }
+    let Some(id) = args.get(0).uint32_value(scope).and_then(TimerId::new) else {
+        return;
+    };
+    let Some(timers) = worker_timer_scheduler(scope) else {
+        return;
+    };
+    let mut timers = timers.borrow_mut();
+    // A running timer owns its payload until the callback returns.
+    if timers
+        .active_payload(id)
+        .is_none_or(|task| !task.callback.is_scheduler_task())
+    {
+        timers.cancel(id);
     }
-}
-
-pub(super) fn worker_timer_delay_ms<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    prefix: &'static str,
-) -> u64 {
-    u64::from(webidl::timer_milliseconds_arg(scope, args, 1, prefix))
 }
 
 pub(super) fn worker_clear_interval_callback(
@@ -238,7 +203,7 @@ pub(super) fn worker_request_animation_frame_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(state) = get_worker_state(scope) else {
+    let Some(timers) = worker_timer_scheduler(scope) else {
         rv.set_uint32(0);
         return;
     };
@@ -246,27 +211,11 @@ pub(super) fn worker_request_animation_frame_callback<'s>(
         return;
     };
 
-    let timer_id = {
-        let mut s = state.borrow_mut();
-        s.next_timer_id += 1;
-        s.next_timer_id
-    };
     let target_timestamp = monotonic_unix_epoch_millis() + 16.0;
-    let timer_info = TimerInfo {
-        id: WorkerTimerId::Timer(timer_id),
-        callback: WorkerTimerCallback::webidl_animation_frame(
-            scope,
-            parsed.callback,
-            target_timestamp,
-        ),
-        delay_ms: 16,
-        html_timer: None,
-        extra_args: Vec::new(),
-    };
-    if let Some(timers) = worker_isolate_timer_queues(scope) {
-        timers.push_pending(timer_info);
-    }
-    rv.set_uint32(timer_id);
+    let callback =
+        WorkerTimerCallback::webidl_animation_frame(scope, parsed.callback, target_timestamp);
+    let id = schedule_worker_timer(&timers, WorkerTimerTask::once(callback), 16);
+    rv.set_uint32(id.get());
 }
 
 #[derive(Default, WebApiObject)]
@@ -300,73 +249,37 @@ pub(super) struct WorkerGlobalTimerOperationsDeclaration {
     queue_microtask: (),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(in crate::worker) enum WorkerTimerId {
-    Timer(u32),
-    SchedulerTask(u32),
+pub(in crate::worker) type WorkerTimerScheduler = Rc<RefCell<TimerScheduler<WorkerTimerTask>>>;
+
+pub(in crate::worker) fn worker_timer_scheduler(
+    scope: &mut v8::PinScope<'_, '_>,
+) -> Option<WorkerTimerScheduler> {
+    scope.get_slot::<WorkerTimerScheduler>().cloned()
 }
 
-impl WorkerTimerId {
-    pub(in crate::worker) fn sequence(self) -> u32 {
-        match self {
-            Self::Timer(id) | Self::SchedulerTask(id) => id,
+pub(in crate::worker) struct WorkerTimerTask {
+    pub(in crate::worker) callback: WorkerTimerCallback,
+    pub(in crate::worker) html_timer: Option<HtmlTimerTask>,
+    pub(in crate::worker) extra_args: Vec<v8::Global<v8::Value>>,
+}
+
+impl WorkerTimerTask {
+    pub(in crate::worker) fn once(callback: WorkerTimerCallback) -> Self {
+        Self {
+            callback,
+            html_timer: None,
+            extra_args: Vec::new(),
         }
     }
 }
 
-#[derive(Clone, Default)]
-pub(in crate::worker) struct WorkerIsolateTimerQueues {
-    pending: Rc<RefCell<Vec<TimerInfo>>>,
-    cancelled: Rc<RefCell<HashSet<WorkerTimerId>>>,
-}
-
-impl WorkerIsolateTimerQueues {
-    pub(in crate::worker) fn push_pending(&self, timer: TimerInfo) {
-        self.pending.borrow_mut().push(timer);
-    }
-
-    pub(in crate::worker) fn clear_pending_and_active(&self, timer_id: u32) {
-        self.cancel_timer(WorkerTimerId::Timer(timer_id));
-    }
-
-    pub(in crate::worker) fn cancel_active(&self, timer_id: u32) {
-        self.cancelled
-            .borrow_mut()
-            .insert(WorkerTimerId::Timer(timer_id));
-    }
-
-    fn cancel_timer(&self, timer_id: WorkerTimerId) {
-        self.pending
-            .borrow_mut()
-            .retain(|timer| timer.id != timer_id);
-        self.cancelled.borrow_mut().insert(timer_id);
-    }
-
-    pub(in crate::worker) fn drain_pending(&self) -> Vec<TimerInfo> {
-        self.pending.borrow_mut().drain(..).collect()
-    }
-
-    pub(in crate::worker) fn is_cancelled(&self, timer_id: WorkerTimerId) -> bool {
-        self.cancelled.borrow().contains(&timer_id)
-    }
-
-    pub(in crate::worker) fn drain_cancelled(&self) -> HashSet<WorkerTimerId> {
-        std::mem::take(&mut *self.cancelled.borrow_mut())
-    }
-}
-
-pub(in crate::worker) fn worker_isolate_timer_queues(
-    scope: &mut v8::PinScope<'_, '_>,
-) -> Option<WorkerIsolateTimerQueues> {
-    scope.get_slot::<WorkerIsolateTimerQueues>().cloned()
-}
-
-pub(in crate::worker) struct TimerInfo {
-    pub(in crate::worker) id: WorkerTimerId,
-    pub(in crate::worker) callback: WorkerTimerCallback,
-    pub(in crate::worker) delay_ms: u64,
-    pub(in crate::worker) html_timer: Option<HtmlTimerTask>,
-    pub(in crate::worker) extra_args: Vec<v8::Global<v8::Value>>,
+pub(in crate::worker) fn schedule_worker_timer(
+    timers: &WorkerTimerScheduler,
+    task: WorkerTimerTask,
+    delay_ms: u64,
+) -> TimerId {
+    let deadline = tokio::time::Instant::now().into_std() + Duration::from_millis(delay_ms);
+    timers.borrow_mut().schedule_at(task, delay_ms, deadline)
 }
 
 pub(crate) fn queue_worker_scheduler_task(
@@ -374,25 +287,21 @@ pub(crate) fn queue_worker_scheduler_task(
     task: ScheduledTask,
     delay_ms: u64,
 ) -> Option<TimerId> {
-    let timers = worker_isolate_timer_queues(scope)?;
-    let state = get_worker_state(scope)?;
-    let mut state = state.borrow_mut();
-    state.next_timer_id = state.next_timer_id.checked_add(1)?;
-    let id = TimerId::new(state.next_timer_id)?;
-    timers.push_pending(TimerInfo {
-        id: WorkerTimerId::SchedulerTask(id.get()),
-        callback: WorkerTimerCallback::scheduler_task(task),
+    let timers = worker_timer_scheduler(scope)?;
+    Some(schedule_worker_timer(
+        &timers,
+        WorkerTimerTask::once(WorkerTimerCallback::scheduler_task(task)),
         delay_ms,
-        html_timer: None,
-        extra_args: Vec::new(),
-    });
-    Some(id)
+    ))
 }
 
 pub(crate) fn cancel_worker_scheduler_task(scope: &mut v8::PinScope<'_, '_>, id: TimerId) -> bool {
-    let Some(timers) = worker_isolate_timer_queues(scope) else {
+    let Some(timers) = worker_timer_scheduler(scope) else {
         return false;
     };
-    timers.cancel_timer(WorkerTimerId::SchedulerTask(id.get()));
-    true
+    let mut timers = timers.borrow_mut();
+    timers
+        .active_payload(id)
+        .is_some_and(|task| task.callback.is_scheduler_task())
+        && timers.cancel(id)
 }

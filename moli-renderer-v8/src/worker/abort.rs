@@ -7,8 +7,8 @@ use crate::util::{get_private_value, set_private_value, v8str};
 use crate::webidl;
 
 use super::global_scope::{
-    TimerInfo, WorkerTimerId, get_worker_state, reject_worker_fetches_for_signal,
-    worker_isolate_timer_queues,
+    WorkerTimerTask, get_worker_state, reject_worker_fetches_for_signal, schedule_worker_timer,
+    worker_timer_scheduler,
 };
 
 use crate::context_bootstrap::{abort_signal, abort_signal_events};
@@ -577,23 +577,14 @@ pub(crate) fn worker_abort_signal_timeout_callback<'s>(
         rv.set(signal.into());
         return;
     };
-    let timer = TimerInfo {
-        id: WorkerTimerId::Timer({
-            let Some(state) = get_worker_state(scope) else {
-                rv.set(signal.into());
-                return;
-            };
-            let mut state = state.borrow_mut();
-            state.next_timer_id += 1;
-            state.next_timer_id
-        }),
-        callback: super::timer_callback::WorkerTimerCallback::browser_function(scope, callback),
-        delay_ms: parsed.milliseconds,
-        html_timer: None,
-        extra_args: Vec::new(),
-    };
-    if let Some(timers) = worker_isolate_timer_queues(scope) {
-        timers.push_pending(timer);
+    if let Some(timers) = worker_timer_scheduler(scope) {
+        let callback =
+            super::timer_callback::WorkerTimerCallback::browser_function(scope, callback);
+        schedule_worker_timer(
+            &timers,
+            WorkerTimerTask::once(callback),
+            parsed.milliseconds,
+        );
     }
     rv.set(signal.into());
 }

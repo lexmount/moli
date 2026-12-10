@@ -3306,6 +3306,40 @@ async fn worker_ready_timers_observe_microtask_cancellation_and_close() {
 }
 
 #[tokio::test]
+async fn worker_interval_microtask_can_cancel_the_running_timer() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const order = [];
+        const interval = setInterval(() => {
+            order.push("interval");
+            queueMicrotask(() => {
+                clearInterval(interval);
+                setTimeout(() => {
+                    order.push("nested");
+                    postMessage(order);
+                    close();
+                }, 0);
+            });
+        }, 0);
+        setTimeout(() => order.push("ready timeout"), 0);
+        "#
+        .into(),
+        "test://interval-microtask-cancellation".into(),
+    );
+
+    let message = timeout(TIMEOUT, handle.recv())
+        .await
+        .expect("timer task timed out")
+        .expect("worker closed before the nested timer");
+    assert_eq!(
+        expect_post_json(message),
+        r#"["interval","ready timeout","nested"]"#
+    );
+    assert!(timeout(TIMEOUT, handle.recv()).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn worker_postmessage_requires_argument() {
     ensure_v8();
     let mut handle = spawn_worker(

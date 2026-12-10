@@ -91,7 +91,20 @@ impl<T> TimerScheduler<T> {
     pub fn schedule_after(&mut self, payload: T, delay_ms: u64, now: Instant) -> TimerId {
         let id = self.allocate_id();
         let deadline = now + Duration::from_millis(delay_ms);
-        self.schedule_existing_at(id, payload, delay_ms, deadline);
+        let kind = if delay_ms == 0 {
+            TaskQueueKind::Immediate
+        } else {
+            TaskQueueKind::Delayed
+        };
+        self.insert_timer(id, payload, delay_ms, deadline, kind);
+        id
+    }
+
+    /// Queue a timer for admission at the next promotion of its deadline.
+    /// This also defers timers with a nominal delay of zero.
+    pub fn schedule_at(&mut self, payload: T, delay_ms: u64, deadline: Instant) -> TimerId {
+        let id = self.allocate_id();
+        self.insert_timer(id, payload, delay_ms, deadline, TaskQueueKind::Delayed);
         id
     }
 
@@ -142,7 +155,7 @@ impl<T> TimerScheduler<T> {
             .is_some_and(|(&(deadline, _), _)| deadline <= now)
         {
             let (_, timer) = self.delayed.pop_first().expect("the due timer is present");
-            self.enqueue_ready(timer, now);
+            self.enqueue_ready(timer, now, TaskQueueKind::Delayed);
         }
     }
 
@@ -233,7 +246,7 @@ impl<T> TimerScheduler<T> {
         if self.cancelled_running.remove(&id) {
             return false;
         }
-        self.schedule_existing_at(id, payload, delay_ms, deadline);
+        self.insert_timer(id, payload, delay_ms, deadline, TaskQueueKind::Delayed);
         true
     }
 
@@ -259,7 +272,14 @@ impl<T> TimerScheduler<T> {
         self.pending.len()
     }
 
-    fn schedule_existing_at(&mut self, id: TimerId, payload: T, delay_ms: u64, deadline: Instant) {
+    fn insert_timer(
+        &mut self,
+        id: TimerId,
+        payload: T,
+        delay_ms: u64,
+        deadline: Instant,
+        kind: TaskQueueKind,
+    ) {
         self.pending_deadlines.insert((deadline, id));
         let timer = ReadyTimer {
             id,
@@ -268,21 +288,17 @@ impl<T> TimerScheduler<T> {
             deadline,
             ready_at: deadline,
         };
-        if delay_ms == 0 {
-            self.enqueue_ready(timer, deadline);
-        } else {
-            let key = self.next_key(deadline);
-            self.pending.insert(id, TimerLocation::Delayed(key));
-            self.delayed.insert(key, timer);
+        match kind {
+            TaskQueueKind::Immediate => self.enqueue_ready(timer, deadline, kind),
+            TaskQueueKind::Delayed => {
+                let key = self.next_key(deadline);
+                self.pending.insert(id, TimerLocation::Delayed(key));
+                self.delayed.insert(key, timer);
+            }
         }
     }
 
-    fn enqueue_ready(&mut self, mut timer: ReadyTimer<T>, ready_at: Instant) {
-        let kind = if timer.delay_ms == 0 {
-            TaskQueueKind::Immediate
-        } else {
-            TaskQueueKind::Delayed
-        };
+    fn enqueue_ready(&mut self, mut timer: ReadyTimer<T>, ready_at: Instant, kind: TaskQueueKind) {
         timer.ready_at = ready_at;
         let key = (kind, next_task_enqueue_order());
         self.pending.insert(timer.id, TimerLocation::Ready(key));
@@ -295,7 +311,8 @@ impl<T> TimerScheduler<T> {
         (time, sequence)
     }
 
-    fn allocate_id(&mut self) -> TimerId {
+    /// Issue a timer handle for an API call that queues no callback.
+    pub fn allocate_id(&mut self) -> TimerId {
         loop {
             let id = TimerId(self.next_id.max(1));
             self.next_id = self.next_id.wrapping_add(1).max(1);
@@ -572,6 +589,31 @@ mod tests {
             scheduler.ms_to_next(now + Duration::from_millis(1)),
             Some(0)
         );
+    }
+
+    #[test]
+    fn absolute_timers_wait_for_promotion_even_with_zero_delay() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(1);
+        let mut scheduler = TimerScheduler::default();
+        let interval = scheduler.schedule_at("interval", 0, deadline);
+        let earlier = scheduler.schedule_at("earlier", 1, start);
+        assert!(scheduler.take_next_ready().is_none());
+
+        scheduler.promote_due(deadline);
+        assert_eq!(scheduler.take_next_ready().unwrap().id, earlier);
+        scheduler.finish_running(earlier);
+        let timer = scheduler.take_next_ready().unwrap();
+        assert_eq!(timer.id, interval);
+
+        let nested = scheduler.schedule_at("nested", 0, deadline);
+        assert!(scheduler.reschedule_running_at(interval, timer.payload, 0, deadline));
+        assert_eq!(scheduler.next_deadline(), Some(deadline));
+        assert!(scheduler.take_next_ready().is_none());
+
+        scheduler.promote_due(deadline);
+        assert_eq!(scheduler.take_next_ready().unwrap().id, nested);
+        assert_eq!(scheduler.take_next_ready().unwrap().id, interval);
     }
 
     #[test]

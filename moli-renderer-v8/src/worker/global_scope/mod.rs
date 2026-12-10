@@ -220,6 +220,6 @@ pub(crate) use state::{
     worker_termination_requested,
 };
 pub(super) use timers::{
-    TimerInfo, WorkerIsolateTimerQueues, WorkerTimerId, worker_isolate_timer_queues,
+    WorkerTimerScheduler, WorkerTimerTask, schedule_worker_timer, worker_timer_scheduler,
 };
 pub(crate) use timers::{cancel_worker_scheduler_task, queue_worker_scheduler_task};
