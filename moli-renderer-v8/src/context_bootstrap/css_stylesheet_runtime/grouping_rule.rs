@@ -320,7 +320,6 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
             rules,
             &parsed.rule,
             parsed.index,
-            parent_style_sheet,
             &selector_context,
             style_rule_context,
             containing_rule_type_bits,
@@ -411,13 +410,7 @@ pub(crate) fn css_grouping_rule_delete_rule_callback<'s>(
     }
     let parent_style_sheet = get_private_value(scope, this, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let selector_context = parent_style_sheet
-        .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
-        .unwrap_or_default();
-    let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, Some(this));
-    if let Some(containing_rule_type_bits) =
-        stylo_containing_rule_type_bits_for_parent_rule(scope, this)
-    {
+    if stylo_containing_rule_type_bits_for_parent_rule(scope, this).is_some() {
         let attached_rule = parent_style_sheet.and_then(|sheet| {
             css_rule_attached_native_path(scope, this, sheet).map(|path| (sheet, path))
         });
@@ -436,16 +429,7 @@ pub(crate) fn css_grouping_rule_delete_rule_callback<'s>(
             return;
         }
 
-        if let Err(error) = apply_detached_nested_rule_delete_mutation(
-            scope,
-            this,
-            rules,
-            parsed.index,
-            parent_style_sheet,
-            &selector_context,
-            style_rule_context,
-            containing_rule_type_bits,
-        ) {
+        if let Err(error) = apply_detached_rule_delete_mutation(scope, this, rules, parsed.index) {
             throw_delete_rule_error(scope, error);
             return;
         }
@@ -492,14 +476,8 @@ pub(crate) fn css_keyframes_rule_append_rule_callback<'s>(
             &path,
         )
     } else {
-        let result = apply_detached_keyframe_rule_insert_mutation(
-            scope,
-            this,
-            rules,
-            &parsed.rule,
-            index,
-            parent_style_sheet,
-        );
+        let result =
+            apply_detached_keyframe_rule_insert_mutation(scope, this, rules, &parsed.rule, index);
         if result.is_ok() {
             sync_css_keyframes_rule_css_text_from_rules(scope, this, rules);
         }
@@ -539,13 +517,7 @@ pub(crate) fn css_keyframes_rule_delete_rule_callback<'s>(
             return;
         }
 
-        if let Err(error) = apply_detached_keyframe_rule_delete_mutation(
-            scope,
-            this,
-            rules,
-            index,
-            parent_style_sheet,
-        ) {
+        if let Err(error) = apply_detached_rule_delete_mutation(scope, this, rules, index) {
             throw_delete_rule_error(scope, error);
             return;
         }
@@ -758,7 +730,7 @@ pub(crate) fn css_keyframes_rule_name_setter_callback<'s>(
         return;
     }
     let rules = css_keyframes_rule_rules_array(scope, this);
-    let nested = css_rule_list_css_text(scope, rules);
+    let nested = css_rule_list_current_css_text(scope, rules);
     let name = serialize_keyframes_name(&name);
     let css_text = format!("@keyframes {name} {{ {nested} }}");
     let _ = commit_detached_css_rule_snapshot_text(scope, this, &css_text, false);

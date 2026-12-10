@@ -510,18 +510,22 @@ pub(crate) struct StylesheetRuleWrapperBinding {
 }
 
 impl StylesheetRuleWrapperBinding {
+    pub(crate) fn for_detached_rule(rule: NativeStylesheetRule, shared_lock: SharedRwLock) -> Self {
+        Self {
+            stylesheet_id: None,
+            path: Vec::new(),
+            rule,
+            shared_lock,
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> CssRuleSnapshot {
         self.rule.snapshot(&self.shared_lock)
     }
 
     pub(crate) fn child_for_detach(&self, index: usize) -> Option<Self> {
         let rule = self.rule.child_at(index, &self.shared_lock.read())?;
-        Some(Self {
-            stylesheet_id: None,
-            path: Vec::new(),
-            rule,
-            shared_lock: self.shared_lock.clone(),
-        })
+        Some(Self::for_detached_rule(rule, self.shared_lock.clone()))
     }
 
     pub(crate) fn rule_type(&self) -> CssRuleType {

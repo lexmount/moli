@@ -219,7 +219,7 @@ pub(crate) fn encode_rule_snapshots<'s>(
     array
 }
 
-fn encode_rule_snapshot<'s>(
+pub(super) fn encode_rule_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     snapshot: &CssRuleSnapshot,
     binding: Option<&crate::live_stylesheet::StylesheetRuleWrapperBinding>,

@@ -1052,13 +1052,6 @@ pub(crate) fn css_rule_snapshot_nested_style_block_item_text(
     Some(text)
 }
 
-pub(crate) fn css_rule_list_css_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rules: v8::Local<'s, v8::Object>,
-) -> String {
-    css_rule_list_css_texts(scope, rules).join(" ")
-}
-
 pub(crate) fn css_rule_list_current_css_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rules: v8::Local<'s, v8::Object>,

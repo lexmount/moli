@@ -1351,24 +1351,6 @@ pub(crate) fn css_keyframes_rule_local_name<'s>(
     Some(name)
 }
 
-pub(crate) fn css_rule_list_css_texts<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rules: v8::Local<'s, v8::Object>,
-) -> Vec<String> {
-    (0..css_rule_list_length(scope, rules))
-        .filter_map(|index| {
-            if let Some(rule) = css_rule_list_materialized_rule(scope, rules, index) {
-                return Some(css_rule_serialized_css_text(scope, rule));
-            }
-            css_rule_list_detached_snapshot_text_at(scope, rules, index).or_else(|| {
-                css_rule_list_item(scope, rules, index)
-                    .map(|rule| css_rule_serialized_css_text(scope, rule))
-            })
-        })
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-}
-
 pub(crate) fn css_rule_list_current_css_texts<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rules: v8::Local<'s, v8::Object>,
