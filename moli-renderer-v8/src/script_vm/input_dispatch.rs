@@ -530,13 +530,9 @@ fn native_drag_source(
     let mut current = Some(gesture.handle);
     while let Some(handle) = current {
         if let Some(element) = host.node(handle).and_then(Node::as_element) {
-            let attribute = element.attribute_ns("", "draggable");
             let is_image = element.is_html_element("img");
             let is_link = element.is_html_element("a") && element.has_attribute_ns("", "href");
-            let explicitly_draggable =
-                attribute.is_some_and(|value| value.eq_ignore_ascii_case("true"));
-            let disabled = attribute.is_some_and(|value| value.eq_ignore_ascii_case("false"));
-            if !disabled && (explicitly_draggable || is_image || is_link) {
+            if element.is_draggable() {
                 candidate = Some((
                     handle,
                     if is_image {
