@@ -19,7 +19,7 @@ use crate::{
         },
     },
 };
-use cssparser::{Parser, Token, serialize_identifier, serialize_string};
+use cssparser::{Parser, Token, serialize_identifier};
 use moli_selector::html_directionality;
 use std::collections::HashSet;
 use style::{properties::ComputedValues, servo_arc::Arc as ServoArc, stylesheets::CssRuleType};

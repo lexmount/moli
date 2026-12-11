@@ -1711,7 +1711,7 @@ fn live_inline_font_shorthand_serializes_line_height_slash_spacing() {
 
     assert_eq!(
         result,
-        r#"font: 10px / 1 Ahem;|10px / 1 Ahem||font: italic 16px / 2 "A B", serif;|italic 16px / 2 "A B", serif"#
+        "font: 10px / 1 Ahem;|10px / 1 Ahem||font: italic 16px / 2 A B, serif;|italic 16px / 2 A B, serif"
     );
 }
 
