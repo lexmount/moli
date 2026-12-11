@@ -178,6 +178,22 @@ impl LazyServiceWorkerRuntime {
         Some(self.get_or_init())
     }
 
+    pub(super) async fn for_main_resource_navigation(
+        &self,
+    ) -> Option<crate::service_worker_runtime::ServiceWorkerRuntimeService> {
+        if let Some(service) = self.get() {
+            return Some(service);
+        }
+        match self.resource_store.is_empty_for_navigation().await {
+            Ok(true) => None,
+            Ok(false) => Some(self.get_or_init()),
+            Err(error) => {
+                tracing::warn!(%error, "could not open Service Worker storage for navigation");
+                None
+            }
+        }
+    }
+
     pub(super) fn is_initialized(&self) -> bool {
         matches!(*self.state.lock(), LazyServiceWorkerRuntimeState::Live(_))
     }

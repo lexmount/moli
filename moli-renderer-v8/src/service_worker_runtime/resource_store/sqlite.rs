@@ -144,7 +144,8 @@ impl ServiceWorkerResourceStore {
     }
 
     /// Keep a partition-owned handle without touching SQLite. A fresh
-    /// partition already has an empty registration catalog.
+    /// partition already has an empty registration catalog. If opening or
+    /// migrating the database fails, the next access can retry the open.
     pub fn deferred(path: PathBuf, runtime: RuntimeHandle, fresh_partition: bool) -> Self {
         let state = if fresh_partition {
             ConnectionState::Absent
@@ -476,15 +477,33 @@ impl ServiceWorkerResourceStore {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        if self
-            .database
+        self.known_absent()
+            || self
+                .query_or(Some(true), no_live_registrations)
+                .unwrap_or(false)
+    }
+
+    /// Keep a first navigation waiting on its own store lookup while the
+    /// protocol and renderer owners continue processing other work.
+    pub(crate) async fn is_empty_for_navigation(&self) -> Result<bool> {
+        if self.known_absent() {
+            return Ok(true);
+        }
+        let (send, receive) = tokio::sync::oneshot::channel();
+        self.enqueue_storage(
+            |store| store.with_connection(Some(true), no_live_registrations),
+            move |result| {
+                let _ = send.send(result);
+            },
+        )?;
+        receive.await?
+    }
+
+    fn known_absent(&self) -> bool {
+        self.database
             .connection
             .try_lock()
             .is_some_and(|slot| matches!(*slot, ConnectionState::Absent))
-        {
-            return true;
-        }
-        self.is_empty_query().unwrap_or(false)
     }
 
     fn query_registrations(
@@ -546,17 +565,6 @@ impl ServiceWorkerResourceStore {
         })
     }
 
-    fn is_empty_query(&self) -> Result<bool> {
-        self.query_or(Some(true), |connection| {
-            Ok(connection.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM registrations
-                 WHERE unregistered = 0)",
-                [],
-                |row| row.get(0),
-            )?)
-        })
-    }
-
     #[cfg(test)]
     pub(in super::super) fn registration_count(&self) -> usize {
         self.query(|connection| {
@@ -579,21 +587,28 @@ impl ServiceWorkerResourceStore {
         locate: impl FnOnce() -> Result<Option<InstalledScriptLookup>> + Send + 'static,
         complete: impl FnOnce(Result<Option<InstalledScript>>) + Send + 'static,
     ) -> Result<()> {
+        self.enqueue_storage(
+            move |store| {
+                let Some(lookup) = locate()? else {
+                    return Ok(None);
+                };
+                store
+                    .with_connection(None, |connection| read_installed_source(connection, lookup))
+                    .map(Some)
+            },
+            complete,
+        )
+    }
+
+    fn enqueue_storage<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+        complete: impl FnOnce(Result<T>) + Send + 'static,
+    ) -> Result<()> {
         let store = self.clone();
         let runtime = self.runtime.clone();
         self.runtime.spawn(async move {
-            let result = runtime
-                .blocking(move || {
-                    let Some(lookup) = locate()? else {
-                        return Ok(None);
-                    };
-                    store
-                        .with_connection(None, |connection| {
-                            read_installed_source(connection, lookup)
-                        })
-                        .map(Some)
-                })
-                .await;
+            let result = runtime.blocking(move || work(&store)).await;
             complete(
                 result
                     .map_err(anyhow::Error::from)
@@ -602,6 +617,14 @@ impl ServiceWorkerResourceStore {
         })?;
         Ok(())
     }
+}
+
+fn no_live_registrations(connection: &mut Connection) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM registrations WHERE unregistered = 0)",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 fn read_installed_source(

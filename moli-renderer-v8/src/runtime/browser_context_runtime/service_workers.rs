@@ -85,7 +85,8 @@ impl RendererBrowserContextRuntime {
         let Some(service) = self
             .inner
             .service_worker_runtime
-            .get_or_init_for_navigation()
+            .for_main_resource_navigation()
+            .await
         else {
             return Ok(RendererServiceWorkerMainResourceFetch {
                 reserved_client: None,
