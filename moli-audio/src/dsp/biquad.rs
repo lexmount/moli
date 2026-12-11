@@ -1,4 +1,6 @@
+use super::{Param, render::Block};
 use std::f64::consts::PI;
+use std::mem::size_of;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum BiquadFilterType {
@@ -34,6 +36,13 @@ struct Polynomial {
 }
 
 impl Polynomial {
+    fn coefficients(self) -> [f64; 3] {
+        // The even and odd parts encode b0 + b2 and b0 - b2.
+        let even = (self.dc + self.nyquist) / 4.0;
+        let odd = self.sine / 2.0;
+        [even + odd, (self.dc - self.nyquist) / 2.0, even - odd]
+    }
+
     fn evaluate(self, sin_half: f64, cos_half: f64) -> (f64, f64) {
         // Multiply each quadratic in z^-1 by z, which cancels in the ratio.
         // Using the response at DC and Nyquist preserves zeros at the edges.
@@ -54,10 +63,9 @@ impl BiquadFrequencyResponse {
         gain: f64,
     ) -> Self {
         let nyquist = sample_rate / 2.0;
-        let cutoff = (frequency * 2.0_f64.powf(detune / 1200.0)).clamp(0.0, nyquist);
         Self {
             nyquist,
-            transfer: transfer(kind, cutoff / nyquist, q, gain),
+            transfer: transfer(kind, cutoff(frequency, detune, nyquist), q, gain),
         }
     }
 
@@ -90,6 +98,121 @@ impl BiquadFrequencyResponse {
         let (dr, di) = (dr / denominator, di / denominator);
         let phase = (ni * dr - nr * di).atan2(nr * dr + ni * di);
         ((magnitude / denominator) as f32, phase as f32)
+    }
+}
+
+fn cutoff(frequency: f64, detune: f64, nyquist: f64) -> f64 {
+    (frequency * 2.0_f64.powf(detune / 1200.0)).clamp(0.0, nyquist) / nyquist
+}
+
+pub struct Biquad {
+    kind: BiquadFilterType,
+    parameters: [Param; 4],
+    history: Vec<History>,
+    coefficients: Option<([f32; 4], Coefficients)>,
+}
+
+impl Biquad {
+    pub fn new(kind: BiquadFilterType, parameters: [Param; 4]) -> Self {
+        Self {
+            kind,
+            parameters,
+            history: Vec::new(),
+            coefficients: None,
+        }
+    }
+
+    pub(super) fn begin_quantum(&mut self, frame: usize) {
+        for parameter in &mut self.parameters {
+            parameter.begin_quantum(frame);
+        }
+    }
+
+    pub(super) fn parameter_values(&self) -> [f32; 4] {
+        self.parameters.each_ref().map(Param::current_value)
+    }
+
+    pub(super) fn storage_samples(channels: usize) -> usize {
+        channels * size_of::<History>() / size_of::<f32>()
+    }
+
+    pub(super) fn render(&mut self, start: usize, end: usize, rate: f64, output: &mut [Block]) {
+        self.history.resize(output.len(), History::default());
+        let mut frame = start;
+        while frame < end {
+            let values = self
+                .parameters
+                .each_mut()
+                .map(|parameter| parameter.at(frame));
+            let span_end = self
+                .parameters
+                .iter_mut()
+                .filter_map(Param::next_change)
+                .fold(end, usize::min);
+            let coefficients = match self.coefficients {
+                Some((previous, coefficients)) if values == previous => coefficients,
+                _ => {
+                    let [frequency, detune, q, gain] = values.map(f64::from);
+                    let transfer =
+                        transfer(self.kind, cutoff(frequency, detune, rate / 2.0), q, gain);
+                    let coefficients = Coefficients::from(transfer);
+                    self.coefficients = Some((values, coefficients));
+                    coefficients
+                }
+            };
+            for (history, channel) in self.history.iter_mut().zip(&mut *output) {
+                for sample in &mut channel[frame - start..span_end - start] {
+                    *sample = coefficients.tick(history, f64::from(*sample)) as f32;
+                }
+            }
+            frame = span_end;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct History {
+    input: [f64; 2],
+    output: [f64; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Coefficients {
+    feedforward: [f64; 3],
+    feedback: [f64; 2],
+}
+
+impl Coefficients {
+    fn tick(self, state: &mut History, input: f64) -> f64 {
+        let [b0, b1, b2] = self.feedforward;
+        let [a1, a2] = self.feedback;
+        let [x1, x2] = state.input;
+        let [y1, y2] = state.output;
+        let output = b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        state.input = [input, x1];
+        state.output = [output, y1];
+        output
+    }
+}
+
+impl From<Transfer> for Coefficients {
+    fn from(transfer: Transfer) -> Self {
+        match transfer {
+            Transfer::Constant(value) => Self {
+                feedforward: [value, 0.0, 0.0],
+                feedback: [0.0, 0.0],
+            },
+            Transfer::Filter {
+                numerator,
+                denominator,
+            } => {
+                let [a0, a1, a2] = denominator.coefficients();
+                Self {
+                    feedforward: numerator.coefficients().map(|value| value / a0),
+                    feedback: [a1 / a0, a2 / a0],
+                }
+            }
+        }
     }
 }
 

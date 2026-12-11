@@ -633,6 +633,38 @@ for (const [automationRate, start, writeAfterStart] of [['a-rate', 17, false], [
 }
 
 #[test]
+fn offline_biquad_applies_automated_cutoff_to_every_channel() {
+    let mut vm = new_storage_test_vm("https://offline-biquad.test/");
+    vm.exec(
+        r#"
+globalThis.offlineBiquadResult = "pending";
+(async () => {
+    const rate = 8192;
+    const context = new OfflineAudioContext(2, 1024, rate);
+    const source = new OscillatorNode(context, {frequency: 1024});
+    const filter = new BiquadFilterNode(context, {frequency: 100});
+    filter.frequency.setValueAtTime(2500, 512 / rate);
+    source.connect(filter).connect(context.destination);
+    source.start();
+    const rendered = await context.startRendering();
+    const left = rendered.getChannelData(0), right = rendered.getChannelData(1);
+    const rms = (start, end) => Math.sqrt(
+        left.subarray(start, end).reduce((sum, sample) => sum + sample ** 2, 0) / (end - start)
+    );
+    return left.every((sample, frame) => sample === right[frame]) &&
+        rms(256, 512) < 0.02 && rms(768, 1024) > 0.5 &&
+        filter.frequency.value === 2500;
+})().then(value => { globalThis.offlineBiquadResult = value; }, error => {
+    globalThis.offlineBiquadResult = String(error);
+});
+"#,
+        None,
+    )
+    .expect("offline Biquad filtering should finish");
+    assert_eq!(vm.eval("offlineBiquadResult").unwrap(), "true");
+}
+
+#[test]
 fn offline_stereo_panner_distributes_mono_input_with_equal_power() {
     let mut vm = new_storage_test_vm("https://offline-stereo-pan.test/");
     vm.exec(
