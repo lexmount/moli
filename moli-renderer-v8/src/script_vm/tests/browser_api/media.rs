@@ -1225,6 +1225,46 @@ async fn media_simulated_play_preserves_the_latest_start_position_until_metadata
 }
 
 #[tokio::test]
+async fn media_seek_after_adoption_replaces_pending_start_position() {
+    let (media_url, request_rx, release_tx, server) = spawn_gated_media_resource_server(200).await;
+    let document_url = media_url.replace("/media", "/page");
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    loader.set_optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Audio, true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&document_url, &loader);
+    vm.eval(&format!(
+        r#"
+        const media = document.createElement('audio');
+        media.src = {media_url:?};
+        media.currentTime = 1;
+        media.play();
+        "#
+    ))
+    .expect("play media while its response is pending");
+    let request = tokio::time::timeout(std::time::Duration::from_secs(10), request_rx)
+        .await
+        .expect("media request should arrive before the test deadline")
+        .expect("media server should record the request");
+    assert!(request.starts_with("GET /media HTTP/1.1"));
+
+    assert_eq!(
+        vm.eval(
+            r#"
+        const previousTime = media.currentTime;
+        const otherDocument = document.implementation.createHTMLDocument('');
+        const adopted = otherDocument.adoptNode(media) === media &&
+            media.ownerDocument === otherDocument && media.parentNode === null;
+        media.currentTime = 2;
+        JSON.stringify([previousTime, adopted, media.currentTime])
+        "#,
+        )
+        .expect("seek the adopted element while the old response is pending"),
+        "[1,true,2]"
+    );
+    release_tx.send(()).expect("release media response");
+    server.await.expect("media server should finish");
+}
+
+#[tokio::test]
 async fn media_play_preserves_the_default_start_position_for_deferred_loads() {
     use base64::Engine;
 
