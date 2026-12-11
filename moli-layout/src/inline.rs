@@ -46,7 +46,7 @@ pub(crate) use numeric_reuse::{
 /// back after line layout.
 pub(crate) fn relative_atomic_inset_offset(
     inset: taffy::Rect<taffy::LengthPercentageAuto>,
-    containing_block_size: Size<f32>,
+    containing_block_size: Size<Option<f32>>,
     container_direction: InlineDirection,
 ) -> Point<f32> {
     let inset = taffy::Rect {
@@ -235,6 +235,8 @@ pub(crate) struct InlineFormattingContext {
     /// inline struts from line height. Keep font metrics for alignment/paint.
     pub(crate) uses_quirks_line_height: bool,
     pub(crate) root_includes_used_font_metrics: bool,
+    /// Whether relative inline insets can use the accepted content height.
+    pub(crate) relative_height_is_definite: bool,
     /// Direct structural parent of each shaped style. Including this identity
     /// in style deduplication prevents glyph runs from crossing a box-state
     /// boundary even when their paint/font properties are otherwise equal.
@@ -2815,6 +2817,7 @@ impl InlineBuildInput {
             root_style: self.root_style,
             measurement_layout: Some(layout),
             laid_out: None,
+            relative_height_is_definite: false,
             line_clamp,
             content_widths: InlineContentWidthsMemo::default(),
             text_spans: self.spans,
@@ -4117,6 +4120,7 @@ mod tests {
             root_style: root,
             measurement_layout: Some(layout.clone()),
             laid_out: None,
+            relative_height_is_definite: false,
             line_clamp: None,
             content_widths: InlineContentWidthsMemo::default(),
             text_spans: Vec::new(),
@@ -4235,6 +4239,7 @@ mod tests {
                     root_style: root,
                     measurement_layout: None,
                     laid_out: None,
+                    relative_height_is_definite: false,
                     line_clamp: None,
                     content_widths: InlineContentWidthsMemo::default(),
                     text_spans: Vec::new(),

@@ -388,11 +388,17 @@ impl OverflowProjection {
                 .bounding_rect()
         } else {
             let relative = if child_box.style.position() == crate::LayoutPosition::Relative {
+                let relative_height_is_definite = child_box
+                    .inline_context_owner
+                    .filter(|&owner| owner == world.boxes.id_at(parent_index))
+                    .and(parent_box.inline_layout.as_ref())
+                    .is_none_or(|context| context.relative_height_is_definite);
+                let content_box = self.geometries[parent_index].content_box;
                 crate::inline::relative_atomic_inset_offset(
                     child_box.style.numeric().inset(),
                     taffy::Size {
-                        width: self.geometries[parent_index].content_box.width,
-                        height: self.geometries[parent_index].content_box.height,
+                        width: Some(content_box.width),
+                        height: relative_height_is_definite.then_some(content_box.height),
                     },
                     parent_box.style.direction(),
                 )

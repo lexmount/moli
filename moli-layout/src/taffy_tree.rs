@@ -41,7 +41,6 @@ mod quirks;
 pub(crate) mod relayout_scope;
 use measurement::FullMeasurementTree;
 pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
-pub(crate) use quirks::QuirksPercentageHeight;
 
 /// Prepared numeric relationships indexed by the current construction boxes.
 #[derive(Debug)]
@@ -425,8 +424,8 @@ where
                     relative_atomic_inset_offset(
                         child_box.style.numeric().inset(),
                         Size {
-                            width: content_right - content_left,
-                            height: content_bottom - content_top,
+                            width: Some(content_right - content_left),
+                            height: Some(content_bottom - content_top),
                         },
                         direction,
                     )
@@ -1890,12 +1889,16 @@ where
     ) -> Option<f32> {
         match self.table_cell_percentage_height {
             Some((cell, false)) if cell.to_taffy() == node_id => None,
-            _ => height.or_else(|| {
-                self.quirks_percentage_height
-                    .filter(|context| context.owner == node_id)
-                    .map(|context| context.border_box)
-            }),
+            _ => height,
         }
+    }
+
+    fn get_inherited_block_percentage_resolution_height(
+        &self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+    ) -> Option<f32> {
+        self.quirks_percentage_height_for_children(node_id, inputs)
     }
 
     fn block_alignment_includes_floats(&self, node_id: NodeId) -> bool {
@@ -2137,11 +2140,8 @@ where
         {
             self.uncached_layout_calls += 1;
         }
-        let previous_quirks_height = self.quirks_percentage_height;
-        self.quirks_percentage_height = self.quirks_percentage_height_for_children(node_id, inputs);
         let mut output =
             self.compute_child_layout_for_box(node_id, inputs, block_context, measured_sizes);
-        self.quirks_percentage_height = previous_quirks_height;
         if inputs.run_mode == RunMode::PerformLayout {
             self.layout_out_of_flow_children(node_id, &mut output);
         }
@@ -2543,14 +2543,23 @@ where
             let content_box_height =
                 (output.size.height - padding.top - padding.bottom - border.top - border.bottom)
                     .max(0.0);
-            let content_box_size = Size {
-                width: (output.size.width
-                    - padding.left
-                    - padding.right
-                    - border.left
-                    - border.right)
-                    .max(0.0),
-                height: content_box_height,
+            let relative_height_is_definite = !writing_mode.is_horizontal()
+                || if inputs.known_dimensions.height.is_some() {
+                    inputs.known_dimensions_are_definite.height
+                } else {
+                    inputs.sizing_mode == SizingMode::InherentSize
+                        && style
+                            .size()
+                            .height
+                            .maybe_resolve(inputs.parent_size.height, resolve_stylo_calc_value)
+                            .is_some()
+                };
+            let containing_block_size = Size {
+                width: Some(
+                    (output.size.width - padding.left - padding.right - border.left - border.right)
+                        .max(0.0),
+                ),
+                height: relative_height_is_definite.then_some(content_box_height),
             };
             let block_offset = single_subject_block_alignment_offset(
                 Some(style.align_content()),
@@ -2595,10 +2604,11 @@ where
                         x: padding.left + border.left,
                         y: padding.top + border.top,
                     },
-                    content_box_size,
+                    containing_block_size,
                     self.boxes[id].style.direction(),
                 );
                 inline_context.fragments = fragments;
+                inline_context.relative_height_is_definite = relative_height_is_definite;
                 inline_context.line_placements = measurement
                     .line_placements
                     .take()
@@ -2682,14 +2692,11 @@ where
                 && !inputs.known_dimensions_are_definite.height)
         {
             child_inputs.parent_size.height = None;
-        } else if let Some(context) = self
-            .quirks_percentage_height
-            .filter(|context| context.owner == owner.to_taffy())
-        {
+        } else {
             child_inputs.parent_size.height = child_inputs
                 .parent_size
                 .height
-                .or(Some(context.content_box));
+                .or_else(|| self.quirks_percentage_height_for_children(owner.to_taffy(), inputs));
         }
         // A float's max-content contribution is measured independently from
         // the finite line slot it will eventually occupy. Final fit-content
@@ -3282,7 +3289,7 @@ where
         layout: &parley::Layout<crate::stylo_to_parley::TextBrush>,
         measurement: &InlineMeasurement,
         content_offset: Point<f32>,
-        containing_block_size: Size<f32>,
+        containing_block_size: Size<Option<f32>>,
         container_direction: InlineDirection,
     ) {
         for floated in &measurement.floats {
@@ -3315,21 +3322,20 @@ where
                 if object.role == InlineObjectRole::OutOfFlow {
                     let style = &self.boxes[object.box_id].style;
                     let inline_level = style.hypothetical_display_is_inline_level();
-                    let block_offset = if !inline_level
-                        && style.numeric().inset().top.is_auto()
+                    let block_offset = if style.numeric().inset().top.is_auto()
                         && style.numeric().inset().bottom.is_auto()
                         && let Some(placement) = line_placement
                     {
-                        let has_preceding_content =
-                            placement.first_in_flow_item_index.is_some_and(|index| {
+                        let has_preceding_content = !inline_level
+                            && placement.first_in_flow_item_index.is_some_and(|index| {
                                 if rtl {
                                     index > item_index
                                 } else {
                                     index < item_index
                                 }
                             });
-                        // A hypothetical block starts at the line's block-start,
-                        // or after the line when in-flow content precedes it.
+                        // Inline placeholders use the line's block-start.
+                        // Hypothetical blocks follow any preceding line content.
                         placement.rect.y
                             + if has_preceding_content {
                                 placement.rect.height
@@ -3546,6 +3552,7 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
         root_style,
         measurement_layout: Some(parley::Layout::default()),
         laid_out: None,
+        relative_height_is_definite: false,
         line_clamp: None,
         content_widths: InlineContentWidthsMemo::default(),
         text_spans: Vec::new(),
