@@ -6,7 +6,7 @@ use crate::native_bridge::document::{
 };
 use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
 use crate::native_bridge::{encode_tag_name_ns_query, set_wrapped_handle_or_null_for_receiver};
-use crate::util::v8_string_from_utf16_units;
+use crate::util::{v8_string_from_dom_string_value, v8_string_from_utf16_units};
 use moli_dom::forms::{
     MeterElementValues, ProgressElementValues, meter_element_values, progress_element_values,
 };
@@ -514,7 +514,10 @@ pub(in crate::native_bridge) fn output_value_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = unsafe { &*runtime_ptr }.text_content_utf16_units(handle);
+    let host = unsafe { &*runtime_ptr }.dom_host();
+    let value = host
+        .node(handle)
+        .map_or_else(Vec::new, |node| node.text_content_utf16_units(host.dom()));
     match v8_string_from_utf16_units(scope, &value) {
         Some(value) => rv.set(value.into()),
         None => rv.set_empty_string(),
@@ -522,13 +525,14 @@ pub(in crate::native_bridge) fn output_value_getter_function<'s>(
 }
 
 pub(super) fn output_default_value(runtime: &PageScriptHost, handle: DomHandle) -> DomStringValue {
-    runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
+    let host = runtime.dom_host();
+    let Some(node) = host.node(handle) else {
+        return DomStringValue::default();
+    };
+    node.as_element()
         .and_then(Element::output_default_value)
         .cloned()
-        .unwrap_or_else(|| DomStringValue::from_utf16(&runtime.text_content_utf16_units(handle)))
+        .unwrap_or_else(|| DomStringValue::from_utf16(&node.text_content_utf16_units(host.dom())))
 }
 
 pub(in crate::native_bridge) fn output_value_setter_function<'s>(
@@ -542,7 +546,13 @@ pub(in crate::native_bridge) fn output_value_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) = output_string_argument(scope, args.get(0), "value") else {
+    let Some(value) = form_dom_string_property_utf16_value(
+        scope,
+        args.get(0),
+        "HTMLOutputElement",
+        "value",
+        false,
+    ) else {
         return;
     };
     let default_value = output_default_value(unsafe { &*runtime_ptr }, handle);
@@ -565,7 +575,7 @@ pub(in crate::native_bridge) fn output_default_value_getter_function<'s>(
         return;
     };
     let value = output_default_value(unsafe { &*runtime_ptr }, handle);
-    match v8_string_from_utf16_units(scope, &value.utf16_units()) {
+    match v8_string_from_dom_string_value(scope, &value) {
         Some(value) => rv.set(value.into()),
         None => rv.set_empty_string(),
     }
@@ -582,7 +592,13 @@ pub(in crate::native_bridge) fn output_default_value_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) = output_string_argument(scope, args.get(0), "defaultValue") else {
+    let Some(value) = form_dom_string_property_utf16_value(
+        scope,
+        args.get(0),
+        "HTMLOutputElement",
+        "defaultValue",
+        false,
+    ) else {
         return;
     };
     let value_mode = unsafe { &*runtime_ptr }
@@ -599,24 +615,6 @@ pub(in crate::native_bridge) fn output_default_value_setter_function<'s>(
         let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     }
     rv.set_undefined();
-}
-
-fn output_string_argument<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-    member: &'static str,
-) -> Option<DomStringValue> {
-    match webidl::convert::<webidl::DomString16>(
-        scope,
-        value,
-        webidl::Context::member("HTMLOutputElement", member),
-    ) {
-        Ok(value) => Some(DomStringValue::from_utf16(&value.0)),
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            None
-        }
-    }
 }
 
 fn legend_fieldset_ancestor(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
