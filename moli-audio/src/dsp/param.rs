@@ -34,6 +34,65 @@ impl Segment {
     }
 }
 
+fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec<Segment> {
+    let initial_segment = Segment {
+        start: 0.0,
+        curve: Curve::Constant(f64::from(value)),
+    };
+    let mut current = initial_segment;
+    let mut segments = Vec::with_capacity(events.len() + 1);
+    for (index, event) in events.iter().enumerate() {
+        let frame = event.time * rate;
+        let value = f64::from(event.value);
+        if frame > current.start {
+            if let AutomationKind::LinearRamp { initial_value } = event.kind {
+                // A ramp without a predecessor starts with the value at
+                // scheduling time. Each offline timeline begins at time zero.
+                let from = if index == 0 {
+                    initial_value
+                } else {
+                    current.value_at(current.start)
+                };
+                current.curve = Curve::Linear {
+                    from,
+                    to: value,
+                    end: frame,
+                };
+            }
+            segments.push(current);
+        }
+        current = Segment {
+            start: frame,
+            curve: Curve::Constant(value),
+        };
+    }
+    segments.push(current);
+    segments
+}
+
+pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64) {
+    events.sort_by(|first, second| first.time.total_cmp(&second.time));
+    let keep = events.partition_point(|event| event.time <= time);
+    let hold = events.get(keep).and_then(|next| match next.kind {
+        AutomationKind::SetValue => None,
+        kind @ AutomationKind::LinearRamp { .. } => {
+            let original = automation_segments(value, events, 1.0);
+            let held_value = original
+                .iter()
+                .rfind(|segment| segment.start <= time)
+                .expect("AudioParam timeline starts at zero")
+                .value_at(time);
+            Some(AutomationEvent {
+                time,
+                value: held_value as f32,
+                kind,
+            })
+        }
+    });
+    events.truncate(keep);
+    events.extend(hold);
+}
+
 pub struct Param {
     value: f32,
     current_value: f32,
@@ -66,43 +125,15 @@ impl Param {
     ) -> Self {
         // Keep the insertion order of events scheduled for the same time.
         events.sort_by(|a, b| a.time.partial_cmp(&b.time).expect("finite automation time"));
-        let initial_segment = Segment {
-            start: 0.0,
-            curve: Curve::Constant(f64::from(value)),
-        };
-        let mut current = initial_segment;
-        let mut segments = Vec::with_capacity(events.len() + 1);
-        for (index, event) in events.into_iter().enumerate() {
-            let frame = event.time * rate;
-            let value = f64::from(event.value);
-            if frame > current.start {
-                if let AutomationKind::LinearRamp { initial_value } = event.kind {
-                    // A ramp without a predecessor starts with the value at
-                    // scheduling time. Each offline timeline begins at time zero.
-                    let from = if index == 0 {
-                        initial_value
-                    } else {
-                        current.value_at(current.start)
-                    };
-                    current.curve = Curve::Linear {
-                        from,
-                        to: value,
-                        end: frame,
-                    };
-                }
-                segments.push(current);
-            }
-            current = Segment {
-                start: frame,
-                curve: Curve::Constant(value),
-            };
-        }
-        segments.push(current);
+        let segments = automation_segments(value, &events, rate);
         Self {
             value,
             current_value: value,
             frame: 0,
-            segment: initial_segment,
+            segment: Segment {
+                start: 0.0,
+                curve: Curve::Constant(f64::from(value)),
+            },
             segments: segments.into_iter().peekable(),
             limits,
             k_rate,
