@@ -355,7 +355,7 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
     use moli_file_api::{BlobData, BlobReadCompletion, BlobSource};
     use moli_indexeddb::{
         DatabaseHandle, IndexedDbExternalObject, IndexedDbName, IndexedDbValue,
-        TransactionRequestLease,
+        TransactionDurability, TransactionRequestLease,
         sqlite::{Query, StoreId},
     };
     use moli_storage_service::{OpfsError, OpfsPath, StorageService, storage_bucket_quota_owner};
@@ -375,6 +375,7 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
             Command::Begin {
                 transaction: TX,
                 mode,
+                durability: TransactionDurability::Relaxed,
                 stores: BTreeSet::from([store]),
                 version: None,
                 admission: Some(lease.handle().clone()),

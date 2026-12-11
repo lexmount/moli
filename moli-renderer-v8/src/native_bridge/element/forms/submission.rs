@@ -548,13 +548,12 @@ pub(in crate::native_bridge) fn reset_form_default_action(
                         );
                     }
                     FormResetPlan::Output { handle, value } => {
-                        did_change |= runtime
-                            .set_text_content_appending_to_current_reaction_queue(
-                                scope,
-                                runtime_ptr,
-                                handle,
-                                value,
-                            );
+                        did_change |= runtime.set_text_content_appending_to_current_reaction_queue(
+                            scope,
+                            runtime_ptr,
+                            handle,
+                            value,
+                        );
                         did_change |= runtime
                             .dom_host_mut()
                             .set_output_default_value_state(handle, None);
