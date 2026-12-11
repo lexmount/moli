@@ -2273,6 +2273,8 @@ mod credential_interface_exposure_interfaces;
 mod credential_interfaces;
 mod credential_signals;
 mod media_streams;
+#[cfg(feature = "devtools")]
+mod mouse_click_pointer_events;
 mod mouse_layer_coordinates;
 #[cfg(feature = "devtools")]
 mod user_activation;

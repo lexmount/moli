@@ -1,7 +1,8 @@
 use super::*;
 use crate::runtime::RendererPointerEventProperties;
 use moli_webapi::events::subclasses::{
-    construct_native_drag_event, construct_native_pointer_event, construct_native_wheel_event,
+    construct_native_drag_event, construct_native_mouse_event, construct_native_pointer_event,
+    construct_native_wheel_event,
 };
 
 pub(crate) fn construct_mouse_event_with_modifiers<'s>(
@@ -215,6 +216,33 @@ pub(crate) fn construct_mouse_event_for_target<'s>(
     let context = crate::native_bridge::node_relevant_context(scope, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     construct_mouse_event_with_modifiers(scope, event_type, coordinates, button, buttons, modifiers)
+}
+
+pub(crate) fn construct_mouse_pointer_click_for_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+    event_type: &str,
+    coordinates: InputEventCoordinates,
+    detail: i32,
+    button: i32,
+    buttons: i32,
+    modifiers: u8,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let target = unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .wrap_handle(scope, runtime_ptr, target)?;
+    let context = crate::native_bridge::node_relevant_context(scope, target)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    construct_mouse_pointer_click(
+        scope,
+        event_type,
+        coordinates,
+        detail,
+        button,
+        buttons,
+        modifiers,
+    )
 }
 
 pub(crate) fn construct_mouse_event_with_related_target_for_target<'s>(
