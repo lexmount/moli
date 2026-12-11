@@ -10,7 +10,7 @@ mod param;
 mod render;
 mod wave_shaper;
 
-pub use biquad::{BiquadFilterType, BiquadFrequencyResponse};
+pub use biquad::{Biquad, BiquadFilterType, BiquadFrequencyResponse};
 pub use compressor::Compressor;
 pub use fft::spectrum;
 pub use iir::{

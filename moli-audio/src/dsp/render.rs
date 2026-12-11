@@ -26,6 +26,7 @@ pub enum Processor {
     Oscillator(Box<Oscillator>),
     Compressor(Box<Compressor>),
     Iir(Box<super::IirFilter>),
+    Biquad(Box<super::Biquad>),
     Analyser,
     StereoPanner(Box<super::Param>),
     Destination,
@@ -43,6 +44,7 @@ pub enum Observation {
     Waveform(Vec<f32>),
     Gain(f32),
     OscillatorParameters([f32; 2]),
+    BiquadParameters([f32; 4]),
     StereoPan(f32),
     Compressor {
         reduction: f64,
@@ -208,6 +210,12 @@ pub fn render(
                     }
                 }
                 Processor::Iir(filter) => filter.render(block_length, buffer),
+                Processor::Biquad(filter) => {
+                    if quantum_offset == 0 {
+                        filter.begin_quantum(start);
+                    }
+                    filter.render(start, end, rate, buffer);
+                }
                 _ => {}
             }
         }
@@ -229,6 +237,9 @@ pub fn render(
                 id,
                 Observation::OscillatorParameters(oscillator.parameter_values()),
             )),
+            Processor::Biquad(filter) if active[id] => {
+                Some((id, Observation::BiquadParameters(filter.parameter_values())))
+            }
             Processor::StereoPanner(pan) if active[id] => {
                 Some((id, Observation::StereoPan(pan.current_value())))
             }
@@ -327,6 +338,11 @@ fn prepare(
             Processor::Oscillator(oscillator) => {
                 waveforms[oscillator.waveform() as usize] = true;
                 0
+            }
+            Processor::Biquad(_) => {
+                // Charge per-frame coefficient changes and per-channel filtering.
+                work_per_frame = work_per_frame.saturating_add(32 + 10 * output);
+                super::Biquad::storage_samples(output)
             }
             Processor::Iir(filter) => {
                 work_per_frame = work_per_frame.saturating_add(output * filter.work_per_channel());

@@ -510,6 +510,10 @@ pub fn render_offline<'s>(
                 let parameters = oscillator::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
             }
+            dsp::Observation::BiquadParameters(values) => {
+                let parameters = biquad::render_parameters(scope, node);
+                stage_parameters(scope, &mut observations, parameters, values);
+            }
             dsp::Observation::StereoPan(value) => {
                 let pan = param_nodes::stereo_pan_parameter(scope, node);
                 stage_parameters(scope, &mut observations, [pan], [value]);
@@ -551,6 +555,9 @@ fn processor<'s>(
         return dsp::Processor::Unsupported {
             generates_signal: false,
         };
+    }
+    if web_api_interfaces::BiquadFilterNode::is_instance(scope, node) {
+        return dsp::Processor::Biquad(Box::new(biquad::render_biquad(scope, node, rate)));
     }
     if web_api_interfaces::IIRFilterNode::is_instance(scope, node) {
         return dsp::Processor::Iir(Box::new(iir::render_filter(scope, node)));

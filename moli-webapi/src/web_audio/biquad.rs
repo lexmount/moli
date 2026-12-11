@@ -264,6 +264,27 @@ fn param_value<'s>(
     audio_param::intrinsic_value(scope, param)
 }
 
+pub(super) fn render_parameters<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> [v8::Local<'s, v8::Object>; 4] {
+    [FREQUENCY, DETUNE, Q, GAIN]
+        .map(|slot| web_audio_object_slot(scope, node, slot).expect("BiquadFilterNode AudioParam"))
+}
+
+pub(super) fn render_biquad<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    rate: f64,
+) -> dsp::Biquad {
+    let token = get_private_value(scope, node, TYPE).expect("BiquadFilterNode type");
+    let kind =
+        Kind::parse_token(&token.to_rust_string_lossy(scope)).expect("BiquadFilterNode type token");
+    let parameters = render_parameters(scope, node)
+        .map(|parameter| audio_param::render_value(scope, parameter, rate));
+    dsp::Biquad::new(kind.0, parameters)
+}
+
 fn get_frequency_response<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
