@@ -23,6 +23,7 @@ pub struct Channels {
 pub enum Processor {
     Silent,
     Gain(Box<Param>),
+    BufferSource(Box<super::BufferSource>),
     Oscillator(Box<Oscillator>),
     Compressor(Box<Compressor>),
     Iir(Box<super::IirFilter>),
@@ -43,6 +44,10 @@ pub struct Node {
 pub enum Observation {
     Waveform(Vec<f32>),
     Gain(f32),
+    BufferSource {
+        parameters: [f32; 2],
+        ended: Option<usize>,
+    },
     OscillatorParameters([f32; 2]),
     BiquadParameters([f32; 4]),
     StereoPan(f32),
@@ -168,6 +173,12 @@ pub fn render(
                     }
                     apply_gain(gain, start, end, buffer);
                 }
+                Processor::BufferSource(source) => {
+                    if quantum_offset == 0 {
+                        source.begin_quantum(start, start + frames.quantum);
+                    }
+                    source.render(start, block_length, buffer);
+                }
                 Processor::Oscillator(oscillator) => {
                     if quantum_offset == 0 {
                         oscillator.begin_quantum(start);
@@ -230,6 +241,13 @@ pub fn render(
             Processor::Analyser if !samples.is_empty() => {
                 Some((id, Observation::Waveform(samples)))
             }
+            Processor::BufferSource(source) => Some((
+                id,
+                Observation::BufferSource {
+                    parameters: source.parameter_values(),
+                    ended: source.ended_at(frames.output),
+                },
+            )),
             Processor::Gain(gain) if active[id] => {
                 Some((id, Observation::Gain(gain.current_value())))
             }
@@ -292,6 +310,7 @@ fn prepare(
             .max()
             .unwrap_or(1);
         let input = match node.processor {
+            Processor::BufferSource(ref source) => source.channel_count(),
             Processor::Oscillator(_) | Processor::Silent => 1,
             _ => match node.channels.mode {
                 ChannelMode::Max => input_width,
@@ -314,6 +333,7 @@ fn prepare(
         node.inputs.retain(|&input| active[input]);
         active[id] = match node.processor {
             Processor::Oscillator(_) => true,
+            Processor::BufferSource(ref source) => source.generates_signal(),
             Processor::Silent | Processor::Unsupported { .. } => false,
             Processor::WaveShaper(ref shaper) => {
                 shaper.generates_signal() || !node.inputs.is_empty()
@@ -329,6 +349,10 @@ fn prepare(
         }
         let retained = match &node.processor {
             Processor::Analyser => processing_length.min(MAX_FFT_SIZE),
+            Processor::BufferSource(source) => {
+                work_per_frame = work_per_frame.saturating_add(5 * output);
+                source.sample_count()
+            }
             Processor::WaveShaper(shaper) => {
                 work_per_frame =
                     work_per_frame.saturating_add(shaper.work_per_channel().saturating_mul(output));
@@ -397,6 +421,7 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
         }
         match node.processor {
             Processor::Oscillator(_) => signals.push(id),
+            Processor::BufferSource(ref source) if source.generates_signal() => signals.push(id),
             Processor::Unsupported {
                 generates_signal: true,
             } => return Err(RenderError::Unsupported),

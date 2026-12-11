@@ -62,6 +62,7 @@ const AUDIO_WORKLET_CALLBACK_MODULE_SLOT: &str = "__moliAudioWorkletCallbackModu
 const OFFLINE_AUDIO_COMPLETE_CONTEXT_SLOT: &str = "__moliOfflineAudioCompleteContext";
 const OFFLINE_AUDIO_COMPLETE_BUFFER_SLOT: &str = "__moliOfflineAudioCompleteBuffer";
 const OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT: &str = "__moliOfflineAudioCompleteObservations";
+const OFFLINE_AUDIO_COMPLETE_ENDED_SOURCES_SLOT: &str = "__moliOfflineAudioCompleteEndedSources";
 const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
 
 #[derive(WebApiObject)]
@@ -178,6 +179,8 @@ struct OfflineAudioCompletePayloadDeclaration<'scope> {
     rendered_buffer: v8::Local<'scope, v8::Object>,
     #[webapi(slot = OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT)]
     observations: v8::Local<'scope, v8::Array>,
+    #[webapi(slot = OFFLINE_AUDIO_COMPLETE_ENDED_SOURCES_SLOT)]
+    ended_sources: v8::Local<'scope, v8::Array>,
 }
 
 // Captured from the Chromium-on-Linux baseline we use for Zhihu probe parity.
@@ -1066,6 +1069,7 @@ fn offline_audio_context_start_rendering_callback<'s>(
         context,
         rendered_buffer,
         rendered.observations,
+        rendered.ended_sources,
     )
     .bind(scope)
     .expect("OfflineAudio complete payload declaration should bind");
@@ -1110,6 +1114,31 @@ fn offline_audio_context_complete_microtask_callback<'s>(
         web_audio_array_slot(scope, payload, OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT)
     {
         graph::publish_offline_observations(scope, observations);
+    }
+    if let Some(sources) =
+        web_audio_array_slot(scope, payload, OFFLINE_AUDIO_COMPLETE_ENDED_SOURCES_SLOT)
+    {
+        for index in 0..sources.length() {
+            let Some(source) = sources
+                .get_index(scope, index)
+                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            else {
+                continue;
+            };
+            let Some(source_realm) = source.get_creation_context(scope) else {
+                continue;
+            };
+            let event_scope = &mut v8::ContextScope::new(scope, source_realm);
+            if let Some(event) = crate::native_bridge::element::construct_simple_event(
+                event_scope,
+                "ended",
+                false,
+                false,
+                false,
+            ) {
+                let _ = dispatch_simple_event_target_event(event_scope, source, "ended", event);
+            }
+        }
     }
     let Some(event) = events::audio::new_offline_audio_completion_event(scope, rendered_buffer)
     else {

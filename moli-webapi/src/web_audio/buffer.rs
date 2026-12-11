@@ -367,6 +367,36 @@ pub fn acquire<'s>(
     result
 }
 
+pub(super) fn render_channels<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    acquired: v8::Local<'s, v8::Array>,
+    remaining_samples: &mut usize,
+) -> Result<Vec<Vec<f32>>, dsp::RenderError> {
+    let mut samples = Vec::with_capacity(acquired.length() as usize);
+    for index in 0..acquired.length() {
+        let channel = acquired
+            .get_index(scope, index)
+            .and_then(|value| v8::Local::<v8::ArrayBuffer>::try_from(value).ok())
+            .expect("Acquired AudioBuffer channel");
+        let store = channel.get_backing_store();
+        let (bytes, _) = store.as_chunks::<{ size_of::<f32>() }>();
+        *remaining_samples = remaining_samples
+            .checked_sub(bytes.len())
+            .ok_or(dsp::RenderError::Capacity)?;
+        let mut channel = Vec::new();
+        channel
+            .try_reserve_exact(bytes.len())
+            .map_err(|_| dsp::RenderError::Capacity)?;
+        channel.extend(
+            bytes
+                .iter()
+                .map(|sample| f32::from_ne_bytes(std::array::from_fn(|i| sample[i].get()))),
+        );
+        samples.push(channel);
+    }
+    Ok(samples)
+}
+
 fn valid_channel<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     buffer: v8::Local<'s, v8::Object>,
