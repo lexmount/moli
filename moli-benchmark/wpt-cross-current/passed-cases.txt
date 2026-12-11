@@ -4017,6 +4017,7 @@ css/cssom-view/parsing/scroll-behavior-valid.html
 css/cssom-view/position-sticky-root-scroller-with-scroll-behavior.html
 css/cssom-view/pt-to-px-width.html
 css/cssom-view/range-bounding-client-rect-with-display-contents.html
+css/cssom-view/screen-detached-frame.html
 css/cssom-view/screenLeftTop.html
 css/cssom-view/scroll-back-to-initial-position.html
 css/cssom-view/scroll-behavior-smooth-after-hiding-iframe.html

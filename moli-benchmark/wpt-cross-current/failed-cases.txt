@@ -1980,7 +1980,6 @@ css/cssom-view/range-client-rects-surrogate-indexing.html
 css/cssom-view/resize-event-on-initial-layout-001.html
 css/cssom-view/resize-event-on-initial-layout-002.html
 css/cssom-view/resizeTo-negative.html
-css/cssom-view/screen-detached-frame.html
 css/cssom-view/scroll-behavior-default-css.html
 css/cssom-view/scroll-behavior-element.html
 css/cssom-view/scroll-behavior-main-frame-root.html

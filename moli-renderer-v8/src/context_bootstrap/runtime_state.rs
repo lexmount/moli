@@ -736,7 +736,21 @@ fn window_surface_slot_getter<'s>(
         return;
     };
     let receiver = callback_this_object(scope, &args);
-    if let Some(value) = detached_fallback {
+    if let Some(mut value) = detached_fallback {
+        if slot == WINDOW_SCREEN_SLOT && value.is_undefined() {
+            match super::navigator_runtime::build_window_screen(scope) {
+                Ok(screen) => {
+                    value = screen.into();
+                    let data = v8::Local::<v8::Array>::try_from(args.data())
+                        .expect("detached Window fallback is backed by callback data");
+                    set_window_surface_detached_fallback(scope, data, slot, value);
+                }
+                Err(error) => {
+                    throw_error(scope, &format!("Failed to materialize Screen: {error}"));
+                    return;
+                }
+            }
+        }
         rv.set(value);
         return;
     }
@@ -1080,6 +1094,15 @@ pub(super) fn update_window_surface_detached_fallback<'s>(
         .and_then(|registry| registry.get_index(scope, index as u32))
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .unwrap_or_else(|| panic!("missing Window callback data for `{slot}`"));
+    set_window_surface_detached_fallback(scope, data, slot, value);
+}
+
+fn set_window_surface_detached_fallback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    data: v8::Local<'s, v8::Array>,
+    slot: &'static str,
+    value: v8::Local<'s, v8::Value>,
+) {
     assert_eq!(
         data.set_index(scope, 2, value),
         Some(true),
