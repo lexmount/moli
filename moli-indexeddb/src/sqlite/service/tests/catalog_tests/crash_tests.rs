@@ -32,7 +32,7 @@ fn crash_child(root: PathBuf, case: &str) {
     let service = Service::on_disk(root, config()).unwrap();
     report_progress("catalog opened");
     if let Some(boundary) = preparation_boundary(case) {
-        service.catalog.as_ref().unwrap().interrupt_at(boundary);
+        service.catalog_for_test().interrupt_at(boundary);
     }
     let (sender, receiver) = mpsc::channel();
     let client = service
@@ -115,7 +115,7 @@ fn crash_child(root: PathBuf, case: &str) {
                     _ => None,
                 };
                 if let Some(boundary) = boundary {
-                    service.catalog.as_ref().unwrap().interrupt_at(boundary);
+                    service.catalog_for_test().interrupt_at(boundary);
                 }
                 assert_eq!(
                     execute(&client, Command::DeleteDatabase).is_err(),

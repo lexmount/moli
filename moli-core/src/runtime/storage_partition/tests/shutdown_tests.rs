@@ -329,19 +329,28 @@ fn temporary_cookie_and_local_storage_clients_do_not_retain_or_recreate_files() 
 }
 
 #[test]
-fn default_profile_rejects_corrupt_sql_without_reading_or_replacing_legacy_data() {
+fn first_indexed_db_use_rejects_corrupt_sql_without_replacing_legacy_data() {
     let root = TempProfileDir::new("sql-corruption");
     let partition = StoragePartitionState::open(Some(&root.path)).unwrap();
     let paths = moli_browser_profile::BrowserProfilePaths::new(&root.path);
     let legacy = paths.partition_root.join("indexeddb");
     fs::write(&legacy, b"legacy IDB must remain untouched").unwrap();
     drop(partition);
+    fs::create_dir_all(&paths.indexeddb_root).unwrap();
     fs::write(
         paths.indexeddb_root.join("format.json"),
         b"corrupt SQL marker",
     )
     .unwrap();
-    assert!(StoragePartitionState::open(Some(&root.path)).is_err());
+    let partition = StoragePartitionState::open(Some(&root.path)).unwrap();
+    assert!(
+        partition
+            .indexed_db_manager
+            .lock()
+            .origin_usage_bytes("owner")
+            .is_err()
+    );
+    drop(partition);
     assert_eq!(
         fs::read(&legacy).unwrap(),
         b"legacy IDB must remain untouched"

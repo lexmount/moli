@@ -510,7 +510,7 @@ async fn browser_version_five_profile_starts_sql_and_reopens_new_data_without_re
         let result = page
             .evaluate_runtime_expression_with_await_async(
                 r#"
-            new Promise((resolve,reject) => {
+            indexedDB.databases().then(databases => new Promise((resolve,reject) => {
                 let upgraded = false;
                 const request = indexedDB.open('sql-default',1);
                 request.onerror = () => reject(request.error);
@@ -525,9 +525,12 @@ async fn browser_version_five_profile_starts_sql_and_reopens_new_data_without_re
                     const get = tx.objectStore('records').get(1);
                     get.onsuccess = () => value = get.result;
                     tx.onabort = () => reject(tx.error);
-                    tx.oncomplete = () => { db.close(); resolve({value,upgraded}); };
+                    tx.oncomplete = () => {
+                        db.close();
+                        resolve({value,upgraded,databases:databases.map(info => info.name)});
+                    };
                 };
-            }).then(value => JSON.stringify(value))
+            })).then(value => JSON.stringify(value))
         "#,
                 true,
             )
@@ -538,7 +541,11 @@ async fn browser_version_five_profile_starts_sql_and_reopens_new_data_without_re
                     .as_str()
                     .context("expected JSON from SQL profile probe")?
             )?,
-            serde_json::json!({"value":"kept","upgraded":!reopened})
+            serde_json::json!({
+                "value":"kept",
+                "upgraded":!reopened,
+                "databases": if reopened { vec!["sql-default"] } else { Vec::new() },
+            })
         );
         drop(page);
         drop(browser);

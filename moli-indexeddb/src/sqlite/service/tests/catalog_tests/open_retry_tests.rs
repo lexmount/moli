@@ -10,7 +10,7 @@ fn creation_io_errors_retry_the_same_generation_at_each_publication_boundary() {
         let directory = Directory::new();
         let root = directory.0.join("idb-lite");
         let mut service = Service::on_disk(root.clone(), config()).unwrap();
-        service.catalog.as_ref().unwrap().interrupt_at(boundary);
+        service.catalog_for_test().interrupt_at(boundary);
         let (sender, receiver) = mpsc::channel();
         let first = service
             .resolve(OWNER.to_vec(), "retry".into(), move |reply| {

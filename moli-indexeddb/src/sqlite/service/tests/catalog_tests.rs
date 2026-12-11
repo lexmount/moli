@@ -302,7 +302,7 @@ fn catalog_interrupted_preparation_is_recovered_before_any_database_is_published
         let directory = Directory::new();
         let root = directory.0.join("idb-lite");
         let mut service = Service::on_disk(root.clone(), config()).unwrap();
-        service.catalog.as_ref().unwrap().interrupt_at(boundary);
+        service.catalog_for_test().interrupt_at(boundary);
         let (sender, receiver) = mpsc::channel();
         let failed = service
             .resolve(OWNER.to_vec(), "new".into(), move |reply| {
@@ -433,7 +433,7 @@ fn catalog_uncertain_delete_never_recreates_in_process_and_restart_uses_live_tra
         let mut service = Service::on_disk(root.clone(), config()).unwrap();
         let old = resolve(&service, OWNER, "uncertain");
         seed(&old);
-        service.catalog.as_ref().unwrap().interrupt_at(boundary);
+        service.catalog_for_test().interrupt_at(boundary);
         assert!(execute(&old, Command::DeleteDatabase).is_err());
         assert!(!path(&old).parent().unwrap().exists());
         assert!(service.databases(OWNER).is_err());

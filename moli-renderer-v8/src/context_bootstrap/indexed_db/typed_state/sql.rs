@@ -520,25 +520,35 @@ pub(in crate::context_bootstrap::indexed_db) fn indexed_db_task_is_ready<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     task: v8::Local<'s, v8::Object>,
 ) -> bool {
-    if indexed_db_typed_task_kind(scope, task) == Some(IndexedDbTaskKind::FactoryRequest) {
-        let Some(id) = indexed_db_typed_task_id(scope, task) else {
-            return false;
-        };
-        let table = indexed_db_runtime_state_table_for_object(scope, task);
-        return super::factory::factory_task_is_ready(&table.borrow(), id);
-    }
-    if indexed_db_typed_task_kind(scope, task) != Some(IndexedDbTaskKind::SqlCompletion) {
+    let kind = indexed_db_typed_task_kind(scope, task);
+    if !matches!(
+        kind,
+        Some(
+            IndexedDbTaskKind::FactoryRequest
+                | IndexedDbTaskKind::SqlCompletion
+                | IndexedDbTaskKind::DatabasesSettle
+        )
+    ) {
         return true;
     }
     let Some(id) = indexed_db_typed_task_id(scope, task) else {
         return false;
     };
     let table = indexed_db_runtime_state_table_for_object(scope, task);
-    table
-        .borrow()
-        .sql_tasks
-        .get(&id)
-        .is_some_and(|task| task.completion.lock().is_some())
+    let table = table.borrow();
+    match kind {
+        Some(IndexedDbTaskKind::FactoryRequest) => {
+            super::factory::factory_task_is_ready(&table, id)
+        }
+        Some(IndexedDbTaskKind::DatabasesSettle) => {
+            indexed_db_databases_settle_task_is_ready(&table, id)
+        }
+        Some(IndexedDbTaskKind::SqlCompletion) => table
+            .sql_tasks
+            .get(&id)
+            .is_some_and(|task| task.completion.lock().is_some()),
+        _ => unreachable!("checked completion kind"),
+    }
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn flush_indexed_db_sql_task<'s>(

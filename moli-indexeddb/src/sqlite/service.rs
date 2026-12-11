@@ -294,7 +294,7 @@ pub struct ServiceClient {
     registry: Arc<Mutex<Registry>>,
     config: ServiceConfig,
     admissions: Arc<crate::TransactionRequestQueues<StoreId>>,
-    catalog: Option<Arc<catalog::DiskCatalog>>,
+    catalog: Option<Arc<catalog::CatalogRecovery>>,
     next_connection: Arc<AtomicU64>,
     connection_requests: Arc<crate::ConnectionRequestQueues>,
 }
@@ -355,6 +355,7 @@ impl ServiceClient {
         location: Location,
         completion: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<DatabaseClient, DispatchError> {
+        self.ready_catalog().map_err(DispatchError::Storage)?;
         let mut registry = self.registry.lock();
         if registry.closed {
             return Err(DispatchError::Closed);
@@ -478,7 +479,10 @@ impl ServiceClient {
             catalog,
             next_connection: self.next_connection.clone(),
         };
-        client.submit_metadata(completion)?;
+        // A recovered database already has a verified metadata snapshot.
+        if !initialized {
+            client.submit_metadata(completion)?;
+        }
         registry.entries.insert(key, client.clone());
         Ok(client)
     }

@@ -1,4 +1,10 @@
 use super::*;
+use crate::context_bootstrap::indexed_db::{
+    IndexedDbDatabasesSettlement, runtime::indexed_db_sql_completion_wake,
+    unregister_indexed_db_task,
+};
+use crate::util::RealmValueHandle;
+use moli_indexeddb::sqlite::service::ServiceClient;
 use moli_webapi_declare::ObjectLiteralDeclaration;
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_factory_databases_callback<'s>(
@@ -51,7 +57,48 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_factory_databases_callback<'
         return;
     }
 
-    let array = match database_info_array(scope, &storage_scope) {
+    let service = match super::factory_sql_service(scope) {
+        Ok(service) => service,
+        Err(error) => {
+            let error = request_error_object(scope, &error);
+            schedule_databases_promise_settlement(
+                scope,
+                owner,
+                Some(storage_scope),
+                resolver,
+                error,
+                true,
+            );
+            return;
+        }
+    };
+    if !service.catalog_recovered() {
+        let task = v8::Object::new(scope);
+        let storage_key = storage_scope.storage_key().to_owned();
+        let id = register_indexed_db_databases_settle_task(
+            scope,
+            task,
+            owner,
+            Some(storage_scope),
+            resolver,
+            IndexedDbDatabasesSettlement::AfterRecovery {
+                service: service.clone(),
+                storage_key,
+            },
+        );
+        let wake = indexed_db_sql_completion_wake(scope, owner, id);
+        if let Err(error) = service.request_catalog_recovery(move || {
+            wake();
+        }) {
+            unregister_indexed_db_task(scope, task);
+            let error = request_error_object(scope, &IndexedDbError::Resource(error.to_string()));
+            let _ = resolver.reject(scope, error);
+        } else {
+            enqueue_indexed_db_task(scope, task);
+        }
+        return;
+    }
+    let array = match database_info_array(scope, &service, storage_scope.storage_key()) {
         Ok(array) => array,
         Err(error) => {
             let error = request_error_object(scope, &error);
@@ -85,14 +132,15 @@ fn schedule_databases_promise_settlement<'s>(
     reject: bool,
 ) {
     let task = v8::Object::new(scope);
+    let settlement =
+        IndexedDbDatabasesSettlement::Ready(RealmValueHandle::new(scope, value), reject);
     register_indexed_db_databases_settle_task(
         scope,
         task,
         owner,
         storage_scope,
         resolver,
-        value,
-        reject,
+        settlement,
     );
     enqueue_indexed_db_task(scope, task);
 }
@@ -101,23 +149,39 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_databases_settle_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     task: v8::Local<'s, v8::Object>,
 ) {
-    let Some((resolver, value, reject)) = indexed_db_databases_settle_task_payload(scope, task)
-    else {
+    let Some((resolver, settlement)) = indexed_db_databases_settle_task_payload(scope, task) else {
         return;
     };
-    if reject {
-        let _ = resolver.reject(scope, value);
-    } else {
-        let _ = resolver.resolve(scope, value);
+    match settlement {
+        IndexedDbDatabasesSettlement::Ready(value, reject) => {
+            let value = value.to_local(scope);
+            if reject {
+                let _ = resolver.reject(scope, value);
+            } else {
+                let _ = resolver.resolve(scope, value);
+            }
+        }
+        IndexedDbDatabasesSettlement::AfterRecovery {
+            service,
+            storage_key,
+        } => match database_info_array(scope, &service, &storage_key) {
+            Ok(array) => {
+                let _ = resolver.resolve(scope, array.into());
+            }
+            Err(error) => {
+                let error = request_error_object(scope, &error);
+                let _ = resolver.reject(scope, error);
+            }
+        },
     }
 }
 
 fn database_info_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    storage_scope: &IndexedDbStorageScope,
+    service: &ServiceClient,
+    storage_key: &str,
 ) -> Result<v8::Local<'s, v8::Array>, IndexedDbError> {
-    let service = super::factory_sql_service(scope)?;
-    let snapshot = service.databases(storage_scope.storage_key().as_bytes())?;
+    let snapshot = service.databases(storage_key.as_bytes())?;
     Ok(info_array(
         scope,
         snapshot.iter().map(|info| (&info.name, info.version)),

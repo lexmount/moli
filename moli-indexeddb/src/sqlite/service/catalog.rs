@@ -2,7 +2,6 @@
 //! is no separately updated catalog database and no legacy JSON discovery.
 
 use super::*;
-use std::sync::mpsc;
 mod layout;
 #[cfg(test)]
 pub(super) use layout::Boundary;
@@ -10,6 +9,12 @@ pub(super) use layout::DiskCatalog;
 use layout::io_error;
 
 pub type CatalogSnapshot = Vec<Arc<DatabaseMetadata>>;
+
+pub(super) struct CatalogRecovery {
+    root: PathBuf,
+    fresh: bool,
+    ready: tokio::sync::OnceCell<Result<Arc<DiskCatalog>, IndexedDbError>>,
+}
 
 impl Registry {
     pub(super) fn reap_closed(&mut self) {
@@ -26,9 +31,11 @@ impl Service {
     /// V8 realm. Filesystem recovery can block here; every SQLite connection,
     /// including header inspection, still opens and closes on a SQL worker.
     pub fn on_disk(root: PathBuf, config: ServiceConfig) -> Result<Self, IndexedDbError> {
-        Self::with_owned_runtime(config)
-            .map_err(|error| IndexedDbError::Resource(error.to_string()))?
-            .recover(root)
+        let service = Self::with_owned_runtime(config)
+            .map_err(dispatch_error)?
+            .with_disk_catalog(root, false);
+        service.ensure_catalog()?;
+        Ok(service)
     }
 
     /// Recover this namespace on the partition's shared SQL executor.
@@ -37,40 +44,131 @@ impl Service {
         config: ServiceConfig,
         runtime: RuntimeHandle,
     ) -> Result<Self, IndexedDbError> {
-        Self::with_runtime(config, runtime)
-            .map_err(|error| IndexedDbError::Resource(error.to_string()))?
-            .recover(root)
+        let service = Self::deferred_on_disk(root, config, runtime, false)?;
+        service.ensure_catalog()?;
+        Ok(service)
     }
 
-    fn recover(mut self, root: PathBuf) -> Result<Self, IndexedDbError> {
-        let service = &mut self;
-        let options = service.config.connection;
-        let worker = service.client.runtime.clone();
-        let (catalog, headers) = service
-            .client
-            .runtime
-            .wait(async move {
-                worker
-                    .blocking(move || {
-                        let catalog = Arc::new(DiskCatalog::open(root)?);
-                        let mut headers = Vec::new();
-                        catalog.visit(|path, preparing| {
-                            if let Some(header) =
-                                inspect_header(path, preparing, options, &catalog)?
-                            {
-                                catalog.verify(&header.identity, &header.path)?;
-                                headers.push(header);
-                            }
-                            Ok(())
-                        })?;
-                        catalog.cleanup_trash();
-                        Ok::<_, IndexedDbError>((catalog, headers))
-                    })
-                    .await
-                    .map_err(|error| IndexedDbError::Io(error.to_string()))?
+    /// Partition construction publishes a handle before filesystem recovery.
+    /// The first factory task or native storage operation requests recovery.
+    pub fn deferred_on_disk(
+        root: PathBuf,
+        config: ServiceConfig,
+        runtime: RuntimeHandle,
+        fresh_partition: bool,
+    ) -> Result<Self, IndexedDbError> {
+        Ok(Self::with_runtime(config, runtime)
+            .map_err(dispatch_error)?
+            .with_disk_catalog(root, fresh_partition))
+    }
+
+    fn with_disk_catalog(mut self, root: PathBuf, fresh: bool) -> Self {
+        self.client.catalog = Some(Arc::new(CatalogRecovery {
+            root,
+            fresh,
+            ready: tokio::sync::OnceCell::new(),
+        }));
+        self
+    }
+}
+
+impl ServiceClient {
+    #[cfg(test)]
+    pub(super) fn catalog_for_test(&self) -> Arc<DiskCatalog> {
+        self.ready_catalog().unwrap().expect("disk catalog")
+    }
+
+    pub fn catalog_recovered(&self) -> bool {
+        self.catalog
+            .as_ref()
+            .is_none_or(|catalog| catalog.ready.initialized())
+    }
+
+    /// Wake the existing accepting-owner task after the shared catalog result
+    /// has been published, including when recovery reports corruption.
+    pub fn request_catalog_recovery(
+        &self,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> Result<(), DispatchError> {
+        if !self.catalog_recovered() {
+            let client = self.clone();
+            self.runtime.spawn(async move {
+                let _ = client.recover_catalog().await;
+                wake();
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn ready_catalog(&self) -> Result<Option<Arc<DiskCatalog>>, IndexedDbError> {
+        self.catalog
+            .as_ref()
+            .map(|catalog| {
+                catalog
+                    .ready
+                    .get()
+                    .ok_or_else(|| {
+                        IndexedDbError::InvalidState("IndexedDB catalog is recovering".into())
+                    })?
+                    .clone()
             })
+            .transpose()
+    }
+
+    pub(super) fn ensure_catalog(&self) -> Result<(), IndexedDbError> {
+        if self.catalog_recovered() {
+            return self.ready_catalog().map(|_| ());
+        }
+        let client = self.clone();
+        self.runtime
+            .wait(async move { client.recover_catalog().await })
+            .map_err(|error| IndexedDbError::Io(error.to_string()))?
+    }
+
+    async fn recover_catalog(&self) -> Result<(), IndexedDbError> {
+        let Some(recovery) = &self.catalog else {
+            return Ok(());
+        };
+        recovery
+            .ready
+            .get_or_init(|| self.read_catalog(recovery.root.clone(), recovery.fresh))
+            .await
+            .as_ref()
+            .map(|_| ())
+            .map_err(Clone::clone)
+    }
+
+    async fn read_catalog(
+        &self,
+        root: PathBuf,
+        fresh: bool,
+    ) -> Result<Arc<DiskCatalog>, IndexedDbError> {
+        let options = self.config.connection;
+        let (catalog, headers) = self
+            .runtime
+            .blocking(move || {
+                let catalog = Arc::new(DiskCatalog::open(root)?);
+                let mut headers = Vec::new();
+                if !fresh {
+                    catalog.visit(|path, preparing| {
+                        if let Some(header) = inspect_header(path, preparing, options, &catalog)? {
+                            catalog.verify(&header.identity, &header.path)?;
+                            headers.push(header);
+                        }
+                        Ok(())
+                    })?;
+                    catalog.cleanup_trash();
+                }
+                Ok::<_, IndexedDbError>((catalog, headers))
+            })
+            .await
             .map_err(|error| IndexedDbError::Io(error.to_string()))??;
-        service.client.catalog = Some(catalog.clone());
+        let mut registry = self.registry.lock();
+        if registry.closed {
+            return Err(IndexedDbError::InvalidState(
+                "IndexedDB service is closed".into(),
+            ));
+        }
         for Header {
             identity,
             path,
@@ -78,7 +176,6 @@ impl Service {
             schema_ids,
         } in headers
         {
-            let mut registry = service.registry.lock();
             if registry
                 .entries
                 .keys()
@@ -86,30 +183,21 @@ impl Service {
             {
                 return Err(corruption("multiple generations for one IndexedDB name"));
             }
-            let (sender, receiver) = mpsc::channel();
-            service
-                .register_client(
-                    &mut registry,
-                    (identity.owner_key, identity.name),
-                    identity.generation,
-                    Location::Disk {
-                        path,
-                        mode: OpenMode::Existing,
-                    },
-                    Some(catalog.clone()),
-                    Some((metadata, schema_ids)),
-                    move |reply| {
-                        let _ = sender.send(reply);
-                    },
-                )
-                .map_err(dispatch_error)?;
-            drop(registry);
-            receiver
-                .recv()
-                .map_err(|_| corruption("IndexedDB recovery owner stopped"))?
-                .result?;
+            self.register_client(
+                &mut registry,
+                (identity.owner_key, identity.name),
+                identity.generation,
+                Location::Disk {
+                    path,
+                    mode: OpenMode::Existing,
+                },
+                Some(catalog.clone()),
+                Some((metadata, schema_ids)),
+                |_| {},
+            )
+            .map_err(dispatch_error)?;
         }
-        Ok(self)
+        Ok(catalog)
     }
 }
 
@@ -131,6 +219,8 @@ impl ServiceClient {
         name: crate::IndexedDbName,
         completion: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<DatabaseClient, DispatchError> {
+        self.ensure_catalog().map_err(DispatchError::Storage)?;
+        let catalog = self.ready_catalog().map_err(DispatchError::Storage)?;
         if owner_key.is_empty() {
             return Err(DispatchError::Storage(IndexedDbError::Data(
                 "empty IndexedDB owner identity".into(),
@@ -173,7 +263,7 @@ impl ServiceClient {
                 key,
                 generation,
                 location,
-                self.catalog.clone(),
+                catalog,
                 None,
                 completion,
             );
@@ -181,7 +271,7 @@ impl ServiceClient {
         let mut generation = [0; 16];
         moli_crypto::fill_secure_random(&mut generation)
             .map_err(|error| DispatchError::Storage(IndexedDbError::Io(error.to_string())))?;
-        let location = match &self.catalog {
+        let location = match &catalog {
             Some(catalog) => Location::Disk {
                 path: catalog.path(&key.0, &key.1, generation),
                 mode: OpenMode::Create,
@@ -196,15 +286,16 @@ impl ServiceClient {
             key,
             generation,
             location,
-            self.catalog.clone(),
+            catalog,
             None,
             completion,
         )
     }
 
     /// Only committed, live databases are visible. Shared snapshots avoid
-    /// copying names or definitions. No filesystem or SQL access occurs here.
+    /// copying names or definitions. After recovery this reads only memory.
     pub fn databases(&self, owner_key: &[u8]) -> Result<CatalogSnapshot, IndexedDbError> {
+        self.ensure_catalog()?;
         let registry = self.registry.lock();
         if registry.closed {
             return Err(IndexedDbError::InvalidState(
@@ -239,6 +330,7 @@ impl ServiceClient {
         owner_key: &[u8],
         name: &crate::IndexedDbName,
     ) -> Result<Option<u64>, IndexedDbError> {
+        self.ensure_catalog()?;
         let registry = self.registry.lock();
         if registry.closed {
             return Err(IndexedDbError::InvalidState(
@@ -262,6 +354,7 @@ impl ServiceClient {
     /// and durably deleted generations contribute no usage; storage failures
     /// remain errors rather than looking like an empty owner.
     pub fn owner_usage_bytes(&self, owner_key: &[u8]) -> Result<u64, IndexedDbError> {
+        self.ensure_catalog()?;
         let registry = self.registry.lock();
         if registry.closed {
             return Err(IndexedDbError::InvalidState(

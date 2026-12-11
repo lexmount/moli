@@ -229,24 +229,15 @@ impl IndexedDbTaskState {
 
 struct IndexedDbDatabasesSettleTaskPayload {
     resolver: RealmValueHandle,
-    value: RealmValueHandle,
-    reject: bool,
+    settlement: IndexedDbDatabasesSettlement,
 }
 
-impl IndexedDbDatabasesSettleTaskPayload {
-    fn new(
-        scope: &mut v8::PinScope<'_, '_>,
-        resolver: v8::Local<'_, v8::PromiseResolver>,
-        value: v8::Local<'_, v8::Value>,
-        reject: bool,
-    ) -> Self {
-        let resolver: v8::Local<'_, v8::Value> = resolver.into();
-        Self {
-            resolver: RealmValueHandle::new(scope, resolver),
-            value: RealmValueHandle::new(scope, value),
-            reject,
-        }
-    }
+pub(super) enum IndexedDbDatabasesSettlement {
+    Ready(RealmValueHandle, bool),
+    AfterRecovery {
+        service: moli_indexeddb::sqlite::service::ServiceClient,
+        storage_key: String,
+    },
 }
 
 struct IndexedDbRequestDispatchTaskPayload {
@@ -1521,17 +1512,6 @@ pub(super) fn indexed_db_typed_wrapper_is<'s>(
         .unwrap_or(false)
 }
 
-#[cfg(test)]
-pub(super) fn register_indexed_db_task<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    task: v8::Local<'s, v8::Object>,
-    kind: IndexedDbTaskKind,
-    storage_scope: Option<IndexedDbStorageScope>,
-) {
-    let owner = indexed_db_execution_owner_for_object(scope, task);
-    register_indexed_db_task_with_owner(scope, task, kind, owner, storage_scope);
-}
-
 pub(super) fn indexed_db_typed_task_owner_scope<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     task: v8::Local<'s, v8::Object>,
@@ -1561,9 +1541,8 @@ pub(super) fn register_indexed_db_databases_settle_task<'s>(
     owner: IndexedDbExecutionOwner,
     storage_scope: Option<IndexedDbStorageScope>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
-    value: v8::Local<'s, v8::Value>,
-    reject: bool,
-) {
+    settlement: IndexedDbDatabasesSettlement,
+) -> IndexedDbTaskId {
     let id = register_indexed_db_task_with_owner(
         scope,
         task,
@@ -1571,12 +1550,31 @@ pub(super) fn register_indexed_db_databases_settle_task<'s>(
         owner,
         storage_scope,
     );
-    let payload = IndexedDbDatabasesSettleTaskPayload::new(scope, resolver, value, reject);
+    let payload = IndexedDbDatabasesSettleTaskPayload {
+        resolver: RealmValueHandle::new(scope, resolver.into()),
+        settlement,
+    };
     let table = indexed_db_runtime_state_table_for_object(scope, task);
     table
         .borrow_mut()
         .databases_settle_tasks
         .insert(id, payload);
+    id
+}
+
+fn indexed_db_databases_settle_task_is_ready(
+    table: &IndexedDbRuntimeStateTable,
+    id: IndexedDbTaskId,
+) -> bool {
+    table
+        .databases_settle_tasks
+        .get(&id)
+        .is_some_and(|task| match &task.settlement {
+            IndexedDbDatabasesSettlement::Ready(..) => true,
+            IndexedDbDatabasesSettlement::AfterRecovery { service, .. } => {
+                service.catalog_recovered()
+            }
+        })
 }
 
 pub(super) fn indexed_db_databases_settle_task_payload<'s>(
@@ -1584,18 +1582,15 @@ pub(super) fn indexed_db_databases_settle_task_payload<'s>(
     task: v8::Local<'s, v8::Object>,
 ) -> Option<(
     v8::Local<'s, v8::PromiseResolver>,
-    v8::Local<'s, v8::Value>,
-    bool,
+    IndexedDbDatabasesSettlement,
 )> {
     let id = indexed_db_typed_task_id(scope, task)?;
     let table = indexed_db_runtime_state_table_for_object(scope, task);
-    let table = table.borrow();
-    let payload = table.databases_settle_tasks.get(&id)?;
+    let payload = table.borrow_mut().databases_settle_tasks.remove(&id)?;
     let resolver = payload.resolver.to_local(scope);
     let resolver = v8::Local::<v8::Object>::try_from(resolver).ok()?;
     let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(resolver) };
-    let value = payload.value.to_local(scope);
-    Some((resolver, value, payload.reject))
+    Some((resolver, payload.settlement))
 }
 
 pub(super) fn register_indexed_db_request_dispatch_task<'s>(

@@ -150,6 +150,7 @@ impl StoragePartitionState {
                 indexed_db_root.to_path_buf(),
                 Default::default(),
                 sqlite_runtime.handle(),
+                false,
             )
             .map_err(|error| anyhow!(error))
             .with_context(|| {
@@ -197,6 +198,7 @@ impl StoragePartitionState {
                 root.join("idb-lite"),
                 Default::default(),
                 sqlite_runtime.handle(),
+                true,
             )
             .map_err(|error| anyhow!(error))
             .context("failed to initialize temporary IndexedDB")?;
@@ -551,7 +553,7 @@ mod tests {
         let service = partition.storage_service.clone();
         let facade_service = partition.storage_bucket_store().lock().storage_service();
         assert!(Arc::ptr_eq(&service, &facade_service));
-        assert!(root.join("idb-lite/format.json").is_file());
+        assert!(!root.join("idb-lite").exists());
         assert!(!root.join("opfs").exists(), "OPFS remains lazy");
 
         drop(partition);
