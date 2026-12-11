@@ -5410,6 +5410,7 @@ dependencies = [
 name = "moli-opfs"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "moli-crypto",
  "parking_lot",
  "serde",
