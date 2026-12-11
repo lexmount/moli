@@ -866,32 +866,51 @@ fn css_font_face_invalid_style_mutation_stays_stylo_canonical() {
     );
 }
 #[test]
-fn live_inline_font_family_getter_normalizes_quoted_family_names() {
-    let mut vm = new_storage_test_vm("https://inline-font-family-serialization.test/");
+fn cssom_serializes_font_family_names_consistently() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-font-family-serialization.test/",
+        "<!doctype html><body></body>",
+    );
 
     let result = vm
         .eval(
             r#"
 (() => {
-  const target = document.createElement('div');
-  const read = value => {
-    target.setAttribute('style', `font-family: ${value}`);
-    return [target.style.fontFamily, target.style.getPropertyValue('font-family')];
-  };
-  return JSON.stringify([
-    read("'Twisty Tie'"),
-    read("'Veronica'"),
-    read("'34J'"),
-    read("'serif'"),
-    read("'ui-serif'")
-  ]);
+  const target = document.body.appendChild(document.createElement('div'));
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('div {}');
+  const rule = sheet.cssRules[0];
+  const failures = [];
+  for (const [source, expected] of [
+    ["'Twisty Tie'", 'Twisty Tie'],
+    ["'Veronica'", 'Veronica'],
+    ["'34J'", '"34J"'],
+    ["'serif'", '"serif"'],
+    ["'ui-serif'", '"ui-serif"'],
+    ["'serif Display'", '"serif Display"'],
+    ["'A  B'", '"A  B"'],
+    ["'A, B'", '"A, B"'],
+    ["'Twisty Tie', serif, 'A  B'", 'Twisty Tie, serif, "A  B"']
+  ]) {
+    target.setAttribute('style', `font-family: ${source}`);
+    rule.style.setProperty('font-family', source);
+    const declaration = `font-family: ${expected};`;
+    for (const [surface, actual, wanted] of [
+      ['inline IDL', target.style.fontFamily, expected],
+      ['inline CSSOM', target.style.getPropertyValue('font-family'), expected],
+      ['inline cssText', target.style.cssText, declaration],
+      ['rule CSSOM', rule.style.getPropertyValue('font-family'), expected],
+      ['rule cssText', rule.cssText, `div { ${declaration} }`],
+      ['computed CSSOM', getComputedStyle(target).fontFamily, expected]
+    ]) {
+      if (actual !== wanted) failures.push({source, surface, actual, wanted});
+    }
+  }
+  return JSON.stringify(failures);
 })()
 "#,
         )
-        .expect("inline font-family serialization should evaluate");
+        .expect("font-family CSSOM serialization should evaluate");
 
-    assert_eq!(
-        result,
-        r#"[["\"Twisty Tie\"","\"Twisty Tie\""],["Veronica","Veronica"],["\"34J\"","\"34J\""],["\"serif\"","\"serif\""],["\"ui-serif\"","\"ui-serif\""]]"#
-    );
+    assert_eq!(result, "[]");
 }
