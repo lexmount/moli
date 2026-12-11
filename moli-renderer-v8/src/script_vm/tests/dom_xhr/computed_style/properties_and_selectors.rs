@@ -1359,6 +1359,38 @@ fn registered_custom_ident_accepts_ident_function() {
 }
 
 #[test]
+fn ident_substitution_resolves_font_relative_arguments() {
+    let mut vm = new_storage_test_vm("https://ident-substitution.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const target = document.createElement('div');
+  root.appendChild(target);
+  target.style.cssText = [
+    '--length: 1em',
+    '--name: ident("section" sign(var(--length) - 1px))',
+    'container-name: var(--name)',
+    'font-size: 1px'
+  ].join(';');
+  const initial = getComputedStyle(target).containerName;
+  target.style.fontSize = '3px';
+  const updated = getComputedStyle(target).containerName;
+  target.style.containerName = 'ident(5px)';
+  const invalid = getComputedStyle(target).containerName;
+  target.remove();
+  return [initial, updated, invalid].join('|');
+})()
+"#,
+        )
+        .expect("ident() should substitute and resolve with the current font size");
+
+    assert_eq!(result, "section0|section1|none");
+}
+
+#[test]
 fn registered_color_resolves_tree_counting_math() {
     let mut vm = new_storage_test_vm("https://registered-color-tree-counting.test/");
 
