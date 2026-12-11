@@ -18,10 +18,10 @@ use crate::{
         },
     },
 };
-use cssparser::{Parser, Token, serialize_identifier, serialize_string};
+use cssparser::serialize_identifier;
 use moli_selector::html_directionality;
 use std::collections::HashSet;
-use style::{properties::ComputedValues, servo_arc::Arc as ServoArc, stylesheets::CssRuleType};
+use style::{properties::ComputedValues, servo_arc::Arc as ServoArc};
 
 use super::super::super::super::PageScriptHost;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};

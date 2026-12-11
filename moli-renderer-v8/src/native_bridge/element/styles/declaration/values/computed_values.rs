@@ -31,9 +31,6 @@ pub(super) fn resolve_moli_computed_style_value(
     {
         return zoom;
     }
-    if property == "font-family" {
-        return normalize_cssom_font_family_value(value).unwrap_or_else(|| value.to_owned());
-    }
     if context.boxless_document
         && (matches!(
             property,

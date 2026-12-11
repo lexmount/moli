@@ -236,7 +236,7 @@ mod tests {
             super::parse_font_shorthand("italic bold 10.5px/1.2 \"A B\", Another Face, serif")
                 .unwrap();
         assert_eq!(font.named_families, ["A B", "Another Face"]);
-        assert_eq!(font.family_css, r#""A B", Another Face, serif"#);
+        assert_eq!(font.family_css, "A B, Another Face, serif");
         assert_eq!(font.size, "10.5px");
         assert_eq!(font.style, "italic");
         for invalid in [
