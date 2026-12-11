@@ -6,6 +6,7 @@ mod compressor;
 mod fft;
 mod iir;
 mod oscillator;
+mod panner;
 mod param;
 mod render;
 mod wave_shaper;
@@ -18,6 +19,7 @@ pub use iir::{
     frequency_response as iir_frequency_response,
 };
 pub use oscillator::{Oscillator, Waveform};
+pub use panner::{DistanceModel, Panner, PannerSettings};
 pub use param::{AutomationEvent, AutomationKind, Param};
 pub use render::{
     ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, Rendered,

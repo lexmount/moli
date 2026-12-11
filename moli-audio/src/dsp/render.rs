@@ -29,6 +29,7 @@ pub enum Processor {
     Biquad(Box<super::Biquad>),
     Analyser,
     StereoPanner(Box<super::Param>),
+    Panner(Box<super::Panner>),
     Destination,
     WaveShaper(Box<super::WaveShaper>),
     Unsupported { generates_signal: bool },
@@ -46,6 +47,7 @@ pub enum Observation {
     OscillatorParameters([f32; 2]),
     BiquadParameters([f32; 4]),
     StereoPan(f32),
+    PannerParameters([f32; 15]),
     Compressor {
         reduction: f64,
         parameters: [f32; 5],
@@ -193,6 +195,12 @@ pub fn render(
                     history[id][first - history_start..end - history_start]
                         .copy_from_slice(&mono[0][first - start..block_length]);
                 }
+                Processor::Panner(panner) => {
+                    if quantum_offset == 0 {
+                        panner.begin_quantum(start);
+                    }
+                    panner.render(start, end, input_width, buffer);
+                }
                 Processor::StereoPanner(pan) => {
                     if quantum_offset == 0 {
                         pan.begin_quantum(start);
@@ -239,6 +247,9 @@ pub fn render(
             )),
             Processor::Biquad(filter) if active[id] => {
                 Some((id, Observation::BiquadParameters(filter.parameter_values())))
+            }
+            Processor::Panner(panner) if active[id] => {
+                Some((id, Observation::PannerParameters(panner.parameter_values())))
             }
             Processor::StereoPanner(pan) if active[id] => {
                 Some((id, Observation::StereoPan(pan.current_value())))
@@ -302,7 +313,7 @@ fn prepare(
         // These processors have stereo output even when their input is mono.
         let output = if matches!(
             node.processor,
-            Processor::Compressor(_) | Processor::StereoPanner(_)
+            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_)
         ) {
             2
         } else {
@@ -324,6 +335,9 @@ fn prepare(
             continue;
         }
         storage_samples = storage_samples.saturating_add(output * BLOCK);
+        if matches!(node.processor, Processor::Panner(_)) {
+            work_per_frame = work_per_frame.saturating_add(32);
+        }
         if matches!(node.processor, Processor::StereoPanner(_)) {
             work_per_frame = work_per_frame.saturating_add(3 * output);
         }

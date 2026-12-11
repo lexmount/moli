@@ -26,6 +26,7 @@ pub mod media_element_source;
 pub mod node;
 pub mod offline_context_options;
 pub mod oscillator;
+pub mod panner;
 pub mod param_nodes;
 pub mod periodic_wave;
 pub mod source;
@@ -41,6 +42,9 @@ pub const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCou
 struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(method = "createBiquadFilter", length = 0, callback = biquad::create_biquad_filter)]
     create_biquad_filter: (),
+
+    #[webapi(method = "createPanner", length = 0, callback = panner::create)]
+    create_panner: (),
 
     #[webapi(method = "createGain", length = 0, callback = gain::create)]
     create_gain: (),
@@ -168,6 +172,7 @@ pub fn install<'s>(
         "ConvolverNode" => convolver::install(scope, template),
         "IIRFilterNode" => iir::install(scope, template),
         "OscillatorNode" => oscillator::install(scope, template),
+        "PannerNode" => panner::install(scope, template),
         "AudioParam" => audio_param::install(scope, template),
         "AudioListener" => listener::install(scope, template),
         "BiquadFilterNode" => biquad::install(scope, template),

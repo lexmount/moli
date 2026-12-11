@@ -287,6 +287,16 @@ fn schedule_value<'s>(
     );
 }
 
+pub(super) fn set_spatial_values<'s, const N: usize>(
+    scope: &mut v8::PinScope<'s, '_>,
+    parameters: [v8::Local<'s, v8::Object>; N],
+    values: [f32; N],
+) {
+    for (param, value) in parameters.into_iter().zip(values) {
+        schedule_value(scope, param, value, 0.0);
+    }
+}
+
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "AudioParam.linearRampToValueAtTime")]
 struct LinearRampArgs {

@@ -514,6 +514,10 @@ pub fn render_offline<'s>(
                 let parameters = biquad::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
             }
+            dsp::Observation::PannerParameters(values) => {
+                let parameters = panner::render_parameters(scope, node);
+                stage_parameters(scope, &mut observations, parameters, values);
+            }
             dsp::Observation::StereoPan(value) => {
                 let pan = param_nodes::stereo_pan_parameter(scope, node);
                 stage_parameters(scope, &mut observations, [pan], [value]);
@@ -588,6 +592,16 @@ fn processor<'s>(
         return dsp::Processor::Compressor(Box::new(compressor::render_compressor(
             scope, node, rate,
         )));
+    }
+    if web_api_interfaces::PannerNode::is_instance(scope, node) {
+        let Some(settings) = panner::settings(scope, node) else {
+            return dsp::Processor::Unsupported {
+                generates_signal: false,
+            };
+        };
+        let parameters = panner::render_parameters(scope, node)
+            .map(|param| audio_param::render_value(scope, param, rate));
+        return dsp::Processor::Panner(Box::new(dsp::Panner::new(parameters, settings)));
     }
     if web_api_interfaces::StereoPannerNode::is_instance(scope, node) {
         let parameter = param_nodes::stereo_pan_parameter(scope, node);
