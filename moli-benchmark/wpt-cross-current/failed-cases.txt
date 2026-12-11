@@ -1799,7 +1799,6 @@ css/css-typed-om/the-stylepropertymap/properties/overflow.html
 css/css-typed-om/the-stylepropertymap/properties/overscroll-behavior.html
 css/css-typed-om/the-stylepropertymap/properties/padding.html
 css/css-typed-om/the-stylepropertymap/properties/page.html
-css/css-typed-om/the-stylepropertymap/properties/paint-order.html
 css/css-typed-om/the-stylepropertymap/properties/perspective-origin.html
 css/css-typed-om/the-stylepropertymap/properties/perspective.html
 css/css-typed-om/the-stylepropertymap/properties/pointer-events.html
