@@ -1789,6 +1789,46 @@ fn computed_custom_function_style_query_uses_the_pseudo_origin() {
 }
 
 #[test]
+fn computed_custom_function_inline_style_queries_use_parameter_initial_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-inline-initial.test/",
+        r#"<!doctype html>
+        <style>
+          @property --global { syntax: '<length>'; inherits: false; initial-value: 5px; }
+          @function --describe(--input <length>: 12px) {
+            result: if(style(--input: initial): same; else: different);
+          }
+          @function --changed(--input <length>: 12px) {
+            --input: 16px;
+            result: if(style(--input: initial): same; else: different);
+          }
+          #target {
+            --default: --describe();
+            --provided: --describe(8px);
+            --overridden: --changed();
+            --outside: if(style(--global: initial): same; else: different);
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = getComputedStyle(document.getElementById('target'));
+  return ['--default', '--provided', '--overridden', '--outside']
+    .map(name => style.getPropertyValue(name).trim())
+    .join('|');
+})()
+"#,
+        )
+        .expect("inline style queries should compare against the current function's parameters");
+
+    assert_eq!(result, "same|same|different|same");
+}
+
+#[test]
 fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-arguments.test/",
