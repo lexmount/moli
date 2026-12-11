@@ -293,6 +293,9 @@ pub(in crate::native_bridge) fn media_current_time_setter_function<'s>(
             .dom_host_mut()
             .set_media_default_start_position(handle, number);
     } else {
+        let _ = runtime
+            .dom_host_mut()
+            .take_media_default_start_position(handle);
         seek_media_to(scope, runtime_ptr, handle, number);
     }
     rv.set_undefined();
