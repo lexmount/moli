@@ -1,5 +1,143 @@
 use super::*;
 
+const CLOCK_TEST_URL: &str = "https://realm-clock.test/";
+
+fn clock_test_vm(loader: &ResourceRequestClient, isolated: bool) -> StandaloneScriptVmHarness {
+    let url = Url::parse(CLOCK_TEST_URL).unwrap();
+    let mut vm = new_storage_test_vm_with_loader(url.as_str(), loader);
+    configure_clock_test_window(&mut vm, &url, isolated);
+    vm
+}
+
+fn configure_clock_test_window(vm: &mut ScriptVm, url: &Url, isolated: bool) {
+    if isolated {
+        vm.exec("globalThis.initialPerformance = performance;", None)
+            .unwrap();
+        vm.set_main_navigation_policy_container(
+            crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
+                &[
+                    ("cross-origin-opener-policy".into(), b"same-origin".to_vec()),
+                    (
+                        "cross-origin-embedder-policy".into(),
+                        b"require-corp".to_vec(),
+                    ),
+                ],
+                url,
+            ),
+        );
+        assert_eq!(
+            vm.eval("initialPerformance === performance").unwrap(),
+            "true"
+        );
+    }
+}
+
+#[tokio::test]
+async fn realm_clock_precision_reaches_window_and_iframe_events() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let probe = include_str!("../../../../tests/fixtures/realm-clock.js");
+    for isolated in [false, true] {
+        let mut vm = clock_test_vm(&loader, isolated);
+        vm.exec(
+            r#"
+            globalThis.frame = document.createElement("iframe");
+            (document.body || document.documentElement || document).appendChild(frame);
+            "#,
+            None,
+        )
+        .unwrap();
+        // The initial about:blank Document inherits the creator's policy.
+        materialize_single_child_default_realm_for_test(&mut vm, "Clock iframe");
+        let expected = serde_json::json!({
+            "isolated": isolated, "now": true, "events": true, "eventTimeline": true, "origin": true,
+        });
+        for realm in ["window", "frame.contentWindow"] {
+            let result = vm
+                .eval(&format!("JSON.stringify(({probe})({realm}))"))
+                .unwrap();
+            let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(result, expected, "{realm}, isolated: {isolated}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn realm_clock_projects_navigation_resource_frame_and_idle_timing() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let url = Url::parse(CLOCK_TEST_URL).unwrap();
+    for isolated in [false, true] {
+        let mut vm = crate::runtime::PageVmTaskExecutorTestHarness::new(url.clone(), &loader);
+        configure_clock_test_window(&mut vm, &url, isolated);
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            let clock = moli_webapi::performance::clock::current(scope).expect("Window clock");
+            let sample = clock.time_origin_millis() + 10.037;
+            crate::context_bootstrap::record_resource_performance_entry(
+                scope,
+                crate::context_bootstrap::ResourcePerformanceEntry::without_network_result(
+                    "https://realm-clock.test/sample",
+                    "fetch",
+                    Some(sample),
+                ),
+            );
+            Ok(())
+        })
+        .unwrap();
+        vm.exec(
+            r#"
+            const ticks = crossOriginIsolated ? 200 : 10;
+            const onGrid = (value, scale) =>
+                Math.abs(value * scale - Math.round(value * scale)) < 1e-7;
+            globalThis.frameOnClock = false;
+            globalThis.idleOnClock = false;
+            requestAnimationFrame(timestamp => {
+                frameOnClock = timestamp >= 0 && timestamp <= performance.now() + 20 &&
+                    onGrid(timestamp, ticks);
+            });
+            requestIdleCallback(deadline => {
+                const samples = Array.from({length: 512}, () => deadline.timeRemaining());
+                idleOnClock = samples.some(value => value > 0) &&
+                    samples.every(value => value >= 0 && value <= 50 && onGrid(value, ticks)) &&
+                    samples.some(value => !onGrid(value, 10)) === crossOriginIsolated;
+            });
+            "#,
+            None,
+        )
+        .unwrap();
+        vm.dispatch_document_lifecycle_event("DOMContentLoaded")
+            .unwrap();
+        vm.dispatch_window_load_event().unwrap();
+        assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
+        let result = vm
+            .eval(
+                r#"
+                const navigation = performance.getEntriesByType("navigation")[0];
+                JSON.stringify({
+                    resource: performance.getEntriesByName("https://realm-clock.test/sample")[0].startTime,
+                    navigationOnClock: navigation.loadEventEnd > 0 &&
+                        [navigation.domInteractive, navigation.domContentLoadedEventEnd,
+                         navigation.loadEventStart, navigation.loadEventEnd, navigation.duration]
+                            .every(value => onGrid(value, ticks)),
+                    frameOnClock, idleOnClock
+                })
+                "#,
+            )
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let expected_resource = if isolated { 10.035 } else { 10.0 };
+        assert_eq!(
+            result["resource"].as_f64(),
+            Some(expected_resource),
+            "isolated: {isolated}, {result}",
+        );
+        for check in ["navigationOnClock", "frameOnClock", "idleOnClock"] {
+            assert_eq!(result[check], true, "isolated: {isolated}, {result}");
+        }
+    }
+}
+
 fn record_resource_from_javascript_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

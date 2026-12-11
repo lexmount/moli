@@ -102,7 +102,7 @@ impl PageScriptHost {
             target,
             request_url: target_url.as_str().to_owned(),
             initiator_type,
-            start_unix_millis_bits: moli_time::unix_epoch_millis().to_bits(),
+            start_unix_millis_bits: moli_time::monotonic_epoch_millis().to_bits(),
         })
     }
 

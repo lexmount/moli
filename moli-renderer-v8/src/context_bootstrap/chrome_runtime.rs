@@ -5,9 +5,7 @@
 //! API to web-page contexts. Keep this separate from WebIDL APIs: these are
 //! Chromium compatibility properties, not web-platform interfaces.
 
-use super::{
-    dom_time_since_origin_millis, performance_runtime::current_window_navigation_timing_snapshot,
-};
+use super::performance_runtime::current_window_navigation_timing_snapshot;
 use crate::{
     host::HostTimerOwner,
     util::{context_host_ptr_from_global_bridge, throw_type_error, v8str},
@@ -169,13 +167,15 @@ fn chrome_load_times<'s>(
         return;
     };
     let result = v8::Object::new(scope);
-    let start_seconds = timing.time_origin_millis / 1_000.0;
+    let start_seconds = timing.clock.time_origin_millis() / 1_000.0;
     let finish_document_seconds = completed_epoch_seconds(
-        timing.time_origin_millis,
+        timing.clock.time_origin_millis(),
         timing.dom_content_loaded_end_millis,
     );
-    let finish_load_seconds =
-        completed_epoch_seconds(timing.time_origin_millis, timing.load_event_end_millis);
+    let finish_load_seconds = completed_epoch_seconds(
+        timing.clock.time_origin_millis(),
+        timing.load_event_end_millis,
+    );
     let navigation_type = chrome_navigation_type(&timing.navigation_type);
 
     let properties = [
@@ -230,23 +230,19 @@ fn chrome_csi<'s>(
     };
     let result = v8::Object::new(scope);
     let onload_millis = completed_epoch_millis(
-        timing.time_origin_millis,
+        timing.clock.time_origin_millis(),
         timing.dom_content_loaded_end_millis,
     );
     let transition = chrome_csi_transition(&timing.navigation_type);
     let properties = [
         (
             "startE",
-            v8::Number::new(scope, timing.time_origin_millis).into(),
+            v8::Number::new(scope, timing.clock.time_origin_millis()).into(),
         ),
         ("onloadT", v8::Number::new(scope, onload_millis).into()),
         (
             "pageT",
-            v8::Number::new(
-                scope,
-                dom_time_since_origin_millis(timing.time_origin_millis).max(0.0),
-            )
-            .into(),
+            v8::Number::new(scope, timing.clock.now_millis()).into(),
         ),
         ("tran", v8::Integer::new(scope, transition).into()),
     ];

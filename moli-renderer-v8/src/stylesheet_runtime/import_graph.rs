@@ -216,7 +216,7 @@ fn prepare_import_requests(
                 *data_expansions
             });
             let start_request = |url: Url| -> BoxFuture<'static, _> {
-                let started = moli_time::unix_epoch_millis();
+                let started = moli_time::monotonic_epoch_millis();
                 let terminal: BoxFuture<'static, _> = if let Some(expansion) = expansion {
                     Box::pin(std::future::ready(fetch_data_stylesheet_import(
                         fetcher, &url, expansion,

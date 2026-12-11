@@ -1338,7 +1338,7 @@ impl DocumentRuntime {
                 ))
             };
             let document_url = resource_loader.fetch_context().document_url().clone();
-            let start_unix_millis = moli_time::unix_epoch_millis();
+            let start_unix_millis = moli_time::monotonic_epoch_millis();
             let request_origin = resource_loader.fetch_context().request_origin();
             let request = connected_link_readiness_request(
                 &document_url,
