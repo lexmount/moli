@@ -4451,6 +4451,7 @@ css/selectors/link-sharing-crash.html
 css/selectors/media/media-playback-state-timing.html
 css/selectors/media/media-playback-state.html
 css/selectors/media/media-playing-paused-style-invalidation.html
+css/selectors/media/sound-state.html
 css/selectors/missing-right-token.html
 css/selectors/not-complex.html
 css/selectors/not-specificity.html
