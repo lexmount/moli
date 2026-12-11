@@ -1903,14 +1903,7 @@ css/css-values/getComputedStyle-border-radius-003.html
 css/css-values/getComputedStyle-calc-mixed-units-003.html
 css/css-values/ident-function-parsing.html
 css/css-values/if-conditionals.html
-css/css-values/if-cycle.html
-css/css-values/if-function-revert-rule.html
-css/css-values/if-initial-unregistered.html
-css/css-values/if-invalidation.html
-css/css-values/if-media-invalidation.html
-css/css-values/if-style-invalidation.html
 css/css-values/if-supports-quirks.html
-css/css-values/inherit-function-basic.html
 css/css-values/integer_interpolation_round_half_001.html
 css/css-values/integer_interpolation_round_half_002.html
 css/css-values/integer_interpolation_round_half_towards_positive_infinity_order.html
