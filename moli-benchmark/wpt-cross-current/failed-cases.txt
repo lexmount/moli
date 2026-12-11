@@ -1939,7 +1939,6 @@ css/css-values/tree-counting/sibling-index-linear-gradient-gcs.html
 css/css-values/tree-counting/tree-scoped-sibling-function.html
 css/css-values/typed_arithmetic.html
 css/css-values/update-subpixel-rem-unit.html
-css/css-values/urls/fragment-only.html
 css/css-values/urls/url-request-modifiers-font-face-parsing.html
 css/css-values/viewport-units-compute.html
 css/css-values/viewport-units-css2-001.html
