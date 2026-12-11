@@ -13,7 +13,7 @@ serde_json = "1.0.145"
 thiserror = "2.0.17"
 typed-num = { version = "0.3.0", default-features = false, features = ["serde"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
 
 [lints]

@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     OpfsError, OpfsResult,
-    staging::{sync_directory, sync_file_contents},
+    disk_io::{sync_directory, sync_directory_all, sync_file_data},
 };
 
 pub(crate) const SYNC_DIR_NAME: &str = "sync";
@@ -255,7 +255,7 @@ impl SyncBacking {
     pub(crate) fn flush(&mut self) -> OpfsResult<()> {
         match &mut self.storage {
             SyncBackingStorage::Memory(_) => Ok(()),
-            SyncBackingStorage::Disk { path, file } => sync_file_contents(file)
+            SyncBackingStorage::Disk { path, file } => sync_file_data(file)
                 .map_err(|source| OpfsError::io("flush sync backing file", &*path, source)),
         }
     }
@@ -371,9 +371,10 @@ fn create_sync_marker(bucket_dir: &Path, entry_id: u64, backing_id: u64) -> Opfs
         .write(true)
         .open(&path)
         .map_err(|source| OpfsError::io("create sync recovery marker", &path, source))?;
-    sync_file_contents(&file)
+    // Recovery needs the marker's directory entry before mutating the backing in place.
+    file.sync_all()
         .map_err(|source| OpfsError::io("sync recovery marker", &path, source))?;
-    sync_directory(&directory)?;
+    sync_directory_all(&directory)?;
     Ok(path)
 }
 
