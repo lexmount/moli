@@ -1858,6 +1858,7 @@ impl NavigationEngine {
         reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
         main_document_commit: Option<RendererMainDocumentCommit>,
     ) -> Result<PreparedDocumentPage> {
+        let synthetic = matches!(resource_source, CommittedDocumentResourceSource::Synthetic);
         let loader = self.resource_request_client_for_committed_document(
             cookie_store,
             &final_url,
@@ -1866,6 +1867,20 @@ impl NavigationEngine {
         loader.set_extra_http_headers(&extra_http_headers);
         loader.set_network_offline(network_offline);
         loader.set_blocked_url_patterns(&blocked_url_patterns);
+        // A request-stage fulfillment has no network loader to reserve its
+        // client. Prepare it before the renderer can run any document script.
+        // Response-stage interception keeps the original navigation's client.
+        let reserved_service_worker_client = match reserved_service_worker_client {
+            None if synthetic => {
+                self.browser_context_runtime()
+                    .prepare_service_worker_main_resource_client(
+                        &final_url,
+                        loader.bypass_service_worker(),
+                    )
+                    .await
+            }
+            client => client,
+        };
         let prepared = self
             .js_runtime
             .prepare_streaming_raw_document_from_external_body(

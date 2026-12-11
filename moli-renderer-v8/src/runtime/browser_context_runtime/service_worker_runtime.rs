@@ -166,20 +166,35 @@ impl LazyServiceWorkerRuntime {
 
     pub(super) async fn for_main_resource_navigation(
         &self,
+        document_url: &Url,
+        storage_key: &str,
     ) -> Option<crate::service_worker_runtime::ServiceWorkerRuntimeService> {
-        if let Some(service) = self.get()
-            && self.resource_store.navigation_connection_is_ready()
-        {
+        if let Some(service) = self.get() {
+            service
+                .prepare_client_registrations(document_url, storage_key, None)
+                .await;
             return Some(service);
         }
-        match self.resource_store.is_empty_for_navigation().await {
-            Ok(true) => self.get(),
-            Ok(false) => Some(self.get_or_init()),
+        // Do not allocate a registry for profiles without a matching scope.
+        let rows = match self
+            .resource_store
+            .registrations_for_url(storage_key, document_url)
+            .await
+        {
+            Ok(rows) => rows,
             Err(error) => {
-                tracing::warn!(%error, "could not open Service Worker storage for navigation");
-                None
+                tracing::warn!(%error, "could not restore Service Worker registrations for navigation");
+                return self.get();
             }
+        };
+        if rows.is_empty() {
+            return self.get();
         }
+        let service = self.get_or_init();
+        service
+            .prepare_client_registrations(document_url, storage_key, Some(rows))
+            .await;
+        Some(service)
     }
 
     pub(super) fn is_initialized(&self) -> bool {

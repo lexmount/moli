@@ -1024,7 +1024,7 @@ pub(crate) struct PageScriptHost {
     >,
     pending_service_worker_ready: service_workers::ServiceWorkerWindowPending<
         crate::service_worker_request_ids::ServiceWorkerReadyRequestId,
-        service_workers::PendingServiceWorkerReady,
+        service_workers::ServiceWorkerRegistrationResolver,
     >,
     service_worker_window_environments: HashMap<
         crate::window_document_identity::WindowIdentity,

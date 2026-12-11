@@ -19,8 +19,10 @@ use super::{
     },
     host::SharedRendererServiceWorkerHost,
     ids::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
+    resource_store::ServiceWorkerStoredRegistration,
     run_owner::ServiceWorkerRunOwner,
     script_loading::ServiceWorkerScriptUpdateCheckCompletion,
+    service::RegistrationLookup,
     state::WeakServiceWorkerRuntimeService,
     version::{
         ServiceWorkerFetchHandlerType, ServiceWorkerIdleTimeout, ServiceWorkerVersionStartFailure,
@@ -34,7 +36,11 @@ pub(super) struct ServiceWorkerRuntimeCompletion {
 }
 
 enum ServiceWorkerRuntimeCompletionKind {
-    RegistrationStoreOpened(anyhow::Result<()>),
+    RegistrationsLoaded {
+        lookup: Box<RegistrationLookup>,
+        removals: u64,
+        result: anyhow::Result<Vec<ServiceWorkerStoredRegistration>>,
+    },
     VersionStartCompleted {
         owner: ServiceWorkerRunOwner,
         final_script_url: String,
@@ -171,13 +177,19 @@ enum ServiceWorkerRuntimeCompletionKind {
 }
 
 impl ServiceWorkerRuntimeCompletion {
-    pub(super) fn registration_store_opened(
+    pub(super) fn registrations_loaded(
         runtime_service: WeakServiceWorkerRuntimeService,
-        result: anyhow::Result<()>,
+        lookup: RegistrationLookup,
+        removals: u64,
+        result: anyhow::Result<Vec<ServiceWorkerStoredRegistration>>,
     ) -> Self {
         Self {
             runtime_service,
-            kind: ServiceWorkerRuntimeCompletionKind::RegistrationStoreOpened(result),
+            kind: ServiceWorkerRuntimeCompletionKind::RegistrationsLoaded {
+                lookup: Box::new(lookup),
+                removals,
+                result,
+            },
         }
     }
 
@@ -625,9 +637,13 @@ impl ServiceWorkerRuntimeCompletion {
 
     pub(super) fn complete(self) {
         match self.kind {
-            ServiceWorkerRuntimeCompletionKind::RegistrationStoreOpened(result) => {
+            ServiceWorkerRuntimeCompletionKind::RegistrationsLoaded {
+                lookup,
+                removals,
+                result,
+            } => {
                 if let Some(service) = self.runtime_service.upgrade() {
-                    service.finish_registration_store_opened(result);
+                    service.finish_registration_lookup(*lookup, removals, result);
                 }
             }
             ServiceWorkerRuntimeCompletionKind::VersionStartCompleted {
@@ -872,8 +888,8 @@ impl ServiceWorkerRuntimeCompletion {
 impl fmt::Debug for ServiceWorkerRuntimeCompletion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
-            ServiceWorkerRuntimeCompletionKind::RegistrationStoreOpened(result) => f
-                .debug_struct("ServiceWorkerRuntimeCompletion::RegistrationStoreOpened")
+            ServiceWorkerRuntimeCompletionKind::RegistrationsLoaded { result, .. } => f
+                .debug_struct("ServiceWorkerRuntimeCompletion::RegistrationsLoaded")
                 .field("result_is_ok", &result.is_ok())
                 .finish_non_exhaustive(),
             ServiceWorkerRuntimeCompletionKind::VersionStartCompleted { owner, .. } => f

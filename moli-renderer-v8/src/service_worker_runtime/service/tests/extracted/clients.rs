@@ -2550,12 +2550,12 @@ fn resource_store_restores_registration_for_matching_client() {
     assert_eq!(second_service.diagnostics_snapshot().registration_count, 1);
 
     let mut ready_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
-    assert!(second_service.watch_ready_registration(
+    second_service.watch_ready_registration(
         document_url.clone(),
         request_id_for_test(5),
         1,
         ready_queue.sender(),
-    ));
+    );
     assert!(ready_queue.has_ready_task());
 
     let client_id = second_service.register_client(document_url, 1, test_completion_sender());
@@ -2570,6 +2570,83 @@ fn resource_store_restores_registration_for_matching_client() {
         1
     );
 }
+#[tokio::test]
+async fn late_registration_lookup_cannot_resurrect_an_unregistered_scope() {
+    use crate::page_task_queue::{
+        RendererPageServiceWorkerTestHarness, RendererServiceWorkerInternalTask,
+    };
+    use crate::service_worker_runtime::service_worker_owner_wake_channel;
+    use crate::types::ServiceWorkerRegistrationResult;
+
+    let service = new_service_worker_runtime_service();
+    let mut page = RendererPageServiceWorkerTestHarness::new();
+    let document = url("https://example.test/app/index");
+    let scope = document.join("./").unwrap();
+    let script = document.join("worker.js").unwrap();
+    let key = ServiceWorkerRegistrationKey::for_scope_url(&scope);
+    let owner = crate::native_bridge::WindowDocumentOwner::for_test(1);
+    let client = service.register_client(document.clone(), 1, page.sender());
+    let observer = service.window_subscription(client, owner).unwrap();
+    let registration = ServiceWorkerRegistrationId(1);
+    let version = ServiceWorkerVersionId(1);
+    insert_registered_version(
+        &service,
+        registration,
+        version,
+        script.clone(),
+        scope.clone(),
+        [],
+    );
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&version)
+        .unwrap()
+        .main_script_resource = Some(test_script_resource(&script));
+    assert!(
+        service
+            .store_registration_resources_for_test(registration, version)
+            .unwrap()
+    );
+
+    // Let SQLite finish, then remove the registration before applying its reply.
+    let (wake_tx, mut wakes) = service_worker_owner_wake_channel();
+    service.add_owner_wake_sender(wake_tx);
+    service.queue_registration_lookup(
+        &document,
+        &key.storage_key,
+        Some(&document),
+        &observer,
+        request_id_for_test(1),
+        owner,
+        page.sender(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), wakes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(service.mark_registration_unregistered(&scope));
+    service.drain_service_lane();
+    if !page.has_ready_task() {
+        tokio::time::timeout(Duration::from_secs(5), wakes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        service.drain_service_lane();
+    }
+    let Some(RendererServiceWorkerInternalTask::Registration(completion)) = page.pop_internal()
+    else {
+        panic!("missing lookup reply");
+    };
+    assert!(matches!(
+        completion.result,
+        ServiceWorkerRegistrationResult::Matching(None)
+    ));
+    assert_eq!(service.diagnostics_snapshot().registration_count, 0);
+}
+
 #[test]
 fn on_demand_restore_filters_client_observation_by_storage_key() {
     let resource_store = ServiceWorkerResourceStore::new_for_test();

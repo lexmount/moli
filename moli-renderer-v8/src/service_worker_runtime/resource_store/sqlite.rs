@@ -195,24 +195,21 @@ impl ServiceWorkerResourceStore {
         }
     }
 
+    #[cfg(test)]
     pub(in super::super) fn is_open(&self) -> bool {
         // Zero marks a store whose durable version ID allocator has yet to
         // be initialized. Polling it never waits on the SQLite connection.
         self.database.next_version_id.load(Ordering::Acquire) != 0
     }
 
-    pub(super) fn ensure_open(&self) -> Result<()> {
-        if !self.is_open() {
-            self.query(|_| Ok(()))?;
-        }
-        Ok(())
+    // A freshly initialized allocator at 1 proves there are no installed
+    // versions to restore. Zero is unknown, including after a failed open.
+    pub(in super::super) fn can_register_without_lookup(&self) -> bool {
+        self.database.next_version_id.load(Ordering::Acquire) == 1
     }
 
-    pub(in super::super) fn enqueue_open(
-        &self,
-        complete: impl FnOnce(Result<()>) + Send + 'static,
-    ) -> Result<()> {
-        self.enqueue_storage(|store| store.with_connection(None, |_| Ok(())), complete)
+    pub(super) fn ensure_open(&self) -> Result<()> {
+        self.query(|_| Ok(()))
     }
 
     pub(in super::super) fn next_version_id(&self) -> ServiceWorkerVersionId {
@@ -500,29 +497,6 @@ impl ServiceWorkerResourceStore {
                 .unwrap_or(false)
     }
 
-    pub(crate) fn navigation_connection_is_ready(&self) -> bool {
-        self.database
-            .connection
-            .try_lock()
-            .is_some_and(|slot| matches!(*slot, ConnectionState::Open(_) | ConnectionState::Absent))
-    }
-
-    /// Keep a first navigation waiting on its own store lookup while the
-    /// protocol and renderer owners continue processing other work.
-    pub(crate) async fn is_empty_for_navigation(&self) -> Result<bool> {
-        if self.known_absent() {
-            return Ok(true);
-        }
-        let (send, receive) = tokio::sync::oneshot::channel();
-        self.enqueue_storage(
-            |store| store.with_connection(Some(true), no_live_registrations),
-            move |result| {
-                let _ = send.send(result);
-            },
-        )?;
-        receive.await?
-    }
-
     fn known_absent(&self) -> bool {
         self.database
             .connection
@@ -534,6 +508,53 @@ impl ServiceWorkerResourceStore {
         &self,
         lookup: StoredRegistrationLookup<'_>,
     ) -> Result<Vec<ServiceWorkerStoredRegistration>> {
+        self.query_or(Some(Vec::new()), self.registration_query(lookup))
+    }
+
+    /// The caller submits the actual lookup. Only a registration job needs
+    /// a writable store (and a recovered version allocator) on first use.
+    pub(in super::super) fn enqueue_registration_lookup(
+        &self,
+        lookup: StoredRegistrationLookup<'_>,
+        complete: impl FnOnce(Result<Vec<ServiceWorkerStoredRegistration>>) + Send + 'static,
+    ) -> Result<()> {
+        let read_only = !matches!(lookup, StoredRegistrationLookup::Key(_));
+        if read_only && self.known_absent() {
+            complete(Ok(Vec::new()));
+            return Ok(());
+        }
+        let query = self.registration_query(lookup);
+        self.enqueue_storage(
+            move |store| store.with_connection(read_only.then(Vec::new), query),
+            complete,
+        )
+    }
+
+    pub(crate) async fn registrations_for_url(
+        &self,
+        storage_key: &str,
+        document_url: &Url,
+    ) -> Result<Vec<ServiceWorkerStoredRegistration>> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        self.enqueue_registration_lookup(
+            StoredRegistrationLookup::StorageKey {
+                storage_key,
+                document_url: Some(document_url),
+            },
+            move |result| {
+                let _ = send.send(result);
+            },
+        )?;
+        receive.await?
+    }
+
+    fn registration_query(
+        &self,
+        lookup: StoredRegistrationLookup<'_>,
+    ) -> impl FnOnce(&mut Connection) -> Result<Vec<ServiceWorkerStoredRegistration>>
+    + Send
+    + 'static
+    + use<> {
         let (filter, args) = match lookup {
             StoredRegistrationLookup::Key(key) => (
                 "AND registrations.storage_key=?1 AND registrations.scope_url=?2",
@@ -560,7 +581,7 @@ impl ServiceWorkerResourceStore {
             StoredRegistrationLookup::All => ("", Vec::new()),
         };
         let database = self.database.clone();
-        self.query_or(Some(Vec::new()), move |connection| {
+        move |connection| {
             let sql = format!(
                 "SELECT registrations.storage_key, registrations.scope_url, options, properties, version_id, slot
                  FROM registrations JOIN versions USING(storage_key, scope_url)
@@ -570,9 +591,14 @@ impl ServiceWorkerResourceStore {
             );
             let mut query = connection.prepare_cached(&sql)?;
             let candidates = query.query_map(rusqlite::params_from_iter(args), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?,
-                    row.get::<_, String>(5)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
             })?;
             let pending = database.pending_retirements.lock();
             let mut registrations = Vec::new();
@@ -582,11 +608,17 @@ impl ServiceWorkerResourceStore {
                     continue;
                 }
                 registrations.push(read_registration(
-                    connection, storage_key, scope, &options, &version, version_id, &slot,
+                    connection,
+                    storage_key,
+                    scope,
+                    &options,
+                    &version,
+                    version_id,
+                    &slot,
                 )?);
             }
             Ok(registrations)
-        })
+        }
     }
 
     #[cfg(test)]
@@ -643,6 +675,7 @@ impl ServiceWorkerResourceStore {
     }
 }
 
+#[cfg(feature = "devtools")]
 fn no_live_registrations(connection: &mut Connection) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM registrations WHERE unregistered = 0)",

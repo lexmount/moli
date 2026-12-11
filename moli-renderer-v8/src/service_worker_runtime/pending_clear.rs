@@ -98,9 +98,6 @@ fn clear_registration_owner_state_locked(
         })
         .collect::<Vec<_>>();
     state
-        .pending_ready_jobs
-        .retain(|job| job.registration_id != registration_id);
-    state
         .notification_records
         .retain(|record| record.registration_id != registration_id);
     state.push_subscriptions.remove(&registration_id);

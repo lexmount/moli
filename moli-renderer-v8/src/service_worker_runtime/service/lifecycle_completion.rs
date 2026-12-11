@@ -364,12 +364,6 @@ impl ServiceWorkerRuntimeService {
                     progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
                         state.take_page_load_waiters_for_version(version_id),
                     ));
-                    let mut pending_ready_jobs = std::mem::take(&mut state.pending_ready_jobs);
-                    let Some(registration) = state.registrations.get(&registration_id) else {
-                        state.pending_ready_jobs = pending_ready_jobs;
-                        return;
-                    };
-                    let snapshot = service_worker_registration_snapshot(&state, registration);
                     if should_claim_clients {
                         for changed_registration_id in
                             claim_live_scope_clients_locked(&mut state, registration_id)
@@ -395,13 +389,7 @@ impl ServiceWorkerRuntimeService {
                             }
                         }
                     }
-                    for job in pending_ready_jobs.drain(..) {
-                        if job.registration_id == registration_id {
-                            job.publish_locked(&mut state, snapshot.clone());
-                        } else {
-                            state.pending_ready_jobs.push(job);
-                        }
-                    }
+                    state.publish_ready_registrations();
                     progress.extend(self.activation_progress_for_registration_if_ready_locked(
                         &mut state,
                         registration_id,
@@ -463,7 +451,9 @@ impl ServiceWorkerRuntimeService {
             LifecycleProgress::StartWorker(launch) => {
                 self.start_queued_launch(*launch);
             }
-            LifecycleProgress::OpenRegistrationStore => self.open_registration_store(),
+            LifecycleProgress::LookupRegistration(key) => {
+                self.enqueue_registration_lookup(RegistrationLookup::Register(key));
+            }
             LifecycleProgress::StartMainScriptUpdateCheck(update_check) => {
                 let (registration_id, load_params) = *update_check;
                 self.start_main_script_update_check(registration_id, load_params);

@@ -634,6 +634,8 @@ async fn assert_service_worker_retained_window_controller(observe_installing: bo
         "#,
     )
     .unwrap();
+    // A reply for the previous Document may still be queued ahead of this lookup.
+    finish_service_worker_registration_lookup(&mut vm, &loader).await;
     while vm
         .run_one_service_worker_internal_task_executor_turn(&loader)
         .await
@@ -1438,7 +1440,7 @@ async fn finish_service_worker_registration_lookup(
                 .await
                 .unwrap()
             {
-                assert!(page.wait_for_task_executor_work_arrival().await);
+                page.wait_for_service_worker_registration_tasks(1).await;
             }
         }
     })
