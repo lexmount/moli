@@ -3848,6 +3848,7 @@ css/css-values/typed-arithmetic-inside-calc-crash.html
 css/css-values/typed-arithmetic-mixed-units-crash.html
 css/css-values/typed_arithmetic_cycle.html
 css/css-values/urls/empty.html
+css/css-values/urls/fragment-only.html
 css/css-values/urls/resolve-relative-to-stylesheet.html
 css/css-values/various-values-important.html
 css/css-values/viewport-relative-lengths-scaled-viewport.html
