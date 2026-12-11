@@ -380,7 +380,7 @@ fn accepted_inline_static_position_survives_measurement_and_retained_layout() {
             .with_retained_layout_world();
     let mut services = DocumentLayoutServices::default();
     let mut before = Fixture {
-        children: BTreeMap::from([(0, vec![1, 5]), (1, vec![2, 3]), (3, vec![4])]),
+        children: BTreeMap::from([(0, vec![6, 5]), (6, vec![1]), (1, vec![2, 3]), (3, vec![4])]),
         styles: BTreeMap::from([
             (2, (LayoutDisplay::InlineBlock, Style::default())),
             (
@@ -393,12 +393,22 @@ fn accepted_inline_static_position_survives_measurement_and_retained_layout() {
                     },
                 ),
             ),
+            (
+                6,
+                (
+                    LayoutDisplay::Flex,
+                    Style {
+                        position: Position::Relative,
+                        size: size(200.0, 60.0),
+                        ..Style::default()
+                    },
+                ),
+            ),
         ]),
         text: BTreeMap::from([(4, "Positioned text")]),
         ..Fixture::default()
     };
     before.set_size(1, 200.0, 60.0);
-    before.styles.get_mut(&1).unwrap().1.position = Position::Relative;
     before.set_size(2, 80.0, 20.0);
     before.set_size(5, 80.0, 20.0);
 
@@ -412,14 +422,28 @@ fn accepted_inline_static_position_survives_measurement_and_retained_layout() {
         &mut services,
         ExpectedLayout::Document,
     );
-    assert!(reused.metrics.retained_numeric_layout_hits > 0);
-
     let mut retained = reused.take_retained_layout().unwrap();
     let world = &mut retained.world;
     let producer = world.source_box(1).unwrap();
     let child = world.source_box(3).unwrap();
+    let owner = world.source_box(6).unwrap();
     let static_position = world.inline_static_positions[&child];
     let accepted_geometry = world.boxes[child].unrounded_layout;
+    assert_eq!(static_position.owner, producer);
+    assert_eq!(world.boxes[child].layout_parent, Some(owner));
+
+    // On the same prepared tree, force the owner to solve the positioned
+    // child again while leaving its independent IFC producer cacheable.
+    let prepared = prepare_world_layout(world, request.viewport, true).unwrap();
+    prepared.invalidate_cached_layout_paths(world, &[owner]);
+    world.boxes[child].unrounded_layout.location.x = -100.0;
+    world.track_retained_cache_reads();
+    compute_full_numeric_layout(world, request.viewport, &prepared);
+    assert!(world.retained_final_layout_hit(producer));
+    world.finish_retained_cache_reads();
+    assert_eq!(world.inline_static_positions[&child], static_position);
+    assert_eq!(world.boxes[child].unrounded_layout, accepted_geometry);
+
     let probe = taffy::LayoutInput {
         run_mode: taffy::RunMode::ComputeSize,
         sizing_mode: taffy::SizingMode::ContentSize,

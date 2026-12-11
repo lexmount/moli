@@ -12,7 +12,7 @@ use taffy::{
 use crate::{
     LayoutBoxId, LayoutPoint, LayoutWorld,
     inline::InlineFragments,
-    positioned::{FlexCrossAxisStaticContext, LogicalStaticEdge, flex_main_axis_static_edge},
+    positioned::{LogicalStaticEdge, StaticSelfAlignment, flex_main_axis_static_edge},
     style::resolve_stylo_calc_value,
 };
 
@@ -27,7 +27,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
     ) {
         let owner = (!self.is_viewport_taffy_node(node)).then(|| LayoutBoxId::from_taffy(node));
         if let Some(id) = owner {
-            self.physicalize_vertical_block_children(id, inputs, output.size);
+            self.physicalize_vertical_block_children(id, inputs, output);
             if self
                 .numeric_tree
                 .as_ref()
@@ -227,10 +227,10 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                     self.block_anchor(placeholder, container, origin)
                 }
                 PositionedStaticSource::FlexContainer { .. } => {
-                    self.flex_or_grid_anchor(id, container, origin, true)
+                    self.flex_or_grid_anchor(id, container, origin, containing_block, true)
                 }
                 PositionedStaticSource::GridContainer { .. } => {
-                    self.flex_or_grid_anchor(id, container, origin, false)
+                    self.flex_or_grid_anchor(id, container, origin, containing_block, false)
                 }
                 PositionedStaticSource::TablePart { .. } if container.to_taffy() == owner => {
                     flow_start(containing_block)
@@ -292,23 +292,31 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         origin: Point<f32>,
     ) -> Point<AxisStaticPosition> {
         let layout = self.boxes[placeholder].unrounded_layout;
-        let is_rtl = self.boxes[container].style.numeric().direction().is_rtl();
-        let (x, edge) = if is_rtl {
-            (
-                layout.location.x + layout.size.width + layout.margin.right,
-                AxisStaticEdge::End,
-            )
-        } else {
-            (
-                layout.location.x - layout.margin.left,
-                AxisStaticEdge::Start,
-            )
+        let style = &self.boxes[container].style;
+        let direction = style.numeric().direction();
+        let mode = style.writing_mode();
+        let position = |axis, offset, extent, margin_start, margin_end| {
+            if mode.is_axis_flow_reversed(axis, direction) {
+                AxisStaticPosition::from_edge(offset + extent + margin_end, AxisStaticEdge::End)
+            } else {
+                AxisStaticPosition::from_edge(offset - margin_start, AxisStaticEdge::Start)
+            }
         };
+        let offset = origin + layout.location;
         Point {
-            x: AxisStaticPosition::from_edge(origin.x + x, edge),
-            y: AxisStaticPosition::from_edge(
-                origin.y + layout.location.y - layout.margin.top,
-                AxisStaticEdge::Start,
+            x: position(
+                AbsoluteAxis::Horizontal,
+                offset.x,
+                layout.size.width,
+                layout.margin.left,
+                layout.margin.right,
+            ),
+            y: position(
+                AbsoluteAxis::Vertical,
+                offset.y,
+                layout.size.height,
+                layout.margin.top,
+                layout.margin.bottom,
             ),
         }
     }
@@ -318,6 +326,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         child: LayoutBoxId,
         container: LayoutBoxId,
         origin: Point<f32>,
+        containing_block: OofContainingBlock,
         flex: bool,
     ) -> Point<AxisStaticPosition> {
         let parent = &self.boxes[container];
@@ -336,7 +345,13 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             bottom: origin.y + (layout.size.height - insets.bottom).max(insets.top),
         };
         let align = |physical_axis, align_self, align_items, flex_wrap| {
-            let edge = FlexCrossAxisStaticContext {
+            // The solver applies safe fallback in the inset-modified CB.
+            let containing_block_start = LogicalStaticEdge::Start.physical(
+                containing_block
+                    .writing_mode
+                    .is_axis_flow_reversed(physical_axis, containing_block.direction),
+            );
+            StaticSelfAlignment {
                 align_self,
                 align_items,
                 flex_wrap,
@@ -346,11 +361,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 container_direction: direction,
                 physical_axis,
             }
-            .resolve();
-            AxisStaticAlign::from_keyword(physical_edge(
-                edge,
-                mode.is_axis_flow_reversed(physical_axis, direction),
-            ))
+            .resolve(containing_block_start)
         };
         let inline_axis = mode.inline_axis();
         let block_axis = mode.block_axis();
@@ -369,10 +380,10 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             } else {
                 (inline_axis, block_axis)
             };
-            let main = AxisStaticAlign::from_keyword(physical_edge(
-                flex_main_axis_static_edge(Some(style.justify_content()), reverse),
-                mode.is_axis_flow_reversed(main_axis, direction),
-            ));
+            let main = AxisStaticAlign::from_keyword(
+                flex_main_axis_static_edge(Some(style.justify_content()), reverse)
+                    .physical(mode.is_axis_flow_reversed(main_axis, direction)),
+            );
             let cross = align(
                 cross_axis,
                 child_style.align_self(),
@@ -442,13 +453,5 @@ fn flow_start(block: OofContainingBlock) -> Point<AxisStaticPosition> {
             block.area.offset.y,
             block.area.size.height,
         ),
-    }
-}
-
-fn physical_edge(edge: LogicalStaticEdge, reverse: bool) -> AxisStaticEdge {
-    match (edge, reverse) {
-        (LogicalStaticEdge::Start, false) | (LogicalStaticEdge::End, true) => AxisStaticEdge::Start,
-        (LogicalStaticEdge::End, false) | (LogicalStaticEdge::Start, true) => AxisStaticEdge::End,
-        (LogicalStaticEdge::Center, _) => AxisStaticEdge::Center,
     }
 }

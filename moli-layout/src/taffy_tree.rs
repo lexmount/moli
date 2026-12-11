@@ -8,15 +8,16 @@ use std::{
 use parley::{AlignmentOptions, PositionedLayoutItem, YieldData};
 use style::Atom;
 use taffy::{
-    AlignContent, AlignContentKeyword, AlignmentSafety, AutoSizeBehavior, AvailableSpace,
-    BlockContext, BlockFormattingContext, BlockItemStyle, BoxSizing, CacheTree, Clear, CoreStyle,
-    DetailedGridInfo, Dimension, Display, FloatDirection, Layout, LayoutBlockContainer,
-    LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
-    LeafLayoutContext, Line, MaybeMath, MaybeResolve, NodeId, Point, ResolveOrZero, RoundTree,
-    RunMode, Size, SizingMode, SizingPurpose, Style, TraversePartialTree, TraverseTree,
-    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
-    compute_hidden_layout, compute_leaf_layout_with_context, compute_leaf_layout_with_definiteness,
-    compute_root_layout, round_layout_with_scale_factor,
+    AbsoluteAxis, AlignContent, AlignContentKeyword, AlignmentSafety, AutoSizeBehavior,
+    AvailableSpace, AxisStaticPosition, BlockContainerStyle, BlockContext, BlockFormattingContext,
+    BlockItemStyle, BoxSizing, CacheTree, Clear, CoreStyle, DetailedGridInfo, Dimension, Display,
+    FloatDirection, Layout, LayoutBlockContainer, LayoutFlexboxContainer, LayoutGridContainer,
+    LayoutInput, LayoutOutput, LayoutPartialTree, LeafLayoutContext, Line, MaybeMath, MaybeResolve,
+    NodeId, Point, ResolveOrZero, RoundTree, RunMode, Size, SizingMode, SizingPurpose, Style,
+    TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
+    compute_flexbox_layout, compute_grid_layout, compute_hidden_layout,
+    compute_leaf_layout_with_context, compute_leaf_layout_with_definiteness, compute_root_layout,
+    round_layout_with_scale_factor,
 };
 
 use crate::{
@@ -29,6 +30,7 @@ use crate::{
         measure_inline_lines, position_inline_edges, relative_atomic_inset_offset,
         reset_inline_layout_for_probe,
     },
+    positioned::{LogicalStaticEdge, StaticSelfAlignment},
     replaced::{AvailableSpaceMargins, ReplacedContext, measure_replaced},
     style::{InlineDirection, LayoutStyleView, resolve_stylo_calc_value},
     table::{compute_table_layout, is_table_root, is_table_structural, prepare_tables},
@@ -369,7 +371,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         &mut self,
         parent: LayoutBoxId,
         inputs: LayoutInput,
-        size: Size<f32>,
+        output: &mut LayoutOutput,
     ) {
         let parent_box = &self.boxes[parent];
         let Some(block_start_is_right) = parent_box.style.vertical_block_start_is_right() else {
@@ -389,19 +391,72 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 .border()
                 .resolve_or_zero(basis, resolve_stylo_calc_value);
         let content_left = insets.left;
-        let content_right = size.width - insets.right;
+        let content_right = output.size.width - insets.right;
         let content_top = insets.top;
-        let content_bottom = size.height - insets.bottom;
+        let content_bottom = output.size.height - insets.bottom;
         let mut adjusted_locations = Vec::new();
         let direction = parent_box.style.direction();
-        let taffy_anchored_right = parent_box.style.numeric().direction() == taffy::Direction::Rtl;
+        let numeric_direction = style.direction();
+        let taffy_anchored_right = numeric_direction.is_rtl();
+        let mut block_start = if block_start_is_right {
+            content_right
+        } else {
+            content_left
+        };
+        let mut candidates = output.oof_candidates.as_mut_slice().iter_mut().peekable();
+        let writing_mode = parent_box.style.writing_mode();
 
         for &child in &parent_box.layout_children {
             let child_box = &self.boxes[child];
-            if child_box.style.is_absolute_positioned()
-                || child_box.style.is_fixed_positioned()
-                || box_is_effectively_floated(self, child)
-            {
+            let child_style = child_box.style.numeric();
+            if child_style.position().is_out_of_flow() {
+                if let Some(candidate) = candidates.next_if(|item| item.node == child.to_taffy())
+                    && child_box.parent.is_none_or(|source| source == parent)
+                {
+                    // This is a direct child or its static-position probe.
+                    // The preceding margin box supplies the block-axis
+                    // position in the physical writing mode.
+                    let position = |physical_axis, area, align_self, align_items| {
+                        let start = LogicalStaticEdge::Start.physical(
+                            writing_mode.is_axis_flow_reversed(physical_axis, numeric_direction),
+                        );
+                        let align = StaticSelfAlignment {
+                            align_self,
+                            align_items,
+                            flex_wrap: taffy::FlexWrap::NoWrap,
+                            child_writing_mode: child_box.style.writing_mode(),
+                            child_direction: child_style.direction(),
+                            container_writing_mode: writing_mode,
+                            container_direction: numeric_direction,
+                            physical_axis,
+                        }
+                        .resolve(start);
+                        AxisStaticPosition { area, align }
+                    };
+                    candidate.static_position = Some(Point {
+                        x: position(
+                            AbsoluteAxis::Horizontal,
+                            Line {
+                                start: block_start,
+                                end: block_start,
+                            },
+                            child_style.align_self(),
+                            None,
+                        ),
+                        y: position(
+                            AbsoluteAxis::Vertical,
+                            Line {
+                                start: content_top,
+                                end: content_bottom,
+                            },
+                            child_style.justify_self(),
+                            Some(style.justify_items()),
+                        ),
+                    });
+                }
+                continue;
+            }
+            if child_style.display() == Display::None || box_is_effectively_floated(self, child) {
                 continue;
             }
 
@@ -418,37 +473,36 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             } else {
                 left_anchor
             };
+            let relative = if child_box.style.position() == crate::LayoutPosition::Relative {
+                relative_atomic_inset_offset(
+                    child_box.style.numeric().inset(),
+                    Size {
+                        width: Some(content_right - content_left),
+                        height: Some(content_bottom - content_top),
+                    },
+                    direction,
+                )
+            } else {
+                Point::ZERO
+            };
             let y = if direction == InlineDirection::Rtl {
-                let relative_y = if child_box.style.position() == crate::LayoutPosition::Relative {
-                    relative_atomic_inset_offset(
-                        child_box.style.numeric().inset(),
-                        Size {
-                            width: Some(content_right - content_left),
-                            height: Some(content_bottom - content_top),
-                        },
-                        direction,
-                    )
-                    .y
-                } else {
-                    0.0
-                };
                 // Mirror the normal-flow inline anchor, while physical top /
                 // bottom margins and relative insets retain their own edges.
                 content_top + content_bottom + layout.margin.top
                     - layout.margin.bottom
                     - layout.location.y
                     - layout.size.height
-                    + 2.0 * relative_y
+                    + 2.0 * relative.y
             } else {
                 layout.location.y
             };
-            adjusted_locations.push((
-                child,
-                Point {
-                    x: physical_anchor + (layout.location.x - taffy_anchor),
-                    y,
-                },
-            ));
+            let x = physical_anchor + (layout.location.x - taffy_anchor);
+            block_start = if block_start_is_right {
+                x - relative.x - layout.margin.left
+            } else {
+                x - relative.x + layout.size.width + layout.margin.right
+            };
+            adjusted_locations.push((child, Point { x, y }));
         }
         for (child, location) in adjusted_locations {
             let mut layout = self.boxes[child].unrounded_layout;

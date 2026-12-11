@@ -833,6 +833,8 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
 struct RetainedCacheReads {
     pending_slots: Vec<bool>,
     final_hits: usize,
+    #[cfg(test)]
+    final_hit_owners: HashSet<LayoutBoxId>,
 }
 
 impl<N> LayoutWorld<N>
@@ -979,6 +981,8 @@ where
         self.retained_cache_reads = Some(Box::new(RetainedCacheReads {
             pending_slots: vec![true; self.box_caches.len()],
             final_hits: 0,
+            #[cfg(test)]
+            final_hit_owners: HashSet::new(),
         }));
     }
 
@@ -992,7 +996,18 @@ where
             && std::mem::take(pending)
         {
             reads.final_hits += usize::from(hit);
+            #[cfg(test)]
+            if hit {
+                reads.final_hit_owners.insert(id);
+            }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_final_layout_hit(&self, id: LayoutBoxId) -> bool {
+        self.retained_cache_reads
+            .as_ref()
+            .is_some_and(|reads| reads.final_hit_owners.contains(&id))
     }
 
     pub(crate) fn finish_retained_cache_reads(&mut self) -> usize {
@@ -1004,6 +1019,8 @@ where
     pub(crate) fn release_numeric_cache_storage(&mut self) {
         self.inline_numeric_reuse = None;
         self.numeric_tree = None;
+        self.inline_static_positions = HashMap::new();
+        self.inline_containing_areas = HashMap::new();
         self.relayout_boundaries = None;
         self.retained_inline_fonts = None;
         self.box_caches = Vec::new();

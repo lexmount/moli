@@ -1,6 +1,6 @@
 use taffy::{
     AbsoluteAxis, AlignContent, AlignContentKeyword, AlignItems, AlignItemsKeyword, AlignSelf,
-    Direction, FlexWrap, WritingMode,
+    AlignmentSafety, AxisStaticAlign, AxisStaticEdge, Direction, FlexWrap, WritingMode,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +8,16 @@ pub(crate) enum LogicalStaticEdge {
     Start,
     Center,
     End,
+}
+
+impl LogicalStaticEdge {
+    pub(crate) fn physical(self, reversed: bool) -> AxisStaticEdge {
+        match (self, reversed) {
+            (Self::Start, false) | (Self::End, true) => AxisStaticEdge::Start,
+            (Self::End, false) | (Self::Start, true) => AxisStaticEdge::End,
+            (Self::Center, _) => AxisStaticEdge::Center,
+        }
+    }
 }
 
 pub(crate) fn flex_main_axis_static_edge(
@@ -43,7 +53,7 @@ pub(crate) fn flex_main_axis_static_edge(
     }
 }
 
-pub(crate) struct FlexCrossAxisStaticContext {
+pub(crate) struct StaticSelfAlignment {
     pub(crate) align_self: Option<AlignSelf>,
     pub(crate) align_items: Option<AlignItems>,
     pub(crate) flex_wrap: FlexWrap,
@@ -54,8 +64,8 @@ pub(crate) struct FlexCrossAxisStaticContext {
     pub(crate) physical_axis: AbsoluteAxis,
 }
 
-impl FlexCrossAxisStaticContext {
-    pub(crate) fn resolve(self) -> LogicalStaticEdge {
+impl StaticSelfAlignment {
+    pub(crate) fn resolve(self, containing_block_start: AxisStaticEdge) -> AxisStaticAlign {
         let alignment = self
             .align_self
             .or(self.align_items)
@@ -65,7 +75,10 @@ impl FlexCrossAxisStaticContext {
             self.flex_wrap,
             FlexWrap::WrapReverse | FlexWrap::BalanceReverse
         );
-        match (keyword, wrap_reverse) {
+        let reversed = self
+            .container_writing_mode
+            .is_axis_flow_reversed(self.physical_axis, self.container_direction);
+        let edge = match (keyword, wrap_reverse) {
             (AlignItemsKeyword::Start | AlignItemsKeyword::Baseline, _)
             | (
                 AlignItemsKeyword::Normal
@@ -87,16 +100,29 @@ impl FlexCrossAxisStaticContext {
                 let child_start_reversed = self
                     .child_writing_mode
                     .is_axis_flow_reversed(self.physical_axis, self.child_direction);
-                let container_start_reversed = self
-                    .container_writing_mode
-                    .is_axis_flow_reversed(self.physical_axis, self.container_direction);
-                let starts_match = child_start_reversed == container_start_reversed;
+                let starts_match = child_start_reversed == reversed;
                 if starts_match == (keyword == AlignItemsKeyword::SelfStart) {
                     LogicalStaticEdge::Start
                 } else {
                     LogicalStaticEdge::End
                 }
             }
+        };
+        // The container supplies a default keyword. Only an explicit
+        // self-alignment supplies an overflow modifier for the positioned box.
+        let safety = self
+            .align_self
+            .map_or(AlignmentSafety::Default, |align| align.safety);
+        let keyword = edge.physical(reversed);
+        let fallback = if safety == AlignmentSafety::Safe {
+            containing_block_start
+        } else {
+            keyword
+        };
+        AxisStaticAlign {
+            keyword,
+            safety,
+            fallback,
         }
     }
 }
@@ -120,7 +146,7 @@ mod tests {
             LogicalStaticEdge::Start
         );
         assert_eq!(
-            FlexCrossAxisStaticContext {
+            StaticSelfAlignment {
                 align_self: None,
                 align_items: None,
                 flex_wrap: FlexWrap::WrapReverse,
@@ -130,11 +156,12 @@ mod tests {
                 container_direction: Direction::Ltr,
                 physical_axis: AbsoluteAxis::Vertical,
             }
-            .resolve(),
-            LogicalStaticEdge::End
+            .resolve(AxisStaticEdge::Start)
+            .keyword,
+            AxisStaticEdge::End
         );
         assert_eq!(
-            FlexCrossAxisStaticContext {
+            StaticSelfAlignment {
                 align_self: Some(AlignItems::START),
                 align_items: None,
                 flex_wrap: FlexWrap::WrapReverse,
@@ -144,8 +171,9 @@ mod tests {
                 container_direction: Direction::Ltr,
                 physical_axis: AbsoluteAxis::Vertical,
             }
-            .resolve(),
-            LogicalStaticEdge::Start
+            .resolve(AxisStaticEdge::Start)
+            .keyword,
+            AxisStaticEdge::Start
         );
     }
 }
