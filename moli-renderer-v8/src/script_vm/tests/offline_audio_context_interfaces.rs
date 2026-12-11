@@ -17,3 +17,38 @@ fn bounded_offline_audio_constructors_convert_overloads_and_render_size_in_each_
     );
     assert_eq!(vm.eval("__offlineConstructorDone").unwrap(), "true");
 }
+
+#[test]
+fn retired_child_document_closes_its_offline_audio_contexts() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://offline-audio-retirement.test/");
+    vm.eval(
+        r#"
+globalThis.offlineRetirementResult = 'pending';
+(async () => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    const child = frame.contentWindow;
+    const idle = new child.OfflineAudioContext(1, 128, 48000);
+    const rendering = new child.OfflineAudioContext(1, 128, 48000);
+    const parent = new OfflineAudioContext(1, 128, 48000);
+    let completionEvents = 0;
+    rendering.oncomplete = () => { ++completionEvents; };
+    const pending = rendering.startRendering();
+    frame.remove();
+    let errorName = null;
+    try { await idle.startRendering(); } catch (error) { errorName = error.name; }
+    await pending;
+    const parentWasSuspended = parent.state === 'suspended';
+    const buffer = await parent.startRendering();
+    return JSON.stringify([idle.state, rendering.state, errorName, completionEvents, parentWasSuspended, buffer.length]);
+})().then(value => { globalThis.offlineRetirementResult = value; }, error => {
+    globalThis.offlineRetirementResult = String(error);
+});
+"#,
+    )
+    .expect("offline context retirement should evaluate");
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("offlineRetirementResult")
+            .unwrap(),
+        r#"["closed","closed","InvalidStateError",0,true,128]"#,
+    );
+}
