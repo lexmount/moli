@@ -86,7 +86,7 @@ fn close_watcher_protocol_activation_survives_evaluate_and_call_function_on() {
                 "navigator.userActivation.isActive + '/' + navigator.userActivation.hasBeenActive"
             )
             .unwrap(),
-            "false/false"
+            "true/true"
         );
         close_watcher_key(&mut vm, "keydown", "Escape");
         close_watcher_key(&mut vm, "keydown", "Escape");
