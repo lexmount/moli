@@ -113,6 +113,53 @@ fn protocol_user_activation_can_be_consumed_inside_the_request() {
 }
 
 #[tokio::test]
+async fn copy_pointer_lock_and_vibration_use_the_receivers_window_activation() {
+    let mut vm = activation_vm(false).await;
+    vm.eval("frame.contentDocument.body.tabIndex = 0; frame.contentDocument.body.focus()")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "a", "KeyA", "", 0, false, false)
+        .unwrap();
+    vm.eval(
+        r#"
+        globalThis.locks = {};
+        globalThis.probe = (name, target) => {
+            Element.prototype.requestPointerLock.call(target.document.body)
+                .catch(error => locks[name] = error.name);
+            return [
+                Document.prototype.queryCommandEnabled.call(target.document, 'copy'),
+                Document.prototype.execCommand.call(target.document, 'copy'),
+                Navigator.prototype.vibrate.call(target.navigator, 1)
+            ].join('/');
+        };
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("probe('active', frame.contentWindow)").unwrap(),
+        "true/true/true"
+    );
+    assert_eq!(
+        vm.eval("probe('inactive', sibling.contentWindow)").unwrap(),
+        "false/false/false"
+    );
+    assert_eq!(
+        vm.eval("open(); probe('consumed', frame.contentWindow)")
+            .unwrap(),
+        "false/false/true"
+    );
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("[locks.active, locks.inactive, locks.consumed].join('/')")
+            .unwrap(),
+        "NotSupportedError/NotAllowedError/NotAllowedError"
+    );
+}
+
+#[tokio::test]
 async fn clipboard_authorizes_the_receiver_and_keeps_activation_for_other_calls() {
     let mut vm = activation_vm(false).await;
     vm.eval("globalThis.readResult = ''; navigator.clipboard.readText().catch(error => readResult = error.name)")

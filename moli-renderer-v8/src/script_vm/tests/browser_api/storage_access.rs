@@ -400,7 +400,7 @@ frame.src = {outer_url_literal};
         .evaluate_expression_payload_in_context_with_await(
             Some(outer_context_id),
             r#"document.requestStorageAccess({ getDirectory: true }).then(
-  () => "resolved",
+  () => "resolved/" + navigator.userActivation.isActive,
   error => error && error.name
 )"#,
             true,
@@ -409,7 +409,7 @@ frame.src = {outer_url_literal};
         )
         .expect("third-party Storage Access request with activation should complete");
     assert_eq!(activated["type"], "string");
-    assert_eq!(activated["value"], "resolved");
+    assert_eq!(activated["value"], "resolved/true");
 
     let embedding_origin = Url::parse(&top_url)
         .expect("top frame URL should parse")
@@ -430,7 +430,7 @@ frame.src = {outer_url_literal};
             Some(outer_context_id),
             r#"document.requestStorageAccess({ getDirectory: true }).then(
   () => "resolved",
-  error => error && error.name
+  error => error.name + "/" + navigator.userActivation.isActive
 )"#,
             true,
             true,
@@ -438,7 +438,7 @@ frame.src = {outer_url_literal};
         )
         .expect("denied third-party Storage Access request should complete");
     assert_eq!(denied_with_activation["type"], "string");
-    assert_eq!(denied_with_activation["value"], "NotAllowedError");
+    assert_eq!(denied_with_activation["value"], "NotAllowedError/false");
 
     vm.set_permission_overrides(&[crate::protocol_types::PermissionOverrideRegistration {
         permission: serde_json::json!({ "name": "storage-access" }),

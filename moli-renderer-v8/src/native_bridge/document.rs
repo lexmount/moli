@@ -1790,15 +1790,13 @@ pub(in crate::native_bridge) fn node_document_has_storage_access_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((resolver, runtime_ptr)) =
-        document_storage_access_resolver(scope, &args, &mut rv, "hasStorageAccess")
+    let Some(request) = document_storage_access_resolver(scope, &args, &mut rv, "hasStorageAccess")
     else {
         return;
     };
-    // SAFETY: document_storage_access_resolver returns a live PageScriptHost
-    // pointer from this isolate's native bridge wrapper.
-    let has_access = document_storage_access_has_secure_context(scope, unsafe { &*runtime_ptr });
-    let _ = resolver.resolve(scope, v8::Boolean::new(scope, has_access).into());
+    let _ = request
+        .resolver
+        .resolve(scope, v8::Boolean::new(scope, request.secure).into());
 }
 
 pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s>(
@@ -1806,14 +1804,13 @@ pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((resolver, runtime_ptr)) =
+    let Some(request) =
         document_storage_access_resolver(scope, &args, &mut rv, "requestStorageAccess")
     else {
         return;
     };
-    // SAFETY: document_storage_access_resolver returns a live PageScriptHost
-    // pointer from this isolate's native bridge wrapper.
-    if !document_storage_access_has_secure_context(scope, unsafe { &*runtime_ptr }) {
+    let resolver = request.resolver;
+    if !request.secure {
         reject_document_storage_access_dom_exception(
             scope,
             resolver,
@@ -1823,10 +1820,21 @@ pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s
         return;
     }
     if args.length() > 0 {
-        crate::context_bootstrap::request_storage_access_with_types(scope, &args, resolver);
+        crate::context_bootstrap::request_storage_access_with_types(
+            scope,
+            &args,
+            resolver,
+            request.identity,
+        );
         return;
     }
     let _ = resolver.resolve(scope, v8::undefined(scope).into());
+}
+
+struct DocumentStorageAccess<'s> {
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    identity: super::WindowExecutionContextIdentity,
+    secure: bool,
 }
 
 fn document_storage_access_resolver<'s>(
@@ -1834,7 +1842,7 @@ fn document_storage_access_resolver<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
     method: &'static str,
-) -> Option<(v8::Local<'s, v8::PromiseResolver>, *mut PageScriptHost)> {
+) -> Option<DocumentStorageAccess<'s>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     rv.set(resolver.get_promise(scope).into());
     let Ok((runtime_ptr, handle)) =
@@ -1845,13 +1853,17 @@ fn document_storage_access_resolver<'s>(
     };
     // SAFETY: node_runtime_and_handle_from_object only returns a non-null
     // PageScriptHost pointer stored on a native bridge wrapper for this isolate.
-    if !node_is_document(unsafe { &*runtime_ptr }, handle) {
+    let runtime = unsafe { &*runtime_ptr };
+    if !node_is_document(runtime, handle) {
         reject_document_storage_access_receiver(scope, resolver, method);
         return None;
     }
-    // SAFETY: node_runtime_and_handle_from_object_or_detached only returns a
-    // non-null PageScriptHost pointer from this isolate's native bridge state.
-    if !unsafe { &*runtime_ptr }.dom_host().is_connected(handle) {
+    // A borrowed Document method still acts on the receiver's Window.
+    let Some(identity) = runtime
+        .owner_dispatch_scope_for_node(handle)
+        .filter(|_| runtime.document_is_fully_active(handle))
+        .and_then(|owner| runtime.current_registered_window_execution_context_identity(owner))
+    else {
         reject_document_storage_access_dom_exception(
             scope,
             resolver,
@@ -1859,22 +1871,16 @@ fn document_storage_access_resolver<'s>(
             "InvalidStateError",
         );
         return None;
-    }
-    Some((resolver, runtime_ptr))
-}
-
-fn document_storage_access_has_secure_context(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime: &PageScriptHost,
-) -> bool {
-    let secure_context_url = runtime
-        .current_runtime_window_execution_context_identity(scope)
-        .and_then(|identity| {
-            runtime.secure_context_url_for_window_execution_context_identity(identity)
-        });
-    secure_context_url
+    };
+    let secure = runtime
+        .secure_context_url_for_window_execution_context_identity(identity)
         .as_ref()
-        .is_some_and(moli_url::is_potentially_trustworthy_url)
+        .is_some_and(moli_url::is_potentially_trustworthy_url);
+    Some(DocumentStorageAccess {
+        resolver,
+        identity,
+        secure,
+    })
 }
 
 fn reject_document_storage_access_receiver<'s>(

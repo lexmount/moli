@@ -5,7 +5,7 @@ use moli_webapi::storage_values::StorageAccessTypes;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use super::opfs::resolve_opfs_root_with_handle_access;
-use crate::native_bridge::OwnerDispatchScope;
+use crate::native_bridge::{OwnerDispatchScope, WindowExecutionContextIdentity};
 use crate::opfs_owner_tasks::OpfsHandleAccessContext;
 use crate::util::{context_host_ptr_from_global_bridge, get_private_value};
 use crate::webidl;
@@ -99,6 +99,7 @@ pub(crate) fn request_storage_access_with_types<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
+    identity: WindowExecutionContextIdentity,
 ) {
     let types = match webidl::parse_dictionary::<StorageAccessTypes>(
         scope,
@@ -121,7 +122,7 @@ pub(crate) fn request_storage_access_with_types<'s>(
         );
         return;
     }
-    let Some(request_context) = current_window_storage_access_request_context(scope) else {
+    let Some(request_context) = storage_access_request_context(scope, identity) else {
         reject_dom_exception(
             scope,
             resolver,
@@ -140,6 +141,10 @@ pub(crate) fn request_storage_access_with_types<'s>(
         return;
     };
     if !request_context.policy.allows_request() {
+        if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+            // SAFETY: the live global bridge owns this host for the current callback.
+            unsafe { &mut *host_ptr }.consume_transient_user_activation(identity.dispatch_scope());
+        }
         reject_dom_exception(
             scope,
             resolver,
@@ -164,15 +169,14 @@ pub(crate) fn request_storage_access_with_types<'s>(
     }
 }
 
-fn current_window_storage_access_request_context(
+fn storage_access_request_context(
     scope: &mut v8::PinScope<'_, '_>,
+    identity: WindowExecutionContextIdentity,
 ) -> Option<StorageAccessRequestContext> {
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     // SAFETY: the global bridge owns the host for each live Window realm in
-    // this isolate. Identity, storage context, permission state, and protocol
-    // activation are copied while the current V8 context is entered.
+    // this isolate. Revalidate the receiver after dictionary getters ran.
     let host = unsafe { &mut *host_ptr };
-    let identity = host.current_runtime_window_execution_context_identity(scope)?;
     let ambient_storage_key = host
         .storage_context_for_window_execution_context_identity(identity)?
         .storage_key()
@@ -194,7 +198,7 @@ fn current_window_storage_access_request_context(
             outermost,
             third_party_partitioned: storage_key.is_third_party_partitioned(),
             permission,
-            transient_user_activation: host.protocol_user_gesture_activation(),
+            transient_user_activation: host.window_has_transient_user_activation(identity.owner()),
         },
     })
 }

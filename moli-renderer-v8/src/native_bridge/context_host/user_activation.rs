@@ -27,10 +27,6 @@ impl PageScriptHost {
         self.protocol_user_gestures.pop();
     }
 
-    pub(crate) fn protocol_user_gesture_activation(&self) -> bool {
-        !self.protocol_user_gestures.is_empty()
-    }
-
     #[cfg(feature = "devtools")]
     pub(crate) fn notify_input_user_activation(&mut self, handle: super::DomHandle) {
         if let Some(source) = self.owner_dispatch_scope_for_node(handle) {
@@ -105,6 +101,14 @@ impl PageScriptHost {
     pub(crate) fn scope_has_transient_user_activation(&self, source: OwnerDispatchScope) -> bool {
         self.current_window_execution_context_owner(source)
             .is_some_and(|owner| self.window_has_transient_user_activation(owner))
+    }
+
+    pub(crate) fn document_has_transient_user_activation(
+        &self,
+        document: super::DomHandle,
+    ) -> bool {
+        self.owner_dispatch_scope_for_node(document)
+            .is_some_and(|owner| self.scope_has_transient_user_activation(owner))
     }
 
     pub(crate) fn consume_transient_user_activation(&mut self, source: OwnerDispatchScope) {
