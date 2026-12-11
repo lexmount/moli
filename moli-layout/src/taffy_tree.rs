@@ -37,9 +37,11 @@ use crate::{
 
 mod listbox;
 mod measurement;
+mod quirks;
 pub(crate) mod relayout_scope;
 use measurement::FullMeasurementTree;
 pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
+pub(crate) use quirks::QuirksPercentageHeight;
 
 /// Prepared numeric relationships indexed by the current construction boxes.
 #[derive(Debug)]
@@ -1888,7 +1890,11 @@ where
     ) -> Option<f32> {
         match self.table_cell_percentage_height {
             Some((cell, false)) if cell.to_taffy() == node_id => None,
-            _ => height,
+            _ => height.or_else(|| {
+                self.quirks_percentage_height
+                    .filter(|context| context.owner == node_id)
+                    .map(|context| context.border_box)
+            }),
         }
     }
 
@@ -2131,8 +2137,11 @@ where
         {
             self.uncached_layout_calls += 1;
         }
+        let previous_quirks_height = self.quirks_percentage_height;
+        self.quirks_percentage_height = self.quirks_percentage_height_for_children(node_id, inputs);
         let mut output =
             self.compute_child_layout_for_box(node_id, inputs, block_context, measured_sizes);
+        self.quirks_percentage_height = previous_quirks_height;
         if inputs.run_mode == RunMode::PerformLayout {
             self.layout_out_of_flow_children(node_id, &mut output);
         }
@@ -2673,6 +2682,14 @@ where
                 && !inputs.known_dimensions_are_definite.height)
         {
             child_inputs.parent_size.height = None;
+        } else if let Some(context) = self
+            .quirks_percentage_height
+            .filter(|context| context.owner == owner.to_taffy())
+        {
+            child_inputs.parent_size.height = child_inputs
+                .parent_size
+                .height
+                .or(Some(context.content_box));
         }
         // A float's max-content contribution is measured independently from
         // the finite line slot it will eventually occupy. Final fit-content

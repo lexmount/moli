@@ -88,6 +88,60 @@ fn viewport_flags_survive_a_followed_navigation() -> Result<()> {
 }
 
 #[test]
+fn quirks_iframe_percentage_height_centers_the_inline_block_content() -> Result<()> {
+    const CONTENT: &str = r#"<style>
+      body { margin: 1px; overflow: hidden; }
+      .row { padding: 3px; border: 2px solid transparent; }
+      .box { display: inline-block; height: 100%; }
+      .label { position: relative; top: 7px; height: 86px; }
+    </style>
+    <div class="row"><div class="box"><div class="label">Label</div></div></div>"#;
+    let runtime = fixture_runtime()?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><iframe width="288" height="102" src="/quirks"></iframe>
+                    <iframe width="288" height="102" src="/standards"></iframe>"#,
+                )
+            }),
+        )
+        .route("/quirks", get(|| async { Html(CONTENT) }))
+        .route(
+            "/standards",
+            get(|| async { Html(format!("<!doctype html>{CONTENT}")) }),
+        );
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+    let output = run_fetch_cli_without_dump_with_args(
+        &url,
+        &[
+            "--realtime",
+            "--wait",
+            "load",
+            "--eval",
+            r#"Array.from(document.querySelectorAll('iframe'), frame => {
+                const doc = frame.contentDocument;
+                const box = doc.querySelector('.box').getBoundingClientRect();
+                const label = doc.querySelector('.label').getBoundingClientRect();
+                return [doc.compatMode, box.height,
+                    label.y + label.height / 2 - box.y - box.height / 2];
+            })"#,
+        ],
+    );
+    server.abort();
+    let output = output?;
+    assert_success(&output);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout)?,
+        json!([["BackCompat", 100, 0], ["CSS1Compat", 86, 7]])
+    );
+    Ok(())
+}
+
+#[test]
 fn screenshots_use_the_viewport_size_in_device_pixels() -> Result<()> {
     let url = page_url();
     let args = [

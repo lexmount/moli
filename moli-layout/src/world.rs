@@ -616,6 +616,7 @@ where
     pub(crate) uncached_layout_calls: usize,
     /// The active table cell's used height need not be a percentage guarantee.
     pub(crate) table_cell_percentage_height: Option<(LayoutBoxId, bool)>,
+    pub(crate) quirks_percentage_height: Option<crate::taffy_tree::QuirksPercentageHeight>,
     numeric_layout_tracking: bool,
     numeric_layout_touched: Vec<LayoutBoxId>,
     numeric_layout_touched_marks: Vec<bool>,
@@ -927,6 +928,7 @@ where
             #[cfg(test)]
             uncached_layout_calls: 0,
             table_cell_percentage_height: None,
+            quirks_percentage_height: None,
             numeric_layout_tracking: false,
             numeric_layout_touched: Vec::new(),
             numeric_layout_touched_marks: vec![false],
