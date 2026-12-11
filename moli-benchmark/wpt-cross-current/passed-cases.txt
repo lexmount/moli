@@ -3007,9 +3007,12 @@ css/css-link-params/link-parameters-valid.html
 css/css-mixins/apply-top-level.html
 css/css-mixins/at-function-cssom.html
 css/css-mixins/at-function-parsing.html
+css/css-mixins/dashed-function-standard-property.html
 css/css-mixins/function-in-media.html
+css/css-mixins/function-invalidation.html
 css/css-mixins/function-layer.html
 css/css-mixins/function-media-dynamic.html
+css/css-mixins/function-shadow-cache.html
 css/css-mixins/function-shadow-container.html
 css/css-mixins/function-shadow.html
 css/css-mixins/local-inherit-substitution.html
