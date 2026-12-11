@@ -1,0 +1,113 @@
+use crate::{page_task_queue::RendererPageUserInteractionEventKind, webidl};
+use moli_webapi::media_capabilities::promises::{
+    set_rejected_promise, try_parse_promise_args, type_error_value,
+};
+
+#[derive(Default, webidl::WebIdlEnum)]
+enum NavigationUi {
+    #[default]
+    Auto,
+    Show,
+    Hide,
+}
+
+#[derive(Default, webidl::WebIdlEnum)]
+enum KeyboardLock {
+    #[default]
+    None,
+    Browser,
+}
+
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "FullscreenOptions")]
+struct FullscreenOptions {
+    #[webidl(name = "keyboardLock", converter = "enum", default = KeyboardLock::None)]
+    _keyboard_lock: KeyboardLock,
+    #[webidl(name = "navigationUI", converter = "enum", default = NavigationUi::Auto)]
+    _navigation_ui: NavigationUi,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "Element.requestFullscreen")]
+struct RequestFullscreenArgs {
+    #[webidl(name = "options", dictionary)]
+    _options: FullscreenOptions,
+}
+
+pub(crate) fn request_fullscreen<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    if let Err(error) = try_parse_promise_args::<RequestFullscreenArgs>(scope, &args) {
+        set_rejected_promise(scope, &mut rv, error);
+        return;
+    }
+    let Ok((host, element)) =
+        super::node::node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        reject_fullscreen(scope, &mut rv, "The Document is not fully active.");
+        return;
+    };
+    let host = unsafe { &mut *host };
+    let Some(document) = host
+        .dom_host()
+        .owner_document_handle(element)
+        .filter(|&document| host.document_is_fully_active(document))
+    else {
+        reject_fullscreen(scope, &mut rv, "The Document is not fully active.");
+        return;
+    };
+    let connected = host.dom_host().is_connected(element);
+    let activated = host
+        .owner_dispatch_scope_for_node(document)
+        .is_some_and(|owner| host.scope_has_transient_user_activation(owner));
+    let message = if !connected {
+        "The element is not connected."
+    } else if !activated {
+        "Fullscreen requires transient user activation."
+    } else {
+        // The current platform reports fullscreenEnabled=false. A request
+        // rejected during admission leaves transient activation available.
+        "Fullscreen is not supported on this platform."
+    };
+    let target = if connected { element } else { document };
+    host.queue_user_interaction_event_task(
+        scope,
+        RendererPageUserInteractionEventKind::FullscreenError,
+        target,
+    );
+    reject_fullscreen(scope, &mut rv, message);
+}
+
+pub(crate) fn exit_fullscreen<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reject_fullscreen(scope, &mut rv, "The Document has no fullscreen element.");
+}
+
+pub(crate) fn fullscreen_element_getter<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    rv.set_null();
+}
+
+pub(crate) fn fullscreen_element_setter<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
+) {
+}
+
+fn reject_fullscreen<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rv: &mut v8::ReturnValue<'_, v8::Value>,
+    message: &str,
+) {
+    let reason = type_error_value(scope, message);
+    set_rejected_promise(scope, rv, reason);
+}

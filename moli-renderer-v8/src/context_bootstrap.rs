@@ -16,6 +16,7 @@ pub(crate) use canvas::CanvasPixels;
 pub(crate) use canvas::taint_canvas_for_capture_test;
 mod chrome_runtime;
 mod close_watchers;
+mod payment_request;
 #[cfg(feature = "devtools")]
 pub(crate) use close_watchers::process_close_watchers;
 mod constructors;

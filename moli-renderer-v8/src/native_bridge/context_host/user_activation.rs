@@ -1,4 +1,5 @@
 use super::{OwnerDispatchScope, PageScriptHost, WindowExecutionContextOwner};
+use std::collections::HashSet;
 
 /// Trusted input keeps transient activation alive for this long.
 const TRANSIENT_ACTIVATION_MICROS: u64 = 5_000_000;
@@ -10,7 +11,26 @@ pub(crate) struct UserActivationState {
     history_action_active: bool,
 }
 
+#[derive(Default)]
+pub(super) struct ScopedProtocolActivation {
+    windows: HashSet<WindowExecutionContextOwner>,
+    consumed: bool,
+}
+
 impl PageScriptHost {
+    pub(crate) fn begin_protocol_user_gesture_activation(&mut self) {
+        self.protocol_user_gestures
+            .push(ScopedProtocolActivation::default());
+    }
+
+    pub(crate) fn end_protocol_user_gesture_activation(&mut self) {
+        self.protocol_user_gestures.pop();
+    }
+
+    pub(crate) fn protocol_user_gesture_activation(&self) -> bool {
+        !self.protocol_user_gestures.is_empty()
+    }
+
     #[cfg(feature = "devtools")]
     pub(crate) fn notify_input_user_activation(&mut self, handle: super::DomHandle) {
         if let Some(source) = self.owner_dispatch_scope_for_node(handle) {
@@ -21,8 +41,8 @@ impl PageScriptHost {
     }
 
     pub(crate) fn notify_protocol_user_gesture(&mut self, source: OwnerDispatchScope) {
-        // Navigator projects the request-scoped gesture separately. Keep the
-        // history-action activation used by CloseWatcher after evaluation.
+        // A protocol gesture is available to the same consumers as input
+        // during the command. History-action activation outlives the command.
         self.notify_user_activation(source, None);
     }
 
@@ -50,6 +70,8 @@ impl PageScriptHost {
                 if let Some(deadline) = input_deadline {
                     state.has_been_active = true;
                     state.transient_until_micros = Some(deadline);
+                } else if let Some(gesture) = self.protocol_user_gestures.last_mut() {
+                    gesture.windows.insert(owner);
                 }
                 state.history_action_active = true;
                 self.notify_close_watcher_activation(owner);
@@ -64,12 +86,39 @@ impl PageScriptHost {
         self.user_activations
             .get(&owner)
             .is_some_and(|state| state.has_transient_activation())
+            || self
+                .protocol_user_gestures
+                .iter()
+                .any(|gesture| !gesture.consumed && gesture.windows.contains(&owner))
     }
 
     pub(crate) fn window_has_been_active(&self, owner: WindowExecutionContextOwner) -> bool {
         self.user_activations
             .get(&owner)
             .is_some_and(|state| state.has_been_active)
+            || self
+                .protocol_user_gestures
+                .iter()
+                .any(|gesture| gesture.windows.contains(&owner))
+    }
+
+    pub(crate) fn scope_has_transient_user_activation(&self, source: OwnerDispatchScope) -> bool {
+        self.current_window_execution_context_owner(source)
+            .is_some_and(|owner| self.window_has_transient_user_activation(owner))
+    }
+
+    pub(crate) fn consume_transient_user_activation(&mut self, source: OwnerDispatchScope) {
+        for target in self.window_scopes_in_tree(source) {
+            let Some(owner) = self.current_window_execution_context_owner(target) else {
+                continue;
+            };
+            if let Some(state) = self.user_activations.get_mut(&owner) {
+                state.transient_until_micros = None;
+            }
+            for gesture in &mut self.protocol_user_gestures {
+                gesture.consumed |= gesture.windows.contains(&owner);
+            }
+        }
     }
 
     pub(super) fn window_has_history_action_activation(

@@ -458,7 +458,7 @@ impl PageScriptHost {
             extra_http_headers: Default::default(),
             permission_overrides: Vec::new(),
             idle_override: None,
-            protocol_user_gesture_activation_depth: 0,
+            protocol_user_gestures: Vec::new(),
             close_watcher_managers: HashMap::new(),
             user_activations: HashMap::new(),
             current_input_event: None,

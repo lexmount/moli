@@ -196,9 +196,25 @@ impl PageScriptHost {
                     }
                     RendererPageUserInteractionEventKind::TextControlSelect => ("select", true),
                     RendererPageUserInteractionEventKind::DialogClose => ("close", false),
+                    RendererPageUserInteractionEventKind::FullscreenError => {
+                        ("fullscreenerror", true)
+                    }
+                };
+                let composed = event_kind == RendererPageUserInteractionEventKind::FullscreenError;
+                let event_target = if composed {
+                    let document = self.window_document_handle_for_dispatch_scope(dispatch_scope);
+                    if self.dom_host().is_connected(event_target)
+                        && self.dom_host().owner_document_handle(event_target) == document
+                    {
+                        event_target
+                    } else {
+                        document.unwrap_or(event_target)
+                    }
+                } else {
+                    event_target
                 };
                 if super::super::element::construct_simple_event(
-                    scope, event_type, bubbles, false, false,
+                    scope, event_type, bubbles, false, composed,
                 )
                 .is_some_and(|event| {
                     let _ = super::super::element::dispatch_public_event(

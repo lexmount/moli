@@ -325,6 +325,8 @@ pub(crate) fn window_open_callback<'s>(
         return;
     }
     let host = unsafe { &mut *host_ptr };
+    let source_scope = entered_window_dispatch_scope(scope, host);
+    let user_gesture = host.scope_has_transient_user_activation(source_scope);
     let window_open_event = RendererPendingWindowOpenEvent {
         url: url.clone(),
         window_name: if parsed.target_name.is_empty() {
@@ -333,9 +335,8 @@ pub(crate) fn window_open_callback<'s>(
             parsed.target_name.clone()
         },
         window_features: parsed_features.enabled_feature_strings(),
-        user_gesture: host.protocol_user_gesture_activation(),
+        user_gesture,
     };
-    let source_scope = entered_window_dispatch_scope(scope, host);
     let Some((_, root_document, source)) =
         host.renderer_window_document_source_for_dispatch_scope(source_scope)
     else {
@@ -372,15 +373,13 @@ pub(crate) fn window_open_callback<'s>(
             true,
         ) {
             Ok(opened) => {
-                if opened.pending_page.is_some()
-                    && let Some(window) = opened.window.as_ref()
-                {
-                    window.set_is_popup(parsed_features.is_popup());
+                if opened.pending_page.is_some() {
+                    host.consume_transient_user_activation(source_scope);
+                    if let Some(window) = opened.window.as_ref() {
+                        window.set_is_popup(parsed_features.is_popup());
+                    }
                 }
-                let disposition = if opened.pending_page.is_some()
-                    || host.protocol_user_gesture_activation()
-                    || host.current_input_event().is_some()
-                {
+                let disposition = if opened.pending_page.is_some() || user_gesture {
                     popup_disposition
                 } else {
                     crate::RendererPopupDisposition::Background
@@ -439,16 +438,14 @@ pub(crate) fn window_open_callback<'s>(
             true,
         )
     {
-        let disposition = if opened_popup.created_new_browsing_context
-            || host.protocol_user_gesture_activation()
-            || host.current_input_event().is_some()
-        {
+        let disposition = if opened_popup.created_new_browsing_context || user_gesture {
             popup_disposition
         } else {
             crate::RendererPopupDisposition::Background
         };
         let popup_id = opened_popup.popup_id;
         if opened_popup.created_new_browsing_context {
+            host.consume_transient_user_activation(source_scope);
             host.set_lightweight_popup_is_popup(popup_id, parsed_features.is_popup());
             host.initialize_lightweight_popup_screen_position(
                 scope,
@@ -488,6 +485,7 @@ pub(crate) fn window_open_callback<'s>(
         }
         return;
     }
+    host.consume_transient_user_activation(source_scope);
     host.record_pending_popup_activation(
         RendererPendingPopupActivation::window(
             root_document,

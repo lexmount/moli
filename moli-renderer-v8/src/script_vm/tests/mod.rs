@@ -598,6 +598,17 @@ fn new_storage_test_vm(url: &str) -> StandaloneScriptVmHarness {
     new_storage_test_vm_with_completion_sender(url, resource_completion_queue.sender())
 }
 
+fn grant_test_clipboard_permissions(vm: &mut ScriptVm) {
+    vm.set_permission_overrides(&["clipboard-read", "clipboard-write"].map(|name| {
+        crate::protocol_types::PermissionOverrideRegistration {
+            permission: serde_json::json!({ "name": name }),
+            setting: "granted".to_owned(),
+            origin: None,
+            embedded_origin: None,
+        }
+    }));
+}
+
 fn new_storage_html_test_vm(url: &str) -> StandaloneScriptVmHarness {
     let mut vm = new_storage_test_vm(url);
     vm.document_runtime

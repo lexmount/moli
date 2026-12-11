@@ -77,5 +77,34 @@ fn payment_event_payloads_and_update_with_accept_registered_native_proxies() {
 #[test]
 fn payment_event_constructors_are_absent_in_insecure_window_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("http://payment-events.test/");
-    assert_eq!(vm.eval("[isSecureContext, 'PaymentRequestUpdateEvent' in globalThis, 'PaymentMethodChangeEvent' in globalThis].join(',')").unwrap(), "false,false,false");
+    assert_eq!(vm.eval("[isSecureContext, 'PaymentRequest' in globalThis, 'PaymentRequestUpdateEvent' in globalThis, 'PaymentMethodChangeEvent' in globalThis].join(',')").unwrap(), "false,false,false,false");
+}
+
+#[test]
+fn payment_request_obeys_the_document_permissions_policy() {
+    let url = Url::parse("https://payment-policy.test/").unwrap();
+    let mut vm = new_storage_test_vm(url.as_str());
+    vm.set_main_navigation_policy_container(
+        crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
+            &[("permissions-policy".into(), b"payment=()".to_vec())],
+            &url,
+        ),
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+          (() => {
+            try {
+              new PaymentRequest([{supportedMethods: 'https://payments.test/pay'}],
+                {total: {label: 'Total', amount: {currency: 'USD', value: '1'}}});
+              return 'constructed';
+            } catch (error) {
+              return error.name;
+            }
+          })()
+        "#
+        )
+        .unwrap(),
+        "SecurityError"
+    );
 }

@@ -1,7 +1,9 @@
 use super::super::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
+use super::navigator::navigator_backing_owner;
 use crate::web_api_interfaces;
 use crate::{
     blob,
+    native_bridge::{OwnerDispatchScope, PageScriptHost, WindowExecutionContextIdentity},
     runtime::{ClipboardPresentationStyle as PresentationStyle, ClipboardSnapshot},
     util::{context_host_ptr_from_context_slot, throw_type_error, v8_string},
     webidl,
@@ -110,7 +112,7 @@ fn clipboard_read_callback<'s>(
             return;
         }
     }
-    if reject_denied_clipboard_access(scope, args.this(), "clipboard-read", &mut rv) {
+    if reject_unavailable_clipboard_access(scope, args.this(), "clipboard-read", &mut rv) {
         return;
     }
     let Some(items) = copy_clipboard_items(scope, &runtime) else {
@@ -129,7 +131,7 @@ fn clipboard_read_text_callback<'s>(
     let Some(runtime) = clipboard_browser_context(scope, args.this()) else {
         return;
     };
-    if reject_denied_clipboard_access(scope, args.this(), "clipboard-read", &mut rv) {
+    if reject_unavailable_clipboard_access(scope, args.this(), "clipboard-read", &mut rv) {
         return;
     }
     let bytes = runtime
@@ -164,7 +166,7 @@ fn clipboard_write_callback<'s>(
         set_rejected_promise(scope, &mut rv, reason);
         return;
     }
-    if reject_denied_clipboard_access(scope, args.this(), "clipboard-write", &mut rv) {
+    if reject_unavailable_clipboard_access(scope, args.this(), "clipboard-write", &mut rv) {
         return;
     }
     let item = parsed.data[0];
@@ -222,7 +224,7 @@ fn clipboard_write_text_callback<'s>(
     let Some(runtime) = clipboard_browser_context(scope, args.this()) else {
         return;
     };
-    if reject_denied_clipboard_access(scope, args.this(), "clipboard-write", &mut rv) {
+    if reject_unavailable_clipboard_access(scope, args.this(), "clipboard-write", &mut rv) {
         return;
     }
     runtime.set_clipboard_snapshot(ClipboardSnapshot {
@@ -486,7 +488,12 @@ fn clipboard_store_validated_item_callback<'s>(
     let Some(runtime) = clipboard_browser_context(scope, clipboard) else {
         return;
     };
-    if clipboard_permission_denied(scope, clipboard, "clipboard-write") {
+    // Permission may be revoked while the item promises settle. The
+    // activation check belongs to the original write call.
+    if matches!(
+        clipboard_access(scope, clipboard, "clipboard-write"),
+        ClipboardAccess::Denied
+    ) {
         let reason = super::super::new_dom_exception_value(
             scope,
             "Clipboard write permission denied.",
@@ -543,46 +550,52 @@ fn throw_dom_exception(scope: &mut v8::PinScope<'_, '_>, message: &str, name: &s
     scope.throw_exception(exception);
 }
 
-fn clipboard_permission_denied<'s>(
+enum ClipboardAccess {
+    Allowed,
+    NeedsActivation,
+    Denied,
+}
+
+fn clipboard_access<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     clipboard: v8::Local<'s, v8::Object>,
     permission: &str,
-) -> bool {
-    let Some(context) = clipboard.get_creation_context(scope) else {
-        return true;
+) -> ClipboardAccess {
+    let Some((host, identity)) = clipboard_owner(scope, clipboard) else {
+        return ClipboardAccess::Denied;
     };
-    let Some(host_ptr) = context_host_ptr_from_context_slot(context) else {
-        return true;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let host = unsafe { &mut *host_ptr };
+    let host = unsafe { &mut *host };
     let embedding_origin = moli_url::origin_ascii_serialization(host.document_url());
     let Some(requesting_origin) = host
-        .current_runtime_window_execution_context_identity(scope)
-        .and_then(|identity| host.storage_context_for_window_execution_context_identity(identity))
+        .storage_context_for_window_execution_context_identity(identity)
         .map(|context| context.storage_key().serialized_storage_key())
         .and_then(|key| moli_storage_key::deserialize_serialized_storage_key(&key))
         .map(|key| key.origin().to_owned())
     else {
-        return true;
+        return ClipboardAccess::Denied;
     };
-    host.permission_state_for_origins(permission, &requesting_origin, &embedding_origin) == "denied"
+    match host.permission_state_for_origins(permission, &requesting_origin, &embedding_origin) {
+        "denied" => ClipboardAccess::Denied,
+        "granted" => ClipboardAccess::Allowed,
+        _ if host.window_has_transient_user_activation(identity.owner()) => {
+            ClipboardAccess::Allowed
+        }
+        _ => ClipboardAccess::NeedsActivation,
+    }
 }
 
-fn reject_denied_clipboard_access<'s>(
+fn reject_unavailable_clipboard_access<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     clipboard: v8::Local<'s, v8::Object>,
     permission: &str,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) -> bool {
-    if !clipboard_permission_denied(scope, clipboard, permission) {
-        return false;
-    }
-    let reason = super::super::new_dom_exception_value(
-        scope,
-        "Clipboard permission denied.",
-        "NotAllowedError",
-    );
+    let message = match clipboard_access(scope, clipboard, permission) {
+        ClipboardAccess::Allowed => return false,
+        ClipboardAccess::NeedsActivation => "Clipboard access requires transient user activation.",
+        ClipboardAccess::Denied => "Clipboard permission denied.",
+    };
+    let reason = super::super::new_dom_exception_value(scope, message, "NotAllowedError");
     set_rejected_promise(scope, rv, reason);
     true
 }
@@ -591,15 +604,32 @@ fn clipboard_browser_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     clipboard: v8::Local<'s, v8::Object>,
 ) -> Option<crate::runtime::RendererBrowserContextRuntime> {
+    let (host, _) = clipboard_owner(scope, clipboard)?;
+    Some(unsafe { &*host }.browser_context_runtime())
+}
+
+fn clipboard_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    clipboard: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, WindowExecutionContextIdentity)> {
     let context = clipboard.get_creation_context(scope)?;
     let host_ptr = context_host_ptr_from_context_slot(context)?;
-    let scope = &mut v8::ContextScope::new(scope, context);
     let host = unsafe { &*host_ptr };
+    let (_, popup_id) = navigator_backing_owner(scope, clipboard);
     // Blink's CreateForRead/Write entry points return an empty Promise for an
     // invalid ScriptState. Check the receiver realm after WebIDL conversion,
     // which can itself detach the document through author code.
-    host.current_runtime_window_execution_context_identity(scope)?;
-    Some(host.browser_context_runtime())
+    let identity = if let Some(popup_id) = popup_id {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        host.current_runtime_window_execution_context_identity_for_dispatch_scope(
+            scope,
+            OwnerDispatchScope::LightweightPopup(popup_id),
+        )
+    } else {
+        host.window_execution_context_identity_for_access_check(context)
+    }?;
+    host.window_execution_context_identity_is_current(identity)
+        .then_some((host_ptr, identity))
 }
 
 fn copy_clipboard_items<'s>(

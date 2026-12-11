@@ -37,6 +37,7 @@ use super::super::{
     notification_runtime::install_notification_template_bindings,
     observer_template::install_observer_template_bindings,
     opfs::install_opfs_constructor_template_bindings,
+    payment_request::install_payment_request_template_bindings,
     performance_runtime::install_performance_template_bindings,
     range_surface::install_range_template_bindings,
     selection_surface::install_selection_template_bindings,
@@ -469,6 +470,9 @@ pub(super) fn install_constructor_template_bindings<'s>(
     }
     if spec.interface.name() == "CloseWatcher" {
         install_close_watcher_template_bindings(scope, template);
+    }
+    if spec.interface.name() == "PaymentRequest" {
+        install_payment_request_template_bindings(scope, template);
     }
     if spec.interface.name() == "IdleDeadline" {
         crate::window_host::install_idle_deadline_template_bindings(scope, template);

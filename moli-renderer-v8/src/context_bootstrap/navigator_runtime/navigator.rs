@@ -784,10 +784,9 @@ fn navigator_user_activation_is_active_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let active = current_protocol_user_gesture_activation(scope)
-        || user_activation_owner(scope, args.this()).is_some_and(|(host_ptr, owner)| {
-            unsafe { &*host_ptr }.window_has_transient_user_activation(owner)
-        });
+    let active = user_activation_owner(scope, args.this()).is_some_and(|(host_ptr, owner)| {
+        unsafe { &*host_ptr }.window_has_transient_user_activation(owner)
+    });
     rv.set(v8::Boolean::new(scope, active).into());
 }
 
@@ -796,9 +795,8 @@ fn navigator_user_activation_has_been_active_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let active = current_protocol_user_gesture_activation(scope)
-        || user_activation_owner(scope, args.this())
-            .is_some_and(|(host_ptr, owner)| unsafe { &*host_ptr }.window_has_been_active(owner));
+    let active = user_activation_owner(scope, args.this())
+        .is_some_and(|(host_ptr, owner)| unsafe { &*host_ptr }.window_has_been_active(owner));
     rv.set(v8::Boolean::new(scope, active).into());
 }
 
@@ -1085,7 +1083,11 @@ pub(super) fn build_lazy_navigator_subobject_in_current_realm<'s>(
         NavigatorSubobject::ServiceWorker => {
             build_service_worker_container(scope, owner_child, owner_popup)?.into()
         }
-        NavigatorSubobject::Clipboard => build_clipboard_object(scope)?.into(),
+        NavigatorSubobject::Clipboard => {
+            let clipboard = build_clipboard_object(scope)?;
+            set_navigator_storage_owner(scope, clipboard, None, owner_popup);
+            clipboard.into()
+        }
         NavigatorSubobject::Credentials => super::credentials::build_container(scope)?.into(),
         NavigatorSubobject::MediaSession => {
             super::media_session::build(scope, backing, owner_child, owner_popup)?.into()

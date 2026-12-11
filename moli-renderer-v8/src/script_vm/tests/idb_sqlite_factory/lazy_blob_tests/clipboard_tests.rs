@@ -5,6 +5,7 @@ async fn clipboard_source_representations_are_read_asynchronously_and_published_
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
+    grant_test_clipboard_permissions(&mut page);
     let source = ControlledSource::install(&mut page);
     let metadata = run(
         &mut page,
@@ -90,6 +91,7 @@ async fn clipboard_source_read_failure_is_data_error_without_replacing_the_snaps
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
+    grant_test_clipboard_permissions(&mut page);
     let source = ControlledSource::install(&mut page);
     run(&mut page, &loader, r#"
         await navigator.clipboard.write([new ClipboardItem({'text/plain':'before'}, {presentationStyle:'inline'})]);
@@ -136,6 +138,7 @@ async fn clipboard_source_completion_after_receiver_detach_does_not_publish_or_s
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
+    grant_test_clipboard_permissions(&mut page);
     let source = ControlledSource::install(&mut page);
     run(
         &mut page,
@@ -179,6 +182,7 @@ async fn clipboard_reads_a_committed_sqlite_blob_and_keeps_its_snapshot_after_da
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
+    grant_test_clipboard_permissions(&mut page);
     assert_eq!(
         run(
             &mut page,

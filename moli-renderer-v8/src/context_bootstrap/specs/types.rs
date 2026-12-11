@@ -17,6 +17,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     ToolCancelEvent,
     GamepadEvent,
     PictureInPictureEvent,
+    PaymentRequest,
     PaymentRequestUpdateEvent,
     PaymentMethodChangeEvent,
     UiEvent,

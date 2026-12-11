@@ -3,19 +3,23 @@ use url::Url;
 
 /// Policy-controlled features that currently have observable renderer behavior.
 ///
-/// Keep the declared tools allowlist alongside effective permissions: a
-/// container cannot delegate tools to an origin excluded by its parent header.
+/// Keep declared origin allowlists alongside effective permissions so
+/// container delegation respects the parent response policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DocumentPermissionsPolicy {
     gamepad: bool,
+    payment: bool,
+    payment_allowlist: Option<OriginAllowlist>,
     tools: bool,
-    tools_allowlist: Option<ToolsAllowlist>,
+    tools_allowlist: Option<OriginAllowlist>,
 }
 
 impl Default for DocumentPermissionsPolicy {
     fn default() -> Self {
         Self {
             gamepad: true,
+            payment: true,
+            payment_allowlist: None,
             tools: true,
             tools_allowlist: None,
         }
@@ -31,9 +35,15 @@ impl DocumentPermissionsPolicy {
         self.tools
     }
 
+    pub(crate) const fn payment_enabled(&self) -> bool {
+        self.payment
+    }
+
     pub(crate) fn intersect(&self, other: &Self) -> Self {
         Self {
             gamepad: self.gamepad && other.gamepad,
+            payment: self.payment && other.payment,
+            payment_allowlist: other.payment_allowlist.clone(),
             tools: self.tools && other.tools,
             tools_allowlist: other.tools_allowlist.clone(),
         }
@@ -55,10 +65,15 @@ impl DocumentPermissionsPolicy {
                 if feature.trim().eq_ignore_ascii_case("gamepad") {
                     policy.gamepad = response_allowlist_allows_document(allowlist, document_url);
                 }
+                if feature.trim().eq_ignore_ascii_case("payment") {
+                    policy.payment_allowlist = response_origin_allowlist(allowlist);
+                    let origin = document_url.origin();
+                    policy.payment = origin_allowed(&policy.payment_allowlist, &origin, &origin);
+                }
                 if feature.trim().eq_ignore_ascii_case("tools") {
-                    policy.tools_allowlist = response_tools_allowlist(allowlist);
-                    policy.tools =
-                        policy.tools_allows_origin(&document_url.origin(), &document_url.origin());
+                    policy.tools_allowlist = response_origin_allowlist(allowlist);
+                    let origin = document_url.origin();
+                    policy.tools = origin_allowed(&policy.tools_allowlist, &origin, &origin);
                 }
             }
         }
@@ -81,6 +96,14 @@ impl DocumentPermissionsPolicy {
             source_origin,
         )
         .unwrap_or(true);
+        let payment = iframe_allow_feature(
+            allow_attribute,
+            "payment",
+            parent_origin,
+            child_origin,
+            source_origin,
+        )
+        .unwrap_or(same_origin);
         let tools = iframe_allow_feature(
             allow_attribute,
             "tools",
@@ -91,9 +114,14 @@ impl DocumentPermissionsPolicy {
         .unwrap_or(same_origin);
         Self {
             gamepad: self.gamepad && gamepad,
+            payment: self.payment
+                && origin_allowed(&self.payment_allowlist, parent_origin, parent_origin)
+                && origin_allowed(&self.payment_allowlist, child_origin, parent_origin)
+                && payment,
+            payment_allowlist: None,
             tools: self.tools
-                && self.tools_allows_origin(parent_origin, parent_origin)
-                && self.tools_allows_origin(child_origin, parent_origin)
+                && origin_allowed(&self.tools_allowlist, parent_origin, parent_origin)
+                && origin_allowed(&self.tools_allowlist, child_origin, parent_origin)
                 && tools,
             tools_allowlist: None,
         }
@@ -101,25 +129,30 @@ impl DocumentPermissionsPolicy {
 
     pub(crate) fn for_document_origin(&self, origin: &url::Origin) -> Self {
         Self {
-            tools: self.tools && self.tools_allows_origin(origin, origin),
+            payment: self.payment && origin_allowed(&self.payment_allowlist, origin, origin),
+            tools: self.tools && origin_allowed(&self.tools_allowlist, origin, origin),
             ..self.clone()
         }
-    }
-
-    fn tools_allows_origin(&self, origin: &url::Origin, self_origin: &url::Origin) -> bool {
-        self.tools_allowlist.as_ref().is_none_or(|allowed| {
-            allowed.matches_self && origin == self_origin || allowed.origins.contains(origin)
-        })
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ToolsAllowlist {
+struct OriginAllowlist {
     matches_self: bool,
     origins: Arc<[url::Origin]>,
 }
 
-fn response_tools_allowlist(value: &str) -> Option<ToolsAllowlist> {
+fn origin_allowed(
+    allowlist: &Option<OriginAllowlist>,
+    origin: &url::Origin,
+    self_origin: &url::Origin,
+) -> bool {
+    allowlist.as_ref().is_none_or(|allowed| {
+        allowed.matches_self && origin == self_origin || allowed.origins.contains(origin)
+    })
+}
+
+fn response_origin_allowlist(value: &str) -> Option<OriginAllowlist> {
     let value = value.trim();
     if value == "*" {
         return None;
@@ -128,7 +161,7 @@ fn response_tools_allowlist(value: &str) -> Option<ToolsAllowlist> {
         .strip_prefix('(')
         .and_then(|value| value.strip_suffix(')'))
     else {
-        return Some(ToolsAllowlist {
+        return Some(OriginAllowlist {
             matches_self: false,
             origins: Arc::from([]),
         });
@@ -147,7 +180,7 @@ fn response_tools_allowlist(value: &str) -> Option<ToolsAllowlist> {
             origins.push(url.origin());
         }
     }
-    Some(ToolsAllowlist {
+    Some(OriginAllowlist {
         matches_self,
         origins: origins.into(),
     })

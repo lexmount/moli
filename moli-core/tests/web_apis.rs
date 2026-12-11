@@ -620,6 +620,18 @@ async fn navigator_extended_exposes_connection_send_beacon_and_stubs() -> Result
     let mut page = browser
         .fetch(&server.url("/compat/navigator-extended"))
         .await?;
+    let clipboard_permissions = ["clipboard-read", "clipboard-write"].map(|name| {
+        moli_core::page::PermissionOverrideRegistration {
+            permission: serde_json::json!({ "name": name }),
+            setting: "granted".to_owned(),
+            origin: None,
+            embedded_origin: None,
+        }
+    });
+    page.set_permission_overrides_async(&clipboard_permissions)
+        .await?;
+    page.evaluate_runtime_expression_with_await_async("clipboardRoundtrip()", true)
+        .await?;
 
     assert!(
         page.serialize_html_async()
