@@ -1213,15 +1213,15 @@ fn computed_mask_serializes_from_computed_longhands() {
         result,
         concat!(
             "true|none|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#stylesheet-mask\")|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#attribute-mask\")|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#layered-mask\") ",
+            "url(\"#stylesheet-mask\")|",
+            "url(\"#attribute-mask\")|",
+            "url(\"#layered-mask\") ",
             "50% 50% / contain no-repeat content-box exclude luminance|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#rule-mask\")|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#dynamic-mask\")|none|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#inline-mask\") ",
+            "url(\"#rule-mask\")|",
+            "url(\"#dynamic-mask\")|none|",
+            "url(\"#inline-mask\") ",
             "50% 50% / contain no-repeat content-box exclude luminance|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#longhand-mask\") luminance",
+            "url(\"#longhand-mask\") luminance",
         )
     );
 }

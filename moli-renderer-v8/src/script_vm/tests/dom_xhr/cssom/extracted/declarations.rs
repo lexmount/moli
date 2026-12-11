@@ -52,7 +52,7 @@ for (const name of ['main', 'alt']) {
                 .with_sheet_url(sheet_url),
         );
     }
-    let result = vm.eval(r#"
+    let result = vm.eval(r##"
 (() => {
   const target = document.getElementById('target');
   const style = target.style;
@@ -61,12 +61,16 @@ for (const name of ['main', 'alt']) {
   const gradient = 'linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))';
   const images = 'image-set(' + url('page/b.svg') + ' 1dppx, ' + url('page/c.svg') + ' 2dppx)';
   const data = 'url("data:image/png;base64,AA==")';
+  const fragment = 'url("#paint")';
   const registered = url('main/foo.png') + ', ' + url('alt/foo.png');
   const cases = [
     ['none', 'none', 'none'],
     ['single URL token', 'url(icon.svg)', url('page/icon.svg')],
     ['single URL function', 'url("icon.svg")', url('page/icon.svg')],
     ['single absolute URL', 'url(https://images.test/icon.svg)', 'url("https://images.test/icon.svg")'],
+    ['local fragment', 'url(#paint)', fragment],
+    ['local and relative fragments', 'url("#paint"), url(icon.svg#paint)', fragment + ', ' + url('page/icon.svg#paint')],
+    ['nested local fragment', 'image-set(url(#paint) 1x, url(icon.svg#paint) 2x)', 'image-set(' + fragment + ' 1dppx, ' + url('page/icon.svg#paint') + ' 2dppx)'],
     ['multiple URL tokens', 'url(a.svg), url(b.svg)', url('page/a.svg') + ', ' + url('page/b.svg')],
     ['multiple URL functions', `url("a.svg"), url('b.svg')`, url('page/a.svg') + ', ' + url('page/b.svg')],
     ['URL then none', 'url(a.svg), none', url('page/a.svg') + ', none'],
@@ -100,6 +104,10 @@ for (const name of ['main', 'alt']) {
     equal(style.backgroundImage !== '', true, label + ': accepted');
     equal(computed.backgroundImage, expected, label + ': computed');
   }
+  style.cursor = 'url(#paint), pointer';
+  equal(computed.cursor, fragment + ', pointer', 'local cursor fragment');
+  style.cursor = url('page/index.html#paint') + ', pointer';
+  equal(computed.cursor, url('page/index.html#paint') + ', pointer', 'absolute cursor URL with the same fragment');
   equal(computed.getPropertyValue('--main-url'), url('main/foo.png'), 'registered main URL');
   equal(computed.getPropertyValue('--alt-url'), url('alt/foo.png'), 'registered alt URL');
   style.backgroundImage = 'var(--multi-url)';
@@ -115,9 +123,9 @@ for (const name of ['main', 'alt']) {
   equal(computed.backgroundImage, changed, 'inline declaration retains its captured base');
   return JSON.stringify({checks, failures});
 })()
-"#).expect("computed background image URL probe should evaluate");
+"##).expect("computed background image URL probe should evaluate");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["checks"], 54, "{result}");
+    assert_eq!(result["checks"], 62, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
 
