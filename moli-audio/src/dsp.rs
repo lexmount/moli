@@ -4,6 +4,7 @@
 mod biquad;
 mod buffer_source;
 mod compressor;
+mod convolver;
 mod fft;
 mod iir;
 mod oscillator;
@@ -15,6 +16,7 @@ mod wave_shaper;
 pub use biquad::{Biquad, BiquadFilterType, BiquadFrequencyResponse};
 pub use buffer_source::{BufferSource, BufferSourceOptions, BufferSourceSchedule};
 pub use compressor::Compressor;
+pub use convolver::Convolver;
 pub use fft::spectrum;
 pub use iir::{
     IirFilter, MAX_COEFFICIENTS as MAX_IIR_COEFFICIENTS,

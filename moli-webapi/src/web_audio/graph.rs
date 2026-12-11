@@ -453,7 +453,7 @@ pub fn render_offline<'s>(
         });
     }
     let mut graph = Vec::new();
-    let mut remaining_curve_samples = dsp::MAX_PCM_BYTES / size_of::<f32>();
+    let mut remaining_snapshot_samples = dsp::MAX_PCM_BYTES / size_of::<f32>();
     while let Some(&node) = objects_by_id.get(graph.len()) {
         let is_destination = node == destination;
         let inputs = input_nodes(scope, node)
@@ -471,9 +471,22 @@ pub fn render_offline<'s>(
             channels: node::render_channels(scope, node, is_destination.then_some(channels)),
             processor: if is_destination {
                 dsp::Processor::Destination
+            } else if web_api_interfaces::ConvolverNode::is_instance(scope, node) {
+                let Ok(convolver) =
+                    convolver::render_convolver(scope, node, &mut remaining_snapshot_samples)
+                else {
+                    throw_dom_exception(
+                        scope,
+                        "NotSupportedError",
+                        9,
+                        "The requested offline audio render is too large.",
+                    );
+                    return None;
+                };
+                convolver
             } else if web_api_interfaces::WaveShaperNode::is_instance(scope, node) {
                 let Ok(shaper) =
-                    wave_shaper::render_shaper(scope, node, &mut remaining_curve_samples)
+                    wave_shaper::render_shaper(scope, node, &mut remaining_snapshot_samples)
                 else {
                     throw_dom_exception(
                         scope,
@@ -497,7 +510,7 @@ pub fn render_offline<'s>(
                         schedule,
                         frames.processing_frames(),
                         rate,
-                        &mut remaining_curve_samples,
+                        &mut remaining_snapshot_samples,
                     ) else {
                         throw_dom_exception(
                             scope,
