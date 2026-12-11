@@ -11,7 +11,7 @@ use taffy::{
 
 use crate::{
     LayoutBoxId, LayoutPoint, LayoutWorld,
-    inline::InlineFragments,
+    inline::{InlineFragments, InlineLinePlacement},
     positioned::{LogicalStaticEdge, StaticSelfAlignment, flex_main_axis_static_edge},
     style::resolve_stylo_calc_value,
 };
@@ -23,7 +23,7 @@ use super::PositionedStaticSource;
 pub(crate) struct InlineContainingEdges {
     start: Point<f32>,
     end: Point<f32>,
-    has_extent: bool,
+    has_non_phantom_end: bool,
 }
 
 impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
@@ -83,6 +83,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         &mut self,
         owner: LayoutBoxId,
         fragments: &InlineFragments,
+        line_placements: &[InlineLinePlacement],
         content_offset: Point<f32>,
         containing_width: Option<f32>,
     ) {
@@ -106,12 +107,12 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 InlineContainingEdges {
                     start: content_offset,
                     end: content_offset,
-                    has_extent: false,
+                    has_non_phantom_end: false,
                 },
             );
         }
-        // Fragments are grouped by inline box, in line order. The first
-        // fragment supplies the logical start and the last supplies the end.
+        // The first fragment establishes the start even on a phantom line.
+        // Later fragments can replace its end only on a real line.
         for group in fragments.boxes.chunk_by(|a, b| a.box_id == b.box_id) {
             let first = &group[0];
             if !containing_fragments.contains(&first.box_id) {
@@ -119,11 +120,16 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             }
             let style = &self.boxes[first.box_id].style;
             let start = first.box_model(style, origin, containing_width);
-            let end = if group.len() == 1 {
-                start
-            } else {
-                group[group.len() - 1].box_model(style, origin, containing_width)
-            };
+            let last = group.iter().rfind(|fragment| {
+                line_placements
+                    .get(fragment.line_index)
+                    .is_some_and(|line| !line.phantom)
+            });
+            let end = last
+                .filter(|fragment| fragment.line_index != first.line_index)
+                .map_or(start, |fragment| {
+                    fragment.box_model(style, origin, containing_width)
+                });
             // Opposite inline directions use the same flow-relative corner
             // selection but leave inline borders outside the edge adjustment.
             let same_direction = style.numeric().direction() == direction;
@@ -149,13 +155,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                         x: edge(horizontal.1.x, horizontal.1.width, !reverse_x),
                         y: edge(vertical.1.y, vertical.1.height, !reverse_y),
                     },
-                    has_extent: group
-                        .iter()
-                        .any(|fragment| fragment.rect.width != 0.0 || fragment.rect.height != 0.0)
-                        || start.border.width != 0.0
-                        || start.border.height != 0.0
-                        || end.border.width != 0.0
-                        || end.border.height != 0.0,
+                    has_non_phantom_end: last.is_some(),
                 },
             );
         }
@@ -180,7 +180,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             .and_then(|fragments| {
                 fragments.iter().rev().find_map(|&id| {
                     let edges = self.inline_containing_edges.get(&id)?;
-                    edges.has_extent.then_some((id, edges.end))
+                    edges.has_non_phantom_end.then_some((id, edges.end))
                 })
             }) {
             let tail_producer = self.boxes[last.0]

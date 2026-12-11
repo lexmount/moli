@@ -503,6 +503,72 @@ splitInlineGeometry()
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn block_in_inline_percent_width_ignores_phantom_tail() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/block-in-inline-phantom-tail.html")?,
+        );
+        page_vm.vm_mut().eval(
+            r#"
+document.head.innerHTML = `<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+.host { width: 500px; }
+.parent { position: relative; }
+.before, #after { display: inline-block; width: 100px; height: 10px; }
+#after { width: 160px; }
+.block { display: block; height: 50px; }
+.abs { position: absolute; inset: 0; width: 100%; }
+</style>`;
+document.body.innerHTML = `
+<div class="host"><span class="parent"><span class="before"></span><span class="abs"></span><span class="block"></span></span></div>
+<div class="host"><span id="with-tail" class="parent"><span class="before"></span><span class="block"></span><span class="abs"></span><span id="after"></span></span></div>`;
+'installed'
+"#,
+        )?;
+        page_vm.vm_mut().sync_live_document_style_sources();
+        let viewport = moli_layout::PaintViewport::new(500, 300, 1.0);
+        page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(viewport)?
+            .expect("initial block-in-inline layout");
+        let widths = "Array.from(document.querySelectorAll('.abs'), box => box.offsetWidth).join('|')";
+        let initial = page_vm.vm_mut().eval(widths)?;
+
+        page_vm.vm_mut().eval("document.getElementById('after').remove()")?;
+        page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(viewport)?
+            .expect("updated block-in-inline layout");
+        let updated = page_vm.vm_mut().eval(widths)?;
+        assert_eq!(
+            [initial.as_str(), updated.as_str()],
+            ["100|160", "100|100"],
+            "an empty continuation must leave the preceding line's end edge in effect",
+        );
+
+        page_vm
+            .vm_mut()
+            .eval("document.getElementById('with-tail').append(document.createElement('br'))")?;
+        page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(viewport)?
+            .expect("block-in-inline layout with a line break");
+        assert_eq!(
+            page_vm.vm_mut().eval(widths)?,
+            "100|0",
+            "an explicit line break can supply a zero-width end edge",
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("block-in-inline phantom tail fixture should run");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn elements_from_point_filters_html_text_hits_from_the_penetrating_list() {
     run_page_vm_async_test(async move {
         let loader =

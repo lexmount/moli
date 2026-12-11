@@ -2103,6 +2103,7 @@ where
                 self.record_inline_containing_edges(
                     id,
                     &fragments,
+                    line_placements,
                     content_offset,
                     containing_block_size.width,
                 );
