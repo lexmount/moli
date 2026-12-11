@@ -237,8 +237,8 @@ pub(crate) enum RendererOwnerWakeSource {
     WebCryptoTask,
     /// A Page-side IndexedDB task entered its exact Window-realm source.
     IndexedDbTask,
-    /// An OPFS owner completion entered its exact Window-realm source.
-    OpfsTask,
+    /// A storage completion entered its exact Window-realm source.
+    StorageTask,
     /// One exact main-Document HTML internal-loading task entered its stable
     /// Page source.
     InternalLoadingTask,

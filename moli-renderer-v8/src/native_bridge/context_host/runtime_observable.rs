@@ -113,7 +113,7 @@ impl PageScriptHost {
         let images = self.retire_image_decode_requests_for_context_token(realm_token);
         let crypto = self.retire_webcrypto_context_token(realm_token);
         let fonts = self.retire_font_face_loads_for_context_token(realm_token);
-        self.retire_opfs_context_token(realm_token);
+        self.retire_storage_tasks_for_realm(realm_token);
         let workers = self.retire_workers_for_context_token(realm_token);
         let shared_workers = self.disconnect_shared_worker_clients_for_context_token(realm_token);
         let xhrs = self.retire_window_xhrs_for_context_token(realm_token);
@@ -173,7 +173,7 @@ impl PageScriptHost {
         for owner in owners {
             self.cancel_window_execution_context_timers(owner);
             self.retire_webcrypto_execution_context_owner(owner);
-            self.retire_opfs_execution_context_owner(owner);
+            self.retire_storage_tasks_for_window_owner(owner);
             self.retire_workers_for_execution_context_owner(owner);
             self.disconnect_shared_worker_clients_for_execution_context_owner(owner);
             self.retire_window_xhrs_for_execution_context_owner(owner);

@@ -19,8 +19,19 @@ pub(super) fn execute_storage_bucket_operation<'s>(
     };
     match prepare_sql_bucket_maintenance(&store, operation) {
         Ok(operation) if operation.needs_background_dispatch() => {
-            crate::context_bootstrap::opfs::dispatch_storage_bucket_operation(
-                scope, resolver, operation,
+            crate::context_bootstrap::storage_tasks::dispatch_storage_promise(
+                scope,
+                resolver,
+                operation.locator(),
+                |sink| {
+                    operation.dispatch(move |result| {
+                        sink.send(crate::storage_task::StorageTaskResult::StorageBucket(
+                            result,
+                        ));
+                    })
+                },
+                "The storage operation has no active asynchronous owner.",
+                "Failed to dispatch storage bucket operation.",
             );
         }
         Ok(operation) => settle_storage_bucket_operation(scope, resolver, operation.execute()),

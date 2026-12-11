@@ -28,8 +28,15 @@ fn opfs_completion_rechecks_named_bucket_liveness_before_settlement() {
                 ),
                 Some(true)
             );
-            let (_, completion) = unsafe { &mut *host_ptr }
-                .register_pending_opfs_task(scope, resolver, locator.clone(), None, None)
+            let pending = crate::storage_task::PendingStorageTask::promise(
+                scope,
+                resolver,
+                locator.clone(),
+                None,
+                None,
+            );
+            let completion = unsafe { &mut *host_ptr }
+                .register_pending_storage_task(scope, pending)
                 .expect("OPFS task should capture its Window execution context");
             Ok(completion)
         })
@@ -89,7 +96,7 @@ fn opfs_completion_rechecks_named_bucket_liveness_before_settlement() {
             .expect("stale OPFS outcome"),
         "NotFoundError"
     );
-    assert_eq!(vm._context_host.borrow().pending_opfs_task_count(), 0);
+    assert_eq!(vm._context_host.borrow().pending_storage_task_count(), 0);
 }
 #[test]
 fn window_opfs_owner_state_materializes_only_after_first_opfs_operation() {
@@ -104,7 +111,7 @@ fn window_opfs_owner_state_materializes_only_after_first_opfs_operation() {
     assert!(!navigator_diagnostics.storage_manager_materialized);
     assert!(!navigator_diagnostics.storage_bucket_manager_materialized);
     assert!(
-        !vm._context_host.borrow().has_opfs_owner_state(),
+        !vm._context_host.borrow().has_storage_task_state(),
         "creating a Window realm must not eagerly allocate OPFS owner state"
     );
     assert_eq!(
@@ -134,7 +141,7 @@ fn window_opfs_owner_state_materializes_only_after_first_opfs_operation() {
     assert!(navigator_diagnostics.storage_manager_materialized);
     assert!(navigator_diagnostics.storage_bucket_manager_materialized);
     assert!(
-        !vm._context_host.borrow().has_opfs_owner_state(),
+        !vm._context_host.borrow().has_storage_task_state(),
         "reading navigator storage wrappers must not allocate OPFS owner state"
     );
 
@@ -154,7 +161,7 @@ fn window_opfs_owner_state_materializes_only_after_first_opfs_operation() {
         "directory"
     );
     assert!(
-        vm._context_host.borrow().has_opfs_owner_state(),
+        vm._context_host.borrow().has_storage_task_state(),
         "the first OPFS operation must allocate its owner state"
     );
 }

@@ -535,7 +535,7 @@ impl PageScriptHost {
             pending_font_face_loads: HashMap::new(),
             next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId::first(),
             pending_webcrypto_tasks: HashMap::new(),
-            opfs_owner_state: None,
+            storage_task_state: None,
             history_queue: HistoryQueueState::default(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
             scroll_observable_effect_batch:
@@ -1208,15 +1208,15 @@ impl PageScriptHost {
             .indexed_db_task()
     }
 
-    pub(crate) fn page_opfs_task_sender(
+    pub(crate) fn page_storage_task_sender(
         &self,
-    ) -> &crate::page_task_queue::RendererPageOpfsTaskSender {
+    ) -> &crate::page_task_queue::RendererPageStorageTaskSender {
         self.page_task_capabilities
             .get()
             .expect(
                 "a live Page Window must install its complete Page task capabilities before OPFS task registration",
             )
-            .opfs_task()
+            .storage_task()
     }
 
     pub(crate) fn page_internal_loading_sender(

@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -11,9 +10,6 @@ use crate::{
     StorageService,
 };
 use anyhow::{Context, Result, anyhow, bail};
-#[cfg(test)]
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use moli_crypto::sha256_hex;
 use moli_indexeddb::IndexedDbManager;
 mod database;
@@ -46,7 +42,6 @@ pub use cache::{
 use cache_migration::LegacyCacheLayout;
 
 const STORAGE_BUCKETS_JSON_VERSION: u32 = 5;
-const STORAGE_BUCKET_CACHE_JSON_VERSION: u32 = 1;
 pub const DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES: u64 = 1_073_741_824;
 pub const IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME: &str = "\0moli-implicit-default";
 
@@ -156,10 +151,6 @@ impl StorageBucketMetadata {
             persisted: self.persisted,
         }
     }
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -397,60 +388,6 @@ const fn default_next_bucket_id() -> u64 {
 #[serde(rename_all = "camelCase")]
 struct StorageBucketsV1Json {
     origins: BTreeMap<String, Vec<String>>,
-}
-
-#[cfg(test)]
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StorageBucketCacheJson {
-    version: u32,
-    entries: BTreeMap<String, StorageBucketCacheJsonEntry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StorageBucketCacheJsonEntry {
-    usage_bytes: u64,
-    #[serde(
-        default = "default_cache_request_method",
-        skip_serializing_if = "is_default_cache_request_method"
-    )]
-    request_method: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    request_headers: Vec<(String, String)>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    insertion_order: u64,
-    #[serde(default, skip_serializing_if = "is_default_cached_response_type")]
-    response_type: moli_fetch_types::FetchResponseType,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    timing_allow_passed: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    url_list: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    url: String,
-    #[serde(default, skip_serializing_if = "is_false")]
-    redirected: bool,
-    status: u16,
-    status_text: String,
-    #[serde(deserialize_with = "moli_header_field::deserialize_headers")]
-    headers: Vec<(String, Vec<u8>)>,
-    body_base64: String,
-}
-
-fn default_cache_request_method() -> String {
-    "GET".to_owned()
-}
-
-fn is_default_cache_request_method(value: &String) -> bool {
-    value == "GET"
-}
-
-fn is_zero(value: &u64) -> bool {
-    *value == 0
-}
-
-fn is_default_cached_response_type(value: &moli_fetch_types::FetchResponseType) -> bool {
-    *value == moli_fetch_types::FetchResponseType::Default
 }
 
 pub fn new_shared_storage_bucket_store() -> SharedStorageBucketStore {
@@ -1280,240 +1217,6 @@ pub(super) fn storage_bucket_current_unix_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
-#[cfg(test)]
-fn storage_bucket_cache_file_path(
-    root: &Path,
-    storage_key: &str,
-    bucket_id: StorageBucketId,
-    cache_name: &str,
-) -> PathBuf {
-    storage_bucket_cache_bucket_dir(root, storage_key, bucket_id).join(format!(
-        "{}.json",
-        encode_storage_bucket_cache_component(cache_name)
-    ))
-}
-
-#[cfg(test)]
-fn storage_bucket_cache_bucket_dir(
-    root: &Path,
-    storage_key: &str,
-    bucket_id: StorageBucketId,
-) -> PathBuf {
-    root.join(encode_storage_bucket_cache_component(storage_key))
-        .join(format!("bucket-{}", bucket_id.get()))
-}
-
-#[cfg(test)]
-fn legacy_storage_bucket_cache_bucket_dir(
-    root: &Path,
-    storage_key: &str,
-    bucket_name: &str,
-) -> PathBuf {
-    root.join(encode_storage_bucket_cache_component(storage_key))
-        .join(encode_storage_bucket_cache_component(bucket_name))
-}
-
-fn storage_bucket_cache_replacement_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
-    Ok((
-        storage_bucket_cache_sibling_path(root, ".next")?,
-        storage_bucket_cache_sibling_path(root, ".previous")?,
-    ))
-}
-
-fn storage_bucket_cache_sibling_path(root: &Path, suffix: &str) -> Result<PathBuf> {
-    let file_name = root.file_name().ok_or_else(|| {
-        anyhow!(
-            "StorageBucket CacheStorage root `{}` must have a file name",
-            root.display()
-        )
-    })?;
-    let mut sibling_name = OsString::from(".");
-    sibling_name.push(file_name);
-    sibling_name.push(suffix);
-    Ok(root.with_file_name(sibling_name))
-}
-
-fn storage_bucket_cache_path_exists(path: &Path) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| {
-            format!(
-                "failed to inspect StorageBucket CacheStorage path `{}`",
-                path.display()
-            )
-        }),
-    }
-}
-
-fn remove_storage_bucket_cache_path_if_exists(path: &Path, label: &str) -> Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!(
-                    "failed to inspect {label} StorageBucket CacheStorage path `{}`",
-                    path.display()
-                )
-            });
-        }
-    };
-    if metadata.is_dir() {
-        fs::remove_dir_all(path).with_context(|| {
-            format!(
-                "failed to remove {label} StorageBucket CacheStorage dir `{}`",
-                path.display()
-            )
-        })?;
-    } else {
-        fs::remove_file(path).with_context(|| {
-            format!(
-                "failed to remove {label} StorageBucket CacheStorage file `{}`",
-                path.display()
-            )
-        })?;
-    }
-    Ok(())
-}
-
-fn sync_storage_bucket_cache_directory(path: &Path) -> Result<()> {
-    sync_storage_bucket_cache_directory_handle(path).with_context(|| {
-        format!(
-            "failed to sync StorageBucket CacheStorage directory `{}`",
-            path.display()
-        )
-    })
-}
-
-#[cfg(not(windows))]
-fn sync_storage_bucket_cache_directory_handle(path: &Path) -> io::Result<()> {
-    fs::File::open(path)?.sync_all()
-}
-
-#[cfg(windows)]
-fn sync_storage_bucket_cache_directory_handle(path: &Path) -> io::Result<()> {
-    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
-
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-
-    OpenOptions::new()
-        .access_mode(GENERIC_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?
-        .sync_all()
-}
-
-fn sync_storage_bucket_cache_parent(path: &Path) -> Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        anyhow!(
-            "StorageBucket CacheStorage path `{}` must have a parent",
-            path.display()
-        )
-    })?;
-    sync_storage_bucket_cache_directory(parent)
-}
-
-fn recover_storage_bucket_cache_root(root: &Path) -> Result<()> {
-    let (next, previous) = storage_bucket_cache_replacement_paths(root)?;
-    if storage_bucket_cache_path_exists(root)? {
-        remove_storage_bucket_cache_path_if_exists(&next, "stale replacement")?;
-        remove_storage_bucket_cache_path_if_exists(&previous, "stale previous")?;
-        sync_storage_bucket_cache_parent(root)?;
-        return Ok(());
-    }
-    if storage_bucket_cache_path_exists(&next)? {
-        fs::rename(&next, root).with_context(|| {
-            format!(
-                "failed to promote StorageBucket CacheStorage replacement `{}` to `{}`",
-                next.display(),
-                root.display()
-            )
-        })?;
-        remove_storage_bucket_cache_path_if_exists(&previous, "stale previous")?;
-        sync_storage_bucket_cache_parent(root)?;
-        return Ok(());
-    }
-    if storage_bucket_cache_path_exists(&previous)? {
-        fs::rename(&previous, root).with_context(|| {
-            format!(
-                "failed to restore previous StorageBucket CacheStorage root `{}` to `{}`",
-                previous.display(),
-                root.display()
-            )
-        })?;
-        sync_storage_bucket_cache_parent(root)?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn encode_storage_bucket_cache_component(value: &str) -> String {
-    percent_encoding::percent_encode(value.as_bytes(), percent_encoding::NON_ALPHANUMERIC)
-        .to_string()
-}
-
-fn decode_storage_bucket_cache_component(value: &str) -> Result<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .map(|value| value.into_owned())
-        .with_context(|| format!("failed to decode StorageBucket CacheStorage path `{value}`"))
-}
-
-#[cfg(test)]
-fn save_storage_bucket_cache_file(
-    path: &Path,
-    entries: &BTreeMap<String, StorageBucketCacheEntry>,
-) -> Result<()> {
-    let json = StorageBucketCacheJson {
-        version: STORAGE_BUCKET_CACHE_JSON_VERSION,
-        entries: entries
-            .iter()
-            .map(|(request_key, entry)| {
-                (
-                    request_key.clone(),
-                    StorageBucketCacheJsonEntry {
-                        usage_bytes: entry.usage_bytes,
-                        request_method: entry.request.method.clone(),
-                        request_headers: entry.request.headers.clone(),
-                        insertion_order: entry.insertion_order,
-                        response_type: entry.response.head.metadata.response_type,
-                        timing_allow_passed: Some(entry.response.head.metadata.timing_allow_passed),
-                        url_list: Some(
-                            entry
-                                .response
-                                .head
-                                .metadata
-                                .url_list
-                                .iter()
-                                .map(ToString::to_string)
-                                .collect(),
-                        ),
-                        url: entry
-                            .response
-                            .head
-                            .metadata
-                            .final_url()
-                            .map(ToString::to_string)
-                            .unwrap_or_default(),
-                        redirected: entry.response.head.metadata.redirected,
-                        status: entry.response.head.status,
-                        status_text: entry.response.head.status_text.clone(),
-                        headers: entry.response.head.headers.clone(),
-                        body_base64: BASE64_STANDARD.encode(&entry.response.body),
-                    },
-                )
-            })
-            .collect(),
-    };
-    let bytes = serde_json::to_vec_pretty(&json)
-        .context("failed to serialize StorageBucket CacheStorage")?;
-    moli_browser_profile::write_profile_file(path, &bytes, "StorageBucket CacheStorage file")
-}
-
-const CACHE_LAYOUT_MARKER: &str = ".bucket-id-layout";
-
 fn open_bucket_database(path: &Path, root: Option<&Path>) -> Result<BucketDatabase> {
     if let Some(parent) = path
         .parent()
@@ -1547,31 +1250,12 @@ fn open_bucket_database(path: &Path, root: Option<&Path>) -> Result<BucketDataba
         layout = Some(legacy_layout);
     }
     if let Some(root) = root {
-        let import_caches = database.needs_cache_import()?;
-        if import_caches {
-            recover_storage_bucket_cache_root(root)?;
-        }
-        let has_legacy_caches = storage_bucket_cache_path_exists(root)?;
-        if import_caches {
-            if has_legacy_caches {
-                let layout = if storage_bucket_cache_path_exists(&root.join(CACHE_LAYOUT_MARKER))? {
-                    LegacyCacheLayout {
-                        by_bucket_id: true,
-                        shared_default: false,
-                    }
-                } else if let Some(layout) = layout {
-                    layout
-                } else {
-                    read_legacy_snapshot(&legacy_path)?.1
-                };
-                cache_migration::import_legacy_caches(root, &mut database, layout)?;
-            }
-            database.finish_cache_import()?;
-        }
-        if has_legacy_caches {
-            remove_storage_bucket_cache_path_if_exists(root, "imported")?;
-            sync_storage_bucket_cache_parent(root)?;
-        }
+        cache_migration::migrate(root, &mut database, || {
+            layout.map_or_else(
+                || read_legacy_snapshot(&legacy_path).map(|(_, layout)| layout),
+                Ok,
+            )
+        })?;
     }
     Ok(database)
 }
@@ -1754,13 +1438,17 @@ mod tests {
         SharedStorageBucketIndexedDbManager, StorageBucketCacheEntry, StorageBucketCachePutOutcome,
         StorageBucketCacheQuery, StorageBucketCachedRequest, StorageBucketCachedResponse,
         StorageBucketDurability, StorageBucketIdentity, StorageBucketRegistry,
-        StorageBucketUsageSnapshot, complete_storage_bucket_deletion,
-        encode_storage_bucket_cache_component,
+        StorageBucketUsageSnapshot,
+        cache_migration::{
+            STORAGE_BUCKET_CACHE_JSON_VERSION, encode_storage_bucket_cache_component,
+            legacy_storage_bucket_cache_bucket_dir, save_storage_bucket_cache_file,
+            storage_bucket_cache_file_path, storage_bucket_cache_replacement_paths,
+        },
+        complete_storage_bucket_deletion,
         fault_injection::{CrashPoint, arm},
-        legacy_storage_bucket_cache_bucket_dir, new_shared_sqlite_storage_bucket_store,
+        new_shared_sqlite_storage_bucket_store,
         new_shared_sqlite_storage_bucket_store_with_cache_root,
         new_shared_sqlite_storage_bucket_store_with_storage_service,
-        save_storage_bucket_cache_file, storage_bucket_cache_replacement_paths,
         storage_bucket_indexed_db_storage_key, storage_bucket_origin_allows_storage,
         storage_bucket_quota_owner,
     };
@@ -2888,7 +2576,7 @@ mod tests {
         write: impl FnOnce(&std::path::Path) -> Result<()>,
     ) -> Result<super::SharedStorageBucketStore> {
         let cache_root = temp.cache_root();
-        let path = super::storage_bucket_cache_file_path(
+        let path = storage_bucket_cache_file_path(
             &cache_root,
             "https://a.test",
             StorageBucketId::new(1).unwrap(),
@@ -2979,7 +2667,7 @@ mod tests {
             fs::write(
                 path,
                 serde_json::to_vec(&serde_json::json!({
-                    "version":super::STORAGE_BUCKET_CACHE_JSON_VERSION, "entries":entries
+                    "version":STORAGE_BUCKET_CACHE_JSON_VERSION, "entries":entries
                 }))?,
             )?;
             Ok(())
@@ -3035,7 +2723,7 @@ mod tests {
     fn json_v3_migrates_legacy_global_cache_to_hidden_implicit_default() -> Result<()> {
         let temp = TempStorePath::new("migrate-v3-implicit-default");
         let cache_root = temp.cache_root();
-        let path = super::storage_bucket_cache_file_path(
+        let path = storage_bucket_cache_file_path(
             &cache_root,
             "https://a.test",
             StorageBucketId::new(1).unwrap(),
@@ -3508,12 +3196,8 @@ mod tests {
             let (next, previous) = storage_bucket_cache_replacement_paths(&cache_root)?;
             let recovered = if has_replacement { &next } else { &previous };
             let bucket_id = StorageBucketId::new(1).unwrap();
-            let path = super::storage_bucket_cache_file_path(
-                recovered,
-                "https://a.test",
-                bucket_id,
-                "cache",
-            );
+            let path =
+                storage_bucket_cache_file_path(recovered, "https://a.test", bucket_id, "cache");
             fs::create_dir_all(path.parent().unwrap())?;
             fs::write(
                 &temp.path,

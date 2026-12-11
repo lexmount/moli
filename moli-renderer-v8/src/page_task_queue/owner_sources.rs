@@ -117,10 +117,6 @@ use super::{
         RendererPageNetworkingOwner, RendererPageNetworkingRoute, RendererPageNetworkingSource,
         RendererPageNetworkingTask,
     },
-    opfs_task::{
-        RendererPageOpfsTask, RendererPageOpfsTaskOwner, RendererPageOpfsTaskRoute,
-        RendererPageOpfsTaskSender, RendererPageOpfsTaskSource,
-    },
     rendering_update::{
         RendererPageRenderingUpdateHead, RendererPageRenderingUpdateRoute,
         RendererPageRenderingUpdateSender, RendererPageRenderingUpdateSource,
@@ -139,6 +135,10 @@ use super::{
         RendererPageSharedWorkerClientEventOwner, RendererPageSharedWorkerClientEventRoute,
         RendererPageSharedWorkerClientEventSender, RendererPageSharedWorkerClientEventSource,
         RendererPageSharedWorkerClientEventTask,
+    },
+    storage_task::{
+        RendererPageStorageTask, RendererPageStorageTaskOwner, RendererPageStorageTaskRoute,
+        RendererPageStorageTaskSender, RendererPageStorageTaskSource,
     },
     stylesheet_task::RendererPageStylesheetTaskSender,
     text_track_load::RendererPageTextTrackLoadSender,
@@ -191,7 +191,7 @@ pub(crate) struct RendererPageOwnedTaskSources {
     service_worker_client_message: RendererPageServiceWorkerClientMessageSource,
     webcrypto_task: RendererPageWebCryptoTaskSource,
     indexed_db_task: RendererPageIndexedDbTaskSource,
-    opfs_task: RendererPageOpfsTaskSource,
+    storage_task: RendererPageStorageTaskSource,
     internal_loading: RendererPageInternalLoadingSource,
     main_document_runtime: RendererPageMainDocumentRuntimeSource,
     child_module_dependency_fetch_start: RendererPageChildModuleDependencyFetchStartSource,
@@ -229,7 +229,7 @@ pub(crate) struct RendererPageTaskProducerRoutes {
     service_worker_client_message: RendererPageServiceWorkerClientMessageRoute,
     webcrypto_task: RendererPageWebCryptoTaskRoute,
     indexed_db_task: RendererPageIndexedDbTaskRoute,
-    opfs_task: RendererPageOpfsTaskRoute,
+    storage_task: RendererPageStorageTaskRoute,
     internal_loading: RendererPageInternalLoadingRoute,
     main_document_runtime: RendererPageMainDocumentRuntimeRoute,
     child_module_dependency_fetch_start: RendererPageChildModuleDependencyFetchStartRoute,
@@ -324,9 +324,9 @@ pub(crate) enum RendererPageReadyDescriptor {
         ready: RendererPageTaskReadyMetadata,
         owner: RendererPageIndexedDbTaskOwner,
     },
-    OpfsTask {
+    StorageTask {
         ready: RendererPageTaskReadyMetadata,
-        owner: RendererPageOpfsTaskOwner,
+        owner: RendererPageStorageTaskOwner,
     },
     InternalLoading {
         ready: RendererPageTaskReadyMetadata,
@@ -408,7 +408,7 @@ impl RendererPageReadyDescriptor {
             | Self::ServiceWorkerClientMessage { ready, .. }
             | Self::WebCryptoTask { ready, .. }
             | Self::IndexedDbTask { ready, .. }
-            | Self::OpfsTask { ready, .. }
+            | Self::StorageTask { ready, .. }
             | Self::InternalLoading { ready, .. }
             | Self::MainDocumentRuntime { ready, .. }
             | Self::ChildModuleDependencyFetchStart { ready, .. }
@@ -488,7 +488,7 @@ pub(crate) enum RendererPageSchedulerTask {
     ServiceWorkerClientMessage(RendererPageServiceWorkerClientMessageTask),
     WebCryptoTask(RendererPageWebCryptoTask),
     IndexedDbTask(RendererPageIndexedDbTask),
-    OpfsTask(RendererPageOpfsTask),
+    StorageTask(RendererPageStorageTask),
     InternalLoading(RendererPageInternalLoadingTask),
     MainDocumentRuntime(RendererPageMainDocumentRuntimeTask),
     ChildModuleDependencyFetchStart(Box<RendererPageChildModuleDependencyFetchStartTask>),
@@ -557,7 +557,7 @@ impl RendererPageOwnedTaskSources {
             RendererPageServiceWorkerClientMessageSource::new(owner_wake.clone());
         let webcrypto_task = RendererPageWebCryptoTaskSource::new(owner_wake.clone());
         let indexed_db_task = RendererPageIndexedDbTaskSource::new(owner_wake.clone());
-        let opfs_task = RendererPageOpfsTaskSource::new(owner_wake.clone());
+        let storage_task = RendererPageStorageTaskSource::new(owner_wake.clone());
         let internal_loading = RendererPageInternalLoadingSource::new(owner_wake.clone());
         let main_document_runtime = RendererPageMainDocumentRuntimeSource::new(owner_wake.clone());
         let child_module_dependency_fetch_start =
@@ -593,7 +593,7 @@ impl RendererPageOwnedTaskSources {
             service_worker_client_message: service_worker_client_message.route(),
             webcrypto_task: webcrypto_task.route(),
             indexed_db_task: indexed_db_task.route(),
-            opfs_task: opfs_task.route(),
+            storage_task: storage_task.route(),
             internal_loading: internal_loading.route(),
             main_document_runtime: main_document_runtime.route(),
             child_module_dependency_fetch_start: child_module_dependency_fetch_start.route(),
@@ -626,7 +626,7 @@ impl RendererPageOwnedTaskSources {
                 service_worker_client_message,
                 webcrypto_task,
                 indexed_db_task,
-                opfs_task,
+                storage_task,
                 internal_loading,
                 main_document_runtime,
                 child_module_dependency_fetch_start,
@@ -683,7 +683,7 @@ impl RendererPageOwnedTaskSources {
                 .route_matches(&routes.service_worker_client_message)
             && self.webcrypto_task.route_matches(&routes.webcrypto_task)
             && self.indexed_db_task.route_matches(&routes.indexed_db_task)
-            && self.opfs_task.route_matches(&routes.opfs_task)
+            && self.storage_task.route_matches(&routes.storage_task)
             && self
                 .internal_loading
                 .route_matches(&routes.internal_loading)
@@ -768,7 +768,7 @@ impl RendererPageOwnedTaskSources {
             service_worker_client_message: self.service_worker_client_message.route(),
             webcrypto_task: self.webcrypto_task.route(),
             indexed_db_task: self.indexed_db_task.route(),
-            opfs_task: self.opfs_task.route(),
+            storage_task: self.storage_task.route(),
             internal_loading: self.internal_loading.route(),
             main_document_runtime: self.main_document_runtime.route(),
             child_module_dependency_fetch_start: self.child_module_dependency_fetch_start.route(),
@@ -913,11 +913,11 @@ impl RendererPageOwnedTaskSources {
                     .expect("ready IndexedDB task must retain its exact owner"),
             }
         });
-        let opfs_task = self.opfs_task.next_ready_metadata().map(|ready| {
-            RendererPageReadyDescriptor::OpfsTask {
+        let storage_task = self.storage_task.next_ready_metadata().map(|ready| {
+            RendererPageReadyDescriptor::StorageTask {
                 ready,
                 owner: self
-                    .opfs_task
+                    .storage_task
                     .next_ready_owner()
                     .expect("ready OPFS task must retain its exact owner"),
             }
@@ -1097,7 +1097,7 @@ impl RendererPageOwnedTaskSources {
             service_worker_client_message,
             webcrypto_task,
             indexed_db_task,
-            opfs_task,
+            storage_task,
             internal_loading,
             main_document_runtime,
             child_module_dependency_fetch_start,
@@ -1292,13 +1292,13 @@ impl RendererPageOwnedTaskSources {
                 );
                 RendererPageSchedulerTask::IndexedDbTask(task)
             }
-            RendererPageReadyDescriptor::OpfsTask { ready, .. } => {
+            RendererPageReadyDescriptor::StorageTask { ready, .. } => {
                 let (actual, task) = self
-                    .opfs_task
+                    .storage_task
                     .pop_front()
                     .expect("selected OPFS task must remain queued");
                 assert_eq!(actual, ready, "selected OPFS head changed before dequeue");
-                RendererPageSchedulerTask::OpfsTask(task)
+                RendererPageSchedulerTask::StorageTask(task)
             }
             RendererPageReadyDescriptor::InternalLoading { ready, .. } => {
                 let (actual, task) = self
@@ -1495,7 +1495,7 @@ impl RendererPageOwnedTaskSources {
             || self.service_worker_client_message.has_ready_task()
             || self.webcrypto_task.has_ready_task()
             || self.indexed_db_task.has_ready_task()
-            || self.opfs_task.has_ready_task()
+            || self.storage_task.has_ready_task()
             || self.internal_loading.has_ready_task()
             || self.main_document_runtime.has_ready_task()
             || self.child_module_dependency_fetch_start.has_ready_task()
@@ -1541,7 +1541,7 @@ impl RendererPageOwnedTaskSources {
         self.service_worker_client_message.clear();
         self.webcrypto_task.clear();
         self.indexed_db_task.clear();
-        self.opfs_task.clear();
+        self.storage_task.clear();
         self.internal_loading.clear();
         self.main_document_runtime.clear();
         self.child_module_dependency_fetch_start.clear();
@@ -1680,11 +1680,11 @@ impl RendererPageTaskProducerRoutes {
         self.indexed_db_task.sender(root_document)
     }
 
-    pub(crate) fn opfs_task_sender(
+    pub(crate) fn storage_task_sender(
         &self,
         root_document: RendererDocumentToken,
-    ) -> RendererPageOpfsTaskSender {
-        self.opfs_task.sender(root_document)
+    ) -> RendererPageStorageTaskSender {
+        self.storage_task.sender(root_document)
     }
 
     pub(crate) fn internal_loading_sender(
@@ -2077,17 +2077,17 @@ impl RendererPageOwnedTaskSourcesTestHarness {
         Some(task)
     }
 
-    pub(crate) fn take_opfs_task_for_executor_test(&self) -> Option<RendererPageOpfsTask> {
+    pub(crate) fn take_storage_task_for_executor_test(&self) -> Option<RendererPageStorageTask> {
         let descriptor = self
             .sources
             .borrow_mut()
             .ready_descriptors()
             .into_iter()
             .find(|descriptor| {
-                matches!(descriptor, RendererPageReadyDescriptor::OpfsTask { .. })
+                matches!(descriptor, RendererPageReadyDescriptor::StorageTask { .. })
             })?;
         let mut sources = self.sources.borrow_mut();
-        let RendererPageSchedulerTask::OpfsTask(task) = sources.take_task(descriptor) else {
+        let RendererPageSchedulerTask::StorageTask(task) = sources.take_task(descriptor) else {
             panic!("OPFS descriptor dequeued a different task variant")
         };
         Some(task)

@@ -1261,7 +1261,7 @@ fn page_turn_trigger_log_label(trigger: PageTurnTrigger) -> &'static str {
         }
         Some(RendererOwnerWakeSource::WebCryptoTask) => "webcrypto-task-wake",
         Some(RendererOwnerWakeSource::IndexedDbTask) => "indexed-db-task-wake",
-        Some(RendererOwnerWakeSource::OpfsTask) => "opfs-task-wake",
+        Some(RendererOwnerWakeSource::StorageTask) => "opfs-task-wake",
         Some(RendererOwnerWakeSource::InternalLoadingTask) => "internal-loading-task-wake",
         Some(RendererOwnerWakeSource::MainDocumentRuntimeTask) => "main-document-runtime-task-wake",
         Some(RendererOwnerWakeSource::ChildModuleDependencyFetchStart) => {

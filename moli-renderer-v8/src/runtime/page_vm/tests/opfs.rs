@@ -12,7 +12,7 @@ async fn wait_for_opfs_page_task(
                 .expect("OPFS Page task route must remain attached");
             let source = wake.source_for_test();
             observed.push(source);
-            if source == crate::page_task_queue::RendererOwnerWakeSource::OpfsTask {
+            if source == crate::page_task_queue::RendererOwnerWakeSource::StorageTask {
                 break;
             }
         }
@@ -26,15 +26,15 @@ async fn wait_for_opfs_page_task(
 
 fn take_opfs_page_task_for_test(
     page_vm: &mut PageVm,
-) -> crate::page_task_queue::RendererPageOpfsTask {
+) -> crate::page_task_queue::RendererPageStorageTask {
     page_vm
         .page_task_executor_sources_for_test()
-        .take_opfs_task_for_executor_test()
+        .take_storage_task_for_executor_test()
         .expect("one exact OPFS task should be ready")
 }
 
 fn publish_test_opfs_root_completion(
-    producer: crate::page_task_queue::RendererPageOpfsTaskProducer,
+    producer: crate::page_task_queue::RendererPageStorageTaskProducer,
 ) {
     producer
         .send(crate::opfs_task_result::OpfsTaskResult::GetRoot(Ok(Ok(
@@ -115,28 +115,28 @@ fn opfs_task_rejects_a_real_page_vm_replacement_identity_collision() {
 
                 assert!(
                     page_vm
-                        .run_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::OpfsTask, &loader)
+                        .run_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::StorageTask, &loader)
                         .await?,
                     "the retired OPFS completion should consume the first selected turn"
                 );
                 assert_eq!(
                     page_vm
                         .vm()
-                        .current_pending_opfs_task_execution_context(current_owner.task()),
+                        .current_pending_storage_task_execution_context(current_owner.task()),
                     Some(current_owner.execution_context()),
                     "discarding the retired completion must not remove the colliding replacement Promise"
                 );
 
                 assert!(
                     page_vm
-                        .run_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::OpfsTask, &loader)
+                        .run_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::StorageTask, &loader)
                         .await?,
                     "the replacement OPFS completion should consume the following selected turn"
                 );
                 assert_eq!(
                     page_vm
                         .vm()
-                        .current_pending_opfs_task_execution_context(current_owner.task()),
+                        .current_pending_storage_task_execution_context(current_owner.task()),
                     None,
                     "the current completion must settle exactly the replacement Promise"
                 );
@@ -193,7 +193,7 @@ document.close();
             assert_eq!(
                 page_vm
                     .vm()
-                    .current_pending_opfs_task_execution_context(owner.task()),
+                    .current_pending_storage_task_execution_context(owner.task()),
                 Some(owner.execution_context()),
                 "Window-owned OPFS work must remain current across document.open"
             );
@@ -202,7 +202,7 @@ document.close();
             assert!(
                 page_vm
                     .run_exact_selected_page_task_for_test(
-                        PageSelectedTaskTestSelector::OpfsTask,
+                        PageSelectedTaskTestSelector::StorageTask,
                         &loader
                     )
                     .await?,
@@ -211,7 +211,7 @@ document.close();
             assert_eq!(
                 page_vm
                     .vm()
-                    .current_pending_opfs_task_execution_context(owner.task()),
+                    .current_pending_storage_task_execution_context(owner.task()),
                 None,
                 "the selected task must settle the exact preserved OPFS Promise"
             );
@@ -245,7 +245,7 @@ navigator.storage.getDirectory().then(() => {
 
         wait_for_opfs_page_task(&mut owner_wake_rx).await;
         let task = take_opfs_page_task_for_test(&mut page_vm);
-        let outcome = page_vm.apply_selected_page_opfs_task_turn(task)?;
+        let outcome = page_vm.apply_selected_page_storage_task_turn(task)?;
         assert!(
             outcome.action.settled_current_owner(),
             "the exact OPFS task body should settle its pending Promise"
@@ -296,7 +296,7 @@ navigator.storage.getDirectory().then(() => {
         let task = take_opfs_page_task_for_test(&mut page_vm);
         page_vm
             .apply_selected_page_scheduler_task_on_owner_lane_for_test(
-                crate::page_task_queue::RendererPageSchedulerTask::OpfsTask(task),
+                crate::page_task_queue::RendererPageSchedulerTask::StorageTask(task),
                 loader.clone(),
             )
             .await?;
@@ -338,7 +338,7 @@ async fn opfs_task_without_promise_handler_does_not_consume_unrelated_runtime_wo
         let task = take_opfs_page_task_for_test(&mut page_vm);
         page_vm
             .apply_selected_page_scheduler_task_on_owner_lane_for_test(
-                crate::page_task_queue::RendererPageSchedulerTask::OpfsTask(task),
+                crate::page_task_queue::RendererPageSchedulerTask::StorageTask(task),
                 loader.clone(),
             )
             .await?;
@@ -398,7 +398,7 @@ async fn iframe_storage_manager_get_directory_is_owned_by_child_realm() {
                     "#,
                 )?;
                 assert!(
-                    page_vm.vm().has_pending_opfs_tasks(),
+                    page_vm.vm().has_pending_storage_tasks(),
                     "iframe getDirectory should remain pending on the storage owner"
                 );
 
@@ -407,7 +407,7 @@ async fn iframe_storage_manager_get_directory_is_owned_by_child_realm() {
                     .retire_child_frame_realm_for_test(child_handle);
 
                 assert!(
-                    !page_vm.vm().has_pending_opfs_tasks(),
+                    !page_vm.vm().has_pending_storage_tasks(),
                     "retiring the iframe realm must retire its pending OPFS root task"
                 );
                 assert_eq!(
@@ -490,7 +490,7 @@ async fn opfs_directory_and_file_tasks_complete_through_storage_and_page_owner_q
                     "#,
                 )?;
                 assert!(
-                    page_vm.vm().has_pending_opfs_tasks(),
+                    page_vm.vm().has_pending_storage_tasks(),
                     "getFile should remain pending until its storage completion reaches the page owner"
                 );
                 drive_websocket_until_done(
@@ -503,7 +503,7 @@ async fn opfs_directory_and_file_tasks_complete_through_storage_and_page_owner_q
                     page_vm.vm_mut().eval("globalThis.__opfsOwnerReadResult")?,
                     r#"{"name":"owner-read.txt","text":"storage owner bytes","resolved":["owner-dir","owner-read.txt"],"iteratorBatch":["owner-read.txt","owner-second.txt","done"],"removedFile":"NotFoundError","removedDirectory":"NotFoundError"}"#
                 );
-                assert!(!page_vm.vm().has_pending_opfs_tasks());
+                assert!(!page_vm.vm().has_pending_storage_tasks());
                 anyhow::Ok(())
             })
             .await
@@ -592,7 +592,7 @@ async fn opfs_concurrent_file_moves_follow_storage_owner_order() {
                     })()
                     "#,
                 )?;
-                assert!(page_vm.vm().has_pending_opfs_tasks());
+                assert!(page_vm.vm().has_pending_storage_tasks());
                 drive_websocket_until_done(
                     &mut page_vm,
                     "String(globalThis.__opfsMoveDone === true)",
@@ -603,7 +603,7 @@ async fn opfs_concurrent_file_moves_follow_storage_owner_order() {
                     page_vm.vm_mut().eval("globalThis.__opfsMoveResult")?,
                     r#"{"nameWhilePending":"before.txt","finalName":"after.txt","secondMove":"NoModificationAllowedError","retryAfterSettlement":"resolved","text":"ordered move bytes","resolved":["move-source","middle.txt"],"sameSelf":true,"sourceKeys":[],"destinationKeys":["after.txt"]}"#
                 );
-                assert!(!page_vm.vm().has_pending_opfs_tasks());
+                assert!(!page_vm.vm().has_pending_storage_tasks());
                 anyhow::Ok(())
             })
             .await
@@ -676,7 +676,7 @@ async fn opfs_writable_acquisition_and_sink_follow_storage_owner_order() {
                     })()
                     "#,
                 )?;
-                assert!(page_vm.vm().has_pending_opfs_tasks());
+                assert!(page_vm.vm().has_pending_storage_tasks());
                 drive_websocket_until_done(
                     &mut page_vm,
                     "String(globalThis.__opfsWritableOwnerDone === true)",
@@ -687,7 +687,7 @@ async fn opfs_writable_acquisition_and_sink_follow_storage_owner_order() {
                     page_vm.vm_mut().eval("globalThis.__opfsWritableOwnerResult")?,
                     r#"{"conflict":"NoModificationAllowedError","commandPromises":true,"finalName":"after.txt","text":"ABC"}"#
                 );
-                assert!(!page_vm.vm().has_pending_opfs_tasks());
+                assert!(!page_vm.vm().has_pending_storage_tasks());
                 anyhow::Ok(())
             })
             .await
@@ -772,7 +772,7 @@ async fn opfs_handle_work_keeps_creator_owner_after_popup_message_port_reply() {
                     page_vm.vm_mut().eval("globalThis.__opfsPopupOwnerResult")?,
                     r#"{"name":"after.txt","entries":["after.txt","before.txt"],"popupClosed":true}"#
                 );
-                assert!(!page_vm.vm().has_pending_opfs_tasks());
+                assert!(!page_vm.vm().has_pending_storage_tasks());
                 anyhow::Ok(())
             })
             .await

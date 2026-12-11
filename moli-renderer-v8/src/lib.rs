@@ -116,6 +116,7 @@ mod script_execution;
 mod script_execution_control;
 mod script_provenance;
 mod script_vm;
+mod storage_task;
 pub(crate) use moli_webapi::scroll_options;
 mod service_worker_request_ids;
 mod service_worker_runtime;

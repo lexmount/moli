@@ -23,6 +23,7 @@ use super::storage_buckets::{
     current_storage_bucket_service, current_storage_bucket_storage_key,
     current_storage_bucket_store,
 };
+use super::storage_tasks::{register_storage_promise, register_storage_task};
 use super::stream_adapter::{
     initialize_writable_stream_object, rejected_promise_value, set_resolved_promise,
     writable_stream_locked, writable_stream_write_internal,
@@ -37,6 +38,7 @@ use crate::{
         OpfsHandlePathState, OpfsHandleRegistry,
     },
     opfs_task_result::{OpfsGetFileTaskResult, OpfsReadFileResult, OpfsTaskResult},
+    storage_task::{PendingStorageTask, StorageTaskSettlement},
     util::{
         context_host_ptr_from_global_bridge, get_private_value,
         materialize_hidden_function_template_prototype, set_private_value, throw_type_error,
@@ -210,172 +212,6 @@ enum HandleAccessError {
 
 type OpfsHandleAccess = Option<OpfsHandleAccessContext>;
 
-enum OpfsCompletionSink {
-    Page(crate::page_task_queue::RendererPageOpfsTaskProducer),
-    Worker {
-        task_id: u64,
-        sender: tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerOpfsCompletion>,
-    },
-}
-
-impl OpfsCompletionSink {
-    /// Consume the exact terminal capability.
-    ///
-    /// A Page capability already contains its task identity. Worker identity
-    /// stays local to the Worker transport and is valid for that worker state's
-    /// lifetime.
-    fn send(self, result: OpfsTaskResult) {
-        match self {
-            Self::Page(sender) => {
-                let _ = sender.send(result);
-            }
-            Self::Worker { task_id, sender } => {
-                let _ = sender.send(crate::worker::WorkerOpfsCompletion { task_id, result });
-            }
-        }
-    }
-}
-
-/// Synchronous rollback authority retained outside the asynchronous terminal
-/// closure. It says which owner accepted the pending entry; it cannot publish a
-/// completion and carries no scheduler route.
-enum RegisteredOpfsTaskCancellation {
-    Page {
-        task_id: crate::page_task_queue::RendererPageOpfsTaskId,
-    },
-    Worker {
-        task_id: u64,
-    },
-}
-
-struct RegisteredOpfsTask {
-    cancellation: RegisteredOpfsTaskCancellation,
-    completion: OpfsCompletionSink,
-}
-
-impl RegisteredOpfsTask {
-    fn page(
-        task_id: crate::page_task_queue::RendererPageOpfsTaskId,
-        completion: crate::page_task_queue::RendererPageOpfsTaskProducer,
-    ) -> Self {
-        Self {
-            cancellation: RegisteredOpfsTaskCancellation::Page { task_id },
-            completion: OpfsCompletionSink::Page(completion),
-        }
-    }
-
-    fn worker(
-        task_id: u64,
-        sender: tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerOpfsCompletion>,
-    ) -> Self {
-        Self {
-            cancellation: RegisteredOpfsTaskCancellation::Worker { task_id },
-            completion: OpfsCompletionSink::Worker { task_id, sender },
-        }
-    }
-
-    fn into_parts(self) -> (RegisteredOpfsTaskCancellation, OpfsCompletionSink) {
-        (self.cancellation, self.completion)
-    }
-}
-
-fn register_opfs_task<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-    locator: StorageBucketLocator,
-    handle_access: OpfsHandleAccess,
-    writable_cleanup: Option<StorageOpfsWritableLease>,
-) -> Option<RegisteredOpfsTask> {
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        let (task_id, sender) =
-            // SAFETY: registration runs synchronously in the current live V8
-            // context and stores only a Global resolver plus owner tokens.
-            unsafe { &mut *host_ptr }.register_pending_opfs_task(
-                scope,
-                resolver,
-                locator,
-                handle_access,
-                writable_cleanup,
-            )?;
-        return Some(RegisteredOpfsTask::page(task_id, sender));
-    }
-    let (task_id, sender) = crate::worker::register_worker_opfs_task(
-        scope,
-        resolver,
-        locator,
-        handle_access,
-        writable_cleanup,
-    )?;
-    Some(RegisteredOpfsTask::worker(task_id, sender))
-}
-
-fn register_opfs_iterator_task<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    iterator: v8::Local<'s, v8::Object>,
-    locator: StorageBucketLocator,
-    registry: OpfsDirectoryIteratorRegistry,
-    iterator_id: u32,
-    handle_access: OpfsHandleAccess,
-) -> Option<RegisteredOpfsTask> {
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        let (task_id, sender) =
-            // SAFETY: registration runs synchronously in the current live V8
-            // context. Iterator resolvers stay in the context-owned registry.
-            unsafe { &mut *host_ptr }.register_pending_opfs_iterator_task(
-                scope,
-                locator,
-                registry,
-                iterator_id,
-                v8::Global::new(scope, iterator),
-                handle_access,
-            )?;
-        return Some(RegisteredOpfsTask::page(task_id, sender));
-    }
-    let (task_id, sender) = crate::worker::register_worker_opfs_iterator_task(
-        scope,
-        locator,
-        registry,
-        iterator_id,
-        v8::Global::new(scope, iterator),
-        handle_access,
-    )?;
-    Some(RegisteredOpfsTask::worker(task_id, sender))
-}
-
-fn register_opfs_move_task<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-    handle: v8::Local<'s, v8::Object>,
-    mutation: crate::opfs_owner_tasks::OpfsHandleMutationGuard,
-    locator: StorageBucketLocator,
-    handle_access: OpfsHandleAccess,
-) -> Option<RegisteredOpfsTask> {
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        let (task_id, sender) =
-            // SAFETY: registration runs synchronously in the current live V8
-            // context and stores only context-owned Global handles and tokens.
-            unsafe { &mut *host_ptr }
-                .register_pending_opfs_move_task(
-                    scope,
-                    resolver,
-                    handle,
-                    mutation,
-                    locator,
-                    handle_access,
-                )?;
-        return Some(RegisteredOpfsTask::page(task_id, sender));
-    }
-    let (task_id, sender) = crate::worker::register_worker_opfs_move_task(
-        scope,
-        resolver,
-        handle,
-        mutation,
-        locator,
-        handle_access,
-    )?;
-    Some(RegisteredOpfsTask::worker(task_id, sender))
-}
-
 fn current_opfs_handle_registry(scope: &mut v8::PinScope<'_, '_>) -> Option<OpfsHandleRegistry> {
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
         // SAFETY: the current global bridge owns this live context host.
@@ -416,93 +252,6 @@ fn ensure_current_opfs_directory_iterator_registry(
     crate::worker::ensure_worker_opfs_directory_iterator_registry(scope)
 }
 
-fn cancel_registered_opfs_task(
-    scope: &mut v8::PinScope<'_, '_>,
-    cancellation: RegisteredOpfsTaskCancellation,
-) {
-    match cancellation {
-        RegisteredOpfsTaskCancellation::Page { task_id } => {
-            if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-                // SAFETY: cancellation occurs synchronously in the same callback
-                // that registered the task, before control returns to V8.
-                let cancelled = unsafe { &mut *host_ptr }.cancel_pending_opfs_task(task_id);
-                assert!(
-                    cancelled,
-                    "a synchronous OPFS dispatch failure must cancel its exact pending task"
-                );
-            }
-        }
-        RegisteredOpfsTaskCancellation::Worker { task_id } => {
-            crate::worker::cancel_worker_opfs_task(scope, task_id);
-        }
-    }
-}
-
-pub(in crate::context_bootstrap) fn dispatch_cache_storage_operation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-    client: moli_storage_service::CacheStorageClient,
-    operation: moli_storage_service::CacheStorageOperation,
-) {
-    let Some(registered) = register_opfs_task(scope, resolver, operation.locator(), None, None)
-    else {
-        reject_dom_exception(
-            scope,
-            resolver,
-            "UnknownError",
-            "CacheStorage has no asynchronous owner.",
-        );
-        return;
-    };
-    let (cancellation, sink) = registered.into_parts();
-    if client
-        .dispatch(operation, move |result| {
-            sink.send(OpfsTaskResult::CacheStorage(result))
-        })
-        .is_err()
-    {
-        cancel_registered_opfs_task(scope, cancellation);
-        reject_dom_exception(
-            scope,
-            resolver,
-            "UnknownError",
-            "Could not dispatch the cache operation.",
-        );
-    }
-}
-
-/// Bucket lifecycle operations share the existing exact-owner storage channel.
-/// Cleanup continues if the accepting Window/Worker retires before delivery.
-pub(in crate::context_bootstrap) fn dispatch_storage_bucket_operation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-    operation: moli_storage_service::SqlBucketMaintenance,
-) {
-    let Some(registered) = register_opfs_task(scope, resolver, operation.locator(), None, None)
-    else {
-        reject_dom_exception(
-            scope,
-            resolver,
-            "UnknownError",
-            "The storage operation has no active asynchronous owner.",
-        );
-        return;
-    };
-    let (cancellation, sink) = registered.into_parts();
-    if operation
-        .dispatch(move |result| sink.send(OpfsTaskResult::StorageBucket(result)))
-        .is_err()
-    {
-        cancel_registered_opfs_task(scope, cancellation);
-        reject_dom_exception(
-            scope,
-            resolver,
-            "UnknownError",
-            "Failed to dispatch storage bucket operation.",
-        );
-    }
-}
-
 fn dispatch_opfs_task<'s, T, Operation, Wrap>(
     scope: &mut v8::PinScope<'s, '_>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
@@ -521,7 +270,7 @@ fn dispatch_opfs_task<'s, T, Operation, Wrap>(
         return;
     };
     let operation = bucket_opfs_operation(&service, store, locator.clone(), operation);
-    let Some(registered) = register_opfs_task(
+    let Some(registered) = register_storage_promise(
         scope,
         resolver,
         locator.clone(),
@@ -539,12 +288,12 @@ fn dispatch_opfs_task<'s, T, Operation, Wrap>(
         return;
     };
 
-    let (cancellation, sink) = registered.into_parts();
-    if service
-        .dispatch_opfs(operation, move |result| sink.send(wrap(result)))
+    if registered
+        .dispatch(scope, |sink| {
+            service.dispatch_opfs(operation, move |result| sink.send(wrap(result)))
+        })
         .is_err()
     {
-        cancel_registered_opfs_task(scope, cancellation);
         reject_dom_exception(
             scope,
             resolver,
@@ -646,7 +395,7 @@ fn dispatch_opfs_quota_mutation_task<'s, T, Operation, Wrap>(
     };
     let operation = bucket_opfs_quota_operation(&service, store, locator.clone(), operation);
     let requires_owner = writable_cleanup.is_some();
-    let Some(registered) = register_opfs_task(
+    let Some(registered) = register_storage_promise(
         scope,
         resolver,
         locator.clone(),
@@ -675,12 +424,14 @@ fn dispatch_opfs_quota_mutation_task<'s, T, Operation, Wrap>(
         return;
     };
 
-    let (cancellation, sink) = registered.into_parts();
-    if service
-        .dispatch_opfs_quota_commit(locator, operation, move |result| sink.send(wrap(result)))
+    if registered
+        .dispatch(scope, |sink| {
+            service.dispatch_opfs_quota_commit(locator, operation, move |result| {
+                sink.send(wrap(result))
+            })
+        })
         .is_err()
     {
-        cancel_registered_opfs_task(scope, cancellation);
         reject_dom_exception(
             scope,
             resolver,
@@ -1811,14 +1562,16 @@ fn file_system_handle_move_callback<'s>(
         return;
     };
     let operation = bucket_opfs_quota_operation(&service, store, locator.clone(), operation);
-    let Some(registered) = register_opfs_move_task(
-        scope,
-        resolver,
-        args.this(),
-        mutation,
-        locator.clone(),
-        handle_access.clone(),
-    ) else {
+    let pending = PendingStorageTask {
+        locator: locator.clone(),
+        handle_access: handle_access.clone(),
+        settlement: StorageTaskSettlement::Move {
+            resolver: v8::Global::new(scope, resolver),
+            handle: v8::Global::new(scope, args.this()),
+            mutation,
+        },
+    };
+    let Some(registered) = register_storage_task(scope, pending) else {
         let result = wait_for_opfs(|finish| {
             service.dispatch_opfs_quota_commit(locator.clone(), operation, finish)
         });
@@ -1832,12 +1585,12 @@ fn file_system_handle_move_callback<'s>(
         );
         return;
     };
-    let (cancellation, completion_sink) = registered.into_parts();
-    let dispatch = service.dispatch_opfs_quota_commit(locator, operation, move |result| {
-        completion_sink.send(OpfsTaskResult::Move(result));
+    let dispatch = registered.dispatch(scope, |sink| {
+        service.dispatch_opfs_quota_commit(locator, operation, move |result| {
+            sink.send(OpfsTaskResult::Move(result));
+        })
     });
     if dispatch.is_err() {
-        cancel_registered_opfs_task(scope, cancellation);
         reject_dom_exception(
             scope,
             resolver,
@@ -2192,14 +1945,16 @@ fn file_system_directory_iterator_next_callback<'s>(
     let operation = bucket_opfs_operation(&service, store, locator.clone(), move |opfs| {
         opfs.read_directory(&key, &directory)
     });
-    let Some(registered) = register_opfs_iterator_task(
-        scope,
-        args.this(),
-        locator.clone(),
-        registry.clone(),
-        iterator_id,
-        descriptor.handle_access.clone(),
-    ) else {
+    let pending = PendingStorageTask {
+        locator: locator.clone(),
+        handle_access: descriptor.handle_access.clone(),
+        settlement: StorageTaskSettlement::DirectoryIterator {
+            registry: registry.clone(),
+            iterator_id,
+            keep_alive: v8::Global::new(scope, args.this()),
+        },
+    };
+    let Some(registered) = register_storage_task(scope, pending) else {
         let result = wait_for_opfs(|finish| service.dispatch_opfs(operation, finish));
         settle_opfs_directory_iterator_task_result(
             scope,
@@ -2212,12 +1967,12 @@ fn file_system_directory_iterator_next_callback<'s>(
         return;
     };
 
-    let (cancellation, completion_sink) = registered.into_parts();
-    let dispatch = service.dispatch_opfs(operation, move |result| {
-        completion_sink.send(OpfsTaskResult::ReadDirectory(result));
+    let dispatch = registered.dispatch(scope, |sink| {
+        service.dispatch_opfs(operation, move |result| {
+            sink.send(OpfsTaskResult::ReadDirectory(result));
+        })
     });
     if dispatch.is_err() {
-        cancel_registered_opfs_task(scope, cancellation);
         let exception = crate::context_bootstrap::new_dom_exception_value(
             scope,
             "Failed to dispatch the directory read to the storage owner.",
@@ -3133,7 +2888,7 @@ fn file_system_writable_sink_write_callback<'s>(
     let command = match command {
         WritableCommandInput::Ready(command) => command,
         WritableCommandInput::Blob { data, position } => {
-            let Some(registered) = register_opfs_task(
+            let Some(registered) = register_storage_promise(
                 scope,
                 resolver,
                 state.locator,
@@ -3148,12 +2903,11 @@ fn file_system_writable_sink_write_callback<'s>(
                 );
                 return;
             };
-            let (_, completion_sink) = registered.into_parts();
             // Read before acquiring quota. The existing owner task rechecks
             // access before submitting the ready command; its lease aborts
             // the writer if the owner disappears or reading fails.
             data.read_all(Box::new(move |bytes| {
-                completion_sink.send(OpfsTaskResult::WritableInput {
+                registered.send(OpfsTaskResult::WritableInput {
                     bytes,
                     position,
                     snapshot_validation,
@@ -3512,16 +3266,6 @@ pub(crate) fn settle_opfs_task_result<'s>(
     handle_access: Option<&OpfsHandleAccessContext>,
     result: OpfsTaskResult,
 ) {
-    if let OpfsTaskResult::CacheStorage(result) = result {
-        super::window_runtime::settle_cache_storage_result(scope, resolver, result);
-        return;
-    }
-    if let OpfsTaskResult::StorageBucket(result) = result {
-        // Lifecycle operations use the manager's storage-key authority. A
-        // deleted/expired named locator intentionally no longer authorizes IO.
-        super::window_runtime::settle_storage_bucket_operation(scope, resolver, result);
-        return;
-    }
     let access_check = service_for_active_bucket(scope, locator, handle_access);
     let service = match access_check {
         Ok(access) => access,
@@ -3531,9 +3275,6 @@ pub(crate) fn settle_opfs_task_result<'s>(
         }
     };
     match result {
-        OpfsTaskResult::CacheStorage(_) | OpfsTaskResult::StorageBucket(_) => {
-            unreachable!("bucket and cache operations settled before file handle authorization")
-        }
         OpfsTaskResult::CreateSyncAccessHandle { mode, result } => {
             let Some(lease) = take_opfs_owner_result(
                 scope,

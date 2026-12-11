@@ -135,11 +135,17 @@ pub(super) fn dispatch_cache_operation<'s>(
         reject_type_error(scope, resolver, "CacheStorage is unavailable.");
         return;
     };
-    crate::context_bootstrap::opfs::dispatch_cache_storage_operation(
+    crate::context_bootstrap::storage_tasks::dispatch_storage_promise(
         scope,
         resolver,
-        CacheStorageClient::new(store),
-        operation,
+        operation.locator(),
+        |sink| {
+            CacheStorageClient::new(store).dispatch(operation, move |result| {
+                sink.send(crate::storage_task::StorageTaskResult::CacheStorage(result));
+            })
+        },
+        "CacheStorage has no asynchronous owner.",
+        "Could not dispatch the cache operation.",
     );
 }
 

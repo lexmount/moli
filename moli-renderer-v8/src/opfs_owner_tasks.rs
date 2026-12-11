@@ -195,25 +195,6 @@ pub(crate) enum OpfsDirectoryIteratorNextAction {
     },
 }
 
-pub(crate) enum OpfsTaskSettlement {
-    Promise {
-        resolver: v8::Global<v8::PromiseResolver>,
-        // Source writes can wait for input or quota. Retiring the pending task
-        // must abort its temporary writer without waiting for either.
-        writable_cleanup: Option<moli_storage_service::StorageOpfsWritableLease>,
-    },
-    Move {
-        resolver: v8::Global<v8::PromiseResolver>,
-        handle: v8::Global<v8::Object>,
-        mutation: OpfsHandleMutationGuard,
-    },
-    DirectoryIterator {
-        registry: OpfsDirectoryIteratorRegistry,
-        iterator_id: u32,
-        keep_alive: v8::Global<v8::Object>,
-    },
-}
-
 fn next_unused_handle_id(inner: &mut OpfsHandleRegistryInner) -> u32 {
     for _ in 0..=u32::MAX {
         let candidate = inner.next_handle_id.max(1);

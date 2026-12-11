@@ -71,7 +71,7 @@ use moli_storage_key::MoliStorageKey;
 use runtime_inspector::WorkerRuntimeInspector;
 
 use super::global_scope::{
-    WorkerFetchEvent, WorkerGlobalState, WorkerOpfsCompletion, WorkerTimerScheduler,
+    WorkerFetchEvent, WorkerGlobalState, WorkerStorageCompletion, WorkerTimerScheduler,
     WorkerWebCryptoCompletion, WorkerXhrCompletion, close_worker_owned_broadcast_channels,
     close_worker_owned_message_ports, close_worker_owned_nested_workers,
     dispatch_nested_worker_event, dispatch_worker_csp_violation_event,
@@ -85,9 +85,9 @@ use super::global_scope::{
     drain_service_worker_push_unsubscribe_result, drain_service_worker_registration_update_result,
     drain_service_worker_show_notification_result, drain_service_worker_sync_get_tags_result,
     drain_service_worker_sync_registration_result, drain_worker_fetch_completion,
-    drain_worker_opfs_completion, drain_worker_webcrypto_completion, drain_worker_xhr_completion,
-    install_worker_global_scope, prepare_worker_global_scope_templates,
-    service_worker_fetch_handler_type,
+    drain_worker_storage_completion, drain_worker_webcrypto_completion,
+    drain_worker_xhr_completion, install_worker_global_scope,
+    prepare_worker_global_scope_templates, service_worker_fetch_handler_type,
 };
 #[cfg(test)]
 use super::handle::WorkerErrorReport;
@@ -596,7 +596,7 @@ fn worker_has_pending_async(state: &Rc<RefCell<WorkerGlobalState>>) -> bool {
         || !state.pending_webcrypto.is_empty()
         || !state.pending_blob_reads.is_empty()
         || state
-            .opfs_owner_state
+            .storage_task_state
             .as_ref()
             .is_some_and(|opfs| opfs.has_pending_tasks())
         || state.has_pending_service_worker_requests()
@@ -1074,7 +1074,7 @@ fn worker_resource_owner_slot_diagnostics(
         isolate_slot_has_owner: scope
             .get_slot::<crate::resource_owner::ResourceOwnerId>()
             .is_some(),
-        opfs_owner_state_materialized: state.borrow().opfs_owner_state.is_some(),
+        opfs_owner_state_materialized: state.borrow().storage_task_state.is_some(),
         materialized_interfaces: crate::context_bootstrap::lazy_materialized_constructor_names(
             scope,
         ),
@@ -1657,8 +1657,8 @@ async fn worker_main(
         tokio::sync::mpsc::channel::<moli_websocket::Event>(1);
     let (webcrypto_completion_tx, mut webcrypto_completion_rx) =
         mpsc::unbounded_channel::<WorkerWebCryptoCompletion>();
-    let (opfs_completion_tx, mut opfs_completion_rx) =
-        mpsc::unbounded_channel::<WorkerOpfsCompletion>();
+    let (storage_completion_tx, mut storage_completion_rx) =
+        mpsc::unbounded_channel::<WorkerStorageCompletion>();
     let message_port_registry = worker_context_runtime.message_port_registry();
     let broadcast_channel_registry = worker_context_runtime.broadcast_channel_registry();
     let current_script_url = url::Url::parse(&script_url).ok();
@@ -1775,8 +1775,8 @@ async fn worker_main(
         pending_blob_reads: std::collections::HashMap::new(),
         ready_blob_reads: Arc::default(),
         file_reading_wake: worker_runtime_wake_tx.clone(),
-        opfs_completion_tx,
-        opfs_owner_state: None,
+        storage_completion_tx,
+        storage_task_state: None,
         pending_service_worker_periodic_sync_events: std::collections::HashMap::new(),
         pending_service_worker_requests: None,
         service_worker_window_interaction_allowed_count: 0,
@@ -2010,7 +2010,7 @@ async fn worker_main(
             RuntimeWake(Option<()>),
             WebSocket(Option<moli_websocket::Event>),
             WebCrypto(Option<WorkerWebCryptoCompletion>),
-            Opfs(Option<WorkerOpfsCompletion>),
+            Storage(Option<WorkerStorageCompletion>),
             Timer,
         }
 
@@ -2047,7 +2047,7 @@ async fn worker_main(
                 wake = worker_runtime_wake_rx.recv() => WorkerLoopWake::RuntimeWake(wake),
                 event = websocket_event_rx.recv() => WorkerLoopWake::WebSocket(event),
                 completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
-                completion = opfs_completion_rx.recv() => WorkerLoopWake::Opfs(completion),
+                completion = storage_completion_rx.recv() => WorkerLoopWake::Storage(completion),
                 _ = async {}, if has_runnable_module_runtime_activity => WorkerLoopWake::ModuleRuntime,
                 _ = async {}, if has_pending_indexed_db_tasks => WorkerLoopWake::IndexedDb,
                 _ = async {}, if has_ready_file_reading_tasks => WorkerLoopWake::FileReading,
@@ -2941,16 +2941,16 @@ async fn worker_main(
             WorkerLoopWake::WebCrypto(None) => {
                 // WebCrypto sender dropped, but other work may still be pending.
             }
-            WorkerLoopWake::Opfs(Some(completion)) => {
+            WorkerLoopWake::Storage(Some(completion)) => {
                 run_worker_completion(
                     worker_isolate.worker_isolate_mut(),
                     &context,
                     &state,
                     completion,
-                    drain_worker_opfs_completion,
+                    drain_worker_storage_completion,
                 );
             }
-            WorkerLoopWake::Opfs(None)
+            WorkerLoopWake::Storage(None)
                 if nearest_timer.is_none()
                     && !has_pending_indexed_db_tasks
                     && pending_module_bootstrap.is_none()
@@ -2960,7 +2960,7 @@ async fn worker_main(
                 trace!(url = %script_url, "worker OPFS channel closed");
                 break;
             }
-            WorkerLoopWake::Opfs(None) => {
+            WorkerLoopWake::Storage(None) => {
                 // OPFS sender dropped, but other work may still be pending.
             }
             WorkerLoopWake::ModuleCompletion(Some(completion)) => {

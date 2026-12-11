@@ -32,9 +32,9 @@ use crate::page_task_queue::RendererPageMediaElementEventSender;
 use crate::page_task_queue::RendererPageMessagePortDeliverySender;
 use crate::page_task_queue::RendererPageMiscPlatformApiSender;
 use crate::page_task_queue::RendererPageModuleReactionSender;
-use crate::page_task_queue::RendererPageOpfsTaskSender;
 use crate::page_task_queue::RendererPageServiceWorkerTaskSender;
 use crate::page_task_queue::RendererPageSharedWorkerClientEventSender;
+use crate::page_task_queue::RendererPageStorageTaskSender;
 use crate::page_task_queue::RendererPageStylesheetTaskSender;
 use crate::page_task_queue::RendererPageTextTrackLoadSender;
 use crate::page_task_queue::RendererPageV8ForegroundTaskSender;
@@ -86,7 +86,7 @@ pub(crate) struct RendererPageJsContextTaskSenders {
     worker_host_bridge: RendererWorkerHostBridgeEventSender,
     webcrypto_task: RendererPageWebCryptoTaskSender,
     indexed_db_task: RendererPageIndexedDbTaskSender,
-    opfs_task: RendererPageOpfsTaskSender,
+    storage_task: RendererPageStorageTaskSender,
     internal_loading: RendererPageInternalLoadingSender,
     child_module_dependency_fetch_start: RendererPageChildModuleDependencyFetchStartSender,
     child_module_script_terminal: RendererPageChildModuleScriptTerminalSender,
@@ -191,8 +191,8 @@ impl RendererPageJsContextTaskSenders {
         &self.indexed_db_task
     }
 
-    pub(crate) fn opfs_task(&self) -> &RendererPageOpfsTaskSender {
-        &self.opfs_task
+    pub(crate) fn storage_task(&self) -> &RendererPageStorageTaskSender {
+        &self.storage_task
     }
 
     pub(crate) fn internal_loading(&self) -> &RendererPageInternalLoadingSender {
@@ -366,7 +366,7 @@ impl PageRuntimeTaskSource {
                 worker_host_bridge: routes.worker_host_bridge_event_sender(root_document),
                 webcrypto_task: routes.webcrypto_task_sender(root_document),
                 indexed_db_task: routes.indexed_db_task_sender(root_document),
-                opfs_task: routes.opfs_task_sender(root_document),
+                storage_task: routes.storage_task_sender(root_document),
                 internal_loading: routes.internal_loading_sender(root_document),
                 child_module_dependency_fetch_start: routes
                     .child_module_dependency_fetch_start_sender(root_document),

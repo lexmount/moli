@@ -815,7 +815,7 @@ impl ScriptVm {
                 dedicated_worker_running_worker_isolate_count: host
                     .dedicated_worker_running_worker_isolate_count_for_diagnostics(),
                 pending_webcrypto_tasks: host.pending_webcrypto_task_count(),
-                pending_opfs_tasks: host.pending_opfs_task_count(),
+                pending_opfs_tasks: host.pending_storage_task_count(),
             });
         snapshot.set_runtime_observable_source(runtime_observable_source);
         Ok(snapshot)
@@ -843,8 +843,8 @@ impl ScriptVm {
             .pending_webcrypto_execution_contexts_for_test()
     }
 
-    pub(crate) fn has_pending_opfs_tasks(&self) -> bool {
-        self._context_host.borrow().has_pending_opfs_tasks()
+    pub(crate) fn has_pending_storage_tasks(&self) -> bool {
+        self._context_host.borrow().has_pending_storage_tasks()
     }
 
     pub(crate) fn pending_subresource_request_count(&self) -> usize {

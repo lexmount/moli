@@ -122,6 +122,30 @@ impl StorageIoQueue {
         self.dispatch_prepared(|| operation, completion)
     }
 
+    /// Settle deferred work through completion even if enqueueing fails.
+    pub(crate) fn dispatch_or_complete<T, Operation, Completion>(
+        &self,
+        operation: Operation,
+        completion: Completion,
+    ) where
+        T: Send + 'static,
+        Operation: FnOnce() -> T + Send + 'static,
+        Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
+    {
+        let completion = Arc::new(Mutex::new(Some(completion)));
+        let enqueued = completion.clone();
+        if let Err(error) = self.dispatch(operation, move |result| {
+            let complete = enqueued.lock().take().expect("storage completion");
+            complete(result);
+        }) {
+            let complete = completion
+                .lock()
+                .take()
+                .expect("rejected storage completion");
+            complete(Err(StorageServiceTaskError::Dispatch(error.to_string())));
+        }
+    }
+
     /// Prepare a job and append it to the FIFO in one admission step.
     /// Captured cleanup runs outside the admission lock if enqueueing fails.
     pub(super) fn dispatch_prepared<T, Operation, Completion>(

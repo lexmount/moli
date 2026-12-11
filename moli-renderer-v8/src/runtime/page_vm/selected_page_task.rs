@@ -184,8 +184,8 @@ impl PageVm {
                 .await?;
                 Ok(())
             }
-            RendererPageSchedulerTask::OpfsTask(task) => {
-                let outcome = self.apply_selected_page_opfs_task_turn(task)?;
+            RendererPageSchedulerTask::StorageTask(task) => {
+                let outcome = self.apply_selected_page_storage_task_turn(task)?;
                 self.finish_selected_page_task_completion(
                     outcome.action.into_page_task_completion(),
                     loader,

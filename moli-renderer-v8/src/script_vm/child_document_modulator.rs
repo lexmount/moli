@@ -130,7 +130,7 @@ impl ScriptVm {
             if execution_context_retired {
                 self._context_host
                     .borrow_mut()
-                    .retire_opfs_execution_context_owner(execution_context_owner);
+                    .retire_storage_tasks_for_window_owner(execution_context_owner);
             }
             let retired_worker_count = if execution_context_retired {
                 self._context_host

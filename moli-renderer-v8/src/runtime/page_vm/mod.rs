@@ -136,7 +136,6 @@ mod page_navigation_api_task;
 mod page_navigation_api_task_body_test_support;
 mod page_networking;
 mod page_networking_task_completion;
-mod page_opfs_task;
 mod page_owned_document_script;
 mod page_owned_document_script_completion;
 mod page_owned_document_script_hooks;
@@ -147,6 +146,7 @@ mod page_rendering_update;
 #[cfg(test)]
 mod page_rendering_update_body_test_support;
 mod page_resource_completion;
+mod page_storage_task;
 mod resource_search;
 pub use resource_search::{
     RendererMainDocumentResource, RendererResourceContentBody, RendererResourceSearchRequest,
@@ -242,7 +242,6 @@ pub(crate) use page_misc_platform_api::AuthorizedCurrentPageMiscPlatformApiTask;
 pub(crate) use page_module_reaction::AuthorizedCurrentPageModuleReaction;
 pub(crate) use page_modulepreload_start::AuthorizedCurrentChildModulepreloadStartTask;
 pub(crate) use page_navigation_api_task::AuthorizedCurrentPageNavigationApiTask;
-pub(crate) use page_opfs_task::AuthorizedCurrentPageOpfsTask;
 pub(crate) use page_popup_load_event::AuthorizedCurrentPagePopupLoadEvent;
 pub(crate) use page_rendering_update::AuthorizedCurrentPageRenderingUpdate;
 pub(crate) use page_resource_completion::{
@@ -259,6 +258,7 @@ pub(crate) use page_service_worker_client_message::AuthorizedCurrentPageServiceW
 pub(crate) use page_service_worker_internal::AuthorizedCurrentPageServiceWorkerInternalTask;
 pub(crate) use page_shared_worker_client_event::AuthorizedCurrentPageSharedWorkerClientEvent;
 pub(crate) use page_storage_event_delivery::AuthorizedCurrentPageStorageEventDelivery;
+pub(crate) use page_storage_task::AuthorizedCurrentPageStorageTask;
 pub(crate) use page_text_track_default_mode::AuthorizedCurrentPageTextTrackDefaultMode;
 pub(crate) use page_text_track_load::AuthorizedCurrentPageTextTrackLoad;
 pub(crate) use page_typed_immediate_source::AuthorizedCurrentWindowDocumentTask;

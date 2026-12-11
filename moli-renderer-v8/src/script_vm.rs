@@ -740,11 +740,11 @@ mod navigation_api_task;
 mod navigation_history;
 #[cfg(test)]
 mod opfs_task_test_support;
-mod opfs_tasks;
 mod page_resource_completion_owner;
 mod page_task_capabilities;
 mod page_task_enqueue;
 mod parser_owned_classic;
+mod storage_tasks;
 pub(crate) use parser_owned_classic::*;
 mod parser_module_terminal;
 mod popup_load_event;

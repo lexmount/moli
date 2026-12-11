@@ -391,7 +391,7 @@ fn many_unused_child_realms_keep_storage_surfaces_unmaterialized() {
     assert!(!storage_materialized);
     assert!(!storage_buckets_materialized);
     assert!(
-        !vm._context_host.borrow().has_opfs_owner_state(),
+        !vm._context_host.borrow().has_storage_task_state(),
         "unused child realms must not allocate shared Window OPFS owner state"
     );
 }
@@ -573,7 +573,7 @@ fn child_and_parent_realms_materialize_storage_surfaces_independently() {
     assert!(storage_materialized);
     assert!(storage_buckets_materialized);
     assert!(
-        !vm._context_host.borrow().has_opfs_owner_state(),
+        !vm._context_host.borrow().has_storage_task_state(),
         "constructors and Navigator wrappers alone must not create OPFS task/handle state"
     );
 }
@@ -824,7 +824,7 @@ fn illegal_storage_receivers_do_not_materialize_wrappers_or_opfs_state() {
     assert!(!storage_materialized);
     assert!(!storage_buckets_materialized);
     assert!(
-        !vm._context_host.borrow().has_opfs_owner_state(),
+        !vm._context_host.borrow().has_storage_task_state(),
         "brand-check failures must happen before allocating OPFS owner state"
     );
 }
@@ -874,5 +874,5 @@ fn insecure_context_exposure_filter_does_not_invoke_lazy_constructors() {
         navigator_storage_diagnostics(&mut vm);
     assert!(!storage_materialized);
     assert!(!storage_buckets_materialized);
-    assert!(!vm._context_host.borrow().has_opfs_owner_state());
+    assert!(!vm._context_host.borrow().has_storage_task_state());
 }

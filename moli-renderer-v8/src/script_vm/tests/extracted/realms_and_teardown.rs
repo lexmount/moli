@@ -1848,21 +1848,24 @@ fn isolated_realm_destruction_retires_pending_opfs_task() {
         isolated_context_ptr,
         |scope, host_ptr| {
             let resolver = v8::PromiseResolver::new(scope).expect("isolated OPFS resolver");
+            let pending = crate::storage_task::PendingStorageTask::promise(
+                scope, resolver, locator, None, None,
+            );
             assert!(
                 unsafe { &mut *host_ptr }
-                    .register_pending_opfs_task(scope, resolver, locator, None, None)
+                    .register_pending_storage_task(scope, pending)
                     .is_some()
             );
             Ok(())
         },
     )
     .expect("isolated OPFS task should register");
-    assert_eq!(vm._context_host.borrow().pending_opfs_task_count(), 1);
+    assert_eq!(vm._context_host.borrow().pending_storage_task_count(), 1);
 
     vm.destroy_isolated_world_context(isolated_context_id);
 
     assert_eq!(
-        vm._context_host.borrow().pending_opfs_task_count(),
+        vm._context_host.borrow().pending_storage_task_count(),
         0,
         "destroying the Promise relevant realm must release its OPFS resolver"
     );

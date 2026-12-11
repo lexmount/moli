@@ -2169,7 +2169,7 @@ impl PageScriptHost {
             .cancel_window_execution_context_timers(execution_context_owner);
         let retired_webcrypto_count =
             self.retire_webcrypto_execution_context_owner(execution_context_owner);
-        self.retire_opfs_execution_context_owner(execution_context_owner);
+        self.retire_storage_tasks_for_window_owner(execution_context_owner);
         let retired_worker_count =
             self.retire_workers_for_execution_context_owner(execution_context_owner);
         let retired_shared_worker_count = self

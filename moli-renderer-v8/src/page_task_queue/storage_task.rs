@@ -2,9 +2,9 @@ use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 
 use crate::{
     native_bridge::WindowExecutionContextIdentity,
-    opfs_task_result::OpfsTaskResult,
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
+    storage_task::StorageTaskResult,
 };
 
 use super::{RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageTaskReadySignal};
@@ -12,13 +12,13 @@ use super::{RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageTaskRe
 /// PageVm-local identity of one pending OPFS settlement.
 ///
 /// The id is never reused within a PageVm. The root Page and Window-realm
-/// identities live in [`RendererPageOpfsTaskOwner`], so `document.open()` can
+/// identities live in [`RendererPageStorageTaskOwner`], so `document.open()` can
 /// preserve Window-owned work without projecting a Document identity into
 /// the task identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct RendererPageOpfsTaskId(u64);
+pub(crate) struct RendererPageStorageTaskId(u64);
 
-impl RendererPageOpfsTaskId {
+impl RendererPageStorageTaskId {
     pub(crate) const fn first() -> Self {
         Self(1)
     }
@@ -49,17 +49,17 @@ impl RendererPageOpfsTaskId {
 /// identity binds the Promise relevant realm, and `task` identifies the exact
 /// pending settlement within that PageVm.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RendererPageOpfsTaskOwner {
+pub(crate) struct RendererPageStorageTaskOwner {
     root_document: RendererDocumentToken,
     execution_context: WindowExecutionContextIdentity,
-    task: RendererPageOpfsTaskId,
+    task: RendererPageStorageTaskId,
 }
 
-impl RendererPageOpfsTaskOwner {
+impl RendererPageStorageTaskOwner {
     pub(crate) const fn new(
         root_document: RendererDocumentToken,
         execution_context: WindowExecutionContextIdentity,
-        task: RendererPageOpfsTaskId,
+        task: RendererPageStorageTaskId,
     ) -> Self {
         Self {
             root_document,
@@ -76,86 +76,85 @@ impl RendererPageOpfsTaskOwner {
         self.execution_context
     }
 
-    pub(crate) const fn task(self) -> RendererPageOpfsTaskId {
+    pub(crate) const fn task(self) -> RendererPageStorageTaskId {
         self.task
     }
 }
 
 #[derive(Debug)]
-pub(crate) struct RendererPageOpfsTask {
-    owner: RendererPageOpfsTaskOwner,
-    result: OpfsTaskResult,
+pub(crate) struct RendererPageStorageTask {
+    owner: RendererPageStorageTaskOwner,
+    result: StorageTaskResult,
 }
 
-impl RendererPageOpfsTask {
-    fn new(owner: RendererPageOpfsTaskOwner, result: OpfsTaskResult) -> Self {
+impl RendererPageStorageTask {
+    fn new(owner: RendererPageStorageTaskOwner, result: StorageTaskResult) -> Self {
         Self { owner, result }
     }
 
-    pub(crate) const fn owner(&self) -> RendererPageOpfsTaskOwner {
+    pub(crate) const fn owner(&self) -> RendererPageStorageTaskOwner {
         self.owner
     }
 
-    pub(crate) fn into_result(self) -> OpfsTaskResult {
+    pub(crate) fn into_result(self) -> StorageTaskResult {
         self.result
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RendererPageOpfsTaskRouteClosed;
+pub(crate) struct RendererPageStorageTaskRouteClosed;
 
 #[derive(Clone, Debug)]
-pub(crate) struct RendererPageOpfsTaskRoute {
+pub(crate) struct RendererPageStorageTaskRoute {
     task_route:
-        OwnerReadyTaskRoute<ReadyPageTask<RendererPageOpfsTask>, RendererPageTaskReadySignal>,
+        OwnerReadyTaskRoute<ReadyPageTask<RendererPageStorageTask>, RendererPageTaskReadySignal>,
 }
 
-impl RendererPageOpfsTaskRoute {
+impl RendererPageStorageTaskRoute {
     pub(crate) fn sender(
         &self,
         root_document: RendererDocumentToken,
-    ) -> RendererPageOpfsTaskSender {
-        RendererPageOpfsTaskSender {
+    ) -> RendererPageStorageTaskSender {
+        RendererPageStorageTaskSender {
             task_route: self.task_route.clone(),
             root_document,
         }
     }
 
-    fn same_route_as(&self, source: &RendererPageOpfsTaskSource) -> bool {
+    fn same_route_as(&self, source: &RendererPageStorageTaskSource) -> bool {
         self.task_route.same_source_as(&source.source)
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct RendererPageOpfsTaskSender {
+pub(crate) struct RendererPageStorageTaskSender {
     task_route:
-        OwnerReadyTaskRoute<ReadyPageTask<RendererPageOpfsTask>, RendererPageTaskReadySignal>,
+        OwnerReadyTaskRoute<ReadyPageTask<RendererPageStorageTask>, RendererPageTaskReadySignal>,
     root_document: RendererDocumentToken,
 }
 
-impl RendererPageOpfsTaskSender {
+impl RendererPageStorageTaskSender {
     pub(crate) fn bind_task(
         &self,
         execution_context: WindowExecutionContextIdentity,
-        task: RendererPageOpfsTaskId,
-    ) -> RendererPageOpfsTaskProducer {
-        RendererPageOpfsTaskProducer {
+        task: RendererPageStorageTaskId,
+    ) -> RendererPageStorageTaskProducer {
+        RendererPageStorageTaskProducer {
             task_route: self.task_route.clone(),
-            owner: RendererPageOpfsTaskOwner::new(self.root_document, execution_context, task),
+            owner: RendererPageStorageTaskOwner::new(self.root_document, execution_context, task),
         }
     }
 }
 
 #[derive(Debug)]
-pub(crate) struct RendererPageOpfsTaskProducer {
+pub(crate) struct RendererPageStorageTaskProducer {
     task_route:
-        OwnerReadyTaskRoute<ReadyPageTask<RendererPageOpfsTask>, RendererPageTaskReadySignal>,
-    owner: RendererPageOpfsTaskOwner,
+        OwnerReadyTaskRoute<ReadyPageTask<RendererPageStorageTask>, RendererPageTaskReadySignal>,
+    owner: RendererPageStorageTaskOwner,
 }
 
-impl RendererPageOpfsTaskProducer {
-    #[cfg(test)]
-    pub(crate) const fn owner(&self) -> RendererPageOpfsTaskOwner {
+impl RendererPageStorageTaskProducer {
+    pub(crate) const fn owner(&self) -> RendererPageStorageTaskOwner {
         self.owner
     }
 
@@ -166,33 +165,35 @@ impl RendererPageOpfsTaskProducer {
     /// this Page-owned route.
     pub(crate) fn send(
         self,
-        result: OpfsTaskResult,
-    ) -> Result<(), RendererPageOpfsTaskRouteClosed> {
+        result: impl Into<StorageTaskResult>,
+    ) -> Result<(), RendererPageStorageTaskRouteClosed> {
         self.task_route
-            .send_and_signal_if_newly_ready(ReadyPageTask::new(RendererPageOpfsTask::new(
-                self.owner, result,
+            .send_and_signal_if_newly_ready(ReadyPageTask::new(RendererPageStorageTask::new(
+                self.owner,
+                result.into(),
             )))
-            .map_err(|_| RendererPageOpfsTaskRouteClosed)
+            .map_err(|_| RendererPageStorageTaskRouteClosed)
     }
 }
 
 #[derive(Debug)]
-pub(crate) struct RendererPageOpfsTaskSource {
-    source: OwnerReadyTaskSource<ReadyPageTask<RendererPageOpfsTask>, RendererPageTaskReadySignal>,
+pub(crate) struct RendererPageStorageTaskSource {
+    source:
+        OwnerReadyTaskSource<ReadyPageTask<RendererPageStorageTask>, RendererPageTaskReadySignal>,
 }
 
-impl RendererPageOpfsTaskSource {
+impl RendererPageStorageTaskSource {
     pub(crate) fn new(owner_wake: RendererOwnerWakeSender) -> Self {
         Self {
             source: OwnerReadyTaskSource::new(RendererPageTaskReadySignal::new(
                 owner_wake,
-                RendererOwnerWakeSource::OpfsTask,
+                RendererOwnerWakeSource::StorageTask,
             )),
         }
     }
 
-    pub(crate) fn route(&self) -> RendererPageOpfsTaskRoute {
-        RendererPageOpfsTaskRoute {
+    pub(crate) fn route(&self) -> RendererPageStorageTaskRoute {
+        RendererPageStorageTaskRoute {
             task_route: self.source.route(),
         }
     }
@@ -201,13 +202,13 @@ impl RendererPageOpfsTaskSource {
         self.source.front().map(ReadyPageTask::metadata)
     }
 
-    pub(crate) fn next_ready_owner(&mut self) -> Option<RendererPageOpfsTaskOwner> {
+    pub(crate) fn next_ready_owner(&mut self) -> Option<RendererPageStorageTaskOwner> {
         self.source.front().map(|ready| ready.value().owner())
     }
 
     pub(crate) fn pop_front(
         &mut self,
-    ) -> Option<(RendererPageTaskReadyMetadata, RendererPageOpfsTask)> {
+    ) -> Option<(RendererPageTaskReadyMetadata, RendererPageStorageTask)> {
         self.source.pop_front().map(ReadyPageTask::into_parts)
     }
 
@@ -219,33 +220,33 @@ impl RendererPageOpfsTaskSource {
         self.source.clear_local();
     }
 
-    pub(crate) fn route_matches(&self, route: &RendererPageOpfsTaskRoute) -> bool {
+    pub(crate) fn route_matches(&self, route: &RendererPageStorageTaskRoute) -> bool {
         route.same_route_as(self)
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PageOpfsTaskTargetEffect {
+pub(crate) enum PageStorageTaskTargetEffect {
     SettledCurrentOwner,
     IgnoredStaleOwner {
-        current_owner: Option<RendererPageOpfsTaskOwner>,
+        current_owner: Option<RendererPageStorageTaskOwner>,
     },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PageOpfsTaskTurnAction {
-    pub(crate) owner: RendererPageOpfsTaskOwner,
-    pub(crate) target_effect: PageOpfsTaskTargetEffect,
+pub(crate) struct PageStorageTaskTurnAction {
+    pub(crate) owner: RendererPageStorageTaskOwner,
+    pub(crate) target_effect: PageStorageTaskTargetEffect,
 }
 
-impl PageOpfsTaskTurnAction {
+impl PageStorageTaskTurnAction {
     #[cfg(test)]
     pub(crate) const fn settled_current_owner(self) -> bool {
         matches!(
             self.target_effect,
-            PageOpfsTaskTargetEffect::SettledCurrentOwner
+            PageStorageTaskTargetEffect::SettledCurrentOwner
         )
     }
 }
 
-pub(crate) type PageOpfsTaskTurnOutcome = PageOwnerTurnOutcome<PageOpfsTaskTurnAction>;
+pub(crate) type PageStorageTaskTurnOutcome = PageOwnerTurnOutcome<PageStorageTaskTurnAction>;
