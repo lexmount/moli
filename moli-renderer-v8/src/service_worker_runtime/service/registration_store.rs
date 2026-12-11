@@ -376,7 +376,7 @@ impl ServiceWorkerRuntimeService {
     }
 }
 
-fn registration_error_for_resource_store_failure(
+pub(super) fn registration_error_for_resource_store_failure(
     error: anyhow::Error,
 ) -> ServiceWorkerRegistrationError {
     ServiceWorkerRegistrationError::abort(format!(
