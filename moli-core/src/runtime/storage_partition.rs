@@ -147,7 +147,7 @@ impl StoragePartitionState {
             partition.ensure_directory()?;
             let indexed_db_root = partition.indexed_db_root();
             let indexed_db_manager = moli_renderer_v8::new_sqlite_indexed_db_manager_with_runtime(
-                Some(indexed_db_root.to_path_buf()),
+                indexed_db_root.to_path_buf(),
                 Default::default(),
                 sqlite_runtime.handle(),
             )
@@ -194,7 +194,7 @@ impl StoragePartitionState {
         } else {
             let root = temporary_directory.path();
             let indexed_db_manager = moli_renderer_v8::new_sqlite_indexed_db_manager_with_runtime(
-                Some(root.join("idb-lite")),
+                root.join("idb-lite"),
                 Default::default(),
                 sqlite_runtime.handle(),
             )

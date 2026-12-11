@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn existing_registration_reuses_identity_and_committed_snapshot() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "same", Location::Memory);
     initialize(&client);
     let original = client.committed().unwrap();
@@ -21,7 +21,7 @@ fn existing_registration_reuses_identity_and_committed_snapshot() {
 
 #[test]
 fn registration_identity_is_released_independently_of_retained_schema() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "old", Location::Memory);
     let held_snapshot = client.committed().unwrap();
     let identity = Arc::downgrade(&client.identity);

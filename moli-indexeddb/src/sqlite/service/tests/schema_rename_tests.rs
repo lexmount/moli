@@ -47,7 +47,7 @@ fn renamed_records(client: &DatabaseClient) -> Vec<crate::RecordSnapshot> {
 
 #[test]
 fn queued_schema_operations_keep_reserved_ids_without_owner_roundtrips() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "queued-rename", Location::Memory);
     initialize(&client);
     let committed = client.committed().unwrap();

@@ -21,7 +21,7 @@ pub use clear::{OwnerClear, OwnerClearRequest};
 use std::{
     collections::BTreeMap,
     fmt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -43,12 +43,20 @@ pub struct ServiceConfig {
 
 #[derive(Debug, Clone)]
 pub enum Location {
+    #[cfg(any(test, feature = "test-support"))]
     Memory,
     /// Create is used only inside an exclusively allocated generation directory.
-    Disk {
-        path: PathBuf,
-        mode: OpenMode,
-    },
+    Disk { path: PathBuf, mode: OpenMode },
+}
+
+impl Location {
+    fn disk_path(&self) -> Option<&Path> {
+        match self {
+            Self::Disk { path, .. } => Some(path),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Memory => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -178,7 +186,7 @@ impl Entry {
     }
 
     fn is_idle(&self) -> bool {
-        matches!(self.location, Location::Disk { .. })
+        self.location.disk_path().is_some()
             && self.database.is_some()
             && self.transactions.is_empty()
             && self.state.connections.lock().is_empty()
@@ -221,7 +229,7 @@ impl Entry {
         // live Blob objects still need an immutable copy before retirement.
         if self.blobs.has_live() {
             if self.database.is_none()
-                && let Location::Disk { path, .. } = &self.location
+                && let Some(path) = self.location.disk_path()
             {
                 let reopened = moli_sqlite::open_disk(path, OpenMode::Existing, config.connection)
                     .map_err(|error| IndexedDbError::Io(error.to_string()))
@@ -292,19 +300,19 @@ pub struct ServiceClient {
 }
 
 impl Service {
-    pub fn new(config: ServiceConfig) -> Result<Self, DispatchError> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn in_memory_for_test(config: ServiceConfig) -> Result<Self, DispatchError> {
+        Self::with_owned_runtime(config)
+    }
+
+    fn with_owned_runtime(config: ServiceConfig) -> Result<Self, DispatchError> {
         let runtime = Runtime::new()?;
         let mut service = Self::with_runtime(config, runtime.handle())?;
         service.runtime = Some(runtime);
         Ok(service)
     }
 
-    /// Share a partition-owned executor without transferring its lifetime.
-    /// Closing this service still drains and closes all of its databases.
-    pub fn with_runtime(
-        config: ServiceConfig,
-        runtime: RuntimeHandle,
-    ) -> Result<Self, DispatchError> {
+    fn with_runtime(config: ServiceConfig, runtime: RuntimeHandle) -> Result<Self, DispatchError> {
         let client = ServiceClient {
             runtime,
             registry: Arc::new(Mutex::new(Registry::default())),
@@ -365,7 +373,7 @@ impl ServiceClient {
             .map_err(DispatchError::Storage)?;
         if let Some(existing) = registry.entries.get(&key) {
             if existing.identity.generation != generation
-                || !same_location(&existing.location, &location)
+                || existing.location.disk_path() != location.disk_path()
             {
                 return Err(DispatchError::IdentityConflict);
             }
@@ -397,7 +405,13 @@ impl ServiceClient {
         recovered: Option<(Arc<DatabaseMetadata>, Arc<SchemaIds>)>,
         completion: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<DatabaseClient, DispatchError> {
-        if let Location::Disk { path, .. } = &location && registry.entries.iter().any(|(other_key, client)| other_key != &key && matches!(&client.location, Location::Disk { path: other, .. } if other == path)) { return Err(DispatchError::IdentityConflict); }
+        if let Some(path) = location.disk_path()
+            && registry.entries.iter().any(|(other_key, client)| {
+                other_key != &key && client.location.disk_path() == Some(path)
+            })
+        {
+            return Err(DispatchError::IdentityConflict);
+        }
         let identity = Arc::new(DatabaseIdentity {
             owner_key: key.0.clone(),
             name: key.1.clone(),
@@ -669,7 +683,7 @@ impl DatabaseClient {
         if self.is_closed() {
             return Err(DispatchError::Closed);
         }
-        if deleting && self.catalog.is_none() && matches!(self.location, Location::Disk { .. }) {
+        if deleting && self.catalog.is_none() && self.location.disk_path().is_some() {
             return Err(DispatchError::Storage(IndexedDbError::InvalidState(
                 "only catalog generations can be deleted".into(),
             )));
@@ -728,14 +742,6 @@ impl DatabaseClient {
             },
         )?;
         Ok(())
-    }
-}
-
-fn same_location(left: &Location, right: &Location) -> bool {
-    match (left, right) {
-        (Location::Memory, Location::Memory) => true,
-        (Location::Disk { path: left, .. }, Location::Disk { path: right, .. }) => left == right,
-        _ => false,
     }
 }
 

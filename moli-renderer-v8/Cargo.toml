@@ -14,7 +14,7 @@ molio = ["devtools", "moli-webapi/molio"]
 ace-protocol = ["devtools"]
 # Diagnostic-only page-created global snapshots. Core integration tests enable
 # this through a dev-dependency; normal browser builds leave it compiled out.
-test-support = []
+test-support = ["moli-sqlite/test-support"]
 # Test-harness only. Enables non-standard WPT WebDriver globals
 # (`window.webdriver` / `window.WebDriver`) used by imported WPT tests.
 # Keep disabled for normal browser builds so page scripts do not see this test surface.
@@ -156,6 +156,8 @@ v8 = { version = "152.2.0", features = ["v8_enable_pointer_compression"] }
 v8 = "152.2.0"
 
 [dev-dependencies]
+moli-indexeddb = { path = "../moli-indexeddb", features = ["test-support"] }
+moli-sqlite = { path = "../moli-sqlite", features = ["test-support"] }
 moli-storage-service = { path = "../moli-storage-service", features = ["test-support"] }
 moli-web-storage = { path = "../moli-web-storage", features = ["test-support"] }
 moli-dom = { path = "../moli-dom", features = ["test-support"] }

@@ -1,5 +1,5 @@
 use super::*;
-use moli_indexeddb::sqlite::service::{ServiceClient, ServiceConfig};
+use moli_indexeddb::sqlite::service::ServiceClient;
 
 mod admission_tests;
 mod deletion_tests;
@@ -13,9 +13,9 @@ mod version_tests;
 const ORIGIN: &str = "https://idb-sql-factory.test";
 
 fn manager(root: Option<std::path::PathBuf>) -> crate::SharedIndexedDbManager {
-    let config = ServiceConfig::default();
-
-    crate::new_sqlite_indexed_db_manager(root, config).unwrap()
+    root.map_or_else(crate::new_test_indexed_db_manager, |root| {
+        crate::new_indexed_db_manager(root).unwrap()
+    })
 }
 
 fn page(

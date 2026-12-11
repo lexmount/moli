@@ -44,7 +44,7 @@ fn create(client: &DatabaseClient, store: StoreId, index: IndexId) {
 
 #[test]
 fn schema_id_reservations_are_shared_across_clients_and_reject_retired_databases() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "shared-schema-ids", Location::Memory);
     let ids = std::thread::scope(|scope| {
         let workers = (0..4)
@@ -80,7 +80,7 @@ fn schema_id_reservations_are_shared_across_clients_and_reject_retired_databases
 fn schema_ids_survive_abort_idle_reconnect_and_disk_restart() {
     let directory = Directory::new();
     let path = directory.0.join("schema-ids.sqlite");
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = open(
         &service,
         "schema-ids",
@@ -123,7 +123,7 @@ fn schema_ids_survive_abort_idle_reconnect_and_disk_restart() {
     );
     service.shutdown().unwrap();
 
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let reopened = open(
         &service,
         "schema-ids",
@@ -145,7 +145,7 @@ fn schema_ids_survive_abort_idle_reconnect_and_disk_restart() {
 
 #[test]
 fn retained_ids_do_not_follow_reused_store_or_index_names() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "id-targets", Location::Memory);
     initialize(&client);
     let store = store_by_name(&client, "a");
@@ -358,7 +358,7 @@ fn reopening_rejects_schema_counters_that_would_reissue_live_ids() {
     for column in ["next_store_id", "next_index_id"] {
         let directory = Directory::new();
         let path = directory.0.join("schema-counter.sqlite");
-        let mut service = Service::new(config()).unwrap();
+        let mut service = Service::in_memory_for_test(config()).unwrap();
         let client = open(
             &service,
             "corrupt-counter",
@@ -389,7 +389,7 @@ fn reopening_rejects_schema_counters_that_would_reissue_live_ids() {
                 .unwrap();
         });
         service.shutdown().unwrap();
-        let service = Service::new(config()).unwrap();
+        let service = Service::in_memory_for_test(config()).unwrap();
         let (_, receipt) = register(
             &service,
             "corrupt-counter",

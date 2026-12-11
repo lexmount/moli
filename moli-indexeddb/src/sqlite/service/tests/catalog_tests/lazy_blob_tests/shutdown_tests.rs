@@ -76,7 +76,7 @@ fn lazy_blob_reads_wait_for_owner_clear_preservation() {
 
 #[test]
 fn lazy_blob_reads_wait_for_service_shutdown_preservation() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "blob-shutdown-race");
     let blob = committed_blob(&client);
     std::thread::scope(|scope| {
@@ -135,7 +135,7 @@ fn lazy_blob_reads_queued_after_database_delete_use_the_preserved_bytes() {
 
 #[test]
 fn lazy_blob_reads_wait_for_shutdown_preservation_errors() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "blob-failed-preservation-race");
     let blob = committed_blob(&client);
     replace_chunk_for_test(&client, vec![0]);

@@ -69,7 +69,7 @@ impl Backend {
     ) -> Self {
         let config = ServiceConfig::default();
 
-        let service = Service::new(config).unwrap();
+        let service = Service::in_memory_for_test(config).unwrap();
         let service_client = service.client();
         let manager = Arc::new(parking_lot::Mutex::new(
             moli_indexeddb::IndexedDbManager::with_sqlite_service(service),

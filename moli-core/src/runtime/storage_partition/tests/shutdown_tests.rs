@@ -153,7 +153,7 @@ fn partition_shutdown_retires_retained_sql_handles_before_releasing_the_profile_
     // Retaining the old manager/client no longer pins SQLite files or the lock.
     let _profile = BrowserProfile::open(&root.path).unwrap();
     let reopened_manager = moli_renderer_v8::new_sqlite_indexed_db_manager(
-        Some(root.path.join("partitions/default/idb-lite")),
+        root.path.join("partitions/default/idb-lite"),
         Default::default(),
     )
     .unwrap();

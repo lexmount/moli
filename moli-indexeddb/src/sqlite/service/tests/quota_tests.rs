@@ -30,7 +30,7 @@ fn write(store: StoreId) -> Command {
 
 #[test]
 fn quota_preflight_failure_reconciles_prepared_and_atomic_requests_and_commit() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "quota-preflight", Location::Memory);
     initialize(&client);
     let original = client.committed().unwrap();

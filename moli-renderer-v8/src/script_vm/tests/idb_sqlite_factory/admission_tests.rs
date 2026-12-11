@@ -2,9 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn idb_sqlite_bulk_requests_progress_on_one_worker_without_task_limits() {
-    let config = ServiceConfig::default();
-
-    let manager = crate::new_sqlite_indexed_db_manager(None, config).unwrap();
+    let manager = crate::new_test_indexed_db_manager();
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
     let output = run(
@@ -36,9 +34,7 @@ async fn idb_sqlite_bulk_requests_progress_on_one_worker_without_task_limits() {
 
 #[tokio::test]
 async fn idb_sqlite_retained_cursors_do_not_block_later_requests_until_gc() {
-    let config = ServiceConfig::default();
-
-    let manager = crate::new_sqlite_indexed_db_manager(None, config).unwrap();
+    let manager = crate::new_test_indexed_db_manager();
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
     let output = run(&mut page, &loader, r#"

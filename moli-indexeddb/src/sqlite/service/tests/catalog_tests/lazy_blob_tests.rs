@@ -74,7 +74,7 @@ fn replace_chunk_for_test(client: &DatabaseClient, bytes: Vec<u8>) {
 
 #[test]
 fn lazy_blob_preservation_error_rolls_back_delete_and_allows_the_reference_to_retry() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "preservation-error");
     initialize(&client);
     let write = queue(&client, "a", TransactionMode::ReadWrite);
@@ -183,7 +183,7 @@ fn lazy_sql_blob_slices_reopen_after_web_close_and_survive_service_shutdown() {
 
 #[test]
 fn lazy_blob_preserves_old_content_on_delete_and_owns_new_uncommitted_content_on_abort() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "blob-rollback");
     initialize(&client);
     let write = queue(&client, "a", TransactionMode::ReadWrite);
@@ -224,7 +224,7 @@ fn lazy_blob_preserves_old_content_on_delete_and_owns_new_uncommitted_content_on
 
 #[test]
 fn lazy_blob_metadata_does_not_read_corrupt_body_and_read_reports_the_error() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "blob-corruption");
     initialize(&client);
     let write = queue(&client, "a", TransactionMode::ReadWrite);

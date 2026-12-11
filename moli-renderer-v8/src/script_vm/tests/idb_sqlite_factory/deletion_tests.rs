@@ -199,14 +199,13 @@ async fn idb_sqlite_bucket_delete_persists_new_identity_and_preserves_other_buck
     for reopened in [false, true] {
         let manager = manager(Some(root.join("idb-lite")));
         let storage = moli_storage_service::StorageService::on_disk(root.join("opfs")).unwrap();
-        let store =
-            moli_storage_service::new_shared_sqlite_storage_bucket_store_with_storage_service(
-                root.join("buckets.json"),
-                root.join("cache"),
-                &manager,
-                storage,
-            )
-            .unwrap();
+        let store = moli_storage_service::new_test_sqlite_storage_bucket_store(
+            root.join("buckets.json"),
+            Some(&root.join("cache")),
+            Some(&manager),
+            storage,
+        )
+        .unwrap();
         let mut page = page(&manager, &loader);
         page.set_storage_bucket_store(store.clone());
         if !reopened {

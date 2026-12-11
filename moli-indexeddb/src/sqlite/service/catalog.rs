@@ -26,7 +26,7 @@ impl Service {
     /// V8 realm. Filesystem recovery can block here; every SQLite connection,
     /// including header inspection, still opens and closes on a SQL worker.
     pub fn on_disk(root: PathBuf, config: ServiceConfig) -> Result<Self, IndexedDbError> {
-        Self::new(config)
+        Self::with_owned_runtime(config)
             .map_err(|error| IndexedDbError::Resource(error.to_string()))?
             .recover(root)
     }
@@ -160,12 +160,13 @@ impl ServiceClient {
             // Closing a disk owner is not deletion. Reopen the known file;
             // never manufacture a replacement for a missing generation.
             let generation = client.identity.generation;
-            let location = match &client.location {
-                Location::Disk { path, .. } => Location::Disk {
-                    path: path.clone(),
-                    mode: OpenMode::Existing,
-                },
-                Location::Memory => unreachable!("closed memory registrations were reaped"),
+            let location = Location::Disk {
+                path: client
+                    .location
+                    .disk_path()
+                    .expect("closed memory registrations were reaped")
+                    .to_owned(),
+                mode: OpenMode::Existing,
             };
             return self.register_client(
                 &mut registry,
@@ -180,13 +181,16 @@ impl ServiceClient {
         let mut generation = [0; 16];
         moli_crypto::fill_secure_random(&mut generation)
             .map_err(|error| DispatchError::Storage(IndexedDbError::Io(error.to_string())))?;
-        let location = self
-            .catalog
-            .as_ref()
-            .map_or(Location::Memory, |catalog| Location::Disk {
+        let location = match &self.catalog {
+            Some(catalog) => Location::Disk {
                 path: catalog.path(&key.0, &key.1, generation),
                 mode: OpenMode::Create,
-            });
+            },
+            #[cfg(any(test, feature = "test-support"))]
+            None => Location::Memory,
+            #[cfg(not(any(test, feature = "test-support")))]
+            None => unreachable!("a disk service recovers its catalog before publication"),
+        };
         self.register_client(
             &mut registry,
             key,

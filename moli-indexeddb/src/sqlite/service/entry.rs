@@ -40,9 +40,11 @@ impl Entry {
         let entry = self;
         let result = (|| {
             let (connection, create) = match &entry.location {
+                #[cfg(any(test, feature = "test-support"))]
                 Location::Memory if !entry.initialized => {
                     (moli_sqlite::open_private_memory(config.connection), true)
                 }
+                #[cfg(any(test, feature = "test-support"))]
                 Location::Memory => {
                     return Err(IndexedDbError::InvalidState(
                         "private memory database cannot be recreated".into(),
@@ -74,7 +76,7 @@ impl Entry {
                 // committed. A retry must open that disk generation, not try
                 // to create a second schema over it. Unpublished private memory
                 // is disposable until its first successful open.
-                if matches!(entry.location, Location::Disk { .. }) {
+                if entry.location.disk_path().is_some() {
                     entry.initialized = true;
                 }
             }

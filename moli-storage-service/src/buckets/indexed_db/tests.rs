@@ -44,7 +44,7 @@ impl Fixture {
         let config = ServiceConfig::default();
 
         let manager = Arc::new(Mutex::new(IndexedDbManager::with_sqlite_service(
-            Service::new(config).unwrap(),
+            Service::in_memory_for_test(config).unwrap(),
         )));
         let store = crate::new_test_storage_bucket_store(Some(&manager));
         let identity = store

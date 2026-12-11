@@ -2667,10 +2667,11 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
     let partitioned_cache_usage = 997u64;
 
     let storage_bucket_store = {
-        let store = moli_core::storage::new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager(
+        let store = moli_storage_service::new_test_sqlite_storage_bucket_store(
             &storage_buckets_path,
-            &cache_storage_root,
-            &indexed_db_manager,
+            Some(&cache_storage_root),
+            Some(&indexed_db_manager),
+            moli_storage_service::StorageService::in_memory_for_test(),
         )
         .expect("profile-backed StorageBucket store should open");
         {
@@ -2727,10 +2728,11 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
             }
         }
         drop(store);
-        moli_core::storage::new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager(
+        moli_storage_service::new_test_sqlite_storage_bucket_store(
             &storage_buckets_path,
-            &cache_storage_root,
-            &indexed_db_manager,
+            Some(&cache_storage_root),
+            Some(&indexed_db_manager),
+            moli_storage_service::StorageService::in_memory_for_test(),
         )
         .expect("profile-backed StorageBucket store should reopen with cache entries")
     };

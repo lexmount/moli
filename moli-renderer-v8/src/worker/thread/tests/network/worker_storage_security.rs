@@ -729,8 +729,7 @@ async fn data_url_worker_storage_bucket_api_is_hidden_in_insecure_context() {
 #[tokio::test]
 async fn third_party_worker_storage_uses_partitioned_storage_key() {
     ensure_v8();
-    let manager =
-        crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
+    let manager = crate::new_test_indexed_db_manager();
     let bucket_store = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
     let script_url = "https://worker.example/partitioned-worker-storage.js";
     let top_level_site = "https://app.example";
@@ -826,8 +825,7 @@ async fn third_party_worker_storage_uses_partitioned_storage_key() {
 #[tokio::test]
 async fn service_worker_storage_uses_explicit_registration_storage_key() {
     ensure_v8();
-    let manager =
-        crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
+    let manager = crate::new_test_indexed_db_manager();
     let bucket_store = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
     let script_url = "https://cdn.example/service-worker-storage.js";
     let storage_key = moli_storage_key::MoliStorageKey::from_url_and_top_level_site(
@@ -934,8 +932,7 @@ async fn service_worker_storage_uses_explicit_registration_storage_key() {
 #[tokio::test]
 async fn worker_deleted_storage_bucket_handle_rejects_metadata_and_indexeddb() {
     ensure_v8();
-    let manager =
-        crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
+    let manager = crate::new_test_indexed_db_manager();
     let bucket_store = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
     let mut handle = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
@@ -990,7 +987,7 @@ async fn worker_deleted_storage_bucket_handle_rejects_metadata_and_indexeddb() {
 #[tokio::test]
 async fn worker_without_bucket_store_does_not_create_one_from_indexed_db_manager() {
     ensure_v8();
-    let manager = crate::new_indexed_db_manager(None).unwrap();
+    let manager = crate::new_test_indexed_db_manager();
     let mut handle = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
             r#"
@@ -1010,8 +1007,7 @@ async fn worker_without_bucket_store_does_not_create_one_from_indexed_db_manager
 #[tokio::test]
 async fn worker_named_bucket_uses_injected_indexeddb_quota_owner() {
     ensure_v8();
-    let manager =
-        crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
+    let manager = crate::new_test_indexed_db_manager();
     let mut handle = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
             r#"
@@ -1079,8 +1075,7 @@ async fn worker_named_bucket_uses_injected_indexeddb_quota_owner() {
 #[tokio::test]
 async fn worker_indexed_db_request_chain_does_not_starve_timers() {
     ensure_v8();
-    let manager =
-        crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
+    let manager = crate::new_test_indexed_db_manager();
     let mut handle = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
             r#"
@@ -1134,8 +1129,7 @@ async fn worker_indexed_db_request_chain_does_not_starve_timers() {
 #[tokio::test]
 async fn http_worker_indexeddb_uses_storage_manager_and_rejects_wasm_module_storage() {
     ensure_v8();
-    let manager =
-        crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
+    let manager = crate::new_test_indexed_db_manager();
     let mut handle = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
             r#"

@@ -70,7 +70,7 @@ fn block_database_owner(client: &DatabaseClient) -> anyhow::Result<mpsc::Sender<
 async fn idle_waits_for_in_flight_sql_and_transaction_terminal_microtasks() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let (mut page, _resource_source, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
             &loader,
             Url::parse("https://idle-indexed-db.test/")?,
@@ -148,7 +148,7 @@ async fn idle_waits_for_in_flight_sql_and_transaction_terminal_microtasks() {
 async fn idle_waits_for_a_factory_request_without_ready_sql_work() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let (mut page, _resource_source, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
             &loader,
             Url::parse("https://idle-indexed-db-factory.test/")?,

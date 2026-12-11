@@ -1,4 +1,5 @@
 use super::IndexedDbManager;
+use moli_indexeddb::sqlite::service::{Service, ServiceConfig};
 use parking_lot::Mutex;
 use std::{
     fmt,
@@ -28,41 +29,41 @@ impl fmt::Debug for WeakIndexedDbManager {
 }
 
 pub fn new_indexed_db_manager(
-    root: Option<PathBuf>,
+    root: PathBuf,
 ) -> std::result::Result<SharedIndexedDbManager, String> {
     new_sqlite_indexed_db_manager(root, Default::default())
 }
 
 /// Initialize and recover storage before starting its Page/Worker event loops.
 pub fn new_sqlite_indexed_db_manager(
-    root: Option<PathBuf>,
-    config: moli_indexeddb::sqlite::service::ServiceConfig,
+    root: PathBuf,
+    config: ServiceConfig,
 ) -> std::result::Result<SharedIndexedDbManager, String> {
-    use moli_indexeddb::sqlite::service::Service;
-    let service = match root {
-        Some(root) => Service::on_disk(root, config).map_err(|error| error.to_string())?,
-        None => Service::new(config).map_err(|error| error.to_string())?,
-    };
-    Ok(Arc::new(Mutex::new(IndexedDbManager::with_sqlite_service(
-        service,
-    ))))
+    Service::on_disk(root, config)
+        .map(shared_indexed_db_manager)
+        .map_err(|error| error.to_string())
 }
 
 /// Initialize a namespace using the enclosing partition's SQL executor.
 pub fn new_sqlite_indexed_db_manager_with_runtime(
-    root: Option<PathBuf>,
-    config: moli_indexeddb::sqlite::service::ServiceConfig,
+    root: PathBuf,
+    config: ServiceConfig,
     runtime: moli_sqlite::RuntimeHandle,
 ) -> std::result::Result<SharedIndexedDbManager, String> {
-    use moli_indexeddb::sqlite::service::Service;
-    let service = match root {
-        Some(root) => Service::on_disk_with_runtime(root, config, runtime)
-            .map_err(|error| error.to_string())?,
-        None => Service::with_runtime(config, runtime).map_err(|error| error.to_string())?,
-    };
-    Ok(Arc::new(Mutex::new(IndexedDbManager::with_sqlite_service(
-        service,
-    ))))
+    Service::on_disk_with_runtime(root, config, runtime)
+        .map(shared_indexed_db_manager)
+        .map_err(|error| error.to_string())
+}
+
+fn shared_indexed_db_manager(service: Service) -> SharedIndexedDbManager {
+    Arc::new(Mutex::new(IndexedDbManager::with_sqlite_service(service)))
+}
+
+#[cfg(test)]
+pub(crate) fn new_test_indexed_db_manager() -> SharedIndexedDbManager {
+    let service =
+        Service::in_memory_for_test(ServiceConfig::default()).expect("test IndexedDB manager");
+    shared_indexed_db_manager(service)
 }
 
 pub fn downgrade_indexed_db_manager(manager: &SharedIndexedDbManager) -> WeakIndexedDbManager {
@@ -111,8 +112,7 @@ mod tests {
     #[test]
     fn weak_indexed_db_manager_expires_with_last_strong_owner() {
         let weak = {
-            let manager = new_indexed_db_manager(None)
-                .expect("in-memory indexedDB manager should initialize");
+            let manager = new_test_indexed_db_manager();
             let weak = downgrade_indexed_db_manager(&manager);
             assert!(weak.upgrade().is_some());
             weak
@@ -123,8 +123,7 @@ mod tests {
 
     #[test]
     fn indexed_db_origin_usage_reads_shared_manager_usage() {
-        let manager =
-            new_indexed_db_manager(None).expect("in-memory IndexedDB manager should initialize");
+        let manager = new_test_indexed_db_manager();
         let origin = "https://usage-helper.example";
         {
             use moli_indexeddb::sqlite::service::Command;

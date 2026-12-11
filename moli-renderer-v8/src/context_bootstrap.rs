@@ -416,6 +416,8 @@ pub(crate) use self::image_data::{
     ImageDataClonePayload, build_image_data_object_from_clone_payload,
     image_data_clone_payload_from_object,
 };
+#[cfg(test)]
+pub(crate) use self::indexed_db::new_test_indexed_db_manager;
 pub(crate) use self::indexed_db::{
     IndexedDbTaskId, discard_indexed_db_task_by_id, flush_indexed_db_task_by_id,
     flush_indexed_db_transaction_starts, flush_next_indexed_db_task, indexed_db_has_pending_tasks,
@@ -561,11 +563,7 @@ pub(crate) use self::shared_worker_host::dispatch_shared_worker_client_error;
 use self::specs::constructor_specs;
 pub(crate) use self::storage_buckets::set_storage_bucket_store_for_context;
 pub use self::storage_buckets::{
-    SharedStorageBucketStore, StorageBucketIdentity, new_shared_sqlite_storage_bucket_store,
-    new_shared_sqlite_storage_bucket_store_with_cache_root,
-    new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
-    new_shared_sqlite_storage_bucket_store_with_storage_service,
-    storage_bucket_indexed_db_storage_key,
+    SharedStorageBucketStore, StorageBucketIdentity, storage_bucket_indexed_db_storage_key,
 };
 pub(crate) use self::stream_adapter::{
     begin_readable_stream_body_consumption, cancel_readable_stream, close_stream,

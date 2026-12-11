@@ -31,7 +31,7 @@ use moli_page_types::{LayoutPolicy, OptionalResourceFetchMask};
 use moli_web_storage::new_test_web_storage_store;
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -1490,6 +1490,17 @@ async fn browser_profile_dir_persists_local_storage_but_not_session_storage() ->
     Ok(())
 }
 
+fn open_bucket_metadata_for_test(
+    path: &Path,
+) -> Result<moli_storage_service::SharedStorageBucketStore> {
+    moli_storage_service::new_test_sqlite_storage_bucket_store(
+        path,
+        None,
+        None,
+        moli_storage_service::StorageService::in_memory_for_test(),
+    )
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn browser_profile_dir_persists_storage_bucket_names() -> Result<()> {
     let server = FixtureServer::spawn().await?;
@@ -1527,9 +1538,7 @@ async fn browser_profile_dir_persists_storage_bucket_names() -> Result<()> {
                 .with_extension("json")
                 .exists()
         );
-        let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
-            &profile_paths.storage_buckets_path,
-        )?;
+        let registry = open_bucket_metadata_for_test(&profile_paths.storage_buckets_path)?;
         let registry = registry.lock();
         (
             registry
@@ -1613,9 +1622,7 @@ async fn browser_profile_dir_persists_storage_bucket_indexeddb_separately() -> R
 
     let profile_paths = BrowserProfilePaths::new(&profile.path);
     let bucket_id = {
-        let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
-            &profile_paths.storage_buckets_path,
-        )?;
+        let registry = open_bucket_metadata_for_test(&profile_paths.storage_buckets_path)?;
         registry
             .lock()
             .bucket_id(&storage_key, "idbbucket")
@@ -1727,9 +1734,7 @@ async fn browser_profile_dir_prunes_expired_storage_bucket_indexeddb_on_open() -
 
     let profile_paths = BrowserProfilePaths::new(&profile.path);
     let bucket_id = {
-        let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
-            &profile_paths.storage_buckets_path,
-        )?;
+        let registry = open_bucket_metadata_for_test(&profile_paths.storage_buckets_path)?;
         registry
             .lock()
             .bucket_id(&storage_key, bucket_name)
@@ -1742,9 +1747,7 @@ async fn browser_profile_dir_prunes_expired_storage_bucket_indexeddb_on_open() -
         "bucket IndexedDB should exist before profile-open pruning"
     );
     {
-        let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
-            &profile_paths.storage_buckets_path,
-        )?;
+        let registry = open_bucket_metadata_for_test(&profile_paths.storage_buckets_path)?;
         registry
             .lock()
             .set_bucket_expires(&storage_key, bucket_name, 0.0)?;
@@ -1759,9 +1762,7 @@ async fn browser_profile_dir_prunes_expired_storage_bucket_indexeddb_on_open() -
         !indexed_db_origin_exists(&profile.path, &bucket_storage_key),
         "profile-open pruning should remove expired bucket IndexedDB backing"
     );
-    let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
-        &profile_paths.storage_buckets_path,
-    )?;
+    let registry = open_bucket_metadata_for_test(&profile_paths.storage_buckets_path)?;
     assert!(
         registry
             .lock()

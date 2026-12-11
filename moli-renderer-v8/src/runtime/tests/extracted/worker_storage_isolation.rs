@@ -158,9 +158,9 @@ async fn per_page_isolate_policy_keeps_indexed_db_managers_page_owned() {
         .serialized_storage_key();
     let first_root = runtime_indexed_db_test_root("shared-isolate-a");
     let second_root = runtime_indexed_db_test_root("shared-isolate-b");
-    let first_manager = crate::new_indexed_db_manager(Some(first_root.clone()))
+    let first_manager = crate::new_indexed_db_manager(first_root.clone())
         .expect("first indexedDB manager should initialize");
-    let second_manager = crate::new_indexed_db_manager(Some(second_root.clone()))
+    let second_manager = crate::new_indexed_db_manager(second_root.clone())
         .expect("second indexedDB manager should initialize");
 
     let (mut first_page, _, _, _creation_artifacts, first_download) = runtime
@@ -250,7 +250,7 @@ async fn per_page_isolate_policy_keeps_indexed_db_managers_page_owned() {
     drop(first_manager);
     drop(second_manager);
     for root in [&first_root, &second_root] {
-        let reopened = crate::new_indexed_db_manager(Some(root.clone())).unwrap();
+        let reopened = crate::new_indexed_db_manager(root.clone()).unwrap();
         assert_eq!(
             reopened
                 .lock()

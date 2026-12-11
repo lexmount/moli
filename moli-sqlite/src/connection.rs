@@ -105,7 +105,8 @@ pub fn open_disk(
     Ok(connection)
 }
 
-/// A private database, retained by its owner until deletion or shutdown.
+/// A private database for tests, retained by its owner until deletion or shutdown.
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_private_memory(options: ConnectionOptions) -> Result<Connection, ConnectionError> {
     let connection = Connection::open_in_memory()?;
     configure_common(&connection, options)?;

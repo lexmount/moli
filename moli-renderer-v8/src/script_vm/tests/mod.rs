@@ -803,10 +803,7 @@ fn new_storage_page_task_executor_test_vm_with_loader(
 fn shared_indexed_db_test_manager() -> crate::SharedIndexedDbManager {
     static STORAGE_MANAGER: OnceLock<crate::SharedIndexedDbManager> = OnceLock::new();
     STORAGE_MANAGER
-        .get_or_init(|| {
-            crate::new_indexed_db_manager(None)
-                .expect("in-memory indexedDB test manager should initialize")
-        })
+        .get_or_init(crate::new_test_indexed_db_manager)
         .clone()
 }
 
