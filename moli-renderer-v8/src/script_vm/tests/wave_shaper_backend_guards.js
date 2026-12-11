@@ -32,9 +32,9 @@
   });
   await check('WaveShaper/active processing and retry', async () => {
     const context = new OfflineAudioContext(1, 16, 44100), source = context.createOscillator(), node = new WaveShaperNode(context, {curve: [-1, 0, 1]});
-    const delay = context.createDelay();
-    delay.delayTime.value = 1 / context.sampleRate;
-    source.connect(node).connect(delay).connect(context.destination); source.start();
+    const unsupported = context.createConvolver();
+    unsupported.buffer = context.createBuffer(1, 1, context.sampleRate);
+    source.connect(node).connect(unsupported).connect(context.destination); source.start();
     await rejected(context);
     node.disconnect();
     node.connect(context.destination);
