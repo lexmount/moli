@@ -204,7 +204,8 @@ fn css_style_value_parse_and_maps_distinguish_keywords_from_compound_values() {
             ['position-area', 'span-all', 'span-all'],
             ['grid-column-start', 'span foo'],
             ['grid-row-start', '2'],
-            ['paint-order', 'fill'],
+            ['paint-order', 'fill', 'fill'],
+            ['paint-order', 'fill stroke'],
             ['position-area', 'top left'],
         ]) {
             body.style.setProperty(name, css);
