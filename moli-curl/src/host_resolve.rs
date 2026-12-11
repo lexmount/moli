@@ -1,4 +1,7 @@
-use std::{net::IpAddr, sync::Arc};
+use std::{
+    net::{IpAddr, Ipv6Addr},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail};
 
@@ -47,9 +50,19 @@ pub struct HostResolveOverrides {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HostResolveEntry {
+    // Keep the configured spelling for normalized_entries, but match IPv6 by value.
     host: String,
+    ipv6: Option<Ipv6Addr>,
     port: u16,
     addresses: Vec<IpAddr>,
+}
+
+fn ipv6_literal(host: &str) -> Option<Ipv6Addr> {
+    if host.contains(':') {
+        host.parse().ok()
+    } else {
+        None
+    }
 }
 
 impl HostResolveOverrides {
@@ -75,8 +88,11 @@ impl HostResolveOverrides {
     }
 
     pub fn addresses_for(&self, host: &str, port: u16) -> Option<&[IpAddr]> {
-        // Request URLs spell IPv6 literals `[::1]`; parsed entries store `::1`.
+        if self.entries.is_empty() {
+            return None;
+        }
         let host = host.trim_matches(['[', ']']);
+        let ipv6 = ipv6_literal(host);
         let mut exact_match = None;
         let mut wildcard_match = None;
         for entry in &self.entries {
@@ -85,7 +101,13 @@ impl HostResolveOverrides {
             }
             if entry.host == "*" {
                 wildcard_match = Some(entry.addresses.as_slice());
-            } else if entry.host.eq_ignore_ascii_case(host) {
+                continue;
+            }
+            let matches = match ipv6 {
+                Some(ip) => entry.ipv6 == Some(ip),
+                None => entry.host.eq_ignore_ascii_case(host),
+            };
+            if matches {
                 exact_match = Some(entry.addresses.as_slice());
             }
         }
@@ -121,8 +143,10 @@ fn parse_entry(entry: &str) -> Result<HostResolveEntry> {
         }
     }
 
+    let host = host.trim_matches(['[', ']']);
     Ok(HostResolveEntry {
-        host: host.trim_matches(['[', ']']).to_owned(),
+        host: host.to_owned(),
+        ipv6: ipv6_literal(host),
         port,
         addresses,
     })
@@ -193,23 +217,45 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_lookup_hosts_match_without_brackets() {
+    fn equivalent_ipv6_literals_match_the_last_exact_override() {
         let overrides = HostResolveOverrides::parse(&[
             "[2001:db8::1]:80:203.0.113.1".to_owned(),
+            "[2001:0db8:0:0:0:0:0:0001]:80:203.0.113.2".to_owned(),
             "*:80:192.0.2.1".to_owned(),
         ])
         .unwrap();
 
-        // Request URLs spell IPv6 literals with brackets; parsed entries do
-        // not. Both spellings must find the entry.
-        for host in ["[2001:db8::1]", "2001:db8::1", "[2001:DB8::1]"] {
+        for host in ["[2001:db8::1]", "2001:db8::1", "[2001:0DB8::0001]"] {
             assert_eq!(
                 overrides.addresses_for(host, 80),
-                Some(&["203.0.113.1".parse::<IpAddr>().unwrap()][..]),
+                Some(&["203.0.113.2".parse::<IpAddr>().unwrap()][..]),
                 "host {host}"
             );
         }
+        assert_eq!(
+            overrides.addresses_for("[2001:db8::2]", 80).unwrap(),
+            ["192.0.2.1".parse::<IpAddr>().unwrap()]
+        );
         assert_eq!(overrides.addresses_for("[2001:db8::1]", 443), None);
+    }
+
+    #[test]
+    fn ipv6_overrides_distinguish_mapped_compatible_and_ipv4_hosts() {
+        let overrides = HostResolveOverrides::parse(&[
+            "[::ffff:192.0.2.1]:80:203.0.113.1".to_owned(),
+            "[::c000:201]:80:203.0.113.2".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            overrides.addresses_for("[::ffff:c000:201]", 80).unwrap(),
+            ["203.0.113.1".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            overrides.addresses_for("::192.0.2.1", 80).unwrap(),
+            ["203.0.113.2".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(overrides.addresses_for("192.0.2.1", 80), None);
     }
 
     #[test]
