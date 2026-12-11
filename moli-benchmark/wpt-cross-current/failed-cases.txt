@@ -2587,7 +2587,6 @@ html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/
 html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-1.html
 html/semantics/scripting-1/the-script-element/text-module/service-worker-test.https.html
 html/semantics/sections/headingoffset-and-headingreset.html
-html/semantics/selectors/pseudo-classes/autofill.html
 html/semantics/selectors/pseudo-classes/valid-invalid.html
 html/semantics/text-level-semantics/historical.html
 html/semantics/text-level-semantics/the-a-element/a-type.historical.html
