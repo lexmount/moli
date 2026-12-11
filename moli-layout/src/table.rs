@@ -13,10 +13,11 @@ use std::{fmt::Debug, hash::Hash, sync::Arc};
 
 use style::Atom;
 use taffy::{
-    AutoSizeBehavior, AvailableSpace, CacheTree, CoreStyle, DetailedGridInfo, Dimension, Display,
-    FlexboxContainerStyle, FlexboxItemStyle, GridAutoFlow, GridContainerStyle, IntrinsicSizeResult,
-    Layout, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, Line, LogicalSize,
-    MaybeResolve, NodeId, Point, Rect, RequestedAxis, ResolveOrZero, RunMode, Size, SizingMode,
+    AbsoluteAxis, AutoSizeBehavior, AvailableSpace, AxisStaticEdge, AxisStaticPosition, CacheTree,
+    CoreStyle, DetailedGridInfo, Dimension, Display, FlexboxContainerStyle, FlexboxItemStyle,
+    GridAutoFlow, GridContainerStyle, IntrinsicSizeResult, Layout, LayoutGridContainer,
+    LayoutInput, LayoutOutput, LayoutPartialTree, Line, LogicalSize, MaybeResolve, NodeId,
+    OofCandidate, Point, Rect, RequestedAxis, ResolveOrZero, RunMode, Size, SizingMode,
     SizingPurpose, Style, TraversePartialTree, TraverseTree, WritingMode, compute_grid_layout,
     style_helpers,
 };
@@ -350,8 +351,14 @@ where
         if let Some(last_baseline) = &mut output.baselines.last {
             *last_baseline += top_height;
         }
-        output.size.height += top_height + bottom_height;
-        output.scrollable_overflow_rect.bottom += top_height + bottom_height;
+        let caption_height = top_height + bottom_height;
+        output.size.height += caption_height;
+        // Captions extend the wrapper's positioning area while the offset
+        // stays relative to the wrapper origin.
+        if let Some(area) = &mut output.oof_positioning_area {
+            area.size.height += caption_height;
+        }
+        output.scrollable_overflow_rect.bottom += caption_height;
         output.scrollable_overflow_rect.right =
             output.scrollable_overflow_rect.right.min(output.size.width);
         output.scrollable_overflow_rect.bottom = output
@@ -359,7 +366,47 @@ where
             .bottom
             .min(output.size.height);
     }
+    if inputs.run_mode == RunMode::PerformLayout {
+        record_table_positioned_children(world, root, &mut output);
+    }
     output
+}
+
+fn record_table_positioned_children<N>(
+    world: &LayoutWorld<N>,
+    root: LayoutBoxId,
+    output: &mut LayoutOutput,
+) where
+    N: Copy + Debug + Eq + Hash,
+{
+    let Some(area) = output.oof_positioning_area else {
+        return;
+    };
+    let wrapper = &world.boxes[root];
+    let direction = wrapper.style.numeric().direction();
+    let writing_mode = wrapper.style.writing_mode();
+    let static_start = |axis, offset| {
+        if writing_mode.is_axis_flow_reversed(axis, direction) {
+            AxisStaticPosition::from_edge(offset + area.size.get_abs(axis), AxisStaticEdge::End)
+        } else {
+            AxisStaticPosition::from_edge(offset, AxisStaticEdge::Start)
+        }
+    };
+    let static_position = Point {
+        x: static_start(AbsoluteAxis::Horizontal, area.offset.x),
+        y: static_start(AbsoluteAxis::Vertical, area.offset.y),
+    };
+    for (order, &child) in wrapper.layout_children.iter().enumerate() {
+        let child_box = &world.boxes[child];
+        if child_box.positioned_containing_block == Some(root) {
+            output.oof_candidates.push(OofCandidate {
+                node: child.to_taffy(),
+                order: order as u32,
+                position: child_box.style.numeric().position(),
+                static_position,
+            });
+        }
+    }
 }
 
 fn build_table_context<N>(
