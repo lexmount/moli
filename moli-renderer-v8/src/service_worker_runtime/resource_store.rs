@@ -134,13 +134,35 @@ mod tests {
         let file = fs::read(&temp.path).expect("SQLite store should exist");
         assert!(file.starts_with(b"SQLite format 3\0"));
 
-        let reopened = temp
-            .open()
-            .expect("SQLite service worker resource store should reopen");
+        let reopened = ServiceWorkerResourceStore::deferred(
+            temp.path.clone(),
+            super::runtime_for_test(),
+            false,
+        );
+        assert!(!reopened.is_empty());
         assert_eq!(
             reopened.registration_for_key(&registration_key),
             Some(registration)
         );
+    }
+
+    #[test]
+    fn service_worker_empty_store_reads_and_shutdown_leave_no_database() -> anyhow::Result<()> {
+        for fresh in [true, false] {
+            let temp = TempStorePath::new("deferred-empty");
+            let store = ServiceWorkerResourceStore::deferred(
+                temp.path.clone(),
+                super::runtime_for_test(),
+                fresh,
+            );
+            assert!(store.is_empty());
+            assert!(store.registrations().is_empty());
+            assert!(!temp.path.exists());
+            store.close()?;
+            assert!(store.ensure_open().is_err());
+            assert!(!temp.path.exists());
+        }
+        Ok(())
     }
 
     #[test]

@@ -262,6 +262,15 @@ impl ServiceWorkerRuntimeService {
         state: &mut ServiceWorkerRuntimeState,
         mut queued_job: ServiceWorkerQueuedRegisterJob,
     ) -> Vec<LifecycleProgress> {
+        if let Err(error) = self.inner.resource_store.ensure_open() {
+            return complete_register_job_locked(
+                state,
+                queued_job,
+                Err(
+                    super::registration_store::registration_error_for_resource_store_failure(error),
+                ),
+            );
+        }
         let is_update = matches!(
             queued_job.job_kind,
             ServiceWorkerRegistrationJobKind::Update(_)

@@ -130,11 +130,11 @@ impl StoragePartitionState {
             sqlite_runtime.handle(),
         )
         .context("failed to initialize partition sessionStorage database")?;
-        let service_worker_resource_store = ServiceWorkerResourceStore::open(
+        let service_worker_resource_store = ServiceWorkerResourceStore::deferred(
             root.join("service-worker-resources.sqlite"),
             sqlite_runtime.handle(),
-        )
-        .context("failed to initialize partition Service Worker storage")?;
+            profile.is_none(),
+        );
         let (
             persistence,
             id,
@@ -564,6 +564,7 @@ mod tests {
         assert!(partition.http_cache_root().is_none());
         assert!(!partition.cookie_database_path().exists());
         assert!(!partition.local_storage_database_path().exists());
+        assert!(!root.join("service-worker-resources.sqlite").exists());
         partition.flush_open_services()?;
         assert!(!partition.cookie_database_path().exists());
         assert!(!partition.local_storage_database_path().exists());
