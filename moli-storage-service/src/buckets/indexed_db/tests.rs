@@ -399,8 +399,9 @@ fn shutdown_dispatches_a_waiting_quota_commit_before_closing_sql() {
     let (done, finished) = mpsc::channel();
     let shutdown = std::thread::spawn(move || {
         started.send(()).unwrap();
-        service.drain_maintenance().unwrap();
+        service.drain_before_indexed_db_shutdown().unwrap();
         manager.lock().shutdown_sqlite().unwrap();
+        service.drain_after_indexed_db_shutdown().unwrap();
         done.send(()).unwrap();
     });
     receive(&starting);
@@ -416,7 +417,7 @@ fn shutdown_dispatches_a_waiting_quota_commit_before_closing_sql() {
 }
 
 #[test]
-fn maintenance_drain_rejects_a_quota_worker_before_waiting_on_its_own_reservation() {
+fn shutdown_rejects_a_quota_worker_before_waiting_on_its_own_reservation() {
     let fixture = Fixture::new();
     let service = fixture.owner.storage_service.clone();
     let draining = service.clone();
@@ -425,12 +426,20 @@ fn maintenance_drain_rejects_a_quota_worker_before_waiting_on_its_own_reservatio
     service
         .dispatch_quota_commit(
             locator,
-            move |_quota| draining.drain_maintenance(),
+            move |_quota| {
+                [
+                    draining.drain_before_indexed_db_shutdown(),
+                    draining.drain_after_indexed_db_shutdown(),
+                ]
+            },
             move |result| sender.send(result).unwrap(),
         )
         .unwrap();
-    assert!(matches!(
-        receive(&receiver).unwrap(),
-        Err(crate::StorageServiceDispatchError::ReentrantDrain)
-    ));
+    for result in receive(&receiver).unwrap() {
+        assert!(matches!(
+            result,
+            Err(crate::StorageServiceDispatchError::ReentrantDrain)
+        ));
+    }
+    assert!(!service.indexed_db_submissions_closed_for_test());
 }
