@@ -142,6 +142,115 @@ fn quirks_iframe_percentage_height_centers_the_inline_block_content() -> Result<
 }
 
 #[test]
+fn quirks_percentage_heights_are_separate_from_inset_and_stretch_constraints() -> Result<()> {
+    const CONTENT: &str = r#"<style>
+      html, body { margin: 0; }
+      #ancestor { width: 200px; height: 100px; }
+      .wrapper { padding: 3px; border: 2px solid; font: 0/0 sans-serif; }
+      .probe > div { height: 20px; }
+      .inline { display: inline-block; vertical-align: top; }
+    </style>
+    <div id="ancestor">
+      <div class="wrapper"><div class="probe" style="height: 50%"><div></div></div></div>
+      <div class="wrapper"><div class="probe" style="height: calc(50% + 5px)"><div></div></div></div>
+      <div class="wrapper"><div class="probe" style="min-height: 50%"><div></div></div></div>
+      <div class="wrapper"><div class="probe" style="max-height: 10%"><div></div></div></div>
+      <div class="wrapper"><div class="probe" style="height: stretch"><div></div></div></div>
+      <div class="wrapper"><div class="probe" style="position: relative; top: 50%"><div></div></div></div>
+      <div class="wrapper"><div class="probe inline" style="height: 50%"><div></div></div></div>
+      <div class="wrapper"><div class="probe inline" style="position: relative; top: 50%"><div></div></div></div>
+    </div>"#;
+    const PROBE: &str = r#"(() => {
+        function measure(ancestor) {
+            return Array.from(ancestor.querySelectorAll('.probe'), child => {
+                const rect = child.getBoundingClientRect();
+                return [rect.top - child.parentElement.getBoundingClientRect().top, rect.height];
+            });
+        }
+        const ancestor = document.getElementById('ancestor');
+        const initial = measure(ancestor);
+        ancestor.style.height = '160px';
+        const updated = measure(ancestor);
+        const fresh = ancestor.cloneNode(true);
+        fresh.removeAttribute('id');
+        fresh.style.width = '200px';
+        document.body.append(fresh);
+        return [document.compatMode, initial, updated, measure(fresh)];
+    })()"#;
+    for (doctype, mode, initial, updated) in [
+        (
+            "",
+            "BackCompat",
+            [50, 55, 50, 10, 20, 20, 50, 20],
+            [80, 85, 80, 16, 20, 20, 80, 20],
+        ),
+        ("<!doctype html>", "CSS1Compat", [20; 8], [20; 8]),
+    ] {
+        let url = format!(
+            "data:text/html;base64,{}",
+            BASE64_STANDARD.encode(format!("{doctype}{CONTENT}")),
+        );
+        let output = run_fetch_cli_without_dump_with_args(
+            &url,
+            &["--realtime", "--wait", "load", "--eval", PROBE],
+        )?;
+        assert_success(&output);
+        let expected = |heights: [i32; 8]| heights.map(|height| [5, height]);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout)?,
+            json!([
+                mode,
+                expected(initial),
+                expected(updated),
+                expected(updated)
+            ]),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn captioned_table_keeps_auto_inset_static_positions_in_flow_order() -> Result<()> {
+    const CONTENT: &str = r#"<!doctype html><style>
+      html, body { margin: 0; }
+      #table { display: table; position: relative; width: 160px; border: 5px solid;
+               padding: 4px; border-spacing: 3px; }
+      #caption { display: table-caption; height: 14px; }
+      #row { display: table-row; }
+      #cell { display: table-cell; padding: 3px; font: 16px/24px monospace; }
+      .absolute { position: absolute; width: 5px; height: 5px; }
+    </style>
+    <div id="table"><div id="before" class="absolute"></div><div id="caption"></div>
+      <div id="row"><div id="cell"><span id="text">AB</span><span id="inline" class="absolute"></span></div></div>
+      <div id="after" class="absolute"></div>
+    </div>"#;
+    let url = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(CONTENT));
+    let output = run_fetch_cli_without_dump_with_args(
+        &url,
+        &[
+            "--realtime",
+            "--wait",
+            "load",
+            "--eval",
+            r#"(() => {
+                const rect = id => document.getElementById(id).getBoundingClientRect();
+                const row = rect('row'), cell = rect('cell'), text = rect('text');
+                const before = rect('before'), after = rect('after'), inline = rect('inline');
+                return [before.left - row.left, before.top - row.top,
+                        after.left - row.left, after.top - row.bottom,
+                        Math.abs(inline.left - text.right) < 0.1, inline.top - cell.top];
+            })()"#,
+        ],
+    )?;
+    assert_success(&output);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout)?,
+        json!([0, -3, 0, 3, true, 3]),
+    );
+    Ok(())
+}
+
+#[test]
 fn screenshots_use_the_viewport_size_in_device_pixels() -> Result<()> {
     let url = page_url();
     let args = [

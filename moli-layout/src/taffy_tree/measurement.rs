@@ -149,6 +149,15 @@ impl<N: Copy + Debug + Eq + Hash> LayoutBlockContainer for FullMeasurementTree<'
             .get_block_percentage_resolution_height(node_id, height)
     }
 
+    fn get_inherited_block_percentage_resolution_height(
+        &self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+    ) -> Option<f32> {
+        self.world
+            .get_inherited_block_percentage_resolution_height(node_id, inputs)
+    }
+
     fn block_alignment_includes_floats(&self, node_id: NodeId) -> bool {
         self.world.block_alignment_includes_floats(node_id)
     }
