@@ -147,6 +147,11 @@ impl Default for RealtimeLayoutState {
 }
 
 impl RealtimeLayoutState {
+    #[cfg(feature = "devtools")]
+    pub(super) fn notify_screencast_frame_ready(&self, deadline: std::time::Instant) {
+        self.screen_paint_consumers.notify_frame_ready(deadline);
+    }
+
     pub(super) fn invalidate(&self) {
         // Exhaustion fails closed. Saturation or wraparound must not make a
         // later source compare equal to an earlier publication.
