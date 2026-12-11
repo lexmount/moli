@@ -255,7 +255,7 @@ async fn opfs_source_completion_after_detach_cannot_write_and_does_not_keep_the_
                 "true"
             );
             assert_eq!(page.eval("outcome").unwrap(), "pending");
-            assert!(page.has_pending_opfs_tasks());
+            assert!(page.has_pending_storage_tasks());
         }
         page.eval("frame.remove(); 'detached'").unwrap();
         assert_eq!(

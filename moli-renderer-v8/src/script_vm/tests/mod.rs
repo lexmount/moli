@@ -1218,7 +1218,7 @@ impl StoragePageTaskExecutorTestWaitExt for crate::runtime::PageVmTaskExecutorTe
                 {
                     continue;
                 }
-                if self.has_pending_opfs_tasks()
+                if self.has_pending_storage_tasks()
                     || self._context_host.borrow().has_pending_file_reading_tasks()
                     || self.has_in_flight_indexed_db_tasks_for_test()?
                 {

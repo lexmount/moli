@@ -146,14 +146,13 @@ pub(crate) use session_history::prune_joint_session_history;
 mod notification_runtime;
 mod observer_template;
 mod opfs;
+mod storage_tasks;
 pub(crate) use self::opfs::{
     FileSystemFileSnapshotClonePayload, FileSystemHandleClonePayload,
     FileSystemHandleDurablePayload, attach_file_system_file_snapshot_clone_payload,
     build_file_system_handle_from_clone_payload, build_file_system_handle_from_durable_payload,
     file_system_file_snapshot_clone_payload_from_object,
     file_system_handle_clone_payload_from_object, file_system_handle_durable_payload_from_object,
-    settle_opfs_directory_iterator_task_result, settle_opfs_move_task_result,
-    settle_opfs_task_result,
 };
 mod performance_observer_runtime;
 mod reporting_observer;

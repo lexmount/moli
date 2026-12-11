@@ -197,27 +197,14 @@ impl CacheStorageClient {
             let store = Arc::downgrade(&self.store);
             queue.ensure_started()?;
             self.store.cache_write_gate.admit(move |permit| {
-                let completion = Arc::new(Mutex::new(Some(finish)));
-                let delivered = completion.clone();
-                let result = queue.dispatch(
+                queue.dispatch_or_complete(
                     move || {
                         let store = store.upgrade().context("CacheStorage is closed")?;
                         CacheStorageClient::new(store)
                             .begin_write(cache, url, request, head, permit)
                     },
-                    move |result| {
-                        if let Some(complete) = delivered.lock().take() {
-                            complete(result);
-                        }
-                    },
+                    finish,
                 );
-                if let Err(error) = result
-                    && let Some(complete) = completion.lock().take()
-                {
-                    complete(Err(crate::StorageServiceTaskError::Dispatch(
-                        error.to_string(),
-                    )));
-                }
             });
             return Ok(());
         }
@@ -579,7 +566,6 @@ pub(super) struct CacheWriteGate(Mutex<CacheWriteAdmission>);
 struct CacheWriteAdmission {
     active: usize,
     waiting: VecDeque<BeginAdmittedWrite>,
-    ready: VecDeque<BeginAdmittedWrite>,
     draining: bool,
 }
 
@@ -597,7 +583,7 @@ impl fmt::Debug for CacheWriteGate {
 impl CacheWriteGate {
     fn admit(self: &Arc<Self>, begin: impl FnOnce(CacheWritePermit) + Send + 'static) {
         let mut admission = self.0.lock();
-        if admission.active == MAX_ACTIVE_WRITES {
+        if admission.active == MAX_ACTIVE_WRITES || admission.draining {
             admission.waiting.push_back(Box::new(begin));
             return;
         }
@@ -607,29 +593,25 @@ impl CacheWriteGate {
     }
 
     fn release(self: &Arc<Self>) {
-        let drain = {
-            let mut admission = self.0.lock();
-            let Some(waiting) = admission.waiting.pop_front() else {
-                admission.active -= 1;
-                return;
-            };
-            admission.ready.push_back(waiting);
-            !std::mem::replace(&mut admission.draining, true)
-        };
-        if drain {
-            loop {
-                let ready = {
-                    let mut admission = self.0.lock();
-                    let ready = admission.ready.pop_front();
-                    if ready.is_none() {
-                        admission.draining = false;
-                    }
-                    ready
-                };
-                let Some(ready) = ready else { return };
-                ready(CacheWritePermit(self.clone()));
-            }
+        let mut admission = self.0.lock();
+        admission.active -= 1;
+        if admission.draining || admission.waiting.is_empty() {
+            return;
         }
+
+        // Dispatch outside the lock. A rejected queued write can drop its
+        // permit synchronously, so let the current drainer admit the next one.
+        admission.draining = true;
+        while admission.active < MAX_ACTIVE_WRITES {
+            let Some(begin) = admission.waiting.pop_front() else {
+                break;
+            };
+            admission.active += 1;
+            drop(admission);
+            begin(CacheWritePermit(self.clone()));
+            admission = self.0.lock();
+        }
+        admission.draining = false;
     }
 }
 
@@ -704,9 +686,7 @@ impl BlobSource for CacheLease {
     fn read(&self, range: Range<usize>, complete: BlobReadCompletion) {
         let store = self.store.clone();
         let body = self.key.body();
-        let completion = Arc::new(Mutex::new(Some(complete)));
-        let dispatched = completion.clone();
-        if let Err(error) = self.queue.dispatch(
+        self.queue.dispatch_or_complete(
             move || {
                 let store = store
                     .upgrade()
@@ -717,15 +697,8 @@ impl BlobSource for CacheLease {
                     .read_cache_body(body, range)
                     .map_err(io::Error::other)
             },
-            move |result| {
-                if let Some(complete) = dispatched.lock().take() {
-                    complete(result.map_err(io::Error::other).and_then(|result| result));
-                }
-            },
-        ) && let Some(complete) = completion.lock().take()
-        {
-            complete(Err(io::Error::other(error)));
-        }
+            move |result| complete(result.map_err(io::Error::other).and_then(|result| result)),
+        );
     }
 }
 
@@ -968,6 +941,11 @@ mod tests {
         for _ in 0..MAX_ACTIVE_WRITES {
             admit(&gate);
             active.push(receive.recv_timeout(Duration::from_secs(2)).unwrap());
+        }
+        // A failed deferred submission drops its permit synchronously. Each
+        // release must leave the next waiter with the same drainer.
+        for _ in 0..2 * MAX_ACTIVE_WRITES {
+            gate.admit(drop);
         }
         admit(&gate);
         assert!(matches!(receive.try_recv(), Err(mpsc::TryRecvError::Empty)));

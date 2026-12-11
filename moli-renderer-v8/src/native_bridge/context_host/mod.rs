@@ -172,13 +172,13 @@ pub(crate) use mouse_click::MouseReleaseFollowUp;
 pub(crate) use mouse_click::common_flat_tree_ancestor;
 mod navigation;
 mod navigator_overrides;
-mod opfs_tasks;
 mod permissions;
 mod pointer_capture;
 mod popups;
 mod range_records;
 mod resource_loading;
 mod resource_timing;
+mod storage_tasks;
 pub(crate) use resource_timing::ResourceTimingBufferId;
 mod rendering_updates;
 pub(crate) use rendering_updates::PostParseAutofocusAdmission;
@@ -1093,7 +1093,7 @@ pub(crate) struct PageScriptHost {
         crate::page_task_queue::RendererPageWebCryptoTaskId,
         webcrypto_tasks::PendingWebCryptoTask,
     >,
-    opfs_owner_state: Option<opfs_tasks::WindowOpfsOwnerState>,
+    storage_task_state: Option<storage_tasks::WindowStorageTaskState>,
     pub(super) history_queue: HistoryQueueState,
     rendering_updates: rendering_updates::RenderingUpdateState,
     scroll_observable_effect_batch: interaction_batch::ScrollObservableEffectBatchState,

@@ -191,8 +191,8 @@ pub(crate) struct WorkerGlobalState {
         Arc<parking_lot::Mutex<std::collections::VecDeque<u64>>>,
     pub(in crate::worker) file_reading_wake: mpsc::UnboundedSender<()>,
     /// OPFS completions routed from the partition-owned storage IO sequence.
-    pub(in crate::worker) opfs_completion_tx: mpsc::UnboundedSender<WorkerOpfsCompletion>,
-    pub(in crate::worker) opfs_owner_state: Option<WorkerOpfsOwnerState>,
+    pub(in crate::worker) storage_completion_tx: mpsc::UnboundedSender<WorkerStorageCompletion>,
+    pub(in crate::worker) storage_task_state: Option<WorkerStorageTaskState>,
     /// In-flight Service Worker `periodicsync` events keyed by runtime event id.
     pub(in crate::worker) pending_service_worker_periodic_sync_events:
         HashMap<ServiceWorkerEventId, PendingServiceWorkerPeriodicSyncEvent>,

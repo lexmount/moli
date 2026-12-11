@@ -67,7 +67,7 @@ pub(crate) enum PageSelectedTaskTestSelector {
     ModuleReaction,
     ModulepreloadStart,
     NavigationApi,
-    OpfsTask,
+    StorageTask,
     RenderingUpdate,
     ResourceCompletion,
     MainDocumentRuntime(PageMainDocumentRuntimeActionKind),
@@ -223,8 +223,8 @@ impl PageSelectedTaskTestSelector {
                     ..
                 }
             ),
-            Self::OpfsTask => {
-                matches!(descriptor, RendererPageReadyDescriptor::OpfsTask { .. })
+            Self::StorageTask => {
+                matches!(descriptor, RendererPageReadyDescriptor::StorageTask { .. })
             }
             Self::RenderingUpdate => matches!(
                 descriptor,
@@ -403,7 +403,7 @@ impl PageSelectedTaskTestSelector {
             | (Self::MessagePortDelivery, RendererPageSchedulerTask::MessagePortDelivery { .. })
             | (Self::ModuleReaction, RendererPageSchedulerTask::ModuleReaction(_))
             | (Self::ModulepreloadStart, RendererPageSchedulerTask::ModulepreloadStart(_))
-            | (Self::OpfsTask, RendererPageSchedulerTask::OpfsTask(_))
+            | (Self::StorageTask, RendererPageSchedulerTask::StorageTask(_))
             | (Self::RenderingUpdate, RendererPageSchedulerTask::RenderingUpdate(_))
             | (
                 Self::TextTrackNetworking,

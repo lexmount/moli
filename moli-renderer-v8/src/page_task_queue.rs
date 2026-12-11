@@ -32,7 +32,6 @@ mod modulepreload_start;
 mod navigation_and_traversal;
 mod navigation_api_task;
 mod networking;
-mod opfs_task;
 mod owner_sources;
 mod parse_time;
 mod parser_async_module_admission;
@@ -49,6 +48,7 @@ mod service_worker_internal;
 mod service_worker_tasks;
 mod shared_worker_client_event;
 mod storage_event_delivery;
+mod storage_task;
 mod stylesheet_task;
 mod tasks;
 mod text_track_default_mode;
@@ -367,11 +367,6 @@ pub(crate) use self::networking::{
 };
 #[cfg(test)]
 pub(crate) use self::networking::{RendererPageNetworkingOwner, RendererPageNetworkingSource};
-pub(crate) use self::opfs_task::{
-    PageOpfsTaskTargetEffect, PageOpfsTaskTurnAction, PageOpfsTaskTurnOutcome,
-    RendererPageOpfsTask, RendererPageOpfsTaskId, RendererPageOpfsTaskOwner,
-    RendererPageOpfsTaskProducer, RendererPageOpfsTaskSender,
-};
 #[cfg(test)]
 pub(crate) use self::owner_sources::{
     RendererPageModulepreloadStartTestSource, RendererPageOwnedTaskSourcesTestHarness,
@@ -450,6 +445,11 @@ pub(crate) use self::storage_event_delivery::{
     PageStorageEventDeliveryTurnOutcome, RendererPageStorageEventData,
     RendererPageStorageEventDeliveryOwner, RendererPageStorageEventDeliverySender,
     RendererPageStorageEventDeliveryTask,
+};
+pub(crate) use self::storage_task::{
+    PageStorageTaskTargetEffect, PageStorageTaskTurnAction, PageStorageTaskTurnOutcome,
+    RendererPageStorageTask, RendererPageStorageTaskId, RendererPageStorageTaskOwner,
+    RendererPageStorageTaskProducer, RendererPageStorageTaskSender,
 };
 #[cfg(test)]
 pub(crate) use self::stylesheet_task::RendererPageStylesheetTaskTestResidence;

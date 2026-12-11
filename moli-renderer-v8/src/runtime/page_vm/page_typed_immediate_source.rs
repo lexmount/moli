@@ -155,7 +155,7 @@ impl PageVm {
             | RendererPageReadyDescriptor::ServiceWorkerClientMessage { .. }
             | RendererPageReadyDescriptor::WebCryptoTask { .. }
             | RendererPageReadyDescriptor::IndexedDbTask { .. }
-            | RendererPageReadyDescriptor::OpfsTask { .. }
+            | RendererPageReadyDescriptor::StorageTask { .. }
             | RendererPageReadyDescriptor::InternalLoading { .. }
             | RendererPageReadyDescriptor::MainDocumentRuntime { .. }
             | RendererPageReadyDescriptor::NavigationAndTraversal { .. }

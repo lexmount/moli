@@ -658,7 +658,7 @@ impl PageVm {
             .vm_mut()
             .has_post_domcontentloaded_runtime_work_for_wait()
             || self.vm().has_pending_webcrypto_tasks()
-            || self.vm().has_pending_opfs_tasks();
+            || self.vm().has_pending_storage_tasks();
         state.saw_post_domcontentloaded_runtime_work |= pending_runtime_work;
         let has_long_pending_timeout = self
             .vm()

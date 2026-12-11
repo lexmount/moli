@@ -1,6 +1,7 @@
 //! Worker-owned WebCrypto and OPFS tasks and their promise completions.
 
 use super::*;
+use crate::storage_task::{PendingStorageTask, StorageTaskResult};
 
 pub(crate) fn register_worker_blob_read_task(
     scope: &mut v8::PinScope<'_, '_>,
@@ -56,20 +57,14 @@ pub(crate) struct WorkerWebCryptoCompletion {
     pub(crate) result: Result<WebCryptoTaskResult, WebCryptoRejection>,
 }
 
-pub(in crate::worker) struct PendingWorkerOpfsTask {
-    pub(in crate::worker) locator: moli_storage_service::StorageBucketLocator,
-    pub(in crate::worker) handle_access: Option<crate::opfs_owner_tasks::OpfsHandleAccessContext>,
-    pub(in crate::worker) settlement: crate::opfs_owner_tasks::OpfsTaskSettlement,
-}
-
-pub(in crate::worker) struct WorkerOpfsOwnerState {
+pub(in crate::worker) struct WorkerStorageTaskState {
     next_task_id: u64,
-    pending_tasks: HashMap<u64, PendingWorkerOpfsTask>,
+    pending_tasks: HashMap<u64, PendingStorageTask>,
     handles: crate::opfs_owner_tasks::OpfsHandleRegistry,
     directory_iterators: crate::opfs_owner_tasks::OpfsDirectoryIteratorRegistry,
 }
 
-impl Default for WorkerOpfsOwnerState {
+impl Default for WorkerStorageTaskState {
     fn default() -> Self {
         Self {
             next_task_id: 1,
@@ -80,15 +75,15 @@ impl Default for WorkerOpfsOwnerState {
     }
 }
 
-impl WorkerOpfsOwnerState {
+impl WorkerStorageTaskState {
     pub(in crate::worker) fn has_pending_tasks(&self) -> bool {
         !self.pending_tasks.is_empty()
     }
 }
 
-pub(crate) struct WorkerOpfsCompletion {
+pub(crate) struct WorkerStorageCompletion {
     pub(crate) task_id: u64,
-    pub(crate) result: OpfsTaskResult,
+    pub(crate) result: StorageTaskResult,
 }
 
 impl WorkerGlobalState {
@@ -115,35 +110,26 @@ impl WorkerGlobalState {
         self.pending_webcrypto.remove(&task_id)
     }
 
-    pub(in crate::worker) fn register_pending_opfs_task(
+    pub(in crate::worker) fn register_pending_storage_task(
         &mut self,
-        locator: moli_storage_service::StorageBucketLocator,
-        handle_access: Option<crate::opfs_owner_tasks::OpfsHandleAccessContext>,
-        settlement: crate::opfs_owner_tasks::OpfsTaskSettlement,
-    ) -> (u64, mpsc::UnboundedSender<WorkerOpfsCompletion>) {
+        task: PendingStorageTask,
+    ) -> (u64, mpsc::UnboundedSender<WorkerStorageCompletion>) {
         let state = self
-            .opfs_owner_state
-            .get_or_insert_with(WorkerOpfsOwnerState::default);
+            .storage_task_state
+            .get_or_insert_with(WorkerStorageTaskState::default);
         let task_id = state.next_task_id;
         state.next_task_id = task_id
             .checked_add(1)
-            .expect("worker OPFS task id exhausted");
-        state.pending_tasks.insert(
-            task_id,
-            PendingWorkerOpfsTask {
-                locator,
-                handle_access,
-                settlement,
-            },
-        );
-        (task_id, self.opfs_completion_tx.clone())
+            .expect("worker storage task id exhausted");
+        state.pending_tasks.insert(task_id, task);
+        (task_id, self.storage_completion_tx.clone())
     }
 
-    pub(in crate::worker) fn take_pending_opfs_task(
+    pub(in crate::worker) fn take_pending_storage_task(
         &mut self,
         task_id: u64,
-    ) -> Option<PendingWorkerOpfsTask> {
-        self.opfs_owner_state
+    ) -> Option<PendingStorageTask> {
+        self.storage_task_state
             .as_mut()?
             .pending_tasks
             .remove(&task_id)
@@ -166,66 +152,13 @@ pub(crate) fn register_worker_webcrypto_task(
     Some(state.register_pending_webcrypto_task(resolver))
 }
 
-pub(crate) fn register_worker_opfs_task(
+pub(crate) fn register_worker_storage_task(
     scope: &mut v8::PinScope<'_, '_>,
-    resolver: v8::Local<'_, v8::PromiseResolver>,
-    locator: moli_storage_service::StorageBucketLocator,
-    handle_access: Option<crate::opfs_owner_tasks::OpfsHandleAccessContext>,
-    writable_cleanup: Option<moli_storage_service::StorageOpfsWritableLease>,
-) -> Option<(u64, mpsc::UnboundedSender<WorkerOpfsCompletion>)> {
-    let state = get_worker_state(scope)?;
-    let resolver = v8::Global::new(scope, resolver);
-    let mut state = state.borrow_mut();
-    Some(state.register_pending_opfs_task(
-        locator,
-        handle_access,
-        crate::opfs_owner_tasks::OpfsTaskSettlement::Promise {
-            resolver,
-            writable_cleanup,
-        },
-    ))
-}
-
-pub(crate) fn register_worker_opfs_iterator_task(
-    scope: &mut v8::PinScope<'_, '_>,
-    locator: moli_storage_service::StorageBucketLocator,
-    registry: crate::opfs_owner_tasks::OpfsDirectoryIteratorRegistry,
-    iterator_id: u32,
-    keep_alive: v8::Global<v8::Object>,
-    handle_access: Option<crate::opfs_owner_tasks::OpfsHandleAccessContext>,
-) -> Option<(u64, mpsc::UnboundedSender<WorkerOpfsCompletion>)> {
+    task: PendingStorageTask,
+) -> Option<(u64, mpsc::UnboundedSender<WorkerStorageCompletion>)> {
     let state = get_worker_state(scope)?;
     let mut state = state.borrow_mut();
-    Some(state.register_pending_opfs_task(
-        locator,
-        handle_access,
-        crate::opfs_owner_tasks::OpfsTaskSettlement::DirectoryIterator {
-            registry,
-            iterator_id,
-            keep_alive,
-        },
-    ))
-}
-
-pub(crate) fn register_worker_opfs_move_task(
-    scope: &mut v8::PinScope<'_, '_>,
-    resolver: v8::Local<'_, v8::PromiseResolver>,
-    handle: v8::Local<'_, v8::Object>,
-    mutation: crate::opfs_owner_tasks::OpfsHandleMutationGuard,
-    locator: moli_storage_service::StorageBucketLocator,
-    handle_access: Option<crate::opfs_owner_tasks::OpfsHandleAccessContext>,
-) -> Option<(u64, mpsc::UnboundedSender<WorkerOpfsCompletion>)> {
-    let state = get_worker_state(scope)?;
-    let mut state = state.borrow_mut();
-    Some(state.register_pending_opfs_task(
-        locator,
-        handle_access,
-        crate::opfs_owner_tasks::OpfsTaskSettlement::Move {
-            resolver: v8::Global::new(scope, resolver),
-            handle: v8::Global::new(scope, handle),
-            mutation,
-        },
-    ))
+    Some(state.register_pending_storage_task(task))
 }
 
 pub(crate) fn worker_opfs_handle_registry(
@@ -234,7 +167,7 @@ pub(crate) fn worker_opfs_handle_registry(
     Some(
         get_worker_state(scope)?
             .borrow()
-            .opfs_owner_state
+            .storage_task_state
             .as_ref()?
             .handles
             .clone(),
@@ -247,8 +180,8 @@ pub(crate) fn ensure_worker_opfs_handle_registry(
     Some(
         get_worker_state(scope)?
             .borrow_mut()
-            .opfs_owner_state
-            .get_or_insert_with(WorkerOpfsOwnerState::default)
+            .storage_task_state
+            .get_or_insert_with(WorkerStorageTaskState::default)
             .handles
             .clone(),
     )
@@ -260,7 +193,7 @@ pub(crate) fn worker_opfs_directory_iterator_registry(
     Some(
         get_worker_state(scope)?
             .borrow()
-            .opfs_owner_state
+            .storage_task_state
             .as_ref()?
             .directory_iterators
             .clone(),
@@ -273,16 +206,16 @@ pub(crate) fn ensure_worker_opfs_directory_iterator_registry(
     Some(
         get_worker_state(scope)?
             .borrow_mut()
-            .opfs_owner_state
-            .get_or_insert_with(WorkerOpfsOwnerState::default)
+            .storage_task_state
+            .get_or_insert_with(WorkerStorageTaskState::default)
             .directory_iterators
             .clone(),
     )
 }
 
-pub(crate) fn cancel_worker_opfs_task(scope: &mut v8::PinScope<'_, '_>, task_id: u64) {
+pub(crate) fn cancel_worker_storage_task(scope: &mut v8::PinScope<'_, '_>, task_id: u64) {
     if let Some(state) = get_worker_state(scope) {
-        state.borrow_mut().take_pending_opfs_task(task_id);
+        state.borrow_mut().take_pending_storage_task(task_id);
     }
 }
 
@@ -309,67 +242,15 @@ pub(in crate::worker) fn drain_worker_webcrypto_completion(
     );
 }
 
-pub(in crate::worker) fn drain_worker_opfs_completion(
+pub(in crate::worker) fn drain_worker_storage_completion(
     scope: &mut v8::PinScope<'_, '_>,
     state: &Rc<RefCell<WorkerGlobalState>>,
-    completion: WorkerOpfsCompletion,
+    completion: WorkerStorageCompletion,
 ) {
-    let pending = {
-        let mut state = state.borrow_mut();
-        let Some(pending) = state.take_pending_opfs_task(completion.task_id) else {
-            return;
-        };
-        pending
-    };
-    let handle_access = pending.handle_access;
-    match pending.settlement {
-        crate::opfs_owner_tasks::OpfsTaskSettlement::Promise {
-            resolver,
-            writable_cleanup,
-        } => {
-            if let Some(mut cleanup) = writable_cleanup {
-                cleanup.disarm();
-            }
-            let resolver = v8::Local::new(scope, &resolver);
-            crate::context_bootstrap::settle_opfs_task_result(
-                scope,
-                resolver,
-                &pending.locator,
-                handle_access.as_ref(),
-                completion.result,
-            );
-        }
-        crate::opfs_owner_tasks::OpfsTaskSettlement::Move {
-            resolver,
-            handle,
-            mutation,
-        } => {
-            let resolver = v8::Local::new(scope, &resolver);
-            let handle = v8::Local::new(scope, &handle);
-            crate::context_bootstrap::settle_opfs_move_task_result(
-                scope,
-                resolver,
-                handle,
-                &pending.locator,
-                handle_access.as_ref(),
-                completion.result,
-            );
-            drop(mutation);
-        }
-        crate::opfs_owner_tasks::OpfsTaskSettlement::DirectoryIterator {
-            registry,
-            iterator_id,
-            keep_alive,
-        } => {
-            crate::context_bootstrap::settle_opfs_directory_iterator_task_result(
-                scope,
-                &registry,
-                iterator_id,
-                &pending.locator,
-                handle_access.as_ref(),
-                completion.result,
-            );
-            drop(keep_alive);
-        }
+    let pending = state
+        .borrow_mut()
+        .take_pending_storage_task(completion.task_id);
+    if let Some(pending) = pending {
+        pending.settle(scope, completion.result);
     }
 }

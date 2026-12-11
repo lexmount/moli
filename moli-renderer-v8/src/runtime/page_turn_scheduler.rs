@@ -439,13 +439,13 @@ mod tests {
             RendererPageIntersectionObserverOwner, RendererPageMediaElementEventOwner,
             RendererPageMessagePortDeliveryOwner, RendererPageMiscPlatformApiOwner,
             RendererPageNavigationAndTraversalHead, RendererPageNetworkingOwner,
-            RendererPageOpfsTaskId, RendererPageOpfsTaskOwner, RendererPageRenderingUpdateHead,
-            RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateTaskId,
-            RendererPageRenderingUpdateTaskKind, RendererPageSharedWorkerClientEventOwner,
-            RendererPageUserInteractionOwner, RendererPageWebCryptoTaskId,
-            RendererPageWebCryptoTaskOwner, RendererPageWebSocketOwner,
-            RendererPageWebSocketReadiness, RendererPageWindowMessageOwner,
-            RendererPageWindowMessageTaskId,
+            RendererPageRenderingUpdateHead, RendererPageRenderingUpdateOwner,
+            RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind,
+            RendererPageSharedWorkerClientEventOwner, RendererPageStorageTaskId,
+            RendererPageStorageTaskOwner, RendererPageUserInteractionOwner,
+            RendererPageWebCryptoTaskId, RendererPageWebCryptoTaskOwner,
+            RendererPageWebSocketOwner, RendererPageWebSocketReadiness,
+            RendererPageWindowMessageOwner, RendererPageWindowMessageTaskId,
         },
         resource_ready::RendererPageTaskReadyMetadata,
         runtime::{RendererDocumentToken, RendererOwnerRuntimeActivitySource},
@@ -794,9 +794,9 @@ mod tests {
     }
 
     fn opfs_descriptor(ready_at: Instant, order: u64) -> RendererPageReadyDescriptor {
-        RendererPageReadyDescriptor::OpfsTask {
+        RendererPageReadyDescriptor::StorageTask {
             ready: ready_metadata(ready_at, order),
-            owner: RendererPageOpfsTaskOwner::new(
+            owner: RendererPageStorageTaskOwner::new(
                 RendererDocumentToken::new_for_testing(crate::PageId::new_for_testing(1), 1),
                 WindowExecutionContextIdentity::new(
                     WindowExecutionContextOwner::Frame(LocalWindowId(7)),
@@ -804,7 +804,7 @@ mod tests {
                     RuntimeObservableContextToken::from_raw(11),
                     WindowExecutionContextAccessPolicy::EnforceWebOrigin,
                 ),
-                RendererPageOpfsTaskId::new(order),
+                RendererPageStorageTaskId::new(order),
             ),
         }
     }
