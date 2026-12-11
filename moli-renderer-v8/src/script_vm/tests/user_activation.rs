@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(feature = "devtools")]
 async fn activation_vm(sandboxed_sibling: bool) -> StandaloneScriptVmHarness {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_test_vm_with_loader("https://user-activation.test/", &loader);
@@ -41,7 +40,6 @@ async fn activation_vm(sandboxed_sibling: bool) -> StandaloneScriptVmHarness {
     vm
 }
 
-#[cfg(feature = "devtools")]
 fn opaque_child_state(vm: &mut ScriptVm) -> String {
     let child = vm
         .live_child_default_runtime_realm_inventory()
@@ -55,7 +53,6 @@ fn opaque_child_state(vm: &mut ScriptVm) -> String {
     .unwrap()
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn trusted_mouse_input_activates_the_target_and_same_origin_descendants() {
     let mut vm = activation_vm(true).await;
@@ -83,7 +80,6 @@ async fn trusted_mouse_input_activates_the_target_and_same_origin_descendants() 
     );
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn trusted_mouse_and_touch_input_activate_cross_origin_ancestors() {
     for touch in [false, true] {
@@ -104,7 +100,6 @@ async fn trusted_mouse_and_touch_input_activate_cross_origin_ancestors() {
     }
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn trusted_key_input_activates_the_focused_frame_and_its_ancestors() {
     let mut vm = activation_vm(false).await;
@@ -131,7 +126,6 @@ async fn trusted_key_input_activates_the_focused_frame_and_its_ancestors() {
     );
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn retained_user_activation_reads_its_original_iframe_window() {
     for read_before_navigation in [true, false] {
@@ -176,7 +170,6 @@ async fn retained_user_activation_reads_its_original_iframe_window() {
     }
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn modifier_keydown_leaves_activation_off_until_a_character_key() {
     let mut vm = activation_vm(false).await;
