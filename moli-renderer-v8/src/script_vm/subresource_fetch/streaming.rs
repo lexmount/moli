@@ -11,7 +11,7 @@ impl ScriptVm {
         completion_result: AsyncSubresourceFetchResult,
     ) -> Result<AsyncSubresourceFetchBodyActivity> {
         let completion_result =
-            completion_result.bind_child_body(&mut running.pending.continuation);
+            completion_result.bind_child_response(&mut running.pending.continuation);
         let (encoded, result) = match completion_result {
             AsyncSubresourceFetchResult::Response(response) => (None, Ok(response)),
             AsyncSubresourceFetchResult::Image { response, encoded } => {
@@ -19,7 +19,7 @@ impl ScriptVm {
             }
             AsyncSubresourceFetchResult::Failure(error) => (None, Err(error)),
             AsyncSubresourceFetchResult::ChildDocumentResponse { .. } => {
-                unreachable!("body bound above")
+                unreachable!("child response bound above")
             }
         };
         let RunningSubresourceFetchState {

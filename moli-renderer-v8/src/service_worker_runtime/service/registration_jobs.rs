@@ -262,20 +262,23 @@ impl ServiceWorkerRuntimeService {
         state: &mut ServiceWorkerRuntimeState,
         mut queued_job: ServiceWorkerQueuedRegisterJob,
     ) -> Vec<LifecycleProgress> {
-        if let Err(error) = self.inner.resource_store.ensure_open() {
-            return complete_register_job_locked(
-                state,
-                queued_job,
-                Err(
-                    super::registration_store::registration_error_for_resource_store_failure(error),
-                ),
-            );
+        let registration_key = queued_job.registration_key();
+        if state
+            .job_coordinator
+            .scope_waiting_for_store(&registration_key)
+            || !self.inner.resource_store.is_open()
+        {
+            return state
+                .job_coordinator
+                .enqueue_register_waiting_for_store(registration_key, queued_job)
+                .then_some(LifecycleProgress::OpenRegistrationStore)
+                .into_iter()
+                .collect();
         }
         let is_update = matches!(
             queued_job.job_kind,
             ServiceWorkerRegistrationJobKind::Update(_)
         );
-        let registration_key = queued_job.registration_key();
         if !is_update {
             self.restore_stored_registration_for_queued_job_locked(state, &queued_job);
         }
@@ -435,6 +438,78 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
+    pub(super) fn open_registration_store(&self) {
+        let weak = self.downgrade();
+        let complete = move |result| {
+            if let Some(service) = weak.upgrade() {
+                service.enqueue_service_lane_completion(
+                    ServiceWorkerRuntimeCompletion::registration_store_opened(weak, result),
+                );
+                service.signal_service_lane_wake();
+            }
+        };
+        if let Err(error) = self.inner.resource_store.enqueue_open(complete.clone()) {
+            complete(Err(error));
+        }
+    }
+
+    pub(in crate::service_worker_runtime) fn finish_registration_store_opened(
+        &self,
+        result: anyhow::Result<()>,
+    ) {
+        let progress = {
+            let mut state = self.inner.state.lock();
+            let scopes = state.job_coordinator.take_scopes_waiting_for_store();
+            let mut progress = Vec::new();
+            if let Err(error) = result {
+                let error =
+                    super::registration_store::registration_error_for_resource_store_failure(error);
+                for key in scopes {
+                    while let Some(job) = state.job_coordinator.pop_next(&key) {
+                        match job {
+                            ServiceWorkerQueuedJob::Register(job) => progress.extend(
+                                complete_register_job_locked(&mut state, *job, Err(error.clone())),
+                            ),
+                            ServiceWorkerQueuedJob::Unregister(mut job) => {
+                                job.mark_pending();
+                                job.send_all(Err(error.clone()));
+                            }
+                        }
+                    }
+                }
+            } else {
+                for key in scopes {
+                    let Some(ServiceWorkerQueuedJob::Register(job)) =
+                        state.job_coordinator.pop_next(&key)
+                    else {
+                        unreachable!("a store open is requested by the scope's front register job");
+                    };
+                    progress.extend(self.start_queued_register_job_locked(&mut state, *job));
+                    let registration_id = state
+                        .registrations
+                        .values()
+                        .find(|registration| registration.key() == key)
+                        .map(|registration| registration.id);
+                    // The front job may settle immediately. In that case the
+                    // next job can proceed now, in its original scope order.
+                    if let Some(registration_id) = registration_id {
+                        progress.extend(
+                            self.advance_registration_job_queue_locked(&mut state, registration_id),
+                        );
+                    } else {
+                        progress.extend(
+                            self.advance_registration_jobs_for_key_locked(&mut state, &key, None),
+                        );
+                    }
+                }
+            }
+            progress
+        };
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
+        }
+    }
+
     fn create_registration_for_job_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
@@ -520,6 +595,15 @@ impl ServiceWorkerRuntimeService {
             let mut state = self.inner.state.lock();
             let registration_key =
                 ServiceWorkerRegistrationKey::for_scope_and_storage_key(scope_url, storage_key);
+            if state
+                .job_coordinator
+                .scope_waiting_for_store(&registration_key)
+            {
+                state
+                    .job_coordinator
+                    .enqueue_unregister(registration_key, job);
+                return ServiceWorkerUnregisterStart::Queued;
+            }
             let Some(registration_id) = state
                 .registrations
                 .values()
@@ -1002,6 +1086,12 @@ impl ServiceWorkerRuntimeService {
         registration_key: &ServiceWorkerRegistrationKey,
         mut registration_id: Option<ServiceWorkerRegistrationId>,
     ) -> Vec<LifecycleProgress> {
+        if state
+            .job_coordinator
+            .scope_waiting_for_store(registration_key)
+        {
+            return Vec::new();
+        }
         let mut progress = Vec::new();
         while let Some(queued_job) = state.job_coordinator.pop_next(registration_key) {
             match queued_job {

@@ -195,11 +195,24 @@ impl ServiceWorkerResourceStore {
         }
     }
 
-    pub(in super::super) fn ensure_open(&self) -> Result<()> {
-        if self.database.next_version_id.load(Ordering::Acquire) == 0 {
+    pub(in super::super) fn is_open(&self) -> bool {
+        // Zero marks a store whose durable version ID allocator has yet to
+        // be initialized. Polling it never waits on the SQLite connection.
+        self.database.next_version_id.load(Ordering::Acquire) != 0
+    }
+
+    pub(super) fn ensure_open(&self) -> Result<()> {
+        if !self.is_open() {
             self.query(|_| Ok(()))?;
         }
         Ok(())
+    }
+
+    pub(in super::super) fn enqueue_open(
+        &self,
+        complete: impl FnOnce(Result<()>) + Send + 'static,
+    ) -> Result<()> {
+        self.enqueue_storage(|store| store.with_connection(None, |_| Ok(())), complete)
     }
 
     pub(in super::super) fn next_version_id(&self) -> ServiceWorkerVersionId {
@@ -447,6 +460,9 @@ impl ServiceWorkerResourceStore {
         &self,
         lookup: StoredRegistrationLookup<'_>,
     ) -> Vec<ServiceWorkerStoredRegistration> {
+        if self.known_absent() {
+            return Vec::new();
+        }
         self.query_registrations(lookup).unwrap_or_else(|error| {
             tracing::warn!(%error, "could not restore Service Worker registrations");
             Vec::new()
@@ -476,11 +492,19 @@ impl ServiceWorkerResourceStore {
             .unwrap()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    #[cfg(feature = "devtools")]
+    pub(crate) fn is_empty_for_inspection(&self) -> bool {
         self.known_absent()
             || self
                 .query_or(Some(true), no_live_registrations)
                 .unwrap_or(false)
+    }
+
+    pub(crate) fn navigation_connection_is_ready(&self) -> bool {
+        self.database
+            .connection
+            .try_lock()
+            .is_some_and(|slot| matches!(*slot, ConnectionState::Open(_) | ConnectionState::Absent))
     }
 
     /// Keep a first navigation waiting on its own store lookup while the

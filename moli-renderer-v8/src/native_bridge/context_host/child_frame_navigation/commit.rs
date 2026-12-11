@@ -257,7 +257,6 @@ impl PageScriptHost {
         {
             return false;
         }
-        self.register_reserved_service_worker_child_client_for_navigation(handle, url);
         self.queue_child_browsing_context_navigation_commit(handle)
     }
 
@@ -273,7 +272,6 @@ impl PageScriptHost {
             handle,
             "The navigation was canceled.".to_owned(),
         );
-        let document_url = request.url.clone();
         if self
             .set_child_browsing_context_pending_navigation(
                 handle,
@@ -284,7 +282,6 @@ impl PageScriptHost {
         {
             return false;
         }
-        self.register_reserved_service_worker_child_client_for_navigation(handle, &document_url);
         self.queue_child_browsing_context_navigation_commit(handle)
     }
 
@@ -750,7 +747,6 @@ impl PageScriptHost {
         let parser_stop_queued = install
             .parser_stop_action
             .is_some_and(|action| self.queue_child_document_interactive_lifecycle_action(action));
-        self.promote_pending_service_worker_child_client(handle);
         self.register_or_update_service_worker_child_client(handle);
         self.complete_pending_service_worker_child_client_navigation(handle);
         self.sync_existing_child_browsing_context_window_state(scope, handle);

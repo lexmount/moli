@@ -34,6 +34,7 @@ pub(super) struct ServiceWorkerRuntimeCompletion {
 }
 
 enum ServiceWorkerRuntimeCompletionKind {
+    RegistrationStoreOpened(anyhow::Result<()>),
     VersionStartCompleted {
         owner: ServiceWorkerRunOwner,
         final_script_url: String,
@@ -170,6 +171,16 @@ enum ServiceWorkerRuntimeCompletionKind {
 }
 
 impl ServiceWorkerRuntimeCompletion {
+    pub(super) fn registration_store_opened(
+        runtime_service: WeakServiceWorkerRuntimeService,
+        result: anyhow::Result<()>,
+    ) -> Self {
+        Self {
+            runtime_service,
+            kind: ServiceWorkerRuntimeCompletionKind::RegistrationStoreOpened(result),
+        }
+    }
+
     pub(super) fn version_start_completed(
         runtime_service: WeakServiceWorkerRuntimeService,
         owner: ServiceWorkerRunOwner,
@@ -614,6 +625,11 @@ impl ServiceWorkerRuntimeCompletion {
 
     pub(super) fn complete(self) {
         match self.kind {
+            ServiceWorkerRuntimeCompletionKind::RegistrationStoreOpened(result) => {
+                if let Some(service) = self.runtime_service.upgrade() {
+                    service.finish_registration_store_opened(result);
+                }
+            }
             ServiceWorkerRuntimeCompletionKind::VersionStartCompleted {
                 owner,
                 final_script_url,
@@ -856,6 +872,10 @@ impl ServiceWorkerRuntimeCompletion {
 impl fmt::Debug for ServiceWorkerRuntimeCompletion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
+            ServiceWorkerRuntimeCompletionKind::RegistrationStoreOpened(result) => f
+                .debug_struct("ServiceWorkerRuntimeCompletion::RegistrationStoreOpened")
+                .field("result_is_ok", &result.is_ok())
+                .finish_non_exhaustive(),
             ServiceWorkerRuntimeCompletionKind::VersionStartCompleted { owner, .. } => f
                 .debug_struct("ServiceWorkerRuntimeCompletion::VersionStartCompleted")
                 .field("owner", owner)

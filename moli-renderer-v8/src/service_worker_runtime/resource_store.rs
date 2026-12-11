@@ -113,8 +113,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sqlite_service_worker_resource_store_persists_and_reopens_registration() {
+    #[tokio::test]
+    async fn sqlite_service_worker_resource_store_persists_and_reopens_registration() {
         let temp = TempStorePath::new("persist");
         let registration = stored_registration();
         let registration_key = ServiceWorkerRegistrationKey {
@@ -139,15 +139,16 @@ mod tests {
             super::runtime_for_test(),
             false,
         );
-        assert!(!reopened.is_empty());
+        assert!(!reopened.is_empty_for_navigation().await.unwrap());
         assert_eq!(
             reopened.registration_for_key(&registration_key),
             Some(registration)
         );
     }
 
-    #[test]
-    fn service_worker_empty_store_reads_and_shutdown_leave_no_database() -> anyhow::Result<()> {
+    #[tokio::test]
+    async fn service_worker_empty_store_reads_and_shutdown_leave_no_database() -> anyhow::Result<()>
+    {
         for fresh in [true, false] {
             let temp = TempStorePath::new("deferred-empty");
             let store = ServiceWorkerResourceStore::deferred(
@@ -155,7 +156,7 @@ mod tests {
                 super::runtime_for_test(),
                 fresh,
             );
-            assert!(store.is_empty());
+            assert!(store.is_empty_for_navigation().await?);
             assert!(store.registrations().is_empty());
             assert!(!temp.path.exists());
             store.close()?;

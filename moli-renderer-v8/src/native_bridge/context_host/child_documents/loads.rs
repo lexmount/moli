@@ -21,6 +21,7 @@ use crate::{
         ChildDocumentNavigationFetchTarget, DocumentCreationKind,
         FrameDocumentInteractiveLifecycleAction, FrameRequestKind,
     },
+    service_worker_runtime::ServiceWorkerClientFrameType,
     types::{
         ChildDocumentDownload, ChildDocumentLoadCompletion, ChildDocumentLoadNetworkAttribution,
         ChildDocumentLoadOutcome, LoadedChildDocument, PendingSubresourceFetchInfo,
@@ -180,10 +181,6 @@ impl PageScriptHost {
             credentialless_storage_nonce,
         );
         let browser_context_runtime = self.browser_context_runtime();
-        let service_worker_client_id = self
-            .child_browsing_contexts
-            .get(&handle)
-            .and_then(|entry| entry.pending_service_worker_client_id());
         let frame_owner_resource_timing =
             self.pending_frame_owner_resource_timing(handle, &target_url, initiator);
         let initiator_url = self.document_url_for_child_context(handle);
@@ -198,7 +195,6 @@ impl PageScriptHost {
                 target,
                 target_url: target_url.clone(),
                 resource_loader: resource_loader.clone(),
-                reserved_service_worker_client_id: service_worker_client_id,
                 document_credentialless,
                 credentialless_storage_nonce,
                 frame_owner_resource_timing,
@@ -263,7 +259,7 @@ impl PageScriptHost {
                         request,
                     )
                 }),
-            service_worker_client_id,
+            reserved_service_worker_client: None,
             browser_context_runtime,
             resource_loader,
             completion_tx,
@@ -410,10 +406,6 @@ impl PageScriptHost {
             target.child_handle(),
             target.load_id(),
         );
-        self.clear_pending_service_worker_child_client_if_matches(
-            target.child_handle(),
-            pending.reserved_service_worker_client_id,
-        );
         let _ = self.finish_child_frame_navigation_without_load_dispatch(
             target.child_handle(),
             target.navigation_load(),
@@ -428,25 +420,12 @@ impl PageScriptHost {
         if completion.network_failure().is_some() {
             self.record_historical_child_document_load_network(&completion);
         }
-        let (target, network_attribution, result) = completion.into_application_parts();
+        let (target, network_attribution, result, reserved_client) =
+            completion.into_application_parts();
         let result = match result {
-            Ok(ChildDocumentLoadOutcome::Redirect(mut fetch)) => {
+            Ok(ChildDocumentLoadOutcome::Redirect(fetch)) => {
                 let handle = target.child_handle();
                 if let Some(loader) = self.document_resource_loader_for_owner(target.task_owner()) {
-                    let destination = fetch
-                        .request()
-                        .expect("redirect retains its next request")
-                        .url
-                        .clone();
-                    self.register_reserved_service_worker_child_client_for_navigation(
-                        handle,
-                        &destination,
-                    );
-                    fetch.service_worker_client_id = self
-                        .child_browsing_contexts
-                        .get(&handle)
-                        .and_then(|entry| entry.pending_service_worker_client_id());
-                    let client_id = fetch.service_worker_client_id;
                     let paused_fetch = self.start_child_document_fetch(
                         handle,
                         target.task_owner(),
@@ -457,7 +436,6 @@ impl PageScriptHost {
                         .pending_child_document_navigations
                         .get_mut(&target.load_id())
                     {
-                        pending.reserved_service_worker_client_id = client_id;
                         pending.paused_fetch = paused_fetch;
                     }
                 } else {
@@ -505,10 +483,6 @@ impl PageScriptHost {
             {
                 entry.restore_navigation_entry_seed_from_committed();
             }
-            self.clear_pending_service_worker_child_client_if_matches(
-                handle,
-                pending.reserved_service_worker_client_id,
-            );
             let _ = self.finish_child_frame_navigation_without_load_dispatch(
                 handle,
                 target.navigation_load(),
@@ -646,10 +620,6 @@ impl PageScriptHost {
                     &window_commit_preflight,
                 ) || self.current_child_navigation_load(handle) != Some(target.navigation_load())
                 {
-                    self.clear_pending_service_worker_child_client_if_matches(
-                        handle,
-                        pending.reserved_service_worker_client_id,
-                    );
                     let _ = self.finish_child_frame_navigation_without_load_dispatch(
                         handle,
                         target.navigation_load(),
@@ -679,10 +649,6 @@ impl PageScriptHost {
                     );
                 self.clear_child_browsing_context_pending_navigation(handle);
                 let Some(entry) = self.child_browsing_contexts.get_mut(&handle) else {
-                    self.clear_pending_service_worker_child_client_if_matches(
-                        handle,
-                        pending.reserved_service_worker_client_id,
-                    );
                     let _ = self.finish_child_frame_navigation_without_load_dispatch(
                         handle,
                         target.navigation_load(),
@@ -727,10 +693,6 @@ impl PageScriptHost {
                     &window_commit_preflight,
                 ) || self.current_child_navigation_load(handle) != Some(target.navigation_load())
                 {
-                    self.clear_pending_service_worker_child_client_if_matches(
-                        handle,
-                        pending.reserved_service_worker_client_id,
-                    );
                     let _ = self.finish_child_frame_navigation_without_load_dispatch(
                         handle,
                         target.navigation_load(),
@@ -752,10 +714,6 @@ impl PageScriptHost {
                 );
                 self.clear_child_browsing_context_pending_navigation(handle);
                 let Some(entry) = self.child_browsing_contexts.get_mut(&handle) else {
-                    self.clear_pending_service_worker_child_client_if_matches(
-                        handle,
-                        pending.reserved_service_worker_client_id,
-                    );
                     let _ = self.finish_child_frame_navigation_without_load_dispatch(
                         handle,
                         target.navigation_load(),
@@ -833,7 +791,9 @@ impl PageScriptHost {
                     .map(|(timing, network)| timing.complete(current_owner, network));
                 entry.bind_completed_frame_owner_resource_timing(frame_owner_resource_timing);
             }
-            self.promote_pending_service_worker_child_client(handle);
+            if let Some(client) = reserved_client {
+                self.adopt_service_worker_child_navigation_client(handle, client);
+            }
         } else {
             if replaces_existing_document {
                 self.disconnect_shared_worker_clients_for_child_context(handle);
@@ -841,7 +801,6 @@ impl PageScriptHost {
             self.clear_child_window_event_listeners(handle);
             self.replace_child_custom_elements_registry_for_document_commit(scope, handle);
             self.clear_child_browsing_context_current_document(handle);
-            self.clear_pending_service_worker_child_client(handle);
         }
         self.register_or_update_service_worker_child_client(handle);
         self.complete_pending_service_worker_child_client_navigation(handle);
@@ -986,6 +945,7 @@ impl PageScriptHost {
         body: Vec<u8>,
     ) {
         fetch.discard_response_body();
+        let requested_url = fetch.request().map(|request| request.url.clone());
         let result = match fetch.request.take() {
             Some(request) => fetch
                 .resource_loader
@@ -1014,7 +974,29 @@ impl PageScriptHost {
                 }),
             None => Err(UNSUPPORTED_CHILD_DOCUMENT_BOOTSTRAP.to_owned()),
         };
-        fetch.complete_hop(result);
+        if fetch.reserved_service_worker_client.is_none()
+            && matches!(&result, Ok(Some(ChildDocumentLoadOutcome::Loaded(_))))
+            && let Some(url) = requested_url
+        {
+            // A request-stage fulfillment still commits a client in this
+            // scope, even though no Service Worker fetch event is dispatched.
+            let loader = fetch.resource_loader.clone();
+            loader.spawn_resource_task(async move {
+                fetch.reserved_service_worker_client = tokio::select! {
+                    biased;
+                    () = fetch.resource_loader.cancelled() => {
+                        fetch.finish(Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned()));
+                        return;
+                    }
+                    client = fetch.browser_context_runtime.reserve_service_worker_navigation_client(
+                        &url, ServiceWorkerClientFrameType::Nested, false,
+                    ) => client,
+                };
+                fetch.complete_hop(result);
+            });
+        } else {
+            fetch.complete_hop(result);
+        }
         self.record_pending_subresource_continue_event(
             PendingSubresourceContinueEvent::Completed { internal_id },
         );
@@ -1094,7 +1076,7 @@ pub(crate) struct ChildDocumentFetch {
     request: Option<crate::network::navigation::NavigationInterception>,
     network_info: Option<PendingSubresourceFetchInfo>,
     redirect: Option<crate::protocol_types::NavigationRedirect>,
-    service_worker_client_id: Option<crate::service_worker_runtime::ServiceWorkerClientId>,
+    reserved_service_worker_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
     browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
     resource_loader: crate::network::navigation::NavigationResourceLoader,
     completion_tx: crate::page_task_queue::RendererResourceCompletionSender,
@@ -1179,40 +1161,54 @@ impl ChildDocumentFetch {
             .as_ref()
             .filter(|request| request.request().auth_requires_buffered_transport())
             .map(|request| request.fetch_buffered());
-        let service_worker_request = self.service_worker_client_id.and_then(|client_id| {
-            self.request
-                .as_ref()
-                .map(|request| (client_id, request.request().clone()))
-        });
+        let service_worker_request = self.request().cloned();
+        let existing_client_id = self
+            .reserved_service_worker_client
+            .as_ref()
+            .map(|client| client.id());
         let runtime = self.browser_context_runtime.clone();
         let loader = self.resource_loader.clone();
         let completion_tx = self.completion_tx.clone();
         let observed_redirect_start = self
-            .request
-            .as_ref()
-            .map_or(0, |request| request.request().redirect_chain().len());
+            .request()
+            .map_or(0, |request| request.redirect_chain().len());
         Box::pin(async move {
             use crate::types::AsyncSubresourceFetchResult;
-            let result = async move {
+            let mut reserved_client = None;
+            let mut body = None;
+            let transfer = async {
                 if response.is_none() && buffered.is_none() {
                     return Err(UNSUPPORTED_CHILD_DOCUMENT_BOOTSTRAP.to_owned());
                 }
-                if let Some((client_id, request)) = service_worker_request
-                    && let Some(response) = runtime
-                        .fetch_service_worker_child_main_resource_for_reserved_client(
-                            client_id,
-                            &request,
-                            loader.request_client(),
-                            loader.task_runner(),
-                            completion_tx,
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?
-                {
-                    loader
-                        .note_service_worker_response_ready()
-                        .map_err(|error| error.to_string())?;
-                    return Ok(AsyncSubresourceFetchResult::Response(response));
+                if let Some(request) = service_worker_request {
+                    if existing_client_id.is_none() {
+                        reserved_client = runtime
+                            .reserve_service_worker_navigation_client(
+                                &request.url,
+                                ServiceWorkerClientFrameType::Nested,
+                                false,
+                            )
+                            .await;
+                    }
+                    let client_id = existing_client_id
+                        .or_else(|| reserved_client.as_ref().map(|client| client.id()));
+                    if let Some(client_id) = client_id
+                        && let Some(response) = runtime
+                            .fetch_service_worker_child_main_resource_for_reserved_client(
+                                client_id,
+                                &request,
+                                loader.request_client(),
+                                loader.task_runner(),
+                                completion_tx,
+                            )
+                            .await
+                            .map_err(|error| error.to_string())?
+                    {
+                        loader
+                            .note_service_worker_response_ready()
+                            .map_err(|error| error.to_string())?;
+                        return Ok(response);
+                    }
                 }
                 // Curl-managed multi-round authentication requires its buffered
                 // transport, just as in controlled XHR. Preserve that contract.
@@ -1221,14 +1217,12 @@ impl ChildDocumentFetch {
                         .await
                         .map_err(|error| error.to_string())?
                         .into_parts_with_observation_journal();
-                    let (head, body) = response.into_body();
-                    return Ok(AsyncSubresourceFetchResult::Response(
-                        child_document_navigation_response(
-                            head,
-                            body,
-                            &observations,
-                            observed_redirect_start,
-                        ),
+                    let (head, bytes) = response.into_body();
+                    return Ok(child_document_navigation_response(
+                        head,
+                        bytes,
+                        &observations,
+                        observed_redirect_start,
                     ));
                 }
                 let response = response.expect("a supported transfer was prepared above");
@@ -1246,56 +1240,64 @@ impl ChildDocumentFetch {
                         .any(|(name, _)| name.eq_ignore_ascii_case("location"))
                 {
                     drop(response);
-                    return Ok(AsyncSubresourceFetchResult::Response(
-                        child_document_navigation_response(
-                            head,
-                            moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
-                            &observations,
-                            observed_redirect_start,
-                        ),
+                    return Ok(child_document_navigation_response(
+                        head,
+                        moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
+                        &observations,
+                        observed_redirect_start,
                     ));
                 }
                 if !matches!(head.status, 204 | 205)
                     && moli_web_mime::response_headers_indicate_attachment_download(&head.headers)
                 {
-                    let body = crate::network::ResourceInterceptionBody::new(
+                    body = Some(crate::network::ResourceInterceptionBody::new(
                         response,
                         loader.request_client().disk_pool(),
-                    );
-                    // This descriptor is never a Document body. The dedicated
-                    // result keeps the transfer explicit through Fetch pauses.
-                    let response = child_document_navigation_response(
+                    ));
+                    return Ok(child_document_navigation_response(
                         head,
                         moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
                         &observations,
                         observed_redirect_start,
-                    );
-                    return Ok(AsyncSubresourceFetchResult::ChildDocumentResponse {
-                        response,
-                        body,
-                    });
+                    ));
                 }
                 let response = response
                     .into_materialized_raw_response()
                     .await
                     .map_err(|error| error.to_string())?;
-                let (head, body) = response.into_body();
-                Ok(AsyncSubresourceFetchResult::Response(
-                    child_document_navigation_response(
-                        head,
-                        body,
-                        &observations,
-                        observed_redirect_start,
-                    ),
+                let (head, bytes) = response.into_body();
+                Ok(child_document_navigation_response(
+                    head,
+                    bytes,
+                    &observations,
+                    observed_redirect_start,
                 ))
+            };
+            let result = tokio::select! {
+                biased;
+                () = loader.cancelled() => Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned()),
+                result = transfer => result,
+            };
+            match result {
+                Ok(response) => AsyncSubresourceFetchResult::ChildDocumentResponse {
+                    response,
+                    body,
+                    reserved_client,
+                },
+                Err(error) => AsyncSubresourceFetchResult::Failure(error),
             }
-            .await;
-            result.unwrap_or_else(AsyncSubresourceFetchResult::Failure)
         })
     }
 
-    pub(crate) fn set_response_body(&mut self, body: crate::network::ResourceInterceptionBody) {
-        self.response_body = Some(body);
+    pub(crate) fn bind_response_resources(
+        &mut self,
+        body: Option<crate::network::ResourceInterceptionBody>,
+        reserved_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
+    ) {
+        self.response_body = body;
+        if let Some(client) = reserved_client {
+            self.reserved_service_worker_client = Some(client);
+        }
     }
 
     pub(crate) fn response_body(&self) -> Option<&crate::network::ResourceInterceptionBody> {
@@ -1312,8 +1314,12 @@ impl ChildDocumentFetch {
         use crate::types::AsyncSubresourceFetchResult;
         let result = match result {
             AsyncSubresourceFetchResult::Response(response) => Ok(response),
-            AsyncSubresourceFetchResult::ChildDocumentResponse { response, body } => {
-                self.set_response_body(body);
+            AsyncSubresourceFetchResult::ChildDocumentResponse {
+                response,
+                body,
+                reserved_client,
+            } => {
+                self.bind_response_resources(body, reserved_client);
                 Ok(response)
             }
             AsyncSubresourceFetchResult::Failure(error) => Err(error),
@@ -1462,9 +1468,10 @@ impl ChildDocumentFetch {
         .map(Some)
     }
 
-    fn complete_hop(self, result: Result<Option<ChildDocumentLoadOutcome>, String>) {
+    fn complete_hop(mut self, result: Result<Option<ChildDocumentLoadOutcome>, String>) {
         match result {
             Ok(None) => {
+                self.reserved_service_worker_client = None;
                 let target = self.target;
                 let attribution = self.network_attribution.clone();
                 let sender = self.completion_tx.clone();
@@ -1506,9 +1513,15 @@ impl ChildDocumentFetch {
             .as_ref()
             .err()
             .and_then(|error| self.network_failure_record(error));
+        let reserved_client = if matches!(&result, Ok(ChildDocumentLoadOutcome::Loaded(_))) {
+            self.reserved_service_worker_client
+        } else {
+            None
+        };
         let _ = self.completion_tx.send_child_document(
             ChildDocumentLoadCompletion::new(self.target, self.network_attribution, result)
-                .with_network_failure(failure),
+                .with_network_failure(failure)
+                .with_reserved_client(reserved_client),
         );
     }
 }
@@ -1795,7 +1808,7 @@ mod tests {
                     resource_loader.clone(),
                     moli_fetch::Request::get_with_url(url),
                 )),
-                service_worker_client_id: None,
+                reserved_service_worker_client: None,
                 browser_context_runtime: host.browser_context_runtime(),
                 resource_loader: resource_loader.clone(),
                 completion_tx: completions.sender(),
@@ -1819,7 +1832,7 @@ mod tests {
             else {
                 panic!("retired navigation must synchronously produce its failure terminal");
             };
-            let (completed_target, _, result) = completion.into_application_parts();
+            let (completed_target, _, result, _) = completion.into_application_parts();
             assert_eq!(completed_target, target);
             assert!(result.is_err());
             assert!(!completions.has_ready_completion());

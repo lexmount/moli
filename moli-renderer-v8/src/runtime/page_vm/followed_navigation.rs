@@ -995,10 +995,6 @@ impl PageVm {
         let initiator_url = self.vm().document_runtime.document_url().clone();
         let url = pending.url;
         let service_worker_client_navigate = pending.service_worker_client_navigate;
-        if let Some(client) = pending.reserved_service_worker_client {
-            self.vm_mut()
-                .unregister_reserved_service_worker_client_after_navigation_abort(client.release());
-        }
         let replacement_lifecycle_snapshot = self.document_replacement_lifecycle_action_snapshot();
         let source_document = self.document_lifecycle.identity();
         let outcome = self.follow_taken_javascript_location_navigation(initiator_url, url, stage);
@@ -1094,15 +1090,8 @@ impl PageVm {
             }
             _ => None,
         };
-        // A FetchEvent's resultingClientId belongs to the accepted document.
-        // A reservation made when the navigation was requested may name an earlier hop.
-        let reserved_service_worker_client_id = fetched_service_worker_client
-            .map(|reserved| reserved.release())
-            .or_else(|| {
-                pending
-                    .reserved_service_worker_client
-                    .map(|reserved| reserved.release())
-            });
+        let reserved_service_worker_client_id =
+            fetched_service_worker_client.map(|reserved| reserved.release());
         let service_worker_client_navigate = pending.service_worker_client_navigate;
         let web_mcp_invocation = pending.web_mcp_invocation;
         let loaded = match loaded {
@@ -1808,6 +1797,111 @@ mod tests {
     use crate::runtime::RendererBrowserContextRuntime;
     use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, outgoing_request_headers};
     use url::Url;
+
+    #[test]
+    fn window_calls_do_not_wait_for_cold_service_worker_storage() {
+        use std::{sync::mpsc, time::Duration};
+
+        use crate::runtime::PageVmTaskExecutorTestHarness;
+
+        let cases = [
+            (
+                "location",
+                "location.href = 'http://127.0.0.1:1/next'; 'queued'",
+            ),
+            (
+                "iframe",
+                "const frame = document.createElement('iframe'); \
+                 frame.src = 'http://127.0.0.1:1/child'; \
+                 document.body.appendChild(frame); 'queued'",
+            ),
+            (
+                "register",
+                "globalThis.registrationState = 'pending'; globalThis.timerFired = false; \
+                 navigator.serviceWorker.ready; \
+                 navigator.serviceWorker.register('/sw.js').then(\
+                   () => { registrationState = 'resolved'; }, \
+                   () => { registrationState = 'rejected'; }\
+                 ); setTimeout(() => { timerFired = true; }, 0); 'queued'",
+            ),
+        ];
+        for (entry, script) in cases {
+            let directory = tempfile::tempdir().unwrap();
+            let database = directory.path().join("service-worker.sqlite");
+            let fresh_partition = entry == "register";
+            if !fresh_partition {
+                std::fs::File::create(&database).unwrap();
+            }
+            let storage = moli_sqlite::Runtime::new().unwrap();
+            let store = crate::ServiceWorkerResourceStore::deferred(
+                database,
+                storage.handle(),
+                fresh_partition,
+            );
+            let (page_ready, ready) = mpsc::channel();
+            let (start, go) = mpsc::channel();
+            let (reply, replied) = mpsc::channel();
+            let page = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let _enter = runtime.enter();
+                let owner = RendererBrowserContextRuntime::new_with_service_worker_resource_store(
+                    store.into(),
+                    false,
+                );
+                let loader = ResourceRequestClient::new(&Default::default()).unwrap();
+                let document_url = if fresh_partition {
+                    "http://127.0.0.1:1/page.html"
+                } else {
+                    "about:blank"
+                };
+                let mut page = PageVmTaskExecutorTestHarness::new_with_browser_context_runtime(
+                    Url::parse(document_url).unwrap(),
+                    &loader,
+                    owner.handle(),
+                );
+                page_ready.send(()).unwrap();
+                if go.recv().is_ok() {
+                    let result = page.eval(script);
+                    if entry == "location" {
+                        assert!(page.has_pending_location_navigation());
+                    }
+                    if fresh_partition {
+                        assert_eq!(page.eval("registrationState").unwrap(), "pending");
+                        runtime
+                            .block_on(page.advance_timers_until_deadline_for_test(&loader))
+                            .unwrap();
+                        assert_eq!(
+                            page.eval("`${timerFired}:${registrationState}`").unwrap(),
+                            "true:pending"
+                        );
+                    }
+                    let _ = reply.send(result);
+                }
+            });
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+
+            let (held, holding) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
+            storage
+                .handle()
+                .spawn(async move {
+                    held.send(()).unwrap();
+                    // This gate keeps the SQLite runtime's only async worker
+                    // occupied, including before it can enqueue a blocking query.
+                    let _ = released.recv();
+                })
+                .unwrap();
+            holding.recv_timeout(Duration::from_secs(5)).unwrap();
+            start.send(()).unwrap();
+            let result = replied.recv_timeout(Duration::from_secs(5));
+            drop(release);
+            page.join().unwrap();
+            assert_eq!(result.expect(entry).unwrap(), "queued");
+        }
+    }
 
     #[test]
     fn redirected_history_preserves_entry_identity_and_source_snapshot() {

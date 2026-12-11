@@ -681,7 +681,8 @@ pub(super) enum AsyncSubresourceFetchResult {
     Response(NavigationResponse),
     ChildDocumentResponse {
         response: NavigationResponse,
-        body: crate::network::ResourceInterceptionBody,
+        body: Option<crate::network::ResourceInterceptionBody>,
+        reserved_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
     },
     Image {
         response: NavigationResponse,
@@ -691,12 +692,20 @@ pub(super) enum AsyncSubresourceFetchResult {
 }
 
 impl AsyncSubresourceFetchResult {
-    pub(super) fn bind_child_body(self, continuation: &mut PendingSubresourceContinuation) -> Self {
-        if let Self::ChildDocumentResponse { response, body } = self {
+    pub(super) fn bind_child_response(
+        self,
+        continuation: &mut PendingSubresourceContinuation,
+    ) -> Self {
+        if let Self::ChildDocumentResponse {
+            response,
+            body,
+            reserved_client,
+        } = self
+        {
             let PendingSubresourceContinuation::ChildDocument(fetch) = continuation else {
                 unreachable!("child response must retain its navigation owner")
             };
-            fetch.set_response_body(body);
+            fetch.bind_response_resources(body, reserved_client);
             Self::Response(response)
         } else {
             self
@@ -1755,6 +1764,7 @@ pub(super) struct ChildDocumentLoadCompletion {
     network_attribution: ChildDocumentLoadNetworkAttribution,
     result: std::result::Result<ChildDocumentLoadOutcome, String>,
     network_failure: Option<SubresourceNetworkRecord>,
+    reserved_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
 }
 
 impl ChildDocumentLoadCompletion {
@@ -1768,11 +1778,20 @@ impl ChildDocumentLoadCompletion {
             network_attribution,
             result,
             network_failure: None,
+            reserved_client: None,
         }
     }
 
     pub(super) fn with_network_failure(mut self, record: Option<SubresourceNetworkRecord>) -> Self {
         self.network_failure = record;
+        self
+    }
+
+    pub(super) fn with_reserved_client(
+        mut self,
+        client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
+    ) -> Self {
+        self.reserved_client = client;
         self
     }
 
@@ -1817,8 +1836,14 @@ impl ChildDocumentLoadCompletion {
         crate::frame_owner_model::ChildDocumentNavigationFetchTarget,
         ChildDocumentLoadNetworkAttribution,
         std::result::Result<ChildDocumentLoadOutcome, String>,
+        Option<crate::runtime::RendererReservedServiceWorkerClient>,
     ) {
-        (self.target, self.network_attribution, self.result)
+        (
+            self.target,
+            self.network_attribution,
+            self.result,
+            self.reserved_client,
+        )
     }
 
     #[cfg(test)]

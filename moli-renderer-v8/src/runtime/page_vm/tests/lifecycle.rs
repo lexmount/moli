@@ -3501,8 +3501,8 @@ document.body.appendChild(replacementFrame);
 }
 
 #[test]
-fn top_level_http_location_navigation_reserves_service_worker_client_until_commit() {
-    run_page_vm_large_stack_async_test("page-vm-top-level-sw-reserved-client", || async move {
+fn top_level_http_location_navigation_retires_the_previous_service_worker_client() {
+    run_page_vm_large_stack_async_test("page-vm-top-level-sw-client-commit", || async move {
         let (base_url, server) = spawn_path_response_http_server(vec![(
             "/next.html",
             "HTTP/1.1 200 OK",
@@ -3553,7 +3553,10 @@ fn top_level_http_location_navigation_reserves_service_worker_client_until_commi
                 let pending_diagnostics = browser_context_runtime
                     .service_worker_runtime()
                     .diagnostics_snapshot();
-                assert_eq!(pending_diagnostics.live_client_count, 2);
+                assert_eq!(
+                    pending_diagnostics.live_client_count, 1,
+                    "recording the navigation should leave only the current Document client"
+                );
 
                 let outcome = page_vm
                     .follow_pending_location_navigation_one_turn_async(
@@ -3619,12 +3622,12 @@ fn top_level_http_location_navigation_reserves_service_worker_client_until_commi
                     .diagnostics_snapshot();
                 assert_eq!(
                     committed_diagnostics.live_client_count, 1,
-                    "committing a reserved navigation should release the old page window client during context teardown"
+                    "the replacement should leave only its own window client"
                 );
                 Ok::<_, anyhow::Error>(())
             })
             .await
-            .expect("http location navigation should commit reserved service worker client");
+            .expect("http location navigation should commit its service worker client");
         let after_drop_diagnostics = browser_context_runtime_after_drop
             .service_worker_runtime()
             .diagnostics_snapshot();
@@ -3632,7 +3635,7 @@ fn top_level_http_location_navigation_reserves_service_worker_client_until_commi
 
         server
             .await
-            .expect("top-level reserved navigation response server should finish");
+            .expect("top-level navigation response server should finish");
         drop(browser_context_owner);
     });
 }

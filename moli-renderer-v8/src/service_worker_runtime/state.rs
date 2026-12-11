@@ -722,6 +722,7 @@ pub(super) enum LifecycleProgress {
     ForceUpdatePageLoadCompleted(Vec<tokio::sync::oneshot::Sender<()>>),
     FetchFailed(Box<(ServiceWorkerFetchJob, String)>),
     StartWorker(Box<ServiceWorkerQueuedLaunch>),
+    OpenRegistrationStore,
     StartMainScriptUpdateCheck(
         Box<(
             ServiceWorkerRegistrationId,

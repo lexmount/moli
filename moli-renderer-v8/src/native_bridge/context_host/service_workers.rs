@@ -1386,29 +1386,6 @@ impl PageScriptHost {
         Some(owner)
     }
 
-    pub(crate) fn register_reserved_service_worker_top_level_client_for_navigation(
-        &mut self,
-        document_url: &Url,
-    ) -> Option<ServiceWorkerClientId> {
-        if !matches!(document_url.scheme(), "http" | "https")
-            || !self
-                .browser_context_runtime
-                .ensure_service_worker_runtime_for_navigation()
-        {
-            return None;
-        }
-        let storage_key = service_worker_first_party_storage_key(document_url);
-        Some(
-            self.browser_context_runtime
-                .register_reserved_service_worker_client(
-                    document_url.clone(),
-                    storage_key,
-                    ServiceWorkerClientFrameType::TopLevel,
-                    None,
-                ),
-        )
-    }
-
     pub(crate) fn record_pending_service_worker_child_client_navigation(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -1590,100 +1567,21 @@ impl PageScriptHost {
         Some(client_id)
     }
 
-    pub(crate) fn register_reserved_service_worker_child_client_for_navigation(
+    pub(crate) fn adopt_service_worker_child_navigation_client(
         &mut self,
         handle: crate::document_runtime::DomHandle,
-        document_url: &Url,
+        client: crate::runtime::RendererReservedServiceWorkerClient,
     ) {
-        if !matches!(document_url.scheme(), "http" | "https") {
-            self.clear_pending_service_worker_child_client(handle);
+        let Some(entry) = self.child_browsing_contexts.get_mut(&handle) else {
             return;
-        }
-        if !self
-            .browser_context_runtime
-            .ensure_service_worker_runtime_for_navigation()
-        {
-            self.clear_pending_service_worker_child_client(handle);
-            return;
-        }
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return;
-        }
-        self.clear_pending_service_worker_child_client(handle);
-        let storage_key = service_worker_first_party_storage_key(document_url);
-        let client_id = self
-            .browser_context_runtime
-            .register_reserved_service_worker_client(
-                document_url.clone(),
-                storage_key,
-                ServiceWorkerClientFrameType::Nested,
-                None,
-            );
-        if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
-            entry.set_pending_service_worker_client_id(client_id);
-        } else {
-            self.browser_context_runtime
-                .unregister_service_worker_client(client_id);
-        }
-    }
-
-    pub(crate) fn promote_pending_service_worker_child_client(
-        &mut self,
-        handle: crate::document_runtime::DomHandle,
-    ) {
-        let old_client_id = {
-            let Some(entry) = self.child_browsing_contexts.get_mut(&handle) else {
-                return;
-            };
-            entry.promote_pending_service_worker_client_id()
         };
-        if let Some(old_client_id) = old_client_id {
+        let client_id = client.release();
+        if let Some(old_client_id) = entry.take_service_worker_client_id() {
             self.browser_context_runtime
                 .unregister_service_worker_client(old_client_id);
         }
-        let current_client_id = self
-            .child_browsing_contexts
-            .get(&handle)
-            .and_then(|entry| entry.service_worker_client_id());
-        self.set_frame_owner_child_service_worker_client_id(handle, current_client_id);
-    }
-
-    pub(crate) fn clear_pending_service_worker_child_client(
-        &mut self,
-        handle: crate::document_runtime::DomHandle,
-    ) {
-        let Some(client_id) = self
-            .child_browsing_contexts
-            .get_mut(&handle)
-            .and_then(|entry| entry.take_pending_service_worker_client_id())
-        else {
-            return;
-        };
-        self.browser_context_runtime
-            .unregister_service_worker_client(client_id);
-    }
-
-    pub(crate) fn clear_pending_service_worker_child_client_if_matches(
-        &mut self,
-        handle: crate::document_runtime::DomHandle,
-        expected_client_id: Option<ServiceWorkerClientId>,
-    ) {
-        let Some(expected_client_id) = expected_client_id else {
-            return;
-        };
-        let Some(entry) = self.child_browsing_contexts.get_mut(&handle) else {
-            self.browser_context_runtime
-                .unregister_service_worker_client(expected_client_id);
-            return;
-        };
-        if entry.pending_service_worker_client_id() != Some(expected_client_id) {
-            return;
-        }
-        let removed_client_id = entry
-            .take_pending_service_worker_client_id()
-            .expect("matching reserved child client must remain pending");
-        self.browser_context_runtime
-            .unregister_service_worker_client(removed_client_id);
+        entry.set_service_worker_client_id(client_id);
+        self.set_frame_owner_child_service_worker_client_id(handle, Some(client_id));
     }
 
     fn set_frame_owner_child_service_worker_client_id(
@@ -1704,7 +1602,6 @@ impl PageScriptHost {
             handle,
             "The client was not found.".to_owned(),
         );
-        self.clear_pending_service_worker_child_client(handle);
         let Some(client_id) = self
             .child_browsing_contexts
             .get_mut(&handle)
@@ -1765,7 +1662,6 @@ impl PageScriptHost {
         handle: crate::document_runtime::DomHandle,
         message: String,
     ) {
-        self.clear_pending_service_worker_child_client(handle);
         let Some(continuation) = self
             .child_browsing_contexts
             .get_mut(&handle)

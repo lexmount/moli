@@ -164,28 +164,16 @@ impl LazyServiceWorkerRuntime {
         Some(service.clone())
     }
 
-    /// Returns a live runtime when one already exists or persisted
-    /// registrations may control the navigation. An empty store stays lazy.
-    pub(super) fn get_or_init_for_navigation(
-        &self,
-    ) -> Option<crate::service_worker_runtime::ServiceWorkerRuntimeService> {
-        if let Some(service) = self.get() {
-            return Some(service);
-        }
-        if self.resource_store.is_empty() {
-            return None;
-        }
-        Some(self.get_or_init())
-    }
-
     pub(super) async fn for_main_resource_navigation(
         &self,
     ) -> Option<crate::service_worker_runtime::ServiceWorkerRuntimeService> {
-        if let Some(service) = self.get() {
+        if let Some(service) = self.get()
+            && self.resource_store.navigation_connection_is_ready()
+        {
             return Some(service);
         }
         match self.resource_store.is_empty_for_navigation().await {
-            Ok(true) => None,
+            Ok(true) => self.get(),
             Ok(false) => Some(self.get_or_init()),
             Err(error) => {
                 tracing::warn!(%error, "could not open Service Worker storage for navigation");
@@ -448,9 +436,10 @@ impl RendererBrowserContextRuntime {
     fn service_worker_runtime_for_existing_registration(
         &self,
     ) -> Option<crate::service_worker_runtime::ServiceWorkerRuntimeService> {
-        self.inner
-            .service_worker_runtime
-            .get_or_init_for_navigation()
+        let runtime = &self.inner.service_worker_runtime;
+        runtime.get().or_else(|| {
+            (!runtime.resource_store.is_empty_for_inspection()).then(|| runtime.get_or_init())
+        })
     }
 
     pub(crate) fn add_service_worker_owner_wake_sender(

@@ -64,7 +64,6 @@ pub(super) struct ChildBrowsingContextEntry {
     document_domain_override: Rc<RefCell<Option<String>>>,
     credentialless: bool,
     service_worker_client_id: Option<ServiceWorkerClientId>,
-    pending_service_worker_client_id: Option<ServiceWorkerClientId>,
     pending_service_worker_client_navigation: Option<ServiceWorkerClientNavigateContinuation>,
 }
 
@@ -1018,51 +1017,6 @@ impl ChildBrowsingContextEntry {
         self.service_worker_client_id.take()
     }
 
-    pub(super) fn pending_service_worker_client_id(&self) -> Option<ServiceWorkerClientId> {
-        self.pending_service_worker_client_id
-    }
-
-    pub(super) fn pending_service_worker_client_id_for_refresh(
-        &self,
-        attribute_bootstrap_changed: bool,
-    ) -> Option<ServiceWorkerClientId> {
-        (!attribute_bootstrap_changed)
-            .then_some(self.pending_service_worker_client_id())
-            .flatten()
-    }
-
-    pub(super) fn stale_pending_service_worker_client_id_for_refresh(
-        &self,
-        attribute_bootstrap_changed: bool,
-    ) -> Option<ServiceWorkerClientId> {
-        attribute_bootstrap_changed
-            .then_some(self.pending_service_worker_client_id())
-            .flatten()
-    }
-
-    pub(super) fn set_pending_service_worker_client_id(
-        &mut self,
-        client_id: ServiceWorkerClientId,
-    ) {
-        self.pending_service_worker_client_id = Some(client_id);
-    }
-
-    pub(super) fn take_pending_service_worker_client_id(
-        &mut self,
-    ) -> Option<ServiceWorkerClientId> {
-        self.pending_service_worker_client_id.take()
-    }
-
-    pub(super) fn promote_pending_service_worker_client_id(
-        &mut self,
-    ) -> Option<ServiceWorkerClientId> {
-        let pending_client_id = self.take_pending_service_worker_client_id()?;
-        if self.service_worker_client_id == Some(pending_client_id) {
-            return None;
-        }
-        self.service_worker_client_id.replace(pending_client_id)
-    }
-
     pub(super) fn set_pending_service_worker_client_navigation(
         &mut self,
         continuation: ServiceWorkerClientNavigateContinuation,
@@ -1159,7 +1113,6 @@ impl PageScriptHost {
         if let Some(entry) = self.child_browsing_contexts.get_mut(&target) {
             entry.clear_pending_form_submission_navigation();
         }
-        self.clear_pending_service_worker_child_client(target);
         self.retire_current_child_navigation_commit_task(target);
         self.cancel_child_document_script_work(target);
         self.clear_pending_child_document_loads_for_handle(target);
@@ -1177,7 +1130,6 @@ impl PageScriptHost {
             if let Some(entry) = self.child_browsing_contexts.get_mut(&target) {
                 entry.clear_pending_form_submission_navigation();
             }
-            self.clear_pending_service_worker_child_client(target);
             self.retire_current_child_navigation_commit_task(target);
             self.cancel_child_document_script_work(target);
             self.clear_pending_child_document_loads_for_handle(target);

@@ -58,6 +58,9 @@ impl ServiceWorkerRuntimeService {
         let current_document_url = service_worker_current_url_for_creation_url(&document_url);
         let progress = {
             let mut state = self.inner.state.lock();
+            if state.job_coordinator.waiting_for_store() && !self.inner.resource_store.is_open() {
+                return false;
+            }
             self.restore_stored_registrations_for_document_url_locked(
                 &mut state,
                 &current_document_url,

@@ -1982,11 +1982,15 @@ async fn navigator_service_worker_clients_query_live_window_clients() {
 }
 #[tokio::test]
 async fn navigator_service_worker_clients_query_nested_frame_type() {
-    let (base_url, server) = spawn_service_worker_response_server(vec![
-        (
-            "/app/worker.js",
-            "text/javascript; charset=utf-8",
-            r#"
+    let (arrived, mut request_arrived) = tokio::sync::oneshot::channel();
+    let (resume, release_response) = tokio::sync::oneshot::channel();
+    let (base_url, server) = spawn_service_worker_response_server_with_gate(
+        vec![
+            (
+                "/app/worker.js",
+                "text/javascript; charset=utf-8",
+                Vec::new(),
+                r#"
             self.addEventListener("install", event => {
               event.waitUntil(self.skipWaiting());
             });
@@ -2027,18 +2031,26 @@ async fn navigator_service_worker_clients_query_nested_frame_type() {
               })());
             });
             "#,
-        ),
-        (
-            "/app/frame.html",
-            "text/html; charset=utf-8",
-            "<!doctype html><title>frame</title><body>frame</body>",
-        ),
-        (
-            "/app/next-frame.html",
-            "text/html; charset=utf-8",
-            "<!doctype html><title>next frame</title><body>next frame</body>",
-        ),
-    ])
+            ),
+            (
+                "/app/frame.html",
+                "text/html; charset=utf-8",
+                Vec::new(),
+                "<!doctype html><title>frame</title><body>frame</body>",
+            ),
+            (
+                "/app/next-frame.html",
+                "text/html; charset=utf-8",
+                Vec::new(),
+                "<!doctype html><title>next frame</title><body>next frame</body>",
+            ),
+        ],
+        Some(ServiceWorkerResponseGate {
+            path: "/app/frame.html",
+            arrived,
+            resume: release_response,
+        }),
+    )
     .await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let (mut vm, browser_context_runtime) =
@@ -2079,6 +2091,20 @@ async fn navigator_service_worker_clients_query_nested_frame_type() {
         "frame-appended",
     )
     .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                biased;
+                request = &mut request_arrived => {
+                    request.expect("iframe should start its request");
+                    break;
+                }
+                _ = drain_service_worker_test_turn(&mut vm, &browser_context_runtime, &loader) => {}
+            }
+        }
+    })
+    .await
+    .expect("iframe request should arrive before its response is released");
     let pending_diagnostics = browser_context_runtime
         .service_worker_runtime()
         .diagnostics_snapshot();
@@ -2105,6 +2131,7 @@ async fn navigator_service_worker_clients_query_nested_frame_type() {
             .collect::<Vec<_>>(),
         vec![(format!("{base_url}/app/page.html"), "top-level")]
     );
+    resume.send(()).expect("release the iframe's response");
     drain_service_worker_test_until_eval_equals(
         &mut vm,
         &browser_context_runtime,

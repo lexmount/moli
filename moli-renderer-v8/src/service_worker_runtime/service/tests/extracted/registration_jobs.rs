@@ -2,6 +2,114 @@ use super::*;
 use crate::service_worker_request_ids::request_id_for_test;
 use crate::service_worker_runtime::service::publication::RegistrationPublication;
 
+#[tokio::test]
+async fn jobs_waiting_for_a_failed_cold_open_settle_in_scope_order_and_allow_retry() {
+    use crate::page_task_queue::{
+        RendererPageServiceWorkerTestHarness, RendererServiceWorkerInternalTask,
+    };
+    use crate::service_worker_runtime::{
+        ServiceWorkerRuntimeOwnerWake, service_worker_owner_wake_channel,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let obstructed = directory.path().join("sw");
+    std::fs::File::create(&obstructed).unwrap();
+    let database = obstructed.join("resources.sqlite");
+    let storage = moli_sqlite::Runtime::new().unwrap();
+    let store = ServiceWorkerResourceStore::deferred(database.clone(), storage.handle(), true);
+    let service = new_service_worker_runtime_service_with_resource_store(
+        store.clone(),
+        test_worker_context_runtime(),
+    );
+    let (wake_tx, mut wakes) = service_worker_owner_wake_channel();
+    service.add_owner_wake_sender(wake_tx);
+    let scope = url("http://127.0.0.1:1/app/");
+    let mut page = RendererPageServiceWorkerTestHarness::new();
+    let register = |request_id, script: &str| {
+        let mut job =
+            test_queued_register_job(&service, scope.join(script).unwrap(), scope.clone());
+        job.callbacks = vec![ServiceWorkerRegisterJob::window(
+            request_id_for_test(request_id),
+            crate::native_bridge::WindowDocumentOwner::for_test(1),
+            page.sender(),
+            None,
+        )];
+        job
+    };
+    service.start_queued_register_job(register(1, "first.js"));
+    assert!(matches!(
+        service.start_unregistration(&scope, request_id_for_test(2), 1, page.sender(),),
+        ServiceWorkerUnregisterStart::Queued
+    ));
+    service.start_queued_register_job(register(3, "second.js"));
+    let retry = register(4, "after-recovery.js");
+    let next = register(6, "queued-after-recovery.js");
+    assert_eq!(service.diagnostics_snapshot().version_count, 0);
+
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), wakes.recv())
+            .await
+            .unwrap(),
+        Some(ServiceWorkerRuntimeOwnerWake::ServiceLane)
+    ));
+    assert_eq!(service.drain_service_lane(), 1);
+    let Some(RendererServiceWorkerInternalTask::Registration(first)) = page.pop_internal() else {
+        panic!("the first register should reject before the unregister");
+    };
+    assert_eq!(first.request_id, request_id_for_test(1));
+    assert!(matches!(
+        first.result,
+        crate::types::ServiceWorkerRegistrationResult::Register(Err(_))
+    ));
+    let Some(RendererServiceWorkerInternalTask::Unregister(unregistered)) = page.pop_internal()
+    else {
+        panic!("the unregister should settle before the second register");
+    };
+    assert_eq!(unregistered.request_id, request_id_for_test(2));
+    assert!(unregistered.result.is_err());
+    let Some(RendererServiceWorkerInternalTask::Registration(second)) = page.pop_internal() else {
+        panic!("the second register should reject after the unregister");
+    };
+    assert_eq!(second.request_id, request_id_for_test(3));
+    assert!(matches!(
+        second.result,
+        crate::types::ServiceWorkerRegistrationResult::Register(Err(_))
+    ));
+    assert!(page.pop_internal().is_none());
+    assert!(!store.is_open());
+
+    std::fs::remove_file(obstructed).unwrap();
+    service.start_queued_register_job(retry);
+    assert!(matches!(
+        service.start_unregistration(&scope, request_id_for_test(5), 1, page.sender()),
+        ServiceWorkerUnregisterStart::Queued
+    ));
+    service.start_queued_register_job(next);
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), wakes.recv())
+            .await
+            .unwrap(),
+        Some(ServiceWorkerRuntimeOwnerWake::ServiceLane)
+    ));
+    assert_eq!(service.drain_service_lane(), 1);
+    assert!(database.is_file());
+    assert!(store.is_open());
+    let snapshot = service.diagnostics_snapshot();
+    assert_eq!(
+        snapshot.registrations[0].installing_version_id,
+        Some(ServiceWorkerVersionId(1))
+    );
+    let key = ServiceWorkerRegistrationKey::for_scope_url(&scope);
+    let state = service.inner.state.lock();
+    let installing = state.versions.get(&ServiceWorkerVersionId(1)).unwrap();
+    assert_eq!(
+        installing.script_url,
+        scope.join("after-recovery.js").unwrap()
+    );
+    assert!(state.job_coordinator.has_queued_unregistration(&key));
+    assert_eq!(state.job_coordinator.queued_register_job_count(&key), 1);
+}
+
 #[test]
 fn registration_lifecycle_subscriptions_deliver_to_independent_pages_with_the_same_owner() {
     use crate::page_task_queue::{
