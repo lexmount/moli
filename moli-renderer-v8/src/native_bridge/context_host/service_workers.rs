@@ -123,12 +123,6 @@ impl ServiceWorkerRegistrationResolver {
     }
 }
 
-pub(crate) struct PendingServiceWorkerReady {
-    request_context: ServiceWorkerWindowRequestContext,
-    registration: ServiceWorkerRegistrationResolver,
-    attached: bool,
-}
-
 struct ServiceWorkerContainerObserver {
     realm: WindowExecutionContextIdentity,
     container: v8::Weak<v8::Object>,
@@ -527,7 +521,7 @@ impl PageScriptHost {
         self.pending_service_worker_unregisters
             .retain(|pending| !is_retired(pending.payload()));
         self.pending_service_worker_ready
-            .retain(|pending| !pending.payload().registration.belongs_to_realm(token));
+            .retain(|pending| !pending.payload().belongs_to_realm(token));
         for environment in self.service_worker_window_environments.values_mut() {
             environment
                 .containers
@@ -712,38 +706,24 @@ impl PageScriptHost {
         let request_id = self.pending_service_worker_ready.insert(
             owner.window_document_owner(),
             (),
-            PendingServiceWorkerReady {
-                request_context,
-                registration,
-                attached: false,
-            },
+            registration,
         );
+        let client_id = self.ensure_service_worker_client_for_request_context(&request_context);
+        self.browser_context_runtime
+            .watch_service_worker_ready_registration(
+                request_context.document_url().clone(),
+                request_context.serialized_storage_key(),
+                client_id,
+                request_id,
+                owner.window_document_owner(),
+                self.service_worker_task_sender(),
+            );
         tracing::debug!(
             ?request_id,
             dispatch_scope = ?owner.dispatch_scope(),
             window_document_owner = ?owner.window_document_owner(),
             "registered owner-bound service worker ready resolver"
         );
-    }
-
-    fn pending_service_worker_ready_requests(
-        &self,
-    ) -> Vec<(
-        ServiceWorkerReadyRequestId,
-        ServiceWorkerWindowRequestContext,
-        crate::page_task_queue::RendererPageServiceWorkerTaskSender,
-    )> {
-        self.pending_service_worker_ready
-            .entries()
-            .filter(|(_, pending)| !pending.payload().attached)
-            .map(|(request_id, pending)| {
-                (
-                    request_id,
-                    pending.payload().request_context.clone(),
-                    self.service_worker_task_sender(),
-                )
-            })
-            .collect()
     }
 
     pub(crate) fn take_pending_service_worker_ready(
@@ -753,7 +733,7 @@ impl PageScriptHost {
     ) -> Option<ServiceWorkerRegistrationResolver> {
         self.pending_service_worker_ready
             .remove_exact(request_id, document_owner, ())
-            .map(|entry| entry.into_payload().registration)
+            .map(|entry| entry.into_payload())
             .filter(|pending| self.service_worker_registration_resolver_is_current(pending))
     }
 
@@ -764,7 +744,7 @@ impl PageScriptHost {
         let mut owners = self
             .pending_service_worker_ready
             .entries()
-            .map(|(request_id, pending)| (request_id, pending.payload().request_context.owner()))
+            .map(|(request_id, pending)| (request_id, pending.payload().promise.owner))
             .collect::<Vec<_>>();
         owners.sort_by_key(|(request_id, _)| *request_id);
         owners
@@ -845,7 +825,6 @@ impl PageScriptHost {
                 register_document_owner,
                 register_completion_tx,
             );
-        self.watch_pending_service_worker_ready();
     }
 
     pub(crate) fn update_service_worker_registration(
@@ -894,32 +873,6 @@ impl PageScriptHost {
                 register_document_owner,
                 register_completion_tx,
             );
-        self.watch_pending_service_worker_ready();
-    }
-
-    pub(crate) fn watch_pending_service_worker_ready(&mut self) -> bool {
-        let requests = self.pending_service_worker_ready_requests();
-        let mut attached_any = false;
-        for (request_id, request_context, completion_tx) in requests {
-            let client_id = self.ensure_service_worker_client_for_request_context(&request_context);
-            if self
-                .browser_context_runtime
-                .watch_service_worker_ready_registration(
-                    request_context.document_url().clone(),
-                    request_context.serialized_storage_key(),
-                    client_id,
-                    request_id,
-                    request_context.owner().window_document_owner(),
-                    completion_tx,
-                )
-            {
-                if let Some(pending) = self.pending_service_worker_ready.payload_mut(request_id) {
-                    pending.attached = true;
-                }
-                attached_any = true;
-            }
-        }
-        attached_any
     }
 
     pub(crate) fn show_service_worker_notification(

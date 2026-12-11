@@ -9,7 +9,7 @@ use anyhow::Result;
 use super::{ScriptVm, ServiceWorkerInternalBodyEffect};
 use crate::types::{
     ServiceWorkerReadyCompletion, ServiceWorkerRegistrationCompletion,
-    ServiceWorkerRegistrationResult, ServiceWorkerUnregisterCompletion,
+    ServiceWorkerUnregisterCompletion,
 };
 
 impl ScriptVm {
@@ -27,14 +27,6 @@ impl ScriptVm {
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        if matches!(
-            &completion.result,
-            ServiceWorkerRegistrationResult::Register(Ok(_))
-        ) {
-            self._context_host
-                .borrow_mut()
-                .watch_pending_service_worker_ready();
-        }
         let context = pending.promise.context;
         let resolver = pending.promise.resolver;
         let container = pending.container;

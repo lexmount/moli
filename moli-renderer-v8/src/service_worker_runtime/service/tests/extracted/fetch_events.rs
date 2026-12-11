@@ -991,8 +991,8 @@ fn same_options_register_aborts_pending_unregistration_fast_path() {
             .is_some()
     );
 }
-#[test]
-fn resource_store_restores_no_fetch_handler_metadata_for_controlled_fetch() {
+#[tokio::test]
+async fn resource_store_restores_no_fetch_handler_metadata_for_controlled_fetch() {
     let resource_store = ServiceWorkerResourceStore::new_for_test();
     let first_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
@@ -1032,6 +1032,13 @@ fn resource_store_restores_no_fetch_handler_metadata_for_controlled_fetch() {
         resource_store,
         test_worker_context_runtime(),
     );
+    second_service
+        .prepare_client_registrations(
+            &document_url,
+            &ServiceWorkerRegistrationKey::first_party_storage_key_for_url(&document_url),
+            None,
+        )
+        .await;
     let client_id =
         second_service.register_client(document_url.clone(), 1, test_completion_sender());
     let restored_version_id = {
@@ -1040,7 +1047,7 @@ fn resource_store_restores_no_fetch_handler_metadata_for_controlled_fetch() {
             .registrations
             .values()
             .find(|registration| registration.scope_url == scope_url)
-            .expect("stored registration should restore at startup");
+            .expect("stored registration should restore before controller selection");
         assert!(
             restored_registration
                 .controlled_client_ids

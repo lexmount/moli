@@ -1816,6 +1816,14 @@ mod tests {
                  document.body.appendChild(frame); 'queued'",
             ),
             (
+                "lookup",
+                "navigator.serviceWorker.getRegistration(); navigator.serviceWorker.getRegistrations(); navigator.serviceWorker.ready; 'queued'",
+            ),
+            (
+                "worker",
+                "globalThis.worker = new Worker('/worker.js'); 'queued'",
+            ),
+            (
                 "register",
                 "globalThis.registrationState = 'pending'; globalThis.timerFired = false; \
                  navigator.serviceWorker.ready; \
@@ -1852,7 +1860,7 @@ mod tests {
                     false,
                 );
                 let loader = ResourceRequestClient::new(&Default::default()).unwrap();
-                let document_url = if fresh_partition {
+                let document_url = if matches!(entry, "register" | "lookup" | "worker") {
                     "http://127.0.0.1:1/page.html"
                 } else {
                     "about:blank"

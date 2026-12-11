@@ -19,7 +19,7 @@ mod sqlite;
 pub use sqlite::ServiceWorkerResourceStore;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ServiceWorkerStoredRegistration {
+pub(crate) struct ServiceWorkerStoredRegistration {
     pub(super) version_id: ServiceWorkerVersionId,
     pub(super) storage_key: String,
     pub(super) scope_url: Url,
@@ -139,7 +139,13 @@ mod tests {
             super::runtime_for_test(),
             false,
         );
-        assert!(!reopened.is_empty_for_navigation().await.unwrap());
+        assert!(
+            !reopened
+                .registrations_for_url(&registration.storage_key, &registration.scope_url)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             reopened.registration_for_key(&registration_key),
             Some(registration)
@@ -156,7 +162,15 @@ mod tests {
                 super::runtime_for_test(),
                 fresh,
             );
-            assert!(store.is_empty_for_navigation().await?);
+            assert!(
+                store
+                    .registrations_for_url(
+                        "https://example.test",
+                        &Url::parse("https://example.test/")?
+                    )
+                    .await?
+                    .is_empty()
+            );
             assert!(store.registrations().is_empty());
             assert!(!temp.path.exists());
             store.close()?;
@@ -187,7 +201,12 @@ mod tests {
             super::runtime_for_test(),
             false,
         );
-        assert!(reopened.is_empty_for_navigation().await.is_err());
+        assert!(
+            reopened
+                .registrations_for_url(&key.storage_key, &key.scope_url)
+                .await
+                .is_err()
+        );
         assert!(
             reopened
                 .load_registrations(StoredRegistrationLookup::Key(&key))
@@ -196,7 +215,12 @@ mod tests {
         lock.execute_batch("ROLLBACK")?;
         drop(lock);
 
-        assert!(!reopened.is_empty_for_navigation().await?);
+        assert!(
+            !reopened
+                .registrations_for_url(&key.storage_key, &key.scope_url)
+                .await?
+                .is_empty()
+        );
         assert_eq!(reopened.registration_for_key(&key), Some(registration));
         Ok(())
     }

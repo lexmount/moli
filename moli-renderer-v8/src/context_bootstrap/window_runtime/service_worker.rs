@@ -2594,7 +2594,6 @@ fn attach_service_worker_container<'s>(
     }
     if let Some(ready) = ready {
         host.install_pending_service_worker_ready(scope, ready, context, container);
-        host.watch_pending_service_worker_ready();
     }
 }
 

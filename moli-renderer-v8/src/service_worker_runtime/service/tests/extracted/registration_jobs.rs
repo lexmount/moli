@@ -465,6 +465,12 @@ fn pending_unregistration_deletion_clears_owner_state() {
     let request_url = url("https://example.test/app/data.txt");
     let mut deleted_fetch_queue = async_subresource_completion_queue();
     let mut kept_fetch_queue = async_subresource_completion_queue();
+    service.watch_ready_registration(
+        request_url.clone(),
+        request_id_for_test(1),
+        1,
+        test_completion_sender(),
+    );
     insert_registered_version(
         &service,
         deleted_registration_id,
@@ -544,14 +550,7 @@ fn pending_unregistration_deletion_clears_owner_state() {
                 },
             );
         }
-        for (slot, registration_id) in [(1, deleted_registration_id), (2, kept_registration_id)] {
-            state.pending_ready_jobs.push(ServiceWorkerReadyJob {
-                request_id: request_id_for_test(slot),
-                document_owner: crate::native_bridge::WindowDocumentOwner::for_test(1),
-                completion_tx: test_completion_sender(),
-                registration_id,
-                subscription: None,
-            });
+        for registration_id in [deleted_registration_id, kept_registration_id] {
             state
                 .notification_records
                 .push(ServiceWorkerNotificationRecord {
@@ -600,13 +599,8 @@ fn pending_unregistration_deletion_clears_owner_state() {
             state
                 .pending_ready_jobs
                 .iter()
-                .all(|job| job.registration_id != deleted_registration_id)
-        );
-        assert!(
-            state
-                .pending_ready_jobs
-                .iter()
-                .any(|job| job.registration_id == kept_registration_id)
+                .any(|job| job.request_id == request_id_for_test(1)),
+            "clearing a registration does not retire its client"
         );
         assert!(
             state
@@ -794,15 +788,14 @@ fn queued_unregister_preserves_fifo_before_later_register() {
         1,
         second_queue.sender(),
     );
+    service.watch_ready_registration(
+        document_url.clone(),
+        request_id_for_test(33),
+        1,
+        test_completion_sender(),
+    );
     {
         let mut state = service.inner.state.lock();
-        state.pending_ready_jobs.push(ServiceWorkerReadyJob {
-            request_id: request_id_for_test(33),
-            document_owner: crate::native_bridge::WindowDocumentOwner::for_test(1),
-            completion_tx: test_completion_sender(),
-            registration_id,
-            subscription: None,
-        });
         state
             .notification_records
             .push(ServiceWorkerNotificationRecord {
@@ -867,11 +860,9 @@ fn queued_unregister_preserves_fifo_before_later_register() {
     {
         let state = service.inner.state.lock();
         assert!(state.lifecycle_subscriptions.is_empty());
-        assert!(
-            state
-                .pending_ready_jobs
-                .iter()
-                .all(|job| job.registration_id != registration_id)
+        assert_eq!(
+            state.pending_ready_jobs[0].request_id,
+            request_id_for_test(33)
         );
         assert!(
             state

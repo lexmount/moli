@@ -69,37 +69,6 @@ impl PreparedCapturedNavigationResponse {
                 &self.body_progress_source,
             ));
         }
-        if let Some(client) = self.resource.reserved_service_worker_client {
-            let body = body
-                .process_in_worker(|body| body.materialize_bytes())
-                .await?;
-            let response = moli_core::runtime::streaming_raw_response_from_raw_response(
-                RawResponse::from_head_and_body(head, body),
-            )?;
-            return build_navigation_from_streaming_raw_response_with_engine_async(
-                &mut self.engine,
-                self.page_reservation
-                    .expect("a Document response must reserve its renderer Page"),
-                &self.load_inputs,
-                self.requested_url,
-                self.request_method,
-                self.request_headers,
-                NavigationMainResource {
-                    fetch_result: NetworkFetchResult::with_observation_journal(
-                        response,
-                        network_observation_journal,
-                    ),
-                    reserved_service_worker_client: Some(client),
-                },
-                None,
-                None,
-                self.body_progress_source,
-                None,
-                CommittedDocumentResourceSource::Synthetic,
-                RendererReplyBoundary::Stage,
-            )
-            .await;
-        }
         prepare_navigation_from_captured_raw_response_with_engine_async(
             &mut self.engine,
             self.page_reservation
@@ -108,6 +77,7 @@ impl PreparedCapturedNavigationResponse {
             self.requested_url,
             self.request_method,
             self.request_headers,
+            self.resource.reserved_service_worker_client,
             head,
             body,
             self.body_progress_source,

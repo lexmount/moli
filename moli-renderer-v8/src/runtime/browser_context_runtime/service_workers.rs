@@ -82,11 +82,7 @@ impl RendererBrowserContextRuntime {
     ) -> Result<RendererServiceWorkerMainResourceFetch> {
         let bypass_service_worker = navigation_loader.request_client().bypass_service_worker();
         let Some(reserved_client) = self
-            .reserve_service_worker_navigation_client(
-                &request.url,
-                ServiceWorkerClientFrameType::TopLevel,
-                bypass_service_worker,
-            )
+            .prepare_service_worker_main_resource_client(&request.url, bypass_service_worker)
             .await
         else {
             return Ok(RendererServiceWorkerMainResourceFetch {
@@ -101,14 +97,9 @@ impl RendererBrowserContextRuntime {
                 response: None,
             });
         }
-        let Some(controller) = self
-            .service_worker_runtime()
-            .controller_for_reserved_navigation(client_id, &request.url)
-            .await
-        else {
-            drop(reserved_client);
+        let Some(controller) = self.service_worker_controller_for_client(client_id) else {
             return Ok(RendererServiceWorkerMainResourceFetch {
-                reserved_client: None,
+                reserved_client: Some(reserved_client),
                 response: None,
             });
         };
@@ -152,12 +143,8 @@ impl RendererBrowserContextRuntime {
         resource_task_runner: RendererResourceTaskRunner,
         completion_tx: crate::page_task_queue::RendererResourceCompletionSender,
     ) -> Result<Option<crate::protocol_types::NavigationResponse>> {
-        let Some(service) = self.service_worker_runtime_if_initialized() else {
-            return Ok(None);
-        };
-        if service
-            .controller_for_reserved_navigation(client_id, &request.url)
-            .await
+        if self
+            .service_worker_controller_for_client(client_id)
             .is_none()
         {
             return Ok(None);
@@ -395,6 +382,21 @@ impl RendererBrowserContextRuntime {
         self.inner.service_worker_runtime.allocate_client_id()
     }
 
+    /// Prepare a controller even when the response comes from interception
+    /// and no Service Worker fetch event will be dispatched.
+    pub async fn prepare_service_worker_main_resource_client(
+        &self,
+        document_url: &Url,
+        bypass_service_worker: bool,
+    ) -> Option<RendererReservedServiceWorkerClient> {
+        self.reserve_service_worker_navigation_client(
+            document_url,
+            ServiceWorkerClientFrameType::TopLevel,
+            bypass_service_worker,
+        )
+        .await
+    }
+
     pub(crate) async fn reserve_service_worker_navigation_client(
         &self,
         document_url: &Url,
@@ -404,14 +406,14 @@ impl RendererBrowserContextRuntime {
         if !matches!(document_url.scheme(), "http" | "https") {
             return None;
         }
-        let service = self
-            .inner
-            .service_worker_runtime
-            .for_main_resource_navigation()
-            .await?;
         let storage_key =
             moli_storage_key::MoliStorageKey::first_party_from_url(document_url, None)
                 .serialized_storage_key();
+        let service = self
+            .inner
+            .service_worker_runtime
+            .for_main_resource_navigation(document_url, &storage_key)
+            .await?;
         let client_id = if bypass_service_worker {
             service.register_reserved_client_with_storage_key_bypassing_service_worker(
                 document_url.clone(),
@@ -427,10 +429,15 @@ impl RendererBrowserContextRuntime {
                 None,
             )
         };
-        Some(RendererReservedServiceWorkerClient::new(
-            self.clone(),
-            client_id,
-        ))
+        // Own the reservation before awaiting activation. Dropping this
+        // navigation at any await point also retires its reserved client.
+        let client = RendererReservedServiceWorkerClient::new(self.clone(), client_id);
+        if !bypass_service_worker {
+            service
+                .controller_for_reserved_navigation(client_id, document_url)
+                .await;
+        }
+        Some(client)
     }
 
     pub(crate) fn register_reserved_service_worker_worker_client(
@@ -577,12 +584,12 @@ impl RendererBrowserContextRuntime {
         request_id: ServiceWorkerReadyRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
-    ) -> bool {
+    ) {
         self.service_worker_runtime()
             .watch_ready_registration_with_storage_key(
                 document_url,
                 storage_key,
-                Some(client_id),
+                client_id,
                 request_id,
                 document_owner,
                 completion_tx,

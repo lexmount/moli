@@ -201,6 +201,9 @@ struct VersionPageLoadWaiters {
 pub(super) struct ServiceWorkerRuntimeState {
     pub(super) registrations: HashMap<ServiceWorkerRegistrationId, ServiceWorkerRegistration>,
     pub(super) versions: HashMap<ServiceWorkerVersionId, ServiceWorkerVersion>,
+    // A registration removed while an asynchronous read is in flight must
+    // not be re-created from that read's stale rows.
+    pub(super) registration_removals: u64,
     pub(super) pending_ready_jobs: Vec<ServiceWorkerReadyJob>,
     pub(super) pending_fetch_jobs: HashMap<ServiceWorkerEventId, ServiceWorkerFetchJob>,
     pub(super) lifecycle_subscriptions:
@@ -305,6 +308,7 @@ impl ServiceWorkerRuntimeState {
         Self {
             registrations: HashMap::new(),
             versions: HashMap::new(),
+            registration_removals: 0,
             pending_ready_jobs: Vec::new(),
             pending_fetch_jobs: HashMap::new(),
             lifecycle_subscriptions: HashMap::new(),
@@ -722,7 +726,7 @@ pub(super) enum LifecycleProgress {
     ForceUpdatePageLoadCompleted(Vec<tokio::sync::oneshot::Sender<()>>),
     FetchFailed(Box<(ServiceWorkerFetchJob, String)>),
     StartWorker(Box<ServiceWorkerQueuedLaunch>),
-    OpenRegistrationStore,
+    LookupRegistration(super::jobs::ServiceWorkerRegistrationKey),
     StartMainScriptUpdateCheck(
         Box<(
             ServiceWorkerRegistrationId,
@@ -867,8 +871,9 @@ pub(super) struct ServiceWorkerReadyJob {
     pub(super) request_id: ServiceWorkerReadyRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) completion_tx: RendererPageServiceWorkerTaskSender,
-    pub(super) registration_id: ServiceWorkerRegistrationId,
-    pub(super) subscription: Option<ServiceWorkerDocumentSubscription>,
+    pub(super) document_url: Url,
+    pub(super) storage_key: String,
+    pub(super) subscription: ServiceWorkerDocumentSubscription,
 }
 
 impl ServiceWorkerReadyJob {
@@ -877,10 +882,12 @@ impl ServiceWorkerReadyJob {
         state: &mut ServiceWorkerRuntimeState,
         registration: ServiceWorkerRegistrationSnapshot,
     ) {
-        let window = self.subscription.and_then(|subscription| {
-            state.window_for_document_subscription(subscription, &self.completion_tx)
-        });
-        let registration = state.export_registration(Arc::new(registration), window.as_ref());
+        let Some(window) =
+            state.window_for_document_subscription(self.subscription, &self.completion_tx)
+        else {
+            return;
+        };
+        let registration = state.export_registration(Arc::new(registration), Some(&window));
         let _ = self
             .completion_tx
             .send_service_worker_ready(ServiceWorkerReadyCompletion {
@@ -993,10 +1000,8 @@ impl ServiceWorkerRuntimeState {
     }
 
     pub(super) fn retire_ready_jobs(&mut self, client_id: ServiceWorkerClientId) {
-        self.pending_ready_jobs.retain(|job| {
-            !job.subscription
-                .is_some_and(|subscription| subscription.client_id == client_id)
-        });
+        self.pending_ready_jobs
+            .retain(|job| job.subscription.client_id != client_id);
     }
 }
 

@@ -192,7 +192,10 @@ impl ServiceWorkerRuntimeState {
                 }
             }
         });
-        self.registrations.remove(&registration_id);
+        if self.registrations.remove(&registration_id).is_some() {
+            self.registration_removals += 1;
+            self.publish_ready_registrations();
+        }
         self.lifecycle_subscriptions.remove(&registration_id);
     }
 

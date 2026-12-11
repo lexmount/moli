@@ -1152,7 +1152,11 @@ mod tests {
             runtime
                 .inner
                 .service_worker_runtime
-                .for_main_resource_navigation()
+                .for_main_resource_navigation(
+                    &document_url,
+                    &moli_storage_key::MoliStorageKey::first_party_from_url(&document_url, None)
+                        .serialized_storage_key()
+                )
                 .await
                 .is_none()
         );

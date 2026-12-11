@@ -382,9 +382,17 @@ impl PageVmTaskExecutorTestHarness {
         use std::time::Duration;
 
         let sources = self.page_vm.page_task_executor_sources_for_test();
+        // The service consumes storage replies while the Window task source is paused.
+        let runtime = &self.page_vm.runtime_hooks.browser_context_runtime;
+        let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+        runtime.add_service_worker_owner_wake_sender(wake_tx);
         tokio::time::timeout(Duration::from_secs(5), async {
-            while sources.queued_service_worker_registration_count() < count {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+            loop {
+                runtime.drain_service_worker_service_lane();
+                if sources.queued_service_worker_registration_count() >= count {
+                    break;
+                }
+                wake_rx.recv().await.expect("service lane wake source");
             }
         })
         .await

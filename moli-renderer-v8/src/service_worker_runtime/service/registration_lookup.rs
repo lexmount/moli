@@ -25,6 +25,66 @@ fn navigation_preload_version_id(
     })
 }
 
+#[derive(Clone)]
+pub(in crate::service_worker_runtime) enum RegistrationLookup {
+    Register(ServiceWorkerRegistrationKey),
+    Ready {
+        document_url: Url,
+        storage_key: String,
+    },
+    Window {
+        url: Url,
+        storage_key: String,
+        matching: bool,
+        observer: Arc<ServiceWorkerWindowSubscription>,
+        request_id: ServiceWorkerRegistrationRequestId,
+        document_owner: WindowDocumentOwner,
+        completion_tx: RendererPageServiceWorkerTaskSender,
+    },
+}
+
+impl RegistrationLookup {
+    fn query(&self) -> StoredRegistrationLookup<'_> {
+        match self {
+            Self::Register(key) => StoredRegistrationLookup::Key(key),
+            Self::Ready {
+                document_url,
+                storage_key,
+            } => StoredRegistrationLookup::StorageKey {
+                storage_key,
+                document_url: Some(document_url),
+            },
+            Self::Window {
+                url,
+                storage_key,
+                matching,
+                ..
+            } => StoredRegistrationLookup::StorageKey {
+                storage_key,
+                document_url: matching.then_some(url),
+            },
+        }
+    }
+}
+
+impl ServiceWorkerRuntimeState {
+    /// A ready promise belongs to a document, including before any matching
+    /// registration exists. Re-select the longest scope on each publication.
+    pub(in crate::service_worker_runtime) fn publish_ready_registrations(&mut self) {
+        for job in std::mem::take(&mut self.pending_ready_jobs) {
+            if let Some(registration) =
+                matching_registration_locked(self, &job.document_url, &job.storage_key)
+                && registration.active_version_id.is_some()
+            {
+                let snapshot = service_worker_registration_snapshot(self, registration);
+                job.publish_locked(self, snapshot);
+            } else {
+                self.pending_ready_jobs.push(job);
+            }
+        }
+    }
+}
+
 impl ServiceWorkerRuntimeService {
     #[cfg(test)]
     pub(crate) fn watch_ready_registration(
@@ -33,13 +93,18 @@ impl ServiceWorkerRuntimeService {
         request_id: ServiceWorkerReadyRequestId,
         document_owner_identity: u64,
         completion_tx: RendererPageServiceWorkerTaskSender,
-    ) -> bool {
+    ) {
         let storage_key =
             ServiceWorkerRegistrationKey::first_party_storage_key_for_url(&document_url);
+        let client_id = self.register_client(
+            document_url.clone(),
+            document_owner_identity,
+            completion_tx.clone(),
+        );
         self.watch_ready_registration_with_storage_key(
             document_url,
             storage_key,
-            None,
+            client_id,
             request_id,
             crate::window_document_identity::WindowDocumentOwner::for_test(document_owner_identity),
             completion_tx,
@@ -50,49 +115,38 @@ impl ServiceWorkerRuntimeService {
         &self,
         document_url: Url,
         storage_key: String,
-        client_id: Option<ServiceWorkerClientId>,
+        client_id: ServiceWorkerClientId,
         request_id: ServiceWorkerReadyRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
-    ) -> bool {
-        let current_document_url = service_worker_current_url_for_creation_url(&document_url);
-        let progress = {
-            let mut state = self.inner.state.lock();
-            if state.job_coordinator.waiting_for_store() && !self.inner.resource_store.is_open() {
-                return false;
-            }
-            self.restore_stored_registrations_for_document_url_locked(
-                &mut state,
-                &current_document_url,
-                &storage_key,
-            );
-            let Some(registration) =
-                matching_registration_locked(&state, &current_document_url, &storage_key)
-            else {
-                return false;
-            };
-            let registration_id = registration.id;
-            let subscription = client_id
-                .and_then(|client_id| state.document_subscription(client_id, &completion_tx));
-            let job = ServiceWorkerReadyJob {
-                request_id,
-                document_owner,
-                completion_tx,
-                registration_id,
-                subscription,
-            };
-            if registration.active_version_id.is_some() {
-                let snapshot = service_worker_registration_snapshot(&state, registration);
-                job.publish_locked(&mut state, snapshot);
-            } else {
-                state.pending_ready_jobs.push(job);
-            }
-            self.activation_progress_for_registration_if_ready_locked(&mut state, registration_id)
+    ) {
+        let document_url = service_worker_current_url_for_creation_url(&document_url);
+        let mut state = self.inner.state.lock();
+        let Some(subscription) = state.document_subscription(client_id, &completion_tx) else {
+            return;
         };
-        for progress in progress {
-            self.run_lifecycle_progress(progress);
+        let job = ServiceWorkerReadyJob {
+            request_id,
+            document_owner,
+            completion_tx,
+            document_url: document_url.clone(),
+            storage_key: storage_key.clone(),
+            subscription,
+        };
+        if let Some(registration) =
+            matching_registration_locked(&state, &document_url, &storage_key)
+            && registration.active_version_id.is_some()
+        {
+            let snapshot = service_worker_registration_snapshot(&state, registration);
+            job.publish_locked(&mut state, snapshot);
+            return;
         }
-        true
+        state.pending_ready_jobs.push(job);
+        drop(state);
+        self.enqueue_registration_lookup(RegistrationLookup::Ready {
+            document_url,
+            storage_key,
+        });
     }
 
     #[cfg(test)]
@@ -119,49 +173,128 @@ impl ServiceWorkerRuntimeService {
     ) {
         let current_url =
             service_worker_current_url_for_creation_url(client_url.unwrap_or(document_url));
-        let matching = client_url.is_some();
-        let storage_key = storage_key.to_owned();
-        let observer = observer.clone();
-        let service = self.clone();
-        let lookup = move || {
-            let mut state = service.inner.state.lock();
-            service.restore_stored_registrations_in_context(
-                &mut state,
-                &current_url,
-                &storage_key,
-                matching.then_some(&current_url),
-            );
-            let result = if matching {
-                let snapshot =
-                    matching_registration_snapshot_locked(&state, &current_url, &storage_key);
-                ServiceWorkerRegistrationResult::Matching(
-                    snapshot.map(|snapshot| {
-                        state.export_registration(Arc::new(snapshot), Some(&observer))
-                    }),
-                )
-            } else {
-                let snapshots = registration_snapshots_for_storage_key_locked(&state, &storage_key);
-                ServiceWorkerRegistrationResult::All(
-                    snapshots
-                        .into_iter()
-                        .map(|snapshot| {
-                            state.export_registration(Arc::new(snapshot), Some(&observer))
-                        })
-                        .collect(),
-                )
-            };
-            let _ = completion_tx.send_service_worker_registration(
-                ServiceWorkerRegistrationCompletion {
-                    request_id,
-                    document_owner,
-                    result,
-                },
-            );
+        self.enqueue_registration_lookup(RegistrationLookup::Window {
+            url: current_url,
+            storage_key: storage_key.to_owned(),
+            matching: client_url.is_some(),
+            observer: observer.clone(),
+            request_id,
+            document_owner,
+            completion_tx,
+        });
+    }
+
+    pub(super) fn enqueue_registration_lookup(&self, lookup: RegistrationLookup) {
+        let removals = self.inner.state.lock().registration_removals;
+        let weak = self.downgrade();
+        let complete = move |lookup, result| {
+            if let Some(service) = weak.upgrade() {
+                service.enqueue_service_lane_completion(
+                    ServiceWorkerRuntimeCompletion::registrations_loaded(
+                        weak, lookup, removals, result,
+                    ),
+                );
+                service.signal_service_lane_wake();
+            }
         };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            drop(runtime.spawn_blocking(lookup));
-        } else {
-            lookup();
+        let success = complete.clone();
+        let pending = lookup.clone();
+        if let Err(error) = self
+            .inner
+            .resource_store
+            .enqueue_registration_lookup(lookup.query(), move |result| success(pending, result))
+        {
+            complete(lookup, Err(error));
+        }
+    }
+
+    pub(in crate::service_worker_runtime) fn finish_registration_lookup(
+        &self,
+        lookup: RegistrationLookup,
+        removals: u64,
+        result: anyhow::Result<Vec<ServiceWorkerStoredRegistration>>,
+    ) {
+        let mut state = self.inner.state.lock();
+        if state.registration_removals != removals
+            && result.as_ref().is_ok_and(|rows| !rows.is_empty())
+        {
+            drop(state);
+            self.enqueue_registration_lookup(lookup);
+            return;
+        }
+        let progress = match lookup {
+            RegistrationLookup::Register(key) => {
+                self.finish_registration_lookup_for_job_locked(&mut state, key, result)
+            }
+            RegistrationLookup::Ready {
+                document_url,
+                storage_key,
+            } => {
+                if !state
+                    .pending_ready_jobs
+                    .iter()
+                    .any(|job| job.document_url == document_url && job.storage_key == storage_key)
+                {
+                    return;
+                }
+                self.restore_registration_rows_locked(
+                    &mut state,
+                    &document_url,
+                    client_registration_rows(result),
+                );
+                let Some(registration) =
+                    matching_registration_locked(&state, &document_url, &storage_key)
+                else {
+                    return;
+                };
+                let id = registration.id;
+                self.activation_progress_for_registration_if_ready_locked(&mut state, id)
+            }
+            RegistrationLookup::Window {
+                url: current_url,
+                storage_key,
+                matching,
+                observer,
+                request_id,
+                document_owner,
+                completion_tx,
+            } => {
+                self.restore_registration_rows_locked(
+                    &mut state,
+                    &current_url,
+                    client_registration_rows(result),
+                );
+                let result = if matching {
+                    let snapshot =
+                        matching_registration_snapshot_locked(&state, &current_url, &storage_key);
+                    ServiceWorkerRegistrationResult::Matching(snapshot.map(|snapshot| {
+                        state.export_registration(Arc::new(snapshot), Some(&observer))
+                    }))
+                } else {
+                    let snapshots =
+                        registration_snapshots_for_storage_key_locked(&state, &storage_key);
+                    ServiceWorkerRegistrationResult::All(
+                        snapshots
+                            .into_iter()
+                            .map(|snapshot| {
+                                state.export_registration(Arc::new(snapshot), Some(&observer))
+                            })
+                            .collect(),
+                    )
+                };
+                let _ = completion_tx.send_service_worker_registration(
+                    ServiceWorkerRegistrationCompletion {
+                        request_id,
+                        document_owner,
+                        result,
+                    },
+                );
+                Vec::new()
+            }
+        };
+        drop(state);
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
         }
     }
 
@@ -386,6 +519,15 @@ impl ServiceWorkerRuntimeService {
         }?;
         self.matching_controller_for_client_fetch(client_id, request_url)
     }
+}
+
+fn client_registration_rows(
+    result: anyhow::Result<Vec<ServiceWorkerStoredRegistration>>,
+) -> Vec<ServiceWorkerStoredRegistration> {
+    result.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not restore Service Worker registrations");
+        Vec::new()
+    })
 }
 
 fn matching_registration_snapshot_locked(

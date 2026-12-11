@@ -184,7 +184,7 @@ impl ServiceWorkerRuntimeService {
         if let Some(version_id) =
             assign_controller_for_new_client_locked(&mut state, client_id, registration_id)
         {
-            publish_initial_window_controller_locked(&mut state, client_id, Some(version_id));
+            publish_initial_controller_locked(&mut state, client_id, Some(version_id));
         }
         Some(controller)
     }
@@ -205,11 +205,6 @@ impl ServiceWorkerRuntimeService {
         let current_script_url = service_worker_current_url_for_creation_url(&script_url);
         {
             let mut state = self.inner.state.lock();
-            self.restore_stored_registrations_for_document_url_locked(
-                &mut state,
-                &current_script_url,
-                &storage_key,
-            );
             state.live_clients.insert(
                 client_id,
                 ServiceWorkerClient {
@@ -258,22 +253,17 @@ impl ServiceWorkerRuntimeService {
         let current_script_url = service_worker_current_url_for_creation_url(&script_url);
         {
             let mut state = self.inner.state.lock();
-            self.restore_stored_registrations_for_document_url_locked(
-                &mut state,
-                &current_script_url,
-                &storage_key,
-            );
             state.live_clients.insert(
                 client_id,
                 ServiceWorkerClient {
                     id: client_id,
                     exposed_id: service_worker_exposed_client_id(client_id),
                     creation_url: script_url,
-                    document_url: current_script_url.clone(),
+                    document_url: current_script_url,
                     client_type,
                     frame_type: ServiceWorkerClientFrameType::None,
                     visibility_state: ServiceWorkerClientVisibilityState::Hidden,
-                    storage_key: storage_key.clone(),
+                    storage_key,
                     secure_context,
                     execution_ready: false,
                     discarded_or_frozen: false,
@@ -283,17 +273,53 @@ impl ServiceWorkerRuntimeService {
                     focused: false,
                 },
             );
-            if secure_context
-                && let Some(registration_id) =
-                    matching_registration_locked(&state, &current_script_url, &storage_key)
-                        .map(|registration| registration.id)
-                && let Some(version_id) =
-                    assign_controller_for_new_client_locked(&mut state, client_id, registration_id)
-            {
-                state.record_target_version_updated(version_id);
-            }
         }
         client_id
+    }
+
+    /// The constructor only records the reservation. Dedicated and shared
+    /// workers both prepare their controller during the asynchronous fetch.
+    pub(super) async fn prepare_reserved_worker_controller(
+        &self,
+        client_id: ServiceWorkerClientId,
+        script_url: &Url,
+    ) {
+        let storage_key = {
+            let state = self.inner.state.lock();
+            let Some(client) = state.live_clients.get(&client_id) else {
+                return;
+            };
+            if !client.secure_context
+                || !matches!(client.endpoint, ServiceWorkerClientEndpoint::PendingWorker)
+            {
+                return;
+            }
+            client.storage_key.clone()
+        };
+        self.prepare_client_registrations(script_url, &storage_key, None)
+            .await;
+        let progress = {
+            let mut state = self.inner.state.lock();
+            if !state.live_clients.get(&client_id).is_some_and(|client| {
+                matches!(client.endpoint, ServiceWorkerClientEndpoint::PendingWorker)
+                    && client.document_url == *script_url
+            }) {
+                return;
+            }
+            select_initial_controller_locked(
+                self,
+                &mut state,
+                client_id,
+                script_url,
+                &storage_key,
+                false,
+            )
+        };
+        for step in progress {
+            self.run_lifecycle_progress(step);
+        }
+        self.controller_for_reserved_navigation(client_id, script_url)
+            .await;
     }
 
     pub(crate) fn register_reserved_worker_client_inheriting_controller_from_client(
@@ -316,11 +342,6 @@ impl ServiceWorkerRuntimeService {
             .live_clients
             .get(&parent_client_id)
             .map(|client| client.document_url.clone())?;
-        self.restore_stored_registrations_for_document_url_locked(
-            &mut state,
-            &parent_document_url,
-            &storage_key,
-        );
         let inherited_registration_id = secure_context
             .then(|| {
                 state
@@ -418,13 +439,8 @@ impl ServiceWorkerRuntimeService {
             if state.live_clients.contains_key(&client_id) {
                 return false;
             }
-            if self.inner.resource_store.is_open() {
-                self.restore_stored_registrations_for_document_url_locked(
-                    &mut state,
-                    &current_document_url,
-                    &storage_key,
-                );
-            }
+            // Navigation has already prepared the controller candidates.
+            // Merely attaching a Window (including about:blank) never opens storage.
             state.live_clients.insert(
                 client_id,
                 ServiceWorkerClient {
@@ -445,7 +461,7 @@ impl ServiceWorkerRuntimeService {
                     focused: false,
                 },
             );
-            select_initial_window_controller_locked(
+            select_initial_controller_locked(
                 self,
                 &mut state,
                 client_id,
@@ -616,12 +632,7 @@ impl ServiceWorkerRuntimeService {
                     client.endpoint = ServiceWorkerClientEndpoint::Page(completion_tx);
                 }
             }
-            self.restore_stored_registrations_for_document_url_locked(
-                &mut state,
-                &current_document_url,
-                &storage_key,
-            );
-            let mut progress = select_initial_window_controller_locked(
+            let mut progress = select_initial_controller_locked(
                 self,
                 &mut state,
                 client_id,
@@ -783,7 +794,7 @@ fn registration_for_reserved_navigation_locked<'a>(
             client.endpoint,
             ServiceWorkerClientEndpoint::ReservedPage {
                 bypass_service_worker: false
-            }
+            } | ServiceWorkerClientEndpoint::PendingWorker
         )
     {
         return None;
@@ -791,7 +802,7 @@ fn registration_for_reserved_navigation_locked<'a>(
     matching_registration_locked(state, document_url, &client.storage_key)
 }
 
-fn select_initial_window_controller_locked(
+fn select_initial_controller_locked(
     service: &ServiceWorkerRuntimeService,
     state: &mut ServiceWorkerRuntimeState,
     client_id: ServiceWorkerClientId,
@@ -812,11 +823,11 @@ fn select_initial_window_controller_locked(
     } else {
         (Vec::new(), None)
     };
-    publish_initial_window_controller_locked(state, client_id, version_id);
+    publish_initial_controller_locked(state, client_id, version_id);
     progress
 }
 
-fn publish_initial_window_controller_locked(
+fn publish_initial_controller_locked(
     state: &mut ServiceWorkerRuntimeState,
     client_id: ServiceWorkerClientId,
     version_id: Option<ServiceWorkerVersionId>,

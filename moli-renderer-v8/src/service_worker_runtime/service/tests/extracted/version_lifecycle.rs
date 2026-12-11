@@ -1629,6 +1629,28 @@ fn pending_ready_job_waits_for_target_registration_activation() {
     let root_scope_url = url("https://example.test/app/");
     let admin_scope_url = url("https://example.test/app/admin/");
     let document_url = url("https://example.test/app/admin/page.html");
+    // Both clients subscribe before either matching scope exists. Only the
+    // surviving client should observe the eventual, most-specific activation.
+    let mut retired = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
+    let client = service.register_client(document_url.clone(), 2, retired.sender());
+    service.watch_ready_registration_with_storage_key(
+        document_url.clone(),
+        ServiceWorkerRegistrationKey::first_party_storage_key_for_url(&document_url),
+        client,
+        request_id_for_test(91),
+        crate::native_bridge::WindowDocumentOwner::for_test(2),
+        retired.sender(),
+    );
+    let mut ready_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
+    service.watch_ready_registration(
+        document_url,
+        request_id_for_test(91),
+        1,
+        ready_queue.sender(),
+    );
+    assert!(!ready_queue.has_ready_task());
+
+    service.unregister_client(client);
     insert_inactive_registration(
         &service,
         root_registration_id,
@@ -1643,15 +1665,6 @@ fn pending_ready_job_waits_for_target_registration_activation() {
         url("https://example.test/app/admin/sw.js"),
         admin_scope_url.clone(),
     );
-
-    let mut ready_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
-    assert!(service.watch_ready_registration(
-        document_url,
-        request_id_for_test(91),
-        1,
-        ready_queue.sender(),
-    ));
-    assert!(!ready_queue.has_ready_task());
 
     {
         let mut state = service.inner.state.lock();
@@ -1705,6 +1718,10 @@ fn pending_ready_job_waits_for_target_registration_activation() {
         result: Ok(()),
     });
 
+    assert!(
+        !retired.has_ready_task(),
+        "retired clients must not receive ready"
+    );
     let completion = match ready_queue.pop_internal() {
         Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Ready(completion)) => {
             completion

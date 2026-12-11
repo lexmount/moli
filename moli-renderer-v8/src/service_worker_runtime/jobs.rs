@@ -535,31 +535,24 @@ pub(super) struct ServiceWorkerJobCoordinator {
 }
 
 impl ServiceWorkerJobCoordinator {
-    /// Park the scope's front job on the shared store open. The existing
-    /// queue still owns all jobs, including unregisters accepted afterward.
+    /// One storage request per scope. The scope queue owns the front
+    /// register job and any subsequent register/unregister jobs throughout.
     pub(super) fn enqueue_register_waiting_for_store(
         &mut self,
         key: ServiceWorkerRegistrationKey,
         job: ServiceWorkerQueuedRegisterJob,
     ) -> bool {
-        let start_open = self.scopes_waiting_for_store.is_empty();
-        self.scopes_waiting_for_store.insert(key.clone());
+        let first = self.scopes_waiting_for_store.insert(key.clone());
         self.enqueue_register(key, job);
-        start_open
+        first
     }
 
     pub(super) fn scope_waiting_for_store(&self, key: &ServiceWorkerRegistrationKey) -> bool {
         self.scopes_waiting_for_store.contains(key)
     }
 
-    pub(super) fn waiting_for_store(&self) -> bool {
-        !self.scopes_waiting_for_store.is_empty()
-    }
-
-    pub(super) fn take_scopes_waiting_for_store(
-        &mut self,
-    ) -> HashSet<ServiceWorkerRegistrationKey> {
-        std::mem::take(&mut self.scopes_waiting_for_store)
+    pub(super) fn finish_scope_lookup(&mut self, key: &ServiceWorkerRegistrationKey) -> bool {
+        self.scopes_waiting_for_store.remove(key)
     }
 
     pub(super) fn enqueue_register(

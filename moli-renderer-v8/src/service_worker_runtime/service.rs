@@ -163,10 +163,10 @@ use std::time::Duration;
 
 #[cfg(test)]
 use super::functional_events::ServiceWorkerTagDispatchState;
-#[cfg(test)]
-use super::resource_store::ServiceWorkerStoredRegistration;
+use super::resource_store::{ServiceWorkerStoredRegistration, StoredRegistrationLookup};
 #[cfg(test)]
 use crate::types::AsyncSubresourceNetworkContext;
+pub(super) use registration_lookup::RegistrationLookup;
 
 const SERVICE_WORKER_DEFAULT_IDLE_DELAY_MS: u64 = 30_000;
 const SERVICE_WORKER_JOB_ABORTED_ERROR: &str = "service worker job was aborted";

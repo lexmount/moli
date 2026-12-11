@@ -4,10 +4,7 @@ use std::{
 };
 
 use super::*;
-use crate::service_worker_runtime::resource_store::{
-    InstalledScript, InstalledScriptLookup, ServiceWorkerStoredRegistration,
-    StoredRegistrationLookup,
-};
+use crate::service_worker_runtime::resource_store::{InstalledScript, InstalledScriptLookup};
 
 fn service_worker_update_check_now_ms() -> u64 {
     let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) else {
@@ -31,6 +28,43 @@ pub(super) fn bump_registration_last_update_check_time_locked(
 }
 
 impl ServiceWorkerRuntimeService {
+    /// The first lookup can precede construction of the runtime itself. In
+    /// that case no registration had been removed when the query started.
+    pub(crate) async fn prepare_client_registrations(
+        &self,
+        url: &Url,
+        storage_key: &str,
+        initial: Option<Vec<ServiceWorkerStoredRegistration>>,
+    ) {
+        let mut initial = initial;
+        loop {
+            let (removals, rows) = if let Some(rows) = initial.take() {
+                (0, rows)
+            } else {
+                let removals = self.inner.state.lock().registration_removals;
+                let rows = match self
+                    .inner
+                    .resource_store
+                    .registrations_for_url(storage_key, url)
+                    .await
+                {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not restore Service Worker registrations");
+                        return;
+                    }
+                };
+                (removals, rows)
+            };
+            let mut state = self.inner.state.lock();
+            if rows.is_empty() || state.registration_removals == removals {
+                self.restore_registration_rows_locked(&mut state, url, rows);
+                return;
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn restore_stored_registration_for_queued_job_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
@@ -45,6 +79,7 @@ impl ServiceWorkerRuntimeService {
         self.restore_stored_registration_locked(state, stored, launch_config)
     }
 
+    #[cfg(test)]
     pub(super) fn restore_stored_registrations_for_document_url_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
@@ -59,6 +94,7 @@ impl ServiceWorkerRuntimeService {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn restore_stored_registrations_in_context(
         &self,
         state: &mut ServiceWorkerRuntimeState,
@@ -95,6 +131,18 @@ impl ServiceWorkerRuntimeService {
         lookup: StoredRegistrationLookup<'_>,
     ) -> Vec<ServiceWorkerRegistrationId> {
         let stored = self.inner.resource_store.load_registrations(lookup);
+        self.restore_registration_rows_locked(state, document_url, stored)
+    }
+
+    pub(super) fn restore_registration_rows_locked(
+        &self,
+        state: &mut ServiceWorkerRuntimeState,
+        document_url: &Url,
+        stored: Vec<ServiceWorkerStoredRegistration>,
+    ) -> Vec<ServiceWorkerRegistrationId> {
+        if stored.is_empty() {
+            return Vec::new();
+        }
         let mut registrations = BTreeMap::<_, Vec<_>>::new();
         for version in stored {
             registrations
@@ -107,12 +155,14 @@ impl ServiceWorkerRuntimeService {
             self.inner.restored_worker_context_runtime.clone(),
             self.inner.browser_resource_runtime.clone(),
         );
-        registrations
+        let ids = registrations
             .into_values()
             .filter_map(|stored| {
                 self.restore_stored_registration_locked(state, stored, launch_config.clone())
             })
-            .collect()
+            .collect();
+        state.publish_ready_registrations();
+        ids
     }
 
     fn installed_script_lookup(
@@ -177,7 +227,7 @@ impl ServiceWorkerRuntimeService {
             .map_err(|error| error.to_string())
     }
 
-    fn restore_stored_registration_locked(
+    pub(super) fn restore_stored_registration_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
         stored_versions: Vec<ServiceWorkerStoredRegistration>,

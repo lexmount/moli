@@ -989,7 +989,7 @@ impl PageScriptHost {
                         return;
                     }
                     client = fetch.browser_context_runtime.reserve_service_worker_navigation_client(
-                        &url, ServiceWorkerClientFrameType::Nested, false,
+                        &url, ServiceWorkerClientFrameType::Nested, fetch.resource_loader.request_client().bypass_service_worker(),
                     ) => client,
                 };
                 fetch.complete_hop(result);
@@ -1186,7 +1186,7 @@ impl ChildDocumentFetch {
                             .reserve_service_worker_navigation_client(
                                 &request.url,
                                 ServiceWorkerClientFrameType::Nested,
-                                false,
+                                loader.request_client().bypass_service_worker(),
                             )
                             .await;
                     }

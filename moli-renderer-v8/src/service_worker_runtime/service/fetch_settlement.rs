@@ -196,6 +196,14 @@ impl ServiceWorkerRuntimeService {
         if !matches!(request.url.scheme(), "http" | "https") {
             return Ok(None);
         }
+        if request_client.bypass_service_worker() {
+            return Ok(None);
+        }
+        tokio::select! {
+            biased;
+            () = cancel_handle.cancelled() => return Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned()),
+            () = self.prepare_reserved_worker_controller(client_id, &request.url) => {}
+        }
         if self
             .matching_controller_for_client_fetch(client_id, &request.url)
             .is_none()
