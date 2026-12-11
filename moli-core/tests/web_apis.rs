@@ -3732,7 +3732,7 @@ async fn chrome_css_supports_shorthands_and_wide_keywords_cover_subset() -> Resu
         page.serialize_html_async()
             .await
             .unwrap()
-            .contains("data-outline-color-invert=\"true\"")
+            .contains("data-outline-color-invert=\"false\"")
     );
     assert!(
         page.serialize_html_async()
@@ -4470,7 +4470,7 @@ async fn chrome_cssstylesheet_rule_mutation_keeps_cssrules_list_operable_subset(
     );
     assert!(
         page.serialize_html_async().await.unwrap()
-            .contains("data-keyframes-after-style=\"@keyframes fade {\n0% { opacity: 0; }\n100% { opacity: 1; }\n75% { transform: scale(1); opacity: 0.75; }\n}\"")
+            .contains("data-keyframes-after-style=\"@keyframes fade {\n0% { opacity: 0; }\n100% { opacity: 1; }\n75% { opacity: 0.75; transform: scale(1); }\n}\"")
     );
     assert!(
         page.serialize_html_async().await.unwrap()

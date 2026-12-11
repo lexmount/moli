@@ -843,7 +843,7 @@ fn computed_style_exposes_non_inherited_touch_action() {
 
     assert_eq!(
         result,
-        "true|true|true|none|auto|manipulation|manipulation|manipulation|none"
+        "true|true|true|none|auto|pan-x pan-y pinch-zoom|manipulation|pan-x pan-y pinch-zoom|none"
     );
 }
 

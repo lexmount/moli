@@ -178,18 +178,28 @@ fn serialize_used_grid_track_list(
 pub(super) fn computed_axis_position_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    property_prefix: &str,
-    context: StyleComputationContext,
+    property: &str,
+    resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
-    let axis_value = |property| {
-        normalized_stylo_computed_style_value(runtime, handle, property, context)
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| computed_style_default_value(runtime, handle, property))
+    use style::properties::LonghandId;
+
+    let axes = match property {
+        "background-position" => [
+            LonghandId::BackgroundPositionX,
+            LonghandId::BackgroundPositionY,
+        ],
+        "mask-position" => [LonghandId::MaskPositionX, LonghandId::MaskPositionY],
+        _ => return None,
     };
-    let horizontal_property = format!("{property_prefix}position-x");
-    let vertical_property = format!("{property_prefix}position-y");
-    let horizontal = axis_value(&horizontal_property);
-    let vertical = axis_value(&vertical_property);
+    let [horizontal, vertical] = axes.map(|axis| {
+        let property = axis.cssom_name();
+        let value = resolution.raw_property(runtime, handle, property);
+        if value.is_empty() {
+            computed_style_default_value(runtime, handle, property)
+        } else {
+            value
+        }
+    });
     let horizontal_layers =
         top_level_comma_separated_component_values(&horizontal).unwrap_or_else(|| vec![horizontal]);
     let vertical_layers =

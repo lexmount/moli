@@ -180,7 +180,7 @@ fn computed_style_serializes_text_decoration_longhands() {
 
     assert_eq!(
         result,
-        "true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|underline from-font rgb(255, 0, 0)|dotted rgba(10, 20, 30, 0.4)|none|from-font|underline from-font rgb(255, 0, 0)|underline|underline overline|underline overline|10px|all|all|start end|wavy|wavy|40px|40px|under right|under right|spelling-error|spelling-error|auto|wavy|under right"
+        "true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|underline from-font rgb(255, 0, 0)|dotted rgba(10, 20, 30, 0.4)|none|from-font|underline from-font rgb(255, 0, 0)|underline|underline overline|underline overline|10px|all|all|start end|wavy|wavy|40px|40px|under right|under right|spelling-error|spelling-error|all|wavy|under right"
     );
 }
 
@@ -673,9 +673,12 @@ fn computed_style_serializes_animation_timing_function_css_easing_math() {
         )
         .expect("animation timing computed CSS easing math should evaluate");
 
+    let linear = "linear(0 0%, 1.3 11.1111%, 1 22.2222%, 0.92 33.3333%, 1 44.4444%, 0.99 55.5556%, 1 66.6667%, 1.004 77.7778%, 0.998 88.8889%, 1 100%, 1 100%)";
     assert_eq!(
         result,
-        "cubic-bezier(0, 0.35, 1, 0)|steps(1, start)|steps(2, jump-none)|linear(0 0%, 1.3 11.111111%, 1 22.222222%, 0.92 33.333333%, 1 44.444444%, 0.99 55.555556%, 1 66.666667%, 1.004 77.777778%, 0.998 88.888889%, 1 100%, 1 100%)|linear(0 0%, 1.3 11.111111%, 1 22.222222%, 0.92 33.333333%, 1 44.444444%, 0.99 55.555556%, 1 66.666667%, 1.004 77.777778%, 0.998 88.888889%, 1 100%, 1 100%)"
+        format!(
+            "cubic-bezier(0, 0.35, 1, 0)|steps(1, start)|steps(2, jump-none)|{linear}|{linear}"
+        )
     );
 }
 

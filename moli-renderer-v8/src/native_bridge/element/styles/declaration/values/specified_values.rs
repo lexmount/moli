@@ -459,15 +459,6 @@ fn transform_translate_x_px(value: &str) -> Option<f64> {
     moli_css_parse::parse_px_length(raw, moli_css_parse::UnitlessLength::ZeroOnly)
 }
 
-fn stylo_computed_style_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    context: StyleComputationContext,
-) -> Option<String> {
-    ComputedStyleRead::new_with_context(runtime, handle, context).raw_primary_property(property)
-}
-
 fn stylo_computed_pseudo_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -478,16 +469,6 @@ fn stylo_computed_pseudo_style_value(
     let read = ComputedStyleRead::new_with_context(runtime, handle, context);
     let value = read.raw_pseudo_property(pseudo_element, property);
     (!value.is_empty()).then_some(value)
-}
-
-pub(super) fn normalized_stylo_computed_style_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    context: StyleComputationContext,
-) -> Option<String> {
-    let value = stylo_computed_style_value(runtime, handle, property, context)?;
-    normalize_stylo_computed_style_value(runtime, handle, property, &value, context)
 }
 
 pub(super) fn normalized_stylo_computed_style_value_with_inputs(
@@ -869,8 +850,8 @@ pub(in crate::native_bridge::element::styles::declaration) fn computed_style_def
         "background-image" => "none".to_owned(),
         "background-position-x"
         | "background-position-y"
-        | "mask-position-x"
-        | "mask-position-y" => "0%".to_owned(),
+        | "-webkit-mask-position-x"
+        | "-webkit-mask-position-y" => "0%".to_owned(),
         "background" => "none".to_owned(),
         "alignment-baseline" => "baseline".to_owned(),
         "baseline-source" => "auto".to_owned(),

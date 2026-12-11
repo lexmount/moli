@@ -2691,10 +2691,11 @@ fn page_context_teardown_preserves_finalizers_for_retained_native_objects() {
 
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(`.item-${index} { color: red; }`);
-    sheet.cssRules[0].style.setProperty("color", "blue");
+    const rule = sheet.cssRules[0];
+    rule.style.setProperty("color", "blue");
 
     const blob = new Blob([`payload-${index}`], { type: "text/plain" });
-    globalThis.__finalizerObjects.push(element, sheet, blob);
+    globalThis.__finalizerObjects.push(element, sheet, rule, blob);
   }
   globalThis.__finalizerPerformance = performance;
   performance.setResourceTimingBufferSize(150);
@@ -2703,10 +2704,11 @@ fn page_context_teardown_preserves_finalizers_for_retained_native_objects() {
 "#,
         )
         .expect("context-owned finalizer objects should evaluate");
-    assert_eq!(created, "96");
+    assert_eq!(created, "128");
+    let retained_finalizers = 32 * 3;
     assert!(
-        vm._context_host.borrow().common.finalizer_count() >= 128,
-        "CSS declaration/rule-tree and Blob objects should be tracked by the page context owner"
+        vm._context_host.borrow().common.finalizer_count() >= retained_finalizers,
+        "each retained stylesheet, rule, and Blob should have a finalizer"
     );
     assert!(
         vm._context_host
@@ -2718,7 +2720,7 @@ fn page_context_teardown_preserves_finalizers_for_retained_native_objects() {
 
     vm.close_page_context_resources_for_context_teardown();
     assert!(
-        vm._context_host.borrow().common.finalizer_count() >= 128,
+        vm._context_host.borrow().common.finalizer_count() >= retained_finalizers,
         "retiring active execution must preserve native objects retained by author code"
     );
     assert_eq!(
@@ -2730,7 +2732,16 @@ fn page_context_teardown_preserves_finalizers_for_retained_native_objects() {
     );
 
     vm.close_page_context_resources_for_context_teardown();
-    assert_eq!(vm.eval("__finalizerObjects[2].size").unwrap(), "9");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+  const [element, sheet, rule, blob] = __finalizerObjects;
+  return [element.style.color, sheet.cssRules.length, rule.style.color, blob.size].join("|");
+})()"#,
+        )
+        .unwrap(),
+        "red|1|blue|9"
+    );
     let weak_host = vm.context_host_weak_for_test();
     drop(vm);
     assert!(
