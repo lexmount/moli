@@ -35,7 +35,7 @@ pub(crate) use working_sets::{
 
 use std::{
     cell::{OnceCell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -77,6 +77,7 @@ pub(crate) struct LayoutPassFeedback<'a> {
 #[derive(Default)]
 pub(crate) struct ScreenLayoutFeedback {
     pub(crate) documents: HashMap<DomHandle, Option<ScreenStyleCoverage>>,
+    pub(crate) display_suppressed: HashMap<DomHandle, HashSet<DomHandle>>,
     #[cfg(test)]
     pub(crate) working_set_metrics: HashMap<DomHandle, NativeLayoutWorkingSetMetrics>,
 }
@@ -237,10 +238,15 @@ fn build_document_layout_pass<'host>(
     );
     let required_svg_roots = OnceCell::new();
     let collect_screen_styles = feedback.screen.is_some();
-    let finish = |measured,
+    let finish = |measured: moli_layout::MeasuredLayoutPass<DomHandle>,
                   services: &mut DocumentLayoutServices,
                   feedback: &mut LayoutPassFeedback<'host>| {
-        finish_layout_with_svg_sources(
+        let suppressed = collect_screen_styles.then(|| {
+            measured
+                .display_suppressed_sources()
+                .collect::<HashSet<_>>()
+        });
+        let pass = finish_layout_with_svg_sources(
             measured,
             &source,
             services,
@@ -261,7 +267,16 @@ fn build_document_layout_pass<'host>(
                 }
             },
             inputs == LayoutInputRetention::Frozen || collect_screen_styles,
-        )
+        )?;
+        if let (Some(mut suppressed), Some(screen)) = (suppressed, feedback.screen.as_mut()) {
+            if pass.tree.has_svg_viewports() {
+                suppressed.retain(|&root| {
+                    !screen_styles::subtree_may_supply_svg(runtime.dom_host(), root)
+                });
+            }
+            screen.display_suppressed.insert(document, suppressed);
+        }
+        Ok(pass)
     };
     let result = if let Some(measured) = measured {
         let measured = measured.with_publication_request(request)?;

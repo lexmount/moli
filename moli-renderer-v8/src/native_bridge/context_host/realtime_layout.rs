@@ -320,6 +320,10 @@ impl PageScriptHost {
                     self.style_engine.publish_screen_styles(document, coverage);
                 }
             }
+            for (document, suppressed) in feedback.display_suppressed {
+                self.style_engine
+                    .publish_screen_suppression(document, suppressed);
+            }
             let retain_main = layout.has_reusable_layout();
             // A child publication may refresh the main tree's scroll
             // projection while its retained world still has pending changes.

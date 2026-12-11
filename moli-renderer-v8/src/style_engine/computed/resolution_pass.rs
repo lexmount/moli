@@ -295,6 +295,24 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         )
     }
 
+    pub(crate) fn screen_subtree_stays_suppressed(&self, handle: DomHandle) -> bool {
+        self.context
+            .world
+            .document_state
+            .screen_suppresses_subtree(handle)
+            && self
+                .context
+                .adapter
+                .element(self.host, handle)
+                .is_some_and(|element| {
+                    element.borrow_data().is_some_and(|data| {
+                        data.styles
+                            .get_primary()
+                            .is_some_and(|style| style.clone_display().is_none())
+                    })
+                })
+    }
+
     pub(crate) fn may_inherit_reset_style(&self, handle: DomHandle) -> bool {
         self.context
             .adapter
