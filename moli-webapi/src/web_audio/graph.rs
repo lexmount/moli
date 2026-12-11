@@ -453,7 +453,8 @@ pub fn render_offline<'s>(
         });
     }
     let mut graph = Vec::new();
-    let mut remaining_curve_samples = dsp::MAX_PCM_BYTES / size_of::<f32>();
+    let mut remaining_snapshot_samples = dsp::MAX_PCM_BYTES / size_of::<f32>();
+    let mut periodic_waves = HashMap::new();
     while let Some(&node) = objects_by_id.get(graph.len()) {
         let is_destination = node == destination;
         let inputs = input_nodes(scope, node)
@@ -473,7 +474,7 @@ pub fn render_offline<'s>(
                 dsp::Processor::Destination
             } else if web_api_interfaces::WaveShaperNode::is_instance(scope, node) {
                 let Ok(shaper) =
-                    wave_shaper::render_shaper(scope, node, &mut remaining_curve_samples)
+                    wave_shaper::render_shaper(scope, node, &mut remaining_snapshot_samples)
                 else {
                     throw_dom_exception(
                         scope,
@@ -497,7 +498,7 @@ pub fn render_offline<'s>(
                         schedule,
                         frames.processing_frames(),
                         rate,
-                        &mut remaining_curve_samples,
+                        &mut remaining_snapshot_samples,
                     ) else {
                         throw_dom_exception(
                             scope,
@@ -510,6 +511,33 @@ pub fn render_offline<'s>(
                     dsp::Processor::BufferSource(Box::new(source))
                 } else {
                     dsp::Processor::Silent
+                }
+            } else if web_api_interfaces::OscillatorNode::is_instance(scope, node) {
+                let start = web_audio_number_slot(scope, node, START_TIME).unwrap_or(f64::INFINITY);
+                let stop = web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
+                if dsp::first_frame(start, rate)
+                    >= dsp::first_frame(stop, rate).min(frames.processing_frames())
+                {
+                    dsp::Processor::Silent
+                } else {
+                    let Ok(oscillator) = oscillator::render_oscillator(
+                        scope,
+                        node,
+                        start,
+                        stop,
+                        rate,
+                        &mut periodic_waves,
+                        &mut remaining_snapshot_samples,
+                    ) else {
+                        throw_dom_exception(
+                            scope,
+                            "NotSupportedError",
+                            9,
+                            "The requested offline audio render is too large.",
+                        );
+                        return None;
+                    };
+                    dsp::Processor::Oscillator(Box::new(oscillator))
                 }
             } else {
                 processor(scope, node, frames.processing_frames(), rate)
@@ -634,13 +662,7 @@ fn processor<'s>(
                 generates_signal: true,
             };
         }
-        return if web_api_interfaces::OscillatorNode::is_instance(scope, node) {
-            dsp::Processor::Oscillator(Box::new(oscillator::render_oscillator(
-                scope, node, start, stop, rate,
-            )))
-        } else {
-            dsp::Processor::Silent
-        };
+        return dsp::Processor::Silent;
     }
     if web_api_interfaces::GainNode::is_instance(scope, node) {
         let parameter = gain::gain_parameter(scope, node);

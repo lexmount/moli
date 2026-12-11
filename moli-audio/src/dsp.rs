@@ -20,7 +20,7 @@ pub use iir::{
     IirFilter, MAX_COEFFICIENTS as MAX_IIR_COEFFICIENTS,
     frequency_response as iir_frequency_response,
 };
-pub use oscillator::{Oscillator, Waveform};
+pub use oscillator::{Oscillator, PeriodicWave, Waveform};
 pub use panner::{DistanceModel, Panner, PannerSettings};
 pub use param::{AutomationEvent, AutomationKind, Param};
 pub use render::{
