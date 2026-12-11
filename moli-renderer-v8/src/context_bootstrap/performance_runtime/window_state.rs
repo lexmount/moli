@@ -69,15 +69,14 @@ fn bind_window_performance_seed_in_current_realm<'s>(
     navigation_type: &str,
     time_origin: f64,
 ) -> Result<()> {
+    // The native timing origin belongs to the committed Document. Policy and
+    // history refreshes of that Document keep its clock and buffered entries.
+    if clock::get(scope, window).is_some_and(|clock| clock.origin_epoch_millis() == time_origin) {
+        return Ok(());
+    }
     let cross_origin_isolated =
         super::super::window_accessors::window_cross_origin_isolated(scope, window)
             .unwrap_or_default();
-    let realm_clock = HighResolutionClock::new(time_origin, cross_origin_isolated);
-    if clock::get(scope, window) == Some(realm_clock)
-        && navigation_type_seed_value(scope, window).as_deref() == Some(navigation_type)
-    {
-        return Ok(());
-    }
     let navigation_type = v8_string(scope, navigation_type)
         .ok_or_else(|| anyhow!("failed to allocate Performance navigation type seed"))?;
     set_private_value(
@@ -86,7 +85,11 @@ fn bind_window_performance_seed_in_current_realm<'s>(
         WINDOW_PERFORMANCE_NAVIGATION_TYPE_SEED_SLOT,
         navigation_type.into(),
     );
-    clock::bind(scope, window, realm_clock);
+    clock::bind(
+        scope,
+        window,
+        HighResolutionClock::new(time_origin, cross_origin_isolated),
+    );
     clear_pending_window_performance_state(scope, window);
     rematerialize_window_lazy_surface_if_cached(scope, window, WindowLazySurface::Performance)?;
     Ok(())
@@ -140,13 +143,4 @@ fn navigation_type_seed<'s>(
             _ => "navigate".to_owned(),
         })
         .unwrap_or_else(|| "navigate".to_owned())
-}
-
-fn navigation_type_seed_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    window: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    get_private_value(scope, window, WINDOW_PERFORMANCE_NAVIGATION_TYPE_SEED_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
 }

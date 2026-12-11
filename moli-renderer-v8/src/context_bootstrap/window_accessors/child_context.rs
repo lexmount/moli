@@ -99,10 +99,15 @@ pub(in crate::context_bootstrap) fn window_cross_origin_isolated<'s>(
 ) -> Option<bool> {
     let host_ptr = window_host_ptr(scope, receiver)?;
     let host = unsafe { &*host_ptr };
-    Some(
-        window_child_context_handle(scope, receiver)
-            .and_then(|handle| host.child_browsing_context_policy_container_snapshot(handle))
-            .map(|policy| policy.cross_origin_isolated)
-            .unwrap_or_else(|| host.cross_origin_isolated()),
-    )
+    match window_child_context_handle(scope, receiver) {
+        Some(handle) => host
+            .frame_owner_current_child_snapshot(handle)
+            .map(|owner| {
+                owner
+                    .settings
+                    .document_policy_container
+                    .cross_origin_isolated
+            }),
+        None => Some(host.cross_origin_isolated()),
+    }
 }

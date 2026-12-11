@@ -2739,6 +2739,18 @@ fn initial_empty_same_origin_commit_reuses_local_window_exactly_once() {
         FrameDocumentLocalWindowTransition::ReplaceLocalWindow,
         "sandbox origin state must match across reuse"
     );
+    let mut isolated_policy = policy_container();
+    isolated_policy.cross_origin_isolated = true;
+    assert_eq!(
+        store.child_document_local_window_transition_for_commit(
+            child_handle,
+            Some(first_owner),
+            true,
+            &isolated_policy,
+        ),
+        FrameDocumentLocalWindowTransition::ReplaceLocalWindow,
+        "clock precision must remain fixed when an initial LocalWindow is reused"
+    );
     let same_origin_transition = store.child_document_local_window_transition_for_commit(
         child_handle,
         Some(first_owner),
