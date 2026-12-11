@@ -144,7 +144,7 @@ async fn retained_popup_storage_managers_use_bound_popup_owner() {
     // retained JS receiver. Reading through the opener's owner would report 0.
     {
         let store = vm.storage_bucket_store_for_test();
-        let service = store.lock().storage_service();
+        let service = store.storage_service();
         let key = moli_storage_key::MoliStorageKey::first_party_from_url(
             &url::Url::parse("https://popup-storage-owner-child.test").unwrap(),
             None,

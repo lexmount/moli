@@ -710,18 +710,11 @@ impl BrowserContext {
             self.storage_partition.indexed_db_manager(),
             &storage_key,
         )?;
-        let (bucket_identities, cache_storage_usage, storage_service) = {
-            let store = self.storage_partition.storage_bucket_store();
-            store.initialize().map_err(|error| error.to_string())?;
-            let store = store.lock();
-            (
-                store
-                    .bucket_identities_checked(&storage_key)
-                    .map_err(|error| error.to_string())?,
-                store.cache_usage_for_origin(&storage_key),
-                store.storage_service(),
-            )
-        };
+        let store = self.storage_partition.storage_bucket_store();
+        let (bucket_identities, cache_storage_usage) = store
+            .usage_for_origin(&storage_key)
+            .map_err(|error| error.to_string())?;
+        let storage_service = store.storage_service();
         // OPFS can use the implicit default bucket before any CacheStorage or
         // named-bucket metadata exists. Do not make its usage depend on that registry.
         let locator = moli_core::storage::StorageBucketLocator::default_bucket(storage_key);
@@ -1332,11 +1325,7 @@ impl BrowserContext {
 
         if options.storage_buckets {
             let store = self.storage_partition.storage_bucket_store();
-            store
-                .initialize()
-                .map_err(|error| format!("FailedToInitializeStorageBuckets: {error}"))?;
             let cleanups = store
-                .lock()
                 .clear_origin_areas(&serialized_origin)
                 .map_err(|error| format!("FailedToClearStorageBuckets: {error}"))?;
             self.complete_storage_bucket_deletions(cleanups)?;
@@ -1385,11 +1374,7 @@ impl BrowserContext {
 
         if options.storage_buckets {
             let store = self.storage_partition.storage_bucket_store();
-            store
-                .initialize()
-                .map_err(|error| format!("FailedToInitializeStorageBuckets: {error}"))?;
             let cleanups = store
-                .lock()
                 .clear_origin(&serialized_storage_key)
                 .map_err(|error| format!("FailedToClearStorageBuckets: {error}"))?;
             self.complete_storage_bucket_deletions(cleanups)?;
@@ -1459,9 +1444,7 @@ impl BrowserContext {
 
     #[cfg(test)]
     pub(crate) fn storage_bucket_store_for_test(&self) -> &SharedStorageBucketStore {
-        let store = self.storage_partition.storage_bucket_store();
-        store.initialize().expect("test storage bucket registry");
-        store
+        self.storage_partition.storage_bucket_store()
     }
 
     #[cfg(test)]

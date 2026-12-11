@@ -120,7 +120,6 @@ impl Fixture {
         let (entered, waiting) = mpsc::channel();
         let (release, resume) = mpsc::channel();
         self.store
-            .lock()
             .storage_service()
             .maintenance_queue
             .dispatch(
@@ -165,7 +164,7 @@ fn execute(client: &DatabaseClient, command: Command) -> CommandResult {
 fn deletion_waits_for_quota_without_blocking_sql_and_releases_results_after_delivery() {
     let fixture = Fixture::new();
     let client = fixture.database(&fixture.identity);
-    let storage = fixture.store.lock().storage_service();
+    let storage = fixture.store.storage_service();
     let locator = fixture.identity.locator();
     let key = StorageService::opfs_bucket_key(&locator).unwrap();
     let root = storage.ensure_opfs_root(&locator).unwrap();

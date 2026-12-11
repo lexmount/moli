@@ -144,10 +144,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // Queued maintenance also locks the store. Release it before waiting,
-        // including when an assertion unwinds with bucket creation pending.
-        let storage = self.store.lock().storage_service();
-        storage.drain_maintenance().unwrap();
+        self.store.storage_service().drain_maintenance().unwrap();
         self.manager.lock().shutdown_sqlite().unwrap();
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -171,7 +168,7 @@ impl Drop for Gate {
 #[test]
 fn bucket_creation_is_queued_before_identity_publication_and_leaves_sql_available() {
     let fixture = Fixture::new();
-    let storage = fixture.store.lock().storage_service();
+    let storage = fixture.store.storage_service();
     let (entered, waiting) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     let gate = Gate(Some(release));
@@ -224,7 +221,7 @@ fn long_sql_paths_survive_restart_and_expired_bucket_cleanup() {
     assert!(root.as_os_str().len() > 260);
     fixture.manager.lock().shutdown_sqlite().unwrap();
     fixture.manager = Fixture::manager(&root);
-    fixture.store.lock().close().unwrap();
+    fixture.store.close().unwrap();
     fixture.store = Fixture::open_store(&fixture.root, &fixture.manager);
 
     let old = fixture.open("long-path");
@@ -232,7 +229,7 @@ fn long_sql_paths_survive_restart_and_expired_bucket_cleanup() {
     fixture.seed(b"unrelated");
     fixture.manager.lock().shutdown_sqlite().unwrap();
     fixture.manager = Fixture::manager(&root);
-    fixture.store.lock().close().unwrap();
+    fixture.store.close().unwrap();
     fixture.store = Fixture::open_store(&fixture.root, &fixture.manager);
 
     assert_eq!(fixture.open("long-path"), old);
@@ -268,7 +265,10 @@ fn reopening_an_expired_bucket_clears_its_sql_generation_without_touching_other_
     let client = fixture.seed(old.indexed_db_storage_key().as_bytes());
     let other = fixture.seed(b"unrelated");
     fixture.expire(&old);
-    assert!(!fixture.store.lock().bucket_locator_is_live(&old.locator()));
+    assert!(matches!(
+        fixture.store.authorize_opfs_bucket(&old.locator()),
+        Err(crate::OpfsError::NotFound(_))
+    ));
     let replacement = fixture.open("expired");
     assert_ne!(replacement.bucket_id(), old.bucket_id());
     assert!(client.is_retired());
@@ -324,7 +324,7 @@ fn sql_bucket_startup_replays_durable_tombstones_before_reusing_a_name() {
     fixture.manager.lock().shutdown_sqlite().unwrap();
     assert!(client.is_retired());
     fixture.manager = Fixture::manager(&fixture.root);
-    fixture.store.lock().close().unwrap();
+    fixture.store.close().unwrap();
     fixture.store = Fixture::open_store(&fixture.root, &fixture.manager);
     assert!(fixture.store.lock().pending_deletions().is_empty());
     assert_eq!(
@@ -341,7 +341,7 @@ fn sql_bucket_startup_replays_durable_tombstones_before_reusing_a_name() {
 #[test]
 fn old_bucket_metadata_can_open_sql_without_importing_old_indexeddb_json() {
     let fixture = Fixture::new();
-    fixture.store.lock().close().unwrap();
+    fixture.store.close().unwrap();
     fs::remove_file(fixture.root.join("buckets.sqlite")).unwrap();
     fs::write(
         fixture.root.join("indexeddb"),

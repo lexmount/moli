@@ -319,7 +319,7 @@ async fn nested_same_origin_iframe_can_read_first_party_opfs_only_through_storag
     )
     .serialized_storage_key();
     let locator = moli_storage_service::StorageBucketLocator::default_bucket(top_storage_key);
-    let storage_service = vm.storage_bucket_store_for_test().lock().storage_service();
+    let storage_service = vm.storage_bucket_store_for_test().storage_service();
     let bucket_key = moli_storage_service::StorageService::opfs_bucket_key(&locator)
         .expect("top frame OPFS bucket key should be valid");
     storage_service

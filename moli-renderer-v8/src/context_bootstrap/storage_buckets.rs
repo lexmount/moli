@@ -5,28 +5,21 @@ use crate::util::context_host_ptr_from_global_bridge;
 pub use moli_storage_service::{
     SharedStorageBucketStore, StorageBucketCachePutOutcome, StorageBucketCacheQuery,
     StorageBucketCachedRequest, StorageBucketDurability, StorageBucketIdentity,
-    StorageBucketQuotaOwner, StorageBucketStore, storage_bucket_indexed_db_storage_key,
+    StorageBucketQuotaOwner, storage_bucket_indexed_db_storage_key,
     storage_bucket_origin_allows_storage,
 };
 use moli_storage_service::{
     SharedStorageService, StorageBucketLocator, storage_bucket_quota_owner,
 };
 
-#[derive(Clone, Debug)]
-struct StorageBucketStoreSlot {
-    store: SharedStorageBucketStore,
-    service: SharedStorageService,
-}
-
 pub(crate) fn set_storage_bucket_store_for_context(
     context: v8::Local<'_, v8::Context>,
     store: Option<SharedStorageBucketStore>,
 ) {
     if let Some(store) = store {
-        let service = store.storage_service();
-        context.set_slot(std::rc::Rc::new(StorageBucketStoreSlot { store, service }));
+        context.set_slot(std::rc::Rc::new(store));
     } else {
-        context.remove_slot::<StorageBucketStoreSlot>();
+        context.remove_slot::<SharedStorageBucketStore>();
     }
 }
 
@@ -45,23 +38,14 @@ pub(in crate::context_bootstrap) fn current_storage_bucket_storage_key(
     crate::worker::worker_storage_key(scope).map(|storage_key| storage_key.serialized_storage_key())
 }
 
-pub(in crate::context_bootstrap) fn with_storage_bucket_store_entry<R>(
-    scope: &mut v8::PinScope<'_, '_>,
-    f: impl FnOnce(&mut StorageBucketStore) -> R,
-) -> Option<R> {
-    let store = current_storage_bucket_store(scope)?;
-    let mut store = store.lock();
-    Some(f(&mut store))
-}
-
 pub(in crate::context_bootstrap) fn current_storage_bucket_store(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<SharedStorageBucketStore> {
     scope
         .get_current_context()
-        .get_slot::<StorageBucketStoreSlot>()
+        .get_slot::<SharedStorageBucketStore>()
         .as_deref()
-        .map(|slot| slot.store.clone())
+        .cloned()
 }
 
 pub(in crate::context_bootstrap) fn current_storage_bucket_service(
@@ -69,9 +53,9 @@ pub(in crate::context_bootstrap) fn current_storage_bucket_service(
 ) -> Option<SharedStorageService> {
     scope
         .get_current_context()
-        .get_slot::<StorageBucketStoreSlot>()
+        .get_slot::<SharedStorageBucketStore>()
         .as_deref()
-        .map(|slot| slot.service.clone())
+        .map(|store| store.storage_service())
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_quota_owner_for_locator(

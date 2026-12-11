@@ -62,7 +62,7 @@ pub(super) fn expire_storage_bucket_handle(
         }
         Ok(operation) => {
             operation.execute().result?;
-            Ok(store.lock().bucket_identity_is_live(identity))
+            Ok(store.storage_service().bucket_identity_is_live(identity))
         }
         Err(error) => {
             tracing::warn!(error = %error, "failed to schedule expired storage bucket cleanup");

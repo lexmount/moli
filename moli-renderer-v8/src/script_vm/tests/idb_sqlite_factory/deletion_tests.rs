@@ -129,7 +129,7 @@ async fn idb_sqlite_bucket_delete_continues_after_the_accepting_page_retires() {
         .lock()
         .bucket_identity(&storage_key(), "retire")
         .unwrap();
-    let storage = store.lock().storage_service();
+    let storage = store.storage_service();
     // A real earlier bucket operation holds the maintenance sequence before
     // the target deletion can publish metadata or clean up SQL. OPFS quota
     // work deliberately uses an independent queue.
@@ -169,7 +169,7 @@ async fn idb_sqlite_bucket_delete_continues_after_the_accepting_page_retires() {
             .all(|old| old != &identity),
         "the target deletion must still be behind the earlier maintenance operation"
     );
-    assert!(store.lock().bucket_identity_is_live(&identity));
+    assert!(store.storage_service().bucket_identity_is_live(&identity));
     drop(page);
     drop(gate_quota);
     // The public maintenance receipt covers both deletion jobs, including

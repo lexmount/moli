@@ -237,13 +237,12 @@ impl CacheStorageClient {
     }
 
     fn execute(&self, operation: CacheStorageOperation) -> Result<CacheStorageResult> {
-        self.store.initialize()?;
         if let CacheStorageOperation::Estimate(locator) = operation {
             let owner = storage_bucket_quota_owner(&self.store, &locator)
                 .context("CacheStorage bucket no longer exists")?;
             return owner.usage_snapshot().map(CacheStorageResult::Estimate);
         }
-        let mut registry = self.store.lock();
+        let mut registry = self.store.registry()?;
         registry.retry_cache_reclamation();
         match operation {
             CacheStorageOperation::Open(bucket, name) => {
@@ -374,7 +373,7 @@ impl CacheStorageClient {
         head: FetchResponseHead,
         permit: CacheWritePermit,
     ) -> Result<CacheStorageResult> {
-        let mut registry = self.store.lock();
+        let mut registry = self.store.registry()?;
         registry.retry_cache_reclamation();
         registry.check_cache(&cache)?;
         let body = registry
@@ -399,7 +398,7 @@ impl CacheStorageClient {
         let owner = storage_bucket_quota_owner(&self.store, &locator)
             .context("StorageBucket quota owner is no longer live")?;
         let (quota, non_cache_usage) = owner.quota_and_non_cache_usage()?;
-        let mut registry = self.store.lock();
+        let mut registry = self.store.registry()?;
         registry.check_cache(&state.cache)?;
         let bucket = state.cache.bucket.bucket_id();
         let body = state.body.key.body();
@@ -674,8 +673,10 @@ impl Drop for CacheLease {
         let key = self.key;
         let _ = self.queue.dispatch(
             move || {
-                if let Some(store) = store.upgrade() {
-                    store.lock().reclaim_unleased_cache_storage(key);
+                if let Some(store) = store.upgrade()
+                    && let Ok(mut registry) = store.registry()
+                {
+                    registry.reclaim_unleased_cache_storage(key);
                 }
             },
             |_| {},
@@ -693,7 +694,8 @@ impl BlobSource for CacheLease {
                     .upgrade()
                     .ok_or_else(|| io::Error::other("CacheStorage is closed"))?;
                 store
-                    .lock()
+                    .registry()
+                    .map_err(io::Error::other)?
                     .database
                     .read_cache_body(body, range)
                     .map_err(io::Error::other)

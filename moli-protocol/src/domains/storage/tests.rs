@@ -245,10 +245,7 @@ fn seed_storage_bucket_opfs_usage_for_test(
     identity: &moli_core::storage::StorageBucketIdentity,
     file_name: &str,
 ) -> u64 {
-    let storage_service = context
-        .storage_bucket_store_for_test()
-        .lock()
-        .storage_service();
+    let storage_service = context.storage_bucket_store_for_test().storage_service();
     let locator = identity.locator();
     let bucket_key = moli_storage_service::StorageService::opfs_bucket_key(&locator)
         .expect("bucket OPFS key should derive");
@@ -2755,7 +2752,7 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
         )
     };
     let opfs_usage = {
-        let storage_service = storage_bucket_store.lock().storage_service();
+        let storage_service = storage_bucket_store.storage_service();
         [
             bucket_a_identity.locator(),
             moli_storage_service::StorageBucketLocator::default_bucket(&storage_key),
@@ -2781,16 +2778,15 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
     };
 
     {
-        let store = storage_bucket_store.lock();
-        let storage_service = store.storage_service();
-        let identity = store
-            .bucket_identity(&partitioned_storage_key, "bucket-c")
+        let storage_service = storage_bucket_store.storage_service();
+        let (identities, usage) = storage_bucket_store
+            .usage_for_origin(&partitioned_storage_key)
             .unwrap();
-        assert_eq!(
-            store.cache_usage_for_origin(&partitioned_storage_key),
-            partitioned_cache_usage
-        );
-        drop(store);
+        let identity = identities
+            .iter()
+            .find(|identity| identity.name() == "bucket-c")
+            .unwrap();
+        assert_eq!(usage, partitioned_cache_usage);
         for locator in [
             identity.locator(),
             moli_storage_service::StorageBucketLocator::default_bucket(&partitioned_storage_key),
@@ -2876,12 +2872,16 @@ async fn storage_get_usage_and_quota_reports_default_opfs_without_bucket_registr
             .browser_context
             .as_ref()
             .unwrap()
-            .storage_bucket_store_for_test()
-            .lock();
-        assert!(store.keys(&key).is_empty());
-        assert!(store.keys(&partitioned_key).is_empty());
+            .storage_bucket_store_for_test();
+        assert!(store.usage_for_origin(&key).unwrap().0.is_empty());
+        assert!(
+            store
+                .usage_for_origin(&partitioned_key)
+                .unwrap()
+                .0
+                .is_empty()
+        );
         let service = store.storage_service();
-        drop(store);
         let locator = moli_core::storage::StorageBucketLocator::default_bucket(&key);
         for locator in [
             locator.clone(),
@@ -3669,7 +3669,7 @@ async fn storage_clear_data_for_origin_clears_storage_bucket_indexeddb_for_origi
                 > 0
         );
 
-        bc.storage_bucket_store_for_test().lock().storage_service()
+        bc.storage_bucket_store_for_test().storage_service()
     });
     assert_eq!(
         storage_service

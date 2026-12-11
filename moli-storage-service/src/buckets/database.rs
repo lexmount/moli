@@ -54,40 +54,25 @@ impl BucketRecord {
 }
 
 #[derive(Debug)]
-pub(super) struct BucketDatabase(Option<Connection>);
+pub(super) struct BucketDatabase {
+    connection: Connection,
+}
 
 impl BucketDatabase {
-    fn connection(&self) -> Result<&Connection> {
-        self.0.as_ref().context("storage bucket database is closed")
-    }
-
-    fn connection_mut(&mut self) -> Result<&mut Connection> {
-        self.0.as_mut().context("storage bucket database is closed")
-    }
-
-    pub(super) fn close(&mut self) -> Result<()> {
-        if let Some(connection) = self.0.take()
-            && let Err((connection, error)) = connection.close()
-        {
-            self.0 = Some(connection);
-            return Err(error.into());
-        }
+    pub(super) fn close(self) -> Result<()> {
+        self.connection.close().map_err(|(_, error)| error)?;
         Ok(())
     }
 
     #[cfg(test)]
     pub(super) fn execute_batch_for_test(&self, sql: &str) -> Result<()> {
-        Ok(self.connection()?.execute_batch(sql)?)
+        Ok(self.connection.execute_batch(sql)?)
     }
 
     const CONNECTION_OPTIONS: ConnectionOptions = ConnectionOptions {
         cache_kib: 256,
         statement_cache_capacity: 16,
     };
-
-    pub(super) fn unopened() -> Self {
-        Self(None)
-    }
 
     pub(super) fn open(path: &Path, fresh: bool) -> Result<Self> {
         let connection = moli_sqlite::open_disk(path, OpenMode::Create, Self::CONNECTION_OPTIONS)?;
@@ -137,12 +122,12 @@ impl BucketDatabase {
             }
             moli_sqlite::require_schema_version(&connection, SCHEMA_VERSION)?;
         }
-        Ok(Self(Some(connection)))
+        Ok(Self { connection })
     }
 
     pub(super) fn needs_import(&self) -> Result<bool> {
         Ok(self
-            .connection()?
+            .connection
             .query_row("SELECT imported = 0 FROM registry", [], |row| row.get(0))?)
     }
 
@@ -152,7 +137,7 @@ impl BucketDatabase {
         live: impl IntoIterator<Item = (StorageBucketIdentity, BucketRecord)>,
         deleted: impl IntoIterator<Item = StorageBucketIdentity>,
     ) -> Result<()> {
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         for (identity, record) in live {
             Self::insert(&tx, &identity, record, false)?;
         }
@@ -173,7 +158,7 @@ impl BucketDatabase {
         name: &str,
         options: BucketOptions,
     ) -> Result<(StorageBucketIdentity, BucketRecord)> {
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         let existing = tx
             .query_row(
                 "SELECT id, expires, strict_durability, quota, persisted, deleted
@@ -249,7 +234,7 @@ impl BucketDatabase {
         name: &str,
     ) -> Result<Option<(StorageBucketId, BucketRecord)>> {
         Ok(self
-            .connection()?
+            .connection
             .query_row(
                 "SELECT id, expires, strict_durability, quota, persisted
              FROM buckets WHERE storage_key = ?1 AND name = ?2 AND deleted = 0",
@@ -264,7 +249,7 @@ impl BucketDatabase {
         id: StorageBucketId,
     ) -> Result<Option<(StorageBucketIdentity, BucketRecord)>> {
         Ok(self
-            .connection()?
+            .connection
             .query_row(
                 "SELECT storage_key, name, expires, strict_durability, quota, persisted
              FROM buckets WHERE id = ?1 AND deleted = 0",
@@ -286,7 +271,7 @@ impl BucketDatabase {
         let sql = format!(
             "SELECT storage_key, name, id FROM buckets WHERE {filter} ORDER BY storage_key, name"
         );
-        let mut rows = self.connection()?.prepare_cached(&sql)?;
+        let mut rows = self.connection.prepare_cached(&sql)?;
         Ok(rows
             .query_map(values, identity)?
             .collect::<rusqlite::Result<_>>()?)
@@ -297,7 +282,7 @@ impl BucketDatabase {
         filter: &'static str,
         values: &[&dyn rusqlite::ToSql],
     ) -> Result<(Vec<StorageBucketIdentity>, Vec<CacheBodyId>)> {
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         let pending = {
             let sql = format!(
                 "SELECT storage_key, name, id FROM buckets
@@ -332,7 +317,7 @@ impl BucketDatabase {
         identity: &StorageBucketIdentity,
         expires: Option<f64>,
     ) -> Result<bool> {
-        Ok(self.connection()?.execute(
+        Ok(self.connection.execute(
             "UPDATE buckets SET expires = ?4
              WHERE storage_key = ?1 AND name = ?2 AND id = ?3 AND deleted = 0",
             params![
@@ -345,7 +330,7 @@ impl BucketDatabase {
     }
 
     pub(super) fn finish_deletion(&mut self, identity: &StorageBucketIdentity) -> Result<bool> {
-        Ok(self.connection()?.execute(
+        Ok(self.connection.execute(
             "DELETE FROM buckets WHERE storage_key = ?1 AND name = ?2 AND id = ?3 AND deleted = 1",
             params![
                 identity.storage_key(),

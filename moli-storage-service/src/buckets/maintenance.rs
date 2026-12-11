@@ -55,8 +55,10 @@ pub fn prepare_sql_bucket_maintenance(
     store: &SharedStorageBucketStore,
     operation: SqlBucketOperation,
 ) -> Result<SqlBucketMaintenance> {
-    let manager = store.lock().indexed_db_manager.clone();
-    let sql = manager.map(|manager| manager.lock().sqlite_service());
+    let sql = store
+        .indexed_db_manager
+        .as_ref()
+        .map(|manager| manager.lock().sqlite_service());
     if sql.as_ref().is_some_and(ServiceClient::is_closed) {
         bail!("IndexedDB storage service is closed");
     }
@@ -78,7 +80,6 @@ impl SqlBucketOperation {
     }
 
     fn execute(self, store: &SharedStorageBucketStore) -> Result<SqlBucketOperationValue> {
-        store.initialize()?;
         match self {
             Self::Open {
                 storage_key,
@@ -88,7 +89,7 @@ impl SqlBucketOperation {
                 quota,
                 persisted,
             } => {
-                let expired = store.lock().delete_bucket_if_expired(
+                let expired = store.registry()?.delete_bucket_if_expired(
                     &storage_key,
                     &name,
                     storage_bucket_current_unix_ms(),
@@ -96,7 +97,7 @@ impl SqlBucketOperation {
                 if let Some(identity) = expired {
                     complete_storage_bucket_deletion(store, &identity)?;
                 }
-                let identity = store.lock().open_bucket_with_options(
+                let identity = store.registry()?.open_bucket_with_options(
                     &storage_key,
                     &name,
                     expires,
@@ -108,26 +109,26 @@ impl SqlBucketOperation {
             }
             Self::Keys { storage_key } => {
                 let expired = store
-                    .lock()
+                    .registry()?
                     .delete_expired_buckets(&storage_key, storage_bucket_current_unix_ms())?;
                 for identity in expired {
                     complete_storage_bucket_deletion(store, &identity)?;
                 }
-                let store = store.lock();
+                let store = store.registry()?;
                 Ok(SqlBucketOperationValue::Keys {
                     names: store.keys_checked(&storage_key)?,
                 })
             }
             Self::Delete { storage_key, name } => {
-                let identity = store.lock().delete_bucket(&storage_key, &name)?;
+                let identity = store.registry()?.delete_bucket(&storage_key, &name)?;
                 if let Some(identity) = identity {
                     complete_storage_bucket_deletion(store, &identity)?;
                 }
                 Ok(SqlBucketOperationValue::Complete)
             }
             Self::SetExpires { identity, expires } => {
-                let mut store = store.lock();
-                if !store.bucket_identity_is_live(&identity) {
+                let mut store = store.registry()?;
+                if !store.storage_service.bucket_identity_is_live(&identity) {
                     return Ok(SqlBucketOperationValue::Stale);
                 }
                 Ok(
@@ -140,7 +141,7 @@ impl SqlBucketOperation {
             }
             Self::Expire { identity } => {
                 let expired = {
-                    let mut store = store.lock();
+                    let mut store = store.registry()?;
                     if store.bucket_deletion_is_pending(&identity)? {
                         Some(identity)
                     } else if store

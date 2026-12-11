@@ -218,35 +218,40 @@ pub enum StorageBucketCachePutOutcome {
     QuotaExceeded { quota: u64, requested: u64 },
 }
 
+#[derive(Debug)]
 pub struct StorageBucketRegistry {
     database: BucketDatabase,
     cache_leases: cache::CacheLeases,
     pending_cache_reaps: std::collections::HashSet<cache::CacheLeaseKey>,
     storage_service: SharedStorageService,
-    indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
 }
 
-impl std::fmt::Debug for StorageBucketRegistry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StorageBucketRegistry")
-            .field("database", &self.database)
-            .field("storage_service", &self.storage_service)
-            .field(
-                "indexed_db_manager_attached",
-                &self.indexed_db_manager.is_some(),
-            )
-            .finish()
-    }
+#[derive(Debug)]
+enum RegistryState {
+    Deferred(BucketInitialization),
+    Open(StorageBucketRegistry),
+    Closed,
 }
 
 pub type SharedStorageBucketRegistry = Arc<StorageBucketRegistryHandle>;
 
-#[derive(Debug)]
 pub struct StorageBucketRegistryHandle {
-    state: Mutex<StorageBucketRegistry>,
-    initialization: Mutex<Option<BucketInitialization>>,
+    state: Mutex<RegistryState>,
+    indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
     service: SharedStorageService,
     cache_write_gate: Arc<cache::CacheWriteGate>,
+}
+
+impl std::fmt::Debug for StorageBucketRegistryHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageBucketRegistryHandle")
+            .field("state", &self.state)
+            .field(
+                "indexed_db_manager_attached",
+                &self.indexed_db_manager.is_some(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 struct BucketInitialization {
@@ -266,18 +271,22 @@ impl std::fmt::Debug for BucketInitialization {
 }
 
 impl StorageBucketRegistryHandle {
-    #[cfg(any(test, feature = "test-support"))]
-    fn shared(state: StorageBucketRegistry) -> SharedStorageBucketRegistry {
+    fn shared(
+        state: RegistryState,
+        service: SharedStorageService,
+        indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
+    ) -> SharedStorageBucketRegistry {
         Arc::new(Self {
-            service: state.storage_service(),
             state: Mutex::new(state),
-            initialization: Mutex::new(None),
+            service,
+            indexed_db_manager,
             cache_write_gate: Default::default(),
         })
     }
 
-    pub fn lock(&self) -> parking_lot::MutexGuard<'_, StorageBucketRegistry> {
-        self.state.lock()
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lock(self: &Arc<Self>) -> parking_lot::MappedMutexGuard<'_, StorageBucketRegistry> {
+        self.registry().expect("test storage bucket registry")
     }
 
     pub fn storage_service(&self) -> SharedStorageService {
@@ -293,9 +302,10 @@ impl StorageBucketRegistryHandle {
         if self.service.opfs_bucket_is_active(locator) {
             return Ok(());
         }
-        self.initialize()
+        let registry = self
+            .registry()
             .map_err(|_| crate::OpfsError::InvalidState)?;
-        if self.lock().activate_opfs_bucket(locator) {
+        if registry.activate_opfs_bucket(locator) {
             Ok(())
         } else {
             Err(crate::OpfsError::NotFound(
@@ -304,13 +314,28 @@ impl StorageBucketRegistryHandle {
         }
     }
 
-    /// Called by native storage work before the first database operation.
-    /// Renderer-side handle and liveness lookups use only the registry lock.
-    pub fn initialize(self: &Arc<Self>) -> Result<()> {
-        let mut initialization = self.initialization.lock();
-        let Some(config) = initialization.as_ref() else {
-            return Ok(());
-        };
+    /// Only native storage work enters this gate. Renderer-side handle
+    /// preparation and active metadata lookups never wait behind SQLite.
+    fn registry(
+        self: &Arc<Self>,
+    ) -> Result<parking_lot::MappedMutexGuard<'_, StorageBucketRegistry>> {
+        let mut state = self.state.lock();
+        if let RegistryState::Deferred(config) = &*state {
+            // Publish only after opening and scheduling recovery both succeed.
+            // A failed attempt leaves the configuration available for retry.
+            *state = RegistryState::Open(self.open_registry(config)?);
+        }
+        parking_lot::MutexGuard::try_map(state, |state| match state {
+            RegistryState::Open(registry) => Some(registry),
+            _ => None,
+        })
+        .map_err(|_| anyhow!("storage bucket database is closed"))
+    }
+
+    fn open_registry(
+        self: &Arc<Self>,
+        config: &BucketInitialization,
+    ) -> Result<StorageBucketRegistry> {
         let path = config.path.clone();
         let cache_root = config.cache_storage_root.clone();
         let fresh = config.fresh;
@@ -336,7 +361,6 @@ impl StorageBucketRegistryHandle {
                 })
                 .await
         })???;
-        let mut state = self.lock();
         // The metadata already hides tombstones. Physical retirement must
         // enter the maintenance queue, outside a caller's OPFS or quota turn.
         if !pending.is_empty() {
@@ -354,15 +378,38 @@ impl StorageBucketRegistryHandle {
                 |_| {},
             )?;
         }
-        state.database = database;
-        *initialization = None;
-        Ok(())
+        Ok(StorageBucketRegistry::new(database, self.storage_service()))
+    }
+
+    pub fn usage_for_origin(
+        self: &Arc<Self>,
+        storage_key: &str,
+    ) -> Result<(Vec<StorageBucketIdentity>, u64)> {
+        let registry = self.registry()?;
+        Ok((
+            registry.bucket_identities_checked(storage_key)?,
+            registry.database.cache_origin_usage(storage_key)?,
+        ))
+    }
+
+    pub fn clear_origin(self: &Arc<Self>, storage_key: &str) -> Result<Vec<StorageBucketIdentity>> {
+        self.registry()?.clear_origin(storage_key)
+    }
+
+    pub fn clear_origin_areas(
+        self: &Arc<Self>,
+        origin: &str,
+    ) -> Result<Vec<StorageBucketIdentity>> {
+        self.registry()?.clear_origin_areas(origin)
     }
 
     pub fn close(&self) -> Result<()> {
-        let mut initialization = self.initialization.lock();
-        *initialization = None;
-        self.lock().close()
+        let mut state = self.state.lock();
+        if let RegistryState::Open(registry) = std::mem::replace(&mut *state, RegistryState::Closed)
+        {
+            registry.close()?;
+        }
+        Ok(())
     }
 }
 
@@ -377,7 +424,6 @@ pub type SharedStorageBucketStore = SharedStorageBucketRegistry;
 pub struct StorageBucketQuotaOwner {
     locator: StorageBucketLocator,
     store: SharedStorageBucketStore,
-    indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
     storage_service: SharedStorageService,
 }
 
@@ -448,15 +494,14 @@ impl StorageBucketQuotaOwner {
     }
 
     fn quota_and_cache_usage(&self) -> Result<(u64, u64)> {
-        self.store.initialize()?;
         self.store
-            .lock()
+            .registry()?
             .bucket_quota_and_cache_usage(&self.locator)
             .ok_or_else(|| anyhow!("StorageBucket quota owner is no longer live"))
     }
 
     fn indexed_db_usage(&self) -> Result<u64> {
-        let Some(indexed_db_manager) = &self.indexed_db_manager else {
+        let Some(indexed_db_manager) = &self.store.indexed_db_manager else {
             return Ok(0);
         };
         let indexed_db_storage_key = match &self.locator {
@@ -499,10 +544,19 @@ struct StorageBucketsV1Json {
 pub fn new_test_storage_bucket_store(
     indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
 ) -> SharedStorageBucketStore {
-    StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
-        StorageService::in_memory_for_test(),
-        indexed_db_manager,
-    ))
+    test_bucket_store(StorageService::in_memory_for_test(), indexed_db_manager)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_bucket_store(
+    service: SharedStorageService,
+    indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
+) -> SharedStorageBucketStore {
+    StorageBucketRegistryHandle::shared(
+        RegistryState::Open(StorageBucketRegistry::in_memory_for_test(service.clone())),
+        service,
+        indexed_db_manager.cloned(),
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -529,23 +583,16 @@ pub fn new_partition_storage_bucket_store(
     runtime: moli_sqlite::RuntimeHandle,
     fresh_partition: bool,
 ) -> SharedStorageBucketStore {
-    Arc::new(StorageBucketRegistryHandle {
-        cache_write_gate: Default::default(),
-        service: storage_service.clone(),
-        initialization: Mutex::new(Some(BucketInitialization {
+    StorageBucketRegistryHandle::shared(
+        RegistryState::Deferred(BucketInitialization {
             path: path.with_extension("sqlite"),
             cache_storage_root: cache_storage_root.map(Path::to_path_buf),
             runtime,
             fresh: fresh_partition,
-        })),
-        state: Mutex::new(StorageBucketRegistry {
-            database: BucketDatabase::unopened(),
-            cache_leases: Default::default(),
-            pending_cache_reaps: Default::default(),
-            indexed_db_manager: Some(indexed_db_manager.clone()),
-            storage_service,
         }),
-    })
+        storage_service,
+        Some(indexed_db_manager.clone()),
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -556,23 +603,24 @@ fn open_bucket_registry(
     storage_service: SharedStorageService,
 ) -> Result<SharedStorageBucketStore> {
     let path = path.with_extension("sqlite");
-    let mut registry = StorageBucketRegistry {
-        database: open_bucket_database(&path, cache_storage_root, false)?,
-        cache_leases: Default::default(),
-        pending_cache_reaps: Default::default(),
-        indexed_db_manager,
-        storage_service,
-    };
+    let mut registry = StorageBucketRegistry::new(
+        open_bucket_database(&path, cache_storage_root, false)?,
+        storage_service.clone(),
+    );
     registry.revoke(
         "expires IS NOT NULL AND expires <= ?1",
         params![storage_bucket_current_unix_ms()],
     )?;
-    let pending = if registry.indexed_db_manager.is_some() {
+    let pending = if indexed_db_manager.is_some() {
         registry.pending_deletions_checked()?
     } else {
         Vec::new()
     };
-    let store = StorageBucketRegistryHandle::shared(registry);
+    let store = StorageBucketRegistryHandle::shared(
+        RegistryState::Open(registry),
+        storage_service,
+        indexed_db_manager,
+    );
     for identity in pending {
         complete_storage_bucket_deletion(&store, &identity)?;
     }
@@ -598,19 +646,16 @@ pub fn storage_bucket_quota_owner(
     store: &SharedStorageBucketStore,
     locator: &StorageBucketLocator,
 ) -> Option<StorageBucketQuotaOwner> {
-    let (storage_service, indexed_db_manager) = {
-        let store = store.lock();
-        if !store.bucket_locator_is_live(locator) {
-            return None;
-        }
-        (store.storage_service(), store.indexed_db_manager.clone())
-    };
-    Some(StorageBucketQuotaOwner {
-        locator: locator.clone(),
-        store: store.clone(),
-        indexed_db_manager,
-        storage_service,
-    })
+    // A named OPFS handle is activated on the storage worker before
+    // requesting quota. Creating the owner must never do a cold SQL lookup.
+    store
+        .service
+        .opfs_bucket_is_active(locator)
+        .then(|| StorageBucketQuotaOwner {
+            locator: locator.clone(),
+            store: store.clone(),
+            storage_service: store.storage_service(),
+        })
 }
 
 /// Clear every backend owned by one durable named-bucket tombstone, then
@@ -624,12 +669,8 @@ pub fn complete_storage_bucket_deletion(
     store: &SharedStorageBucketStore,
     identity: &StorageBucketIdentity,
 ) -> Result<bool> {
-    let (service, manager) = {
-        let store = store.lock();
-        (store.storage_service(), store.indexed_db_manager.clone())
-    };
-    finish_pending_bucket_deletion(store, &service, identity, || {
-        if let Some(manager) = manager {
+    finish_pending_bucket_deletion(store, &store.service, identity, || {
+        if let Some(manager) = &store.indexed_db_manager {
             let sql = manager.lock().sqlite_service();
             sql.request_clear_owner(identity.indexed_db_storage_key().into_bytes())?
                 .execute()?;
@@ -646,62 +687,91 @@ fn finish_pending_bucket_deletion(
 ) -> Result<bool> {
     let locator = identity.locator();
     let _quota = service.reserve_quota_commit(&locator);
-    if !store.lock().bucket_deletion_is_pending(identity)? {
+    if !store.registry()?.bucket_deletion_is_pending(identity)? {
         return Ok(false);
     }
     clear_indexed_db()?;
     service
         .clear_opfs_bucket(&locator)
         .map_err(|error| anyhow!(error))?;
-    store.lock().finish_bucket_deletion(identity)
+    store.registry()?.finish_bucket_deletion(identity)
 }
 
-#[cfg(test)]
-impl Default for StorageBucketRegistry {
-    fn default() -> Self {
-        Self::in_memory_for_test(StorageService::in_memory_for_test(), None)
-    }
-}
-
-impl StorageBucketRegistry {
-    #[cfg(any(test, feature = "test-support"))]
-    fn in_memory_for_test(
-        storage_service: SharedStorageService,
-        indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
-    ) -> Self {
-        Self {
-            database: BucketDatabase::open_memory_for_test()
-                .expect("initialize test bucket SQLite"),
-            cache_leases: Default::default(),
-            pending_cache_reaps: Default::default(),
-            storage_service,
-            indexed_db_manager: indexed_db_manager.cloned(),
-        }
-    }
-
-    pub fn close(&mut self) -> Result<()> {
-        self.retry_cache_reclamation();
-        self.database.close()?;
-        self.storage_service.active_buckets.lock().clear();
-        self.cache_leases.clear();
-        Ok(())
-    }
-
+// Handle checks use the active identity and metadata only. An expired
+// record remains visible here until the caller can schedule its cleanup.
+impl StorageService {
     fn record_for_identity(&self, identity: &StorageBucketIdentity) -> Option<BucketRecord> {
-        self.storage_service
-            .active_buckets
+        self.active_buckets
             .lock()
             .get(&identity.bucket_id())
             .filter(|(current, _)| current == identity)
             .map(|(_, record)| *record)
     }
 
-    pub fn storage_service(&self) -> SharedStorageService {
-        self.storage_service.clone()
+    pub fn bucket_locator_for_identity(
+        &self,
+        identity: &StorageBucketIdentity,
+    ) -> Option<StorageBucketLocator> {
+        self.record_for_identity(identity)
+            .map(|_| identity.locator())
     }
 
-    pub fn bucket_locator_is_live(&self, locator: &StorageBucketLocator) -> bool {
-        self.opfs_quota_for_locator(locator).is_some()
+    pub fn bucket_identity_is_live(&self, identity: &StorageBucketIdentity) -> bool {
+        self.record_for_identity(identity)
+            .is_some_and(|record| record.is_live())
+    }
+
+    pub fn bucket_expires_for_identity(
+        &self,
+        identity: &StorageBucketIdentity,
+    ) -> Option<Option<f64>> {
+        self.record_for_identity(identity)
+            .map(|metadata| metadata.expires)
+    }
+
+    pub fn bucket_durability_for_identity(
+        &self,
+        identity: &StorageBucketIdentity,
+    ) -> Option<StorageBucketDurability> {
+        self.record_for_identity(identity)
+            .map(|metadata| metadata.durability)
+    }
+
+    pub fn bucket_persisted_for_identity(&self, identity: &StorageBucketIdentity) -> Option<bool> {
+        self.record_for_identity(identity)
+            .map(|metadata| metadata.persisted)
+    }
+}
+
+#[cfg(test)]
+impl Default for StorageBucketRegistry {
+    fn default() -> Self {
+        Self::in_memory_for_test(StorageService::in_memory_for_test())
+    }
+}
+
+impl StorageBucketRegistry {
+    #[cfg(any(test, feature = "test-support"))]
+    fn in_memory_for_test(storage_service: SharedStorageService) -> Self {
+        Self::new(
+            BucketDatabase::open_memory_for_test().expect("initialize test bucket SQLite"),
+            storage_service,
+        )
+    }
+
+    fn new(database: BucketDatabase, storage_service: SharedStorageService) -> Self {
+        Self {
+            database,
+            cache_leases: Default::default(),
+            pending_cache_reaps: Default::default(),
+            storage_service,
+        }
+    }
+
+    fn close(mut self) -> Result<()> {
+        self.retry_cache_reclamation();
+        self.storage_service.active_buckets.lock().clear();
+        self.database.close()
     }
 
     fn read_named_bucket(
@@ -731,7 +801,7 @@ impl StorageBucketRegistry {
 
     /// Admit a restored handle by its exact persistent locator. Call this on
     /// the storage worker when the partition has no active record for it.
-    pub fn activate_opfs_bucket(&self, locator: &StorageBucketLocator) -> bool {
+    fn activate_opfs_bucket(&self, locator: &StorageBucketLocator) -> bool {
         let StorageBucketLocator::Named {
             storage_key,
             bucket_id,
@@ -747,18 +817,6 @@ impl StorageBucketRegistry {
             .lock()
             .insert(*bucket_id, (identity, record));
         true
-    }
-
-    pub fn opfs_quota_for_locator(&self, locator: &StorageBucketLocator) -> Option<u64> {
-        match locator {
-            StorageBucketLocator::Default { .. } => Some(DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES),
-            StorageBucketLocator::Named {
-                storage_key,
-                bucket_id,
-            } => self
-                .live_named_record(storage_key, *bucket_id)
-                .map(|record| record.quota.unwrap_or(DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES)),
-        }
     }
 
     fn bucket_quota_and_cache_usage(&self, locator: &StorageBucketLocator) -> Option<(u64, u64)> {
@@ -857,14 +915,6 @@ impl StorageBucketRegistry {
     pub fn bucket_locator(&self, storage_key: &str, name: &str) -> Option<StorageBucketLocator> {
         self.bucket_id(storage_key, name)
             .map(|bucket_id| StorageBucketLocator::named(storage_key, bucket_id))
-    }
-
-    pub fn bucket_locator_for_identity(
-        &self,
-        identity: &StorageBucketIdentity,
-    ) -> Option<StorageBucketLocator> {
-        self.record_for_identity(identity)
-            .map(|_| identity.locator())
     }
 
     pub fn bucket_identities(&self, storage_key: &str) -> Vec<StorageBucketIdentity> {
@@ -1031,35 +1081,6 @@ impl StorageBucketRegistry {
             .map(|(_, record)| record.persisted)
     }
 
-    pub fn bucket_identity_is_live(&self, identity: &StorageBucketIdentity) -> bool {
-        self.record_for_identity(identity)
-            .is_some_and(|record| record.is_live())
-    }
-
-    pub fn bucket_expires_for_identity(
-        &self,
-        identity: &StorageBucketIdentity,
-    ) -> Option<Option<f64>> {
-        self.record_for_identity(identity)
-            .map(|metadata| metadata.expires)
-    }
-
-    pub fn bucket_durability_for_identity(
-        &self,
-        identity: &StorageBucketIdentity,
-    ) -> Option<StorageBucketDurability> {
-        self.record_for_identity(identity)
-            .map(|metadata| metadata.durability)
-    }
-
-    pub fn bucket_quota_for_identity(
-        &self,
-        identity: &StorageBucketIdentity,
-    ) -> Option<Option<u64>> {
-        self.record_for_identity(identity)
-            .map(|metadata| metadata.quota)
-    }
-
     #[cfg(test)]
     pub(crate) fn open_cache_for_identity(
         &mut self,
@@ -1197,15 +1218,6 @@ impl StorageBucketRegistry {
             .ok()?
             .filter(|(current, _)| current == identity)?;
         self.database.cache_usage(identity.bucket_id()).ok()
-    }
-
-    pub fn cache_usage_for_origin(&self, origin: &str) -> u64 {
-        self.database.cache_origin_usage(origin).unwrap_or_default()
-    }
-
-    pub fn bucket_persisted_for_identity(&self, identity: &StorageBucketIdentity) -> Option<bool> {
-        self.record_for_identity(identity)
-            .map(|metadata| metadata.persisted)
     }
 
     pub fn set_bucket_expires(&mut self, origin: &str, name: &str, expires: f64) -> Result<()> {
@@ -1749,11 +1761,7 @@ mod tests {
     fn renderer_neutral_quota_owner_aggregates_cache_indexed_db_and_opfs() -> Result<()> {
         let storage_service = StorageService::in_memory_for_test();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
-        let store =
-            super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
-                storage_service.clone(),
-                Some(&indexed_db_manager),
-            ));
+        let store = super::test_bucket_store(storage_service.clone(), Some(&indexed_db_manager));
         let storage_key = "storage-key:v1;origin=https://quota.test";
         let identity = store.lock().open_bucket_with_options(
             storage_key,
@@ -1841,11 +1849,7 @@ mod tests {
     fn default_bucket_quota_owner_aggregates_cache_indexed_db_and_opfs() -> Result<()> {
         let storage_service = StorageService::in_memory_for_test();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
-        let store =
-            super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
-                storage_service.clone(),
-                Some(&indexed_db_manager),
-            ));
+        let store = super::test_bucket_store(storage_service.clone(), Some(&indexed_db_manager));
         let storage_key = concat!(
             "storage-key:v1;origin=https://default-quota.test;",
             "top-level-site=https://default-quota.test"
@@ -1916,9 +1920,7 @@ mod tests {
     #[test]
     fn default_bucket_quota_owner_exists_before_cache_storage_is_opened() -> Result<()> {
         let storage_service = StorageService::in_memory_for_test();
-        let store = super::StorageBucketRegistryHandle::shared(
-            StorageBucketRegistry::in_memory_for_test(storage_service, None),
-        );
+        let store = super::test_bucket_store(storage_service, None);
         let locator = StorageBucketLocator::default_bucket(concat!(
             "storage-key:v1;origin=https://empty-default.test;",
             "top-level-site=https://empty-default.test"
@@ -1943,11 +1945,7 @@ mod tests {
     {
         let storage_service = StorageService::in_memory_for_test();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
-        let store =
-            super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
-                storage_service.clone(),
-                Some(&indexed_db_manager),
-            ));
+        let store = super::test_bucket_store(storage_service.clone(), Some(&indexed_db_manager));
         let storage_key = "storage-key:v1;origin=https://delete.test";
         let old_identity = store.lock().open_bucket(storage_key, "same-name-bucket")?;
         assert!(
@@ -2015,16 +2013,17 @@ mod tests {
         assert_eq!(store.bucket_id("https://a.test", "bucket"), Some(first_id));
         assert_eq!(
             store
+                .storage_service
                 .bucket_locator_for_identity(&first)
                 .and_then(|locator| locator.bucket_id()),
             Some(first_id)
         );
-        assert!(store.bucket_identity_is_live(&first));
+        assert!(store.storage_service.bucket_identity_is_live(&first));
 
         let cleanup = store
             .delete_bucket("https://a.test", "bucket")?
             .expect("deleted bucket should produce cleanup identity");
-        assert!(!store.bucket_identity_is_live(&first));
+        assert!(!store.storage_service.bucket_identity_is_live(&first));
         assert_eq!(store.bucket_locator("https://a.test", "bucket"), None);
         assert!(
             store
@@ -2039,8 +2038,8 @@ mod tests {
         let recreated_id = store.bucket_id("https://a.test", "bucket").unwrap();
         assert_ne!(recreated, first);
         assert_ne!(recreated_id, first_id);
-        assert!(!store.bucket_identity_is_live(&first));
-        assert!(store.bucket_identity_is_live(&recreated));
+        assert!(!store.storage_service.bucket_identity_is_live(&first));
+        assert!(store.storage_service.bucket_identity_is_live(&recreated));
         Ok(())
     }
 
@@ -2065,8 +2064,8 @@ mod tests {
         );
         assert_eq!(store.keys("https://a.test"), vec!["live"]);
         assert_eq!(store.keys("https://b.test"), vec!["expired"]);
-        assert!(!store.bucket_identity_is_live(&expired));
-        assert!(store.bucket_identity_is_live(&live));
+        assert!(!store.storage_service.bucket_identity_is_live(&expired));
+        assert!(store.storage_service.bucket_identity_is_live(&live));
 
         assert!(store.finish_bucket_deletion(&cleanups[0])?);
         let recreated = store.open_bucket("https://a.test", "expired")?;
@@ -2095,8 +2094,8 @@ mod tests {
                 .is_some()
         );
         assert_eq!(store.keys("https://a.test"), vec!["live"]);
-        assert!(!store.bucket_identity_is_live(&expired));
-        assert!(store.bucket_identity_is_live(&live));
+        assert!(!store.storage_service.bucket_identity_is_live(&expired));
+        assert!(store.storage_service.bucket_identity_is_live(&live));
         Ok(())
     }
 
@@ -2141,8 +2140,8 @@ mod tests {
         assert_eq!(matched.head.headers, response.head.headers);
         assert_eq!(matched.body, response.body);
         assert_eq!(store.cache_usage_for_identity(&identity), Some(42));
-        assert_eq!(store.cache_usage_for_origin("https://a.test"), 42);
-        assert_eq!(store.cache_usage_for_origin("https://b.test"), 0);
+        assert_eq!(store.database.cache_origin_usage("https://a.test")?, 42);
+        assert_eq!(store.database.cache_origin_usage("https://b.test")?, 0);
         assert_eq!(
             store.match_cache_entry_for_identity(&identity, "cache", "/missing"),
             Some(None)
@@ -2479,7 +2478,7 @@ mod tests {
             )?;
         }
         drop(handle);
-        let service = store.lock().storage_service();
+        let service = store.storage_service();
         service.drain_maintenance()?;
         if fail_instance_delete {
             {
@@ -2936,7 +2935,7 @@ mod tests {
                 .delete_bucket(storage_key, "bucket")?
                 .expect("delete should capture cleanup identity");
             assert_eq!(cleanup, identity);
-            assert!(!store.bucket_locator_is_live(&locator));
+            assert!(!store.activate_opfs_bucket(&locator));
             assert!(
                 store
                     .open_bucket(storage_key, "bucket")
@@ -3109,7 +3108,7 @@ mod tests {
                 0
             );
             assert_eq!(storage_service.opfs_usage(&old_identity.locator())?, 0);
-            assert!(!store.bucket_locator_is_live(&old_identity.locator()));
+            assert!(!store.activate_opfs_bucket(&old_identity.locator()));
             let recreated = store.open_bucket(storage_key, "bucket")?;
             assert_ne!(recreated.bucket_id(), old_identity.bucket_id());
             assert_eq!(store.cache_names_for_identity(&recreated), Some(Vec::new()));
@@ -3372,7 +3371,7 @@ mod tests {
         let store = store.lock();
         assert_eq!(store.keys("https://a.test"), vec!["live"]);
         assert_eq!(store.keys("https://b.test"), Vec::<String>::new());
-        assert_eq!(store.cache_usage_for_origin("https://a.test"), 0);
+        assert_eq!(store.database.cache_origin_usage("https://a.test")?, 0);
         assert_eq!(
             indexed_db_usage(&indexed_db_manager, &expired_indexed_db_key)?,
             0
