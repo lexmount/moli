@@ -1,7 +1,7 @@
 use super::{IsolateBootstrapCache, ScriptVmContextBootstrap};
 use crate::{
     context_bootstrap::{
-        SharedStorageBucketStore, WeakIndexedDbManager, set_indexed_db_manager_for_context,
+        WeakIndexedDbManager, set_indexed_db_manager_for_context,
         set_storage_bucket_store_for_context,
     },
     context_bootstrap::{finish_context_bootstrap, install_console_message_buffers_for_context},
@@ -42,7 +42,6 @@ impl ScriptVmContextBootstrap {
         context_host: Rc<RefCell<PageScriptHost>>,
         resource_owner_id: ResourceOwnerId,
         promise_reject_dispatch: &PromiseRejectDispatchSlot,
-        storage_bucket_store: SharedStorageBucketStore,
         environment: crate::script_vm::RendererPageScriptEnvironment,
     ) -> Result<Self> {
         Self::new_in_scope(
@@ -52,7 +51,6 @@ impl ScriptVmContextBootstrap {
             resource_owner_id,
             promise_reject_dispatch,
             None,
-            Some(storage_bucket_store),
             WindowContextBootstrapMode::MainDefault,
             Some(environment),
             false,
@@ -67,7 +65,6 @@ impl ScriptVmContextBootstrap {
         resource_owner_id: ResourceOwnerId,
         promise_reject_dispatch: &PromiseRejectDispatchSlot,
         indexed_db_manager: Option<WeakIndexedDbManager>,
-        storage_bucket_store: Option<SharedStorageBucketStore>,
         renderer_page_script_environment: Option<crate::script_vm::RendererPageScriptEnvironment>,
         reuse_main_window_proxy: bool,
     ) -> Result<Self> {
@@ -78,7 +75,6 @@ impl ScriptVmContextBootstrap {
             resource_owner_id,
             promise_reject_dispatch,
             indexed_db_manager,
-            storage_bucket_store,
             WindowContextBootstrapMode::MainDefault,
             renderer_page_script_environment,
             reuse_main_window_proxy,
@@ -93,7 +89,6 @@ impl ScriptVmContextBootstrap {
         resource_owner_id: ResourceOwnerId,
         promise_reject_dispatch: &PromiseRejectDispatchSlot,
         indexed_db_manager: Option<WeakIndexedDbManager>,
-        storage_bucket_store: Option<SharedStorageBucketStore>,
         child_handle: Option<DomHandle>,
         expected_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
         world: Rc<crate::native_bridge::IsolatedWindowWorld>,
@@ -106,7 +101,6 @@ impl ScriptVmContextBootstrap {
             resource_owner_id,
             promise_reject_dispatch,
             indexed_db_manager,
-            storage_bucket_store,
             WindowContextBootstrapMode::Isolated {
                 child_handle,
                 expected_owner,
@@ -125,7 +119,6 @@ impl ScriptVmContextBootstrap {
         resource_owner_id: ResourceOwnerId,
         promise_reject_dispatch: &PromiseRejectDispatchSlot,
         indexed_db_manager: Option<WeakIndexedDbManager>,
-        storage_bucket_store: Option<SharedStorageBucketStore>,
         child_handle: DomHandle,
         expected_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
     ) -> Result<Self> {
@@ -136,7 +129,6 @@ impl ScriptVmContextBootstrap {
             resource_owner_id,
             promise_reject_dispatch,
             indexed_db_manager,
-            storage_bucket_store,
             WindowContextBootstrapMode::ChildDefault {
                 child_handle,
                 expected_owner,
@@ -154,7 +146,6 @@ impl ScriptVmContextBootstrap {
         resource_owner_id: ResourceOwnerId,
         promise_reject_dispatch: &PromiseRejectDispatchSlot,
         indexed_db_manager: Option<WeakIndexedDbManager>,
-        storage_bucket_store: Option<SharedStorageBucketStore>,
         mode: WindowContextBootstrapMode,
         renderer_page_script_environment: Option<crate::script_vm::RendererPageScriptEnvironment>,
         reuse_main_window_proxy: bool,
@@ -176,7 +167,6 @@ impl ScriptVmContextBootstrap {
             resource_owner_id,
             promise_reject_dispatch,
             indexed_db_manager,
-            storage_bucket_store,
             mode,
             renderer_page_script_environment,
             reuse_main_window_proxy,
@@ -191,7 +181,6 @@ impl ScriptVmContextBootstrap {
         resource_owner_id: ResourceOwnerId,
         promise_reject_dispatch: &PromiseRejectDispatchSlot,
         indexed_db_manager: Option<WeakIndexedDbManager>,
-        storage_bucket_store: Option<SharedStorageBucketStore>,
         mode: WindowContextBootstrapMode,
         renderer_page_script_environment: Option<crate::script_vm::RendererPageScriptEnvironment>,
         reuse_main_window_proxy: bool,
@@ -341,6 +330,7 @@ impl ScriptVmContextBootstrap {
         install_resource_owner_for_context(local_context, resource_owner_id);
         install_promise_reject_dispatch_for_context(local_context, promise_reject_dispatch);
         set_indexed_db_manager_for_context(local_context, indexed_db_manager);
+        let storage_bucket_store = unsafe { &*host_ptr }.storage_bucket_store();
         set_storage_bucket_store_for_context(local_context, storage_bucket_store);
         install_console_message_buffers_for_context(local_context);
         let scope = &mut v8::ContextScope::new(scope, local_context);
@@ -479,7 +469,6 @@ pub(crate) fn bootstrap_child_default_context_in_scope<'s>(
     resource_owner_id: ResourceOwnerId,
     promise_reject_dispatch: &PromiseRejectDispatchSlot,
     indexed_db_manager: Option<WeakIndexedDbManager>,
-    storage_bucket_store: Option<SharedStorageBucketStore>,
     child_handle: DomHandle,
     expected_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
 ) -> Result<super::WindowRealmRuntime> {
@@ -490,7 +479,6 @@ pub(crate) fn bootstrap_child_default_context_in_scope<'s>(
         resource_owner_id,
         promise_reject_dispatch,
         indexed_db_manager,
-        storage_bucket_store,
         WindowContextBootstrapMode::ChildDefault {
             child_handle,
             expected_owner,
@@ -509,7 +497,6 @@ pub(crate) fn bootstrap_isolated_window_context_in_scope<'s>(
     resource_owner_id: ResourceOwnerId,
     promise_reject_dispatch: &PromiseRejectDispatchSlot,
     indexed_db_manager: Option<WeakIndexedDbManager>,
-    storage_bucket_store: Option<SharedStorageBucketStore>,
     child_handle: Option<DomHandle>,
     expected_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
     world: Rc<crate::native_bridge::IsolatedWindowWorld>,
@@ -522,7 +509,6 @@ pub(crate) fn bootstrap_isolated_window_context_in_scope<'s>(
         resource_owner_id,
         promise_reject_dispatch,
         indexed_db_manager,
-        storage_bucket_store,
         WindowContextBootstrapMode::Isolated {
             child_handle,
             expected_owner,

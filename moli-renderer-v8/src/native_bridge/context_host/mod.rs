@@ -5,9 +5,7 @@ use crate::{
     network::context::DocumentResourceLoaderRegistry,
     {
         broadcast_channel_runtime::SharedBroadcastChannelRegistry,
-        context_bootstrap::{
-            SharedStorageBucketStore, WeakIndexedDbManager, new_shared_storage_bucket_store,
-        },
+        context_bootstrap::{SharedStorageBucketStore, WeakIndexedDbManager},
         custom_elements::{
             CustomElementReactionCoordinator, CustomElementRegistryAssociation,
             CustomElementRegistryKey, CustomElementStore, RegistryAssociationRetarget,
@@ -993,7 +991,7 @@ pub(crate) struct PageScriptHost {
     web_storage_areas: HashMap<WindowExecutionContextOwner, web_storage::WindowStorageAreas>,
     session_storage_store: SharedWebStorageStore,
     indexed_db_manager: Option<WeakIndexedDbManager>,
-    storage_bucket_store: SharedStorageBucketStore,
+    storage_bucket_store: Option<SharedStorageBucketStore>,
     stored_document_start_scripts: Vec<crate::DocumentStartScript>,
     stored_runtime_bindings: Vec<crate::protocol_types::RuntimeBindingRegistration>,
     app_manifest_link_change_epoch: u64,

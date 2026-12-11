@@ -46,7 +46,7 @@ impl Fixture {
         let manager = Arc::new(Mutex::new(IndexedDbManager::with_sqlite_service(
             Service::new(config).unwrap(),
         )));
-        let store = new_shared_storage_bucket_store_with_indexed_db_manager(&manager);
+        let store = crate::new_test_storage_bucket_store(Some(&manager));
         let identity = store
             .lock()
             .open_bucket("test-storage-key", "shared")

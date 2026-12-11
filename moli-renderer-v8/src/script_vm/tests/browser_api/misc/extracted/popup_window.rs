@@ -143,8 +143,7 @@ async fn retained_popup_storage_managers_use_bound_popup_owner() {
     // Seed quota-managed bytes for the popup's origin independently of the
     // retained JS receiver. Reading through the opener's owner would report 0.
     {
-        let host = vm.context_host_weak_for_test().upgrade().unwrap();
-        let store = host.borrow().storage_bucket_store();
+        let store = vm.storage_bucket_store_for_test();
         let service = store.lock().storage_service();
         let key = moli_storage_key::MoliStorageKey::first_party_from_url(
             &url::Url::parse("https://popup-storage-owner-child.test").unwrap(),

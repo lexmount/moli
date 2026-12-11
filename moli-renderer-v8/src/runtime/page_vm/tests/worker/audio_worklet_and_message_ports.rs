@@ -511,9 +511,7 @@ async fn shared_worker_indexed_db_roundtrips_opfs_handle() {
         page_vm
             .vm_mut()
             .set_storage_bucket_store(
-                crate::new_shared_storage_bucket_store_with_indexed_db_manager(
-                    &indexed_db_manager,
-                ),
+                moli_storage_service::new_test_storage_bucket_store(Some(&indexed_db_manager)),
             );
         let local_executor = page_vm.local_executor.clone();
 

@@ -27,9 +27,9 @@ fn page(
         loader,
     );
     page.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(manager)));
-    page.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(manager),
-    );
+    page.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        manager,
+    )));
     page
 }
 

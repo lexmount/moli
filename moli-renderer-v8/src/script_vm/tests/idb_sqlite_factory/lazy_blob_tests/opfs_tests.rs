@@ -144,7 +144,7 @@ async fn opfs_source_preparation_and_quota_wait_do_not_block_another_bucket() {
     "#,
     )
     .await;
-    let buckets = page._context_host.borrow().storage_bucket_store();
+    let buckets = page.storage_bucket_store_for_test();
     let quota_owner = moli_storage_service::storage_bucket_quota_owner(
         &buckets,
         &moli_storage_service::StorageBucketLocator::default_bucket(storage_key()),
@@ -224,7 +224,7 @@ async fn opfs_source_completion_after_detach_cannot_write_and_does_not_keep_the_
     )
     .await;
         let reservation = waiting_on_quota.then(|| {
-            let buckets = page._context_host.borrow().storage_bucket_store();
+            let buckets = page.storage_bucket_store_for_test();
             moli_storage_service::storage_bucket_quota_owner(
                 &buckets,
                 &moli_storage_service::StorageBucketLocator::default_bucket(storage_key()),
@@ -317,7 +317,7 @@ async fn opfs_source_completion_cannot_target_a_replacement_storage_service() {
     )
     .unwrap();
     assert_eq!(source.pending.lock().len(), 1);
-    page.set_storage_bucket_store(crate::new_shared_storage_bucket_store());
+    page.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(None));
     // Both services allocate their first writer id. A late completion must
     // neither write to nor abort the replacement service's unrelated writer.
     run(&mut page, &loader, r#"

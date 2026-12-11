@@ -177,9 +177,9 @@ async fn per_page_isolate_policy_keeps_indexed_db_managers_page_owned() {
             "<!doctype html><body>first idb</body>".to_owned(),
             crate::RendererDocumentOptions {
                 indexed_db_manager: Some(crate::downgrade_indexed_db_manager(&first_manager)),
-                storage_bucket_store: Some(
-                    crate::new_shared_storage_bucket_store_with_indexed_db_manager(&first_manager),
-                ),
+                storage_bucket_store: Some(moli_storage_service::new_test_storage_bucket_store(
+                    Some(&first_manager),
+                )),
                 ..Default::default()
             },
         )
@@ -201,9 +201,9 @@ async fn per_page_isolate_policy_keeps_indexed_db_managers_page_owned() {
             "<!doctype html><body>second idb</body>".to_owned(),
             crate::RendererDocumentOptions {
                 indexed_db_manager: Some(crate::downgrade_indexed_db_manager(&second_manager)),
-                storage_bucket_store: Some(
-                    crate::new_shared_storage_bucket_store_with_indexed_db_manager(&second_manager),
-                ),
+                storage_bucket_store: Some(moli_storage_service::new_test_storage_bucket_store(
+                    Some(&second_manager),
+                )),
                 ..Default::default()
             },
         )

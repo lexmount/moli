@@ -309,7 +309,7 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
             .with_creator_storage_key(creator_storage_key)
             .with_creator_message_security(host.window_message_source_security(dispatch_scope))
             .with_indexed_db_manager(host.indexed_db_manager())
-            .with_storage_bucket_store(Some(host.storage_bucket_store()))
+            .with_storage_bucket_store(host.storage_bucket_store())
             .with_pause_evaluation_until_debugger(
                 host.browser_context_runtime()
                     .dedicated_worker_waits_for_debugger(),

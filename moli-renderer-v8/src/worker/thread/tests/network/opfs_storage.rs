@@ -4,7 +4,7 @@ use super::*;
 #[tokio::test]
 async fn worker_opfs_root_directory_and_file_handles_are_available() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const root = await navigator.storage.getDirectory();
@@ -76,7 +76,7 @@ async fn worker_opfs_root_directory_and_file_handles_are_available() {
 #[tokio::test]
 async fn worker_opfs_handle_permissions_match_sandboxed_fixed_grants() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const outcome = async promise => {
@@ -126,7 +126,7 @@ async fn worker_opfs_handle_permissions_match_sandboxed_fixed_grants() {
 #[tokio::test]
 async fn worker_opfs_concurrent_file_moves_follow_storage_owner_order() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const outcome = async promise => {
@@ -197,7 +197,7 @@ async fn worker_opfs_concurrent_file_moves_follow_storage_owner_order() {
 #[tokio::test]
 async fn worker_opfs_directory_move_uses_owner_order_and_subtree_locks() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const outcome = async promise => {
@@ -281,7 +281,7 @@ async fn worker_opfs_directory_move_uses_owner_order_and_subtree_locks() {
 #[tokio::test]
 async fn worker_opfs_owner_state_materializes_on_first_operation() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const sameStorage = navigator.storage === navigator.storage;
@@ -341,7 +341,7 @@ async fn worker_opfs_owner_state_materializes_on_first_operation() {
 #[tokio::test]
 async fn worker_opfs_mutation_leases_span_owner_promise_settlement() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const outcome = async promise => {
@@ -405,7 +405,7 @@ async fn worker_opfs_mutation_leases_span_owner_promise_settlement() {
 #[tokio::test]
 async fn worker_teardown_drops_pending_opfs_mutation_completion_and_releases_lock() {
     ensure_v8();
-    let bucket_store = crate::new_shared_storage_bucket_store();
+    let bucket_store = moli_storage_service::new_test_storage_bucket_store(None);
     let storage_service = bucket_store.lock().storage_service();
     let script_url = "https://opfs-mutation-teardown.test/worker.js";
     let mut first = spawn_test_worker_with_options(
@@ -521,7 +521,7 @@ async fn worker_teardown_drops_pending_opfs_mutation_completion_and_releases_loc
 #[tokio::test]
 async fn worker_opfs_writable_acquisition_and_sink_follow_storage_owner_order() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const outcome = async promise => {
@@ -580,7 +580,7 @@ async fn worker_opfs_writable_acquisition_and_sink_follow_storage_owner_order() 
 #[tokio::test]
 async fn worker_opfs_sync_access_handle_covers_cursor_flush_lock_and_close() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const rejectedName = async promise => {
@@ -672,7 +672,7 @@ async fn worker_opfs_sync_access_handle_covers_cursor_flush_lock_and_close() {
 #[tokio::test]
 async fn worker_opfs_sync_shared_modes_enforce_compatibility_and_write_permission() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const rejectedName = async promise => {
@@ -785,7 +785,7 @@ async fn worker_opfs_sync_shared_modes_enforce_compatibility_and_write_permissio
 #[tokio::test]
 async fn worker_opfs_unsafe_handles_keep_separate_cursors_and_enforce_offset_range() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const thrownName = callback => {
@@ -864,7 +864,7 @@ async fn worker_opfs_unsafe_handles_keep_separate_cursors_and_enforce_offset_ran
 #[tokio::test]
 async fn worker_opfs_sync_acquisition_follows_storage_owner_order() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         Promise.resolve().then(async () => {
             const outcome = async promise => {
@@ -917,7 +917,7 @@ async fn worker_opfs_sync_acquisition_follows_storage_owner_order() {
 #[tokio::test]
 async fn worker_teardown_closes_leaked_opfs_sync_handle_and_commits_dirty_data() {
     ensure_v8();
-    let bucket_store = crate::new_shared_storage_bucket_store();
+    let bucket_store = moli_storage_service::new_test_storage_bucket_store(None);
     let script_url = "https://opfs-sync-teardown.test/worker.js";
     let mut first = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
@@ -984,7 +984,7 @@ async fn worker_teardown_closes_leaked_opfs_sync_handle_and_commits_dirty_data()
 #[tokio::test]
 async fn worker_context_teardown_aborts_opfs_writable_and_releases_lock() {
     ensure_v8();
-    let bucket_store = crate::new_shared_storage_bucket_store();
+    let bucket_store = moli_storage_service::new_test_storage_bucket_store(None);
     let script_url = "https://opfs-writer-teardown.test/worker.js";
     let mut first = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
@@ -1055,7 +1055,7 @@ async fn worker_context_teardown_aborts_opfs_writable_and_releases_lock() {
 #[tokio::test]
 async fn worker_teardown_drops_pending_opfs_writable_acquisition_and_releases_lock() {
     ensure_v8();
-    let bucket_store = crate::new_shared_storage_bucket_store();
+    let bucket_store = moli_storage_service::new_test_storage_bucket_store(None);
     let storage_service = bucket_store.lock().storage_service();
     let script_url = "https://opfs-acquisition-teardown.test/worker.js";
     let mut first = spawn_test_worker_with_options(
@@ -1168,7 +1168,7 @@ async fn worker_teardown_drops_pending_opfs_writable_acquisition_and_releases_lo
 #[tokio::test]
 async fn worker_teardown_drops_pending_opfs_sync_acquisition_and_releases_lock() {
     ensure_v8();
-    let bucket_store = crate::new_shared_storage_bucket_store();
+    let bucket_store = moli_storage_service::new_test_storage_bucket_store(None);
     let storage_service = bucket_store.lock().storage_service();
     let script_url = "https://opfs-sync-acquisition-teardown.test/worker.js";
     let mut first = spawn_test_worker_with_options(

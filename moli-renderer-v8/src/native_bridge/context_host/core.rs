@@ -342,6 +342,7 @@ impl PageScriptHost {
         reserved_service_worker_client_id: Option<ServiceWorkerClientId>,
         page_network_policy: crate::network::PageNetworkPolicy,
         web_storage: &crate::RendererWebStorageHandles,
+        storage_bucket_store: Option<SharedStorageBucketStore>,
     ) -> Self {
         let message_port_registry = browser_context_runtime.message_port_registry();
         let broadcast_channel_registry = browser_context_runtime.broadcast_channel_registry();
@@ -450,7 +451,7 @@ impl PageScriptHost {
             web_storage_areas: HashMap::new(),
             session_storage_store: web_storage.session_storage(),
             indexed_db_manager: None,
-            storage_bucket_store: new_shared_storage_bucket_store(),
+            storage_bucket_store,
             stored_document_start_scripts: Vec::new(),
             stored_runtime_bindings: Vec::new(),
             app_manifest_link_change_epoch: 0,

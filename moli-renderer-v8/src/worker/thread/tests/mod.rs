@@ -377,6 +377,23 @@ fn expect_subresource_network_record(message: WorkerToParentMessage) -> Subresou
     }
 }
 
+impl WorkerSpawnOptions {
+    fn with_test_indexed_db_storage(self, manager: &crate::SharedIndexedDbManager) -> Self {
+        self.with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(manager)))
+            .with_storage_bucket_store(Some(moli_storage_service::new_test_storage_bucket_store(
+                Some(manager),
+            )))
+    }
+}
+
+fn spawn_worker_with_test_buckets(script_source: String, script_url: String) -> WorkerTestHandle {
+    spawn_test_worker_with_options(
+        WorkerSpawnOptions::new(script_source, script_url).with_storage_bucket_store(Some(
+            moli_storage_service::new_test_storage_bucket_store(None),
+        )),
+    )
+}
+
 fn spawn_service_worker_for_test(script_source: &str) -> WorkerTestHandle {
     spawn_test_worker_with_options(
         WorkerSpawnOptions::new(

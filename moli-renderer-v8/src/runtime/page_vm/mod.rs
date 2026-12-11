@@ -4389,6 +4389,7 @@ impl PageVm {
                 renderer_document_isolate_bootstrap,
             )
             .map_err(|error| Box::new((error, bootstrap_document)))?;
+            vm.set_storage_bucket_store(env.storage_bucket_store.clone());
             vm
         } else {
             let vm_bootstrap = ScriptVmDefaultWorldBootstrap::from_dom_host_with_resource_completion_sender_browser_context_runtime_and_document_isolate(
@@ -4409,6 +4410,7 @@ impl PageVm {
             env.top_level_storage_key.clone(),
             env.reserved_service_worker_client_id,
             &env.web_storage,
+            env.storage_bucket_store.clone(),
         )?;
             vm_bootstrap.finish()?
         };
@@ -4516,9 +4518,10 @@ impl PageVm {
         if mode != AuxiliaryEnvironmentApply::InitialRealm {
             self.vm_mut()
                 .set_indexed_db_manager(env.indexed_db_manager.clone());
-            if let Some(storage_bucket_store) = env.storage_bucket_store.clone() {
-                self.vm_mut().set_storage_bucket_store(storage_bucket_store);
-            }
+        }
+        if mode == AuxiliaryEnvironmentApply::Adoption {
+            self.vm_mut()
+                .set_storage_bucket_store(env.storage_bucket_store.clone());
         }
         self.vm_mut().set_web_storage_handles(&env.web_storage);
         self.vm_mut()

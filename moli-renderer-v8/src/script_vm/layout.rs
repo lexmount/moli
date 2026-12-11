@@ -837,8 +837,20 @@ impl ScriptVm {
     }
 
     #[cfg(test)]
+    pub(crate) fn storage_bucket_store_for_test(
+        &self,
+    ) -> crate::context_bootstrap::SharedStorageBucketStore {
+        self._context_host
+            .borrow()
+            .storage_bucket_store()
+            .expect("test storage bucket store")
+    }
+
+    #[cfg(test)]
     pub(crate) fn storage_bucket_keys_for_test(&self, storage_key: &str) -> Vec<String> {
-        self.storage_bucket_store.lock().keys(storage_key)
+        self.storage_bucket_store_for_test()
+            .lock()
+            .keys(storage_key)
     }
 
     #[cfg(test)]

@@ -13,8 +13,6 @@ mod opfs_executor;
 mod opfs_leases;
 mod quota;
 
-#[cfg(any(test, feature = "test-support"))]
-pub use buckets::StorageBucketCachedResponse;
 pub use buckets::{
     CacheStorageBucket, CacheStorageCache, CacheStorageClient, CacheStorageOperation,
     CacheStorageRequest, CacheStorageResponse, CacheStorageResult, CacheStorageWrite,
@@ -28,14 +26,12 @@ pub use buckets::{
     new_partition_storage_bucket_store, new_shared_sqlite_storage_bucket_store,
     new_shared_sqlite_storage_bucket_store_with_cache_root,
     new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
-    new_shared_sqlite_storage_bucket_store_with_storage_service, new_shared_storage_bucket_store,
-    new_shared_storage_bucket_store_with_indexed_db_manager,
-    new_shared_storage_bucket_store_with_storage_service,
-    new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager,
-    prepare_sql_bucket_deletion, prepare_sql_bucket_maintenance,
-    storage_bucket_indexed_db_storage_key, storage_bucket_origin_allows_storage,
-    storage_bucket_quota_owner,
+    new_shared_sqlite_storage_bucket_store_with_storage_service, prepare_sql_bucket_deletion,
+    prepare_sql_bucket_maintenance, storage_bucket_indexed_db_storage_key,
+    storage_bucket_origin_allows_storage, storage_bucket_quota_owner,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use buckets::{StorageBucketCachedResponse, new_test_storage_bucket_store};
 pub use io_queue::{StorageServiceDispatchError, StorageServiceTaskError};
 pub use moli_opfs::{
     DirectoryEntry, EntryKind, FileSnapshot, FileSnapshotIdentity, Opfs, OpfsBucketKey, OpfsError,

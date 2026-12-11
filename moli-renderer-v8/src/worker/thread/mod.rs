@@ -1653,18 +1653,6 @@ async fn worker_main(
 
     // ── Create worker-level V8 isolate ─────────────────────────────────────
     let worker_indexed_db_manager = indexed_db_manager.clone();
-    let storage_bucket_store = storage_bucket_store.unwrap_or_else(|| {
-        indexed_db_manager
-            .as_ref()
-            .and_then(crate::context_bootstrap::WeakIndexedDbManager::upgrade)
-            .map(|manager| {
-                crate::context_bootstrap::new_shared_storage_bucket_store_with_indexed_db_manager(
-                    &manager,
-                )
-            })
-            .unwrap_or_else(crate::context_bootstrap::new_shared_storage_bucket_store)
-    });
-    let worker_storage_bucket_store = Some(storage_bucket_store.clone());
     let (worker_runtime_wake_tx, mut worker_runtime_wake_rx) = mpsc::unbounded_channel::<()>();
     let resource_owner_id = crate::resource_owner::ResourceOwnerId::new();
     let mut worker_isolate = WorkerIsolateState::new(
@@ -1812,7 +1800,7 @@ async fn worker_main(
         storage_key,
         broadcast_channel_wrappers: std::collections::HashMap::new(),
         indexed_db_manager: worker_indexed_db_manager,
-        storage_bucket_store: worker_storage_bucket_store,
+        storage_bucket_store: storage_bucket_store.clone(),
         websocket_event_tx,
         websockets: std::collections::HashMap::new(),
         next_nested_worker_id: 1,
@@ -1883,10 +1871,7 @@ async fn worker_main(
             ctx,
             worker_runtime_wake_tx.clone(),
         );
-        crate::context_bootstrap::set_storage_bucket_store_for_context(
-            ctx,
-            Some(storage_bucket_store.clone()),
-        );
+        crate::context_bootstrap::set_storage_bucket_store_for_context(ctx, storage_bucket_store);
         context = v8::Global::new(scope, ctx);
         runtime_inspector.attach_context(ctx, v8::Global::new(scope, ctx), &script_url);
 

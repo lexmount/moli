@@ -217,10 +217,7 @@ pub use context_bootstrap::{
     SharedStorageBucketStore, StorageBucketIdentity, new_shared_sqlite_storage_bucket_store,
     new_shared_sqlite_storage_bucket_store_with_cache_root,
     new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
-    new_shared_sqlite_storage_bucket_store_with_storage_service, new_shared_storage_bucket_store,
-    new_shared_storage_bucket_store_with_indexed_db_manager,
-    new_shared_storage_bucket_store_with_storage_service,
-    new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager,
+    new_shared_sqlite_storage_bucket_store_with_storage_service,
     storage_bucket_indexed_db_storage_key,
 };
 pub(crate) use context_bootstrap::{

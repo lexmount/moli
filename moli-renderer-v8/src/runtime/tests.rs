@@ -821,6 +821,11 @@ fn start_test_html_page_with_optional_indexed_db_manager_and_navigation_dispatch
     indexed_db_manager: Option<crate::WeakIndexedDbManager>,
     top_level_navigation_dispatch: RendererTopLevelNavigationDispatch,
 ) -> super::PendingHtmlPage {
+    let manager = indexed_db_manager
+        .as_ref()
+        .and_then(crate::WeakIndexedDbManager::upgrade);
+    let storage_bucket_store =
+        moli_storage_service::new_test_storage_bucket_store(manager.as_ref());
     runtime
         .start_create_html_page_from_response(
             runtime.reserve_page_for_creation(),
@@ -838,6 +843,7 @@ fn start_test_html_page_with_optional_indexed_db_manager_and_navigation_dispatch
             top_level_navigation_dispatch,
             crate::RendererDocumentOptions {
                 indexed_db_manager,
+                storage_bucket_store: Some(storage_bucket_store),
                 ..Default::default()
             },
         )

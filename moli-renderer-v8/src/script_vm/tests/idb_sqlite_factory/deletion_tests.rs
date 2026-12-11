@@ -6,7 +6,7 @@ async fn idb_sqlite_bucket_delete_clears_storage_and_invalidates_retained_object
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
     let identity = page
-        .storage_bucket_store
+        .storage_bucket_store_for_test()
         .lock()
         .open_bucket(&storage_key(), "remove")
         .unwrap();
@@ -54,7 +54,7 @@ async fn idb_sqlite_bucket_delete_clears_storage_and_invalidates_retained_object
         0
     );
     let replacement = page
-        .storage_bucket_store
+        .storage_bucket_store_for_test()
         .lock()
         .bucket_identity(&storage_key(), "remove")
         .unwrap();
@@ -124,7 +124,7 @@ async fn idb_sqlite_bucket_delete_continues_after_the_accepting_page_retires() {
         globalThis.retainedBucketDb = db;
         return 'seeded';
     "#).await, r#""seeded""#);
-    let store = page.storage_bucket_store.clone();
+    let store = page.storage_bucket_store_for_test();
     let identity = store
         .lock()
         .bucket_identity(&storage_key(), "retire")

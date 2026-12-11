@@ -732,7 +732,7 @@ fn minimal_test_page_vm_env_config() -> PageVmEnvConfig {
         network_offline: false,
         blocked_url_patterns: Vec::new(),
         indexed_db_manager: None,
-        storage_bucket_store: None,
+        storage_bucket_store: Some(moli_storage_service::new_test_storage_bucket_store(None)),
         fetch_subresource_interception_classes: SubresourceInterceptionClasses::NONE,
         layout_configuration: moli_page_types::LayoutConfiguration {
             policy: crate::real_layout_test_policy(),

@@ -390,37 +390,14 @@ struct StorageBucketsV1Json {
     origins: BTreeMap<String, Vec<String>>,
 }
 
-pub fn new_shared_storage_bucket_store() -> SharedStorageBucketStore {
-    StorageBucketRegistryHandle::shared(StorageBucketRegistry::default())
-}
-
-pub fn new_shared_storage_bucket_store_with_indexed_db_manager(
-    indexed_db_manager: &SharedStorageBucketIndexedDbManager,
+#[cfg(any(test, feature = "test-support"))]
+pub fn new_test_storage_bucket_store(
+    indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
 ) -> SharedStorageBucketStore {
-    new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager(
+    StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
         StorageService::in_memory(),
         indexed_db_manager,
-    )
-}
-
-pub fn new_shared_storage_bucket_store_with_storage_service(
-    storage_service: SharedStorageService,
-) -> SharedStorageBucketStore {
-    StorageBucketRegistryHandle::shared(StorageBucketRegistry {
-        storage_service,
-        ..Default::default()
-    })
-}
-
-pub fn new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager(
-    storage_service: SharedStorageService,
-    indexed_db_manager: &SharedStorageBucketIndexedDbManager,
-) -> SharedStorageBucketStore {
-    StorageBucketRegistryHandle::shared(StorageBucketRegistry {
-        storage_service,
-        indexed_db_manager: Some(indexed_db_manager.clone()),
-        ..Default::default()
-    })
+    ))
 }
 
 pub fn new_shared_sqlite_storage_bucket_store(
@@ -605,19 +582,29 @@ fn finish_pending_bucket_deletion(
     store.lock().finish_bucket_deletion(identity)
 }
 
+#[cfg(test)]
 impl Default for StorageBucketRegistry {
     fn default() -> Self {
-        Self {
-            database: BucketDatabase::open(None).expect("initialize private bucket SQLite"),
-            cache_leases: Default::default(),
-            pending_cache_reaps: Default::default(),
-            storage_service: StorageService::in_memory(),
-            indexed_db_manager: None,
-        }
+        Self::in_memory_for_test(StorageService::in_memory(), None)
     }
 }
 
 impl StorageBucketRegistry {
+    #[cfg(any(test, feature = "test-support"))]
+    fn in_memory_for_test(
+        storage_service: SharedStorageService,
+        indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
+    ) -> Self {
+        Self {
+            database: BucketDatabase::open_memory_for_test()
+                .expect("initialize test bucket SQLite"),
+            cache_leases: Default::default(),
+            pending_cache_reaps: Default::default(),
+            storage_service,
+            indexed_db_manager: indexed_db_manager.cloned(),
+        }
+    }
+
     pub fn close(&mut self) -> Result<()> {
         self.retry_cache_reclamation();
         self.database.close()?;
@@ -1224,7 +1211,7 @@ fn open_bucket_database(path: &Path, root: Option<&Path>) -> Result<BucketDataba
     {
         fs::create_dir_all(parent)?;
     }
-    let mut database = BucketDatabase::open(Some(path))?;
+    let mut database = BucketDatabase::open(path)?;
     database.reap_abandoned_cache_storage()?;
     let legacy_path = path.with_extension("json");
     let mut layout = None;
@@ -1680,10 +1667,10 @@ mod tests {
         let storage_service = StorageService::in_memory();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
         let store =
-            super::new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager(
+            super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
                 storage_service.clone(),
-                &indexed_db_manager,
-            );
+                Some(&indexed_db_manager),
+            ));
         let storage_key = "storage-key:v1;origin=https://quota.test";
         let identity = store.lock().open_bucket_with_options(
             storage_key,
@@ -1772,10 +1759,10 @@ mod tests {
         let storage_service = StorageService::in_memory();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
         let store =
-            super::new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager(
+            super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
                 storage_service.clone(),
-                &indexed_db_manager,
-            );
+                Some(&indexed_db_manager),
+            ));
         let storage_key = concat!(
             "storage-key:v1;origin=https://default-quota.test;",
             "top-level-site=https://default-quota.test"
@@ -1846,7 +1833,9 @@ mod tests {
     #[test]
     fn default_bucket_quota_owner_exists_before_cache_storage_is_opened() -> Result<()> {
         let storage_service = StorageService::in_memory();
-        let store = super::new_shared_storage_bucket_store_with_storage_service(storage_service);
+        let store = super::StorageBucketRegistryHandle::shared(
+            StorageBucketRegistry::in_memory_for_test(storage_service, None),
+        );
         let locator = StorageBucketLocator::default_bucket(concat!(
             "storage-key:v1;origin=https://empty-default.test;",
             "top-level-site=https://empty-default.test"
@@ -1872,10 +1861,10 @@ mod tests {
         let storage_service = StorageService::in_memory();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
         let store =
-            super::new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager(
+            super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
                 storage_service.clone(),
-                &indexed_db_manager,
-            );
+                Some(&indexed_db_manager),
+            ));
         let storage_key = "storage-key:v1;origin=https://delete.test";
         let old_identity = store.lock().open_bucket(storage_key, "same-name-bucket")?;
         assert!(
@@ -2304,7 +2293,7 @@ mod tests {
     }
 
     fn check_detached_cache_cleanup(fail_instance_delete: bool) -> Result<()> {
-        let store = super::new_shared_storage_bucket_store();
+        let store = super::new_test_storage_bucket_store(None);
         let identity = store.lock().open_bucket("https://a.test", "bucket")?;
         let namespace = super::CacheStorageBucket::named(identity.clone());
         let client = super::CacheStorageClient::new(store.clone());
