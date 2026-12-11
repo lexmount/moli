@@ -26,6 +26,7 @@ pub enum Processor {
     BufferSource(Box<super::BufferSource>),
     Oscillator(Box<Oscillator>),
     Compressor(Box<Compressor>),
+    Convolver(Box<super::Convolver>),
     Iir(Box<super::IirFilter>),
     Biquad(Box<super::Biquad>),
     Analyser,
@@ -106,7 +107,7 @@ pub fn render(
         .output
         .saturating_mul(nodes[destination].channels.count);
     let mut wave_tables = WaveTables::new(rate);
-    let (active, widths) = prepare(
+    let (active, widths, mut work) = prepare(
         &mut nodes,
         &order,
         &cyclic,
@@ -115,6 +116,11 @@ pub fn render(
         rate,
         &wave_tables,
     )?;
+    for (node, &active) in nodes.iter_mut().zip(&active) {
+        if active && let Processor::Convolver(convolver) = &mut node.processor {
+            convolver.prepare(frames.processing, rate, &mut work)?;
+        }
+    }
     let byte_length = frames.output * SAMPLE_BYTES;
     let mut channels = Vec::with_capacity(widths[destination].output);
     for _ in 0..widths[destination].output {
@@ -195,6 +201,16 @@ pub fn render(
                     if let (1, [left, right]) = (input_width, buffer.as_mut_slice()) {
                         right[..block_length].copy_from_slice(&left[..block_length]);
                     }
+                }
+                Processor::Convolver(convolver) => {
+                    convolver.render(
+                        start,
+                        end,
+                        input_width,
+                        node.channels.speakers,
+                        buffer,
+                        &mut work,
+                    )?;
                 }
                 Processor::WaveShaper(shaper) => {
                     shaper.render(block_length, input_width, buffer);
@@ -296,7 +312,7 @@ fn prepare(
     processing_length: usize,
     rate: f64,
     wave_tables: &WaveTables,
-) -> Result<(Vec<bool>, Vec<ChannelWidths>), RenderError> {
+) -> Result<(Vec<bool>, Vec<ChannelWidths>, usize), RenderError> {
     let mut active = vec![false; nodes.len()];
     let mut widths = vec![
         ChannelWidths {
@@ -330,13 +346,10 @@ fn prepare(
             },
         };
         // These processors have stereo output even when their input is mono.
-        let output = if matches!(
-            node.processor,
-            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_)
-        ) {
-            2
-        } else {
-            input
+        let output = match &node.processor {
+            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_) => 2,
+            Processor::Convolver(convolver) => convolver.output_width(input),
+            _ => input,
         };
         widths[id] = ChannelWidths { input, output };
         // Connected silence still affects mixing format. Prune those edges
@@ -373,6 +386,7 @@ fn prepare(
                 shaper.storage_samples(output)
             }
             Processor::Compressor(_) => input * Compressor::delay_frames(rate),
+            Processor::Convolver(convolver) => convolver.storage_samples(processing_length),
             Processor::Oscillator(oscillator) => {
                 waveforms[oscillator.waveform() as usize] = true;
                 0
@@ -397,12 +411,13 @@ fn prepare(
             .saturating_add(input.saturating_mul(node.inputs.len()));
     }
     storage_samples = storage_samples.saturating_add(wave_tables.max_samples(waveforms));
-    if storage_samples > MAX_PCM_BYTES / size_of::<f32>()
-        || processing_length.saturating_mul(work_per_frame) > MAX_SAMPLE_OPERATIONS
-    {
+    let work = MAX_SAMPLE_OPERATIONS
+        .checked_sub(processing_length.saturating_mul(work_per_frame))
+        .ok_or(RenderError::Capacity)?;
+    if storage_samples > MAX_PCM_BYTES / size_of::<f32>() {
         return Err(RenderError::Capacity);
     }
-    Ok((active, widths))
+    Ok((active, widths, work))
 }
 
 fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderError> {
@@ -630,7 +645,7 @@ mod tests {
             node(Processor::Silent, vec![], 4, ChannelMode::Explicit),
             node(Processor::Analyser, vec![], 2, ChannelMode::Explicit),
         ];
-        let (active, widths) = prepare(
+        let (active, widths, _) = prepare(
             &mut nodes,
             &[1, 2, 3, 0],
             &[false; 4],

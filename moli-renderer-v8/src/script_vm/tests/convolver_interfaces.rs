@@ -15,9 +15,9 @@ fn convolvers_use_native_impulse_responses_and_webidl_bindings() {
 }
 
 #[test]
-fn convolver_processing_requires_a_backend_before_rendering() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://convolver-backend.test/");
-    vm.eval(&format!("({}).then(value => globalThis.__convolverBackendDone = value, error => globalThis.__convolverBackendDone = String(error));", include_str!("convolver_backend_guards.js"))).unwrap();
+fn convolver_renders_the_acquired_response_and_preserves_channel_routing() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://convolver-processing.test/");
+    vm.eval(&format!("({}).then(value => globalThis.__convolverBackendDone = value, error => globalThis.__convolverBackendDone = String(error));", include_str!("convolver_processing.js"))).unwrap();
     assert_eq!(
         vm.eval_after_selected_page_tasks("JSON.stringify(__nodeReplacementResults.failures)")
             .unwrap(),

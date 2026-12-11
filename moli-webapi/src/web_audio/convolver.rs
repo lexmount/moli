@@ -101,7 +101,6 @@ fn initialize<'s>(
     if !node::apply_options(scope, node, options.node) {
         return false;
     }
-    graph::mark_unsupported_processor(scope, node);
     // Construction applies normalization before acquiring the response.
     set_private_value(
         scope,
@@ -110,6 +109,24 @@ fn initialize<'s>(
         v8::Boolean::new(scope, !options.disable_normalization).into(),
     );
     set_buffer(scope, node, options.buffer)
+}
+
+pub(super) fn render_convolver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    remaining_samples: &mut usize,
+) -> Result<dsp::Processor, dsp::RenderError> {
+    let Some(acquired) = web_audio_array_slot(scope, node, ACQUIRED_CONTENT)
+        .filter(|acquired| acquired.length() != 0)
+    else {
+        return Ok(dsp::Processor::Silent);
+    };
+    let impulse = buffer::render_channels(scope, acquired, remaining_samples)?;
+    let normalize = get_private_value(scope, node, ACQUIRED_NORMALIZE)
+        .is_some_and(|value| value.boolean_value(scope));
+    Ok(dsp::Processor::Convolver(Box::new(dsp::Convolver::new(
+        impulse, normalize,
+    ))))
 }
 
 pub fn constructor<'s>(
