@@ -627,24 +627,12 @@ fn reset_css_rule_children_after_replacement<'s>(
     initialize_native_css_rule_child_list(scope, rule, rules);
 }
 
-fn sync_attached_css_rule_after_replacement<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    parent_style_sheet: v8::Local<'s, v8::Object>,
-) -> bool {
-    if !sync_native_css_rule_wrapper_after_replacement(scope, rule) {
-        return false;
-    }
-    sync_css_style_sheet_change(scope, parent_style_sheet);
-    true
-}
-
 pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-) -> bool {
+) {
     let Some(rule_type) = css_rule_native_rule_type(scope, rule) else {
-        return false;
+        return;
     };
     match rule_type {
         CssRuleType::FontFace => {
@@ -675,7 +663,6 @@ pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
         _ => {}
     }
     reset_css_rule_children_after_replacement(scope, rule, rule_type);
-    true
 }
 
 pub(crate) fn apply_live_stylesheet_relative_style_rule_replacement_mutation<'s>(
@@ -719,7 +706,7 @@ pub(crate) fn apply_live_stylesheet_css_rule_replacement_mutation<'s>(
         else {
             return false;
         };
-        sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet);
+        sync_native_css_rule_wrapper_after_replacement(scope, rule);
         sync_css_style_sheet_change(scope, parent_style_sheet);
         return true;
     }
@@ -749,7 +736,7 @@ pub(crate) fn apply_live_stylesheet_css_rule_replacement_mutation<'s>(
     ) else {
         return false;
     };
-    sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet);
+    sync_native_css_rule_wrapper_after_replacement(scope, rule);
     sync_css_style_sheet_change(scope, parent_style_sheet);
     true
 }
@@ -791,9 +778,7 @@ pub(crate) fn apply_live_stylesheet_keyframe_rule_replacement_mutation<'s>(
     ) else {
         return false;
     };
-    let mut rule_path = parent_path;
-    rule_path.push(index as usize);
-    sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet);
+    sync_native_css_rule_wrapper_after_replacement(scope, rule);
     sync_css_style_sheet_change(scope, parent_style_sheet);
     true
 }
