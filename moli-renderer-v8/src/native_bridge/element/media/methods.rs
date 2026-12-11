@@ -56,6 +56,13 @@ pub(in crate::native_bridge) fn media_play_callback<'s>(
     let changed = runtime.set_media_paused(handle, false);
     let _ = runtime.set_media_ready_state(handle, 4);
     let _ = runtime.set_media_network_state(handle, 1);
+    if !runtime.pending_media_load_awaits_metadata(handle)
+        && let Some(start) = runtime
+            .dom_host_mut()
+            .take_media_default_start_position(handle)
+    {
+        let _ = runtime.set_media_current_time(handle, start.max(0.0));
+    }
     apply_default_text_track_modes_for_media(scope, runtime_ptr, handle);
     refresh_media_active_text_track_cues(scope, runtime_ptr, handle);
     if changed {

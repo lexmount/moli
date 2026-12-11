@@ -685,6 +685,13 @@ pub(crate) fn dispatch_media_load_event_phase(
             .cancel_pending_media_load_sequence_if_matches(handle, sequence);
         return false;
     }
+    if matches!(
+        phase,
+        MediaLoadEventPhase::LoadedMetadata | MediaLoadEventPhase::Error
+    ) {
+        unsafe { &mut *runtime_ptr }
+            .mark_pending_media_load_followup_dispatched_if_matches(handle, sequence);
+    }
     match phase {
         MediaLoadEventPhase::LoadStart
         | MediaLoadEventPhase::CanPlayThrough

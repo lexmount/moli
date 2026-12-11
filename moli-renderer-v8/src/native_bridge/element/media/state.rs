@@ -280,16 +280,16 @@ pub(in crate::native_bridge) fn media_current_time_setter_function<'s>(
     let Some(number) = media_double_value(scope, args.get(0), "currentTime") else {
         return;
     };
-    if unsafe { &*runtime_ptr }
+    let runtime = unsafe { &mut *runtime_ptr };
+    // Simulated playback can report readiness before the load delivers metadata.
+    if runtime
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        // Simulated playback can report readiness while the start position is pending.
-        .is_some_and(|element| {
-            element.media_ready_state() == 0 || element.media_default_start_position().is_some()
-        })
+        .is_some_and(|element| element.media_ready_state() == 0)
+        || runtime.pending_media_load_awaits_metadata(handle)
     {
-        unsafe { &mut *runtime_ptr }
+        runtime
             .dom_host_mut()
             .set_media_default_start_position(handle, number);
     } else {

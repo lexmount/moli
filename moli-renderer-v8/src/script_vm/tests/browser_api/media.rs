@@ -1163,13 +1163,19 @@ async fn media_current_time_before_metadata_is_a_default_start_position() {
 
 #[tokio::test]
 async fn media_simulated_play_preserves_the_latest_start_position_until_metadata() {
-    let (media_url, request_rx, release_tx, server) = spawn_gated_media_resource_server(200).await;
-    let document_url = media_url.replace("/media", "/page");
-    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
-    loader.set_optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Audio, true);
-    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&document_url, &loader);
-    vm.eval(&format!(
-        r#"
+    for (before_play, play_time) in [("media.currentTime = 1;", 1), ("", 0)] {
+        let (media_url, request_rx, release_tx, server) =
+            spawn_gated_media_resource_server(200).await;
+        let document_url = media_url.replace("/media", "/page");
+        let loader =
+            ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+        loader.set_optional_resource_fetch_enabled(
+            crate::types::SubresourceResourceType::Audio,
+            true,
+        );
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(&document_url, &loader);
+        vm.eval(&format!(
+            r#"
         const media = document.createElement('audio');
         const playbackEvents = [];
         for (const type of ['play', 'playing', 'loadedmetadata']) {{
@@ -1178,39 +1184,78 @@ async fn media_simulated_play_preserves_the_latest_start_position_until_metadata
         media.src = {media_url:?};
         document.body.appendChild(media);
         "#
-    ))
-    .expect("start the media request");
-    let request = tokio::time::timeout(std::time::Duration::from_secs(10), request_rx)
-        .await
-        .expect("media request should arrive before the test deadline")
-        .expect("media server should record the request");
-    assert!(request.starts_with("GET /media HTTP/1.1"));
+        ))
+        .expect("start the media request");
+        let request = tokio::time::timeout(std::time::Duration::from_secs(10), request_rx)
+            .await
+            .expect("media request should arrive before the test deadline")
+            .expect("media server should record the request");
+        assert!(request.starts_with("GET /media HTTP/1.1"));
 
-    assert_eq!(
-        vm.eval(
-            r#"
-        media.currentTime = 1;
+        assert_eq!(
+            vm.eval(&format!(
+                r#"
+        {before_play}
         media.play();
         const afterPlay = [media.readyState, media.currentTime];
         media.currentTime = 2;
         JSON.stringify([afterPlay, media.currentTime, media.seeking, playbackEvents])
+        "#
+            ))
+            .expect("set the start position while the response is pending"),
+            format!(r#"[[4,{play_time}],2,false,[["play",{play_time}],["playing",{play_time}]]]"#)
+        );
+
+        release_tx.send(()).expect("release media response");
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "JSON.stringify(playbackEvents.at(-1))",
+            r#"["loadedmetadata",2]"#,
+            "metadata applies the latest start position",
+        )
+        .await;
+        assert_eq!(
+            vm.eval("media.currentTime = -1; JSON.stringify([media.currentTime, media.seeking])")
+                .expect("a write after loadedmetadata seeks immediately"),
+            "[0,true]"
+        );
+        server.await.expect("media server should finish");
+    }
+}
+
+#[tokio::test]
+async fn media_simulated_play_without_a_source_applies_the_default_start_position() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-simulated-start.test/",
+        &loader,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+        const media = document.createElement('audio');
+        const playbackEvents = [];
+        for (const type of ['play', 'playing', 'seeking', 'seeked']) {
+            media.addEventListener(type, () => playbackEvents.push([type, media.currentTime]));
+        }
+        media.currentTime = 1;
+        media.play();
+        const afterPlay = [media.currentTime, media.seeking];
+        media.currentTime = 2;
+        JSON.stringify([afterPlay, media.currentTime, media.seeking, playbackEvents])
         "#,
         )
-        .expect("read both assignments while the response is pending"),
-        r#"[[4,1],2,false,[["play",1],["playing",1]]]"#
+        .expect("start and seek simulated playback without a media source"),
+        r#"[[1,false],2,true,[["play",1],["playing",1]]]"#
     );
-
-    release_tx.send(()).expect("release media response");
-    advance_page_task_executor_until_eval_equals(
-        &mut vm,
-        &loader,
-        "JSON.stringify(playbackEvents.at(-1))",
-        r#"["loadedmetadata",2]"#,
-        "metadata applies the latest start position",
-    )
-    .await;
-    assert_eq!(vm.eval("media.currentTime").unwrap(), "2");
-    server.await.expect("media server should finish");
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "media seeking event").await;
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "media seeked event").await;
+    assert_eq!(
+        vm.eval("JSON.stringify([media.currentTime, media.seeking, playbackEvents])")
+            .expect("read the completed simulated seek"),
+        r#"[2,false,[["play",1],["playing",1],["seeking",2],["seeked",2]]]"#
+    );
 }
 
 #[tokio::test]
