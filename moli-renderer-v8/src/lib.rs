@@ -40,6 +40,8 @@ mod common_runtime;
 mod console_forwarding;
 mod content_security_policy;
 mod context_bootstrap;
+#[cfg(test)]
+pub(crate) use context_bootstrap::new_test_indexed_db_manager;
 mod cross_origin_isolation;
 mod css_custom_function;
 mod css_resource_urls;
@@ -214,11 +216,7 @@ pub use context_bootstrap::{
     new_sqlite_indexed_db_manager_with_runtime,
 };
 pub use context_bootstrap::{
-    SharedStorageBucketStore, StorageBucketIdentity, new_shared_sqlite_storage_bucket_store,
-    new_shared_sqlite_storage_bucket_store_with_cache_root,
-    new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
-    new_shared_sqlite_storage_bucket_store_with_storage_service,
-    storage_bucket_indexed_db_storage_key,
+    SharedStorageBucketStore, StorageBucketIdentity, storage_bucket_indexed_db_storage_key,
 };
 pub(crate) use context_bootstrap::{
     construct_form_data_entries_for_form, form_data_entries_multipart_body,

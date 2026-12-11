@@ -395,54 +395,22 @@ pub fn new_test_storage_bucket_store(
     indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
 ) -> SharedStorageBucketStore {
     StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
-        StorageService::in_memory(),
+        StorageService::in_memory_for_test(),
         indexed_db_manager,
     ))
 }
 
-pub fn new_shared_sqlite_storage_bucket_store(
+#[cfg(any(test, feature = "test-support"))]
+pub fn new_test_sqlite_storage_bucket_store(
     path: impl AsRef<Path>,
-) -> Result<SharedStorageBucketStore> {
-    open_bucket_registry(path.as_ref(), None, None, StorageService::in_memory(), None)
-}
-
-pub fn new_shared_sqlite_storage_bucket_store_with_cache_root(
-    path: impl AsRef<Path>,
-    cache_storage_root: impl AsRef<Path>,
-) -> Result<SharedStorageBucketStore> {
-    open_bucket_registry(
-        path.as_ref(),
-        Some(cache_storage_root.as_ref()),
-        None,
-        StorageService::in_memory(),
-        None,
-    )
-}
-
-pub fn new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager(
-    path: impl AsRef<Path>,
-    cache_storage_root: impl AsRef<Path>,
-    indexed_db_manager: &SharedStorageBucketIndexedDbManager,
-) -> Result<SharedStorageBucketStore> {
-    open_bucket_registry(
-        path.as_ref(),
-        Some(cache_storage_root.as_ref()),
-        Some(indexed_db_manager.clone()),
-        StorageService::in_memory(),
-        None,
-    )
-}
-
-pub fn new_shared_sqlite_storage_bucket_store_with_storage_service(
-    path: impl AsRef<Path>,
-    cache_storage_root: impl AsRef<Path>,
-    indexed_db_manager: &SharedStorageBucketIndexedDbManager,
+    cache_storage_root: Option<&Path>,
+    indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
     storage_service: SharedStorageService,
 ) -> Result<SharedStorageBucketStore> {
     open_bucket_registry(
         path.as_ref(),
-        Some(cache_storage_root.as_ref()),
-        Some(indexed_db_manager.clone()),
+        cache_storage_root,
+        indexed_db_manager.cloned(),
         storage_service,
         None,
     )
@@ -585,7 +553,7 @@ fn finish_pending_bucket_deletion(
 #[cfg(test)]
 impl Default for StorageBucketRegistry {
     fn default() -> Self {
-        Self::in_memory_for_test(StorageService::in_memory(), None)
+        Self::in_memory_for_test(StorageService::in_memory_for_test(), None)
     }
 }
 
@@ -1409,7 +1377,7 @@ mod tests {
         collections::BTreeMap,
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::Arc,
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -1433,11 +1401,8 @@ mod tests {
         },
         complete_storage_bucket_deletion,
         fault_injection::{CrashPoint, arm},
-        new_shared_sqlite_storage_bucket_store,
-        new_shared_sqlite_storage_bucket_store_with_cache_root,
-        new_shared_sqlite_storage_bucket_store_with_storage_service,
-        storage_bucket_indexed_db_storage_key, storage_bucket_origin_allows_storage,
-        storage_bucket_quota_owner,
+        new_test_sqlite_storage_bucket_store, storage_bucket_indexed_db_storage_key,
+        storage_bucket_origin_allows_storage, storage_bucket_quota_owner,
     };
 
     fn new_indexed_db_manager(
@@ -1448,7 +1413,7 @@ mod tests {
 
         let service = match root {
             Some(path) => Service::on_disk(path, config).map_err(|error| error.to_string())?,
-            None => Service::new(config).map_err(|error| error.to_string())?,
+            None => Service::in_memory_for_test(config).map_err(|error| error.to_string())?,
         };
         Ok(Arc::new(Mutex::new(IndexedDbManager::with_sqlite_service(
             service,
@@ -1491,6 +1456,15 @@ mod tests {
                 std::process::id()
             ));
             Self { path }
+        }
+
+        fn open(&self, cache_root: Option<&Path>) -> Result<super::SharedStorageBucketStore> {
+            new_test_sqlite_storage_bucket_store(
+                &self.path,
+                cache_root,
+                None,
+                StorageService::in_memory_for_test(),
+            )
         }
 
         fn cache_root(&self) -> PathBuf {
@@ -1664,7 +1638,7 @@ mod tests {
 
     #[test]
     fn renderer_neutral_quota_owner_aggregates_cache_indexed_db_and_opfs() -> Result<()> {
-        let storage_service = StorageService::in_memory();
+        let storage_service = StorageService::in_memory_for_test();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
         let store =
             super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
@@ -1756,7 +1730,7 @@ mod tests {
 
     #[test]
     fn default_bucket_quota_owner_aggregates_cache_indexed_db_and_opfs() -> Result<()> {
-        let storage_service = StorageService::in_memory();
+        let storage_service = StorageService::in_memory_for_test();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
         let store =
             super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
@@ -1832,7 +1806,7 @@ mod tests {
 
     #[test]
     fn default_bucket_quota_owner_exists_before_cache_storage_is_opened() -> Result<()> {
-        let storage_service = StorageService::in_memory();
+        let storage_service = StorageService::in_memory_for_test();
         let store = super::StorageBucketRegistryHandle::shared(
             StorageBucketRegistry::in_memory_for_test(storage_service, None),
         );
@@ -1858,7 +1832,7 @@ mod tests {
     #[test]
     fn renderer_neutral_deletion_owner_clears_exact_backends_and_finishes_tombstone() -> Result<()>
     {
-        let storage_service = StorageService::in_memory();
+        let storage_service = StorageService::in_memory_for_test();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
         let store =
             super::StorageBucketRegistryHandle::shared(StorageBucketRegistry::in_memory_for_test(
@@ -2577,7 +2551,7 @@ mod tests {
             &temp.path,
             br#"{"version":5,"nextBucketId":2,"cachePathsUseBucketIds":true,"origins":{"https://a.test":{"bucket":{"bucketId":1}}}}"#,
         )?;
-        new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)
+        temp.open(Some(&cache_root))
     }
 
     #[test]
@@ -2689,7 +2663,7 @@ mod tests {
         let temp = TempStorePath::new("persist");
         let bucket_a_id;
         {
-            let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+            let store = temp.open(None)?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "bucket-b")?;
             store.open_bucket("https://a.test", "bucket-a")?;
@@ -2697,7 +2671,7 @@ mod tests {
             bucket_a_id = store.bucket_id("https://a.test", "bucket-a").unwrap();
         }
 
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let store = store.lock();
         assert_eq!(store.keys("https://a.test"), vec!["bucket-a", "bucket-b"]);
         assert_eq!(store.keys("https://b.test"), vec!["bucket-c"]);
@@ -2735,7 +2709,7 @@ mod tests {
         let legacy = br#"{"version":3,"nextBucketId":2,"origins":{"https://a.test":{"default":{"bucketId":1}}}}"#;
         fs::write(&temp.path, legacy)?;
 
-        let metadata_only = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let metadata_only = temp.open(None)?;
         assert_eq!(
             metadata_only.lock().bucket_id("https://a.test", "default"),
             StorageBucketId::new(1)
@@ -2743,8 +2717,7 @@ mod tests {
         drop(metadata_only);
         assert!(path.exists());
 
-        let store =
-            new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
+        let store = temp.open(Some(&cache_root))?;
         let mut store = store.lock();
         let implicit_identity = store
             .bucket_identity("https://a.test", IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)
@@ -2778,10 +2751,10 @@ mod tests {
         let storage_service = StorageService::on_disk(temp.opfs_root())?;
         let first_id;
         {
-            let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+            let store = new_test_sqlite_storage_bucket_store(
                 &temp.path,
-                &cache_root,
-                &indexed_db_manager,
+                Some(&cache_root),
+                Some(&indexed_db_manager),
                 storage_service.clone(),
             )?;
             let mut store = store.lock();
@@ -2792,10 +2765,10 @@ mod tests {
 
         let recreated_id;
         {
-            let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+            let store = new_test_sqlite_storage_bucket_store(
                 &temp.path,
-                &cache_root,
-                &indexed_db_manager,
+                Some(&cache_root),
+                Some(&indexed_db_manager),
                 storage_service.clone(),
             )?;
             let mut store = store.lock();
@@ -2805,10 +2778,10 @@ mod tests {
             assert_ne!(recreated_id, first_id);
         }
 
-        let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+        let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
-            &cache_root,
-            &indexed_db_manager,
+            Some(&cache_root),
+            Some(&indexed_db_manager),
             storage_service,
         )?;
         assert_eq!(
@@ -2828,10 +2801,10 @@ mod tests {
         let storage_service = StorageService::on_disk(temp.opfs_root())?;
         let storage_key = "https://a.test";
         let first_identity = {
-            let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+            let store = new_test_sqlite_storage_bucket_store(
                 &temp.path,
-                &cache_root,
-                &indexed_db_manager,
+                Some(&cache_root),
+                Some(&indexed_db_manager),
                 storage_service.clone(),
             )?;
             let mut store = store.lock();
@@ -2866,8 +2839,7 @@ mod tests {
         };
 
         {
-            let partial_store =
-                new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
+            let partial_store = temp.open(Some(&cache_root))?;
             let mut partial_store = partial_store.lock();
             assert_eq!(partial_store.pending_deletions().len(), 1);
             assert!(
@@ -2878,10 +2850,10 @@ mod tests {
                     .contains("deletion is still pending")
             );
         }
-        let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+        let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
-            &cache_root,
-            &indexed_db_manager,
+            Some(&cache_root),
+            Some(&indexed_db_manager),
             storage_service.clone(),
         )?;
         let mut store = store.lock();
@@ -2925,10 +2897,10 @@ mod tests {
             let storage_key = "https://a.test";
             let old_identity;
             {
-                let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+                let store = new_test_sqlite_storage_bucket_store(
                     &temp.path,
-                    &cache_root,
-                    &indexed_db_manager,
+                    Some(&cache_root),
+                    Some(&indexed_db_manager),
                     storage_service.clone(),
                 )?;
                 let mut store = store.lock();
@@ -2997,7 +2969,7 @@ mod tests {
             }
 
             let interrupted_pending = {
-                let snapshot = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+                let snapshot = temp.open(None)?;
                 let pending = snapshot.lock().pending_deletions();
                 if let Some(identity) = pending.first() {
                     assert_eq!(identity, &old_identity);
@@ -3015,10 +2987,10 @@ mod tests {
             let indexed_db_manager =
                 new_indexed_db_manager(Some(temp.indexed_db_root())).map_err(anyhow::Error::msg)?;
             let storage_service = StorageService::on_disk(temp.opfs_root())?;
-            let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+            let store = new_test_sqlite_storage_bucket_store(
                 &temp.path,
-                &cache_root,
-                &indexed_db_manager,
+                Some(&cache_root),
+                Some(&indexed_db_manager),
                 storage_service.clone(),
             )?;
             let mut store = store.lock();
@@ -3064,8 +3036,7 @@ mod tests {
             body: b"profile cache body".to_vec(),
         };
         {
-            let store =
-                new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
+            let store = temp.open(Some(&cache_root))?;
             let mut store = store.lock();
             let identity = store.open_bucket("https://a.test", "bucket")?;
             assert!(store.open_cache_for_identity(&identity, "cache")?);
@@ -3086,8 +3057,7 @@ mod tests {
         assert!(temp.path.with_extension("sqlite").exists());
 
         {
-            let store =
-                new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
+            let store = temp.open(Some(&cache_root))?;
             let mut store = store.lock();
             let identity = store.open_bucket("https://a.test", "bucket")?;
             assert_eq!(
@@ -3106,8 +3076,7 @@ mod tests {
             );
         }
 
-        let store =
-            new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
+        let store = temp.open(Some(&cache_root))?;
         let mut store = store.lock();
         let identity = store.open_bucket("https://a.test", "bucket")?;
         assert_eq!(store.cache_names_for_identity(&identity), Some(Vec::new()));
@@ -3117,7 +3086,7 @@ mod tests {
     #[test]
     fn sqlite_cache_publication_failure_keeps_the_committed_entry() -> Result<()> {
         let temp = TempStorePath::new("cache-publish-failure");
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let identity = store.lock().open_bucket("https://a.test", "bucket")?;
         let original = fixture_cache_response(b"old committed body");
         let replacement = fixture_cache_response(b"staged replacement body");
@@ -3152,7 +3121,7 @@ mod tests {
             );
         }
         drop(store);
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let mut store = store.lock();
         assert_eq!(
             store.match_cache_entry_for_identity(&identity, "cache", "/cached"),
@@ -3205,11 +3174,10 @@ mod tests {
                     },
                 )]),
             )?;
-            drop(new_shared_sqlite_storage_bucket_store(&temp.path)?);
+            drop(temp.open(None)?);
             assert!(path.exists());
 
-            let store =
-                new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
+            let store = temp.open(Some(&cache_root))?;
             let store = store.lock();
             let identity = store.bucket_identity("https://a.test", "bucket").unwrap();
             assert_eq!(
@@ -3245,8 +3213,7 @@ mod tests {
             body: b"expired cache body".to_vec(),
         };
         let (expired_indexed_db_key, live_indexed_db_key) = {
-            let store =
-                new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
+            let store = temp.open(Some(&cache_root))?;
             let mut store = store.lock();
             let expired_identity = store.open_bucket("https://a.test", "expired")?;
             store.open_bucket_with_expires("https://a.test", "live", Some(now_ms + 60_000.0))?;
@@ -3287,10 +3254,10 @@ mod tests {
         assert!(indexed_db_usage(&indexed_db_manager, &expired_indexed_db_key)? > 0);
         assert!(indexed_db_usage(&indexed_db_manager, &live_indexed_db_key)? > 0);
 
-        let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+        let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
-            &cache_root,
-            &indexed_db_manager,
+            Some(&cache_root),
+            Some(&indexed_db_manager),
             storage_service,
         )?;
         let store = store.lock();
@@ -3314,7 +3281,7 @@ mod tests {
         let first_expires = test_now_ms().floor() + 60_000.0;
         let second_expires = first_expires + 60_000.0;
         {
-            let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+            let store = temp.open(None)?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "bucket-a")?;
             store.set_bucket_expires("https://a.test", "bucket-a", first_expires)?;
@@ -3323,7 +3290,7 @@ mod tests {
 
         assert!(!temp.path.exists());
 
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let store = store.lock();
         assert_eq!(
             store.bucket_expires("https://a.test", "bucket-a"),
@@ -3341,7 +3308,7 @@ mod tests {
     fn sqlite_storage_bucket_store_persists_bucket_durability_metadata() -> Result<()> {
         let temp = TempStorePath::new("durability");
         {
-            let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+            let store = temp.open(None)?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "default")?;
             store.open_bucket_with_options(
@@ -3356,7 +3323,7 @@ mod tests {
 
         assert!(!temp.path.exists());
 
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let store = store.lock();
         assert_eq!(
             store.bucket_durability("https://a.test", "default"),
@@ -3373,7 +3340,7 @@ mod tests {
     fn sqlite_storage_bucket_store_persists_bucket_quota_metadata() -> Result<()> {
         let temp = TempStorePath::new("quota");
         {
-            let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+            let store = temp.open(None)?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "default")?;
             store.open_bucket_with_options(
@@ -3388,7 +3355,7 @@ mod tests {
 
         assert!(!temp.path.exists());
 
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let store = store.lock();
         assert_eq!(store.bucket_quota("https://a.test", "default"), Some(None));
         assert_eq!(
@@ -3402,7 +3369,7 @@ mod tests {
     fn sqlite_storage_bucket_store_persists_bucket_persisted_metadata() -> Result<()> {
         let temp = TempStorePath::new("persisted");
         {
-            let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+            let store = temp.open(None)?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "default")?;
             store.open_bucket_with_options(
@@ -3417,7 +3384,7 @@ mod tests {
 
         assert!(!temp.path.exists());
 
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let store = store.lock();
         assert_eq!(
             store.bucket_persisted("https://a.test", "default"),
@@ -3439,14 +3406,14 @@ mod tests {
         )?;
 
         {
-            let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+            let store = temp.open(None)?;
             let mut store = store.lock();
             assert_eq!(store.keys("https://a.test"), vec!["bucket-a", "bucket-b"]);
             assert_eq!(store.bucket_expires("https://a.test", "bucket-a"), None);
             store.set_bucket_expires("https://a.test", "bucket-a", 5678.0)?;
         }
 
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let mut store = store.lock();
         assert_eq!(store.keys("https://a.test"), ["bucket-b"]);
         assert_eq!(store.pending_deletions().len(), 1);
@@ -3472,14 +3439,14 @@ mod tests {
         let bucket_a_id;
         let bucket_b_id;
         {
-            let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+            let store = temp.open(None)?;
             let store = store.lock();
             bucket_a_id = store.bucket_id("https://a.test", "bucket-a").unwrap();
             bucket_b_id = store.bucket_id("https://a.test", "bucket-b").unwrap();
             assert_ne!(bucket_a_id, bucket_b_id);
         }
 
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let mut store = store.lock();
         assert_eq!(
             store.bucket_id("https://a.test", "bucket-a"),
@@ -3508,10 +3475,10 @@ mod tests {
         let manager =
             new_indexed_db_manager(Some(temp.indexed_db_root())).map_err(anyhow::Error::msg)?;
         fs::write(&temp.path, br#"{"version":4,"nextBucketId":18,"origins":{"https://a.test":{"bucket":{"bucketId":17}}}}"#)?;
-        let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+        let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
-            temp.cache_root(),
-            &manager,
+            Some(&temp.cache_root()),
+            Some(&manager),
             StorageService::on_disk(temp.opfs_root())?,
         )?;
         let identity = store
@@ -3562,10 +3529,10 @@ mod tests {
         storage_service
             .with_opfs(|opfs| opfs.write_file(&bucket_key, &file, b"old bucket", None))?;
         fs::write(&temp.path,br#"{"version":5,"nextBucketId":18,"indexedDbKeysUseBucketIds":false,"cachePathsUseBucketIds":true,"pendingDeletions":[{"storageKey":"https://a.test","name":"bucket","bucketId":17}],"origins":{}}"#)?;
-        let store = new_shared_sqlite_storage_bucket_store_with_storage_service(
+        let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
-            temp.cache_root(),
-            &manager,
+            Some(&temp.cache_root()),
+            Some(&manager),
             storage_service.clone(),
         )?;
         assert!(store.lock().pending_deletions().is_empty());
@@ -3640,8 +3607,7 @@ mod tests {
             br#"{"version":5,"nextBucketId":18,"indexedDbKeysUseBucketIds":true,"cachePathsUseBucketIds":false,"origins":{"https://a.test":{"bucket":{"bucketId":17}}}}"#,
         )?;
 
-        let store =
-            new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)?;
+        let store = temp.open(Some(&cache_root))?;
         let mut store = store.lock();
         let identity = store.open_bucket(storage_key, bucket_name)?;
         let matched = store
@@ -3673,14 +3639,14 @@ mod tests {
     fn json_storage_bucket_store_clear_origin_persists() -> Result<()> {
         let temp = TempStorePath::new("clear-origin");
         {
-            let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+            let store = temp.open(None)?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "bucket-a")?;
             store.open_bucket("https://b.test", "bucket-b")?;
             store.clear_origin("https://a.test")?;
         }
 
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let store = store.lock();
         assert_eq!(store.keys("https://a.test"), Vec::<String>::new());
         assert_eq!(store.keys("https://b.test"), vec!["bucket-b"]);
@@ -3695,7 +3661,8 @@ mod tests {
             br#"{"version":999,"origins":{"https://a.test":{"bucket":{}}}}"#,
         )?;
 
-        let error = new_shared_sqlite_storage_bucket_store(&temp.path)
+        let error = temp
+            .open(None)
             .expect_err("unknown storage bucket store version should fail");
         assert!(
             error
@@ -3713,7 +3680,8 @@ mod tests {
             br#"{"version":3,"nextBucketId":2,"origins":{"https://a.test":{"one":{"bucketId":1},"two":{"bucketId":1}}}}"#,
         )?;
 
-        let error = new_shared_sqlite_storage_bucket_store(&temp.path)
+        let error = temp
+            .open(None)
             .expect_err("duplicate persistent bucket IDs should fail profile open");
         assert!(
             error

@@ -108,7 +108,7 @@ fn catalog_recovers_the_largest_webidl_version_without_changing_generation_or_re
 
 #[test]
 fn catalog_concurrent_resolve_reuses_one_generation_and_runs_completion_on_worker() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let caller = std::thread::current().id();
     let clients = std::thread::scope(|scope| {
         let mut threads = Vec::new();
@@ -148,7 +148,7 @@ fn catalog_concurrent_resolve_reuses_one_generation_and_runs_completion_on_worke
 
 #[test]
 fn catalog_lists_committed_metadata_and_snapshots_survive_upgrade_and_shutdown() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let astral = resolve(&service, OWNER, "\u{10000}");
     let bmp = resolve(&service, OWNER, "\u{e000}");
     let foreign = resolve(&service, b"other-bucket", "hidden");
@@ -353,7 +353,7 @@ fn catalog_delete_publishes_before_reply_and_same_name_gets_a_new_generation() {
         let mut service = if disk {
             Service::on_disk(directory.0.join("idb-lite"), config()).unwrap()
         } else {
-            Service::new(config()).unwrap()
+            Service::in_memory_for_test(config()).unwrap()
         };
         let old = resolve(&service, OWNER, "recreated");
         seed(&old);
@@ -538,7 +538,7 @@ fn catalog_refuses_a_second_owner_and_unsupported_sql_schema_without_erasing_dat
 
 #[test]
 fn catalog_delete_removes_database_version() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "bounded");
     initialize(&client);
 
@@ -569,7 +569,7 @@ fn catalog_does_not_follow_directory_or_database_symlinks() {
 
 #[test]
 fn catalog_usage_includes_only_committed_live_databases_for_the_exact_owner() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let first = resolve(&service, OWNER, "first");
     let second = resolve(&service, OWNER, "second");
     let foreign = resolve(&service, b"different-bucket", "first");
@@ -721,7 +721,7 @@ fn catalog_utf16_database_names_survive_recovery_without_path_or_identity_collis
 
 #[test]
 fn utf16_connection_requests_share_only_the_exact_code_unit_name() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let surrogate = crate::IndexedDbName::from_utf16(vec![0xd800]);
     let replacement = crate::IndexedDbName::from("\u{fffd}");
     let first = service
@@ -743,7 +743,7 @@ fn utf16_connection_requests_share_only_the_exact_code_unit_name() {
 
 #[test]
 fn utf16_database_names_keep_transaction_admission_separate() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let clients = [0xd800, 0xdfff, 0xfffd].map(|unit| {
         let client = resolve_dom_name(&service, crate::IndexedDbName::from_utf16(vec![unit]));
         initialize(&client);
@@ -782,7 +782,7 @@ fn utf16_database_names_keep_transaction_admission_separate() {
 
 #[test]
 fn utf16_database_name_quota_rollback_preserves_other_database_versions_and_usage() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let clients = [0xd800, 0xdfff, 0xfffd].map(|unit| {
         let client = resolve_dom_name(&service, crate::IndexedDbName::from_utf16(vec![unit]));
         execute(

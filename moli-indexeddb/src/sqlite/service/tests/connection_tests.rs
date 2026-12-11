@@ -6,7 +6,7 @@ fn noop() -> crate::VersionChangeWake {
 
 #[test]
 fn versionchange_checkpoint_waits_for_an_already_requested_native_close() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "checkpoint-close", Location::Memory);
     initialize(&client);
     let connection = client.open_connection_for_test(noop()).unwrap();
@@ -37,7 +37,7 @@ fn versionchange_checkpoint_waits_for_an_already_requested_native_close() {
 
 #[test]
 fn versionchange_checkpoint_waits_until_the_closed_connection_is_unregistered() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "unregistration-checkpoint", Location::Memory);
     initialize(&client);
     let connection = client.open_connection_for_test(noop()).unwrap();
@@ -128,7 +128,7 @@ fn put(client: &DatabaseClient, transaction: TransactionHandle) {
 
 #[test]
 fn logical_close_retains_accepted_transactions_and_other_connections() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "logical-close", Location::Memory);
     initialize(&client);
     let first = client.open_connection_for_test(noop()).unwrap();
@@ -216,7 +216,7 @@ fn logical_close_retains_accepted_transactions_and_other_connections() {
 
 #[test]
 fn dropping_an_owner_rolls_back_before_canceling_admission_and_notifying_blockers() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "owner-drop", Location::Memory);
     initialize(&client);
     let first = client.open_connection_for_test(noop()).unwrap();
@@ -303,7 +303,7 @@ fn dropping_an_owner_rolls_back_before_canceling_admission_and_notifying_blocker
 
 #[test]
 fn retiring_an_idle_connection_preserves_another_connections_active_savepoint() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "other-owner", Location::Memory);
     initialize(&client);
     let first = client.open_connection_for_test(noop()).unwrap();
@@ -358,7 +358,7 @@ fn retiring_an_idle_connection_preserves_another_connections_active_savepoint() 
 
 #[test]
 fn upgrade_ownership_is_rolled_back_when_its_connection_is_lost() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "upgrade-owner", Location::Memory);
     let connection = client.open_connection_for_test(noop()).unwrap();
     let signal = connection.close_signal();
@@ -406,7 +406,7 @@ fn upgrade_ownership_is_rolled_back_when_its_connection_is_lost() {
 
 #[test]
 fn connection_drop_rolls_back_before_forcing_close() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "cleanup-capacity", Location::Memory);
     initialize(&client);
     let committed_usage = client.committed().unwrap().usage;
@@ -443,7 +443,7 @@ fn connection_drop_rolls_back_before_forcing_close() {
 
 #[test]
 fn shutdown_forces_every_connection_after_rolling_back_and_cancels_queued_work() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "shutdown-connections", Location::Memory);
     initialize(&client);
     let connection = client.open_connection_for_test(noop()).unwrap();
@@ -497,7 +497,7 @@ fn panicked_database_shutdown_rolls_back_and_retires_live_connections() {
         } else {
             Location::Memory
         };
-        let mut service = Service::new(config()).unwrap();
+        let mut service = Service::in_memory_for_test(config()).unwrap();
         let client = open(&service, "panicked-owner", location);
         initialize(&client);
         let connection = client.open_connection_for_test(noop()).unwrap();
@@ -535,7 +535,7 @@ fn panicked_database_shutdown_rolls_back_and_retires_live_connections() {
 
         if disk {
             // Retained old wrappers must no longer pin the failed SQL owner.
-            let restored = Service::new(config()).unwrap();
+            let restored = Service::in_memory_for_test(config()).unwrap();
             let next = open(
                 &restored,
                 "panicked-owner",
@@ -561,7 +561,7 @@ fn panicked_database_shutdown_rolls_back_and_retires_live_connections() {
 
 #[test]
 fn connection_registration_failure_does_not_publish_a_blocker_or_consume_a_handle() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     service.next_connection.store(1u64 << 53, Ordering::Relaxed);
     let client = open(&service, "registration-pressure", Location::Memory);
     service.next_connection.store(u64::MAX, Ordering::Relaxed);
@@ -594,7 +594,7 @@ fn connection_registration_failure_does_not_publish_a_blocker_or_consume_a_handl
 #[test]
 fn service_clients_do_not_keep_the_runtime_alive_and_shutdown_wakes_all_factory_requests() {
     for panic_worker in [false, true] {
-        let mut service = Service::new(config()).unwrap();
+        let mut service = Service::in_memory_for_test(config()).unwrap();
         let client = service.client();
         let (sender, receiver) = mpsc::channel();
         let requests = ["db", "db", "other"].map(|name| {
@@ -641,7 +641,7 @@ fn service_clients_do_not_keep_the_runtime_alive_and_shutdown_wakes_all_factory_
 
 #[test]
 fn connection_request_fifo_is_partition_shared_and_cancelable_without_a_separate_limit() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let first = service
         .queue_connection_request(b"\0a", "db", noop())
         .unwrap();
@@ -696,7 +696,7 @@ fn connection_request_fifo_is_partition_shared_and_cancelable_without_a_separate
 
 #[test]
 fn weak_connection_does_not_keep_a_collected_owner_open() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "weak-owner", Location::Memory);
     initialize(&client);
     let connection = client.open_connection_for_test(noop()).unwrap();

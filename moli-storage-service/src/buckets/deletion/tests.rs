@@ -22,7 +22,7 @@ impl Fixture {
         let config = ServiceConfig::default();
 
         let manager = Arc::new(Mutex::new(IndexedDbManager::with_sqlite_service(
-            Service::new(config).unwrap(),
+            Service::in_memory_for_test(config).unwrap(),
         )));
         let sql = manager.lock().sqlite_service();
         let store = crate::new_test_storage_bucket_store(Some(&manager));
@@ -327,7 +327,9 @@ fn closed_service_deletion_keeps_retryable_tombstone() {
     let reply = fixture.dispatch();
     let stopped = std::mem::replace(
         &mut *fixture._manager.lock(),
-        IndexedDbManager::with_sqlite_service(Service::new(Default::default()).unwrap()),
+        IndexedDbManager::with_sqlite_service(
+            Service::in_memory_for_test(Default::default()).unwrap(),
+        ),
     );
     drop(stopped);
     drop(gate);

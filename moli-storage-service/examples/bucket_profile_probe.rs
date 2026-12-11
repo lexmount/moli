@@ -1,11 +1,12 @@
 //! Samples a cold profile open and a single bucket metadata insert on Linux.
-//! Import a fixture with `bucket_profile_probe <legacy-path> --open-only`.
+//! Import a fixture with `cargo run -p moli-storage-service --features test-support
+//! --example bucket_profile_probe -- <legacy-path> --open-only`.
 //! Run the probe again in a fresh process against the imported SQLite path.
 
 use std::{env, fs, path::PathBuf, time::Instant};
 
 use anyhow::{Context, Result};
-use moli_storage_service::new_shared_sqlite_storage_bucket_store;
+use moli_storage_service::{StorageService, new_test_sqlite_storage_bucket_store};
 
 fn proc_value(path: &str, key: &str) -> Result<u64> {
     let contents = fs::read_to_string(path)?;
@@ -24,7 +25,12 @@ fn main() -> Result<()> {
     let open_only = args.next().is_some_and(|arg| arg == "--open-only");
     let initial_rss = proc_value("/proc/self/status", "VmRSS:")?;
     let started = Instant::now();
-    let store = new_shared_sqlite_storage_bucket_store(path)?;
+    let store = new_test_sqlite_storage_bucket_store(
+        path,
+        None,
+        None,
+        StorageService::in_memory_for_test(),
+    )?;
     let open_time = started.elapsed();
     let rss = proc_value("/proc/self/status", "VmRSS:")?;
     let peak = proc_value("/proc/self/status", "VmHWM:")?;

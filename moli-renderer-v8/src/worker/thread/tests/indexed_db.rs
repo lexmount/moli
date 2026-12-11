@@ -4,7 +4,7 @@ use super::*;
 #[tokio::test]
 async fn indexed_db_lazy_blob_read_does_not_settle_after_worker_close() {
     ensure_v8();
-    let manager = crate::new_indexed_db_manager(None).expect("worker IndexedDB manager");
+    let manager = crate::new_test_indexed_db_manager();
     let source = r#"
 (async () => {
   const request = request => new Promise((resolve, reject) => {
@@ -167,7 +167,7 @@ async fn indexed_db_global_attribute_preserves_receivers_and_identity_across_wor
 #[tokio::test]
 async fn indexed_db_preserves_native_exception_data_across_worker_kinds() {
     ensure_v8();
-    let manager = crate::new_indexed_db_manager(None).unwrap();
+    let manager = crate::new_test_indexed_db_manager();
     let storage_key = moli_storage_key::MoliStorageKey::new(
         "https://indexeddb-exception-data.test".to_owned(),
         "https://indexeddb-exception-data.test".to_owned(),

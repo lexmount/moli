@@ -1353,14 +1353,14 @@ fn indexed_db_opfs_handle_survives_profile_restart() {
     std::fs::create_dir_all(&profile_root).expect("profile test root should be created");
 
     {
-        let manager = crate::new_indexed_db_manager(Some(indexed_db_root.clone()))
+        let manager = crate::new_indexed_db_manager(indexed_db_root.clone())
             .expect("profile IndexedDB manager should initialize");
         let storage_service = moli_storage_service::StorageService::on_disk(&opfs_root)
             .expect("profile OPFS service should initialize");
-        let bucket_store = crate::new_shared_sqlite_storage_bucket_store_with_storage_service(
+        let bucket_store = moli_storage_service::new_test_sqlite_storage_bucket_store(
             &bucket_metadata_path,
-            &cache_storage_root,
-            &manager,
+            Some(&cache_storage_root),
+            Some(&manager),
             storage_service,
         )
         .expect("profile bucket store should initialize");
@@ -1411,14 +1411,14 @@ globalThis.__indexedDbOpfsProfileWrite = "pending";
     }
 
     {
-        let manager = crate::new_indexed_db_manager(Some(indexed_db_root.clone()))
+        let manager = crate::new_indexed_db_manager(indexed_db_root.clone())
             .expect("profile IndexedDB manager should reopen");
         let storage_service = moli_storage_service::StorageService::on_disk(&opfs_root)
             .expect("profile OPFS service should reopen");
-        let bucket_store = crate::new_shared_sqlite_storage_bucket_store_with_storage_service(
+        let bucket_store = moli_storage_service::new_test_sqlite_storage_bucket_store(
             &bucket_metadata_path,
-            &cache_storage_root,
-            &manager,
+            Some(&cache_storage_root),
+            Some(&manager),
             storage_service,
         )
         .expect("profile bucket store should reopen");
@@ -1512,7 +1512,7 @@ fn indexed_db_uses_injected_storage_manager() {
     let origin = "https://indexeddb-explicit-root.test";
     let root_a = indexed_db_test_root("explicit-a");
     let mut vm = new_storage_page_task_executor_test_vm(page_url);
-    let manager_a = crate::new_indexed_db_manager(Some(root_a.clone()))
+    let manager_a = crate::new_indexed_db_manager(root_a.clone())
         .expect("page-local indexedDB manager should initialize");
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager_a)));
     vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
@@ -1560,7 +1560,7 @@ fn indexed_db_uses_injected_storage_manager() {
     );
     drop(vm);
     drop(manager_a);
-    let reopened = crate::new_indexed_db_manager(Some(root_a.clone())).unwrap();
+    let reopened = crate::new_indexed_db_manager(root_a.clone()).unwrap();
     assert_eq!(
         reopened
             .lock()
@@ -1592,7 +1592,7 @@ async fn indexed_db_databases_in_cross_origin_child_excludes_top_origin_names() 
     };
     let top_url = format!("http://[::1]:{top_port}/parent.html");
     let root = indexed_db_test_root("databases-cross-origin-child");
-    let manager = crate::new_indexed_db_manager(Some(root.clone()))
+    let manager = crate::new_indexed_db_manager(root.clone())
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(&top_url, &loader);
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
@@ -1745,7 +1745,7 @@ async fn indexed_db_top_factory_ignores_stale_active_child_scope() {
     };
     let top_url = format!("http://[::1]:{top_port}/parent.html");
     let root = indexed_db_test_root("top-factory-stale-active-child");
-    let manager = crate::new_indexed_db_manager(Some(root.clone()))
+    let manager = crate::new_indexed_db_manager(root.clone())
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(&top_url, &loader);
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
@@ -1838,7 +1838,7 @@ async fn indexed_db_top_factory_ignores_stale_active_child_scope() {
 async fn indexed_db_blocked_upgrade_result_database_keeps_opener_owner() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let root = indexed_db_test_root("blocked-upgrade-result-owner");
-    let manager = crate::new_indexed_db_manager(Some(root.clone()))
+    let manager = crate::new_indexed_db_manager(root.clone())
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_broadcast_channel_page_test_vm_with_loader(
         "https://indexeddb-blocked-upgrade-owner.test/",
@@ -2038,7 +2038,7 @@ JSON.stringify({
 async fn indexed_db_continuations_preserve_lightweight_popup_sender() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let root = indexed_db_test_root("databases-lightweight-popup");
-    let manager = crate::new_indexed_db_manager(Some(root.clone()))
+    let manager = crate::new_indexed_db_manager(root.clone())
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
         "https://indexeddb-popup-databases-message.test/",
@@ -2132,7 +2132,7 @@ globalThis.__indexedDbPopup.postMessage({ action: "get" }, "*");
 async fn indexed_db_continuation_broadcast_channel_stays_in_lightweight_popup_owner() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let root = indexed_db_test_root("databases-popup-broadcast-channel-owner");
-    let manager = crate::new_indexed_db_manager(Some(root.clone()))
+    let manager = crate::new_indexed_db_manager(root.clone())
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_broadcast_channel_page_test_vm_with_loader(
         "https://indexeddb-popup-broadcast-channel-owner.test/",
@@ -2212,7 +2212,7 @@ async fn indexed_db_continuation_broadcast_channel_stays_in_lightweight_popup_ow
 async fn message_port_handler_indexed_db_uses_lightweight_popup_owner() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let root = indexed_db_test_root("message-port-popup-owner");
-    let manager = crate::new_indexed_db_manager(Some(root.clone()))
+    let manager = crate::new_indexed_db_manager(root.clone())
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
         "https://message-port-popup-idb-owner.test/",
@@ -2318,7 +2318,7 @@ async fn indexed_db_same_origin_popup_databases_share_top_level_owner() {
         .expect("top URL should parse");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let root = indexed_db_test_root("same-origin-popup-databases");
-    let manager = crate::new_indexed_db_manager(Some(root.clone()))
+    let manager = crate::new_indexed_db_manager(root.clone())
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(top_url.as_str(), &loader);
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
@@ -2432,7 +2432,7 @@ async fn indexed_db_same_origin_popup_databases_share_top_level_owner() {
 async fn indexed_db_child_reply_does_not_leak_child_scope_to_top_continuation() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let root = indexed_db_test_root("child-reply-top-continuation");
-    let manager = crate::new_indexed_db_manager(Some(root.clone()))
+    let manager = crate::new_indexed_db_manager(root.clone())
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
         "https://indexeddb-child-reply-continuation.test/",
@@ -2849,7 +2849,7 @@ navigator.storage.estimate().then((estimate) => {
 #[test]
 fn indexed_db_storage_clear_aborts_started_and_pending_requests_before_close() {
     let page_url = "https://indexeddb-clear-lifecycle.test/";
-    let manager = crate::new_indexed_db_manager(None).unwrap();
+    let manager = crate::new_test_indexed_db_manager();
     let mut page = new_storage_page_task_executor_test_vm(page_url);
     page.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
     page.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
@@ -2919,7 +2919,7 @@ db.onclose = () => {
 #[test]
 fn indexed_db_serialized_writer_rechecks_quota_after_preceding_commit() {
     let page_url = "https://indexeddb-commit-quota-race.test/";
-    let manager = crate::new_indexed_db_manager(None).expect("private IndexedDB manager");
+    let manager = crate::new_test_indexed_db_manager();
     let buckets = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
     let mut first = new_storage_page_task_executor_test_vm(page_url);
     let mut second = new_storage_page_task_executor_test_vm(page_url);
@@ -6669,7 +6669,7 @@ fn indexed_db_native_exception_data_survives_profile_restart() {
     let root = indexed_db_test_root("exception-data-profile-restart");
     let page_url = "https://indexeddb-exception-profile.test/";
     for phase in ["write", "read"] {
-        let manager = crate::new_indexed_db_manager(Some(root.clone()))
+        let manager = crate::new_indexed_db_manager(root.clone())
             .expect("durable IndexedDB manager should initialize");
         let mut vm = new_storage_page_task_executor_test_vm(page_url);
         vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
@@ -6911,7 +6911,7 @@ fn indexed_db_utf16_database_names_survive_sqlite_profile_restart() {
         vec![0x64, 0x38, 0x30, 0x30],
     ];
     for write in [true, false] {
-        let manager = crate::new_indexed_db_manager(Some(root.clone())).unwrap();
+        let manager = crate::new_indexed_db_manager(root.clone()).unwrap();
         let mut vm = new_storage_page_task_executor_test_vm(
             "https://indexeddb-database-names-profile.test/",
         );
@@ -7076,7 +7076,7 @@ fn indexed_db_roundtrips_web_transport_error_native_payloads_without_author_acce
 fn indexed_db_web_transport_error_preserves_native_data_across_profile_restart() {
     let root = indexed_db_test_root("transport-error-profile-restart");
     for phase in ["write", "read"] {
-        let manager = crate::new_indexed_db_manager(Some(root.clone())).unwrap();
+        let manager = crate::new_indexed_db_manager(root.clone()).unwrap();
         let mut vm =
             new_storage_page_task_executor_test_vm("https://transport-error-profile.test/");
         vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));

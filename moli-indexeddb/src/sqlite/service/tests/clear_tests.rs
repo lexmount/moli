@@ -93,7 +93,7 @@ fn seed(client: &DatabaseClient) {
 
 #[test]
 fn queued_owner_clear_has_no_early_fence() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "reserved");
     seed(&client);
     let request = service.request_clear_owner(OWNER.to_vec()).unwrap();
@@ -113,7 +113,7 @@ fn queued_owner_clear_has_no_early_fence() {
 
 #[test]
 fn duplicate_owner_clear_requests_can_be_dropped_without_mutating_the_owner() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "duplicates");
     seed(&client);
     let first = service.request_clear_owner(OWNER.to_vec()).unwrap();
@@ -135,7 +135,7 @@ fn duplicate_owner_clear_requests_can_be_dropped_without_mutating_the_owner() {
 #[test]
 fn owner_clear_fences_old_clients_and_fifo_until_all_database_owners_confirm_cleanup() {
     let settings = config();
-    let service = Service::new(settings).unwrap();
+    let service = Service::in_memory_for_test(settings).unwrap();
     let mut clients = Vec::new();
     let mut connections = Vec::new();
     let mut admissions = Vec::new();
@@ -249,7 +249,7 @@ fn owner_clear_fences_old_clients_and_fifo_until_all_database_owners_confirm_cle
 
 #[test]
 fn owner_clear_rejects_a_sql_worker_before_waiting_on_itself() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "worker-reentry");
     seed(&client);
     let controller = service.client();
@@ -316,7 +316,7 @@ fn owner_clear_rejects_a_sql_worker_before_waiting_on_itself() {
 
 #[test]
 fn canceled_clear_keeps_its_fence_until_a_retry_finishes() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "kept-until-retry");
     seed(&client);
     let lease = service
@@ -369,7 +369,7 @@ fn clearing_an_unregistered_owner_cancels_fifo_without_creating_a_database() {
 #[test]
 fn owner_clear_refuses_non_catalog_files_without_mutating_the_registration() {
     let directory = Directory::new();
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let (sender, receiver) = mpsc::channel();
     let client = service
         .open(
@@ -471,7 +471,7 @@ fn uncertain_disk_clear_keeps_owner_fenced_and_restart_uses_durable_locations() 
 #[test]
 fn prefix_clear_fences_new_owners_and_retires_unregistered_factory_requests() {
     let settings = config();
-    let service = Service::new(settings).unwrap();
+    let service = Service::in_memory_for_test(settings).unwrap();
     let first = resolve(&service, b"origin\0first", "records");
     let second = resolve(&service, b"origin\0second", "records");
     let foreign = resolve(&service, b"origins\0first", "records");
@@ -524,7 +524,7 @@ fn prefix_clear_fences_new_owners_and_retires_unregistered_factory_requests() {
 
 #[test]
 fn broader_prefix_retry_replaces_an_abandoned_exact_fence() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let first = resolve(&service, b"origin\0first", "records");
     let second = resolve(&service, b"origin\0second", "records");
     seed(&first);

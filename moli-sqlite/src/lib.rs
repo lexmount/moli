@@ -7,9 +7,11 @@
 mod connection;
 mod runtime;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use connection::open_private_memory;
 pub use connection::{
     ConnectionError, ConnectionOptions, ErrorClass, OpenMode, classify_error, open_disk,
-    open_private_memory, require_schema_version,
+    require_schema_version,
 };
 
 pub use runtime::{Runtime, RuntimeError, RuntimeHandle};

@@ -4,6 +4,9 @@ name = "moli-indexeddb"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+test-support = ["moli-sqlite/test-support"]
+
 [dependencies]
 moli-indexeddb-types = { path = "../moli-types/moli-indexeddb-types", features = ["sqlite-errors"] }
 parking_lot = "0.12.5"
@@ -15,6 +18,9 @@ serde = { version = "1.0.228", features = ["derive"] }
 strum = { version = "0.28.0", features = ["derive"] }
 
 tokio = { version = "1.53.1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+moli-sqlite = { path = "../moli-sqlite", features = ["test-support"] }
 
 [lints]
 workspace = true

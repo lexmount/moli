@@ -1,5 +1,6 @@
 //! Native SQLite command latency, including worker dispatch and transaction
 //! admission. Each sample uses a fresh logical database and one real connection.
+//! Disk is the default. The memory comparison requires `--features test-support`.
 use moli_indexeddb::sqlite::{
     Query, StoreId,
     service::{Command, CommandResult, Completion, DatabaseClient, Service},
@@ -73,9 +74,12 @@ fn write(store: StoreId, transaction: TransactionHandle, key: Key, byte: u8) -> 
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let mode = args.first().map(String::as_str).unwrap_or("memory");
+    let mode = args.first().map(String::as_str).unwrap_or("disk");
     if !matches!(mode, "memory" | "disk") {
         return Err("usage: storage_bench [memory|disk] [record-count ...]".into());
+    }
+    if mode == "memory" && !cfg!(feature = "test-support") {
+        return Err("memory mode requires --features test-support".into());
     }
     let counts = if args.len() > 1 {
         args[1..]
@@ -100,13 +104,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     for count in counts {
         let count_i64 = i64::try_from(count)?;
         for sample in 0..7 {
-            let mut service = if mode == "memory" {
-                Service::new(Default::default())?
-            } else {
-                Service::on_disk(
+            let mut service = match mode {
+                #[cfg(feature = "test-support")]
+                "memory" => Service::in_memory_for_test(Default::default())?,
+                _ => Service::on_disk(
                     scratch.0.join(format!("{count}-{sample}")),
                     Default::default(),
-                )?
+                )?,
             };
             let (sender, receiver) = mpsc::channel();
             let client = service.resolve(

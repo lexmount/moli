@@ -146,7 +146,7 @@ fn disk_reclaims_only_after_the_last_web_connection_and_transaction_finish() {
 
 #[test]
 fn memory_records_survive_the_last_web_connection_closing() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "memory-idle");
     let first = client.open_connection_for_test(Arc::new(|| {})).unwrap();
     seed(&client);
@@ -421,7 +421,7 @@ fn assert_later_rounds_progress_with_blocked_database(prior_check: bool) {
     // This checks the real maintenance timer and per-database FIFOs. Flat disk
     // files avoid putting unrelated catalog directory syncs inside the held
     // interval; catalog publication and recovery have their own tests.
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let slow = open(&service, "a-held", directory.location("a-held.sqlite"));
     if prior_check {
         slow.owner

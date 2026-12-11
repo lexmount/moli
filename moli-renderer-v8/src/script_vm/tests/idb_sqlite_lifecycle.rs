@@ -85,7 +85,7 @@ impl SqlBackend {
     }
 
     fn with_config(config: ServiceConfig, vm: &mut ScriptVm) -> Self {
-        let service = Service::new(config).unwrap();
+        let service = Service::in_memory_for_test(config).unwrap();
         let (sender, receiver) = mpsc::channel();
         let client = service
             .resolve(

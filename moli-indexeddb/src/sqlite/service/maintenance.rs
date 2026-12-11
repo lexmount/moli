@@ -49,7 +49,7 @@ pub(super) fn submit_round(registry: &Mutex<Registry>, now: Instant, pending: &m
         .lock()
         .entries
         .values()
-        .filter(|client| matches!(client.location, Location::Disk { .. }) && !client.is_closed())
+        .filter(|client| client.location.disk_path().is_some() && !client.is_closed())
         .map(|client| (client.id, client.owner.clone()))
         .collect::<Vec<_>>();
     for (id, owner) in owners {

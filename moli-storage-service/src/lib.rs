@@ -23,15 +23,15 @@ pub use buckets::{
     StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
     StorageBucketDurability, StorageBucketIdentity, StorageBucketQuotaOwner, StorageBucketRegistry,
     StorageBucketStore, StorageBucketUsageSnapshot, complete_storage_bucket_deletion,
-    new_partition_storage_bucket_store, new_shared_sqlite_storage_bucket_store,
-    new_shared_sqlite_storage_bucket_store_with_cache_root,
-    new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
-    new_shared_sqlite_storage_bucket_store_with_storage_service, prepare_sql_bucket_deletion,
+    new_partition_storage_bucket_store, prepare_sql_bucket_deletion,
     prepare_sql_bucket_maintenance, storage_bucket_indexed_db_storage_key,
     storage_bucket_origin_allows_storage, storage_bucket_quota_owner,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use buckets::{StorageBucketCachedResponse, new_test_storage_bucket_store};
+pub use buckets::{
+    StorageBucketCachedResponse, new_test_sqlite_storage_bucket_store,
+    new_test_storage_bucket_store,
+};
 pub use io_queue::{StorageServiceDispatchError, StorageServiceTaskError};
 pub use moli_opfs::{
     DirectoryEntry, EntryKind, FileSnapshot, FileSnapshotIdentity, Opfs, OpfsBucketKey, OpfsError,
@@ -94,10 +94,20 @@ impl StorageService {
         self.opfs.drain()
     }
 
-    /// Create an ephemeral partition storage service.
-    pub fn in_memory() -> SharedStorageService {
+    /// Create a storage fixture with an in-memory OPFS backend.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn in_memory_for_test() -> SharedStorageService {
+        Self::new(Opfs::in_memory())
+    }
+
+    /// Open OPFS in the partition's temporary or persistent directory.
+    pub fn on_disk(opfs_root: impl Into<PathBuf>) -> OpfsResult<SharedStorageService> {
+        Ok(Self::new(Opfs::on_disk(opfs_root)?))
+    }
+
+    fn new(opfs: Opfs) -> SharedStorageService {
         Arc::new(Self {
-            opfs: opfs_executor::OpfsExecutor::new(Opfs::in_memory()),
+            opfs: opfs_executor::OpfsExecutor::new(opfs),
             maintenance_queue: io_queue::StorageIoQueue::default(),
             quota_queue: io_queue::StorageIoQueue::default(),
             cache_pending_write_bytes: Default::default(),
@@ -105,19 +115,6 @@ impl StorageService {
             active_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         })
-    }
-
-    /// Create a profile-backed partition storage service.
-    pub fn on_disk(opfs_root: impl Into<PathBuf>) -> OpfsResult<SharedStorageService> {
-        Ok(Arc::new(Self {
-            opfs: opfs_executor::OpfsExecutor::new(Opfs::on_disk(opfs_root)?),
-            maintenance_queue: io_queue::StorageIoQueue::default(),
-            quota_queue: io_queue::StorageIoQueue::default(),
-            cache_pending_write_bytes: Default::default(),
-            quota_coordinator: quota::StorageQuotaCoordinator::default(),
-            active_buckets: Default::default(),
-            opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
-        }))
     }
 
     /// Run one synchronous OPFS operation on the partition's ordered sequence.
@@ -463,7 +460,7 @@ mod tests {
 
     #[test]
     fn service_keeps_default_and_named_default_opfs_roots_isolated() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let storage_key = "storage-key:v1;origin=https://example.test";
         let implicit = StorageBucketLocator::default_bucket(storage_key);
         let named = StorageBucketLocator::named(storage_key, StorageBucketId::new(1).unwrap());
@@ -493,7 +490,7 @@ mod tests {
 
     #[test]
     fn opfs_unique_ids_are_partition_session_scoped_by_bucket_path_and_kind() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let first_bucket = StorageService::opfs_bucket_key(&StorageBucketLocator::default_bucket(
             "storage-key:first",
         ))
@@ -544,7 +541,7 @@ mod tests {
 
     #[test]
     fn opfs_io_queue_runs_off_caller_and_preserves_submission_order() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let caller_thread = thread::current().id();
         let (first_started_tx, first_started_rx) = mpsc::channel();
         let (release_first_tx, release_first_rx) = mpsc::channel();
@@ -600,7 +597,7 @@ mod tests {
 
     #[test]
     fn opfs_io_queue_delivers_operation_errors_and_keeps_accepting_work() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let (failure_tx, failure_rx) = mpsc::channel();
         service
             .dispatch_opfs(
@@ -625,7 +622,7 @@ mod tests {
 
     #[test]
     fn dropped_writable_lease_aborts_on_the_ordered_storage_sequence() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let locator = StorageBucketLocator::default_bucket(
             "storage-key:v1;origin=https://lease.test;top-level-site=https://lease.test",
         );
@@ -653,7 +650,7 @@ mod tests {
 
     #[test]
     fn dropped_sync_access_lease_closes_on_the_ordered_storage_sequence() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let locator = StorageBucketLocator::default_bucket(
             "storage-key:v1;origin=https://sync-lease.test;top-level-site=https://sync-lease.test",
         );
@@ -680,7 +677,7 @@ mod tests {
 
     #[test]
     fn dropped_mutation_lease_orders_release_after_already_reserved_work() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let locator = StorageBucketLocator::default_bucket(
             "storage-key:v1;origin=https://mutation-lease.test;top-level-site=https://mutation-lease.test",
         );
@@ -753,7 +750,7 @@ mod tests {
 
     #[test]
     fn synchronous_opfs_call_cannot_overtake_reserved_async_work() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let (async_started_tx, async_started_rx) = mpsc::channel();
         let (release_async_tx, release_async_rx) = mpsc::channel();
         let (async_completed_tx, async_completed_rx) = mpsc::channel();
@@ -795,7 +792,7 @@ mod tests {
     fn concurrent_opfs_submissions_and_quota_commits_finish_before_drain() {
         const PRODUCERS: usize = 4;
         const SUBMISSIONS: usize = 128;
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let start = Arc::new(Barrier::new(PRODUCERS));
         let (completed_tx, completed_rx) = mpsc::channel();
         let producers: Vec<_> = (0..PRODUCERS)
@@ -848,7 +845,7 @@ mod tests {
 
     #[test]
     fn uncontended_quota_commit_keeps_order_before_later_opfs_dispatch() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let locator = StorageBucketLocator::default_bucket(
             "storage-key:v1;origin=https://quota-submit-order.test",
         );
@@ -893,7 +890,7 @@ mod tests {
 
     #[test]
     fn quota_waiting_async_commit_does_not_hold_an_opfs_sequence_ticket() {
-        let service = StorageService::in_memory();
+        let service = StorageService::in_memory_for_test();
         let locator = StorageBucketLocator::named(
             "storage-key:v1;origin=https://quota-order.test",
             StorageBucketId::new(1).unwrap(),

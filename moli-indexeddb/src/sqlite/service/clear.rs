@@ -157,7 +157,7 @@ impl ServiceClient {
             if !scope.matches(key) {
                 continue;
             }
-            if matches!(&client.location, Location::Disk { .. }) && client.catalog.is_none() {
+            if client.location.disk_path().is_some() && client.catalog.is_none() {
                 return Err(IndexedDbError::InvalidState(
                     "only catalog generations can be cleared".into(),
                 ));

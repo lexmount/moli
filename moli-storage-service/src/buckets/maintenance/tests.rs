@@ -49,10 +49,10 @@ impl Fixture {
         root: &Path,
         manager: &SharedStorageBucketIndexedDbManager,
     ) -> SharedStorageBucketStore {
-        new_shared_sqlite_storage_bucket_store_with_storage_service(
+        new_test_sqlite_storage_bucket_store(
             root.join("buckets.json"),
-            root.join("cache"),
-            manager,
+            Some(&root.join("cache")),
+            Some(manager),
             StorageService::on_disk(root.join("opfs")).unwrap(),
         )
         .unwrap()

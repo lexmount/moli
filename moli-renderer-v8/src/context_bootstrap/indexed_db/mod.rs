@@ -151,6 +151,8 @@ pub(crate) use self::install::install_worker_indexed_db_runtime_state;
 pub(super) use self::install::{
     ensure_indexed_db_runtime_state, install_indexed_db_template_bindings, window_indexed_db_getter,
 };
+#[cfg(test)]
+pub(crate) use self::state::new_test_indexed_db_manager;
 pub use self::state::{
     SharedIndexedDbManager, WeakIndexedDbManager, clear_indexed_db_origin,
     clear_indexed_db_origins_with_prefix, downgrade_indexed_db_manager,

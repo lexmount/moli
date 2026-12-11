@@ -45,7 +45,7 @@ async fn cursor_gc_command(
 async fn indexed_db_worker_cursor_graphs_collect_and_retained_cursors_survive_gc() {
     ensure_v8();
     let probe = include_str!("../../../script_vm/tests/indexed_db_cursor_gc.js");
-    let manager = crate::new_indexed_db_manager(None).expect("worker IndexedDB manager");
+    let manager = crate::new_test_indexed_db_manager();
     let mut handle = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
             format!("{probe}\nprepareIndexedDbCursorGc().then(value => postMessage(value), error => postMessage(String(error)));"),

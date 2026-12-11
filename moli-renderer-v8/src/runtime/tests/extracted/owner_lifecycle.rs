@@ -3744,8 +3744,7 @@ async fn owner_loop_applies_indexed_db_task_without_an_observation_command() {
         )
         .await;
     let page_url = url::Url::parse(&format!("{base_url}/page")).expect("page url");
-    let indexed_db_manager =
-        crate::new_indexed_db_manager(None).expect("IndexedDB manager should initialize");
+    let indexed_db_manager = crate::new_test_indexed_db_manager();
     let mut page = create_test_html_page_with_indexed_db_manager(
         &runtime,
         &loader,

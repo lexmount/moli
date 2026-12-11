@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn metadata_snapshots_share_definitions_and_release_old_versions() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "shared-schema", Location::Memory);
     initialize(&client);
     let before = client.committed().unwrap();
@@ -46,7 +46,7 @@ fn metadata_snapshots_share_definitions_and_release_old_versions() {
 
 #[test]
 fn failed_schema_read_before_commit_rolls_back_and_allows_a_later_upgrade() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "metadata-commit", Location::Memory);
     initialize(&client);
     let original = client.committed().unwrap();
@@ -114,7 +114,7 @@ fn failed_schema_read_before_commit_rolls_back_and_allows_a_later_upgrade() {
 #[test]
 fn shared_snapshots_outlive_shutdown_and_release_at_the_last_owner() {
     let settings = config();
-    let service = Service::new(settings).unwrap();
+    let service = Service::in_memory_for_test(settings).unwrap();
     let clients = ["first", "second"].map(|name| {
         let client = open(&service, name, Location::Memory);
         initialize(&client);
@@ -136,7 +136,7 @@ fn shared_snapshots_outlive_shutdown_and_release_at_the_last_owner() {
 
 #[test]
 fn retaining_old_snapshots_does_not_reject_new_commits() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "retained", Location::Memory);
     initialize(&client);
     let mut retained = Vec::new();

@@ -168,7 +168,7 @@ async fn indexed_db_task_body_leaves_reactions_and_transaction_deactivation_for_
  {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url =
             Url::parse("https://example.com/indexed-db-task-body-boundary").unwrap();
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
@@ -267,7 +267,7 @@ async fn indexed_db_current_ticket_without_realm_payload_owns_only_a_checkpoint(
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url =
             Url::parse("https://example.com/indexed-db-missing-current-payload").unwrap();
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
@@ -334,7 +334,7 @@ async fn indexed_db_current_ticket_without_realm_payload_owns_only_a_checkpoint(
 async fn indexed_db_selected_callback_completion_reconciles_a_created_child() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url =
             Url::parse("https://example.com/indexed-db-selected-child-follow-up").unwrap();
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
@@ -380,7 +380,7 @@ async fn indexed_db_task_applies_real_producer_work_and_one_microtask_checkpoint
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url = Url::parse("https://example.com/indexed-db-owner-turn").unwrap();
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
@@ -421,7 +421,7 @@ async fn indexed_db_source_consumes_exactly_one_runtime_task_per_turn() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url = Url::parse("https://example.com/indexed-db-one-turn").unwrap();
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
@@ -474,7 +474,7 @@ async fn indexed_db_task_survives_document_open_in_the_same_window_realm() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url = Url::parse("https://example.com/indexed-db-document-open").unwrap();
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
@@ -514,7 +514,7 @@ async fn indexed_db_rejects_a_replaced_child_realm_without_stealing_its_task() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url = Url::parse("https://example.com/indexed-db-realm-replacement").unwrap();
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
@@ -645,7 +645,7 @@ fn indexed_db_rejects_a_real_page_vm_replacement_identity_collision() {
             .await;
             let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())
                 .expect("loader");
-            let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+            let manager = crate::new_test_indexed_db_manager();
             let document_url = Url::parse(&format!("{base_url}/initial.html")).unwrap();
             let (mut page_vm, _resource_source, mut owner_wake_rx) =
                 page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
@@ -739,7 +739,7 @@ async fn indexed_db_retired_versionchange_notification_does_not_strand_open_requ
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())
             .expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url = Url::parse("https://example.com/indexed-db-retired-notification")?;
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
@@ -809,7 +809,7 @@ async fn indexed_db_retired_versionchange_notification_does_not_strand_open_requ
 async fn indexed_db_connection_queue_spans_realms_and_skips_retired_request_owners() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let manager = crate::new_indexed_db_manager(None).expect("IndexedDB manager");
+        let manager = crate::new_test_indexed_db_manager();
         let document_url = Url::parse("https://example.com/indexed-db-connection-queue")?;
         let (mut page_vm, _resource_source, mut owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);

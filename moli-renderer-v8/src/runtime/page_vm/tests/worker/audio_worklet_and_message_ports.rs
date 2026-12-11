@@ -503,8 +503,7 @@ async fn assert_worker_websocket_stays_off_page_network_output(shared: bool) {
 async fn shared_worker_indexed_db_roundtrips_opfs_handle() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm();
-        let indexed_db_manager = crate::new_indexed_db_manager(None)
-            .expect("SharedWorker IndexedDB manager should initialize");
+        let indexed_db_manager = crate::new_test_indexed_db_manager();
         page_vm.vm_mut().set_indexed_db_manager(Some(
             crate::downgrade_indexed_db_manager(&indexed_db_manager),
         ));

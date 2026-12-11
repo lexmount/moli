@@ -84,7 +84,7 @@ fn open(
 
 #[test]
 fn registration_accepts_more_than_1024_databases_and_reuses_each_owner() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let clients = (0..1030)
         .map(|id| open(&service, format!("registration-{id}"), Location::Memory))
         .collect::<Vec<_>>();
@@ -96,7 +96,7 @@ fn registration_accepts_more_than_1024_databases_and_reuses_each_owner() {
 
 #[test]
 fn transaction_handles_are_shared_across_clients_preserve_u64_and_do_not_wrap() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "handles", Location::Memory);
     let clone = client.clone();
     client
@@ -213,7 +213,7 @@ fn start(
 
 #[test]
 fn rejected_commit_rolls_back_an_open_request_before_releasing_admission() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "failed-commit", Location::Memory);
     initialize(&client);
     let first = queue(&client, "a", TransactionMode::ReadWrite);
@@ -306,7 +306,7 @@ fn large_value() -> crate::IndexedDbValue {
 #[test]
 fn delivered_query_value_survives_commit_and_shutdown() {
     let config = config();
-    let service = Service::new(config).unwrap();
+    let service = Service::in_memory_for_test(config).unwrap();
     let client = open(&service, "growing-result", Location::Memory);
     initialize(&client);
     let writer = queue(&client, "a", TransactionMode::ReadWrite);
@@ -367,7 +367,7 @@ fn delivered_query_value_survives_commit_and_shutdown() {
 
 #[test]
 fn two_databases_progress_with_one_async_worker_while_the_first_waits_for_js() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let first = open(&service, "first", Location::Memory);
     let second = open(&service, "second", Location::Memory);
     initialize(&first);
@@ -417,7 +417,7 @@ fn two_databases_progress_with_one_async_worker_while_the_first_waits_for_js() {
 
 #[test]
 fn readers_overlap_without_committing_or_aborting_a_disjoint_writer() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "scoped-readers", Location::Memory);
     initialize(&client);
     let writer = queue(&client, "a", TransactionMode::ReadWrite);
@@ -516,7 +516,7 @@ fn readers_overlap_without_committing_or_aborting_a_disjoint_writer() {
 
 #[test]
 fn commit_publishes_usage_before_waking_successor_even_without_a_result_receiver() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "publication", Location::Memory);
     initialize(&client);
     let initial = client.committed().unwrap().usage;
@@ -573,7 +573,7 @@ fn commit_publishes_usage_before_waking_successor_even_without_a_result_receiver
 
 #[test]
 fn private_memory_databases_survive_more_than_eight_connections_on_one_worker() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let mut clients = Vec::new();
     for index in 0..16 {
         let name = format!("memory-{index}");
@@ -647,7 +647,7 @@ impl Drop for Directory {
 #[test]
 fn active_disk_transactions_allow_more_than_eight_databases() {
     let directory = Directory::new();
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let mut clients = Vec::new();
     for index in 0..16 {
         let name = format!("disk-{index}");
@@ -681,7 +681,7 @@ fn active_disk_transactions_allow_more_than_eight_databases() {
         execute(client, command).unwrap();
     }
     service.shutdown().unwrap();
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     for (index, (client, _lease)) in clients.iter().enumerate() {
         let Location::Disk { path, .. } = &client.location else {
             panic!("disk database");
@@ -723,7 +723,7 @@ fn active_disk_transactions_allow_more_than_eight_databases() {
 #[test]
 fn closed_disk_connection_does_not_recreate_a_missing_database() {
     let directory = Directory::new();
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let first = open(&service, "first", directory.location("first.sqlite"));
     initialize(&first);
     execute(&first, Command::Close).unwrap();
@@ -747,7 +747,7 @@ fn closed_disk_connection_does_not_recreate_a_missing_database() {
 #[test]
 fn abort_and_shutdown_cancel_waiting_admission() {
     let settings = config();
-    let mut service = Service::new(settings).unwrap();
+    let mut service = Service::in_memory_for_test(settings).unwrap();
     let client = open(&service, "control", Location::Memory);
     initialize(&client);
     let first = queue(&client, "a", TransactionMode::ReadWrite);
@@ -764,7 +764,7 @@ fn abort_and_shutdown_cancel_waiting_admission() {
 
 #[test]
 fn inline_key_round_trip_publishes_usage_only_after_commit() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "inline", Location::Memory);
     initialize(&client);
     let initial = client.committed().unwrap().usage;
@@ -823,7 +823,7 @@ fn inline_key_round_trip_publishes_usage_only_after_commit() {
 
 #[test]
 fn pending_writers_above_the_old_admission_limit_keep_their_order() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "pending-writers", Location::Memory);
     initialize(&client);
     let pending = (0..1050)
@@ -850,7 +850,7 @@ fn pending_writers_above_the_old_admission_limit_keep_their_order() {
 
 #[test]
 fn closing_and_registering_admission_cannot_leave_a_live_lease() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "close-race", Location::Memory);
     initialize(&client);
     let guard = client.state.admission_gate.lock();
@@ -893,7 +893,7 @@ fn closing_and_registering_admission_cannot_leave_a_live_lease() {
 
 #[test]
 fn stale_or_foreign_admission_cannot_start_another_database() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let first = open(&service, "first", Location::Memory);
     let second = open(&service, "second", Location::Memory);
     initialize(&first);
@@ -953,7 +953,7 @@ fn stale_or_foreign_admission_cannot_start_another_database() {
 #[test]
 fn duplicate_identity_reuses_client_but_generation_and_path_conflicts_are_rejected() {
     let directory = Directory::new();
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "same", directory.location("same.sqlite"));
     initialize(&client);
     let same = open(&service, "same", directory.location("same.sqlite"));
@@ -987,7 +987,7 @@ fn duplicate_identity_reuses_client_but_generation_and_path_conflicts_are_reject
 
 #[test]
 fn recoverable_write_failure_and_inline_cancellation_keep_transaction_admission() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "request-rollback", Location::Memory);
     initialize(&client);
     let initial = client.committed().unwrap().usage;
@@ -1087,7 +1087,7 @@ fn with_database(client: &DatabaseClient, operation: impl FnOnce(&mut Database) 
 
 #[test]
 fn completion_reports_a_recoverable_request_error_with_its_live_sql_owner() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "live-receipt", Location::Memory);
     initialize(&client);
     let first = queue(&client, "a", TransactionMode::ReadWrite);
@@ -1128,7 +1128,7 @@ fn completion_reports_a_recoverable_request_error_with_its_live_sql_owner() {
 
 #[test]
 fn lost_read_transaction_clears_the_rust_owner_before_releasing_admission() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "lost-read-owner", Location::Memory);
     initialize(&client);
     let first = queue(&client, "a", TransactionMode::ReadWrite);
@@ -1176,7 +1176,7 @@ fn lost_read_transaction_clears_the_rust_owner_before_releasing_admission() {
 
 #[test]
 fn automatic_whole_transaction_rollback_has_a_terminal_receipt() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "rollback-receipt", Location::Memory);
     initialize(&client);
     with_database(&client, |database| {
@@ -1226,7 +1226,7 @@ fn automatic_whole_transaction_rollback_has_a_terminal_receipt() {
 
 #[test]
 fn orphan_sql_begin_is_rolled_back_before_a_new_owner_can_start() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "orphan-owner", Location::Memory);
     initialize(&client);
     with_database(&client, |database| {
@@ -1281,7 +1281,7 @@ unsafe extern "C" fn deny_rollback(
 
 #[test]
 fn unowned_connection_that_cannot_roll_back_is_closed_before_its_receipt() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "unrecoverable-owner", Location::Memory);
     initialize(&client);
     with_database(&client, |database| {
@@ -1320,7 +1320,7 @@ fn unowned_connection_that_cannot_roll_back_is_closed_before_its_receipt() {
 
 #[test]
 fn stale_request_receipt_identifies_but_does_not_end_the_successor_sql_owner() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "successor-owner", Location::Memory);
     initialize(&client);
     let first = queue(&client, "a", TransactionMode::ReadWrite);

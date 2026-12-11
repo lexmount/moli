@@ -17,8 +17,13 @@ impl Root {
     }
 
     fn open(&self) -> SharedStorageBucketStore {
-        new_shared_sqlite_storage_bucket_store_with_cache_root(self.path(), self.0.join("cache"))
-            .unwrap()
+        new_test_sqlite_storage_bucket_store(
+            self.path(),
+            Some(&self.0.join("cache")),
+            None,
+            StorageService::in_memory_for_test(),
+        )
+        .unwrap()
     }
 }
 

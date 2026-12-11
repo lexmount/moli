@@ -3,7 +3,7 @@ use std::sync::{Barrier, atomic::AtomicUsize};
 
 #[test]
 fn database_fifo_drains_without_consuming_its_completions() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "fifo", Location::Memory);
     let held = hold_database(&client);
     let (sender, receiver) = mpsc::channel();
@@ -38,7 +38,7 @@ fn database_fifo_drains_without_consuming_its_completions() {
 
 #[test]
 fn another_database_runs_while_a_blocking_command_waits() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let slow = open(&service, "slow", Location::Memory);
     let fast = open(&service, "fast", Location::Memory);
     let held = hold_database(&slow);
@@ -54,7 +54,7 @@ fn another_database_runs_while_a_blocking_command_waits() {
 
 #[test]
 fn logical_connection_registration_follows_accepted_commands() {
-    let service = Service::new(config()).unwrap();
+    let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "register-fifo", Location::Memory);
     let held = hold_database(&client);
     let (sender, receiver) = mpsc::channel();
@@ -78,7 +78,7 @@ fn logical_connection_registration_follows_accepted_commands() {
 
 #[test]
 fn a_failed_blocking_task_rejects_queued_work_without_replay_and_other_databases_continue() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "failed", Location::Memory);
     initialize(&client);
     let connection = client.open_connection_for_test(Arc::new(|| {})).unwrap();
@@ -146,7 +146,7 @@ fn a_failed_blocking_task_rejects_queued_work_without_replay_and_other_databases
 
 #[test]
 fn shutdown_orders_its_stop_after_every_accepted_concurrent_submission() {
-    let mut service = Service::new(config()).unwrap();
+    let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "shutdown-race", Location::Memory);
     let accepted = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(AtomicUsize::new(0));
