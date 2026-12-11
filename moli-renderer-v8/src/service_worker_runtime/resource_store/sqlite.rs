@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    fmt, fs,
+    fmt,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, anyhow, ensure};
 
-use moli_sqlite::{ConnectionOptions, OpenMode, RuntimeHandle};
+use moli_sqlite::{ConnectionOptions, Database, RuntimeHandle};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -69,14 +69,15 @@ struct StoredVersion {
 
 #[derive(Clone)]
 pub struct ServiceWorkerResourceStore {
-    database: Arc<ResourceDatabase>,
+    database: Database<anyhow::Error>,
+    state: Arc<StoreState>,
     runtime: RuntimeHandle,
 }
 
-struct ResourceDatabase {
-    connection: parking_lot::Mutex<ConnectionState>,
-    // Keep retired versions hidden until their rows can be deleted. Both
-    // deletion and registration reads are serialized by the connection lock.
+#[derive(Default)]
+struct StoreState {
+    // Failed deletions stay invisible to reads until a later operation
+    // succeeds in deleting the retired rows.
     pending_retirements: parking_lot::Mutex<BTreeSet<i64>>,
     next_version_id: AtomicU64,
     path: Option<PathBuf>,
@@ -84,14 +85,7 @@ struct ResourceDatabase {
     pending_persist_failures: std::sync::atomic::AtomicUsize,
 }
 
-enum ConnectionState {
-    Deferred,
-    Absent,
-    Open(Connection),
-    Closed,
-}
-
-impl ResourceDatabase {
+impl StoreState {
     fn reap_retired_versions(&self, connection: &Connection) -> Result<()> {
         let mut pending = self.pending_retirements.lock();
         while let Some(&version_id) = pending.first() {
@@ -126,7 +120,7 @@ impl ResourceDatabase {
 impl fmt::Debug for ServiceWorkerResourceStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServiceWorkerResourceStore")
-            .field("path", &self.database.path)
+            .field("path", &self.state.path)
             .finish_non_exhaustive()
     }
 }
@@ -147,12 +141,28 @@ impl ServiceWorkerResourceStore {
     /// partition already has an empty registration catalog. If opening or
     /// migrating the database fails, the next access can retry the open.
     pub fn deferred(path: PathBuf, runtime: RuntimeHandle, fresh_partition: bool) -> Self {
-        let state = if fresh_partition {
-            ConnectionState::Absent
-        } else {
-            ConnectionState::Deferred
-        };
-        Self::new(Some(path), runtime, state, 0)
+        let state = Arc::new(StoreState {
+            path: Some(path.clone()),
+            ..Default::default()
+        });
+        let allocator = state.clone();
+        let database = Database::deferred(
+            runtime.clone(),
+            path,
+            Self::CONNECTION_OPTIONS,
+            fresh_partition,
+            move |connection| {
+                connection.pragma_update(None, "synchronous", "FULL")?;
+                let next = initialize(connection)?;
+                allocator.next_version_id.store(next, Ordering::Release);
+                Ok(())
+            },
+        );
+        Self {
+            database,
+            state,
+            runtime,
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -173,25 +183,13 @@ impl ServiceWorkerResourceStore {
             .expect("test Service Worker runtime")
             .expect("test Service Worker SQLite worker")
             .expect("test Service Worker database");
-        Self::new(None, runtime, ConnectionState::Open(connection), 1)
-    }
-
-    fn new(
-        path: Option<PathBuf>,
-        runtime: RuntimeHandle,
-        connection: ConnectionState,
-        next_version_id: u64,
-    ) -> Self {
         Self {
-            database: Arc::new(ResourceDatabase {
-                connection: parking_lot::Mutex::new(connection),
-                pending_retirements: Default::default(),
-                next_version_id: AtomicU64::new(next_version_id),
-                path,
-                #[cfg(test)]
-                pending_persist_failures: Default::default(),
-            }),
+            database: Database::from_connection_for_test(runtime.clone(), connection),
             runtime,
+            state: Arc::new(StoreState {
+                next_version_id: AtomicU64::new(1),
+                ..Default::default()
+            }),
         }
     }
 
@@ -199,13 +197,13 @@ impl ServiceWorkerResourceStore {
     pub(in super::super) fn is_open(&self) -> bool {
         // Zero marks a store whose durable version ID allocator has yet to
         // be initialized. Polling it never waits on the SQLite connection.
-        self.database.next_version_id.load(Ordering::Acquire) != 0
+        self.state.next_version_id.load(Ordering::Acquire) != 0
     }
 
     // A freshly initialized allocator at 1 proves there are no installed
     // versions to restore. Zero is unknown, including after a failed open.
     pub(in super::super) fn can_register_without_lookup(&self) -> bool {
-        self.database.next_version_id.load(Ordering::Acquire) == 1
+        self.state.next_version_id.load(Ordering::Acquire) == 1
     }
 
     pub(super) fn ensure_open(&self) -> Result<()> {
@@ -213,10 +211,7 @@ impl ServiceWorkerResourceStore {
     }
 
     pub(in super::super) fn next_version_id(&self) -> ServiceWorkerVersionId {
-        let id = self
-            .database
-            .next_version_id
-            .fetch_add(1, Ordering::Relaxed);
+        let id = self.state.next_version_id.fetch_add(1, Ordering::Relaxed);
         assert!(
             (1..=i64::MAX as u64).contains(&id),
             "Service Worker version IDs exhausted"
@@ -228,86 +223,30 @@ impl ServiceWorkerResourceStore {
         &self,
         query: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.query_or(None, query)
+        self.database.execute_blocking(None, self.with_reap(query))
     }
 
-    fn query_or<T: Send + 'static>(
+    fn with_reap<T, F>(
         &self,
-        if_absent: Option<T>,
-        query: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let store = self.clone();
-        let runtime = self.runtime.clone();
-        self.runtime.wait(async move {
-            runtime
-                .blocking(move || store.with_connection(if_absent, query))
-                .await
-        })??
-    }
-
-    fn with_connection<T>(
-        &self,
-        if_absent: Option<T>,
-        query: impl FnOnce(&mut Connection) -> Result<T>,
-    ) -> Result<T> {
-        let mut slot = self.database.connection.lock();
-        if matches!(*slot, ConnectionState::Deferred | ConnectionState::Absent) {
-            let path = self
-                .database
-                .path
-                .as_deref()
-                .expect("deferred database path");
-            if let Some(if_absent) = if_absent
-                && (matches!(*slot, ConnectionState::Absent) || !path.try_exists()?)
-            {
-                *slot = ConnectionState::Absent;
-                return Ok(if_absent);
-            }
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut connection =
-                moli_sqlite::open_disk(path, OpenMode::Create, Self::CONNECTION_OPTIONS)?;
-            connection.pragma_update(None, "synchronous", "FULL")?;
-            let next = initialize(&mut connection)?;
-            *slot = ConnectionState::Open(connection);
-            self.database.next_version_id.store(next, Ordering::Release);
+        query: F,
+    ) -> impl FnOnce(&mut Connection) -> Result<T> + Send + use<T, F>
+    where
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        let state = self.state.clone();
+        move |connection| {
+            // Reads still return live versions when cleanup is temporarily blocked.
+            let _ = state.reap_retired_versions(connection);
+            query(connection)
         }
-        let ConnectionState::Open(connection) = &mut *slot else {
-            anyhow::bail!("Service Worker store is closed");
-        };
-        // The next storage operation retries cleanup on this same worker.
-        // Reads can still return live registrations while writes are blocked.
-        let _ = self.database.reap_retired_versions(connection);
-        query(connection)
     }
 
     pub fn close(&self) -> Result<()> {
-        if let Some(mut slot) = self.database.connection.try_lock()
-            && !matches!(*slot, ConnectionState::Open(_))
-        {
-            *slot = ConnectionState::Closed;
-            return Ok(());
-        }
-        let database = self.database.clone();
-        let runtime = self.runtime.clone();
-        self.runtime.wait(async move {
-            runtime
-                .blocking(move || -> Result<()> {
-                    let mut slot = database.connection.lock();
-                    if let ConnectionState::Open(connection) = &*slot {
-                        database.reap_retired_versions(connection)?;
-                    }
-                    if let ConnectionState::Open(connection) =
-                        std::mem::replace(&mut *slot, ConnectionState::Closed)
-                    {
-                        database.next_version_id.store(0, Ordering::Release);
-                        connection.close().map_err(|(_, error)| error)?;
-                    }
-                    Ok(())
-                })
-                .await
-        })??
+        let state = self.state.clone();
+        self.database.close_with(move |connection| {
+            state.next_version_id.store(0, Ordering::Release);
+            state.reap_retired_versions(connection)
+        })
     }
 
     fn mutate(
@@ -315,10 +254,10 @@ impl ServiceWorkerResourceStore {
         operation: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
     ) -> Result<()> {
         #[cfg(test)]
-        let database = self.database.clone();
+        let state = self.state.clone();
         self.query(move |connection| {
             #[cfg(test)]
-            database.check_persist_failure()?;
+            state.check_persist_failure()?;
             operation(connection)
         })
     }
@@ -327,12 +266,12 @@ impl ServiceWorkerResourceStore {
         &self,
         registration: ServiceWorkerStoredRegistration,
     ) -> Result<()> {
-        let database = self.database.clone();
+        let state = self.state.clone();
         self.mutate(move |connection| {
             let tx = connection.transaction()?;
             write_registration(&tx, &registration)?;
             tx.commit()?;
-            database
+            state
                 .next_version_id
                 .fetch_max(registration.version_id.as_u64() + 1, Ordering::Relaxed);
             registration.main_script_resource.release_staged_body();
@@ -429,15 +368,15 @@ impl ServiceWorkerResourceStore {
         &self,
         version_id: ServiceWorkerVersionId,
     ) -> Result<()> {
-        let database = self.database.clone();
+        let state = self.state.clone();
         self.query(move |connection| {
-            database
+            state
                 .pending_retirements
                 .lock()
                 .insert(i64::try_from(version_id.as_u64())?);
             #[cfg(test)]
-            database.check_persist_failure()?;
-            database.reap_retired_versions(connection)
+            state.check_persist_failure()?;
+            state.reap_retired_versions(connection)
         })
     }
 
@@ -448,7 +387,7 @@ impl ServiceWorkerResourceStore {
 
     #[cfg(test)]
     pub(in super::super) fn fail_next_persists_for_test(&self, count: usize) {
-        self.database
+        self.state
             .pending_persist_failures
             .store(count, Ordering::Relaxed);
     }
@@ -457,9 +396,6 @@ impl ServiceWorkerResourceStore {
         &self,
         lookup: StoredRegistrationLookup<'_>,
     ) -> Vec<ServiceWorkerStoredRegistration> {
-        if self.known_absent() {
-            return Vec::new();
-        }
         self.query_registrations(lookup).unwrap_or_else(|error| {
             tracing::warn!(%error, "could not restore Service Worker registrations");
             Vec::new()
@@ -491,24 +427,19 @@ impl ServiceWorkerResourceStore {
 
     #[cfg(feature = "devtools")]
     pub(crate) fn is_empty_for_inspection(&self) -> bool {
-        self.known_absent()
-            || self
-                .query_or(Some(true), no_live_registrations)
-                .unwrap_or(false)
-    }
-
-    fn known_absent(&self) -> bool {
         self.database
-            .connection
-            .try_lock()
-            .is_some_and(|slot| matches!(*slot, ConnectionState::Absent))
+            .execute_blocking(Some(true), self.with_reap(no_live_registrations))
+            .unwrap_or(false)
     }
 
     fn query_registrations(
         &self,
         lookup: StoredRegistrationLookup<'_>,
     ) -> Result<Vec<ServiceWorkerStoredRegistration>> {
-        self.query_or(Some(Vec::new()), self.registration_query(lookup))
+        self.database.execute_blocking(
+            Some(Vec::new()),
+            self.with_reap(self.registration_query(lookup)),
+        )
     }
 
     /// The caller submits the actual lookup. Only a registration job needs
@@ -519,15 +450,12 @@ impl ServiceWorkerResourceStore {
         complete: impl FnOnce(Result<Vec<ServiceWorkerStoredRegistration>>) + Send + 'static,
     ) -> Result<()> {
         let read_only = !matches!(lookup, StoredRegistrationLookup::Key(_));
-        if read_only && self.known_absent() {
-            complete(Ok(Vec::new()));
-            return Ok(());
-        }
-        let query = self.registration_query(lookup);
-        self.enqueue_storage(
-            move |store| store.with_connection(read_only.then(Vec::new), query),
+        self.database.submit(
+            read_only.then(Vec::new),
+            self.with_reap(self.registration_query(lookup)),
             complete,
-        )
+        )?;
+        Ok(())
     }
 
     pub(crate) async fn registrations_for_url(
@@ -580,7 +508,7 @@ impl ServiceWorkerResourceStore {
             #[cfg(test)]
             StoredRegistrationLookup::All => ("", Vec::new()),
         };
-        let database = self.database.clone();
+        let state = self.state.clone();
         move |connection| {
             let sql = format!(
                 "SELECT registrations.storage_key, registrations.scope_url, options, properties, version_id, slot
@@ -600,7 +528,7 @@ impl ServiceWorkerResourceStore {
                     row.get::<_, String>(5)?,
                 ))
             })?;
-            let pending = database.pending_retirements.lock();
+            let pending = state.pending_retirements.lock();
             let mut registrations = Vec::new();
             for candidate in candidates {
                 let (storage_key, scope, options, version, version_id, slot) = candidate?;
@@ -643,33 +571,26 @@ impl ServiceWorkerResourceStore {
         locate: impl FnOnce() -> Result<Option<InstalledScriptLookup>> + Send + 'static,
         complete: impl FnOnce(Result<Option<InstalledScript>>) + Send + 'static,
     ) -> Result<()> {
-        self.enqueue_storage(
-            move |store| {
-                let Some(lookup) = locate()? else {
+        // Looking up the live version takes the service state lock. Do that
+        // off the Worker thread and before joining the database FIFO: a
+        // lifecycle transition may hold the same lock while persisting.
+        let store = self.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let Some(lookup) = store.runtime.blocking(locate).await?? else {
                     return Ok(None);
                 };
                 store
-                    .with_connection(None, |connection| read_installed_source(connection, lookup))
+                    .database
+                    .execute(
+                        store
+                            .with_reap(move |connection| read_installed_source(connection, lookup)),
+                    )
+                    .await
                     .map(Some)
-            },
-            complete,
-        )
-    }
-
-    fn enqueue_storage<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
-        complete: impl FnOnce(Result<T>) + Send + 'static,
-    ) -> Result<()> {
-        let store = self.clone();
-        let runtime = self.runtime.clone();
-        self.runtime.spawn(async move {
-            let result = runtime.blocking(move || work(&store)).await;
-            complete(
-                result
-                    .map_err(anyhow::Error::from)
-                    .and_then(|result| result),
-            );
+            }
+            .await;
+            complete(result);
         })?;
         Ok(())
     }
