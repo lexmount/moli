@@ -1,4 +1,5 @@
 use super::{Compressor, MAX_FFT_SIZE, Oscillator, Param, Waveform, oscillator::WaveTables};
+use std::ops::Range;
 
 const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
@@ -25,6 +26,8 @@ pub enum Processor {
     Gain(Box<Param>),
     BufferSource(Box<super::BufferSource>),
     Oscillator(Box<Oscillator>),
+    ChannelMerger(usize),
+    ChannelSplitter,
     Compressor(Box<Compressor>),
     Iir(Box<super::IirFilter>),
     Biquad(Box<super::Biquad>),
@@ -36,8 +39,15 @@ pub enum Processor {
     Unsupported { generates_signal: bool },
 }
 
+#[derive(Clone, Copy)]
+pub struct InputConnection {
+    pub source: usize,
+    pub output: usize,
+    pub input: usize,
+}
+
 pub struct Node {
-    pub inputs: Vec<usize>,
+    pub inputs: Vec<InputConnection>,
     pub channels: Channels,
     pub processor: Processor,
 }
@@ -92,7 +102,70 @@ impl RenderFrames {
 #[derive(Clone, Copy)]
 struct ChannelWidths {
     input: usize,
-    output: usize,
+    output: Outputs,
+}
+
+#[derive(Clone, Copy)]
+enum Outputs {
+    Bus(usize),
+    MonoPorts(usize),
+}
+
+impl Outputs {
+    fn count(self) -> usize {
+        match self {
+            Self::Bus(count) | Self::MonoPorts(count) => count,
+        }
+    }
+
+    fn port(self, index: usize) -> Range<usize> {
+        match self {
+            Self::Bus(count) => 0..count,
+            Self::MonoPorts(_) => index..index + 1,
+        }
+    }
+}
+
+impl Node {
+    fn channel_widths(&self, connected_width: usize) -> ChannelWidths {
+        let input = match self.processor {
+            Processor::BufferSource(ref source) => source.channel_count(),
+            Processor::Oscillator(_) | Processor::Silent => 1,
+            _ => match self.channels.mode {
+                ChannelMode::Max => connected_width,
+                ChannelMode::ClampedMax => connected_width.min(self.channels.count),
+                ChannelMode::Explicit => self.channels.count,
+            },
+        };
+        let output = match self.processor {
+            Processor::ChannelMerger(ports) => Outputs::Bus(ports),
+            Processor::ChannelSplitter => Outputs::MonoPorts(input),
+            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_) => {
+                Outputs::Bus(2)
+            }
+            _ => Outputs::Bus(input),
+        };
+        ChannelWidths { input, output }
+    }
+
+    fn connected_width(&self, widths: &[ChannelWidths]) -> usize {
+        self.inputs
+            .iter()
+            .map(|connection| {
+                widths[connection.source]
+                    .output
+                    .port(connection.output)
+                    .len()
+            })
+            .max()
+            .unwrap_or(1)
+    }
+}
+
+struct Prepared {
+    active: Vec<bool>,
+    widths: Vec<ChannelWidths>,
+    silent_input_widths: Vec<usize>,
 }
 
 pub fn render(
@@ -106,7 +179,11 @@ pub fn render(
         .output
         .saturating_mul(nodes[destination].channels.count);
     let mut wave_tables = WaveTables::new(rate);
-    let (active, widths) = prepare(
+    let Prepared {
+        active,
+        mut widths,
+        silent_input_widths,
+    } = prepare(
         &mut nodes,
         &order,
         &cyclic,
@@ -116,8 +193,8 @@ pub fn render(
         &wave_tables,
     )?;
     let byte_length = frames.output * SAMPLE_BYTES;
-    let mut channels = Vec::with_capacity(widths[destination].output);
-    for _ in 0..widths[destination].output {
+    let mut channels = Vec::with_capacity(widths[destination].output.count());
+    for _ in 0..widths[destination].output.count() {
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(byte_length)
@@ -126,10 +203,14 @@ pub fn render(
         channels.push(bytes);
     }
     let order: Vec<_> = order.into_iter().filter(|&id| active[id]).collect();
+    let track_activity = order
+        .iter()
+        .any(|&id| matches!(nodes[id].processor, Processor::ChannelMerger(_)));
+    let mut active_until = vec![0; if track_activity { nodes.len() } else { 0 }];
     let mut buffers: Vec<Vec<[f32; BLOCK]>> = active
         .iter()
         .zip(&widths)
-        .map(|(&active, width)| vec![[0.0; BLOCK]; if active { width.output } else { 0 }])
+        .map(|(&active, width)| vec![[0.0; BLOCK]; if active { width.output.count() } else { 0 }])
         .collect();
     let history_length = frames.processing.min(MAX_FFT_SIZE);
     let history_start = frames.processing - history_length;
@@ -152,22 +233,67 @@ pub fn render(
         let end = start + block_length;
         for &id in &order {
             let node = &mut nodes[id];
+            let merger = matches!(node.processor, Processor::ChannelMerger(_));
+            let quantum_end = start + frames.quantum;
+            let buffer_source_active = quantum_offset == 0
+                && match &mut node.processor {
+                    Processor::BufferSource(source) => source.begin_quantum(start, quantum_end),
+                    _ => false,
+                };
+            if track_activity && quantum_offset == 0 {
+                let input_active = node
+                    .inputs
+                    .iter()
+                    .any(|edge| active_until[edge.source] > start);
+                active_until[id] = match &node.processor {
+                    Processor::Oscillator(source) if source.is_playing(start, quantum_end) => {
+                        quantum_end
+                    }
+                    Processor::BufferSource(_) if buffer_source_active => quantum_end,
+                    Processor::Oscillator(_) | Processor::BufferSource(_) => 0,
+                    Processor::WaveShaper(shaper) if shaper.generates_signal() => quantum_end,
+                    Processor::Compressor(_) if input_active => {
+                        quantum_end.saturating_add(Compressor::delay_frames(rate))
+                    }
+                    Processor::Compressor(_) => active_until[id],
+                    // An IIR filter can continue producing a tail without input.
+                    Processor::Iir(_) if input_active => frames.processing,
+                    Processor::Iir(_) => active_until[id],
+                    _ if input_active => quantum_end,
+                    _ => 0,
+                };
+                widths[id] =
+                    node.channel_widths(node.connected_width(&widths).max(silent_input_widths[id]));
+                if merger && active_until[id] <= start {
+                    widths[id].output = Outputs::Bus(1);
+                }
+            }
             let input_width = widths[id].input;
-            for channel in &mut buffers[id] {
+            let output_width = widths[id].output.count();
+            for channel in &mut buffers[id][..output_width] {
                 channel[..block_length].fill(0.0);
             }
-            for &input in &node.inputs {
+            if merger && track_activity && active_until[id] <= start {
+                continue;
+            }
+            for connection in &node.inputs {
                 let [source, target] = buffers
-                    .get_disjoint_mut([input, id])
+                    .get_disjoint_mut([connection.source, id])
                     .expect("active nodes must form a directed acyclic graph");
+                let source_channels = widths[connection.source].output.port(connection.output);
+                let target_channels = if merger {
+                    connection.input..connection.input + 1
+                } else {
+                    0..input_width
+                };
                 mix(
-                    source,
-                    &mut target[..input_width],
+                    &source[source_channels],
+                    &mut target[target_channels],
                     block_length,
                     node.channels.speakers,
                 );
             }
-            let buffer = &mut buffers[id];
+            let buffer = &mut buffers[id][..output_width];
             match &mut node.processor {
                 Processor::Gain(gain) => {
                     if quantum_offset == 0 {
@@ -175,12 +301,7 @@ pub fn render(
                     }
                     apply_gain(gain, start, end, buffer);
                 }
-                Processor::BufferSource(source) => {
-                    if quantum_offset == 0 {
-                        source.begin_quantum(start, start + frames.quantum);
-                    }
-                    source.render(start, block_length, buffer);
-                }
+                Processor::BufferSource(source) => source.render(start, block_length, buffer),
                 Processor::Oscillator(oscillator) => {
                     if quantum_offset == 0 {
                         oscillator.begin_quantum(start);
@@ -192,7 +313,7 @@ pub fn render(
                         compressor.begin_quantum(start);
                     }
                     compressor.render(block_length, &mut buffer[..input_width], rate);
-                    if let (1, [left, right]) = (input_width, buffer.as_mut_slice()) {
+                    if let (1, [left, right]) = (input_width, &mut *buffer) {
                         right[..block_length].copy_from_slice(&left[..block_length]);
                     }
                 }
@@ -296,12 +417,13 @@ fn prepare(
     processing_length: usize,
     rate: f64,
     wave_tables: &WaveTables,
-) -> Result<(Vec<bool>, Vec<ChannelWidths>), RenderError> {
+) -> Result<Prepared, RenderError> {
     let mut active = vec![false; nodes.len()];
+    let mut silent_input_widths = vec![1; nodes.len()];
     let mut widths = vec![
         ChannelWidths {
             input: 1,
-            output: 1
+            output: Outputs::Bus(1)
         };
         nodes.len()
     ];
@@ -314,34 +436,19 @@ fn prepare(
         if cyclic[id] {
             continue;
         }
-        let input_width = node
-            .inputs
-            .iter()
-            .map(|&input| widths[input].output)
-            .max()
-            .unwrap_or(1);
-        let input = match node.processor {
-            Processor::BufferSource(ref source) => source.channel_count(),
-            Processor::Oscillator(_) | Processor::Silent => 1,
-            _ => match node.channels.mode {
-                ChannelMode::Max => input_width,
-                ChannelMode::ClampedMax => input_width.min(node.channels.count),
-                ChannelMode::Explicit => node.channels.count,
-            },
-        };
-        // These processors have stereo output even when their input is mono.
-        let output = if matches!(
-            node.processor,
-            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_)
-        ) {
-            2
-        } else {
-            input
-        };
+        let ChannelWidths { input, output } = node.channel_widths(node.connected_width(&widths));
         widths[id] = ChannelWidths { input, output };
-        // Connected silence still affects mixing format. Prune those edges
-        // once widths have been negotiated, so only budgeted edges are mixed.
-        node.inputs.retain(|&input| active[input]);
+        // Connected silence still affects mixing format after this edge is pruned.
+        node.inputs.retain(|connection| {
+            if !active[connection.source] {
+                let width = widths[connection.source]
+                    .output
+                    .port(connection.output)
+                    .len();
+                silent_input_widths[id] = silent_input_widths[id].max(width);
+            }
+            active[connection.source]
+        });
         active[id] = match node.processor {
             Processor::Oscillator(_) => true,
             Processor::BufferSource(ref source) => source.generates_signal(),
@@ -352,7 +459,17 @@ fn prepare(
             _ => !node.inputs.is_empty(),
         };
         if !active[id] {
+            if matches!(node.processor, Processor::ChannelMerger(_)) {
+                widths[id].output = Outputs::Bus(1);
+            }
             continue;
+        }
+        let output = output.count();
+        if matches!(node.processor, Processor::ChannelMerger(_)) {
+            for edge in &node.inputs {
+                work_per_frame = work_per_frame
+                    .saturating_add(widths[edge.source].output.port(edge.output).len());
+            }
         }
         storage_samples = storage_samples.saturating_add(output * BLOCK);
         if matches!(node.processor, Processor::Panner(_)) {
@@ -402,7 +519,11 @@ fn prepare(
     {
         return Err(RenderError::Capacity);
     }
-    Ok((active, widths))
+    Ok(Prepared {
+        active,
+        widths,
+        silent_input_widths,
+    })
 }
 
 fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderError> {
@@ -417,7 +538,8 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
         }
         stack.push((root, nodes[root].inputs.iter()));
         while let Some((id, inputs)) = stack.last_mut() {
-            if let Some(&next) = inputs.next() {
+            if let Some(input) = inputs.next() {
+                let next = input.source;
                 if !std::mem::replace(&mut seen[next], true) {
                     stack.push((next, nodes[next].inputs.iter()));
                 }
@@ -430,7 +552,8 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
     let mut outputs = vec![Vec::new(); nodes.len()];
     let mut signals = Vec::new();
     for (id, node) in nodes.iter().enumerate() {
-        for &input in &node.inputs {
+        for connection in &node.inputs {
+            let input = connection.source;
             outputs[input].push(id);
         }
         match node.processor {
@@ -472,7 +595,7 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
             );
             cursor += 1;
         }
-        if component.len() > 1 || nodes[root].inputs.contains(&root) {
+        if component.len() > 1 || nodes[root].inputs.iter().any(|edge| edge.source == root) {
             for &id in &component {
                 cyclic[id] = true;
             }
@@ -602,9 +725,16 @@ mod tests {
 
     #[test]
     fn offline_audio_prunes_silent_edges_after_resolving_channel_widths() {
-        let node = |processor, inputs, count, mode| Node {
+        let node = |processor, inputs: Vec<usize>, count, mode| Node {
             processor,
-            inputs,
+            inputs: inputs
+                .into_iter()
+                .map(|source| InputConnection {
+                    source,
+                    output: 0,
+                    input: 0,
+                })
+                .collect(),
             channels: Channels {
                 count,
                 mode,
@@ -630,7 +760,7 @@ mod tests {
             node(Processor::Silent, vec![], 4, ChannelMode::Explicit),
             node(Processor::Analyser, vec![], 2, ChannelMode::Explicit),
         ];
-        let (active, widths) = prepare(
+        let Prepared { active, widths, .. } = prepare(
             &mut nodes,
             &[1, 2, 3, 0],
             &[false; 4],
@@ -644,10 +774,16 @@ mod tests {
         assert!(
             widths
                 .into_iter()
-                .map(|width| width.output)
+                .map(|width| width.output.count())
                 .eq([2, 1, 1, 2])
         );
         assert_eq!(active, [true, true, false, false]);
-        assert_eq!(nodes[0].inputs, [1]);
+        assert!(
+            nodes[0]
+                .inputs
+                .iter()
+                .map(|connection| connection.source)
+                .eq([1])
+        );
     }
 }

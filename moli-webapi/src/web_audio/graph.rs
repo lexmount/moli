@@ -157,16 +157,6 @@ fn connections<'s>(
         .collect()
 }
 
-fn input_nodes<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) -> Vec<v8::Local<'s, v8::Object>> {
-    connections(scope, node, INPUTS)
-        .into_iter()
-        .map(|connection| connection.source)
-        .collect()
-}
-
 fn port_in_range(scope: &mut v8::PinScope<'_, '_>, port: u32, count: u32) -> bool {
     if port >= count {
         throw_dom_exception(
@@ -456,14 +446,19 @@ pub fn render_offline<'s>(
     let mut remaining_curve_samples = dsp::MAX_PCM_BYTES / size_of::<f32>();
     while let Some(&node) = objects_by_id.get(graph.len()) {
         let is_destination = node == destination;
-        let inputs = input_nodes(scope, node)
+        let inputs = connections(scope, node, INPUTS)
             .into_iter()
-            .map(|input| {
-                *ids.entry(input).or_insert_with(|| {
+            .map(|connection| {
+                let source = *ids.entry(connection.source).or_insert_with(|| {
                     let id = objects_by_id.len();
-                    objects_by_id.push(input);
+                    objects_by_id.push(connection.source);
                     id
-                })
+                });
+                dsp::InputConnection {
+                    source,
+                    output: connection.output as usize,
+                    input: connection.input as usize,
+                }
             })
             .collect();
         graph.push(dsp::Node {
@@ -645,6 +640,12 @@ fn processor<'s>(
     if web_api_interfaces::GainNode::is_instance(scope, node) {
         let parameter = gain::gain_parameter(scope, node);
         return dsp::Processor::Gain(Box::new(audio_param::render_value(scope, parameter, rate)));
+    }
+    if web_api_interfaces::ChannelMergerNode::is_instance(scope, node) {
+        return dsp::Processor::ChannelMerger(node::input_count(scope, node) as usize);
+    }
+    if web_api_interfaces::ChannelSplitterNode::is_instance(scope, node) {
+        return dsp::Processor::ChannelSplitter;
     }
     if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
         return dsp::Processor::Compressor(Box::new(compressor::render_compressor(
