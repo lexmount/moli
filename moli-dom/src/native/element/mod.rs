@@ -853,7 +853,7 @@ impl Element {
             .is_some_and(|aborted| !aborted.load(Ordering::Relaxed))
     }
 
-    pub fn output_default_value(&self) -> Option<&str> {
+    pub fn output_default_value(&self) -> Option<&DomStringValue> {
         self.control_state().output_default_value()
     }
 
@@ -1087,7 +1087,7 @@ impl Element {
             .set_selected_with_dirty(selected, dirty)
     }
 
-    pub fn set_output_default_value(&mut self, value: Option<String>) -> bool {
+    pub fn set_output_default_value(&mut self, value: Option<DomStringValue>) -> bool {
         if !self.is_html_element("output") {
             return false;
         }

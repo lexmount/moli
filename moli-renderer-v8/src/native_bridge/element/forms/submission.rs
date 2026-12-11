@@ -1,4 +1,6 @@
+use super::simple_controls::output_default_value;
 use super::*;
+use crate::dom::native::DomStringValue;
 use crate::native_bridge::context_host::ChildBrowsingContextNavigationRequest;
 use crate::native_bridge::element::NodePublicEventDispatchOutcome;
 #[cfg(feature = "devtools")]
@@ -134,7 +136,7 @@ const FORM_SUBMISSION_MULTIPART_BOUNDARY_PREFIX: &str = "----MoliFormBoundary";
 enum FormResetPlan {
     InputValue {
         handle: DomHandle,
-        value: crate::dom::native::DomStringValue,
+        value: DomStringValue,
     },
     Checked {
         handle: DomHandle,
@@ -146,14 +148,8 @@ enum FormResetPlan {
     },
     Output {
         handle: DomHandle,
-        value: String,
+        value: DomStringValue,
     },
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::native_bridge) enum FormAssociatedResetCallbackTiming {
-    Sync,
-    Microtask,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -421,15 +417,16 @@ pub(in crate::native_bridge) fn form_reset_callback<'s>(
         return;
     }
 
-    if dispatch_form_reset_event(scope, runtime_ptr, form_handle).allows_default() {
-        crate::context_bootstrap::web_mcp::cancel_form_execution(scope, runtime_ptr, form_handle);
-        let _ = reset_form_default_action(
-            scope,
-            runtime_ptr,
-            form_handle,
-            FormAssociatedResetCallbackTiming::Sync,
-        );
-    }
+    custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        if dispatch_form_reset_event(scope, runtime_ptr, form_handle).allows_default() {
+            crate::context_bootstrap::web_mcp::cancel_form_execution(
+                scope,
+                runtime_ptr,
+                form_handle,
+            );
+            let _ = reset_form_default_action(scope, runtime_ptr, form_handle);
+        }
+    });
     rv.set_undefined();
 }
 
@@ -488,7 +485,6 @@ pub(in crate::native_bridge) fn reset_form_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     form_handle: DomHandle,
-    callback_timing: FormAssociatedResetCallbackTiming,
 ) -> bool {
     let (controls, plans) = {
         let runtime = unsafe { &*runtime_ptr };
@@ -546,7 +542,12 @@ pub(in crate::native_bridge) fn reset_form_default_action(
                 );
             }
             FormResetPlan::Output { handle, value } => {
-                did_change |= runtime.dom_host_mut().set_text_content(handle, &value);
+                did_change |= runtime.set_text_content_appending_to_current_reaction_queue(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    value,
+                );
                 did_change |= runtime
                     .dom_host_mut()
                     .set_output_default_value_state(handle, None);
@@ -559,22 +560,7 @@ pub(in crate::native_bridge) fn reset_form_default_action(
             queue_text_control_selection_change_event(scope, runtime_ptr, handle);
         }
     }
-    match callback_timing {
-        FormAssociatedResetCallbackTiming::Sync => {
-            crate::custom_elements::dispatch_form_reset_callbacks_for_form(
-                scope,
-                runtime_ptr,
-                form_handle,
-            );
-        }
-        FormAssociatedResetCallbackTiming::Microtask => {
-            crate::custom_elements::enqueue_form_reset_callbacks_for_form(
-                scope,
-                runtime_ptr,
-                form_handle,
-            );
-        }
-    }
+    custom_elements::enqueue_form_reset_callbacks_for_form(scope, runtime_ptr, form_handle);
     did_change
 }
 
@@ -1319,10 +1305,7 @@ fn build_form_reset_plan(runtime: &PageScriptHost, handle: DomHandle) -> Option<
         }),
         "output" => Some(FormResetPlan::Output {
             handle,
-            value: element
-                .output_default_value()
-                .map(str::to_owned)
-                .unwrap_or_else(|| runtime.dom_host().text_content(handle).unwrap_or_default()),
+            value: output_default_value(runtime, handle),
         }),
         _ => None,
     }

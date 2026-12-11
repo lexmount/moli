@@ -1,10 +1,12 @@
 use super::*;
+use crate::dom::native::DomStringValue;
 use crate::native_bridge::document::{
     detached_element_local_name, detached_form_owner_object, detached_native_handle_for_runtime,
     detached_native_object_for_handle, detached_parent_node_object,
 };
 use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
 use crate::native_bridge::{encode_tag_name_ns_query, set_wrapped_handle_or_null_for_receiver};
+use crate::util::{v8_string_from_dom_string_value, v8_string_from_utf16_units};
 use moli_dom::forms::{
     MeterElementValues, ProgressElementValues, meter_element_values, progress_element_values,
 };
@@ -512,14 +514,25 @@ pub(in crate::native_bridge) fn output_value_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .text_content(handle)
-        .unwrap_or_default();
-    match v8_string(scope, &value) {
+    let host = unsafe { &*runtime_ptr }.dom_host();
+    let value = host
+        .node(handle)
+        .map_or_else(Vec::new, |node| node.text_content_utf16_units(host.dom()));
+    match v8_string_from_utf16_units(scope, &value) {
         Some(value) => rv.set(value.into()),
         None => rv.set_empty_string(),
     }
+}
+
+pub(super) fn output_default_value(runtime: &PageScriptHost, handle: DomHandle) -> DomStringValue {
+    let host = runtime.dom_host();
+    let Some(node) = host.node(handle) else {
+        return DomStringValue::default();
+    };
+    node.as_element()
+        .and_then(Element::output_default_value)
+        .cloned()
+        .unwrap_or_else(|| DomStringValue::from_utf16(&node.text_content_utf16_units(host.dom())))
 }
 
 pub(in crate::native_bridge) fn output_value_setter_function<'s>(
@@ -533,25 +546,20 @@ pub(in crate::native_bridge) fn output_value_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) =
-        form_dom_string_property_value(scope, args.get(0), "HTMLOutputElement", "value", false)
-    else {
+    let Some(value) = form_dom_string_property_utf16_value(
+        scope,
+        args.get(0),
+        "HTMLOutputElement",
+        "value",
+        false,
+    ) else {
         return;
     };
-    let default_value = {
-        let runtime = unsafe { &*runtime_ptr };
-        runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .and_then(Element::output_default_value)
-            .map(str::to_owned)
-            .unwrap_or_else(|| runtime.dom_host().text_content(handle).unwrap_or_default())
-    };
+    let default_value = output_default_value(unsafe { &*runtime_ptr }, handle);
     let _ = unsafe { &mut *runtime_ptr }
         .dom_host_mut()
         .set_output_default_value_state(handle, Some(default_value));
-    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, &value);
+    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     rv.set_undefined();
 }
 
@@ -566,15 +574,8 @@ pub(in crate::native_bridge) fn output_default_value_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    let value = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .and_then(Element::output_default_value)
-        .map(str::to_owned)
-        .unwrap_or_else(|| runtime.dom_host().text_content(handle).unwrap_or_default());
-    match v8_string(scope, &value) {
+    let value = output_default_value(unsafe { &*runtime_ptr }, handle);
+    match v8_string_from_dom_string_value(scope, &value) {
         Some(value) => rv.set(value.into()),
         None => rv.set_empty_string(),
     }
@@ -591,7 +592,7 @@ pub(in crate::native_bridge) fn output_default_value_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) = form_dom_string_property_value(
+    let Some(value) = form_dom_string_property_utf16_value(
         scope,
         args.get(0),
         "HTMLOutputElement",
@@ -611,7 +612,7 @@ pub(in crate::native_bridge) fn output_default_value_setter_function<'s>(
             .dom_host_mut()
             .set_output_default_value_state(handle, Some(value));
     } else {
-        let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, &value);
+        let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     }
     rv.set_undefined();
 }

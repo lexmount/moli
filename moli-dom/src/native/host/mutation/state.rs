@@ -1069,7 +1069,7 @@ impl DomHost {
     pub fn set_output_default_value_state(
         &mut self,
         handle: DomHandle,
-        value: Option<String>,
+        value: Option<DomStringValue>,
     ) -> bool {
         let did_change = {
             let Some(element) = self

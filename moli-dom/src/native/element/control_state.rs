@@ -162,7 +162,7 @@ pub struct ElementControlState {
     selected: Option<bool>,
     selected_dirty: bool,
     pub(super) source_option: Option<NativeNodeId>,
-    output_default_value: Option<String>,
+    output_default_value: Option<DomStringValue>,
     select_explicit_none: bool,
     pub(super) select_parser_aborted: Option<Arc<AtomicBool>>,
     indeterminate: bool,
@@ -411,8 +411,8 @@ impl ElementControlState {
         self.selected
     }
 
-    pub fn output_default_value(&self) -> Option<&str> {
-        self.output_default_value.as_deref()
+    pub fn output_default_value(&self) -> Option<&DomStringValue> {
+        self.output_default_value.as_ref()
     }
 
     pub fn indeterminate(&self) -> bool {
@@ -708,7 +708,7 @@ impl ElementControlState {
         true
     }
 
-    pub fn set_output_default_value(&mut self, value: Option<String>) -> bool {
+    pub fn set_output_default_value(&mut self, value: Option<DomStringValue>) -> bool {
         if self.output_default_value == value {
             return false;
         }

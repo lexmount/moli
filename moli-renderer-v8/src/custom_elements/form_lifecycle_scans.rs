@@ -11,16 +11,6 @@ use super::reactions::{
 };
 use super::traversal::collect_shadow_including_subtree_handles;
 
-pub(crate) fn dispatch_form_reset_callbacks_for_form(
-    scope: &mut v8::PinScope<'_, '_>,
-    host_ptr: *mut PageScriptHost,
-    form: DomHandle,
-) {
-    with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-        enqueue_form_reset_callbacks_for_form(scope, host_ptr, form);
-    });
-}
-
 pub(crate) fn enqueue_form_reset_callbacks_for_form(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,

@@ -54,3 +54,71 @@ fn form_data_converts_utf16_control_values_at_the_submission_boundary() {
         "true"
     );
 }
+
+#[test]
+fn output_values_and_form_reset_preserve_utf16_and_mutation_records() {
+    let mut vm = new_storage_html_test_vm("https://output-dom-string.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+  function check(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+  customElements.define('output-reset-child', class extends HTMLElement {
+    disconnectedCallback() { this.onRemoved(); }
+  });
+
+  for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+    const form = doc.body.appendChild(doc.createElement('form'));
+    const output = form.appendChild(doc.createElement('output'));
+    const original = 'default-\uD800';
+    const shown = '\uDC00-current';
+    const override = '\uD801-override';
+    output.appendChild(doc.createElement('span')).textContent = original;
+    check(output.value === original && output.defaultValue === original, 'descendant text');
+
+    output.value = shown;
+    check(output.value === shown && output.textContent === shown, 'set value');
+    check(output.defaultValue === original, 'preserve the original default');
+    output.defaultValue = override;
+    check(output.value === shown && output.defaultValue === override, 'set the default override');
+
+    const input = form.appendChild(doc.createElement('input'));
+    input.defaultValue = 'reset';
+    input.value = 'edited';
+    let removalObserved = false;
+    if (doc === document) {
+      const child = output.appendChild(doc.createElement('output-reset-child'));
+      child.onRemoved = () => {
+        removalObserved = output.value === override && input.value === 'reset';
+        output.append(doc.createTextNode('!'));
+      };
+    }
+    const oldChildren = [...output.childNodes];
+    const observer = new MutationObserver(() => {});
+    observer.observe(output, {childList: true});
+    form.reset();
+    if (doc === document) {
+      check(removalObserved, 'disconnect reaction sees both controls reset');
+    }
+    const restored = doc === document ? override + '!' : override;
+    check(output.value === restored && output.defaultValue === restored, 'reset and clear override');
+    const records = observer.takeRecords();
+    check(records.length === (doc === document ? 2 : 1), 'reset mutation records');
+    const replacement = records[0];
+    check(replacement.target === output && replacement.addedNodes.length === 1 &&
+          replacement.addedNodes[0].data === override &&
+          replacement.removedNodes.length === oldChildren.length &&
+          oldChildren.every((child, index) => replacement.removedNodes[index] === child),
+          'reset replaces all children and reports their identities');
+
+    output.defaultValue = original;
+    check(output.value === original && output.textContent === original, 'set default in default mode');
+  }
+  return true;
+})()"#,
+        )
+        .expect("output DOMString and reset probe should evaluate"),
+        "true"
+    );
+}
