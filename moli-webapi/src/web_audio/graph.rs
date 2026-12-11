@@ -13,6 +13,7 @@ const EDGE_DESTINATION: &str = "__moliAudioConnectionDestination";
 const EDGE_OUTPUT: &str = "__moliAudioConnectionOutput";
 const EDGE_INPUT: &str = "__moliAudioConnectionInput";
 const START_TIME: &str = "__moliAudioSourceStartTime";
+const OFFLINE_BUFFER_SOURCES: &str = "__moliOfflineBufferSources";
 const STOP_TIME: &str = "__moliAudioSourceStopTime";
 const UNSUPPORTED_PROCESSOR: &str = "__moliAudioNodeNeedsProcessingBackend";
 const UNSUPPORTED_GENERATOR: &str = "__moliAudioNodeNeedsGenerationBackend";
@@ -380,6 +381,12 @@ pub fn start_source<'s>(
         return false;
     }
     set_web_audio_number_slot(scope, node, START_TIME, when);
+    if web_api_interfaces::AudioBufferSourceNode::is_instance(scope, node)
+        && let Some(context) = node_context(scope, node)
+        && web_api_interfaces::OfflineAudioContext::is_instance(scope, context)
+    {
+        add_edge(scope, context, OFFLINE_BUFFER_SOURCES, node);
+    }
     true
 }
 
@@ -407,6 +414,7 @@ pub fn stop_source<'s>(
 pub struct OfflineRender<'s> {
     pub buffer: v8::Local<'s, v8::Object>,
     pub observations: v8::Local<'s, v8::Array>,
+    pub ended_sources: v8::Local<'s, v8::Array>,
 }
 
 pub fn render_offline<'s>(
@@ -436,6 +444,13 @@ pub fn render_offline<'s>(
             ids.insert(analyser, objects_by_id.len());
             objects_by_id.push(analyser);
         }
+    }
+    for source in objects(scope, context, OFFLINE_BUFFER_SOURCES) {
+        ids.entry(source).or_insert_with(|| {
+            let id = objects_by_id.len();
+            objects_by_id.push(source);
+            id
+        });
     }
     let mut graph = Vec::new();
     let mut remaining_curve_samples = dsp::MAX_PCM_BYTES / size_of::<f32>();
@@ -469,6 +484,33 @@ pub fn render_offline<'s>(
                     return None;
                 };
                 dsp::Processor::WaveShaper(Box::new(shaper))
+            } else if web_api_interfaces::AudioBufferSourceNode::is_instance(scope, node) {
+                if let Some(start) =
+                    web_audio_number_slot(scope, node, START_TIME).filter(|time| time.is_finite())
+                {
+                    let stop =
+                        web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
+                    let schedule = dsp::BufferSourceSchedule::new(start, stop, rate);
+                    let Ok(source) = source::render_buffer_source(
+                        scope,
+                        node,
+                        schedule,
+                        frames.processing_frames(),
+                        rate,
+                        &mut remaining_curve_samples,
+                    ) else {
+                        throw_dom_exception(
+                            scope,
+                            "NotSupportedError",
+                            9,
+                            "The requested offline audio render is too large.",
+                        );
+                        return None;
+                    };
+                    dsp::Processor::BufferSource(Box::new(source))
+                } else {
+                    dsp::Processor::Silent
+                }
             } else {
                 processor(scope, node, frames.processing_frames(), rate)
             },
@@ -495,12 +537,20 @@ pub fn render_offline<'s>(
     let scope = &mut v8::ContextScope::new(scope, realm);
     let buffer = buffer::rendered(scope, length, rate, rendered.channels);
     let mut observations = Vec::new();
+    let mut ended_sources = Vec::new();
     for (id, observation) in rendered.observations {
         let node = objects_by_id[id];
         match observation {
             dsp::Observation::Waveform(samples) => {
                 observations.push(node.into());
                 observations.push(buffer::sample_view(scope, samples).into());
+            }
+            dsp::Observation::BufferSource { parameters, ended } => {
+                let targets = source::buffer_source_parameters(scope, node);
+                stage_parameters(scope, &mut observations, targets, parameters);
+                if let Some(frame) = ended {
+                    ended_sources.push((frame, node));
+                }
             }
             dsp::Observation::Gain(value) => {
                 let gain = gain::gain_parameter(scope, node);
@@ -534,9 +584,17 @@ pub fn render_offline<'s>(
         }
     }
 
+    ended_sources.sort_by_key(|(frame, _)| *frame);
+    let ended_sources: Vec<_> = ended_sources
+        .into_iter()
+        .map(|(_, node)| node.into())
+        .collect();
+    let undefined = v8::undefined(scope);
+    set_private_value(scope, context, OFFLINE_BUFFER_SOURCES, undefined.into());
     Some(OfflineRender {
         buffer,
         observations: v8::Array::new_with_elements(scope, &observations),
+        ended_sources: v8::Array::new_with_elements(scope, &ended_sources),
     })
 }
 

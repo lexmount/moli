@@ -2,6 +2,7 @@
 //! rendering, and publishes output only after the graph has completed.
 
 mod biquad;
+mod buffer_source;
 mod compressor;
 mod fft;
 mod iir;
@@ -12,6 +13,7 @@ mod render;
 mod wave_shaper;
 
 pub use biquad::{Biquad, BiquadFilterType, BiquadFrequencyResponse};
+pub use buffer_source::{BufferSource, BufferSourceOptions, BufferSourceSchedule};
 pub use compressor::Compressor;
 pub use fft::spectrum;
 pub use iir::{
