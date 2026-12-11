@@ -943,14 +943,12 @@ where
     let root = scope.root;
     let root_box = &world.boxes[root];
     let root_inline_owner = root_box.inline_context_owner;
-    let root_inline_position = root_box.inline_static_position;
     let phase = Instant::now();
     let reused_inline_contexts =
         crate::inline::prepare_inline_contexts_for_boxes(world, services, true, Some(root));
     // The local inline preparation does not revisit the outside context
     // that owns an explicitly positioned root.
     world.boxes[root].inline_context_owner = root_inline_owner;
-    world.boxes[root].inline_static_position = root_inline_position;
     let inline_preparation_elapsed = phase.elapsed();
     let phase = Instant::now();
     let (overflow, graph_rebuilt) = match scope.measure(world, prepared.request.viewport)? {
@@ -1037,6 +1035,10 @@ where
             compute_screen_layout(world, request.viewport, reuse_numeric_layout, &invalidated)?;
         (metrics, overflow, None)
     };
+    if world.numeric_tree.is_none() {
+        world.inline_static_positions.clear();
+        world.inline_containing_areas.clear();
+    }
     let numeric_layout_elapsed = phase_started.elapsed();
     if moli_trace::cpu_profile_enabled() {
         tracing::info!(

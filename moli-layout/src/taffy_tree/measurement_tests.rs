@@ -56,6 +56,7 @@ fn inputs() -> LayoutInput {
             width: Some(240.0),
             height: None,
         },
+        percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
         parent_writing_mode: WritingMode::HorizontalTb,
         available_space: Size {
             width: AvailableSpace::Definite(60.0),
@@ -576,10 +577,15 @@ fn inline_measurements_revalidate_full_constraints_and_numeric_style() {
             }
         }
     }
-    let owner = world.root();
-    world.table_cell_percentage_height = Some((owner, false));
     world.inline_numeric_reuse.as_mut().unwrap().reset_hits();
-    measure(&mut world, base, true);
+    measure(
+        &mut world,
+        LayoutInput {
+            percentage_resolution_context: taffy::PercentageResolutionContext::TableCell,
+            ..base
+        },
+        true,
+    );
     assert_eq!(
         world
             .inline_numeric_reuse

@@ -18,8 +18,7 @@ use crate::{
 };
 
 use super::{
-    DocumentLayoutMode, NumericTree, PositionedStaticSource, StaticPositionInputs,
-    apply_static_position, finish_inline_positioned_layout, original_parent_uses_block_layout,
+    DocumentLayoutMode, NumericTree, PositionedStaticSource, original_parent_uses_block_layout,
     rebuild_numeric_tree,
 };
 use crate::LAYOUT_SUBPIXELS_PER_CSS_PIXEL;
@@ -52,7 +51,6 @@ struct PositioningConstraint {
     owner: Option<LayoutBoxId>,
     area: OofPositioningArea,
     candidate: OofCandidate,
-    static_position: Option<StaticPositionInputs>,
 }
 
 impl<N> BoundarySnapshot<N> {
@@ -114,18 +112,6 @@ impl<N: Copy + Debug + Eq + Hash> BoundarySnapshots<N> {
                     BoundaryInputs::Positioned(constraint) => constraint.owner.is_none_or(&live),
                 }
         });
-    }
-
-    pub(super) fn observe_static_position(
-        &mut self,
-        child: LayoutBoxId,
-        position: StaticPositionInputs,
-    ) {
-        if let Some(snapshot) = self.measurements.get_mut(&child)
-            && let BoundaryInputs::Positioned(constraint) = &mut snapshot.inputs
-        {
-            constraint.static_position = Some(position);
-        }
     }
 
     pub(crate) fn accept(
@@ -201,7 +187,7 @@ pub(crate) struct RelayoutScope<N> {
     snapshot: BoundarySnapshot<N>,
     parent: Option<LayoutBoxId>,
     containing_block: Option<LayoutBoxId>,
-    previous_static_sources: std::sync::Arc<[PositionedStaticSource]>,
+    previous_static_sources: std::sync::Arc<HashMap<LayoutBoxId, PositionedStaticSource>>,
     placeholders: PlaceholderLayouts,
     probe_style: Option<Box<ResolvedLayoutStyle>>,
 }
@@ -458,9 +444,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                     return Err(RelayoutRejection::ExternalInputsChanged);
                 }
                 if item.style.has_auto_inset_axis() {
-                    if constraint.static_position.is_none() && item.parent != item.layout_parent {
-                        return Err(RelayoutRejection::OpenDependencies);
-                    }
                     Some(Box::new(item.style.clone()))
                 } else {
                     None
@@ -481,7 +464,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             snapshot: snapshot.clone(),
             parent: world.boxes[root].layout_parent,
             containing_block: world.boxes[root].positioned_containing_block,
-            previous_static_sources: tree.positioned_static_sources.clone(),
+            previous_static_sources: tree.static_sources.clone(),
             placeholders: PlaceholderLayouts::new(),
             probe_style,
         })
@@ -501,21 +484,24 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         // After rebuilding the numeric links, match probes by their child
         // and formatting container. Capture the old geometry before pruning.
         self.placeholders
-            .extend(self.previous_static_sources.iter().filter_map(|source| {
-                let PositionedStaticSource::BlockPlaceholder {
-                    child,
-                    placeholder,
-                    container,
-                } = *source
-                else {
-                    return None;
-                };
-                let probe = world.boxes.get(placeholder)?;
-                Some((
-                    (child, container),
-                    (probe.unrounded_layout, probe.final_layout),
-                ))
-            }));
+            .extend(
+                self.previous_static_sources
+                    .iter()
+                    .filter_map(|(&child, &source)| {
+                        let PositionedStaticSource::BlockPlaceholder {
+                            placeholder,
+                            container,
+                        } = source
+                        else {
+                            return None;
+                        };
+                        let probe = world.boxes.get(placeholder)?;
+                        Some((
+                            (child, container),
+                            (probe.unrounded_layout, probe.final_layout),
+                        ))
+                    }),
+            );
     }
 
     pub(crate) fn measure(
@@ -535,7 +521,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             let compatible = tree.table_roots.is_empty()
                 && restore_outside_static_positions(
                     world,
-                    &tree.positioned_static_sources,
+                    &tree.static_sources,
                     self.root,
                     members,
                     self.placeholders,
@@ -570,9 +556,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         for &id in members {
             let layout_box = &mut world.boxes[id];
             layout_box.prepare_element_overflow();
-            if id != self.root {
-                layout_box.inline_static_position = None;
-            }
             world.clear_layout_caches(id);
         }
         let solve_started = profile.then(Instant::now);
@@ -617,8 +600,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                 mode,
             ));
         }
-        // Descendants may acquire inline positions during remeasurement.
-        finish_inline_positioned_layout(world, viewport, Some(self.root));
         let mut touched = world.finish_numeric_layout_tracking();
         if touched.iter().any(|id| !members.contains(id)) {
             return Ok(ScopeAttempt::retry_fresh(
@@ -686,9 +667,6 @@ impl PositioningConstraint {
             direction,
             taffy::ContainingBlockClaims::ALL,
         );
-        if let Some(position) = self.static_position {
-            apply_static_position(world, root, position);
-        }
         let size = world.boxes[root].unrounded_layout.size;
         result.hoisted == [root.to_taffy()]
             && result.unclaimed.is_empty()
@@ -699,15 +677,14 @@ impl PositioningConstraint {
 
 fn restore_outside_static_positions<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
-    sources: &[PositionedStaticSource],
+    sources: &HashMap<LayoutBoxId, PositionedStaticSource>,
     root: LayoutBoxId,
     members: &HashSet<LayoutBoxId>,
     mut placeholders: PlaceholderLayouts,
 ) -> bool {
-    for &source in sources {
+    for (&child, &source) in sources {
         match source {
             PositionedStaticSource::BlockPlaceholder {
-                child,
                 placeholder,
                 container,
             } if (child == root || !members.contains(&child)) && !members.contains(&container) => {
@@ -718,8 +695,7 @@ fn restore_outside_static_positions<N: Copy + Debug + Eq + Hash>(
                 probe.unrounded_layout = unrounded;
                 probe.final_layout = rounded;
             }
-            PositionedStaticSource::FlexContainer { child, container }
-                if !members.contains(&child) && !members.contains(&container) => {}
+            _ if !members.contains(&child) && !members.contains(&source.container()) => {}
             _ => return false,
         }
     }
@@ -822,7 +798,6 @@ pub(super) fn observe_positioning<N: Copy + Debug + Eq + Hash>(
                 owner,
                 area,
                 candidate,
-                static_position: None,
             };
             world
                 .relayout_boundaries

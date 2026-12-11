@@ -232,6 +232,7 @@ impl TableContext {
                     block_size: None,
                 }),
                 parent_writing_mode: mode,
+                percentage_resolution_context: taffy::PercentageResolutionContext::TableCell,
                 available_space: mode.to_physical(LogicalSize {
                     inline_size: AvailableSpace::Definite(inline),
                     block_size: AvailableSpace::MaxContent,
@@ -414,6 +415,7 @@ impl TableContext {
                     width: Some(cell_percentage_basis),
                     height: None,
                 },
+                percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
                 parent_writing_mode: mode,
                 available_space: Size {
                     width: AvailableSpace::Definite(inline),
@@ -580,6 +582,7 @@ pub(super) fn layout_cell<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
+    inputs.percentage_resolution_context = taffy::PercentageResolutionContext::TableCell;
     let Some(layout) = layout else {
         return world.compute_child_layout_with_measurements(
             cell.to_taffy(),
@@ -594,17 +597,11 @@ where
         &mut inputs.known_dimensions_are_definite,
         layout.definite,
     );
-    // The used border box is always the absolute containing block, including
-    // auto-height cells. Normal-flow percentages need a separate guarantee.
-    let previous = world
-        .table_cell_percentage_height
-        .replace((cell, layout.definite));
     let mut output = if inputs.run_mode == RunMode::ComputeSize {
         world.measure_complete_layout(cell.to_taffy(), inputs, measured_sizes)
     } else {
         world.compute_child_layout(cell.to_taffy(), inputs)
     };
-    world.table_cell_percentage_height = previous;
     if layout.baseline.is_some() && output.baselines.first.is_none() {
         // This is measured again with final percentage constraints, but before
         // relative positioning or absolute descendants contribute overflow.
