@@ -2013,16 +2013,13 @@ async fn service_worker_last_native_response_branch_abort_cancels_upstream() {
 
 #[tokio::test]
 async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
-    use crate::network_host::{BodyChunkSink, MaterializedResponseBody, ServiceWorkerNativeBody};
-    use crate::util::v8str;
+    use std::{cell::RefCell, rc::Rc};
 
-    fn body_sink<'s>(collect_body: bool) -> BodyChunkSink<'s> {
-        BodyChunkSink {
-            write: std::rc::Rc::new(|_, _, _| Ok(None)),
-            admission: None,
-            collect_body,
-        }
-    }
+    use crate::network_host::{
+        BodyChunkSink, ServiceWorkerNativeBody, consume_response_body_into_sink,
+        materialize_response_object_body_with_chunk_sink,
+    };
+    use crate::util::v8str;
 
     let loader = static_http_loader(std::iter::empty::<String>());
     let mut vm =
@@ -2105,13 +2102,15 @@ async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
             Some(ServiceWorkerNativeBody::Captured(transfer)) => transfer.cancel(),
             Some(ServiceWorkerNativeBody::Blob(_)) => panic!("expected a live response body"),
             None => {
-                let (_, reader) =
-                    crate::network_host::materialize_response_object_body_with_chunk_sink(
-                        scope,
-                        response,
-                        "FetchEvent.respondWith",
-                        body_sink(false),
-                    );
+                let (_, reader) = materialize_response_object_body_with_chunk_sink(
+                    scope,
+                    response,
+                    "FetchEvent.respondWith",
+                    BodyChunkSink {
+                        write: Rc::new(|_, _, _| Ok(None)),
+                        admission: None,
+                    },
+                );
                 let reader =
                     v8::Local::new(scope, reader.expect("opaque clone has its own reader"));
                 let reason = v8::undefined(scope);
@@ -2145,48 +2144,52 @@ async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
         "opaque clone completes caching after page abort",
     )
     .await;
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+    let cached_bytes = Rc::new(RefCell::new(Vec::new()));
+    let sink_bytes = cached_bytes.clone();
+    vm.with_default_context_scope_and_checkpoint_for_test(move |scope, _| {
         let global = scope.get_current_context().global(scope);
         let cached = global
             .get(scope, v8str(scope, "cachedResponse").into())
             .unwrap();
         let cached = v8::Local::<v8::Object>::try_from(cached).unwrap();
-        let (body, _) = crate::network_host::materialize_response_object_body_with_chunk_sink(
+        let completion = consume_response_body_into_sink(
             scope,
             cached,
-            "cached opaque response",
-            body_sink(true),
+            cached,
+            BodyChunkSink {
+                write: Rc::new(move |_, _, bytes| {
+                    sink_bytes.borrow_mut().extend(bytes);
+                    Ok(None)
+                }),
+                admission: None,
+            },
+        )
+        .expect("cached opaque response should be readable")
+        .expect("cached opaque response should have a stream");
+        let _ = global.set(
+            scope,
+            v8str(scope, "cachedBodyRead").into(),
+            completion.into(),
         );
-        let body: v8::Local<'_, v8::Value> = match body {
-            MaterializedResponseBody::Ready(bytes) => {
-                crate::blob::array_buffer_from_bytes(scope, bytes)
-                    .unwrap()
-                    .into()
-            }
-            MaterializedResponseBody::Pending(promise) => promise.into(),
-            MaterializedResponseBody::Failure(error) => {
-                panic!("could not read cached body: {error}")
-            }
-        };
-        let _ = global.set(scope, v8str(scope, "cachedBody").into(), body);
         Ok(())
     })
     .unwrap();
     vm.eval(
-        r#"Promise.resolve(cachedBody).then(
-            bytes => globalThis.cachedText = new TextDecoder().decode(bytes),
-            error => globalThis.cachedText = String(error)
+        r#"cachedBodyRead.then(
+            () => globalThis.cachedBodyResult = "complete",
+            error => globalThis.cachedBodyResult = String(error)
         );"#,
     )
     .unwrap();
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
-        "String(globalThis.cachedText)",
-        payload,
+        "String(globalThis.cachedBodyResult)",
+        "complete",
         "cached opaque body after page abort",
     )
     .await;
+    assert_eq!(cached_bytes.borrow().as_slice(), payload.as_bytes());
 }
 
 #[tokio::test]

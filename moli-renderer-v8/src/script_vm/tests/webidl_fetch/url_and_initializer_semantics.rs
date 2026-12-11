@@ -1575,7 +1575,6 @@ fn fetched_null_bodies_discard_payloads_without_registering_pending_streams() {
                         let sink = BodyChunkSink {
                             write: std::rc::Rc::new(|_, _, _| panic!("null body produced a chunk")),
                             admission: None,
-                            collect_body: false,
                         };
                         let (body, _) = crate::network_host::materialize_response_object_body_with_chunk_sink(
                             scope, response, "null body", sink,

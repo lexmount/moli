@@ -2371,7 +2371,6 @@ fn service_worker_respond_with_settled<'s>(
                         write_service_worker_response_chunk(scope, event_id, body_source_id, bytes)
                     }),
                     admission: None,
-                    collect_body: false,
                 };
                 let (body, reader) = materialize_response_object_body_with_chunk_sink(
                     scope,
