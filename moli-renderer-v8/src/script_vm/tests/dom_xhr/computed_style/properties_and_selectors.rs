@@ -1391,6 +1391,42 @@ fn ident_substitution_resolves_font_relative_arguments() {
 }
 
 #[test]
+fn inline_css_conditions_substitute_the_selected_branch() {
+    let mut vm = new_storage_test_vm("https://inline-css-conditions.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const target = document.createElement('div');
+  root.appendChild(target);
+  target.style.cssText = [
+    '--mode: roomy',
+    '--size: if(style(--mode: roomy): 20px; else: var(--size))',
+    '--guarded: if(style(--guarded): unexpected; else: selected)',
+    '--empty: if(style(--mode: missing): unexpected)',
+    'font-size: var(--size, 12px)',
+    'container-name: if(supports(color: green) and style(--mode: roomy): wide; else: narrow)'
+  ].join(';');
+
+  const before = getComputedStyle(target);
+  const initial = [before.fontSize, before.containerName, before.getPropertyValue('--guarded'),
+    before.getPropertyValue('--empty') === ' '];
+  target.style.setProperty('--mode', 'compact');
+  const after = getComputedStyle(target);
+  const updated = [after.fontSize, after.containerName];
+  target.remove();
+  return [...initial, ...updated].join('|');
+})()
+"#,
+        )
+        .expect("inline CSS conditions should follow changes to tested custom properties");
+
+    assert_eq!(result, "20px|wide|selected|true|12px|narrow");
+}
+
+#[test]
 fn registered_color_resolves_tree_counting_math() {
     let mut vm = new_storage_test_vm("https://registered-color-tree-counting.test/");
 
