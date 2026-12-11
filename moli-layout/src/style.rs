@@ -1391,6 +1391,13 @@ impl ResolvedLayoutStyle {
         self.blend_mode
     }
 
+    pub(crate) fn has_hidden_backface(&self) -> bool {
+        self.stylo_computed_values().is_some_and(|computed| {
+            computed.clone_backface_visibility()
+                == style::computed_values::backface_visibility::T::Hidden
+        })
+    }
+
     pub(crate) fn creates_stacking_context(
         &self,
         is_root: bool,

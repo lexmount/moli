@@ -90,6 +90,102 @@ const RELATIVE_POSITION_PAGE: &str = r#"<!doctype html>
 </body>"#;
 
 #[test]
+fn mouse_layer_cache_preserves_fractional_pointer_offsets() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-relative.test/",
+        r#"<!doctype html><div id="target" style="position:absolute;left:120px;top:230px;width:100px;height:100px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const offsets = event => [event.offsetX, event.offsetY];
+            const undelivered = new PointerEvent("pointermove", {clientX:10.25,clientY:20.75});
+            const options = {clientX:150.25,clientY:250.75,view:window};
+            const target = document.getElementById("target");
+            const moved = new PointerEvent("pointermove", options);
+            target.dispatchEvent(moved);
+            const cached = [[moved.layerX,moved.layerY], offsets(moved)];
+            const clicks = ["click", "auxclick", "contextmenu"].map(type => {
+                const event = new PointerEvent(type, options);
+                target.dispatchEvent(event);
+                return offsets(event);
+            });
+            return JSON.stringify([offsets(undelivered), cached, clicks]);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "[[10.25,20.75],[[30,20],[30.25,20.75]],[[30,21],[30,21],[30,21]]]"
+    );
+}
+
+#[test]
+fn mouse_layer_cache_survives_shadow_dispatch_target_cleanup() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-relative.test/",
+        r#"<!doctype html><div id="host"></div>"#,
+    );
+    let result = eval_with_layout_publications(
+        &mut vm,
+        r#"
+        (function* () {
+            const shadow = document.getElementById("host").attachShadow({mode:"open"});
+            shadow.innerHTML = '<div id="target" style="position:absolute;left:120px;top:230px;width:100px;height:100px"></div>';
+            const target = shadow.getElementById("target");
+            yield;
+            const event = new MouseEvent("sample", {
+                clientX:150, clientY:250, view:window, composed:false,
+            });
+            const relative = event => [event.layerX,event.layerY,event.offsetX,event.offsetY];
+            let during;
+            target.addEventListener("sample", event => { during = relative(event); });
+            target.dispatchEvent(event);
+            const result = [during, event.target === null, relative(event)];
+            event.initMouseEvent("sample", false, false, window, 0, 0, 0, 200, 300,
+                false, false, false, false, 0, null);
+            result.push(relative(event));
+            return JSON.stringify(result);
+        })()
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        "[[30,20,30,20],true,[30,20,30,20],[200,300,200,300]]"
+    );
+}
+
+#[test]
+fn mouse_layer_coordinates_include_document_root_and_hidden_backface_layers() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-relative.test/",
+        r#"<!doctype html>
+        <html style="margin-left:100px"><body style="margin:0">
+        <div id="staticTarget" style="height:25px"></div>
+        <div style="margin-left:40px;height:40px;backface-visibility:hidden"><div id="faceChild"></div></div>
+        </body></html>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const layerX = (id, x) => {
+                    const event = new MouseEvent("sample", {clientX:x,clientY:10,view:window});
+                    document.getElementById(id).dispatchEvent(event);
+                    return event.layerX;
+                };
+                return JSON.stringify([layerX("staticTarget", 150), layerX("faceChild", 165)]);
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[50,25]");
+}
+
+#[test]
 fn mouse_layer_coordinates_use_layout_layers_and_transformed_origins() {
     let mut vm = new_rendered_test_vm("https://mouse-relative.test/", RELATIVE_POSITION_PAGE);
     let result = eval_with_layout_publications(

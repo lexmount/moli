@@ -48,7 +48,8 @@ use crate::event_listener_args::{
 use crate::native_bridge::OwnerDispatchScope;
 use crate::web_api_interfaces;
 use moli_webapi::events::{
-    construct_native_event, init::EventInit, state::MOUSE_EVENT_RELATIVE_POSITION_SLOT,
+    construct_native_event, init::EventInit, kind::EventSubclassKind,
+    state::MOUSE_EVENT_RELATIVE_POSITION_SLOT, subclasses::event_subclass_kind,
 };
 pub(crate) use moli_webapi::idle_deadline::install_idle_deadline_template_bindings;
 use moli_webapi::window_values::options::{IdleRequestOptions, WindowPostMessageOptionsArgs};
@@ -1440,18 +1441,13 @@ fn mouse_event_relative_coordinates<'s>(
             }
         };
         [
-            f64::from(position.offset.x).round(),
-            f64::from(position.offset.y).round(),
-            f64::from(position.layer.x.floor() as i32),
-            f64::from(position.layer.y.floor() as i32),
+            f64::from(position.offset.x),
+            f64::from(position.offset.y),
+            f64::from(position.layer.x),
+            f64::from(position.layer.y),
         ]
     } else {
-        [
-            page_x.round(),
-            page_y.round(),
-            f64::from(page_x.floor() as i32),
-            f64::from(page_y.floor() as i32),
-        ]
+        [page_x, page_y, page_x, page_y]
     };
     let values = coordinates.map(|coordinate| v8::Number::new(scope, coordinate).into());
     let cached = v8::Array::new_with_elements(scope, &values);
@@ -1476,8 +1472,22 @@ fn mouse_event_relative_getter<'s>(
     }
     if let Some(value) = mouse_event_relative_coordinates(scope, receiver)
         .and_then(|coordinates| coordinates.get_index(scope, coordinate as u32))
+        .and_then(|value| value.number_value(scope))
     {
-        rv.set(value);
+        match coordinate {
+            MouseRelativeCoordinate::LayerX | MouseRelativeCoordinate::LayerY => {
+                rv.set_int32(value.floor() as i32);
+            }
+            _ if event_subclass_kind(scope, receiver) == Some(EventSubclassKind::PointerEvent)
+                && !matches!(
+                    event_type_string(scope, receiver).as_deref(),
+                    Some("click" | "auxclick" | "contextmenu")
+                ) =>
+            {
+                rv.set_double(value);
+            }
+            _ => rv.set_double(value.round()),
+        }
     }
 }
 

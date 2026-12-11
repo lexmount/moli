@@ -1466,6 +1466,21 @@ where
         self.root_is_document_element && id == self.root
     }
 
+    /// Self-painting layers provide origins for event layer coordinates.
+    /// Event layer lookup skips overflow-only clips.
+    pub(crate) fn has_event_layer(&self, id: LayoutBoxId) -> bool {
+        let layout_box = &self.boxes[id];
+        !matches!(
+            layout_box.kind,
+            LayoutBoxKind::Text | LayoutBoxKind::LineBreak
+        ) && (layout_box.style.position() != crate::LayoutPosition::Static
+            || layout_box.creates_stacking_context(
+                self.is_document_element(id),
+                crate::stacking::is_flex_or_grid_item(self, id),
+            )
+            || layout_box.style.has_hidden_backface())
+    }
+
     pub(crate) fn replace_children(
         &mut self,
         parent: LayoutBoxId,

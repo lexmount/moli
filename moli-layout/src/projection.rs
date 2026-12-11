@@ -1667,17 +1667,6 @@ where
                         .get(&id)
                         .and_then(|output| output.resolved_tracks.as_ref())
                         .cloned();
-                    // Overflow-only layers are skipped when looking for a
-                    // self-painting layer. Positioning and stacking effects
-                    // such as opacity and filters can own one.
-                    let is_event_layer = !matches!(
-                        layout_box.kind,
-                        crate::LayoutBoxKind::Text | crate::LayoutBoxKind::LineBreak
-                    ) && (geometry.position != crate::LayoutPosition::Static
-                        || layout_box.creates_stacking_context(
-                            false,
-                            crate::stacking::is_flex_or_grid_item(world, id),
-                        ));
                     FrozenLayoutBox {
                         display,
                         list_marker_position: layout_box.style.list_marker_position(),
@@ -1689,7 +1678,7 @@ where
                         hit_source,
                         pseudo: layout_box.pseudo,
                         css_sizing,
-                        is_event_layer,
+                        is_event_layer: world.has_event_layer(id),
                         svg_layout: None,
                         resolved_grid_tracks,
                     }
