@@ -598,7 +598,8 @@ where
     pub(crate) numeric_tree: Option<crate::taffy_tree::NumericTree>,
     /// Accepted geometry produced by IFCs for out-of-flow consumers.
     pub(crate) inline_static_positions: HashMap<LayoutBoxId, InlineStaticPosition>,
-    pub(crate) inline_containing_areas: HashMap<LayoutBoxId, taffy::OofPositioningArea>,
+    pub(crate) inline_containing_edges:
+        HashMap<LayoutBoxId, crate::taffy_tree::InlineContainingEdges>,
     pub(crate) relayout_boundaries:
         Option<Box<crate::taffy_tree::relayout_scope::BoundarySnapshots<N>>>,
     pub(crate) fixed_viewport_layout: Option<Box<ViewportLayoutState>>,
@@ -917,7 +918,7 @@ where
             viewport_layout: ViewportLayoutState::default(),
             numeric_tree: None,
             inline_static_positions: HashMap::new(),
-            inline_containing_areas: HashMap::new(),
+            inline_containing_edges: HashMap::new(),
             relayout_boundaries: None,
             fixed_viewport_layout: None,
             css_image_references: Vec::new(),
@@ -1020,7 +1021,7 @@ where
         self.inline_numeric_reuse = None;
         self.numeric_tree = None;
         self.inline_static_positions = HashMap::new();
-        self.inline_containing_areas = HashMap::new();
+        self.inline_containing_edges = HashMap::new();
         self.relayout_boundaries = None;
         self.retained_inline_fonts = None;
         self.box_caches = Vec::new();
@@ -1391,7 +1392,7 @@ where
         self.boxes.retain(|id| live.contains_key(id));
         self.inline_static_positions
             .retain(|id, position| live.contains_key(*id) && live.contains_key(position.owner));
-        self.inline_containing_areas
+        self.inline_containing_edges
             .retain(|id, _| live.contains_key(*id));
         assert_eq!(self.boxes.len(), live.len());
         if let Some(layouts) = self.relayout_boundaries.as_mut() {

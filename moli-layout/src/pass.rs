@@ -1037,7 +1037,7 @@ where
     };
     if world.numeric_tree.is_none() {
         world.inline_static_positions.clear();
-        world.inline_containing_areas.clear();
+        world.inline_containing_edges.clear();
     }
     let numeric_layout_elapsed = phase_started.elapsed();
     if moli_trace::cpu_profile_enabled() {
