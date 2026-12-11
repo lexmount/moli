@@ -29,22 +29,32 @@
         check(Object.getPrototypeOf(value) === CSSStyleValue.prototype && String(value) === text,
               property + ': ' + String(value));
     };
+    const checkKeyword = (value, keyword, property) => {
+        check(value instanceof CSSKeywordValue && value.value === keyword,
+              property + ': ' + String(value));
+    };
     parent.style.color = 'rgb(19, 73, 107)';
     for (const property of ['background-color', 'border-inline-start-color', 'outline-color',
-                            'accent-color', 'text-decoration-color', 'flood-color', 'fill', 'stroke']) {
+                            'accent-color', 'text-decoration-color', 'flood-color']) {
         element.style.setProperty(property, 'currentcolor');
-        checkColor(map.get(property), 'rgb(19, 73, 107)', property);
+        checkKeyword(map.get(property), 'currentcolor', property);
+    }
+    for (const property of ['fill', 'stroke']) {
+        element.style.setProperty(property, 'currentcolor');
+        checkColor(map.get(property), 'currentcolor', property);
     }
     check(element.attributeStyleMap.get('background-color').value === 'currentcolor',
           'inline color keeps the specified keyword');
     element.style.caretColor = 'auto';
-    checkColor(map.get('caret-color'), 'rgb(19, 73, 107)', 'caret auto');
+    checkKeyword(map.get('caret-color'), 'auto', 'caret auto');
     element.style.accentColor = 'auto';
-    check(map.get('accent-color') instanceof CSSKeywordValue && map.get('accent-color').value === 'auto',
-          'accent auto keeps the keyword');
-    const previousColor = map.get('background-color');
+    checkKeyword(map.get('accent-color'), 'auto', 'accent auto');
+    check(getComputedStyle(element).backgroundColor === 'rgb(19, 73, 107)', 'resolved background color');
+    const previousColor = map.get('color');
     parent.style.color = 'rgb(31, 59, 83)';
-    checkColor(map.getAll('background-color')[0], 'rgb(31, 59, 83)', 'live color');
+    checkKeyword(map.getAll('background-color')[0], 'currentcolor', 'live currentcolor');
+    check(getComputedStyle(element).backgroundColor === 'rgb(31, 59, 83)', 'live resolved background color');
+    checkColor(map.get('color'), 'rgb(31, 59, 83)', 'live foreground');
     checkColor(previousColor, 'rgb(19, 73, 107)', 'color snapshot');
     width.values[1].value = 999;
     unit(map.get('width').values[1], 20, 'px', 'fresh value does not mutate style');

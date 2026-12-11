@@ -296,51 +296,6 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
             return Some(ComputedTypedStyleValue::Declaration(value));
         }
     }
-    if let Some(longhand) = id.longhand_id()
-        && matches!(
-            longhand.to_physical(computed.writing_mode),
-            LonghandId::AccentColor
-                | LonghandId::BackgroundColor
-                | LonghandId::BorderTopColor
-                | LonghandId::BorderRightColor
-                | LonghandId::BorderBottomColor
-                | LonghandId::BorderLeftColor
-                | LonghandId::CaretColor
-                | LonghandId::ColumnRuleColor
-                | LonghandId::Fill
-                | LonghandId::FloodColor
-                | LonghandId::LightingColor
-                | LonghandId::OutlineColor
-                | LonghandId::StopColor
-                | LonghandId::Stroke
-                | LonghandId::TextDecorationColor
-                | LonghandId::TextEmphasisColor
-                | LonghandId::WebkitTextFillColor
-                | LonghandId::WebkitTextStrokeColor
-        )
-    {
-        // Resolve the foreground color from the sampled style before choosing
-        // a Typed OM representation. Stylo also distinguishes caret auto
-        // (which resolves to a color) from accent auto (a keyword).
-        let mut context = style::values::resolved::Context {
-            style: &computed,
-            for_property: id,
-            current_longhand: None,
-        };
-        let declaration = computed.computed_or_resolved_declaration(longhand, Some(&mut context));
-        let mut css_text = String::new();
-        declaration.to_css(&mut css_text).ok()?;
-        let values = declaration
-            .to_typed_value_list()
-            .map(moli_css_parse::TypedStyleValueList::Native);
-        return Some(ComputedTypedStyleValue::Declaration(
-            moli_css_parse::ParsedTypedStyleValue {
-                css_text,
-                values,
-                declaration_text: None,
-            },
-        ));
-    }
     let mut css_text = String::new();
     computed
         .computed_or_resolved_property_value(id.clone(), None, &mut css_text)
