@@ -144,6 +144,10 @@ impl Param {
         }
     }
 
+    pub(super) fn max_value(&self) -> f64 {
+        *self.limits.end()
+    }
+
     pub(super) fn current_value(&self) -> f32 {
         self.current_value
     }

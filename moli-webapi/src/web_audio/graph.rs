@@ -568,8 +568,12 @@ pub fn render_offline<'s>(
                 let parameters = panner::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
             }
+            dsp::Observation::DelayTime(value) => {
+                let parameter = param_nodes::render_parameter(scope, node);
+                stage_parameters(scope, &mut observations, [parameter], [value]);
+            }
             dsp::Observation::StereoPan(value) => {
-                let pan = param_nodes::stereo_pan_parameter(scope, node);
+                let pan = param_nodes::render_parameter(scope, node);
                 stage_parameters(scope, &mut observations, [pan], [value]);
             }
             dsp::Observation::Compressor {
@@ -661,8 +665,14 @@ fn processor<'s>(
             .map(|param| audio_param::render_value(scope, param, rate));
         return dsp::Processor::Panner(Box::new(dsp::Panner::new(parameters, settings)));
     }
+    if web_api_interfaces::DelayNode::is_instance(scope, node) {
+        let time = param_nodes::render_parameter(scope, node);
+        return dsp::Processor::Delay(Box::new(dsp::Delay::new(audio_param::render_value(
+            scope, time, rate,
+        ))));
+    }
     if web_api_interfaces::StereoPannerNode::is_instance(scope, node) {
-        let parameter = param_nodes::stereo_pan_parameter(scope, node);
+        let parameter = param_nodes::render_parameter(scope, node);
         return dsp::Processor::StereoPanner(Box::new(audio_param::render_value(
             scope, parameter, rate,
         )));
