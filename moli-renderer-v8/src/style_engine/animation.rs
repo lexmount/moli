@@ -450,6 +450,10 @@ impl MoliStyleEngine {
                 );
                 builder.is_root_element =
                     base.pseudo().is_none() && element.is_some_and(|e| e.is_root());
+                let guard = adapter.shared_lock().read();
+                let guards = StylesheetGuards::same(&guard);
+                let resolve_function =
+                    style::properties::style_function_resolver(stylist, element, &guards);
                 let mut context = Context::new_for_animation(
                     builder,
                     stylist.quirks_mode(),
@@ -462,9 +466,8 @@ impl MoliStyleEngine {
                     element_context,
                     &mut trees,
                 );
+                context.set_style_function_resolver(&resolve_function);
                 let mut attributes = AttributeTracker::new(element_context);
-                let guard = adapter.shared_lock().read();
-                let guards = StylesheetGuards::same(&guard);
                 let overriding = base.rules().get_properties_overriding_animations(&guards);
                 let mut important_longhands = LonghandIdSet::new();
                 for id in overriding.0.iter() {

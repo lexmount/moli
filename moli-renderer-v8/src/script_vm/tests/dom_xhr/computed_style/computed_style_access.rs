@@ -2503,7 +2503,7 @@ fn computed_map_and_cssom_expand_only_custom_function_tokens() {
         const pair = style.getPropertyValue('--pair').trim();
         const unit = style.getPropertyValue('--unit').trim();
         pair === '42/**/42' && unit === '42/**/px' &&
-        String(map.get('--pair')).trim() === '4242' && String(map.get('--unit')).trim() === '42px' &&
+        String(map.get('--pair')).trim() === pair && String(map.get('--unit')).trim() === unit &&
         all.every(v => v instanceof CSSUnparsedValue && String(v).trim() === expected)
             && css.trim() === expected ? 'ok' : JSON.stringify([...all.map(String), css, pair, unit])
         "#).unwrap(),

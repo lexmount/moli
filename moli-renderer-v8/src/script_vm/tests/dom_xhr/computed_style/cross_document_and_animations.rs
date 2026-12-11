@@ -1560,10 +1560,7 @@ fn raw_scanners_follow_live_owner_media_attribute_mutations() {
       ].join('|');
     })()"#;
 
-    assert_eq!(
-        vm.eval(probe).expect("initial raw scanner state"),
-        "0px|0|--owner-gated()",
-    );
+    assert_eq!(vm.eval(probe).expect("initial stylesheet state"), "0px|0|");
     vm.eval("document.getElementById('gated').media = 'screen'")
         .expect("owner media should become effective");
     assert_eq!(
@@ -1574,8 +1571,8 @@ fn raw_scanners_follow_live_owner_media_attribute_mutations() {
     vm.eval("document.getElementById('gated').media = 'not all'")
         .expect("owner media should become ineffective");
     assert_eq!(
-        vm.eval(probe).expect("ineffective raw scanner state"),
-        "0px|0|--owner-gated()",
+        vm.eval(probe).expect("ineffective stylesheet state"),
+        "0px|0|",
         "the retained source must not leak after a second owner media mutation",
     );
 }

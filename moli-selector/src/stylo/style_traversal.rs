@@ -2657,20 +2657,11 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn query_container_size(&self, display: &Display) -> Size2D<Option<Au>> {
-        if display.is_none() || display.is_contents() {
-            return Size2D::new(None, None);
-        }
-        if let Some(size) = self.measured_container_size() {
-            return size;
-        }
-        let Some(data) = self.borrow_data() else {
-            return Size2D::default();
-        };
-        data.styles
-            .get_primary()
-            .map_or_else(Size2D::default, |style| {
-                Self::definite_container_size(style)
-            })
+        self.container_size(display, None)
+    }
+
+    fn query_container_size_with_style(&self, style: &ComputedValues) -> Size2D<Option<Au>> {
+        self.container_size(&style.get_box().clone_display(), Some(style))
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
@@ -2685,6 +2676,32 @@ impl<'a> TElement for StyleElement<'a> {
             .element_data
             .selector_flags_for_document(self.document(), self.handle())
             & ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING
+    }
+}
+
+impl StyleElement<'_> {
+    fn container_size(
+        &self,
+        display: &Display,
+        style: Option<&ComputedValues>,
+    ) -> Size2D<Option<Au>> {
+        if display.is_none() || display.is_contents() {
+            return Size2D::new(None, None);
+        }
+        if let Some(size) = self.measured_container_size() {
+            return size;
+        }
+        if let Some(style) = style {
+            return Self::definite_container_size(style);
+        }
+        let Some(data) = self.borrow_data() else {
+            return Size2D::default();
+        };
+        data.styles
+            .get_primary()
+            .map_or_else(Size2D::default, |style| {
+                Self::definite_container_size(style)
+            })
     }
 }
 
