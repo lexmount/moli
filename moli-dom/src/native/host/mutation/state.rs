@@ -1,6 +1,6 @@
 use super::*;
 use crate::forms::InputType;
-use crate::native::{CustomElementState, SelectedFile};
+use crate::native::{CustomElementState, DomStringValue, SelectedFile};
 
 impl DomHost {
     // The HTML parser can associate a control with its form-element pointer
@@ -916,7 +916,7 @@ impl DomHost {
     pub fn set_output_default_value_state(
         &mut self,
         handle: DomHandle,
-        value: Option<String>,
+        value: Option<DomStringValue>,
     ) -> bool {
         let did_change = {
             let Some(element) = self

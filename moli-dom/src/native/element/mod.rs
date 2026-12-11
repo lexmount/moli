@@ -22,8 +22,8 @@ use rare_data::ElementRareData;
 use selectors::attr::CaseSensitivity;
 use thin_vec::ThinVec;
 
-use super::NativeDom;
 use super::node::{NativeNodeId, Node};
+use super::{DomStringValue, NativeDom};
 use crate::custom_elements::is_valid_custom_element_name;
 use crate::forms::{
     ButtonTypeState, InputType, InputValueSanitizationContext, is_valid_number_input_value,
@@ -647,7 +647,7 @@ impl Element {
         self.control_state().selected().unwrap_or(false)
     }
 
-    pub fn output_default_value(&self) -> Option<&str> {
+    pub fn output_default_value(&self) -> Option<&DomStringValue> {
         self.control_state().output_default_value()
     }
 
@@ -847,7 +847,7 @@ impl Element {
             .set_selected_with_dirty(selected, dirty)
     }
 
-    pub fn set_output_default_value(&mut self, value: Option<String>) -> bool {
+    pub fn set_output_default_value(&mut self, value: Option<DomStringValue>) -> bool {
         if !self.is_html_element("output") {
             return false;
         }
