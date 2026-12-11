@@ -80,7 +80,7 @@ fn imported_script_loaded_records_resource_metadata() {
 }
 #[test]
 fn resource_store_restores_imported_resources_for_update_check() {
-    let resource_store = ServiceWorkerResourceStore::default();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let first_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -179,7 +179,7 @@ fn resource_store_restores_imported_resources_for_update_check() {
 #[test]
 fn devtools_pause_on_start_defers_main_script_update_check_after_target_creation() {
     let service = new_service_worker_runtime_service_with_resource_store(
-        ServiceWorkerResourceStore::default(),
+        ServiceWorkerResourceStore::new_for_test(),
         test_worker_context_runtime(),
     );
     service.set_pause_new_workers_on_start_for_devtools(true);
@@ -234,7 +234,7 @@ fn devtools_pause_on_start_defers_main_script_update_check_after_target_creation
 #[test]
 fn devtools_related_pause_on_start_defers_matching_update_check() {
     let service = new_service_worker_runtime_service_with_resource_store(
-        ServiceWorkerResourceStore::default(),
+        ServiceWorkerResourceStore::new_for_test(),
         test_worker_context_runtime(),
     );
     let registration_id = ServiceWorkerRegistrationId(1);
@@ -346,7 +346,7 @@ fn forced_update_check_uses_validate_cache_and_skips_script_comparison() {
 }
 #[test]
 fn resource_store_lazily_restores_registration_added_after_startup() {
-    let resource_store = ServiceWorkerResourceStore::default();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let observer_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),

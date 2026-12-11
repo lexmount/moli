@@ -628,7 +628,7 @@ fn navigation_preload_state_updates_active_registration_and_store() {
 }
 #[test]
 fn navigation_preload_state_rolls_back_when_store_fails() {
-    let resource_store = ServiceWorkerResourceStore::default();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -993,7 +993,7 @@ fn same_options_register_aborts_pending_unregistration_fast_path() {
 }
 #[test]
 fn resource_store_restores_no_fetch_handler_metadata_for_controlled_fetch() {
-    let resource_store = ServiceWorkerResourceStore::default();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let first_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),

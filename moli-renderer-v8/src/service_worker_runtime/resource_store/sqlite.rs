@@ -18,12 +18,13 @@ use crate::worker::WorkerScriptMetadata;
 use super::*;
 
 const APPLICATION_ID: i32 = 0x4d4c5357; // MLSW
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const SERVICE_WORKER_SCHEMA: &str = "
 CREATE TABLE registrations (
     storage_key TEXT NOT NULL,
     scope_url TEXT NOT NULL,
     options TEXT NOT NULL,
+    unregistered INTEGER NOT NULL DEFAULT 0 CHECK(unregistered IN (0, 1)),
     PRIMARY KEY (storage_key, scope_url)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX registrations_by_scope ON registrations(scope_url);
@@ -124,29 +125,42 @@ impl fmt::Debug for ServiceWorkerResourceStore {
 }
 
 impl ServiceWorkerResourceStore {
-    /// Opens a partition database, or an in-memory store when no path is supplied.
-    pub fn open(path: Option<PathBuf>, runtime: RuntimeHandle) -> Result<Self> {
-        let options = ConnectionOptions {
-            cache_kib: 256,
-            statement_cache_capacity: 16,
-        };
+    const CONNECTION_OPTIONS: ConnectionOptions = ConnectionOptions {
+        cache_kib: 256,
+        statement_cache_capacity: 16,
+    };
+
+    pub fn open(path: PathBuf, runtime: RuntimeHandle) -> Result<Self> {
         let open_path = path.clone();
+        Self::open_with(Some(path), runtime, move || {
+            if let Some(parent) = open_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let connection =
+                moli_sqlite::open_disk(&open_path, OpenMode::Create, Self::CONNECTION_OPTIONS)?;
+            connection.pragma_update(None, "synchronous", "FULL")?;
+            Ok(connection)
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_for_test() -> Self {
+        Self::open_with(None, super::runtime_for_test(), || {
+            Ok(moli_sqlite::open_private_memory(Self::CONNECTION_OPTIONS)?)
+        })
+        .expect("test Service Worker store")
+    }
+
+    fn open_with(
+        path: Option<PathBuf>,
+        runtime: RuntimeHandle,
+        open: impl FnOnce() -> Result<Connection> + Send + 'static,
+    ) -> Result<Self> {
         let worker = runtime.clone();
         let (connection, next_version_id) = runtime.wait(async move {
             worker
                 .blocking(move || -> Result<(Connection, u64)> {
-                    let mut connection = match open_path {
-                        Some(path) => {
-                            if let Some(parent) = path.parent() {
-                                fs::create_dir_all(parent)?;
-                            }
-                            let connection =
-                                moli_sqlite::open_disk(&path, OpenMode::Create, options)?;
-                            connection.pragma_update(None, "synchronous", "FULL")?;
-                            connection
-                        }
-                        None => moli_sqlite::open_private_memory(options)?,
-                    };
+                    let mut connection = open()?;
                     initialize(&mut connection)?;
                     let next = next_version_id(&connection)?;
                     Ok((connection, next))
@@ -297,7 +311,7 @@ impl ServiceWorkerResourceStore {
         self.mutate(move |connection| {
             connection.execute(
                 "UPDATE registrations SET options = ?3 WHERE storage_key = ?1 AND scope_url = ?2
-                 AND NOT coalesce(json_extract(options, '$.unregistered'), 0)",
+                 AND unregistered = 0",
                 params![key.storage_key, key.scope_url.as_str(), options],
             )?;
             Ok(())
@@ -311,7 +325,7 @@ impl ServiceWorkerResourceStore {
     ) -> Result<()> {
         self.mutate(move |connection| {
             connection.execute(
-                "UPDATE registrations SET options = json_set(options, '$.unregistered', ?3)
+                "UPDATE registrations SET unregistered = ?3
                  WHERE storage_key=?1 AND scope_url=?2",
                 params![key.storage_key, key.scope_url.as_str(), unregistered],
             )?;
@@ -361,19 +375,23 @@ impl ServiceWorkerResourceStore {
             .store(count, Ordering::Relaxed);
     }
 
+    pub(in super::super) fn load_registrations(
+        &self,
+        lookup: StoredRegistrationLookup<'_>,
+    ) -> Vec<ServiceWorkerStoredRegistration> {
+        self.query_registrations(lookup).unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not restore Service Worker registrations");
+            Vec::new()
+        })
+    }
+
+    #[cfg(test)]
     pub(in super::super) fn versions_for_key(
         &self,
         key: &ServiceWorkerRegistrationKey,
     ) -> Vec<ServiceWorkerStoredRegistration> {
-        self.registrations_for(
-            Some(key.storage_key.clone()),
-            Some(key.scope_url.clone()),
-            true,
-        )
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not restore Service Worker registration");
-            Vec::new()
-        })
+        self.query_registrations(StoredRegistrationLookup::Key(key))
+            .unwrap()
     }
 
     #[cfg(test)]
@@ -384,62 +402,52 @@ impl ServiceWorkerResourceStore {
         self.versions_for_key(key).into_iter().next()
     }
 
-    pub(in super::super) fn registrations_for_context(
-        &self,
-        storage_key: &str,
-        matching: Option<&Url>,
-    ) -> Vec<ServiceWorkerStoredRegistration> {
-        self.registrations_for(Some(storage_key.to_owned()), matching.cloned(), false)
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not restore Service Worker registrations");
-                Vec::new()
-            })
-    }
-
-    pub(in super::super) fn registrations_for_scope(
-        &self,
-        scope_url: &Url,
-    ) -> Vec<ServiceWorkerStoredRegistration> {
-        self.registrations_for(None, Some(scope_url.clone()), true)
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not restore Service Worker scope");
-                Vec::new()
-            })
-    }
-
     #[cfg(test)]
     pub(in super::super) fn registrations(&self) -> Vec<ServiceWorkerStoredRegistration> {
-        self.registrations_for(None, None, false).unwrap()
+        self.query_registrations(StoredRegistrationLookup::All)
+            .unwrap()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.is_empty_query().unwrap_or(false)
     }
 
-    fn registrations_for(
+    fn query_registrations(
         &self,
-        storage_key: Option<String>,
-        scope: Option<Url>,
-        exact: bool,
+        lookup: StoredRegistrationLookup<'_>,
     ) -> Result<Vec<ServiceWorkerStoredRegistration>> {
+        let (filter, args) = match lookup {
+            StoredRegistrationLookup::Key(key) => (
+                "AND registrations.storage_key=?1 AND registrations.scope_url=?2",
+                vec![key.storage_key.clone(), key.scope_url.to_string()],
+            ),
+            StoredRegistrationLookup::StorageKey {
+                storage_key,
+                document_url: Some(url),
+            } => (
+                "AND registrations.storage_key=?1 AND substr(?2, 1, length(registrations.scope_url))=registrations.scope_url",
+                vec![storage_key.to_owned(), url.to_string()],
+            ),
+            StoredRegistrationLookup::StorageKey {
+                storage_key,
+                document_url: None,
+            } => (
+                "AND registrations.storage_key=?1",
+                vec![storage_key.to_owned()],
+            ),
+            StoredRegistrationLookup::Scope(url) => {
+                ("AND registrations.scope_url=?1", vec![url.to_string()])
+            }
+            #[cfg(test)]
+            StoredRegistrationLookup::All => ("", Vec::new()),
+        };
         let database = self.database.clone();
         self.query(move |connection| {
-            let (filter, args): (&str, Vec<&str>) = match (storage_key.as_deref(), scope.as_ref()) {
-                (Some(key), Some(scope)) if exact => (
-                    "AND registrations.storage_key=?1 AND registrations.scope_url=?2", vec![key, scope.as_str()]
-                ),
-                (Some(key), Some(scope)) => (
-                    "AND registrations.storage_key=?1 AND substr(?2, 1, length(registrations.scope_url))=registrations.scope_url", vec![key, scope.as_str()]
-                ),
-                (Some(key), None) => ("AND registrations.storage_key=?1", vec![key]),
-                (None, Some(scope)) => ("AND registrations.scope_url=?1", vec![scope.as_str()]),
-                (None, None) => ("", Vec::new()),
-            };
             let sql = format!(
                 "SELECT registrations.storage_key, registrations.scope_url, options, properties, version_id, slot
                  FROM registrations JOIN versions USING(storage_key, scope_url)
                  WHERE versions.slot IS NOT NULL
-                   AND NOT coalesce(json_extract(options, '$.unregistered'), 0) {filter}
+                   AND unregistered = 0 {filter}
                  ORDER BY registrations.storage_key, registrations.scope_url, versions.slot",
             );
             let mut query = connection.prepare_cached(&sql)?;
@@ -467,7 +475,7 @@ impl ServiceWorkerResourceStore {
         self.query(|connection| {
             Ok(connection.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM registrations
-                 WHERE NOT coalesce(json_extract(options, '$.unregistered'), 0))",
+                 WHERE unregistered = 0)",
                 [],
                 |row| row.get(0),
             )?)
@@ -560,45 +568,37 @@ fn initialize(connection: &mut Connection) -> Result<()> {
     connection.pragma_update(None, "foreign_keys", true)?;
     let application: i32 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if (application, version) == (0, 0) {
+    let migration = match (application, version) {
+        (0, 0) => Some(SERVICE_WORKER_SCHEMA),
+        (APPLICATION_ID, 3) => Some(
+            "ALTER TABLE registrations ADD COLUMN unregistered INTEGER NOT NULL DEFAULT 0
+                 CHECK(unregistered IN (0, 1));
+             DROP INDEX IF EXISTS registrations_pending_reap;
+             DELETE FROM registrations WHERE json_extract(options, '$.unregistered') = 1;",
+        ),
+        (APPLICATION_ID, _) => {
+            moli_sqlite::require_schema_version(connection, SCHEMA_VERSION)?;
+            None
+        }
+        _ => anyhow::bail!("not a Service Worker database"),
+    };
+    if let Some(statements) = migration {
         let tx = connection.transaction()?;
-        tx.execute_batch(SERVICE_WORKER_SCHEMA)?;
+        tx.execute_batch(statements)?;
+        tx.execute_batch(
+            "CREATE INDEX registrations_pending_reap
+             ON registrations(storage_key, scope_url) WHERE unregistered = 1;",
+        )?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
-    } else {
-        ensure!(
-            application == APPLICATION_ID,
-            "not a Service Worker database"
-        );
-        if version == 2 {
-            // Earlier SQLite builds could import registrations without their scripts.
-            let tx = connection.transaction()?;
-            tx.execute_batch(
-                "DELETE FROM versions WHERE json_extract(properties, '$.legacy_metadata_only') = 1;
-                 DELETE FROM registrations WHERE NOT EXISTS (
-                     SELECT 1 FROM versions
-                     WHERE versions.storage_key = registrations.storage_key
-                       AND versions.scope_url = registrations.scope_url
-                       AND versions.slot IS NOT NULL
-                 );
-                 DROP TABLE store_state;",
-            )?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            tx.commit()?;
-        } else {
-            moli_sqlite::require_schema_version(connection, SCHEMA_VERSION)?;
-        }
     }
     // A previous process may have acknowledged unregister before the last
     // controlled client went away. Those clients are gone when we reopen.
     connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS registrations_pending_reap
-             ON registrations(storage_key, scope_url)
-             WHERE json_extract(options, '$.unregistered') = 1;
-         DELETE FROM registrations WHERE json_extract(options, '$.unregistered') = 1;",
+        "DELETE FROM registrations WHERE unregistered = 1;
+         DELETE FROM versions WHERE slot IS NULL;",
     )?;
-    connection.execute("DELETE FROM versions WHERE slot IS NULL", [])?;
     Ok(())
 }
 
@@ -654,11 +654,11 @@ fn write_registration(
     // failed physical deletion, without reviving that generation's scripts.
     connection.execute(
         "DELETE FROM registrations WHERE storage_key=?1 AND scope_url=?2
-         AND json_extract(options, '$.unregistered') = 1",
+         AND unregistered = 1",
         params![storage_key, scope],
     )?;
     connection.execute(
-        "INSERT INTO registrations VALUES (?1, ?2, ?3)
+        "INSERT INTO registrations (storage_key, scope_url, options) VALUES (?1, ?2, ?3)
          ON CONFLICT(storage_key, scope_url) DO UPDATE SET options=excluded.options
          WHERE options != excluded.options",
         params![storage_key, scope, options],

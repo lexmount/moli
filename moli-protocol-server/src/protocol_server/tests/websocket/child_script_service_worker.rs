@@ -1,7 +1,9 @@
 use super::*;
 
 #[tokio::test]
-async fn websocket_cdp_service_worker_child_script_does_not_publish_snapshot_cookies() {
+async fn websocket_cdp_restored_service_worker_child_script_does_not_publish_snapshot_cookies() {
+    let profile = TempDir::new("service-worker-child-script-profile");
+    let paths = BrowserProfilePaths::new(&profile.path);
     let network_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fixture = Router::new()
         .route(
@@ -53,12 +55,11 @@ async fn websocket_cdp_service_worker_child_script_does_not_publish_snapshot_coo
     let (fixture_addr, _fixture) =
         spawn_dedicated_fixture_server(fixture, "child-script-worker-cookie");
     let base = format!("http://{fixture_addr}");
-    let (addr, server) = spawn_test_protocol_server().await;
+    let (addr, server) = spawn_profiled_test_protocol_server(profile.path.clone()).await;
     let (mut socket, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
         .await
         .unwrap();
-    let context = cdp_create_browser_context(&mut socket, 1).await;
-    let session = cdp_create_attached_target(&mut socket, 2, &context).await;
+    let session = cdp_create_attached_target(&mut socket, 2, "BID-default").await;
     for (id, method, params) in [
         (4, "Page.enable", json!({})),
         (5, "Network.enable", json!({})),
@@ -103,6 +104,32 @@ async fn websocket_cdp_service_worker_child_script_does_not_publish_snapshot_coo
         response["result"]["result"]["value"],
         format!("{base}/worker.js")
     );
+    send_cdp_command(&mut socket, 42, "Browser.close", None, json!({})).await;
+    timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+    wait_for_profile_lock_release(&paths).await;
+    let (addr, server) = spawn_profiled_test_protocol_server(profile.path.clone()).await;
+    let (mut socket, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let session = cdp_create_attached_target(&mut socket, 2, "BID-default").await;
+    for (id, method) in [
+        (4, "Page.enable"),
+        (5, "Network.enable"),
+        (6, "Runtime.enable"),
+    ] {
+        send_cdp_command(
+            &mut socket,
+            id,
+            method,
+            Some(&session.session_id),
+            json!({}),
+        )
+        .await;
+    }
+
     let mut messages = send_cdp_command(
         &mut socket,
         10,

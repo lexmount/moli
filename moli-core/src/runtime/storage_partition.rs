@@ -10,7 +10,8 @@ use moli_browser_profile::{
 };
 use moli_cookie_jar::{CookieSource, SharedBrowserCookieStore, StoredCookie};
 use moli_renderer_v8::{
-    ServiceWorkerResourceStore, SharedIndexedDbManager, downgrade_indexed_db_manager,
+    RendererServiceWorkerStorage, ServiceWorkerResourceStore, SharedIndexedDbManager,
+    downgrade_indexed_db_manager,
 };
 use moli_storage_service::{
     SharedStorageBucketStore, SharedStorageService, StorageService,
@@ -52,7 +53,6 @@ pub struct StoragePartitionSharedStorageHandles {
     web_storage_store: SharedWebStorageStore,
     indexed_db_manager: SharedIndexedDbManager,
     storage_bucket_store: SharedStorageBucketStore,
-    service_worker_resource_store: ServiceWorkerResourceStore,
 }
 
 impl StoragePartitionSharedStorageHandles {
@@ -69,10 +69,6 @@ impl StoragePartitionSharedStorageHandles {
 
     pub fn storage_bucket_store(&self) -> SharedStorageBucketStore {
         self.storage_bucket_store.clone()
-    }
-
-    pub fn service_worker_resource_store(&self) -> ServiceWorkerResourceStore {
-        self.service_worker_resource_store.clone()
     }
 }
 
@@ -135,7 +131,7 @@ impl StoragePartitionState {
         )
         .context("failed to initialize partition sessionStorage database")?;
         let service_worker_resource_store = ServiceWorkerResourceStore::open(
-            Some(root.join("service-worker-resources.sqlite")),
+            root.join("service-worker-resources.sqlite"),
             sqlite_runtime.handle(),
         )
         .context("failed to initialize partition Service Worker storage")?;
@@ -279,7 +275,6 @@ impl StoragePartitionState {
             web_storage_store: self.web_storage_store.clone(),
             indexed_db_manager: self.indexed_db_manager.clone(),
             storage_bucket_store: self.storage_bucket_store.clone(),
-            service_worker_resource_store: self.service_worker_resource_store.clone(),
         }
     }
 
@@ -287,8 +282,12 @@ impl StoragePartitionState {
         self.storage_bucket_store.clone()
     }
 
-    pub(crate) fn service_worker_resource_store(&self) -> ServiceWorkerResourceStore {
-        self.service_worker_resource_store.clone()
+    pub fn renderer_service_worker_storage(&self) -> RendererServiceWorkerStorage {
+        RendererServiceWorkerStorage::new(
+            self.service_worker_resource_store.clone(),
+            self.weak_indexed_db_manager(),
+            self.storage_bucket_store(),
+        )
     }
 
     pub fn http_cache_root(&self) -> Option<&Path> {

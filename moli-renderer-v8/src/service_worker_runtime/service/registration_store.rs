@@ -6,6 +6,7 @@ use std::{
 use super::*;
 use crate::service_worker_runtime::resource_store::{
     InstalledScript, InstalledScriptLookup, ServiceWorkerStoredRegistration,
+    StoredRegistrationLookup,
 };
 
 fn service_worker_update_check_now_ms() -> u64 {
@@ -39,7 +40,7 @@ impl ServiceWorkerRuntimeService {
         let stored = self
             .inner
             .resource_store
-            .versions_for_key(&registration_key);
+            .load_registrations(StoredRegistrationLookup::Key(&registration_key));
         let launch_config = ServiceWorkerVersionLaunchConfig::from_queued_register_job(queued_job);
         self.restore_stored_registration_locked(state, stored, launch_config)
     }
@@ -50,11 +51,12 @@ impl ServiceWorkerRuntimeService {
         document_url: &Url,
         storage_key: &str,
     ) -> Vec<ServiceWorkerRegistrationId> {
-        let stored = self
-            .inner
-            .resource_store
-            .registrations_for_context(storage_key, Some(document_url));
-        self.restore_loaded_registrations(state, document_url, stored)
+        self.restore_stored_registrations_in_context(
+            state,
+            document_url,
+            storage_key,
+            Some(document_url),
+        )
     }
 
     pub(super) fn restore_stored_registrations_in_context(
@@ -62,12 +64,16 @@ impl ServiceWorkerRuntimeService {
         state: &mut ServiceWorkerRuntimeState,
         document_url: &Url,
         storage_key: &str,
-    ) {
-        let stored = self
-            .inner
-            .resource_store
-            .registrations_for_context(storage_key, None);
-        self.restore_loaded_registrations(state, document_url, stored);
+        matching_url: Option<&Url>,
+    ) -> Vec<ServiceWorkerRegistrationId> {
+        self.restore_loaded_registrations(
+            state,
+            document_url,
+            StoredRegistrationLookup::StorageKey {
+                storage_key,
+                document_url: matching_url,
+            },
+        )
     }
 
     pub(super) fn restore_stored_registration_scope(
@@ -75,16 +81,20 @@ impl ServiceWorkerRuntimeService {
         state: &mut ServiceWorkerRuntimeState,
         scope_url: &Url,
     ) {
-        let stored = self.inner.resource_store.registrations_for_scope(scope_url);
-        self.restore_loaded_registrations(state, scope_url, stored);
+        self.restore_loaded_registrations(
+            state,
+            scope_url,
+            StoredRegistrationLookup::Scope(scope_url),
+        );
     }
 
     fn restore_loaded_registrations(
         &self,
         state: &mut ServiceWorkerRuntimeState,
         document_url: &Url,
-        stored: Vec<ServiceWorkerStoredRegistration>,
+        lookup: StoredRegistrationLookup<'_>,
     ) -> Vec<ServiceWorkerRegistrationId> {
+        let stored = self.inner.resource_store.load_registrations(lookup);
         let mut registrations = BTreeMap::<_, Vec<_>>::new();
         for version in stored {
             registrations
@@ -92,15 +102,15 @@ impl ServiceWorkerRuntimeService {
                 .or_default()
                 .push(version);
         }
+        let launch_config = ServiceWorkerVersionLaunchConfig::restored(
+            document_url.clone(),
+            self.inner.restored_worker_context_runtime.clone(),
+            self.inner.browser_resource_runtime.clone(),
+        );
         registrations
             .into_values()
             .filter_map(|stored| {
-                let launch_config = ServiceWorkerVersionLaunchConfig::restored(
-                    document_url.clone(),
-                    self.inner.restored_worker_context_runtime.clone(),
-                    self.inner.browser_resource_runtime.clone(),
-                );
-                self.restore_stored_registration_locked(state, stored, launch_config)
+                self.restore_stored_registration_locked(state, stored, launch_config.clone())
             })
             .collect()
     }

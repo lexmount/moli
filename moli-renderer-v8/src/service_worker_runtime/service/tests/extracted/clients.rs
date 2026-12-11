@@ -2505,7 +2505,7 @@ fn registration_lookup_uses_client_url_and_omits_pending_unregistration() {
 }
 #[test]
 fn resource_store_restores_registration_for_matching_client() {
-    let resource_store = ServiceWorkerResourceStore::default();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let first_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -2572,7 +2572,7 @@ fn resource_store_restores_registration_for_matching_client() {
 }
 #[test]
 fn on_demand_restore_filters_client_observation_by_storage_key() {
-    let resource_store = ServiceWorkerResourceStore::default();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let scope_url = url("https://example.test/app/");
     let document_url = url("https://example.test/app/page.html");
     let script_url = url("https://example.test/app/worker.js");
@@ -2648,7 +2648,7 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
 }
 #[test]
 fn client_observation_uses_explicit_partitioned_storage_key() {
-    let resource_store = ServiceWorkerResourceStore::default();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let scope_url = url("https://cdn.example.test/app/");
     let document_url = url("https://cdn.example.test/app/page.html");
     let first_script_url = url("https://cdn.example.test/app/first-worker.js");

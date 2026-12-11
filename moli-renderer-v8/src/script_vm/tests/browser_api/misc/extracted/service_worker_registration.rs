@@ -1026,6 +1026,7 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
         "#).unwrap();
     // The lookup results were captured after activation, but must be delivered
     // after the existing registration and lifecycle tasks.
+    vm.wait_for_service_worker_registration_tasks(3).await;
     assert_eq!(vm.eval("registrationEvents.join('|')").unwrap(), "");
     assert_eq!(vm.eval("earlyController === null").unwrap(), "true");
 
@@ -1053,15 +1054,16 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
         .await
         .unwrap()
     {}
-    published.extend([
-        "controller:activated:true",
-        "match:activated:true",
-        "all:activated:true",
-    ]);
-    assert_eq!(
-        vm.eval("registrationEvents.join('|')").unwrap(),
-        published.join("|")
-    );
+    let events = vm.eval("registrationEvents.join('|')").unwrap();
+    let lifecycle = format!("{}|controller:activated:true|", published.join("|"));
+    // The two independent lookups must follow the lifecycle notifications.
+    let mut lookups: Vec<_> = events
+        .strip_prefix(&lifecycle)
+        .unwrap_or_else(|| panic!("unexpected registration transitions: {events}"))
+        .split('|')
+        .collect();
+    lookups.sort_unstable();
+    assert_eq!(lookups, ["all:activated:true", "match:activated:true"]);
     server.await.expect("worker script served");
 }
 

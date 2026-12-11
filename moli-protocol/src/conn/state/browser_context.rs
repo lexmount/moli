@@ -438,6 +438,11 @@ impl BrowserContext {
         http_cache: Option<moli_fetch::HttpCacheStore>,
         debugger_enabled: bool,
     ) -> Self {
+        let renderer_runtime_owner =
+            RendererBrowserContextRuntime::new_with_service_worker_resource_store(
+                partition.owner.renderer_service_worker_storage(),
+                debugger_enabled,
+            );
         let storage_partition = BrowserContextStoragePartition::new(identity, partition);
 
         Self {
@@ -479,9 +484,7 @@ impl BrowserContext {
             http_cache,
             page_navigation_runtime_config: None,
             renderer_output_transport_sender: None,
-            renderer_runtime_owner: Some(RendererBrowserContextRuntime::new_with_debugger_enabled(
-                debugger_enabled,
-            )),
+            renderer_runtime_owner: Some(renderer_runtime_owner),
         }
     }
 

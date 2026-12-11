@@ -1123,7 +1123,7 @@ fn queued_register_does_not_coalesce_different_update_via_cache() {
 }
 #[test]
 fn stored_registration_resources_use_serialized_storage_key() {
-    let resource_store = ServiceWorkerResourceStore::default();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
