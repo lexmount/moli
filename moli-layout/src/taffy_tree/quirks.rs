@@ -3,7 +3,9 @@ use std::{fmt::Debug, hash::Hash};
 use style::context::QuirksMode;
 use taffy::{CoreStyle, LayoutInput, LayoutPartialTree, NodeId, ResolveOrZero};
 
-use crate::{LayoutBoxId, LayoutDisplay, LayoutWorld, style::resolve_stylo_calc_value};
+use crate::{
+    LayoutBoxId, LayoutBoxKind, LayoutDisplay, LayoutWorld, style::resolve_stylo_calc_value,
+};
 
 impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
     pub(super) fn quirks_percentage_height_for_children(
@@ -25,6 +27,12 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             || !style.size().height.is_auto()
             || style.position().is_out_of_flow()
             || layout_box.is_replaced()
+            || layout_box.parent.is_some_and(|parent| {
+                matches!(
+                    self.boxes[parent].kind,
+                    LayoutBoxKind::TableCell | LayoutBoxKind::AnonymousTableCell
+                )
+            })
             || !matches!(
                 layout_box.style.display(),
                 LayoutDisplay::Block

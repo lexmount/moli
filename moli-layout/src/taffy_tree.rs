@@ -1,4 +1,9 @@
-use std::{collections::HashSet, fmt::Debug, hash::Hash, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Debug,
+    hash::Hash,
+    sync::Arc,
+};
 
 use parley::{AlignmentOptions, PositionedLayoutItem, YieldData};
 use style::Atom;
@@ -11,7 +16,8 @@ use taffy::{
     NodeId, Point, ResolveOrZero, RoundTree, RunMode, Size, SizingMode, SizingPurpose, Style,
     TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
     compute_flexbox_layout, compute_grid_layout, compute_hidden_layout,
-    compute_leaf_layout_with_context, compute_root_layout, round_layout_with_scale_factor,
+    compute_leaf_layout_with_context, compute_leaf_layout_with_definiteness, compute_root_layout,
+    round_layout_with_scale_factor,
 };
 
 use crate::{
@@ -50,6 +56,7 @@ pub(crate) struct NumericTree {
     positioned_static_sources: Arc<[PositionedStaticSource]>,
     static_position_dependents: HashSet<LayoutBoxId>,
     static_placeholder_count: usize,
+    table_static_placeholders: HashMap<LayoutBoxId, LayoutBoxId>,
     table_roots: Vec<LayoutBoxId>,
     has_frames: bool,
     pub(crate) overflow: Option<Box<crate::overflow::OverflowProjection>>,
@@ -82,7 +89,6 @@ pub(crate) enum DocumentLayoutMode {
 }
 
 pub(crate) struct PreparedWorldLayout {
-    pub(crate) tree: NumericTree,
     pub(crate) reused_tree: bool,
     outside_list_markers: Vec<LayoutBoxId>,
 }
@@ -153,8 +159,8 @@ where
     };
     update_viewport_layout_styles(world, viewport);
     prepare_tables(world, &tree.table_roots);
+    world.numeric_tree = Some(tree);
     Ok(PreparedWorldLayout {
-        tree,
         reused_tree,
         outside_list_markers,
     })
@@ -219,6 +225,20 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
     world.fixed_viewport_layout = None;
     let (positioned_static_sources, table_roots) =
         prepare_layout_tree(world, separate_fixed_viewport);
+    let table_static_placeholders = positioned_static_sources
+        .iter()
+        .filter_map(|source| match *source {
+            PositionedStaticSource::BlockPlaceholder {
+                child, placeholder, ..
+            } if world.boxes[child]
+                .positioned_containing_block
+                .is_some_and(|id| is_table_root(world.boxes[id].kind)) =>
+            {
+                Some((child, placeholder))
+            }
+            _ => None,
+        })
+        .collect();
     validate_numeric_depth(world)?;
     let mut static_position_dependents = HashSet::new();
     let mut static_placeholder_count = 0;
@@ -239,6 +259,7 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
         positioned_static_sources: positioned_static_sources.into(),
         static_position_dependents,
         static_placeholder_count,
+        table_static_placeholders,
         table_roots,
         has_frames: world.boxes.values().any(|item| {
             item.element_semantics()
@@ -342,7 +363,7 @@ fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(
     prepared: &PreparedWorldLayout,
 ) {
     physicalize_vertical_block_flow(world);
-    finish_positioned_static_layout(world, viewport, &prepared.tree.positioned_static_sources);
+    finish_positioned_static_layout(world, viewport);
     finish_inline_positioned_layout(world, viewport, None);
     finish_form_control_contents(world);
     finish_outside_list_markers(world, &prepared.outside_list_markers);
@@ -969,20 +990,44 @@ enum PositionedStaticSource {
 /// Resolves static-position contributions after the normal-flow formatting
 /// parents have their final numeric geometry. The real positioned box remains
 /// attached to its CSS containing block throughout numeric layout.
-fn finish_positioned_static_layout<N>(
-    world: &mut LayoutWorld<N>,
-    viewport: PaintViewport,
-    sources: &[PositionedStaticSource],
-) where
+fn finish_positioned_static_layout<N>(world: &mut LayoutWorld<N>, viewport: PaintViewport)
+where
     N: Copy + Debug + Eq + Hash,
 {
-    for source in sources {
-        let (child, static_global) = match *source {
+    let source_count = world
+        .numeric_tree
+        .as_ref()
+        .expect("prepared numeric tree")
+        .positioned_static_sources
+        .len();
+    for index in 0..source_count {
+        let source = world
+            .numeric_tree
+            .as_ref()
+            .expect("prepared numeric tree")
+            .positioned_static_sources[index];
+        let (child, static_global) = match source {
             PositionedStaticSource::BlockPlaceholder {
                 child,
                 placeholder,
                 container,
-            } => (child, block_static_position(world, placeholder, container)),
+            } => {
+                if let Some(table) = world.boxes[child].positioned_containing_block
+                    && is_table_root(world.boxes[table].kind)
+                    && table_flow_origin(world, table, container).is_some()
+                {
+                    continue;
+                }
+                (
+                    child,
+                    block_static_position(
+                        world,
+                        placeholder,
+                        container,
+                        unrounded_global_origin(world, container),
+                    ),
+                )
+            }
             PositionedStaticSource::FlexContainer { child, container } => {
                 (child, flex_static_position(world, child, container))
             }
@@ -1008,12 +1053,12 @@ fn block_static_position<N>(
     world: &LayoutWorld<N>,
     placeholder: LayoutBoxId,
     container: LayoutBoxId,
+    container_origin: Point<f32>,
 ) -> PhysicalStaticPosition
 where
     N: Copy + Debug + Eq + Hash,
 {
     let placeholder_layout = world.boxes[placeholder].unrounded_layout;
-    let container_origin = unrounded_global_origin(world, container);
     let is_rtl = world.boxes[container].style.numeric().direction() == taffy::Direction::Rtl;
     let (x, horizontal_edge) = if is_rtl {
         (
@@ -1034,6 +1079,73 @@ where
             y: container_origin.y + placeholder_layout.location.y - placeholder_layout.margin.top,
         },
         horizontal_edge,
+        VerticalStaticEdge::Top,
+    )
+}
+
+/// A table can resolve a descendant's static position once its cells and
+/// captions are placed. Use only in-flow anchors with physical coordinates.
+fn table_flow_origin<N>(
+    world: &LayoutWorld<N>,
+    table: LayoutBoxId,
+    mut id: LayoutBoxId,
+) -> Option<Point<f32>>
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    if !world.boxes[table].style.uses_horizontal_writing_mode() {
+        return None;
+    }
+    let mut origin = Point::ZERO;
+    while id != table {
+        let item = &world.boxes[id];
+        if item.style.is_out_of_flow() || !item.style.uses_horizontal_writing_mode() {
+            return None;
+        }
+        origin = origin + item.unrounded_layout.location;
+        id = item.layout_parent?;
+    }
+    Some(origin)
+}
+
+pub(crate) fn table_child_static_position<N>(
+    world: &LayoutWorld<N>,
+    table: LayoutBoxId,
+    child: LayoutBoxId,
+) -> Option<PhysicalStaticPosition>
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    if let Some(position) = world.boxes[child].inline_static_position {
+        let origin = table_flow_origin(world, table, position.owner)?;
+        return Some(inline_static_position(
+            origin + position.point,
+            world.boxes[table].style.numeric().direction(),
+            position.inline_level,
+        ));
+    }
+    let &placeholder = world
+        .numeric_tree
+        .as_ref()?
+        .table_static_placeholders
+        .get(&child)?;
+    let container = world.boxes[placeholder].layout_parent?;
+    let origin = table_flow_origin(world, table, container)?;
+    Some(block_static_position(world, placeholder, container, origin))
+}
+
+fn inline_static_position(
+    point: Point<f32>,
+    direction: taffy::Direction,
+    inline_level: bool,
+) -> PhysicalStaticPosition {
+    PhysicalStaticPosition::new(
+        point,
+        if direction == taffy::Direction::Rtl && inline_level {
+            HorizontalStaticEdge::Right
+        } else {
+            HorizontalStaticEdge::Left
+        },
         VerticalStaticEdge::Top,
     )
 }
@@ -1182,14 +1294,10 @@ fn finish_inline_positioned_layout<N>(
                 child,
                 StaticPositionInputs {
                     area_origin: area.origin,
-                    position: PhysicalStaticPosition::new(
+                    position: inline_static_position(
                         static_in_area,
-                        if area.direction == taffy::Direction::Rtl && static_position.inline_level {
-                            HorizontalStaticEdge::Right
-                        } else {
-                            HorizontalStaticEdge::Left
-                        },
-                        VerticalStaticEdge::Top,
+                        area.direction,
+                        static_position.inline_level,
                     ),
                     parent_origin: numeric_parent_origin,
                 },
@@ -2494,7 +2602,7 @@ where
         let mut measurement: Option<InlineMeasurement> = None;
         let context =
             LeafLayoutContext::new(writing_mode, resolved_aspect_ratio, taffy::Rect::ZERO);
-        let mut output = compute_leaf_layout_with_context(
+        let (mut output, definite_size) = compute_leaf_layout_with_definiteness(
             leaf_inputs,
             &style,
             context,
@@ -2543,17 +2651,7 @@ where
             let content_box_height =
                 (output.size.height - padding.top - padding.bottom - border.top - border.bottom)
                     .max(0.0);
-            let relative_height_is_definite = !writing_mode.is_horizontal()
-                || if inputs.known_dimensions.height.is_some() {
-                    inputs.known_dimensions_are_definite.height
-                } else {
-                    inputs.sizing_mode == SizingMode::InherentSize
-                        && style
-                            .size()
-                            .height
-                            .maybe_resolve(inputs.parent_size.height, resolve_stylo_calc_value)
-                            .is_some()
-                };
+            let relative_height_is_definite = !writing_mode.is_horizontal() || definite_size.height;
             let containing_block_size = Size {
                 width: Some(
                     (output.size.width - padding.left - padding.right - border.left - border.right)
