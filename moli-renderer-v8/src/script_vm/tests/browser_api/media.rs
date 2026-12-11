@@ -1185,6 +1185,44 @@ fn media_numeric_setters_parse_webidl_values() {
     );
 }
 
+#[test]
+fn media_volume_locked_selector_parses_for_adjustable_media() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-volume-locked.test/",
+        r#"<!doctype html>
+        <style>
+          #media:not(:volume-locked) { color: green; }
+          #media:volume-locked { color: red; }
+        </style>
+        <audio id="media"></audio>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.getElementById('media');
+  media.volume = 0.25;
+  const adjustableVolume = media.volume;
+  media.volume = 0;
+  media.muted = true;
+  return [
+    CSS.supports('selector(:volume-locked)'),
+    document.querySelector(':volume-locked') === null,
+    document.createElement('video').matches(':volume-locked'),
+    media.matches(':muted:not(:volume-locked)'),
+    getComputedStyle(media).color,
+    adjustableVolume,
+    media.volume
+  ].join('|');
+})()
+"#,
+        )
+        .expect("volume-locked selectors should parse and match through CSSOM and DOM queries");
+
+    assert_eq!(result, "true|true|false|true|rgb(0, 128, 0)|0.25|0");
+}
+
 #[tokio::test]
 async fn media_pseudo_classes_update_has_ancestor_styles() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
