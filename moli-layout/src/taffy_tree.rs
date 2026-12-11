@@ -21,8 +21,8 @@ use taffy::{
 };
 
 use crate::{
-    LAYOUT_SUBPIXELS_PER_CSS_PIXEL, LayoutBoxId, LayoutBoxKind, LayoutCapabilityDiagnostic,
-    LayoutError, LayoutWorld, PaintViewport,
+    LAYOUT_SUBPIXELS_PER_CSS_PIXEL, LayoutAnonymousReason, LayoutBoxId, LayoutBoxKind,
+    LayoutCapabilityDiagnostic, LayoutError, LayoutWorld, PaintViewport,
     inline::{
         InlineContentWidthsMemo, InlineEdgeContribution, InlineFormattingContext, InlineFragments,
         InlineLinePlacement, InlineMeasurementInputs, InlineNumericInputs, InlineObjectRole,
@@ -44,6 +44,7 @@ mod quirks;
 pub(crate) mod relayout_scope;
 use measurement::FullMeasurementTree;
 pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
+pub(crate) use oof::InlineContainingEdges;
 
 /// Prepared numeric relationships indexed by the current construction boxes.
 #[derive(Debug)]
@@ -55,7 +56,8 @@ pub(crate) struct NumericTree {
     static_placeholder_count: usize,
     adapter_oof_owners: HashSet<LayoutBoxId>,
     inline_oof_producers: HashSet<LayoutBoxId>,
-    inline_containing_blocks: HashSet<LayoutBoxId>,
+    inline_containing_fragments: HashMap<LayoutBoxId, HashSet<LayoutBoxId>>,
+    split_inline_continuations: HashMap<LayoutBoxId, Vec<LayoutBoxId>>,
     table_roots: Vec<LayoutBoxId>,
     has_frames: bool,
     pub(crate) overflow: Option<Box<crate::overflow::OverflowProjection>>,
@@ -171,7 +173,7 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
 ) {
     if !reuse_numeric_layout {
         world.inline_static_positions.clear();
-        world.inline_containing_areas.clear();
+        world.inline_containing_edges.clear();
     }
     world.grid_layout_outputs.clear();
     world.native_grid_details.clear();
@@ -237,7 +239,8 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
         static_placeholder_count: 0,
         adapter_oof_owners: HashSet::new(),
         inline_oof_producers: HashSet::new(),
-        inline_containing_blocks: HashSet::new(),
+        inline_containing_fragments: HashMap::new(),
+        split_inline_continuations: HashMap::new(),
         table_roots: Vec::new(),
         has_frames,
         overflow: None,
@@ -522,6 +525,7 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     let mut table_children = Vec::new();
+    let mut split_inlines = None;
     let static_sources =
         Arc::get_mut(&mut tree.static_sources).expect("preparing a new numeric tree");
     let root = world.root;
@@ -575,7 +579,45 @@ where
             nearest_positioned_ancestor(world, Some(original_parent))
         } else {
             None
-        };
+        }
+        .map(|cb| continuation_principal(world, &world.boxes[cb]).unwrap_or(cb));
+        let inline_containing_owner = positioned_containing_block.and_then(|cb| {
+            let containing_box = &world.boxes[cb];
+            let producer = containing_box
+                .inline_context_owner
+                .filter(|_| containing_box.inline_flattened)?;
+            let fragments = tree
+                .inline_containing_fragments
+                .entry(producer)
+                .or_default();
+            if fragments.insert(cb)
+                && world.boxes[producer].anonymous_reason
+                    == Some(LayoutAnonymousReason::MixedFlowInlineRun)
+                && let Some(continuations) = split_inlines
+                    .get_or_insert_with(|| split_inline_fragments(world))
+                    .get(&cb)
+            {
+                for &fragment in continuations {
+                    if let Some(owner) = world.boxes[fragment].inline_context_owner {
+                        tree.inline_containing_fragments
+                            .entry(owner)
+                            .or_default()
+                            .insert(fragment);
+                        tree.static_position_dependents.insert(owner);
+                    }
+                }
+                tree.static_position_dependents.insert(producer);
+                tree.split_inline_continuations
+                    .insert(cb, continuations.clone());
+            }
+            if tree.split_inline_continuations.contains_key(&cb) {
+                // The inline runs and promoted blocks are siblings. Resolve
+                // positioning when their common formatting block completes.
+                world.boxes[producer].layout_parent
+            } else {
+                Some(producer)
+            }
+        });
         let layout_parent = if world.boxes[id].outside_list_marker {
             nearest_list_item_ancestor(world, Some(original_parent))
         } else if inline_owner.is_some() && (is_flattened || !is_positioned) {
@@ -585,14 +627,7 @@ where
             // block selected from the construction tree.
             inline_owner
         } else if is_positioned {
-            positioned_containing_block.and_then(|containing_block| {
-                let containing_box = &world.boxes[containing_block];
-                containing_box
-                    .inline_flattened
-                    .then_some(containing_box.inline_context_owner)
-                    .flatten()
-                    .or(Some(containing_block))
-            })
+            inline_containing_owner.or(positioned_containing_block)
         } else {
             Some(original_parent)
         };
@@ -607,11 +642,6 @@ where
                     || is_table_root(world.boxes[owner].kind))
             {
                 tree.adapter_oof_owners.insert(owner);
-            }
-            if let Some(cb) = positioned_containing_block
-                && world.boxes[cb].inline_flattened
-            {
-                tree.inline_containing_blocks.insert(cb);
             }
         }
         let parent_kind = world.boxes[original_parent].kind;
@@ -736,6 +766,28 @@ where
     for (table, child) in table_children {
         world.boxes[table].layout_children.push(child);
     }
+}
+
+fn split_inline_fragments<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+) -> HashMap<LayoutBoxId, Vec<LayoutBoxId>> {
+    let mut continuations = HashMap::<_, Vec<_>>::new();
+    for (id, item, _) in world.boxes_in_tree_order() {
+        if let Some(principal) = continuation_principal(world, item) {
+            continuations.entry(principal).or_default().push(id);
+        }
+    }
+    continuations
+}
+
+fn continuation_principal<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    item: &crate::LayoutBox<N>,
+) -> Option<LayoutBoxId> {
+    if item.kind != LayoutBoxKind::InlineContinuation {
+        return None;
+    }
+    world.source_mapping.get(&item.owner?).copied()
 }
 
 /// Compares the roles used by numeric tree preparation for an in-place
@@ -2048,7 +2100,7 @@ where
                     x: padding.left + border.left,
                     y: padding.top + border.top,
                 };
-                self.record_inline_containing_areas(
+                self.record_inline_containing_edges(
                     id,
                     &fragments,
                     content_offset,

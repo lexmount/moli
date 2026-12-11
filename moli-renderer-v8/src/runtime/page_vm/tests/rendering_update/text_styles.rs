@@ -424,15 +424,28 @@ html,body{margin:0;font-size:0}
 #parent{position:relative}
 #block{height:20px}
 #absolute{position:absolute;height:10px}
+#fixture{margin-left:40px}
+#split-parent{position:relative}
+#split-block{height:20px;margin-left:20px;padding:4px}
+#prefix,#before,#after{display:inline-block;height:1px}
+#prefix{width:10px}
+#before{width:30px}
+#after{width:80px}
+#percentage,#continued-percentage{position:absolute;left:50%;width:50%;height:10px}
+#static-position{position:absolute;width:10px;height:10px}
 </style>`;
-document.body.innerHTML = `<span id=parent><div id=block><div id=absolute></div></div></span>`;
+document.body.innerHTML = `<span id=parent><div id=block><div id=absolute></div></div></span>
+<div id=fixture><i id=prefix></i><span id=split-parent><i id=before></i><div id=split-block>
+<div id=percentage></div><div id=static-position></div></div><i id=after></i>
+<div id=continued-percentage></div></span></div>`;
 'installed'
 "#,
         )?;
         page_vm.vm_mut().sync_live_document_style_sources();
+        let viewport = moli_layout::PaintViewport::new(200, 100, 1.0);
         page_vm
             .vm_mut()
-            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(200, 100, 1.0))?
+            .screenshot_layout_snapshot(viewport)?
             .expect("block-in-inline fixture must retain a layout root");
 
         assert_eq!(
@@ -444,6 +457,44 @@ document.getElementById('absolute').offsetParent === document.getElementById('pa
             )?,
             "true|true",
             "formatting promotion must preserve LayoutObject ancestry for CSSOM",
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                r#"
+globalThis.splitInlineGeometry = () => {
+    const fixture = document.getElementById('fixture');
+    const parent = document.getElementById('split-parent');
+    const block = document.getElementById('split-block');
+    const positioned = document.getElementById('static-position');
+    const percentageGeometry = id => {
+        const node = document.getElementById(id);
+        const box = node.getBoundingClientRect();
+        return [node.offsetParent === parent, box.x - fixture.getBoundingClientRect().x, box.width];
+    };
+    return JSON.stringify([
+        percentageGeometry('percentage'),
+        percentageGeometry('continued-percentage'),
+        positioned.offsetParent === parent,
+        positioned.getBoundingClientRect().x - block.getBoundingClientRect().x,
+    ]);
+};
+splitInlineGeometry()
+"#,
+            )?,
+            "[[true,45,35],[true,45,35],true,4]",
+            "the continuations supply percentage sizing while the block supplies the static position",
+        );
+        page_vm
+            .vm_mut()
+            .eval("document.getElementById('after').style.width = '100px'")?;
+        page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(viewport)?
+            .expect("block-in-inline fixture must publish the updated layout");
+        assert_eq!(
+            page_vm.vm_mut().eval("splitInlineGeometry()")?,
+            "[[true,55,45],[true,55,45],true,4]",
+            "changing the trailing run must update the containing block",
         );
         Ok::<_, anyhow::Error>(())
     })

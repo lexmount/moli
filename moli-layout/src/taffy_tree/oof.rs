@@ -18,6 +18,14 @@ use crate::{
 
 use super::PositionedStaticSource;
 
+/// The first and last flow-relative edges in the producing IFC's coordinates.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InlineContainingEdges {
+    start: Point<f32>,
+    end: Point<f32>,
+    has_extent: bool,
+}
+
 impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
     pub(super) fn complete_oof_layout(
         &mut self,
@@ -71,44 +79,42 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         taffy::compute_oof_layout(self, node, output);
     }
 
-    pub(super) fn record_inline_containing_areas(
+    pub(super) fn record_inline_containing_edges(
         &mut self,
         owner: LayoutBoxId,
         fragments: &InlineFragments,
         content_offset: Point<f32>,
         containing_width: Option<f32>,
     ) {
-        let Some(tree) = self.numeric_tree.as_ref() else {
+        let Some(containing_fragments) = self
+            .numeric_tree
+            .as_ref()
+            .and_then(|tree| tree.inline_containing_fragments.get(&owner))
+        else {
             return;
         };
-        if tree.inline_containing_blocks.is_empty() || !tree.adapter_oof_owners.contains(&owner) {
-            return;
-        }
         let owner_style = &self.boxes[owner].style;
         let mode = owner_style.writing_mode();
         let direction = owner_style.numeric().direction();
         let reverse_x = mode.is_axis_flow_reversed(AbsoluteAxis::Horizontal, direction);
         let reverse_y = mode.is_axis_flow_reversed(AbsoluteAxis::Vertical, direction);
         let origin = LayoutPoint::new(content_offset.x, content_offset.y);
-        for &child in &self.boxes[owner].layout_children {
-            if let Some(cb) = self.boxes[child].positioned_containing_block
-                && tree.inline_containing_blocks.contains(&cb)
-            {
-                // An empty inline can establish a zero-area containing block.
-                self.inline_containing_areas.insert(
-                    cb,
-                    OofPositioningArea {
-                        offset: content_offset,
-                        size: Size::ZERO,
-                    },
-                );
-            }
+        for &fragment in containing_fragments {
+            // An empty inline can establish a zero-area containing block.
+            self.inline_containing_edges.insert(
+                fragment,
+                InlineContainingEdges {
+                    start: content_offset,
+                    end: content_offset,
+                    has_extent: false,
+                },
+            );
         }
         // Fragments are grouped by inline box, in line order. The first
         // fragment supplies the logical start and the last supplies the end.
         for group in fragments.boxes.chunk_by(|a, b| a.box_id == b.box_id) {
             let first = &group[0];
-            if !tree.inline_containing_blocks.contains(&first.box_id) {
+            if !containing_fragments.contains(&first.box_id) {
                 continue;
             }
             let style = &self.boxes[first.box_id].style;
@@ -121,15 +127,6 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             // Opposite inline directions use the same flow-relative corner
             // selection but leave inline borders outside the edge adjustment.
             let same_direction = style.numeric().direction() == direction;
-            let along_axis = |start: f32, start_size: f32, end: f32, end_size: f32, reverse| {
-                if reverse {
-                    let start_edge = start + start_size;
-                    let extent = (start_edge - end).max(0.0);
-                    (start_edge - extent, extent)
-                } else {
-                    (start, (end + end_size - start).max(0.0))
-                }
-            };
             let horizontal = if same_direction || !mode.is_horizontal() {
                 (start.padding, end.padding)
             } else {
@@ -140,28 +137,76 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             } else {
                 (start.border, end.border)
             };
-            let (x, width) = along_axis(
-                horizontal.0.x,
-                horizontal.0.width,
-                horizontal.1.x,
-                horizontal.1.width,
-                reverse_x,
-            );
-            let (y, height) = along_axis(
-                vertical.0.y,
-                vertical.0.height,
-                vertical.1.y,
-                vertical.1.height,
-                reverse_y,
-            );
-            self.inline_containing_areas.insert(
+            let edge = |offset, extent, far| if far { offset + extent } else { offset };
+            self.inline_containing_edges.insert(
                 first.box_id,
-                OofPositioningArea {
-                    offset: Point { x, y },
-                    size: Size { width, height },
+                InlineContainingEdges {
+                    start: Point {
+                        x: edge(horizontal.0.x, horizontal.0.width, reverse_x),
+                        y: edge(vertical.0.y, vertical.0.height, reverse_y),
+                    },
+                    end: Point {
+                        x: edge(horizontal.1.x, horizontal.1.width, !reverse_x),
+                        y: edge(vertical.1.y, vertical.1.height, !reverse_y),
+                    },
+                    has_extent: group
+                        .iter()
+                        .any(|fragment| fragment.rect.width != 0.0 || fragment.rect.height != 0.0)
+                        || start.border.width != 0.0
+                        || start.border.height != 0.0
+                        || end.border.width != 0.0
+                        || end.border.height != 0.0,
                 },
             );
         }
+    }
+
+    fn inline_containing_area(
+        &self,
+        owner: NodeId,
+        cb: LayoutBoxId,
+        pending: &[OofCandidate],
+    ) -> Result<OofPositioningArea, NodeId> {
+        let producer = self.boxes[cb]
+            .inline_context_owner
+            .expect("flattened inline containing block has an IFC");
+        let origin = self.origin_for_oof(owner, producer, pending)?;
+        let first = self.inline_containing_edges[&cb];
+        let start = origin + first.start;
+        let end = if let Some(last) = self
+            .numeric_tree
+            .as_ref()
+            .and_then(|tree| tree.split_inline_continuations.get(&cb))
+            .and_then(|fragments| {
+                fragments.iter().rev().find_map(|&id| {
+                    let edges = self.inline_containing_edges.get(&id)?;
+                    edges.has_extent.then_some((id, edges.end))
+                })
+            }) {
+            let tail_producer = self.boxes[last.0]
+                .inline_context_owner
+                .expect("inline continuation has an IFC");
+            self.origin_for_oof(owner, tail_producer, pending)? + last.1
+        } else {
+            origin + first.end
+        };
+        let style = &self.boxes[producer].style;
+        let mode = style.writing_mode();
+        let direction = style.numeric().direction();
+        let axis = |axis, start: f32, end: f32| {
+            if mode.is_axis_flow_reversed(axis, direction) {
+                let extent = (start - end).max(0.0);
+                (start - extent, extent)
+            } else {
+                (start, (end - start).max(0.0))
+            }
+        };
+        let (x, width) = axis(AbsoluteAxis::Horizontal, start.x, end.x);
+        let (y, height) = axis(AbsoluteAxis::Vertical, start.y, end.y);
+        Ok(OofPositioningArea {
+            offset: Point { x, y },
+            size: Size { width, height },
+        })
     }
 
     pub(super) fn resolve_positioned_input(
@@ -177,10 +222,8 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             && self.boxes[cb].inline_flattened
         {
             let cb_box = &self.boxes[cb];
-            // A flattened containing block belongs to the IFC that emitted its padding edges.
-            let area = self.inline_containing_areas[&cb];
             containing_block = OofContainingBlock {
-                area,
+                area: self.inline_containing_area(owner, cb, pending)?,
                 direction: cb_box.style.numeric().direction(),
                 writing_mode: cb_box.style.writing_mode(),
                 overflow: cb_box.style.numeric().overflow(),
