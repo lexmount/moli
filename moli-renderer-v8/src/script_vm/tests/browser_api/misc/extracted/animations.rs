@@ -540,3 +540,28 @@ fn css_animation_interfaces_have_realm_local_constructors_and_exposure() {
 "#).unwrap(), "passed", "{url}");
     }
 }
+
+#[test]
+fn animation_constructor_validates_native_effects_and_timelines() {
+    let mut vm = new_storage_test_vm("https://animation-arguments.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const rejects = callback => {
+        try { callback(); return false; } catch (error) { return error instanceof TypeError; }
+    };
+    const effect = new KeyframeEffect(document.createElement('div'), []);
+    return [
+        rejects(() => new Animation({})),
+        rejects(() => new Animation(effect, {})),
+        new Animation(effect).timeline === document.timeline,
+        new Animation(effect, null).timeline === null,
+        new Animation(effect, document.timeline).effect === effect,
+    ].every(Boolean);
+})()
+"#,
+        )
+        .expect("Animation argument validation should evaluate");
+    assert_eq!(result, "true");
+}

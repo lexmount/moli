@@ -89,6 +89,34 @@ pub(super) fn animation_constructor_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if args.is_construct_call() {
+        for (index, options) in [
+            webidl::InterfaceOptions {
+                name: web_api_interfaces::AnimationEffect::NAME,
+                brand_check: web_api_interfaces::AnimationEffect::is_instance,
+            },
+            webidl::InterfaceOptions {
+                name: web_api_interfaces::AnimationTimeline::NAME,
+                brand_check: web_api_interfaces::AnimationTimeline::is_instance,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value = args.get(index as i32);
+            if !value.is_null_or_undefined()
+                && let Err(error) = webidl::convert_with_options::<webidl::InterfaceObject>(
+                    scope,
+                    value,
+                    webidl::Context::argument("Animation", index + 1),
+                    &options,
+                )
+            {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    }
     let default_timeline = if args.is_construct_call() && args.get(1).is_undefined() {
         timeline::current_document_timeline(scope)
     } else {
