@@ -568,7 +568,14 @@ fn css_style_declaration_serializes_font_variant_longhands() {
   target.style.font = 'menu';
   const fontReset = read();
 
-  eq('inline-basic', [normal, none, caps, mixedCssWide, fontReset].join('|'), 'normal,normal,normal,normal,normal,normal,normal,normal|none,none,normal,normal,normal,normal,normal,normal|small-caps,normal,small-caps,normal,normal,normal,normal,normal|,initial,normal,normal,normal,normal,normal,normal|normal,,,,,,,');
+  eq('inline-basic', [normal, none, caps, mixedCssWide, fontReset].join('|'), 'normal,normal,normal,normal,normal,normal,normal,normal|none,none,normal,normal,normal,normal,normal,normal|small-caps,normal,small-caps,normal,normal,normal,normal,normal|,initial,normal,normal,normal,normal,normal,normal|,,,,,,,');
+  eq('system-font', target.style.font, 'menu');
+  target.style.fontVariantNumeric = 'tabular-nums';
+  eq('system-variant-numeric', target.style.fontVariant, 'tabular-nums');
+  target.style.fontVariantLigatures = 'none';
+  eq('system-variant-conflicting-ligatures', target.style.fontVariant, '');
+  target.style.fontVariant = 'small-caps historical-forms';
+  eq('system-variant-explicit', target.style.fontVariant, 'small-caps historical-forms');
 
   function exercisePdbStyle(style, label, textOwner) {
     style.setProperty('font-variant', 'normal', 'important');
