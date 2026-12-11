@@ -23,7 +23,7 @@ use crate::{
     },
     staging::{
         WritableStaging, cleanup_staging_directory, prepare_staging_directory,
-        recover_staging_root, sync_directory,
+        recover_staging_root, sync_directory, sync_file_contents,
     },
     sync_backing::{
         SyncBacking, cleanup_sync_directory, prepare_sync_directory, read_sync_recovery_markers,
@@ -1767,8 +1767,7 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> OpfsResult<()> {
         .map_err(|source| OpfsError::io("create file", path, source))?;
     file.write_all(bytes)
         .map_err(|source| OpfsError::io("write file", path, source))?;
-    file.sync_all()
-        .map_err(|source| OpfsError::io("sync file", path, source))?;
+    sync_file_contents(&file).map_err(|source| OpfsError::io("sync file", path, source))?;
     if let Some(parent) = path.parent() {
         sync_directory(parent)?;
     }

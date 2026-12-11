@@ -153,8 +153,7 @@ impl DiskWritableStaging {
 
     pub(crate) fn promote(mut self, destination: &Path) -> OpfsResult<()> {
         let source = self.path_for_error().to_path_buf();
-        self.file_mut()?
-            .sync_all()
+        sync_file_contents(self.file_mut()?)
             .map_err(|error| OpfsError::io("sync writable staging file", &source, error))?;
         #[cfg(test)]
         crate::fault_injection::crash_if_armed(
@@ -325,9 +324,30 @@ pub(crate) fn sync_directory(path: &Path) -> OpfsResult<()> {
         .map_err(|source| OpfsError::io("sync backend directory", path, source))
 }
 
+/// Chromium syncs files with a plain `fsync`. Rust's `sync_all` and
+/// `sync_data` also force a drive cache flush on macOS, which is about 200x
+/// slower; scripts observe that through sync access handle latency.
+pub(crate) fn sync_file_contents(file: &File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: the descriptor stays open for the borrow.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        file.sync_all()
+    }
+}
+
 #[cfg(not(windows))]
 fn sync_directory_handle(path: &Path) -> std::io::Result<()> {
-    File::open(path)?.sync_all()
+    sync_file_contents(&File::open(path)?)
 }
 
 #[cfg(windows)]
@@ -337,11 +357,12 @@ fn sync_directory_handle(path: &Path) -> std::io::Result<()> {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
 
-    OpenOptions::new()
-        .access_mode(GENERIC_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?
-        .sync_all()
+    sync_file_contents(
+        &OpenOptions::new()
+            .access_mode(GENERIC_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?,
+    )
 }
 
 fn staging_path(bucket_dir: &Path, owner_id: u64) -> PathBuf {
