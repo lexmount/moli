@@ -274,7 +274,7 @@ fn relative_inset_uses_a_definite_aspect_ratio_height() -> Result<()> {
 }
 
 #[test]
-fn quirks_percentage_height_stops_at_an_auto_height_table_cell_child() -> Result<()> {
+fn quirks_table_cell_percentage_height_follows_the_child_layout_path() -> Result<()> {
     let geometry = realtime_layout_geometry(
         r#"<style>
           html, body { margin: 0; font: 0/0 sans-serif }
@@ -282,21 +282,25 @@ fn quirks_percentage_height_stops_at_an_auto_height_table_cell_child() -> Result
           td { height: 100px; padding: 0; vertical-align: top }
           .probe { height: 50% }
           .content { height: 20px }
+          .atomic { display: inline-block; width: 40px; vertical-align: top }
+          .float { float: left; width: 40px }
         </style><table><tr>
           <td><div><div class="probe"><div class="content"></div></div></div></td>
           <td><div style="height:60px"><div class="probe"><div class="content"></div></div></div></td>
           <td><div class="probe"><div class="content"></div></div></td>
           <td><div><span class="probe" style="display:inline-block;vertical-align:top"><div class="content"></div></span></div></td>
+          <td><div class="atomic"><div class="probe"><div class="content"></div></div></div></td>
+          <td><div class="float"><div class="probe"><div class="content"></div></div></div><div style="width:40px;height:10px"></div></td>
         </tr></table>"#,
         r#"[document.compatMode, ...Array.from(document.querySelectorAll('.probe'),
             probe => probe.getBoundingClientRect().height)]"#,
     )?;
-    assert_eq!(geometry, json!(["BackCompat", 20, 30, 50, 20]));
+    assert_eq!(geometry, json!(["BackCompat", 20, 30, 50, 20, 50, 50]));
     Ok(())
 }
 
 #[test]
-fn table_positioned_auto_width_uses_the_block_and_inline_static_positions() -> Result<()> {
+fn table_positioned_auto_width_uses_block_inline_and_flex_static_positions() -> Result<()> {
     let geometry = realtime_layout_geometry(
         r#"<!doctype html><style>
           html, body { margin: 0 }
@@ -308,12 +312,19 @@ fn table_positioned_auto_width_uses_the_block_and_inline_static_positions() -> R
           .absolute i { width: 50px }
           #wrapper { display: flow-root; width: 120px; margin-left: 80px }
           #prior { height: 10px }
+          .flex { display: flex; width: 120px; height: 10px; margin-left: 80px;
+                  justify-content: flex-start; align-items: flex-start }
+          .reverse { flex-direction: column; flex-wrap: wrap-reverse }
         </style>
         <div class="table"><div class="cell"><span id="prefix"></span><span id="inline" class="absolute"><i></i><i></i><i></i><i></i><i></i></span></div></div>
-        <div class="table"><div class="cell"><div id="wrapper"><div id="prior"></div><div id="block" class="absolute"><i></i><i></i><i></i><i></i><i></i></div></div></div></div>"#,
+        <div class="table"><div class="cell"><div id="wrapper"><div id="prior"></div><div id="block" class="absolute"><i></i><i></i><i></i><i></i><i></i></div></div></div></div>
+        <div class="table"><div class="cell"><div class="flex"><div id="flex" class="absolute"><i></i><i></i><i></i><i></i><i></i></div></div></div></div>
+        <div class="table"><div class="cell"><div class="flex" style="justify-content:center;align-items:safe center"><div id="centered" class="absolute"><i></i><i></i><i></i><i></i><i></i></div></div></div></div>
+        <div class="table"><div class="cell"><div class="flex reverse" style="align-items:start"><div id="logical-start" class="absolute"><i></i><i></i><i></i><i></i><i></i></div></div></div></div>
+        <div class="table"><div class="cell"><div class="flex reverse"><div id="flex-start" class="absolute"><i></i><i></i><i></i><i></i><i></i></div></div></div></div>"#,
         r#"(() => {
             function measure() {
-                return ['inline', 'block'].map(id => {
+                return ['inline', 'block', 'flex', 'centered', 'logical-start', 'flex-start'].map(id => {
                     const box = document.getElementById(id), rect = box.getBoundingClientRect();
                     const table = box.closest('.table').getBoundingClientRect();
                     return [rect.left - table.left, rect.top - table.top, rect.width, rect.height,
@@ -322,9 +333,10 @@ fn table_positioned_auto_width_uses_the_block_and_inline_static_positions() -> R
             }
             const initial = measure();
             document.getElementById('prefix').style.width = '40px';
-            const wrapper = document.getElementById('wrapper');
-            wrapper.style.marginLeft = '40px';
-            wrapper.style.width = '160px';
+            for (const wrapper of document.querySelectorAll('#wrapper, .flex')) {
+                wrapper.style.marginLeft = '40px';
+                wrapper.style.width = '160px';
+            }
             return [initial, measure()];
         })()"#,
     )?;
@@ -333,11 +345,19 @@ fn table_positioned_auto_width_uses_the_block_and_inline_static_positions() -> R
         json!([
             [
                 [80, 0, 120, 30, [0, 0, 10, 10, 20]],
-                [80, 10, 120, 30, [0, 0, 10, 10, 20]]
+                [80, 10, 120, 30, [0, 0, 10, 10, 20]],
+                [80, 0, 120, 30, [0, 0, 10, 10, 20]],
+                [80, -10, 120, 30, [0, 0, 10, 10, 20]],
+                [80, 0, 120, 30, [0, 0, 10, 10, 20]],
+                [0, 0, 200, 20, [0, 0, 0, 0, 10]]
             ],
             [
                 [40, 0, 160, 20, [0, 0, 0, 10, 10]],
-                [40, 10, 160, 20, [0, 0, 0, 10, 10]]
+                [40, 10, 160, 20, [0, 0, 0, 10, 10]],
+                [40, 0, 160, 20, [0, 0, 0, 10, 10]],
+                [40, -5, 160, 20, [0, 0, 0, 10, 10]],
+                [40, 0, 160, 20, [0, 0, 0, 10, 10]],
+                [0, 0, 200, 20, [0, 0, 0, 0, 10]]
             ]
         ]),
     );

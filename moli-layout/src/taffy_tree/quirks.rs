@@ -23,16 +23,22 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         let id = LayoutBoxId::from_taffy(node_id);
         let layout_box = &self.boxes[id];
         let style = self.get_core_container_style(node_id);
-        if !layout_box.style.uses_horizontal_writing_mode()
-            || !style.size().height.is_auto()
-            || style.position().is_out_of_flow()
-            || layout_box.is_replaced()
-            || layout_box.parent.is_some_and(|parent| {
+        // A cell's in-flow block children keep the table-cell constraint.
+        // Atomic inline and float layout carry the cell's percentage basis
+        // into their own formatting contexts.
+        let is_table_cell_block_child = layout_box.inline_context_owner.is_none()
+            && !layout_box.style.is_floated()
+            && layout_box.parent.is_some_and(|parent| {
                 matches!(
                     self.boxes[parent].kind,
                     LayoutBoxKind::TableCell | LayoutBoxKind::AnonymousTableCell
                 )
-            })
+            });
+        if !layout_box.style.uses_horizontal_writing_mode()
+            || !style.size().height.is_auto()
+            || style.position().is_out_of_flow()
+            || layout_box.is_replaced()
+            || is_table_cell_block_child
             || !matches!(
                 layout_box.style.display(),
                 LayoutDisplay::Block

@@ -56,7 +56,7 @@ pub(crate) struct NumericTree {
     positioned_static_sources: Arc<[PositionedStaticSource]>,
     static_position_dependents: HashSet<LayoutBoxId>,
     static_placeholder_count: usize,
-    table_static_placeholders: HashMap<LayoutBoxId, LayoutBoxId>,
+    table_static_sources: HashMap<LayoutBoxId, usize>,
     table_roots: Vec<LayoutBoxId>,
     has_frames: bool,
     pub(crate) overflow: Option<Box<crate::overflow::OverflowProjection>>,
@@ -225,18 +225,15 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
     world.fixed_viewport_layout = None;
     let (positioned_static_sources, table_roots) =
         prepare_layout_tree(world, separate_fixed_viewport);
-    let table_static_placeholders = positioned_static_sources
+    let table_static_sources = positioned_static_sources
         .iter()
-        .filter_map(|source| match *source {
-            PositionedStaticSource::BlockPlaceholder {
-                child, placeholder, ..
-            } if world.boxes[child]
+        .enumerate()
+        .filter_map(|(index, source)| {
+            let (child, _) = source.child_and_container();
+            world.boxes[child]
                 .positioned_containing_block
-                .is_some_and(|id| is_table_root(world.boxes[id].kind)) =>
-            {
-                Some((child, placeholder))
-            }
-            _ => None,
+                .filter(|&id| is_table_root(world.boxes[id].kind))
+                .map(|_| (child, index))
         })
         .collect();
     validate_numeric_depth(world)?;
@@ -259,7 +256,7 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
         positioned_static_sources: positioned_static_sources.into(),
         static_position_dependents,
         static_placeholder_count,
-        table_static_placeholders,
+        table_static_sources,
         table_roots,
         has_frames: world.boxes.values().any(|item| {
             item.element_semantics()
@@ -987,6 +984,35 @@ enum PositionedStaticSource {
     },
 }
 
+impl PositionedStaticSource {
+    fn child_and_container(self) -> (LayoutBoxId, LayoutBoxId) {
+        match self {
+            Self::BlockPlaceholder {
+                child, container, ..
+            }
+            | Self::FlexContainer { child, container } => (child, container),
+        }
+    }
+
+    fn position<N: Copy + Debug + Eq + Hash>(
+        self,
+        world: &LayoutWorld<N>,
+        container_origin: Point<f32>,
+        child_margin_box: Option<Size<f32>>,
+    ) -> PhysicalStaticPosition {
+        match self {
+            Self::BlockPlaceholder {
+                placeholder,
+                container,
+                ..
+            } => block_static_position(world, placeholder, container, container_origin),
+            Self::FlexContainer { child, container } => {
+                flex_static_position(world, child, container, container_origin, child_margin_box)
+            }
+        }
+    }
+}
+
 /// Resolves static-position contributions after the normal-flow formatting
 /// parents have their final numeric geometry. The real positioned box remains
 /// attached to its CSS containing block throughout numeric layout.
@@ -1006,32 +1032,20 @@ where
             .as_ref()
             .expect("prepared numeric tree")
             .positioned_static_sources[index];
-        let (child, static_global) = match source {
-            PositionedStaticSource::BlockPlaceholder {
-                child,
-                placeholder,
-                container,
-            } => {
-                if let Some(table) = world.boxes[child].positioned_containing_block
-                    && is_table_root(world.boxes[table].kind)
-                    && table_flow_origin(world, table, container).is_some()
-                {
-                    continue;
-                }
-                (
-                    child,
-                    block_static_position(
-                        world,
-                        placeholder,
-                        container,
-                        unrounded_global_origin(world, container),
-                    ),
-                )
-            }
-            PositionedStaticSource::FlexContainer { child, container } => {
-                (child, flex_static_position(world, child, container))
-            }
-        };
+        let (child, container) = source.child_and_container();
+        let child_box = &world.boxes[child];
+        if let Some(table) = child_box.positioned_containing_block
+            && is_table_root(world.boxes[table].kind)
+            && table_flow_origin(world, table, container).is_some()
+        {
+            continue;
+        }
+        let child_layout = child_box.unrounded_layout;
+        let static_global = source.position(
+            world,
+            unrounded_global_origin(world, container),
+            Some(child_layout.size + child_layout.margin.sum_axes()),
+        );
         let area = positioned_containing_area(world, child, viewport);
         let inputs = StaticPositionInputs {
             area_origin: area.origin,
@@ -1124,14 +1138,12 @@ where
             position.inline_level,
         ));
     }
-    let &placeholder = world
-        .numeric_tree
-        .as_ref()?
-        .table_static_placeholders
-        .get(&child)?;
-    let container = world.boxes[placeholder].layout_parent?;
+    let tree = world.numeric_tree.as_ref()?;
+    let source = tree.positioned_static_sources[*tree.table_static_sources.get(&child)?];
+    let (_, container) = source.child_and_container();
     let origin = table_flow_origin(world, table, container)?;
-    Some(block_static_position(world, placeholder, container, origin))
+    // The table sizes the child against the anchor from its formatting parent.
+    Some(source.position(world, origin, None))
 }
 
 fn inline_static_position(
@@ -1154,6 +1166,8 @@ fn flex_static_position<N>(
     world: &LayoutWorld<N>,
     child: LayoutBoxId,
     container: LayoutBoxId,
+    container_origin: Point<f32>,
+    child_margin_box: Option<Size<f32>>,
 ) -> PhysicalStaticPosition
 where
     N: Copy + Debug + Eq + Hash,
@@ -1161,7 +1175,6 @@ where
     let container_box = &world.boxes[container];
     let child_box = &world.boxes[child];
     let container_layout = container_box.unrounded_layout;
-    let container_origin = unrounded_global_origin(world, container);
     let content_origin = Point {
         x: container_origin.x + container_layout.border.left + container_layout.padding.left,
         y: container_origin.y + container_layout.border.top + container_layout.padding.top,
@@ -1195,13 +1208,9 @@ where
     } else {
         container_writing_mode.block_axis()
     };
-    let child_layout = child_box.unrounded_layout;
-    let child_cross_margin_size = match physical_cross_axis {
-        AbsoluteAxis::Horizontal => child_layout.margin.left + child_layout.margin.right,
-        AbsoluteAxis::Vertical => child_layout.margin.top + child_layout.margin.bottom,
-    };
-    let cross_overflows = child_layout.size.get_abs(physical_cross_axis) + child_cross_margin_size
-        > content_size.get_abs(physical_cross_axis);
+    let cross_overflows = child_margin_box.is_some_and(|margin_box| {
+        margin_box.get_abs(physical_cross_axis) > content_size.get_abs(physical_cross_axis)
+    });
     let main_edge = flex_main_axis_static_edge(
         Some(container_box.style.numeric().justify_content()),
         is_reverse,
