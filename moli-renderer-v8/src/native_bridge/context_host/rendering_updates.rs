@@ -150,6 +150,29 @@ impl PageScriptHost {
         );
     }
 
+    pub(super) fn rebind_pending_fullscreen_errors(
+        &mut self,
+        retired: WindowDocumentOwner,
+        current: WindowDocumentOwner,
+    ) {
+        let kind = RendererPageRenderingUpdateTaskKind::FullscreenEvents;
+        let pending = self.rendering_updates.entries().find_map(|(key, pending)| {
+            let target = pending.target();
+            (target.owner() == retired && pending.kind() == kind)
+                .then_some((key, target.dispatch_scope()))
+        });
+        if let Some((key, dispatch_scope)) = pending
+            && let Some(pending) = self.rendering_updates.remove(key)
+        {
+            // The old source ticket still names the retired owner and key.
+            self.queue_rendering_update(
+                WindowDocumentTaskTarget::new(current, dispatch_scope),
+                kind,
+                pending.into_payload(),
+            );
+        }
+    }
+
     /// Capture each current Document before changing the native environment.
     /// Repeated updates keep the first viewport/activity baseline; media lists
     /// already retain their own last reported match.
@@ -418,12 +441,16 @@ impl PageScriptHost {
         let document = resolved.document_handle;
         let mut dispatched = false;
         for element in elements {
-            if !self.window_document_owner_is_current_for_dispatch_scope(
-                owner.owner(),
-                dispatch_scope,
-            ) || crate::v8_execution_watchdog::V8ExecutionWatchdog::callback_dispatch_has_timed_out(
-                scope,
-            ) || scope.is_execution_terminating()
+            // document.open() changes the task owner while keeping the Window and Document.
+            let same_window = self
+                .current_window_document_task_target_for_dispatch_scope(dispatch_scope)
+                .is_some_and(|target| owner.owner().same_window(target.owner()));
+            if !same_window
+                || self.window_document_handle_for_dispatch_scope(dispatch_scope) != Some(document)
+                || crate::v8_execution_watchdog::V8ExecutionWatchdog::callback_dispatch_has_timed_out(
+                    scope,
+                )
+                || scope.is_execution_terminating()
             {
                 break;
             }

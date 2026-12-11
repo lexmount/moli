@@ -20,7 +20,7 @@ impl RealtimeEventPayload {
     fn follows_document_open(self) -> bool {
         matches!(
             self,
-            Self::DocumentScroll { .. } | Self::ElementScroll { .. }
+            Self::DocumentScroll { .. } | Self::ElementScroll { .. } | Self::FullscreenError(_)
         )
     }
 }
@@ -317,9 +317,7 @@ impl PageScriptHost {
             .extract_if(.., |event| event.target.owner() == retired)
             .collect();
         for mut event in retired_events {
-            // document.open preserves the Web Document's pending scroll
-            // events. Parser completion and compatibility animation scans
-            // belong to the retired content and must not be transferred.
+            // These events belong to the Web Document preserved by document.open().
             if event.payload.follows_document_open() {
                 event.target =
                     WindowDocumentTaskTarget::new(current, event.target.dispatch_scope());

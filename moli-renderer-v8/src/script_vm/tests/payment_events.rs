@@ -157,3 +157,29 @@ fn payment_request_validates_duplicate_methods_and_modifier_details() {
         r#"["RangeError","RangeError","TypeError","TypeError","RangeError","TypeError","TypeError",true,"payment"]"#
     );
 }
+
+#[test]
+fn payment_request_reads_base_details_before_own_members() {
+    let mut vm = new_storage_test_vm("https://payment-request.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+        (() => {
+            const reads = [];
+            const request = new PaymentRequest([{supportedMethods: 'test-pay'}], {
+                get displayItems() { reads.push('displayItems'); return []; },
+                get id() { reads.push('id'); return 'payment'; },
+                get modifiers() { reads.push('modifiers'); return []; },
+                get total() {
+                    reads.push('total');
+                    return {label: 'Total', amount: {currency: 'USD', value: '1.00'}};
+                },
+            });
+            return JSON.stringify([reads, request.id]);
+        })()
+        "#,
+        )
+        .unwrap(),
+        r#"[["displayItems","modifiers","id","total"],"payment"]"#
+    );
+}
