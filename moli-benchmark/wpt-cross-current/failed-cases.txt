@@ -56,7 +56,6 @@ css/css-color/parsing/color-computed-hsl.html
 css/css-color/parsing/color-invalid-color-mix-function.html
 css/css-color/parsing/color-valid-contrast-color-function.html
 css/css-conditional/container-queries/container-computed.html
-css/css-conditional/container-queries/container-ident-function.html
 css/css-conditional/container-queries/container-inner-at-rules.html
 css/css-conditional/container-queries/container-longhand-animation-type.html
 css/css-conditional/container-queries/container-parsing.html
@@ -1902,7 +1901,6 @@ css/css-values/clamp-length-computed.html
 css/css-values/getComputedStyle-border-radius-001.html
 css/css-values/getComputedStyle-border-radius-003.html
 css/css-values/getComputedStyle-calc-mixed-units-003.html
-css/css-values/ident-function-computed.html
 css/css-values/ident-function-parsing.html
 css/css-values/if-conditionals.html
 css/css-values/if-cycle.html
@@ -1945,6 +1943,7 @@ css/css-values/viewport-units-css2-001.html
 css/css-values/viewport-units-keyframes.html
 css/css-values/viewport-units-scrollbars-compute.html
 css/css-values/viewport-units-scrollbars-root-properties-001.html
+css/css-variables/var-ident-function.html
 css/css-variables/variable-animation-guaranteed-invalid.html
 css/css-variables/variable-cycles.html
 css/css-variables/variable-definition-border-shorthand-serialize.html
