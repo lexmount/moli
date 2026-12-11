@@ -1391,6 +1391,134 @@ fn ident_substitution_resolves_font_relative_arguments() {
 }
 
 #[test]
+fn inline_css_conditions_substitute_the_selected_branch() {
+    let mut vm = new_storage_test_vm("https://inline-css-conditions.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const target = document.createElement('div');
+  root.appendChild(target);
+  target.style.cssText = [
+    '--mode: roomy',
+    '--size: if(style(--mode: roomy): 20px; else: var(--size))',
+    '--guarded: if(style(--guarded): unexpected; else: selected)',
+    '--empty: if(style(--mode: missing): unexpected)',
+    'font-size: var(--size, 12px)',
+    'container-name: if(supports(color: green) and style(--mode: roomy): wide; else: narrow)'
+  ].join(';');
+
+  const before = getComputedStyle(target);
+  const initial = [before.fontSize, before.containerName, before.getPropertyValue('--guarded'),
+    before.getPropertyValue('--empty') === ' '];
+  target.style.setProperty('--mode', 'compact');
+  const after = getComputedStyle(target);
+  const updated = [after.fontSize, after.containerName];
+  target.remove();
+  return [...initial, ...updated].join('|');
+})()
+"#,
+        )
+        .expect("inline CSS conditions should follow changes to tested custom properties");
+
+    assert_eq!(result, "20px|wide||true|12px|narrow");
+}
+
+#[test]
+fn computed_inline_style_queries_use_local_initial_values_and_detect_cycles() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-style-query-scope.test/",
+        r#"<!doctype html>
+        <style>
+          @property --global { syntax: '<length>'; inherits: false; initial-value: 5px; }
+          @function --describe(--input <length>: 12px) {
+            result: if(style(--input: initial): same; else: different);
+          }
+          @function --changed(--input <length>: 12px) {
+            --input: 16px;
+            result: if(style(--input: initial): same; else: different);
+          }
+          @function --cyclic() {
+            --local: if(style(--local): wrong; else: wrong);
+            result: var(--local, fallback);
+          }
+          #target {
+            --default: --describe();
+            --provided: --describe(8px);
+            --overridden: --changed();
+            --outside: if(style(--global: initial): same; else: different);
+            --function-cycle: --cyclic();
+            --outer-cycle: if(style(--outer-cycle): wrong; else: wrong);
+            --outer-result: var(--outer-cycle, fallback);
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = getComputedStyle(document.getElementById('target'));
+  return ['--default', '--provided', '--overridden', '--outside', '--function-cycle', '--outer-result']
+    .map(name => style.getPropertyValue(name).trim())
+    .join('|');
+})()
+"#,
+        )
+        .expect("inline style queries should resolve in the active scope");
+
+    assert_eq!(result, "same|same|different|same|fallback|fallback");
+}
+
+#[test]
+fn inline_style_conditions_keep_evaluating_after_an_invalid_operand() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-style-condition-values.test/",
+        r#"<!doctype html>
+        <style>
+          @function --compare(--input <number>) {
+            --local-cycle: var(--local-cycle);
+            result: if(style(not (--input: var(--local-cycle))): yes; else: no);
+          }
+          #target {
+            --value: 11;
+            --same: 11;
+            --cycle: var(--cycle);
+            --condition: style(--value: 11);
+            --independent: if(style(not (--value: var(--cycle))): yes; else: no);
+            --positive: if(style(--value: var(--missing)): yes; else: no);
+            --absent: if(style(not (--missing: var(--missing))): yes; else: no);
+            --range: if(style(not (--value > var(--missing))): yes; else: no);
+            --or: if(style((--value: var(--missing)) or (--value: var(--same))): yes; else: no);
+            --supports: if(style(--value: var(--missing)) or supports(display: block): yes; else: no);
+            --generated: if(var(--condition): yes; else: no);
+            --unresolved-condition: if(style(--value: var(--missing)) or var(--missing) or style(--value: 11): yes; else: no);
+            --unknown: if(style(not (unknown: anything)): yes; else: no);
+            --local: --compare(11);
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = getComputedStyle(document.getElementById('target'));
+  return ['independent', 'positive', 'absent', 'range', 'or', 'supports',
+    'generated', 'unresolved-condition', 'unknown', 'local']
+    .map(name => style.getPropertyValue('--' + name).trim())
+    .join('|');
+})()
+"#,
+        )
+        .expect("inline style conditions should resolve each comparison");
+    assert_eq!(result, "yes|no|yes|yes|yes|yes|yes|no|no|yes");
+}
+
+#[test]
 fn registered_color_resolves_tree_counting_math() {
     let mut vm = new_storage_test_vm("https://registered-color-tree-counting.test/");
 
