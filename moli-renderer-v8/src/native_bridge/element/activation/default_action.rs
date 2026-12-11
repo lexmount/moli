@@ -31,7 +31,7 @@ use crate::{
 use super::super::super::PageScriptHost;
 use super::super::details_dialog::run_dialog_command_steps;
 use super::super::forms::{
-    FormAssociatedResetCallbackTiming, apply_input_step, dispatch_form_reset_event,
+    apply_input_step, dispatch_form_reset_event,
     normalized_button_command, number_step_direction,
     reset_form_default_action,
 };
@@ -1403,12 +1403,7 @@ fn perform_click_default_action(
         && let Some(form_handle) = form_handle
     {
         if dispatch_form_reset_event(scope, runtime_ptr, form_handle).allows_default() {
-            let _ = reset_form_default_action(
-                scope,
-                runtime_ptr,
-                form_handle,
-                FormAssociatedResetCallbackTiming::Microtask,
-            );
+            let _ = reset_form_default_action(scope, runtime_ptr, form_handle);
         }
         return None;
     }
