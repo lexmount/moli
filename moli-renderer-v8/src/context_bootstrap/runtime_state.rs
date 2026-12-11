@@ -764,8 +764,16 @@ fn window_surface_slot_getter<'s>(
     };
     let receiver = callback_this_object(scope, &args);
     if let Some(mut value) = detached_fallback {
-        if slot == WINDOW_VIEWPORT_SLOT && value.is_undefined() {
-            match super::navigator_runtime::build_window_viewport(scope) {
+        if value.is_undefined() {
+            let surface = match slot {
+                WINDOW_SCREEN_SLOT => super::navigator_runtime::build_window_screen(scope),
+                WINDOW_VIEWPORT_SLOT => super::navigator_runtime::build_window_viewport(scope),
+                _ => {
+                    rv.set_undefined();
+                    return;
+                }
+            };
+            match surface {
                 Ok(object) => {
                     value = object.into();
                     let data = v8::Local::<v8::Array>::try_from(args.data())
