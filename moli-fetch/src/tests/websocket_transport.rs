@@ -1,4 +1,5 @@
 use super::*;
+use moli_curl::ProxyRoute;
 use moli_curl::websocket::{CurlWebSocketEvent, CurlWebSocketRequest};
 
 #[tokio::test]
@@ -51,6 +52,23 @@ fn websocket_connector_inherits_private_network_policy() {
             .to_string()
             .contains("blocked private network address `127.0.0.1`")
     );
+}
+
+#[test]
+fn websocket_connector_inherits_host_overrides_and_prefers_explicit_entries() {
+    let mut config = FetchConfig::default();
+    config.set_network_blocking(true, Vec::new());
+    config.set_http_host_resolve(vec!["example.test:80:127.0.0.1".to_owned()]);
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let connector = client.handle().websocket_connector();
+    let explicit = ["example.test:80:127.0.0.2".to_owned()];
+    for (entries, address) in [(&[][..], "127.0.0.1"), (&explicit[..], "127.0.0.2")] {
+        let request = CurlWebSocketRequest::new("ws://example.test/socket".to_owned());
+        let error = connector
+            .connect_on_route(request, &ProxyRoute::Direct, entries)
+            .expect_err("the selected fixed address must pass admission before dialing");
+        assert!(error.to_string().contains(address), "{error:#}");
+    }
 }
 
 #[test]

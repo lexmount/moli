@@ -286,10 +286,7 @@ pub(crate) fn register_worker_websocket<'s>(
             None,
         )?;
         let connection = spawn_connection(
-            loader
-                .request_client()
-                .websocket_connector()
-                .with_host_resolve_config(loader.request_client().host_resolve_config().clone()),
+            loader.request_client().websocket_connector(),
             socket_id,
             url.to_string(),
             protocols,

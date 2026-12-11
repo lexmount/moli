@@ -114,6 +114,8 @@ impl CurlWebSocketConnector {
                 host_resolve,
                 self.network_address_policy.clone(),
             )?;
+            // Give curl the same host spelling used to derive the resolve key.
+            request.url = url.into();
             request.proxy = route.proxy().map(|proxy| proxy.curl_url().to_owned());
             request.resolve_entries = resolution.resolve_entry.into_iter().collect();
             request.dns_resolution = resolution.dns_resolution;

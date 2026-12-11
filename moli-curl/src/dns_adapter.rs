@@ -1,4 +1,11 @@
-use std::{collections::HashMap, hash::Hash, net::IpAddr, time::Instant};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    fmt::Write,
+    hash::Hash,
+    net::{IpAddr, Ipv6Addr},
+    time::Instant,
+};
 
 use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
@@ -9,6 +16,46 @@ use curl::{
 use moli_dns_resolver::{DnsCachePartition, DnsLookupResult, DnsResolverService, DnsTarget};
 
 use crate::NetworkAddressPolicy;
+
+/// Format the selected endpoint and its admitted addresses for CURLOPT_RESOLVE.
+pub(crate) fn curl_resolve_entry(host: &str, port: u16, addresses: &[IpAddr]) -> String {
+    let mut entry = if host.contains(':') {
+        let host = host.trim_matches(['[', ']']);
+        format!("[{}]:{port}:", curl_ipv6_host(host))
+    } else {
+        format!("{host}:{port}:")
+    };
+    for (index, address) in addresses.iter().enumerate() {
+        if index != 0 {
+            entry.push(',');
+        }
+        match address {
+            IpAddr::V4(ip) => write!(entry, "{ip}"),
+            IpAddr::V6(ip) => write!(entry, "[{ip}]"),
+        }
+        .expect("writing to a String cannot fail");
+    }
+    entry
+}
+
+fn curl_ipv6_host(host: &str) -> Cow<'_, str> {
+    // libcurl's ipv6_parse rewrites mapped and compatible IPv4 tails in
+    // place only when the dotted spelling fits. Its DNS cache keys are text.
+    if let Ok(ip) = host.parse::<Ipv6Addr>()
+        && let Some(v4) = ip.to_ipv4()
+    {
+        let prefix = if ip.to_ipv4_mapped().is_some() {
+            "::ffff:"
+        } else {
+            "::"
+        };
+        let dotted = format!("{prefix}{v4}");
+        if dotted.len() <= host.len() {
+            return Cow::Owned(dotted);
+        }
+    }
+    Cow::Borrowed(host)
+}
 
 /// Curl-side policy for DNS ownership before a transfer enters the multi set.
 ///
@@ -114,18 +161,10 @@ impl CurlDnsResolution {
                 .append(entry)
                 .with_context(|| anyhow!("failed to preserve curl host resolve entry `{entry}`"))?;
         }
-        let addresses = addresses
-            .iter()
-            .map(|address| match address {
-                IpAddr::V4(address) => address.to_string(),
-                IpAddr::V6(address) => format!("[{address}]"),
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        let generated_entry = format!(
-            "{}:{}:{addresses}",
+        let generated_entry = curl_resolve_entry(
             resolution.target.host(),
-            resolution.target.port()
+            resolution.target.port(),
+            addresses,
         );
         resolve.append(&generated_entry).with_context(|| {
             anyhow!("failed to build curl DNS resolve entry `{generated_entry}`")
