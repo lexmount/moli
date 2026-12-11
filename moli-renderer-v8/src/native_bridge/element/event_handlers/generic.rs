@@ -114,14 +114,14 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onloadedmetadata",
     "onratechange",
     "onformdata",
-    "onfullscreenchange",
-    "onfullscreenerror",
     "onsecuritypolicyviolation",
     "onwebkitanimationend",
     "onwebkitanimationiteration",
     "onwebkitanimationstart",
     "onwebkittransitionend",
 ];
+
+const IDL_ONLY_EVENT_HANDLER_PROPERTIES: &[&str] = &["onfullscreenchange", "onfullscreenerror"];
 
 const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onfreeze",
@@ -150,6 +150,7 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
     let prototype = template.prototype_template(scope);
     for name in GENERIC_EVENT_HANDLER_PROPERTIES
         .iter()
+        .chain(IDL_ONLY_EVENT_HANDLER_PROPERTIES)
         .chain(owner_properties)
     {
         // Document does not include WindowEventHandlers, which owns `onstorage`.
@@ -319,7 +320,9 @@ pub(crate) fn node_event_handler_getter_function<'s>(
         rv.set(current);
         return;
     }
-    if !handler_name.starts_with("on") {
+    if !handler_name.starts_with("on")
+        || IDL_ONLY_EVENT_HANDLER_PROPERTIES.contains(&handler_name.as_str())
+    {
         rv.set_null();
         return;
     }
@@ -607,6 +610,9 @@ pub(super) fn invalidate_event_attribute_handler(
     name: &str,
 ) {
     let normalized_name = name.to_ascii_lowercase();
+    if IDL_ONLY_EVENT_HANDLER_PROPERTIES.contains(&normalized_name.as_str()) {
+        return;
+    }
     let Some(event_type) = event_handler_event_type(&normalized_name) else {
         return;
     };

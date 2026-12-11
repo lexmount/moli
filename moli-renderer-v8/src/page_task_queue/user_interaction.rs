@@ -28,7 +28,6 @@ pub(crate) enum RendererPageUserInteractionEventKind {
     TextControlSelectionChange,
     TextControlSelect,
     DialogClose,
-    FullscreenError,
 }
 
 impl RendererPageUserInteractionEventKind {

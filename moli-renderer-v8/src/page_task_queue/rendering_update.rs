@@ -42,6 +42,7 @@ impl RendererPageRenderingUpdateTaskId {
 pub(crate) enum RendererPageRenderingUpdateTaskKind {
     DocumentScrollEvents,
     AnimationStartScan,
+    FullscreenEvents,
     PostParseAutofocus,
     EnvironmentChange,
     FrameLifecycle,

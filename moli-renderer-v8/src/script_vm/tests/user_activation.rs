@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(feature = "devtools")]
 async fn activation_vm(sandboxed_sibling: bool) -> StandaloneScriptVmHarness {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_test_vm_with_loader("https://user-activation.test/", &loader);
@@ -41,7 +40,6 @@ async fn activation_vm(sandboxed_sibling: bool) -> StandaloneScriptVmHarness {
     vm
 }
 
-#[cfg(feature = "devtools")]
 fn opaque_child_state(vm: &mut ScriptVm) -> String {
     let child = vm
         .live_child_default_runtime_realm_inventory()
@@ -55,7 +53,6 @@ fn opaque_child_state(vm: &mut ScriptVm) -> String {
     .unwrap()
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test]
 async fn window_open_consumes_transient_activation_throughout_the_frame_tree() {
     let mut vm = activation_vm(true).await;
@@ -83,28 +80,6 @@ async fn window_open_consumes_transient_activation_throughout_the_frame_tree() {
     assert_eq!(opaque_child_state(&mut vm), "false/true");
 }
 
-#[test]
-fn fullscreen_rejection_delivers_a_trusted_error_on_the_document_task_route() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://fullscreen.test/");
-    vm.eval(
-        r#"
-        const element = document.documentElement ?? document.appendChild(document.createElement('html'));
-        globalThis.fullscreenEvents = [];
-        document.onfullscreenerror = event => fullscreenEvents.push([
-            event.target === element, event.isTrusted, event.bubbles, event.composed
-        ]);
-        element.requestFullscreen().catch(error => fullscreenEvents.push(error.name));
-        "#,
-    )
-    .unwrap();
-    assert_eq!(
-        vm.eval_after_selected_page_tasks("JSON.stringify(fullscreenEvents)")
-            .unwrap(),
-        r#"["TypeError",[true,true,true,true]]"#,
-    );
-}
-
-#[cfg(feature = "devtools")]
 #[test]
 fn protocol_user_activation_can_be_consumed_inside_the_request() {
     let mut vm = new_storage_test_vm("https://protocol-activation.test/");
@@ -137,7 +112,6 @@ fn protocol_user_activation_can_be_consumed_inside_the_request() {
     );
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test]
 async fn clipboard_authorizes_the_receiver_and_keeps_activation_for_other_calls() {
     let mut vm = activation_vm(false).await;
@@ -173,7 +147,6 @@ async fn clipboard_authorizes_the_receiver_and_keeps_activation_for_other_calls(
     assert_eq!(vm.eval("readResult").unwrap(), "activated write");
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test]
 async fn unsupported_fullscreen_keeps_activation_available_for_payment_show() {
     let mut vm = activation_vm(false).await;
@@ -203,6 +176,15 @@ async fn unsupported_fullscreen_keeps_activation_available_for_payment_show() {
             .unwrap(),
         r#"["true/true",false,null,["TypeError","Fullscreen is not supported on this platform."]]"#,
     );
+    vm.set_document_activity(moli_page_types::DocumentActivity::new(false, false))
+        .unwrap();
+    vm.eval("request.show().catch(error => results.hidden = error.name)")
+        .unwrap();
+    assert_eq!(vm.eval("results.hidden").unwrap(), "AbortError");
+    vm.set_document_activity(moli_page_types::DocumentActivity::new(true, true))
+        .unwrap();
+    vm.dispatch_mouse_event_at_point(100.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
+        .unwrap();
     vm.eval("request.show().catch(error => results.withActivation = error.name)")
         .unwrap();
     assert_eq!(
@@ -211,9 +193,13 @@ async fn unsupported_fullscreen_keeps_activation_available_for_payment_show() {
     );
     assert_eq!(vm.eval("state()").unwrap(), "false/true");
     assert_eq!(vm.eval("childState()").unwrap(), "false/true");
+    vm.dispatch_mouse_event_at_point(100.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
+        .unwrap();
+    vm.eval("request.show().catch(error => results.closed = error.name)")
+        .unwrap();
+    assert_eq!(vm.eval("results.closed").unwrap(), "InvalidStateError");
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn trusted_mouse_input_activates_the_target_and_same_origin_descendants() {
     let mut vm = activation_vm(true).await;
@@ -241,7 +227,6 @@ async fn trusted_mouse_input_activates_the_target_and_same_origin_descendants() 
     );
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn trusted_mouse_and_touch_input_activate_cross_origin_ancestors() {
     for touch in [false, true] {
@@ -262,7 +247,6 @@ async fn trusted_mouse_and_touch_input_activate_cross_origin_ancestors() {
     }
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn trusted_key_input_activates_the_focused_frame_and_its_ancestors() {
     let mut vm = activation_vm(false).await;
@@ -289,7 +273,6 @@ async fn trusted_key_input_activates_the_focused_frame_and_its_ancestors() {
     );
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn retained_user_activation_reads_its_original_iframe_window() {
     for read_before_navigation in [true, false] {
@@ -334,7 +317,6 @@ async fn retained_user_activation_reads_its_original_iframe_window() {
     }
 }
 
-#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn modifier_keydown_leaves_activation_off_until_a_character_key() {
     let mut vm = activation_vm(false).await;

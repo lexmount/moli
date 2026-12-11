@@ -51,6 +51,7 @@ impl ScriptVm {
             PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::DocumentScrollEvents),
             PreAnimationPhase::Media,
             PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::AnimationStartScan),
+            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::FullscreenEvents),
         ] {
             let mut index = 0;
             while let Some(target) =

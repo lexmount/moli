@@ -13,6 +13,7 @@ pub(super) enum RealtimeEventPayload {
     ElementScroll { element: DomHandle, end: bool },
     PostParseAutofocus,
     AnimationStartScan(EventTargetHandle),
+    FullscreenError(DomHandle),
 }
 
 impl RealtimeEventPayload {
@@ -145,6 +146,18 @@ impl PageScriptHost {
         );
     }
 
+    pub(super) fn queue_realtime_fullscreen_error(
+        &self,
+        target: WindowDocumentTaskTarget,
+        element: DomHandle,
+    ) {
+        self.queue_realtime_events(
+            target,
+            RendererPageRenderingUpdateTaskKind::FullscreenEvents,
+            &[RealtimeEventPayload::FullscreenError(element)],
+        );
+    }
+
     fn queue_realtime_events(
         &self,
         target: WindowDocumentTaskTarget,
@@ -246,6 +259,14 @@ impl PageScriptHost {
                     host_ptr,
                     target,
                     event_target,
+                );
+            }
+            RealtimeEventPayload::FullscreenError(element) => {
+                return self.dispatch_authorized_fullscreen_errors(
+                    scope,
+                    host_ptr,
+                    target,
+                    [element],
                 );
             }
             RealtimeEventPayload::DocumentScroll { end } => (None, end),
