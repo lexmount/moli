@@ -108,3 +108,52 @@ fn payment_request_obeys_the_document_permissions_policy() {
         "SecurityError"
     );
 }
+
+#[test]
+fn payment_request_validates_duplicate_methods_and_modifier_details() {
+    let mut vm = new_storage_test_vm("https://payment-request.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const item = (value, currency = 'USD') => ({label: 'Item', amount: {currency, value}});
+            const request = (methods, modifiers) => new PaymentRequest(
+                methods.map(supportedMethods => ({supportedMethods})),
+                {id: 'payment', total: item('1.00'), modifiers});
+            const errorName = (methods, modifiers) => {
+                try { request(methods, modifiers); } catch (error) { return error.name; }
+                return 'accepted';
+            };
+            const modifier = overrides => ({supportedMethods: 'test-pay', ...overrides});
+            const cyclic = {};
+            cyclic.self = cyclic;
+            const sentinel = new Error('from toJSON');
+            let rethrew = false;
+            try {
+                request(['test-pay'], [modifier({data: {toJSON() { throw sentinel; }}})]);
+            } catch (error) {
+                rethrew = error === sentinel;
+            }
+            return JSON.stringify([
+                errorName(['test-pay', 'test-pay']),
+                errorName(['https://PAY.test:443/details/../pay', 'https://pay.test/pay']),
+                errorName(['test-pay'], [{}]),
+                errorName(['test-pay'], [modifier({total: item('-1.00')})]),
+                errorName(['test-pay'], [modifier({total: item('1.00', 'USD$')})]),
+                errorName(['test-pay'], [modifier({additionalDisplayItems: [item('1e3')]})]),
+                errorName(['test-pay'], [modifier({data: cyclic})]),
+                rethrew,
+                request(['test-pay', 'https://pay.test/pay'], [
+                    modifier({total: item('0.50'), additionalDisplayItems: [item('-0.50')], data: {kind: 'test'}}),
+                    modifier({}),
+                ]).id,
+            ]);
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["RangeError","RangeError","TypeError","TypeError","RangeError","TypeError","TypeError",true,"payment"]"#
+    );
+}

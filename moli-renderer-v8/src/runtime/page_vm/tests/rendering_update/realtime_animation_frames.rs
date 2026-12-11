@@ -12,6 +12,44 @@ fn realtime_page(loader: &crate::network::ResourceRequestClient) -> PageVm {
 }
 
 #[test]
+fn realtime_fullscreen_errors_run_after_animations_and_before_animation_frames() {
+    run_page_vm_large_stack_async_test("realtime-fullscreen-error", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+            globalThis.order = [];
+            document.onfullscreenerror = () => {
+                order.push('fullscreen');
+                setTimeout(() => order.push('timer'), 0);
+                requestAnimationFrame(() => order.push('frame'));
+            };
+            requestAnimationFrame(() => {
+                document.createElement('div').requestFullscreen()
+                    .catch(error => order.push(error.name));
+                document.head.appendChild(document.createElement('style')).textContent =
+                    '@keyframes move {from {left:0px} to {left:10px}} #moving {position:relative;animation:move 1s linear}';
+                document.body.innerHTML = '<div id="moving"></div>';
+                document.getElementById('moving')
+                    .addEventListener('animationstart', () => order.push('animation'));
+            });
+        "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("order.join('|')").unwrap(), "TypeError");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("order.join('|')").unwrap(),
+            "TypeError|animation|fullscreen|frame"
+        );
+        assert!(page.vm().next_timeout_deadline().is_some());
+    });
+}
+
+#[test]
 fn realtime_raf_batches_callbacks_and_checkpoints_without_timer_or_extra_layout() {
     run_page_vm_large_stack_async_test("realtime-raf-batch", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

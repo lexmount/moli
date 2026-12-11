@@ -1,4 +1,6 @@
-use super::{ChildFrameSemanticTurnKind, new_storage_page_task_executor_test_vm};
+use super::{
+    ChildFrameSemanticTurnKind, new_storage_page_task_executor_test_vm, new_storage_test_vm,
+};
 use crate::network::ResourceRequestClient;
 
 #[tokio::test(flavor = "current_thread")]
@@ -622,5 +624,84 @@ async fn activity_blur_document_replacement_skips_old_visibility_and_keeps_final
         vm.eval("[document.visibilityState,document.hasFocus()].join(':')")
             .unwrap(),
         "hidden:false"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fullscreen_errors_resolve_original_elements_in_one_rendering_update() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://fullscreen.test/");
+    vm.eval(
+        r#"
+        const root = document.documentElement ?? document.appendChild(document.createElement('html'));
+        const inserted = document.createElement('div');
+        const removed = root.appendChild(document.createElement('div'));
+        const firstDetached = document.createElement('div');
+        const secondDetached = document.createElement('div');
+        globalThis.targets = [];
+        globalThis.rejections = [];
+        document.onfullscreenerror = event => {
+            const target = event.target === inserted ? 'inserted'
+                : event.target === document ? 'document' : 'unexpected';
+            targets.push(event.isTrusted && event.bubbles && event.composed ? target : 'bad event');
+        };
+        for (const element of [inserted, removed, firstDetached, firstDetached, secondDetached]) {
+            element.requestFullscreen().catch(error => rejections.push(error.name));
+        }
+        root.appendChild(inserted);
+        removed.remove();
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("rejections.length === 5 && rejections.every(name => name === 'TypeError') && targets.length === 0")
+            .unwrap(),
+        "true"
+    );
+    assert!(
+        vm.run_one_rendering_update_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        vm.eval("targets.join('|')").unwrap(),
+        "inserted|document|document|document"
+    );
+    assert!(
+        !vm.run_one_rendering_update_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+}
+
+#[test]
+fn fullscreen_handlers_are_idl_properties_without_content_handlers() {
+    let mut vm = new_storage_test_vm("https://fullscreen.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+        (() => {
+            const root = document.documentElement ?? document.appendChild(document.createElement('html'));
+            const element = root.appendChild(document.createElement('div'));
+            const calls = [];
+            globalThis.fullscreenInlineCalls = 0;
+            for (const type of ['fullscreenerror', 'fullscreenchange']) {
+                const name = 'on' + type;
+                if (!(name in element) || !(name in document) || name in window) return false;
+                element.setAttribute(name, 'fullscreenInlineCalls++');
+                if (element[name] !== null) return false;
+                element.dispatchEvent(new Event(type, {bubbles: true}));
+                element[name] = () => calls.push('element:' + type);
+                document[name] = () => calls.push('document:' + type);
+                element.setAttribute(name, 'fullscreenInlineCalls += 2');
+                element.removeAttribute(name);
+                element.dispatchEvent(new Event(type, {bubbles: true}));
+            }
+            return fullscreenInlineCalls === 0 && calls.join('|');
+        })()
+        "#,
+        )
+        .unwrap(),
+        "element:fullscreenerror|document:fullscreenerror|element:fullscreenchange|document:fullscreenchange"
     );
 }

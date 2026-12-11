@@ -1,7 +1,7 @@
 use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::{
-    document_runtime::EventTargetHandle,
+    document_runtime::{DomHandle, EventTargetHandle},
     frame_owner_model::FrameDocumentTaskOwner,
     page_task_queue::{
         RendererPageRenderingUpdateEventId, RendererPageRenderingUpdateTaskId,
@@ -9,10 +9,11 @@ use crate::{
     },
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum PendingRenderingUpdatePayload {
     DocumentScrollEvents,
     AnimationStartScan(EventTargetHandle),
+    FullscreenErrors(Vec<DomHandle>),
     /// Flush the main Document's autofocus candidates after DOMContentLoaded.
     /// The candidate is intentionally resolved at execution time.
     PostParseAutofocus,
@@ -119,6 +120,34 @@ impl PageScriptHost {
             RendererPageRenderingUpdateTaskKind::AnimationStartScan,
             PendingRenderingUpdatePayload::AnimationStartScan(event_target),
         )
+    }
+
+    pub(crate) fn queue_fullscreen_error(&mut self, document: DomHandle, element: DomHandle) {
+        let Some(target) = self
+            .owner_dispatch_scope_for_node(document)
+            .and_then(|owner| self.current_window_document_task_target_for_dispatch_scope(owner))
+        else {
+            return;
+        };
+        if self.layout_policy().is_realtime() {
+            self.queue_realtime_fullscreen_error(target, element);
+            return;
+        }
+        let kind = RendererPageRenderingUpdateTaskKind::FullscreenEvents;
+        if let Some(key) = self.rendering_updates.find_key(target, kind, |_| true)
+            && let Some(PendingRenderingUpdatePayload::FullscreenErrors(elements)) =
+                self.rendering_updates.payload_mut(key)
+        {
+            if !elements.contains(&element) {
+                elements.push(element);
+            }
+            return;
+        }
+        self.queue_rendering_update(
+            target,
+            kind,
+            PendingRenderingUpdatePayload::FullscreenErrors(vec![element]),
+        );
     }
 
     /// Capture each current Document before changing the native environment.
@@ -270,10 +299,7 @@ impl PageScriptHost {
         }
 
         let removed = self.rendering_updates.remove_exact(key, target, kind);
-        debug_assert_eq!(
-            removed.as_ref().map(|pending| pending.payload()),
-            Some(&payload)
-        );
+        debug_assert!(removed.is_some());
         tracing::debug!(
             ?target,
             ?task_id,
@@ -326,6 +352,9 @@ impl PageScriptHost {
             PendingRenderingUpdatePayload::AnimationStartScan(event_target) => {
                 self.dispatch_authorized_animation_start_scan(scope, host_ptr, target, event_target)
             }
+            PendingRenderingUpdatePayload::FullscreenErrors(elements) => {
+                self.dispatch_authorized_fullscreen_errors(scope, host_ptr, target, elements)
+            }
             PendingRenderingUpdatePayload::PostParseAutofocus => {
                 self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target)
             }
@@ -368,6 +397,61 @@ impl PageScriptHost {
             resolved.document_handle,
             event_target,
         );
+        dispatch_scope.restore(scope, previous_scope);
+        dispatched
+    }
+
+    pub(super) fn dispatch_authorized_fullscreen_errors(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        owner: WindowDocumentTaskTarget,
+        elements: impl IntoIterator<Item = DomHandle>,
+    ) -> bool {
+        let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, owner)
+        else {
+            return false;
+        };
+        let scope = &mut v8::ContextScope::new(scope, resolved.context);
+        let dispatch_scope = owner.dispatch_scope();
+        let previous_scope = dispatch_scope.enter(scope);
+        let document = resolved.document_handle;
+        let mut dispatched = false;
+        for element in elements {
+            if !self.window_document_owner_is_current_for_dispatch_scope(
+                owner.owner(),
+                dispatch_scope,
+            ) || crate::v8_execution_watchdog::V8ExecutionWatchdog::callback_dispatch_has_timed_out(
+                scope,
+            ) || scope.is_execution_terminating()
+            {
+                break;
+            }
+            let target = if self.dom_host().is_connected(element)
+                && self.dom_host().owner_document_handle(element) == Some(document)
+            {
+                element
+            } else {
+                document
+            };
+            if let Some(event) = super::super::element::construct_simple_event(
+                scope,
+                "fullscreenerror",
+                true,
+                false,
+                true,
+            ) {
+                dispatched |= self
+                    .dispatch_public_event_best_effort(
+                        scope,
+                        host_ptr,
+                        EventTargetHandle::Node(target),
+                        event,
+                        "fullscreen error event",
+                    )
+                    .is_ok();
+            }
+        }
         dispatch_scope.restore(scope, previous_scope);
         dispatched
     }

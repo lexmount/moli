@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::{
     initialize_simple_event_target, new_dom_exception_value, simple_object_event_set_handler,
     throw_dom_exception_value,
@@ -80,12 +82,26 @@ struct PaymentItem {
 }
 
 #[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "PaymentDetailsModifier")]
+struct PaymentDetailsModifier<'s> {
+    #[webidl(name = "supportedMethods", required)]
+    _supported_methods: String,
+    #[webidl(dictionary)]
+    total: Option<PaymentItem>,
+    #[webidl(sequence, converter = "dictionary", default = Vec::new())]
+    additional_display_items: Vec<PaymentItem>,
+    data: Option<v8::Local<'s, v8::Object>>,
+}
+
+#[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "PaymentDetailsInit")]
-struct PaymentDetailsInit {
+struct PaymentDetailsInit<'s> {
     #[webidl(converter = "raw")]
     id: Option<webidl::DomString16>,
     #[webidl(sequence, converter = "dictionary", default = Vec::new())]
     display_items: Vec<PaymentItem>,
+    #[webidl(sequence, converter = "dictionary", default = Vec::new())]
+    modifiers: Vec<PaymentDetailsModifier<'s>>,
     #[webidl(required, dictionary)]
     total: PaymentItem,
 }
@@ -107,7 +123,7 @@ struct PaymentRequestArgs<'s> {
     #[webidl(required, sequence, converter = "dictionary")]
     method_data: Vec<PaymentMethodData<'s>>,
     #[webidl(required, dictionary)]
-    details: PaymentDetailsInit,
+    details: PaymentDetailsInit<'s>,
     #[webidl(name = "options", dictionary)]
     _options: PaymentOptions,
 }
@@ -165,9 +181,14 @@ pub(super) fn payment_request_constructor_callback<'s>(
         throw_type_error(scope, "At least one payment method is required.");
         return;
     }
+    let mut seen_methods = HashSet::new();
     for method in parsed.method_data {
-        if !valid_payment_method(&method.supported_methods) {
+        let Some(identifier) = canonical_payment_method(method.supported_methods) else {
             throw_range_error(scope, "Invalid payment method identifier.");
+            return;
+        };
+        if !seen_methods.insert(identifier) {
+            throw_range_error(scope, "Duplicate payment method identifier.");
             return;
         }
         if let Some(data) = method.data
@@ -184,6 +205,23 @@ pub(super) fn payment_request_constructor_callback<'s>(
             .all(|item| validate_amount(scope, &item.amount, false))
     {
         return;
+    }
+    for modifier in parsed.details.modifiers {
+        if modifier
+            .total
+            .is_some_and(|total| !validate_amount(scope, &total.amount, true))
+            || !modifier
+                .additional_display_items
+                .iter()
+                .all(|item| validate_amount(scope, &item.amount, false))
+        {
+            return;
+        }
+        if let Some(data) = modifier.data
+            && !serialize_payment_data(scope, data)
+        {
+            return;
+        }
     }
     let id = match parsed.details.id {
         Some(id) => id,
@@ -228,17 +266,19 @@ fn serialize_payment_data<'s>(
     false
 }
 
-fn valid_payment_method(method: &str) -> bool {
-    if let Ok(url) = url::Url::parse(method) {
-        return url.scheme() == "https"
+fn canonical_payment_method(method: String) -> Option<String> {
+    if let Ok(url) = url::Url::parse(&method) {
+        return (url.scheme() == "https"
             && url.username().is_empty()
-            && url.password().is_none_or(str::is_empty);
+            && url.password().is_none_or(str::is_empty))
+        .then(|| url.into());
     }
-    method.split('-').all(|part| {
+    let valid = method.split('-').all(|part| {
         let mut bytes = part.bytes();
         bytes.next().is_some_and(|first| first.is_ascii_lowercase())
             && bytes.all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
-    })
+    });
+    valid.then_some(method)
 }
 
 fn validate_amount(
@@ -348,8 +388,10 @@ fn payment_request_show<'s>(
                 )
             } else {
                 host.consume_transient_user_activation(owner);
-                if !host.document_activity().visible || is_closed(scope, request) {
-                    ("InvalidStateError", "The payment request cannot be shown.")
+                if !host.document_activity().visible {
+                    ("AbortError", "The Document is not visible.")
+                } else if is_closed(scope, request) {
+                    ("InvalidStateError", "The payment request is closed.")
                 } else {
                     let closed = v8::Boolean::new(scope, true);
                     set_private_value(scope, request, CLOSED_SLOT, closed.into());

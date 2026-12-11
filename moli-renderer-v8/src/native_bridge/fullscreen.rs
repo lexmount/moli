@@ -1,4 +1,4 @@
-use crate::{page_task_queue::RendererPageUserInteractionEventKind, webidl};
+use crate::webidl;
 use moli_webapi::media_capabilities::promises::{
     set_rejected_promise, try_parse_promise_args, type_error_value,
 };
@@ -71,12 +71,7 @@ pub(crate) fn request_fullscreen<'s>(
         // rejected during admission leaves transient activation available.
         "Fullscreen is not supported on this platform."
     };
-    let target = if connected { element } else { document };
-    host.queue_user_interaction_event_task(
-        scope,
-        RendererPageUserInteractionEventKind::FullscreenError,
-        target,
-    );
+    host.queue_fullscreen_error(document, element);
     reject_fullscreen(scope, &mut rv, message);
 }
 
