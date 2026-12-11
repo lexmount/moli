@@ -89,14 +89,20 @@ pub(in crate::context_bootstrap) fn window_cross_origin_isolated_getter<'s>(
     let Some(receiver) = window_receiver(scope, &args) else {
         return;
     };
-    let Some(host_ptr) = window_host_ptr(scope, receiver) else {
-        rv.set_bool(false);
-        return;
-    };
+    rv.set_bool(window_cross_origin_isolated(scope, receiver).unwrap_or_default());
+}
+
+/// Whether the realm owned by this window is cross-origin isolated.
+pub(in crate::context_bootstrap) fn window_cross_origin_isolated<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<bool> {
+    let host_ptr = window_host_ptr(scope, receiver)?;
     let host = unsafe { &*host_ptr };
-    let isolated = window_child_context_handle(scope, receiver)
-        .and_then(|handle| host.child_browsing_context_policy_container_snapshot(handle))
-        .map(|policy| policy.cross_origin_isolated)
-        .unwrap_or_else(|| host.cross_origin_isolated());
-    rv.set_bool(isolated);
+    Some(
+        window_child_context_handle(scope, receiver)
+            .and_then(|handle| host.child_browsing_context_policy_container_snapshot(handle))
+            .map(|policy| policy.cross_origin_isolated)
+            .unwrap_or_else(|| host.cross_origin_isolated()),
+    )
 }

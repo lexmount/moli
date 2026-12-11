@@ -18,6 +18,7 @@ use super::CHILD_BROWSING_CONTEXT_HANDLE_SLOT as WINDOW_CHILD_CONTEXT_HANDLE_SLO
 
 const WINDOW_FRAME_ELEMENT_SLOT: &str = "__moliWindowFrameElement";
 
+pub(in crate::context_bootstrap) use child_context::window_cross_origin_isolated;
 pub(crate) use child_context::window_length_getter;
 pub(super) use child_context::{
     window_credentialless_getter, window_cross_origin_isolated_getter, window_frame_element_getter,

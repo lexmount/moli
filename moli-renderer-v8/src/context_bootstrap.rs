@@ -961,8 +961,13 @@ struct WorkerGlobalScopeCryptoPrototypeDeclaration {
 pub(crate) fn initialize_worker_performance_realm_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
+    cross_origin_isolated: bool,
 ) -> Result<()> {
-    self::performance_runtime::install_worker_performance_runtime_state(scope, global)?;
+    self::performance_runtime::install_worker_performance_runtime_state(
+        scope,
+        global,
+        cross_origin_isolated,
+    )?;
     install_worker_performance_global_attribute(scope, global)
 }
 

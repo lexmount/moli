@@ -56,12 +56,25 @@ pub fn monotonic_timestamp_micros() -> u64 {
 }
 
 // High Resolution Time requires the default, non-isolated clock to expose
-// no finer than 100 microseconds. Cross-origin-isolated realms may opt into
-// a finer clock later.
-const DOM_TIME_TICKS_PER_MILLISECOND: f64 = 10.0;
+// no finer than 100 microseconds. Cross-origin-isolated realms expose
+// a clock no finer than 5 microseconds.
+pub const DOM_TIME_TICKS_PER_MILLISECOND: f64 = 10.0;
+pub const CROSS_ORIGIN_ISOLATED_DOM_TIME_TICKS_PER_MILLISECOND: f64 = 200.0;
+
+pub const fn dom_time_ticks_per_millisecond(cross_origin_isolated: bool) -> f64 {
+    if cross_origin_isolated {
+        CROSS_ORIGIN_ISOLATED_DOM_TIME_TICKS_PER_MILLISECOND
+    } else {
+        DOM_TIME_TICKS_PER_MILLISECOND
+    }
+}
 
 pub fn coarsened_dom_time_millis(millis: f64) -> f64 {
-    (millis * DOM_TIME_TICKS_PER_MILLISECOND).floor() / DOM_TIME_TICKS_PER_MILLISECOND
+    coarsened_dom_time_millis_at_resolution(millis, DOM_TIME_TICKS_PER_MILLISECOND)
+}
+
+pub fn coarsened_dom_time_millis_at_resolution(millis: f64, ticks_per_millisecond: f64) -> f64 {
+    (millis * ticks_per_millisecond).floor() / ticks_per_millisecond
 }
 
 /// Remaining time between two timestamps on the same relative DOM timeline.
@@ -74,7 +87,17 @@ pub fn coarsened_dom_time_remaining_millis(deadline_millis: f64, now_millis: f64
 }
 
 pub fn dom_time_since_origin_millis(time_origin: f64) -> f64 {
-    coarsened_dom_time_millis((unix_epoch_millis() - time_origin).max(0.0))
+    dom_time_since_origin_millis_at_resolution(time_origin, DOM_TIME_TICKS_PER_MILLISECOND)
+}
+
+pub fn dom_time_since_origin_millis_at_resolution(
+    time_origin: f64,
+    ticks_per_millisecond: f64,
+) -> f64 {
+    coarsened_dom_time_millis_at_resolution(
+        (unix_epoch_millis() - time_origin).max(0.0),
+        ticks_per_millisecond,
+    )
 }
 
 /// Formats HTML's fixed, locale-independent Document.lastModified surface.
@@ -140,6 +163,24 @@ mod tests {
         assert_eq!(
             dom_time_since_origin_millis(unix_epoch_millis() + 1000.0),
             0.0
+        );
+    }
+
+    #[test]
+    fn dom_time_coarsening_uses_five_microseconds_in_isolated_realms() {
+        let isolated = dom_time_ticks_per_millisecond(true);
+        assert_eq!(
+            coarsened_dom_time_millis_at_resolution(1.234_567, isolated),
+            1.23
+        );
+        assert_eq!(
+            coarsened_dom_time_millis_at_resolution(1.239_999, isolated),
+            1.235
+        );
+        assert_eq!(coarsened_dom_time_millis_at_resolution(1.3, isolated), 1.3);
+        assert_eq!(
+            dom_time_ticks_per_millisecond(false),
+            DOM_TIME_TICKS_PER_MILLISECOND
         );
     }
 
