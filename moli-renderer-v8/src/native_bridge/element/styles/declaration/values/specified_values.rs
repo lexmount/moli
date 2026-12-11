@@ -127,49 +127,6 @@ pub(crate) fn with_inline_longhand<T>(
         })
 }
 
-/// Serialize each family independently. A quoted literal that would be
-/// parsed as a generic or a CSS-wide keyword must remain a literal.
-pub(super) fn serialize_font_families(style: &ComputedValues) -> String {
-    use style::values::computed::font::SingleFontFamily;
-    use style_traits::ToCss;
-    let mut result = String::new();
-    for family in style.get_font().font_family.families.iter() {
-        if !result.is_empty() {
-            result.push_str(", ");
-        }
-        match family {
-            SingleFontFamily::Generic(_) => family
-                .to_css(&mut style_traits::CssWriter::new(&mut result))
-                .unwrap(),
-            SingleFontFamily::FamilyName(family) => {
-                let name: &str = family.name.as_ref();
-                if font_family_can_be_identifiers(name) {
-                    result.push_str(name);
-                } else {
-                    serialize_string(name, &mut result).unwrap();
-                }
-            }
-        }
-    }
-    result
-}
-
-fn font_family_can_be_identifiers(name: &str) -> bool {
-    let first = name.split_once(' ').map_or(name, |(first, _)| first);
-    if style::properties::CSSWideKeyword::from_ident(first).is_ok()
-        || cssparser::match_ignore_ascii_case! { first,
-            "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" |
-            "system-ui" | "ui-serif" | "ui-sans-serif" | "ui-monospace" |
-            "ui-rounded" | "math" | "fangsong" | "default" => true,
-            _ => false,
-        }
-    {
-        return false;
-    }
-    name.split(' ')
-        .all(crate::css_style::is_unescaped_font_family_identifier)
-}
-
 pub(crate) fn raw_inline_style_property_value(
     runtime: &PageScriptHost,
     handle: DomHandle,

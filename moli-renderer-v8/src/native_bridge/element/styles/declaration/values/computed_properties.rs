@@ -112,7 +112,6 @@ pub(super) fn resolved_longhand(
     use style::values::specified::box_::TouchAction;
     let style = snapshot.computed_values_ref();
     match property {
-        "font-family" => Some(serialize_font_families(style)),
         "touch-action"
             if style.clone_touch_action()
                 == (TouchAction::PAN_X | TouchAction::PAN_Y | TouchAction::PINCH_ZOOM) =>
