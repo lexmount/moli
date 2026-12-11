@@ -62,6 +62,56 @@ async fn realm_clock_precision_reaches_window_and_iframe_events() {
 }
 
 #[tokio::test]
+async fn pending_iframe_srcdoc_keeps_the_committed_performance() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = clock_test_vm(&loader, true);
+    vm.exec(
+        r#"
+        const frame = document.createElement('iframe');
+        (document.body || document.documentElement || document).appendChild(frame);
+        "#,
+        None,
+    )
+    .unwrap();
+    materialize_single_child_default_realm_for_test(&mut vm, "isolated clock iframe");
+
+    let pending = vm
+        .eval(
+            r#"
+            (() => {
+                const child = frame.contentWindow;
+                const initialDocument = child.document;
+                const initial = child.performance;
+                const origin = initial.timeOrigin;
+                const mark = initial.mark('before-srcdoc');
+                const before = initial.now();
+                frame.srcdoc = '<p>committed</p>';
+                const pending = child.performance;
+                return JSON.stringify({
+                    sameDocument: child.document === initialDocument,
+                    isolated: child.crossOriginIsolated,
+                    samePerformance: pending === initial,
+                    sameOrigin: pending.timeOrigin === origin,
+                    sameMark: pending.getEntriesByName('before-srcdoc')[0] === mark,
+                    sameTimeline: pending.now() >= before
+                });
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        pending,
+        r#"{"sameDocument":true,"isolated":true,"samePerformance":true,"sameOrigin":true,"sameMark":true,"sameTimeline":true}"#,
+    );
+    assert!(vm.has_pending_child_navigation_commit_for_test());
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "isolated clock iframe").await;
+    assert_eq!(
+        vm.eval("frame.contentDocument.URL").unwrap(),
+        "about:srcdoc"
+    );
+}
+
+#[tokio::test]
 async fn realm_clock_projects_navigation_resource_frame_and_idle_timing() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let url = Url::parse(CLOCK_TEST_URL).unwrap();

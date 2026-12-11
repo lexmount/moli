@@ -378,11 +378,13 @@ impl PageScriptHost {
             replaced_document_handle, expected_current_document_handle,
             "adapter document handle must change in the same owner commit"
         );
+        let entry = self
+            .child_browsing_contexts
+            .get_mut(&handle)
+            .expect("committed child owner must retain its browsing context");
+        entry.reset_performance_time_origin();
         if let Some(loader_id) = loader_id {
-            self.child_browsing_contexts
-                .get_mut(&handle)
-                .expect("committed child owner must retain its browsing context")
-                .set_current_document_loader_id(loader_id);
+            entry.set_current_document_loader_id(loader_id);
         }
         let current_owner = owner_transition
             .current_owner()

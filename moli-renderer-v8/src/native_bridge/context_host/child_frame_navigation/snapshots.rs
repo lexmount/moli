@@ -23,9 +23,6 @@ impl PageScriptHost {
         self.clear_pending_child_document_loads_for_handle(handle);
         if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
             entry.set_cached_snapshot(snapshot.clone());
-            if snapshot.is_some() {
-                entry.reset_performance_time_origin();
-            }
             entry.clear_document_runtime_state();
         }
         let window_commit_preflight = self.capture_child_document_window_commit_preflight(handle);

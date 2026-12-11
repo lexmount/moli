@@ -286,6 +286,7 @@ impl FrameDocumentLocalWindowTransition {
             && security_origin_allows_reuse
             && old_policy.credentialless == new_policy.credentialless
             && old_policy.sandbox.forces_opaque_origin == new_policy.sandbox.forces_opaque_origin
+            && old_policy.cross_origin_isolated == new_policy.cross_origin_isolated
         {
             Self::ReuseInitialEmptyLocalWindow
         } else {

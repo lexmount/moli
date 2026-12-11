@@ -32,8 +32,8 @@ pub fn set_cross_origin_isolated<'s>(
     holder: v8::Local<'s, v8::Object>,
     isolated: bool,
 ) {
-    // Installing the committed Document policy may refine an existing
-    // Window clock. Its native receivers share this record.
+    // A prepared Window can receive its response policy before running script.
+    // Reusing an exposed initial Window requires the same isolation capability.
     if let Some(record) = record(scope, holder) {
         let isolated = v8::Boolean::new(scope, isolated);
         let _ = record.set_index(scope, 1, isolated.into());
