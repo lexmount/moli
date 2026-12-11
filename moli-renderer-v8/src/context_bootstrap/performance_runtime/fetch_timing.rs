@@ -8,7 +8,7 @@ use url::Url;
 /// be active when the body finishes. This must not retain any V8 objects.
 #[derive(Clone)]
 pub(crate) struct FetchResourceTiming {
-    start_unix_millis: f64,
+    start_monotonic_millis: f64,
     initiator_type: &'static str,
     initiator_url: String,
 }
@@ -16,15 +16,15 @@ pub(crate) struct FetchResourceTiming {
 impl FetchResourceTiming {
     pub(crate) fn capture(scope: &mut v8::PinScope<'_, '_>, origin: &WebOrigin) -> Self {
         Self {
-            start_unix_millis: moli_time::monotonic_epoch_millis(),
+            start_monotonic_millis: moli_time::monotonic_epoch_millis(),
             initiator_type: "fetch",
             initiator_url: crate::resource_initiator::current_url(scope, origin),
         }
     }
 
-    pub(crate) fn stylesheet_image(start_unix_millis: f64) -> Self {
+    pub(crate) fn stylesheet_image(start_monotonic_millis: f64) -> Self {
         Self {
-            start_unix_millis,
+            start_monotonic_millis,
             initiator_type: "css",
             initiator_url: String::new(),
         }
@@ -42,7 +42,7 @@ impl FetchResourceTiming {
         let mut entry = ResourcePerformanceEntry::from_streaming_network_response(
             url.as_str(),
             self.initiator_type,
-            Some(self.start_unix_millis),
+            Some(self.start_monotonic_millis),
             head,
             body_size,
         );
@@ -72,7 +72,7 @@ impl FetchResourceTiming {
         ResourcePerformanceEntry::from_network_failure(
             url.as_str(),
             self.initiator_type,
-            Some(self.start_unix_millis),
+            Some(self.start_monotonic_millis),
         )
     }
 }
@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn completed_uses_the_response_snapshot_and_keeps_delivery_separate() {
         let timing = FetchResourceTiming {
-            start_unix_millis: 42.0,
+            start_monotonic_millis: 42.0,
             initiator_type: "fetch",
             initiator_url: "https://page.test/script.js".to_owned(),
         };
