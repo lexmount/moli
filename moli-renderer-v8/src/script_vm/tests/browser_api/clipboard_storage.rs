@@ -58,6 +58,7 @@ fn assert_clipboard_probe_after_file_reading(
 #[test]
 fn clipboard_write_interface_sequence_preserves_iteration_and_promise_failures() {
     let mut vm = new_storage_test_vm("https://clipboard-sequence.test/");
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe(
         &mut vm,
         r#"
@@ -92,12 +93,14 @@ fn clipboard_write_interface_sequence_preserves_iteration_and_promise_failures()
 #[test]
 fn clipboard_storage_reads_new_items_and_blobs_from_byte_snapshots() {
     let mut vm = new_storage_page_task_executor_test_vm("https://clipboard-storage.test/");
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe_after_file_reading(&mut vm, CLIPBOARD_SNAPSHOT_PROBE);
 }
 
 #[test]
 fn clipboard_storage_preserves_presentation_style_and_write_text_resets_it() {
     let mut vm = new_storage_page_task_executor_test_vm("https://clipboard-storage.test/");
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe_after_file_reading(
         &mut vm,
         r#"
@@ -131,6 +134,7 @@ fn clipboard_storage_detached_handles_cannot_access_shared_data() {
         "https://clipboard-storage.test/",
         "<!doctype html><body></body>",
     );
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe(
         &mut vm,
         r#"
@@ -163,6 +167,7 @@ fn clipboard_storage_detached_pending_writes_do_not_commit_or_settle() {
         "https://clipboard-storage.test/",
         "<!doctype html><body></body>",
     );
+    grant_test_clipboard_permissions(&mut vm);
     vm.eval(
         r#"
       navigator.clipboard.writeText('good');
@@ -204,6 +209,7 @@ fn clipboard_storage_rechecks_realm_after_argument_conversion() {
         "https://clipboard-storage.test/",
         "<!doctype html><body></body>",
     );
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe(
         &mut vm,
         r#"
@@ -231,6 +237,7 @@ fn clipboard_storage_rechecks_realm_after_argument_conversion() {
 #[test]
 fn clipboard_storage_read_text_selects_plain_text_representation() {
     let mut vm = new_storage_test_vm("https://clipboard-storage.test/");
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe(
         &mut vm,
         r#"
@@ -249,6 +256,7 @@ fn clipboard_storage_read_text_selects_plain_text_representation() {
 #[test]
 fn clipboard_storage_waits_for_all_representations_and_preserves_data_after_rejection() {
     let mut vm = new_storage_page_task_executor_test_vm("https://clipboard-storage.test/");
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe_after_file_reading(
         &mut vm,
         r#"
@@ -300,6 +308,7 @@ fn clipboard_storage_overlapping_writes_commit_independently() {
     // Mirror Chromium's independent ClipboardPromise commits, including older
     // calls that finish last.
     let mut vm = new_storage_test_vm("https://clipboard-storage.test/");
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe(
         &mut vm,
         r#"
@@ -330,6 +339,7 @@ fn clipboard_storage_overlapping_writes_commit_independently() {
 #[test]
 fn clipboard_storage_failed_newer_write_does_not_cancel_pending_write() {
     let mut vm = new_storage_test_vm("https://clipboard-storage.test/");
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe(
         &mut vm,
         r#"
@@ -367,6 +377,7 @@ fn clipboard_storage_overlapping_child_realm_writes_commit_independently() {
         "https://clipboard-storage.test/",
         "<!doctype html><body></body>",
     );
+    grant_test_clipboard_permissions(&mut vm);
     assert_clipboard_probe(
         &mut vm,
         r#"
@@ -434,6 +445,7 @@ fn clipboard_storage_is_shared_with_child_realms() {
         "https://clipboard-storage.test/",
         "<!doctype html><body></body>",
     );
+    grant_test_clipboard_permissions(&mut vm);
     // The synchronous VM fixture does not run the frame's later load task.
     let script = CLIPBOARD_FRAME_PROBE.replace("  await loaded;", "  void loaded;");
     assert_clipboard_probe(&mut vm, &script);
@@ -454,7 +466,10 @@ fn clipboard_permission(
 #[test]
 fn clipboard_storage_respects_independent_read_and_write_permission_denials() {
     let mut vm = new_storage_page_task_executor_test_vm("https://clipboard-storage.test/");
-    vm.set_permission_overrides(&[clipboard_permission("clipboard-read", "denied")]);
+    vm.set_permission_overrides(&[
+        clipboard_permission("clipboard-read", "denied"),
+        clipboard_permission("clipboard-write", "granted"),
+    ]);
     assert_clipboard_probe(
         &mut vm,
         r#"
@@ -468,7 +483,10 @@ fn clipboard_storage_respects_independent_read_and_write_permission_denials() {
 })()
 "#,
     );
-    vm.set_permission_overrides(&[clipboard_permission("clipboard-write", "denied")]);
+    vm.set_permission_overrides(&[
+        clipboard_permission("clipboard-read", "granted"),
+        clipboard_permission("clipboard-write", "denied"),
+    ]);
     assert_clipboard_probe_after_file_reading(
         &mut vm,
         r#"
@@ -493,6 +511,7 @@ fn clipboard_storage_respects_independent_read_and_write_permission_denials() {
 #[test]
 fn clipboard_storage_rechecks_write_permission_after_pending_data_settles() {
     let mut vm = new_storage_test_vm("https://clipboard-storage.test/");
+    grant_test_clipboard_permissions(&mut vm);
     vm.eval(
         r#"
       navigator.clipboard.writeText('before revocation');
@@ -504,7 +523,10 @@ fn clipboard_storage_rechecks_write_permission_after_pending_data_settles() {
     "#,
     )
     .expect("pending clipboard write should start");
-    vm.set_permission_overrides(&[clipboard_permission("clipboard-write", "denied")]);
+    vm.set_permission_overrides(&[
+        clipboard_permission("clipboard-read", "granted"),
+        clipboard_permission("clipboard-write", "denied"),
+    ]);
     vm.eval("__clipboardResolve('after revocation')")
         .expect("clipboard data should settle");
     assert_eq!(
@@ -532,6 +554,7 @@ async fn clipboard_storage_overlapping_page_writes_commit_independently() {
         )
     };
     let mut older_page = new_page();
+    grant_test_clipboard_permissions(&mut older_page);
     older_page
         .eval(
             r#"
@@ -547,6 +570,7 @@ async fn clipboard_storage_overlapping_page_writes_commit_independently() {
         .expect("older page clipboard write should start");
 
     let mut newer_page = new_page();
+    grant_test_clipboard_permissions(&mut newer_page);
     assert_clipboard_probe(
         &mut newer_page,
         r#"
@@ -595,6 +619,7 @@ async fn clipboard_storage_survives_page_teardown_and_keeps_browser_contexts_sep
     };
     {
         let mut page = new_page();
+        grant_test_clipboard_permissions(&mut page);
         assert_clipboard_probe(
             &mut page,
             r#"
@@ -609,6 +634,7 @@ async fn clipboard_storage_survives_page_teardown_and_keeps_browser_contexts_sep
         );
     }
     let mut replacement = new_page();
+    grant_test_clipboard_permissions(&mut replacement);
     start_clipboard_probe(
         &mut replacement,
         r#"
@@ -638,6 +664,7 @@ async fn clipboard_storage_survives_page_teardown_and_keeps_browser_contexts_sep
         "ok",
     );
     let mut separate = new_storage_test_vm("https://clipboard-storage.test/");
+    grant_test_clipboard_permissions(&mut separate);
     assert_clipboard_probe(
         &mut separate,
         r#"

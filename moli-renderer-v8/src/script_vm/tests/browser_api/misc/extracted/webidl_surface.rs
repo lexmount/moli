@@ -743,6 +743,7 @@ fn navigator_declared_objects_keep_brand_and_enumerable_members() {
 #[test]
 fn navigator_runtime_subobjects_keep_declared_brand_and_methods() {
     let mut vm = new_storage_test_vm("https://navigator-subobjects.test/");
+    grant_test_clipboard_permissions(&mut vm);
 
     let result = vm
         .eval(

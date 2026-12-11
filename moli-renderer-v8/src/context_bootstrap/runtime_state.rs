@@ -119,6 +119,19 @@ struct DocumentPrototypeRuntimeDeclaration {
     )]
     fullscreen_enabled: (),
     #[webapi(
+        accessor_property = "fullscreenElement",
+        getter = native_bridge::fullscreen::fullscreen_element_getter,
+        setter = native_bridge::fullscreen::fullscreen_element_setter
+    )]
+    fullscreen_element: (),
+    #[webapi(
+        method = "exitFullscreen",
+        length = 0,
+        callback = native_bridge::fullscreen::exit_fullscreen,
+        returns_promise
+    )]
+    exit_fullscreen: (),
+    #[webapi(
         accessor_property = "pointerLockElement",
         getter = native_bridge::pointer_lock::document_pointer_lock_element_getter
     )]

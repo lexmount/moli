@@ -114,6 +114,8 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onloadedmetadata",
     "onratechange",
     "onformdata",
+    "onfullscreenchange",
+    "onfullscreenerror",
     "onsecuritypolicyviolation",
     "onwebkitanimationend",
     "onwebkitanimationiteration",

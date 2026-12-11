@@ -46,8 +46,10 @@
   body.setAttribute('data-clipboard-type', typeof navigator.clipboard);
   body.setAttribute('data-clipboard-read-text-type', typeof navigator.clipboard.readText);
   body.setAttribute('data-clipboard-write-text-type', typeof navigator.clipboard.writeText);
-  await navigator.clipboard.writeText('moli clipboard');
-  body.setAttribute('data-clipboard-roundtrip', await navigator.clipboard.readText());
+  globalThis.clipboardRoundtrip = async () => {
+    await navigator.clipboard.writeText('moli clipboard');
+    body.setAttribute('data-clipboard-roundtrip', await navigator.clipboard.readText());
+  };
   })();
 </script>
 </body>

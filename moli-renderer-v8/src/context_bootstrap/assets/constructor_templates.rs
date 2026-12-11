@@ -39,6 +39,7 @@ use super::super::{
     message_ports::{message_channel_constructor_callback, message_port_constructor_callback},
     navigator_runtime::clipboard_item_constructor_callback,
     notification_runtime::notification_constructor_callback,
+    payment_request::payment_request_constructor_callback,
     performance_runtime::{
         performance_mark_constructor_callback, performance_observer_constructor_callback,
     },
@@ -181,6 +182,14 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         }
         ConstructorKind::ToolCancelEvent => {
             build_value_event_template(scope, ValueEventKind::ToolCancel)
+        }
+        ConstructorKind::PaymentRequest => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::PaymentRequest,
+                payment_request_constructor_callback
+            ))
+            .length(2)
+            .build(scope)
         }
         ConstructorKind::PaymentRequestUpdateEvent => {
             build_value_event_template(scope, ValueEventKind::PaymentRequestUpdate)

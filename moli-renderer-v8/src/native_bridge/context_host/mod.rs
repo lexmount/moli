@@ -998,7 +998,7 @@ pub(crate) struct PageScriptHost {
     extra_http_headers: moli_fetch::RequestHeaders,
     permission_overrides: Vec<crate::protocol_types::PermissionOverrideRegistration>,
     idle_override: Option<crate::protocol_types::EmulatedIdleOverride>,
-    protocol_user_gesture_activation_depth: usize,
+    protocol_user_gestures: Vec<user_activation::ScopedProtocolActivation>,
     close_watcher_managers:
         HashMap<WindowExecutionContextOwner, close_watchers::CloseWatcherManager>,
     user_activations: HashMap<WindowExecutionContextOwner, user_activation::UserActivationState>,

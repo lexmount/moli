@@ -947,6 +947,7 @@ fn zhihu_probe_navigator_shape_matches_chromium_branding() {
 #[test]
 fn async_clipboard_interfaces_are_branded_and_round_trip_text_data() {
     let mut vm = new_storage_page_task_executor_test_vm("https://async-clipboard.test/");
+    grant_test_clipboard_permissions(&mut vm);
 
     let shape = vm
         .eval(

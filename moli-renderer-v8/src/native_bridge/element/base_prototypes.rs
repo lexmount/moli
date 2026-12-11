@@ -138,6 +138,14 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         callback = super::super::pointer_lock::element_request_pointer_lock_callback
     )]
     request_pointer_lock: (),
+    #[webapi(
+        method = "requestFullscreen",
+        length = 0,
+        enumerable,
+        callback = super::super::fullscreen::request_fullscreen,
+        returns_promise
+    )]
+    request_fullscreen: (),
     #[webapi(accessor_property = "shadowRoot", enumerable, getter = element_shadow_root_getter_function)]
     shadow_root: (),
     #[webapi(

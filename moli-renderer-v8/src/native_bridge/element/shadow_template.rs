@@ -41,6 +41,13 @@ pub(super) struct ShadowRootPrototypeReflectionDeclaration {
     )]
     active_element: (),
     #[webapi(
+        accessor_property = "fullscreenElement",
+        enumerable,
+        getter = super::super::fullscreen::fullscreen_element_getter,
+        setter = super::super::fullscreen::fullscreen_element_setter
+    )]
+    fullscreen_element: (),
+    #[webapi(
         accessor_property = "innerHTML",
         enumerable,
         getter = node_inner_html_getter_function,
