@@ -143,9 +143,9 @@ pub(crate) use video_playback::start_video_if_playing;
 mod misc_platform_api_tasks;
 mod realtime_animation_frames;
 mod realtime_environment;
-mod realtime_events;
 mod realtime_layout;
 mod realtime_rendering;
+mod rendering_events;
 #[cfg(feature = "devtools")]
 mod screencast_paint;
 pub(crate) use media_loads::PendingMediaLoadTerminalFollowup;
