@@ -14,7 +14,7 @@ use style::{
     typed_om::{KeywordValue, ToTyped, TypedValue, TypedValueList, UnparsedValue},
     values::specified::{AlignmentBaseline, BaselineSource, Number, WillChange},
 };
-use style_traits::ParsingMode;
+use style_traits::{ParsingMode, ToCss};
 
 pub(crate) mod easings;
 mod images;
@@ -67,6 +67,9 @@ pub struct ParsedTypedStyleValue {
     pub css_text: String,
     /// None denotes a property-associated value without a specialized projection.
     pub values: Option<TypedStyleValueList>,
+    /// Declaration text used when CSSOM serialization drops information that
+    /// determines how an opaque value reifies in Typed OM.
+    pub declaration_text: Option<String>,
 }
 
 /// These SVG stroke properties accept a number in addition to length and percentage.
@@ -128,6 +131,7 @@ pub fn parse_typed_style_value(
         return Some(ParsedTypedStyleValue {
             css_text: keyword.to_owned(),
             values: None,
+            declaration_text: None,
         });
     }
     // Empty or comment-only text cannot produce a CSSStyleValue for parse().
@@ -160,6 +164,11 @@ pub fn parse_typed_style_value(
     .ok()?;
     let mut block = PropertyDeclarationBlock::new();
     block.extend(declarations.drain(), Importance::Normal);
+    if id.longhand_id() == Some(LonghandId::PaintOrder)
+        && let Some(value) = paint_order_value_from_block(&block)
+    {
+        return Some(value);
+    }
     let mut serialized = String::new();
     block.property_value_to_css(&id, &mut serialized).ok()?;
     let unparsed = property.starts_with("--")
@@ -214,6 +223,32 @@ pub fn parse_typed_style_value(
     Some(ParsedTypedStyleValue {
         css_text: serialized,
         values,
+        declaration_text: None,
+    })
+}
+
+pub(crate) fn paint_order_value_from_block(
+    block: &PropertyDeclarationBlock,
+) -> Option<ParsedTypedStyleValue> {
+    let (declaration, _) = block.get(PropertyDeclarationId::Longhand(LonghandId::PaintOrder))?;
+    typed_paint_order_value(declaration)
+}
+
+/// Reify a native paint-order declaration while retaining explicit list components.
+pub fn typed_paint_order_value(declaration: &PropertyDeclaration) -> Option<ParsedTypedStyleValue> {
+    let PropertyDeclaration::PaintOrder(order) = declaration else {
+        return None;
+    };
+    let css_text = order.to_css_string();
+    let values = order.to_typed_value_list().map(TypedStyleValueList::Native);
+    let declaration_text = values
+        .is_none()
+        .then(|| order.specified_components_to_css_string())
+        .filter(|text| *text != css_text);
+    Some(ParsedTypedStyleValue {
+        css_text,
+        values,
+        declaration_text,
     })
 }
 
@@ -395,6 +430,10 @@ mod tests {
             ("list-style-type", "none", "none"),
             ("list-style-type", r"Marker\ name", "Marker name"),
             ("text-overflow", "ellipsis", "ellipsis"),
+            ("paint-order", "normal", "normal"),
+            ("paint-order", "fill", "fill"),
+            ("paint-order", "stroke", "stroke"),
+            ("paint-order", "markers", "markers"),
         ] {
             let parsed = parse_typed_style_value(property, css, None)
                 .unwrap_or_else(|| panic!("valid {property}: {css}"));
@@ -406,12 +445,15 @@ mod tests {
         for (property, css) in [
             ("list-style-type", r#""Marker name""#),
             ("text-overflow", "clip ellipsis"),
-            ("paint-order", "fill stroke"),
         ] {
             let parsed = parse_typed_style_value(property, css, None)
                 .unwrap_or_else(|| panic!("valid {property}: {css}"));
             assert!(parsed.values.is_none(), "{property}: {css}");
         }
+        let pair = parse_typed_style_value("paint-order", "fill stroke", None).unwrap();
+        assert!(pair.values.is_none());
+        assert_eq!(pair.css_text, "fill");
+        assert_eq!(pair.declaration_text.as_deref(), Some("fill stroke"));
     }
 
     #[test]
@@ -477,8 +519,6 @@ mod tests {
         use style::properties::{ComputedValues, style_structs::Font};
         use style::values::animated::{Animate, Context, Procedure, ToAnimatedValue};
         use style::values::computed::{BaselineShift, Length, LengthPercentage};
-        use style_traits::ToCss;
-
         let style = ComputedValues::initial_values_with_font_override(Font::initial_values());
         let context = Context { style: &style };
         let initial = style.clone_baseline_shift();

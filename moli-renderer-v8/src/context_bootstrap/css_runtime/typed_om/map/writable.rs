@@ -1,7 +1,7 @@
 use super::*;
 use moli_css_parse::{CssDeclaredNumericValue, CssDeclaredNumericValues, CssDeclaredUnitValue};
 use moli_webapi::css_values::new_style_property_map;
-use style::properties::{LonghandId, PropertyId};
+use style::properties::PropertyId;
 use style::typed_om::{NumericValue, TypedValue};
 
 const INLINE_MAP_SLOT: &str = "__moliInlineStylePropertyMap";
@@ -315,6 +315,9 @@ fn is_numeric(parsed: &moli_css_parse::ParsedTypedStyleValue) -> bool {
 }
 
 fn preserve_declared_syntax(parsed: &moli_css_parse::ParsedTypedStyleValue) -> bool {
+    if parsed.declaration_text.is_some() {
+        return true;
+    }
     match parsed.values.as_ref() {
         Some(moli_css_parse::TypedStyleValueList::Easings(_)) => true,
         Some(moli_css_parse::TypedStyleValueList::Native(values)) => {
@@ -344,10 +347,6 @@ fn coerce_values<'s>(
     // through an omitted shorthand by serializing into valid CSS text.
     let property_id = PropertyId::parse_enabled_for_all_content(property).ok();
     let shorthand = property_id.as_ref().is_some_and(PropertyId::is_shorthand);
-    // paint-order's literal keywords can be matched by the grammar even
-    // though Stylo's packed paint order is represented by an opaque value.
-    let paint_order =
-        property_id.as_ref().and_then(PropertyId::longhand_id) == Some(LonghandId::PaintOrder);
     let svg_stroke_length = property_id
         .as_ref()
         .is_some_and(moli_css_parse::is_svg_stroke_length);
@@ -371,7 +370,8 @@ fn coerce_values<'s>(
                     // declaration write must receive the actual double.
                     format!("{number}{suffix}")
                 } else {
-                    values::serialize(scope, object).ok_or(CoercionError::Invalid)?
+                    values::serialize_for_declaration(scope, object)
+                        .ok_or(CoercionError::Invalid)?
                 };
                 (text, Some(object))
             }
@@ -460,7 +460,6 @@ fn coerce_values<'s>(
                 );
             } else if web_api_interfaces::CSSKeywordValue::is_instance(scope, object)
                 && !is_css_wide_keyword(&text)
-                && !paint_order
                 && !matches!(
                     parsed
                         .as_ref()

@@ -240,6 +240,21 @@ pub(crate) fn style_typed_easing_values_from_object<'s>(
         .typed_easing_values(property)
 }
 
+pub(crate) fn style_typed_paint_order_value_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) -> Option<moli_css_parse::ParsedTypedStyleValue> {
+    let (runtime_ptr, handle, StyleMode::Inline) =
+        style_runtime_and_handle_from_object(scope, style).ok()?
+    else {
+        return None;
+    };
+    unsafe { &*runtime_ptr }
+        .element_inline_style_declaration_state(handle)?
+        .block
+        .typed_paint_order_value()
+}
+
 pub(crate) enum ComputedTypedStyleValue {
     Declaration(moli_css_parse::ParsedTypedStyleValue),
     CustomProperty {
@@ -274,6 +289,12 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
             style: computed,
             name,
         });
+    }
+    if id.longhand_id() == Some(LonghandId::PaintOrder) {
+        let declaration = computed.computed_or_resolved_declaration(LonghandId::PaintOrder, None);
+        if let Some(value) = moli_css_parse::typed_paint_order_value(&declaration) {
+            return Some(ComputedTypedStyleValue::Declaration(value));
+        }
     }
     if let Some(longhand) = id.longhand_id()
         && matches!(
@@ -313,7 +334,11 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
             .to_typed_value_list()
             .map(moli_css_parse::TypedStyleValueList::Native);
         return Some(ComputedTypedStyleValue::Declaration(
-            moli_css_parse::ParsedTypedStyleValue { css_text, values },
+            moli_css_parse::ParsedTypedStyleValue {
+                css_text,
+                values,
+                declaration_text: None,
+            },
         ));
     }
     let mut css_text = String::new();
@@ -331,7 +356,11 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
     }
     let values = moli_css_parse::computed_typed_style_value_list(&computed, &id);
     Some(ComputedTypedStyleValue::Declaration(
-        moli_css_parse::ParsedTypedStyleValue { css_text, values },
+        moli_css_parse::ParsedTypedStyleValue {
+            css_text,
+            values,
+            declaration_text: None,
+        },
     ))
 }
 

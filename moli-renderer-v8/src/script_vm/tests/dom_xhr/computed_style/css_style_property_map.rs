@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn paint_order_style_maps_retain_explicit_components() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint-order.test/",
+        "<!doctype html><style>div { paint-order: fill stroke }</style><div></div><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            JSON.stringify((() => {
+                const property = 'paint-order';
+                const [first, second] = document.querySelectorAll('div');
+                const rule = document.styleSheets[0].cssRules[0];
+                const opaque = value => value.constructor === CSSStyleValue && String(value) === 'fill';
+                const keyword = value => value instanceof CSSKeywordValue && value.value === 'fill';
+                const ruleValue = rule.styleMap.get(property);
+                const fromRule = opaque(ruleValue) && opaque(first.computedStyleMap().get(property));
+
+                first.attributeStyleMap.set(property, new CSSKeywordValue('fill'));
+                const scalar = keyword(first.attributeStyleMap.get(property)) &&
+                    keyword(first.computedStyleMap().get(property));
+                first.attributeStyleMap.set(property, ruleValue);
+                const list = first.attributeStyleMap.get(property);
+                const compound = opaque(list) && opaque(first.computedStyleMap().get(property));
+
+                second.attributeStyleMap.set(property, list);
+                const copied = opaque(second.attributeStyleMap.get(property));
+                const serialized = rule.style.getPropertyValue(property) === 'fill' &&
+                    first.style.getPropertyValue(property) === 'fill' &&
+                    getComputedStyle(first).getPropertyValue(property) === 'fill';
+                first.style.setProperty(property, 'fill');
+                const restored = keyword(first.attributeStyleMap.get(property)) &&
+                    keyword(first.computedStyleMap().get(property));
+                return {fromRule, scalar, compound, copied, serialized, restored};
+            })());
+            "#,
+        )
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "fromRule": true, "scalar": true, "compound": true,
+            "copied": true, "serialized": true, "restored": true,
+        })
+    );
+}
+
+#[test]
 fn computed_vertical_align_preserves_zero_and_compound_values() {
     let mut vm = new_parsed_test_vm(
         "https://css-vertical-align.test/",

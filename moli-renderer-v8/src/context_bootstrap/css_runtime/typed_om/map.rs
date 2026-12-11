@@ -370,6 +370,12 @@ fn style_values_for_property<'s>(
     };
     if !native_bridge::element::style_declaration_is_computed(scope, style) {
         crate::style_engine::ensure_stylo_browser_compat_prefs();
+        if property == "paint-order"
+            && let Some(parsed) =
+                detached_css_style::css_declaration_typed_paint_order_value(scope, style)
+        {
+            return values::from_parsed(scope, property, &text, parsed, None);
+        }
         if let Some(values) =
             detached_css_style::css_declaration_typed_easing_values(scope, style, property)
         {
