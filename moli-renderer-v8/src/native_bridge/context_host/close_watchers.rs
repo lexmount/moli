@@ -185,7 +185,7 @@ impl PageScriptHost {
         )
     }
 
-    fn close_watcher_scope_descends_from(
+    pub(super) fn close_watcher_scope_descends_from(
         &self,
         mut target: OwnerDispatchScope,
         ancestor: OwnerDispatchScope,
@@ -201,7 +201,10 @@ impl PageScriptHost {
         }
     }
 
-    fn close_watcher_scopes_in_tree(&self, source: OwnerDispatchScope) -> Vec<OwnerDispatchScope> {
+    pub(super) fn close_watcher_scopes_in_tree(
+        &self,
+        source: OwnerDispatchScope,
+    ) -> Vec<OwnerDispatchScope> {
         let mut top = source;
         while let Some(parent) = self.close_watcher_parent_scope(top) {
             top = parent;

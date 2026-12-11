@@ -201,6 +201,7 @@ mod svg_use;
 pub(crate) use svg_use::SvgUseLoad;
 mod text_track_default_modes;
 mod traversal_state;
+mod user_activation;
 mod user_interaction_tasks;
 mod view_transition_updates;
 pub(crate) mod visual_resource_generation;
@@ -1002,6 +1003,7 @@ pub(crate) struct PageScriptHost {
     protocol_user_gesture_activation_depth: usize,
     close_watcher_managers:
         HashMap<WindowExecutionContextOwner, close_watchers::CloseWatcherManager>,
+    user_activations: HashMap<WindowExecutionContextOwner, user_activation::UserActivationState>,
     current_input_event: Option<crate::native_bridge::CurrentInputEvent>,
     webdriver_bidi_file_prompt_handler_stack: Vec<String>,
     document_activity: moli_page_types::DocumentActivity,
