@@ -43,6 +43,7 @@ pub(crate) use methods::{
     style_property_names_from_object, style_property_value_from_object,
     style_remove_property_callback, style_set_property_callback,
     style_typed_easing_values_from_object, style_typed_numeric_values_from_object,
+    style_typed_paint_order_value_from_object,
 };
 pub(crate) use named::{live_style_named_property_value, set_live_style_named_property_value};
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
