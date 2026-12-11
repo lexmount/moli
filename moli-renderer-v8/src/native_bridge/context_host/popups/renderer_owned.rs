@@ -316,7 +316,7 @@ impl PageScriptHost {
             network_offline: false,
             blocked_url_patterns: Vec::new(),
             indexed_db_manager: self.indexed_db_manager(),
-            storage_bucket_store: Some(self.storage_bucket_store()),
+            storage_bucket_store: self.storage_bucket_store(),
             fetch_subresource_interception_classes: SubresourceInterceptionClasses::NONE,
             layout_configuration: Default::default(),
             wpt_extensions_enabled: false,

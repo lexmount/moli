@@ -112,7 +112,7 @@ impl SqlBackend {
         let manager = std::sync::Arc::new(parking_lot::Mutex::new(
             moli_indexeddb::IndexedDbManager::with_sqlite_service(service),
         ));
-        let buckets = crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager);
+        let buckets = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
         let store_id = client.allocate_store_id().unwrap();
         let backend = Self {
             store_id,

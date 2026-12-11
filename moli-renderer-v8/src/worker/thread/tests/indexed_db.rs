@@ -78,7 +78,7 @@ async fn indexed_db_lazy_blob_read_does_not_settle_after_worker_close() {
                 format!("const closeWithFileReader = {close_with_file_reader};\n{source}"),
                 "https://indexeddb-close-blob.test/worker.js".to_owned(),
             )
-            .with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager))),
+            .with_test_indexed_db_storage(&manager),
         );
         let message = timeout(TIMEOUT, handle.recv())
             .await
@@ -214,7 +214,7 @@ async fn indexed_db_preserves_native_exception_data_across_worker_kinds() {
             )
             .with_global_kind(kind)
             .with_script_kind(script_kind)
-            .with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager))),
+            .with_test_indexed_db_storage(&manager),
         );
         let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
         handle.terminate_and_join();

@@ -1090,6 +1090,9 @@ async fn service_worker_fetch_respond_with_body_accessed_opaque_response_keeps_i
             "https://example.test/app/sw.js".to_owned(),
         )
         .with_request_client(loader)
+        .with_storage_bucket_store(Some(moli_storage_service::new_test_storage_bucket_store(
+            None,
+        )))
         .with_global_kind(crate::worker::WorkerGlobalKind::Service {
             registration_id: ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: ServiceWorkerVersionId::from_u64_for_test(1),

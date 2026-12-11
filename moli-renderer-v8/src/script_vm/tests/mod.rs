@@ -793,9 +793,9 @@ fn new_storage_page_task_executor_test_vm_with_loader(
         loader,
     );
     page.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&storage_manager)));
-    page.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&storage_manager),
-    );
+    page.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &storage_manager,
+    )));
     install_test_trusted_key_dispatcher(&mut page);
     page
 }
@@ -890,9 +890,9 @@ fn new_storage_test_vm_with_resource_mode_and_residence(
             }
             vm.install_page_task_residence_for_executor_test(page_runtime_task_source);
             vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&storage_manager)));
-            vm.set_storage_bucket_store(
-                crate::new_shared_storage_bucket_store_with_indexed_db_manager(&storage_manager),
-            );
+            vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+                &storage_manager,
+            )));
             install_test_trusted_key_dispatcher(&mut vm);
             vm
         })
@@ -950,9 +950,9 @@ fn new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
         browser_context_runtime.clone(),
     );
     page.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&storage_manager)));
-    page.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&storage_manager),
-    );
+    page.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &storage_manager,
+    )));
     install_test_trusted_key_dispatcher(&mut page);
     (page, browser_context_owner)
 }

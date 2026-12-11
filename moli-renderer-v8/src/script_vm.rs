@@ -1037,7 +1037,6 @@ pub(super) struct ScriptVm {
     pending_internal_runtime_evaluates:
         HashMap<i32, tokio::sync::oneshot::Receiver<RendererRuntimeInspectorAsyncCompletion>>,
     indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
-    storage_bucket_store: crate::context_bootstrap::SharedStorageBucketStore,
     app_manifest_cache: Option<app_manifest::ScriptVmAppManifestCache>,
     #[cfg(test)]
     test_next_timeout_failure: Option<String>,
@@ -1256,17 +1255,14 @@ impl ScriptVm {
 
     pub(super) fn set_storage_bucket_store(
         &mut self,
-        store: crate::context_bootstrap::SharedStorageBucketStore,
+        store: impl Into<Option<crate::context_bootstrap::SharedStorageBucketStore>>,
     ) {
-        self.storage_bucket_store = store.clone();
+        let store = store.into();
         self._context_host
             .borrow_mut()
             .set_storage_bucket_store(store.clone());
         self.for_each_live_window_context(|context| {
-            crate::context_bootstrap::set_storage_bucket_store_for_context(
-                context,
-                Some(store.clone()),
-            );
+            crate::context_bootstrap::set_storage_bucket_store_for_context(context, store.clone());
         });
     }
 
@@ -2066,6 +2062,7 @@ impl ScriptVmPageRealmBootstrap {
         >,
         initial_environment: Option<ScriptVmInitialDocumentEnvironment>,
         web_storage: &crate::RendererWebStorageHandles,
+        storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
         let initial_environment = initial_environment.or_else(|| {
             renderer_document_isolate_bootstrap
@@ -2212,6 +2209,7 @@ impl ScriptVmPageRealmBootstrap {
             reserved_service_worker_client_id,
             initial_document_loader_bootstrap.page_network_policy(),
             web_storage,
+            storage_bucket_store,
         )));
         if let Some(domain) = inherited_document_domain {
             context_host
@@ -2300,7 +2298,6 @@ impl ScriptVmPageRealmBootstrap {
             page_context_cancel_tx,
             post_domcontentloaded_page_task_tx,
             page_runtime_wake_tx,
-            storage_bucket_store: crate::context_bootstrap::new_shared_storage_bucket_store(),
             renderer_page_script_environment,
             reuse_main_window_proxy,
         })
@@ -2324,7 +2321,6 @@ impl ScriptVmPageRealmBootstrap {
             page_context_cancel_tx,
             post_domcontentloaded_page_task_tx,
             page_runtime_wake_tx,
-            storage_bucket_store,
             renderer_page_script_environment,
             reuse_main_window_proxy: _,
         } = self;
@@ -2338,7 +2334,6 @@ impl ScriptVmPageRealmBootstrap {
                 &context_host,
                 resource_owner_id,
                 &promise_reject_dispatch,
-                storage_bucket_store.clone(),
                 None,
                 renderer_page_script_environment.clone(),
                 root_frame_id.as_deref(),
@@ -2379,7 +2374,6 @@ impl ScriptVmPageRealmBootstrap {
             page_context_cancel_tx,
             post_domcontentloaded_page_task_tx,
             page_runtime_wake_tx,
-            storage_bucket_store,
             renderer_page_script_environment,
         })
     }
@@ -2420,6 +2414,7 @@ impl ScriptVmDefaultWorldBootstrap {
             None,
             None,
             &crate::RendererWebStorageHandles::ephemeral(),
+            None,
         )
     }
 
@@ -2447,6 +2442,7 @@ impl ScriptVmDefaultWorldBootstrap {
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
         web_storage: &crate::RendererWebStorageHandles,
+        storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
         ScriptVmPageRealmBootstrap::new_from_dom_host(
             bootstrap_dom_host,
@@ -2467,6 +2463,7 @@ impl ScriptVmDefaultWorldBootstrap {
             reserved_service_worker_client_id,
             None,
             web_storage,
+            storage_bucket_store,
         )?
         .bootstrap_default_world()
     }
@@ -2549,7 +2546,6 @@ impl ScriptVmDefaultWorldBootstrap {
             resource_owner_id,
             promise_reject_dispatch,
             page_inspector,
-            storage_bucket_store,
             root_frame_id,
         } = self;
         let vm = ScriptVm {
@@ -2598,16 +2594,12 @@ impl ScriptVmDefaultWorldBootstrap {
             next_internal_runtime_evaluate_call_id: 1,
             pending_internal_runtime_evaluates: HashMap::new(),
             indexed_db_manager: None,
-            storage_bucket_store,
             app_manifest_cache: None,
             #[cfg(test)]
             test_next_timeout_failure: None,
             #[cfg(test)]
             _page_task_residence_for_executor_test: None,
         };
-        vm._context_host
-            .borrow_mut()
-            .set_storage_bucket_store(vm.storage_bucket_store.clone());
         if let Some(environment) = &vm.renderer_page_script_environment {
             environment.bind_document_host(&vm._context_host);
             vm._context_host

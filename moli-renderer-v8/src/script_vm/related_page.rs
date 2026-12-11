@@ -50,6 +50,7 @@ impl ScriptVmDefaultWorldBootstrap {
                 policy_container: env.document_policy_container.clone(),
             }),
             &env.web_storage,
+            env.storage_bucket_store.clone(),
         )?;
         // Noopener blank pages commit a navigation; only pages exposing an
         // opener retain a provisional initial Document and empty history.
@@ -87,11 +88,7 @@ impl ScriptVmDefaultWorldBootstrap {
             .map_err(|error| Box::new((error, bootstrap.document_runtime.dom_host().clone())))?;
         }
         let mut vm = bootstrap.finish_in_scope(scope);
-        vm.set_initial_storage_backends_in_scope(
-            context,
-            env.indexed_db_manager.clone(),
-            env.storage_bucket_store.clone(),
-        );
+        vm.set_initial_indexed_db_manager_in_scope(context, env.indexed_db_manager.clone());
         Ok(vm)
     }
 }
@@ -120,7 +117,6 @@ impl ScriptVmPageRealmBootstrap {
             page_context_cancel_tx,
             post_domcontentloaded_page_task_tx,
             page_runtime_wake_tx,
-            storage_bucket_store,
             renderer_page_script_environment,
             reuse_main_window_proxy,
         } = self;
@@ -137,7 +133,6 @@ impl ScriptVmPageRealmBootstrap {
             context_host.clone(),
             resource_owner_id,
             &promise_reject_dispatch,
-            storage_bucket_store.clone(),
             environment,
         ) {
             Ok(context) => context,
@@ -212,7 +207,6 @@ impl ScriptVmPageRealmBootstrap {
                 page_context_cancel_tx,
                 post_domcontentloaded_page_task_tx,
                 page_runtime_wake_tx,
-                storage_bucket_store,
                 renderer_page_script_environment,
             },
             local_context,
@@ -221,24 +215,16 @@ impl ScriptVmPageRealmBootstrap {
 }
 
 impl ScriptVm {
-    fn set_initial_storage_backends_in_scope(
+    fn set_initial_indexed_db_manager_in_scope(
         &mut self,
         context: v8::Local<'_, v8::Context>,
         manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
-        storage: Option<crate::context_bootstrap::SharedStorageBucketStore>,
     ) {
         self.indexed_db_manager = manager.clone();
         self._context_host
             .borrow_mut()
             .set_indexed_db_manager(manager.clone());
         crate::context_bootstrap::set_indexed_db_manager_for_context(context, manager);
-        if let Some(storage) = storage {
-            self.storage_bucket_store = storage.clone();
-            self._context_host
-                .borrow_mut()
-                .set_storage_bucket_store(storage.clone());
-            crate::context_bootstrap::set_storage_bucket_store_for_context(context, Some(storage));
-        }
     }
 
     pub(crate) fn materialize_related_page_inspector_context(

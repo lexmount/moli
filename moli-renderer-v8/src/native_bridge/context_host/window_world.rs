@@ -862,7 +862,6 @@ fn ensure_isolated_window_world_member<'s>(
         .bindings
         .window_global_template(scope);
     let indexed_db = unsafe { &*host_ptr }.indexed_db_manager.clone();
-    let storage = unsafe { &*host_ptr }.storage_bucket_store.clone();
     let runtime = crate::script_vm::bootstrap_isolated_window_context_in_scope(
         scope,
         template,
@@ -870,7 +869,6 @@ fn ensure_isolated_window_world_member<'s>(
         config.resource_owner_id,
         &config.promise_reject_dispatch,
         indexed_db,
-        Some(storage),
         child_handle,
         document_owner,
         world.clone(),

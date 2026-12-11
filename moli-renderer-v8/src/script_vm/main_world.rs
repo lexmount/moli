@@ -54,7 +54,6 @@ pub(super) fn initialize(
     host: &Rc<RefCell<PageScriptHost>>,
     resource_owner_id: crate::resource_owner::ResourceOwnerId,
     promise_reject_dispatch: &PromiseRejectDispatchSlot,
-    storage_bucket_store: crate::context_bootstrap::SharedStorageBucketStore,
     indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
     environment: Option<RendererPageScriptEnvironment>,
     root_frame_id: Option<&str>,
@@ -75,7 +74,6 @@ pub(super) fn initialize(
                 resource_owner_id,
                 promise_reject_dispatch,
                 indexed_db_manager,
-                Some(storage_bucket_store),
                 environment,
                 reuse_main_window_proxy,
             )
@@ -151,7 +149,6 @@ impl ScriptVm {
                 &self._context_host,
                 self.resource_owner_id,
                 &self.promise_reject_dispatch,
-                self.storage_bucket_store.clone(),
                 self.indexed_db_manager.clone(),
                 self.renderer_page_script_environment.clone(),
                 self.root_frame_id.as_deref(),

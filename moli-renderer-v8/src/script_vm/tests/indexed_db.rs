@@ -1515,9 +1515,9 @@ fn indexed_db_uses_injected_storage_manager() {
     let manager_a = crate::new_indexed_db_manager(Some(root_a.clone()))
         .expect("page-local indexedDB manager should initialize");
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager_a)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager_a),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager_a,
+    )));
 
     vm.eval(
         r#"
@@ -1596,9 +1596,9 @@ async fn indexed_db_databases_in_cross_origin_child_excludes_top_origin_names() 
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(&top_url, &loader);
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
 
     let db_name = "top-origin-db";
     let db_name_literal = serde_json::to_string(db_name).expect("db name should serialize");
@@ -1749,9 +1749,9 @@ async fn indexed_db_top_factory_ignores_stale_active_child_scope() {
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(&top_url, &loader);
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
 
     let child_url_literal = serde_json::to_string(&child_url).expect("child url should serialize");
     let setup = vm
@@ -1845,9 +1845,9 @@ async fn indexed_db_blocked_upgrade_result_database_keeps_opener_owner() {
         &loader,
     );
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
 
     vm.eval(
         r#"
@@ -2045,9 +2045,9 @@ async fn indexed_db_continuations_preserve_lightweight_popup_sender() {
         &loader,
     );
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
 
     let setup = vm
         .eval(
@@ -2139,9 +2139,9 @@ async fn indexed_db_continuation_broadcast_channel_stays_in_lightweight_popup_ow
         &loader,
     );
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
 
     let setup = vm
         .eval(
@@ -2219,9 +2219,9 @@ async fn message_port_handler_indexed_db_uses_lightweight_popup_owner() {
         &loader,
     );
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
 
     let setup = vm
         .eval(
@@ -2322,9 +2322,9 @@ async fn indexed_db_same_origin_popup_databases_share_top_level_owner() {
         .expect("page-local indexedDB manager should initialize");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(top_url.as_str(), &loader);
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
 
     vm.eval(
         r#"
@@ -2439,9 +2439,9 @@ async fn indexed_db_child_reply_does_not_leak_child_scope_to_top_continuation() 
         &loader,
     );
     vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    vm.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
 
     let setup = vm
         .eval(
@@ -2852,9 +2852,9 @@ fn indexed_db_storage_clear_aborts_started_and_pending_requests_before_close() {
     let manager = crate::new_indexed_db_manager(None).unwrap();
     let mut page = new_storage_page_task_executor_test_vm(page_url);
     page.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-    page.set_storage_bucket_store(
-        crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-    );
+    page.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+        &manager,
+    )));
     page.eval(
         r#"
 globalThis.dbReady = false;
@@ -2920,7 +2920,7 @@ db.onclose = () => {
 fn indexed_db_serialized_writer_rechecks_quota_after_preceding_commit() {
     let page_url = "https://indexeddb-commit-quota-race.test/";
     let manager = crate::new_indexed_db_manager(None).expect("private IndexedDB manager");
-    let buckets = crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager);
+    let buckets = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
     let mut first = new_storage_page_task_executor_test_vm(page_url);
     let mut second = new_storage_page_task_executor_test_vm(page_url);
     for page in [&mut first, &mut second] {
@@ -3067,7 +3067,8 @@ fn default_bucket_quota_is_shared_by_cache_indexed_db_and_opfs() {
     let cache_usage =
         moli_storage_service::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES - reserved_for_other_backends;
     {
-        let mut store = vm.storage_bucket_store.lock();
+        let buckets = vm.storage_bucket_store_for_test();
+        let mut store = buckets.lock();
         let identity = store
             .open_bucket(
                 &storage_key,
@@ -6672,9 +6673,9 @@ fn indexed_db_native_exception_data_survives_profile_restart() {
             .expect("durable IndexedDB manager should initialize");
         let mut vm = new_storage_page_task_executor_test_vm(page_url);
         vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-        vm.set_storage_bucket_store(
-            crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-        );
+        vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+            &manager,
+        )));
         vm.eval(&format!("globalThis.exceptionPayloadPhase = {phase:?};"))
             .unwrap();
         vm.eval(
@@ -6915,9 +6916,9 @@ fn indexed_db_utf16_database_names_survive_sqlite_profile_restart() {
             "https://indexeddb-database-names-profile.test/",
         );
         vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-        vm.set_storage_bucket_store(
-            crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-        );
+        vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+            &manager,
+        )));
         vm.eval(&format!(
             "globalThis.writeNames={write}; globalThis.nameUnits={};",
             serde_json::to_string(&units).unwrap()
@@ -7079,9 +7080,9 @@ fn indexed_db_web_transport_error_preserves_native_data_across_profile_restart()
         let mut vm =
             new_storage_page_task_executor_test_vm("https://transport-error-profile.test/");
         vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-        vm.set_storage_bucket_store(
-            crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager),
-        );
+        vm.set_storage_bucket_store(moli_storage_service::new_test_storage_bucket_store(Some(
+            &manager,
+        )));
         vm.eval(&format!("globalThis.transportPhase = {phase:?};"))
             .unwrap();
         vm.eval(r#"

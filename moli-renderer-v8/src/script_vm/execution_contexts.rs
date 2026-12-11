@@ -405,7 +405,6 @@ impl ScriptVm {
                             self.resource_owner_id,
                             &self.promise_reject_dispatch,
                             self.indexed_db_manager.clone(),
-                            Some(self.storage_bucket_store.clone()),
                             child_handle,
                             current_owner,
                         )
@@ -841,7 +840,6 @@ impl ScriptVm {
                         self.resource_owner_id,
                         &self.promise_reject_dispatch,
                         self.indexed_db_manager.clone(),
-                        Some(self.storage_bucket_store.clone()),
                         child_handle,
                         document_owner,
                         world_definition,

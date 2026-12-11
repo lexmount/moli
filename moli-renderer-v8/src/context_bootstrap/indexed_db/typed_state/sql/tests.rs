@@ -74,8 +74,7 @@ impl Backend {
         let manager = Arc::new(parking_lot::Mutex::new(
             moli_indexeddb::IndexedDbManager::with_sqlite_service(service),
         ));
-        let buckets =
-            moli_storage_service::new_shared_storage_bucket_store_with_indexed_db_manager(&manager);
+        let buckets = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
         let storage_scope = if let Some(quota) = quota {
             let identity = buckets
                 .lock()

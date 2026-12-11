@@ -8,10 +8,7 @@ pub use moli_storage_service::{
     StorageBucketQuotaOwner, StorageBucketStore, new_shared_sqlite_storage_bucket_store,
     new_shared_sqlite_storage_bucket_store_with_cache_root,
     new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
-    new_shared_sqlite_storage_bucket_store_with_storage_service, new_shared_storage_bucket_store,
-    new_shared_storage_bucket_store_with_indexed_db_manager,
-    new_shared_storage_bucket_store_with_storage_service,
-    new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager,
+    new_shared_sqlite_storage_bucket_store_with_storage_service,
     storage_bucket_indexed_db_storage_key, storage_bucket_origin_allows_storage,
 };
 use moli_storage_service::{
@@ -20,16 +17,20 @@ use moli_storage_service::{
 
 #[derive(Clone, Debug)]
 struct StorageBucketStoreSlot {
-    store: Option<SharedStorageBucketStore>,
-    service: Option<SharedStorageService>,
+    store: SharedStorageBucketStore,
+    service: SharedStorageService,
 }
 
 pub(crate) fn set_storage_bucket_store_for_context(
     context: v8::Local<'_, v8::Context>,
     store: Option<SharedStorageBucketStore>,
 ) {
-    let service = store.as_ref().map(|store| store.lock().storage_service());
-    let _previous = context.set_slot(std::rc::Rc::new(StorageBucketStoreSlot { store, service }));
+    if let Some(store) = store {
+        let service = store.lock().storage_service();
+        context.set_slot(std::rc::Rc::new(StorageBucketStoreSlot { store, service }));
+    } else {
+        context.remove_slot::<StorageBucketStoreSlot>();
+    }
 }
 
 pub(in crate::context_bootstrap) fn current_storage_bucket_storage_key(
@@ -63,7 +64,7 @@ pub(in crate::context_bootstrap) fn current_storage_bucket_store(
         .get_current_context()
         .get_slot::<StorageBucketStoreSlot>()
         .as_deref()
-        .and_then(|slot| slot.store.clone())
+        .map(|slot| slot.store.clone())
 }
 
 pub(in crate::context_bootstrap) fn current_storage_bucket_service(
@@ -73,7 +74,7 @@ pub(in crate::context_bootstrap) fn current_storage_bucket_service(
         .get_current_context()
         .get_slot::<StorageBucketStoreSlot>()
         .as_deref()
-        .and_then(|slot| slot.service.clone())
+        .map(|slot| slot.service.clone())
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_quota_owner_for_locator(

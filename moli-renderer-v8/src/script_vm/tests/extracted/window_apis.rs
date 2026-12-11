@@ -10,7 +10,8 @@ fn opfs_completion_rechecks_named_bucket_liveness_before_settlement() {
     )
     .serialized_storage_key();
     let locator = {
-        let mut store = vm.storage_bucket_store.lock();
+        let buckets = vm.storage_bucket_store_for_test();
+        let mut store = buckets.lock();
         store.open_bucket(&storage_key, "stale-read").unwrap();
         store
             .bucket_locator(&storage_key, "stale-read")
@@ -53,7 +54,7 @@ fn opfs_completion_rechecks_named_bucket_liveness_before_settlement() {
     )
     .expect("OPFS rejection reaction should attach");
 
-    vm.storage_bucket_store
+    vm.storage_bucket_store_for_test()
         .lock()
         .delete_bucket(&storage_key, "stale-read")
         .expect("bucket delete should persist its tombstone")

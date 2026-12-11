@@ -179,7 +179,6 @@ impl PageScriptHost {
             .set_browsing_context_parent_top(scope, handle, parent, top);
         let global_template = self.bridge.bindings.window_global_template(scope);
         let indexed_db_manager = self.indexed_db_manager.clone();
-        let storage_bucket_store = Some(self.storage_bucket_store.clone());
         let mut runtime = crate::script_vm::bootstrap_child_default_context_in_scope(
             scope,
             global_template,
@@ -187,7 +186,6 @@ impl PageScriptHost {
             config.resource_owner_id,
             &config.promise_reject_dispatch,
             indexed_db_manager,
-            storage_bucket_store,
             handle,
             owner,
         )?;

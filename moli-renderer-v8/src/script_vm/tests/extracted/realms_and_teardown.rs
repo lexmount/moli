@@ -1270,7 +1270,6 @@ fn failed_child_realm_bootstrap_releases_context_and_registration() {
                     vm.resource_owner_id,
                     &vm.promise_reject_dispatch,
                     None,
-                    Some(vm.storage_bucket_store.clone()),
                     child,
                     owner,
                 )

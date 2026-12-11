@@ -114,7 +114,7 @@ async fn cache_storage_filtered_blob_clone_keeps_independent_lazy_streams() {
         }
         assert_eq!(vm.eval("result").unwrap(), "stored|stored|2");
 
-        let client = CacheStorageClient::new(vm._context_host.borrow().storage_bucket_store());
+        let client = CacheStorageClient::new(vm.storage_bucket_store_for_test());
         let key = moli_storage_key::MoliStorageKey::first_party_from_url(&url, None);
         let bucket = CacheStorageBucket::default_for(key.serialized_storage_key());
         for path in ["original", "copy"] {

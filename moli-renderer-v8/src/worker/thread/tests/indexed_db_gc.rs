@@ -51,7 +51,7 @@ async fn indexed_db_worker_cursor_graphs_collect_and_retained_cursors_survive_gc
             format!("{probe}\nprepareIndexedDbCursorGc().then(value => postMessage(value), error => postMessage(String(error)));"),
             "https://indexeddb-cursor-gc.test/worker.js".to_owned(),
         )
-        .with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager))),
+        .with_test_indexed_db_storage(&manager),
     );
     let message = timeout(TIMEOUT, handle.recv())
         .await

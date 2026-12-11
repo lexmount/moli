@@ -569,7 +569,7 @@ impl PageScriptHost {
         .with_storage_key_top_level_site(Some(storage_key_top_level_site))
         .with_creator_storage_key(creator_storage_key)
         .with_creator_message_security(creator_message_security)
-        .with_storage_bucket_store(Some(self.storage_bucket_store()))
+        .with_storage_bucket_store(self.storage_bucket_store())
         .with_indexed_db_manager(self.indexed_db_manager())
         .with_pause_evaluation_until_debugger(true);
         if let Some(policy) = module_static_import_policy {

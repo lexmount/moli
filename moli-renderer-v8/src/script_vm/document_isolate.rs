@@ -194,7 +194,6 @@ pub(super) struct ScriptVmPageRealmBootstrap {
     pub(super) page_context_cancel_tx: RendererPageContextCancelSender,
     pub(super) post_domcontentloaded_page_task_tx: PageTaskSender,
     pub(super) page_runtime_wake_tx: PageRuntimeWakeSender,
-    pub(super) storage_bucket_store: crate::context_bootstrap::SharedStorageBucketStore,
     pub(super) renderer_page_script_environment: Option<RendererPageScriptEnvironment>,
     pub(super) reuse_main_window_proxy: bool,
     // Partial bootstrap can drop before publication. Release bridge owners
@@ -605,7 +604,6 @@ pub(crate) struct ScriptVmDefaultWorldBootstrap {
     pub(super) page_context_cancel_tx: RendererPageContextCancelSender,
     pub(super) post_domcontentloaded_page_task_tx: PageTaskSender,
     pub(super) page_runtime_wake_tx: PageRuntimeWakeSender,
-    pub(super) storage_bucket_store: crate::context_bootstrap::SharedStorageBucketStore,
     // Partial bootstrap can drop before publication. Release bridge owners
     // before their native backing, and keep V8 alive until all of it
     // has been released.

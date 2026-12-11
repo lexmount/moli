@@ -521,11 +521,11 @@ impl PageScriptHost {
         self.indexed_db_manager.clone()
     }
 
-    pub(crate) fn set_storage_bucket_store(&mut self, store: SharedStorageBucketStore) {
+    pub(crate) fn set_storage_bucket_store(&mut self, store: Option<SharedStorageBucketStore>) {
         self.storage_bucket_store = store;
     }
 
-    pub(crate) fn storage_bucket_store(&self) -> SharedStorageBucketStore {
+    pub(crate) fn storage_bucket_store(&self) -> Option<SharedStorageBucketStore> {
         self.storage_bucket_store.clone()
     }
 

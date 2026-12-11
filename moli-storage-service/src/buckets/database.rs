@@ -80,21 +80,25 @@ impl BucketDatabase {
         Ok(self.connection()?.execute_batch(sql)?)
     }
 
-    pub(super) fn open(path: Option<&Path>) -> Result<Self> {
-        let options = ConnectionOptions {
-            cache_kib: 256,
-            statement_cache_capacity: 16,
-        };
-        let mut connection = match path {
-            Some(path) => {
-                let connection = moli_sqlite::open_disk(path, OpenMode::Create, options)?;
-                // Other stores reference an ID or remove its files only after
-                // this commit. The ID allocation or tombstone must survive it.
-                connection.pragma_update(None, "synchronous", "FULL")?;
-                connection
-            }
-            None => moli_sqlite::open_private_memory(options)?,
-        };
+    const CONNECTION_OPTIONS: ConnectionOptions = ConnectionOptions {
+        cache_kib: 256,
+        statement_cache_capacity: 16,
+    };
+
+    pub(super) fn open(path: &Path) -> Result<Self> {
+        let connection = moli_sqlite::open_disk(path, OpenMode::Create, Self::CONNECTION_OPTIONS)?;
+        // Other stores reference an ID or remove its files only after
+        // this commit. The ID allocation or tombstone must survive it.
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        Self::initialize(connection)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn open_memory_for_test() -> Result<Self> {
+        Self::initialize(moli_sqlite::open_private_memory(Self::CONNECTION_OPTIONS)?)
+    }
+
+    fn initialize(mut connection: Connection) -> Result<Self> {
         connection.pragma_update(None, "foreign_keys", true)?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let application: i32 =

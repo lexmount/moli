@@ -25,7 +25,7 @@ impl Fixture {
             Service::new(config).unwrap(),
         )));
         let sql = manager.lock().sqlite_service();
-        let store = new_shared_storage_bucket_store_with_indexed_db_manager(&manager);
+        let store = crate::new_test_storage_bucket_store(Some(&manager));
         let identity = store.lock().open_bucket(STORAGE_KEY, "remove").unwrap();
         Self {
             store,

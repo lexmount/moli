@@ -179,7 +179,7 @@ async fn idb_sqlite_abort_settles_quota_waiting_request_before_transaction_event
         globalThis.quotaAbortDatabase = await open('quota-abort', 1, db => db.createObjectStore('records'));
         return 'ready';
     "#).await;
-    let buckets = page._context_host.borrow().storage_bucket_store();
+    let buckets = page.storage_bucket_store_for_test();
     let quota_owner = moli_storage_service::storage_bucket_quota_owner(
         &buckets,
         &moli_storage_service::StorageBucketLocator::default_bucket(storage_key()),

@@ -93,7 +93,7 @@ struct SharedWorkerConstructorContext {
     document_content_security_policies: Vec<ContentSecurityPolicy>,
     browser_context_runtime: RendererBrowserContextRuntime,
     indexed_db_manager: Option<WeakIndexedDbManager>,
-    storage_bucket_store: SharedStorageBucketStore,
+    storage_bucket_store: Option<SharedStorageBucketStore>,
     client_identity: SharedWorkerClientFrameIdentity,
     worker_owner_child_handle: Option<DomHandle>,
     client_event_realm: crate::page_task_queue::RendererPageSharedWorkerClientEventRealmSender,

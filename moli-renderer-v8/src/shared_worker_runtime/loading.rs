@@ -250,8 +250,11 @@ impl SharedWorkerExecutionPolicy {
         self
     }
 
-    pub(crate) fn with_storage_bucket_store(mut self, store: SharedStorageBucketStore) -> Self {
-        self.storage_bucket_store = Some(store);
+    pub(crate) fn with_storage_bucket_store(
+        mut self,
+        store: Option<SharedStorageBucketStore>,
+    ) -> Self {
+        self.storage_bucket_store = store;
         self
     }
 

@@ -257,7 +257,7 @@ async fn worker_cross_origin_isolated_does_not_infer_from_dip_policy_context() {
 #[tokio::test]
 async fn worker_storage_buckets_surface_is_available() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         "use strict";
         const manager = navigator.storageBuckets;
@@ -357,7 +357,7 @@ async fn worker_storage_buckets_surface_is_available() {
 #[tokio::test]
 async fn worker_global_caches_surface_uses_default_bucket() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut handle = spawn_worker_with_test_buckets(
         r#"
         "use strict";
         Promise.resolve().then(async () => {
@@ -731,7 +731,7 @@ async fn third_party_worker_storage_uses_partitioned_storage_key() {
     ensure_v8();
     let manager =
         crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
-    let bucket_store = crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager);
+    let bucket_store = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
     let script_url = "https://worker.example/partitioned-worker-storage.js";
     let top_level_site = "https://app.example";
     let storage_key = moli_storage_key::MoliStorageKey::from_url_and_top_level_site(
@@ -828,7 +828,7 @@ async fn service_worker_storage_uses_explicit_registration_storage_key() {
     ensure_v8();
     let manager =
         crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
-    let bucket_store = crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager);
+    let bucket_store = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
     let script_url = "https://cdn.example/service-worker-storage.js";
     let storage_key = moli_storage_key::MoliStorageKey::from_url_and_top_level_site(
         &url::Url::parse(script_url).expect("worker script URL should parse"),
@@ -936,7 +936,7 @@ async fn worker_deleted_storage_bucket_handle_rejects_metadata_and_indexeddb() {
     ensure_v8();
     let manager =
         crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
-    let bucket_store = crate::new_shared_storage_bucket_store_with_indexed_db_manager(&manager);
+    let bucket_store = moli_storage_service::new_test_storage_bucket_store(Some(&manager));
     let mut handle = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
             r#"
@@ -988,7 +988,27 @@ async fn worker_deleted_storage_bucket_handle_rejects_metadata_and_indexeddb() {
 }
 
 #[tokio::test]
-async fn worker_manager_only_partition_binds_named_bucket_indexeddb_quota_owner() {
+async fn worker_without_bucket_store_does_not_create_one_from_indexed_db_manager() {
+    ensure_v8();
+    let manager = crate::new_indexed_db_manager(None).unwrap();
+    let mut handle = spawn_test_worker_with_options(
+        WorkerSpawnOptions::new(
+            r#"
+            navigator.storageBuckets.open("unbound").then(
+                () => postMessage("opened"),
+                error => postMessage(error.name)
+            ).finally(() => close());
+            "#
+            .to_owned(),
+            "https://worker.example/unbound-bucket.js".to_owned(),
+        )
+        .with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager))),
+    );
+    assert_eq!(recv_post_json(&mut handle).await, r#""TypeError""#);
+}
+
+#[tokio::test]
+async fn worker_named_bucket_uses_injected_indexeddb_quota_owner() {
     ensure_v8();
     let manager =
         crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
@@ -1038,9 +1058,12 @@ async fn worker_manager_only_partition_binds_named_bucket_indexeddb_quota_owner(
             });
             "#
             .into(),
-            "https://worker.example/manager-only-bucket-owner.js".to_owned(),
+            "https://worker.example/named-bucket-quota-owner.js".to_owned(),
         )
-        .with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager))),
+        .with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)))
+        .with_storage_bucket_store(Some(
+            moli_storage_service::new_test_storage_bucket_store(Some(&manager)),
+        )),
     );
 
     let msg = timeout(TIMEOUT, handle.recv())
@@ -1098,7 +1121,7 @@ async fn worker_indexed_db_request_chain_does_not_starve_timers() {
             .into(),
             "https://worker.example/indexeddb-timer-fairness.js".to_owned(),
         )
-        .with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager))),
+        .with_test_indexed_db_storage(&manager),
     );
 
     let msg = timeout(TIMEOUT, handle.recv())
@@ -1113,8 +1136,8 @@ async fn http_worker_indexeddb_uses_storage_manager_and_rejects_wasm_module_stor
     ensure_v8();
     let manager =
         crate::new_indexed_db_manager(None).expect("in-memory indexedDB manager should initialize");
-    let mut handle =
-        crate::worker::thread::spawn_worker_with_request_client_and_kind_network_policy_and_broadcast_channel_registry(
+    let mut handle = spawn_test_worker_with_options(
+        WorkerSpawnOptions::new(
             r#"
             const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
             const dbName = "worker-wasm-module-storage-" + Math.random();
@@ -1149,13 +1172,10 @@ async fn http_worker_indexeddb_uses_storage_manager_and_rejects_wasm_module_stor
             "#
             .into(),
             "https://worker.example/indexeddb.js".into(),
-            worker_test_request_client(),
-            WorkerScriptKind::Classic,
-            crate::worker::handle::WorkerNetworkPolicy::default(),
-            crate::broadcast_channel_runtime::new_broadcast_channel_registry(),
-            None,
-            Some(crate::downgrade_indexed_db_manager(&manager)),
-        );
+        )
+        .with_request_client(worker_test_request_client())
+        .with_test_indexed_db_storage(&manager),
+    );
 
     let msg = timeout(TIMEOUT, handle.recv())
         .await
