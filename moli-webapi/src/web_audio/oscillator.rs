@@ -1,6 +1,8 @@
 //! Oscillator control state shared by constructors and context factories.
 
 use super::*;
+use std::collections::{HashMap, hash_map::Entry};
+use std::sync::Arc;
 use webidl::{WebIdlConverter, WebIdlDictionary, WebIdlEnum};
 
 const TYPE: &str = "__moliOscillatorType";
@@ -309,34 +311,49 @@ fn set_periodic_wave<'s>(
     }
 }
 
-pub fn needs_rendering_backend<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::OscillatorNode::is_instance(scope, node)
-        && get_private_value(scope, node, TYPE)
-            .is_some_and(|value| value.to_rust_string_lossy(scope) == "custom")
-}
-
 pub(super) fn render_oscillator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
     start: f64,
     stop: f64,
     rate: f64,
-) -> dsp::Oscillator {
+    waves: &mut HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
+    remaining_samples: &mut usize,
+) -> Result<dsp::Oscillator, dsp::RenderError> {
+    let waveform = render_waveform(scope, node, waves, remaining_samples)?;
+    let [frequency, detune] =
+        render_parameters(scope, node).map(|param| audio_param::render_value(scope, param, rate));
+    Ok(dsp::Oscillator::new(
+        waveform, frequency, detune, start, stop, rate,
+    ))
+}
+
+fn render_waveform<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    waves: &mut HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
+    remaining_samples: &mut usize,
+) -> Result<dsp::Waveform, dsp::RenderError> {
+    if let Some(wave) = web_audio_object_slot(scope, node, WAVE) {
+        let wave = match waves.entry(wave) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Arc::new(periodic_wave::render_wave(
+                scope,
+                wave,
+                remaining_samples,
+            )?)),
+        };
+        return Ok(dsp::Waveform::Custom(Arc::clone(wave)));
+    }
     let kind = get_private_value(scope, node, TYPE)
         .expect("Oscillator type")
         .to_rust_string_lossy(scope);
-    let waveform = match kind.as_str() {
+    Ok(match kind.as_str() {
         "square" => dsp::Waveform::Square,
         "sawtooth" => dsp::Waveform::Sawtooth,
         "triangle" => dsp::Waveform::Triangle,
         _ => dsp::Waveform::Sine,
-    };
-    let [frequency, detune] =
-        render_parameters(scope, node).map(|param| audio_param::render_value(scope, param, rate));
-    dsp::Oscillator::new(waveform, frequency, detune, start, stop, rate)
+    })
 }
 
 pub(super) fn render_parameters<'s>(

@@ -1,4 +1,4 @@
-use super::{Compressor, MAX_FFT_SIZE, Oscillator, Param, Waveform, oscillator::WaveTables};
+use super::{Compressor, MAX_FFT_SIZE, Oscillator, Param, oscillator::WaveTables};
 
 const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
@@ -106,14 +106,14 @@ pub fn render(
         .output
         .saturating_mul(nodes[destination].channels.count);
     let mut wave_tables = WaveTables::new(rate);
-    let (active, widths) = prepare(
+    let (active, widths, mut remaining_work) = prepare(
         &mut nodes,
         &order,
         &cyclic,
         output_samples,
         frames.processing,
         rate,
-        &wave_tables,
+        &mut wave_tables,
     )?;
     let byte_length = frames.output * SAMPLE_BYTES;
     let mut channels = Vec::with_capacity(widths[destination].output);
@@ -185,7 +185,12 @@ pub fn render(
                     if quantum_offset == 0 {
                         oscillator.begin_quantum(start);
                     }
-                    oscillator.render(start, &mut buffer[0][..block_length], &mut wave_tables);
+                    oscillator.render(
+                        start,
+                        &mut buffer[0][..block_length],
+                        &mut wave_tables,
+                        &mut remaining_work,
+                    )?;
                 }
                 Processor::Compressor(compressor) => {
                     if quantum_offset == 0 {
@@ -295,8 +300,8 @@ fn prepare(
     output_samples: usize,
     processing_length: usize,
     rate: f64,
-    wave_tables: &WaveTables,
-) -> Result<(Vec<bool>, Vec<ChannelWidths>), RenderError> {
+    wave_tables: &mut WaveTables,
+) -> Result<(Vec<bool>, Vec<ChannelWidths>, usize), RenderError> {
     let mut active = vec![false; nodes.len()];
     let mut widths = vec![
         ChannelWidths {
@@ -305,7 +310,6 @@ fn prepare(
         };
         nodes.len()
     ];
-    let mut waveforms = [false; Waveform::COUNT];
     let mut storage_samples = output_samples;
     let mut work_per_frame = 0usize;
     for &id in order {
@@ -374,7 +378,9 @@ fn prepare(
             }
             Processor::Compressor(_) => input * Compressor::delay_frames(rate),
             Processor::Oscillator(oscillator) => {
-                waveforms[oscillator.waveform() as usize] = true;
+                wave_tables.reserve(oscillator.waveform());
+                work_per_frame =
+                    work_per_frame.saturating_add(oscillator.additional_work_per_frame());
                 0
             }
             Processor::Biquad(_) => {
@@ -396,13 +402,14 @@ fn prepare(
             .saturating_add(output)
             .saturating_add(input.saturating_mul(node.inputs.len()));
     }
-    storage_samples = storage_samples.saturating_add(wave_tables.max_samples(waveforms));
-    if storage_samples > MAX_PCM_BYTES / size_of::<f32>()
-        || processing_length.saturating_mul(work_per_frame) > MAX_SAMPLE_OPERATIONS
-    {
+    storage_samples = storage_samples.saturating_add(wave_tables.max_samples());
+    if storage_samples > MAX_PCM_BYTES / size_of::<f32>() {
         return Err(RenderError::Capacity);
     }
-    Ok((active, widths))
+    let remaining_work = MAX_SAMPLE_OPERATIONS
+        .checked_sub(processing_length.saturating_mul(work_per_frame))
+        .ok_or(RenderError::Capacity)?;
+    Ok((active, widths, remaining_work))
 }
 
 fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderError> {
@@ -598,7 +605,7 @@ fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::Param;
+    use crate::dsp::{Param, Waveform};
 
     #[test]
     fn offline_audio_prunes_silent_edges_after_resolving_channel_widths() {
@@ -630,14 +637,14 @@ mod tests {
             node(Processor::Silent, vec![], 4, ChannelMode::Explicit),
             node(Processor::Analyser, vec![], 2, ChannelMode::Explicit),
         ];
-        let (active, widths) = prepare(
+        let (active, widths, _) = prepare(
             &mut nodes,
             &[1, 2, 3, 0],
             &[false; 4],
             0,
             128,
             8192.0,
-            &WaveTables::new(8192.0),
+            &mut WaveTables::new(8192.0),
         )
         .ok()
         .expect("small graph should fit within the renderer budget");

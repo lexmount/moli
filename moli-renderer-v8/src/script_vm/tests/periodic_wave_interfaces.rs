@@ -37,15 +37,15 @@ fn periodic_waves_and_oscillators_use_native_interfaces_and_webidl_controls() {
 }
 
 #[test]
-fn custom_waveforms_require_a_backend_only_when_scheduled_and_reachable() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://periodic-backend.test/");
-    vm.eval(&format!("({}).then(value => globalThis.__periodicBackendDone = value, error => globalThis.__periodicBackendDone = String(error));", include_str!("periodic_wave_backend_guards.js"))).unwrap();
+fn offline_periodic_wave_renders_band_limited_pcm_with_native_coefficients() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://periodic-wave-render.test/");
+    vm.eval(&format!("({}).then(value => globalThis.__periodicRenderDone = value, error => globalThis.__periodicRenderDone = String(error));", include_str!("periodic_wave_processing.js"))).unwrap();
     assert_eq!(
         vm.eval_after_selected_page_tasks("JSON.stringify(__nodeReplacementResults.failures)")
             .unwrap(),
         "[]"
     );
-    assert_eq!(vm.eval("__periodicBackendDone").unwrap(), "true");
+    assert_eq!(vm.eval("__periodicRenderDone").unwrap(), "true");
 }
 
 #[test]

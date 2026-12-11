@@ -555,7 +555,6 @@ pub fn needs_rendering_backend<'s>(
     node: v8::Local<'s, v8::Object>,
 ) -> bool {
     web_api_interfaces::ConstantSourceNode::is_instance(scope, node)
-        || oscillator::needs_rendering_backend(scope, node)
 }
 
 pub(super) fn render_buffer_source<'s>(
