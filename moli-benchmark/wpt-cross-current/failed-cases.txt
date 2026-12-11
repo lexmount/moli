@@ -1811,7 +1811,6 @@ css/cssom/getComputedStyle-insets-sticky.html
 css/cssom/idlharness.html
 css/cssom/serialize-values.html
 css/selectors/focus-visible-020.html
-css/selectors/media/sound-state.html
 css/selectors/selectors-4/lang-singleton-subtag-matching.html
 css/selectors/webkit-pseudo-element.html
 density-size-correction/density-corrected-image-in-canvas.html
