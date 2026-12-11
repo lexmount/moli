@@ -284,6 +284,26 @@ impl StorageBucketRegistryHandle {
         self.service.clone()
     }
 
+    /// Authorize an OPFS operation on its storage worker. A restored locator
+    /// can need the persistent registry before its bucket becomes active.
+    pub fn authorize_opfs_bucket(
+        self: &Arc<Self>,
+        locator: &StorageBucketLocator,
+    ) -> crate::OpfsResult<()> {
+        if self.service.opfs_bucket_is_active(locator) {
+            return Ok(());
+        }
+        self.initialize()
+            .map_err(|_| crate::OpfsError::InvalidState)?;
+        if self.lock().activate_opfs_bucket(locator) {
+            Ok(())
+        } else {
+            Err(crate::OpfsError::NotFound(
+                "The storage bucket that owns this handle no longer exists.".to_owned(),
+            ))
+        }
+    }
+
     /// Called by native storage work before the first database operation.
     /// Renderer-side handle and liveness lookups use only the registry lock.
     pub fn initialize(self: &Arc<Self>) -> Result<()> {

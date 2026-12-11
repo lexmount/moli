@@ -355,6 +355,14 @@ impl StoragePartitionState {
     /// Called after renderer and network producers have joined. All accepted
     /// bucket cleanup and SQL rollback/commit must finish before profile unlock.
     pub fn shutdown(&self) -> Result<()> {
+        self.shutdown_with_storage_checks(|| {}, || {})
+    }
+
+    fn shutdown_with_storage_checks(
+        &self,
+        after_initial_maintenance: impl FnOnce(),
+        before_indexed_db_shutdown: impl FnOnce(),
+    ) -> Result<()> {
         let mut closed = self.shutdown_result.lock();
         if let Some(result) = closed.as_ref() {
             return result.clone().map_err(anyhow::Error::msg);
@@ -365,6 +373,7 @@ impl StoragePartitionState {
             .storage_service
             .drain_maintenance()
             .map_err(anyhow::Error::new);
+        after_initial_maintenance();
         // A cold OPFS access can admit Bucket tombstone recovery. Finish
         // those accepted operations and their cleanup before retiring IDB.
         let early_io = self.storage_service.drain_io().map_err(anyhow::Error::new);
@@ -372,6 +381,7 @@ impl StoragePartitionState {
             .storage_service
             .drain_maintenance()
             .map_err(anyhow::Error::new);
+        before_indexed_db_shutdown();
         let sql = self
             .indexed_db_manager
             .lock()

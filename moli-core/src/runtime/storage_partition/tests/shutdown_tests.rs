@@ -231,6 +231,106 @@ fn partition_shutdown_finishes_accepted_bucket_cleanup_before_closing_sql() {
 }
 
 #[test]
+fn shutdown_drains_bucket_recovery_admitted_by_a_cold_opfs_read() {
+    use moli_storage_service::{OpfsPath, StorageService};
+
+    let root = TempProfileDir::new("cold-opfs-shutdown");
+    let (locator, file, removed_owner) = {
+        let partition = partition(&root.path);
+        let store = &partition.storage_bucket_store;
+        store.initialize().unwrap();
+        let read_bucket = store.lock().open_bucket("owner", "read").unwrap();
+        let remove_bucket = store.lock().open_bucket("owner", "remove").unwrap();
+        let locator = read_bucket.locator();
+        let key = StorageService::opfs_bucket_key(&locator).unwrap();
+        let file = partition
+            .storage_service
+            .with_opfs(|opfs| opfs.get_file(&key, &OpfsPath::root(), "kept", true))
+            .unwrap();
+        let service = partition.indexed_db_manager.lock().sqlite_service();
+        let removed_owner = remove_bucket.indexed_db_storage_key();
+        let client = database(&service, removed_owner.as_bytes());
+        upgrade(&client, 1, "remove");
+        execute(
+            &client,
+            Command::Commit {
+                transaction: TX,
+                quota: None,
+            },
+        );
+        assert_eq!(
+            store.lock().delete_bucket("owner", "remove").unwrap(),
+            Some(remove_bucket)
+        );
+        (locator, file, removed_owner)
+    };
+
+    let partition = partition(&root.path);
+    let store = partition.storage_bucket_store.clone();
+    let service = partition.indexed_db_manager.lock().sqlite_service();
+    assert!(!partition.storage_service.opfs_bucket_is_active(&locator));
+    assert_eq!(
+        service.databases(removed_owner.as_bytes()).unwrap().len(),
+        1
+    );
+
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let opfs_gate = Gate(Some(release));
+    let (result, completed) = mpsc::channel();
+    let read_store = store.clone();
+    partition
+        .storage_service
+        .dispatch_opfs(
+            move |opfs| {
+                entered.send(()).unwrap();
+                receive(&resume);
+                read_store.authorize_opfs_bucket(&locator)?;
+                let key = StorageService::opfs_bucket_key(&locator)?;
+                opfs.read_file(&key, &file).map(|_| ())
+            },
+            move |reply| {
+                let _ = result.send(reply);
+            },
+        )
+        .unwrap();
+    receive(&waiting);
+
+    let (maintenance_drained, before_opfs) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let profile = root.path.clone();
+    let closing_service = service.clone();
+    let owner = thread::spawn(move || {
+        let result = partition.shutdown_with_storage_checks(
+            || maintenance_drained.send(()).unwrap(),
+            || {
+                assert!(!closing_service.is_closed());
+                assert!(
+                    closing_service
+                        .databases(removed_owner.as_bytes())
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(store.lock().pending_deletions().is_empty());
+                assert!(BrowserProfile::open(&profile).is_err());
+            },
+        );
+        drop(partition);
+        let _ = done.send(result);
+    });
+    // The first maintenance drain has finished. The accepted read will now
+    // initialize the registry and admit deletion onto that same queue.
+    receive(&before_opfs);
+    assert!(BrowserProfile::open(&root.path).is_err());
+    drop(opfs_gate);
+    receive(&completed).unwrap().unwrap();
+    receive(&finished).unwrap();
+    owner.join().unwrap();
+    assert!(service.is_closed());
+    assert!(BrowserProfile::open(&root.path).is_ok());
+}
+
+#[test]
 fn temporary_partition_stores_sql_on_disk_and_retires_retained_clients_before_cleanup() {
     let partition = StoragePartitionState::open(None).unwrap();
     let root = partition.temporary_directory.path().to_path_buf();
