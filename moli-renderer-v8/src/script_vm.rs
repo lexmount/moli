@@ -366,7 +366,7 @@ struct InspectorWindowDispatchScope {
     child_handle: Option<DomHandle>,
 }
 
-fn notify_close_watcher_protocol_activation<'s>(
+fn notify_inspector_user_gesture<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     session: &v8::inspector::V8InspectorSession,
     raw_json: &str,
@@ -403,7 +403,7 @@ fn notify_close_watcher_protocol_activation<'s>(
         host.window_execution_context_identity_for_v8_context(target_scope, context)
         && host.window_execution_context_identity_is_current(identity)
     {
-        host.notify_close_watcher_user_activation(identity.dispatch_scope());
+        host.notify_protocol_user_gesture(identity.dispatch_scope());
     }
 }
 
@@ -1908,7 +1908,7 @@ impl ScriptVm {
                                 }
                             }
                         }
-                        notify_close_watcher_protocol_activation(
+                        notify_inspector_user_gesture(
                             scope,
                             session,
                             raw_json,

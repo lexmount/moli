@@ -58,7 +58,7 @@ fn close_watcher_protocol_activation_survives_evaluate_and_call_function_on() {
     close_watcher_protocol(&mut vm, "Runtime.enable", serde_json::json!({}));
     for use_object_id in [false, true] {
         vm.eval("events.length = 0; globalThis.watcher = record('watcher'); watcher.oncancel = e => e.preventDefault()").unwrap();
-        if use_object_id {
+        let result = if use_object_id {
             let object = close_watcher_protocol(
                 &mut vm,
                 "Runtime.evaluate",
@@ -67,15 +67,27 @@ fn close_watcher_protocol_activation_survives_evaluate_and_call_function_on() {
             close_watcher_protocol(
                 &mut vm,
                 "Runtime.callFunctionOn",
-                serde_json::json!({"objectId":object["result"]["objectId"],"functionDeclaration":"function() {}","userGesture":true}),
-            );
+                serde_json::json!({
+                    "objectId":object["result"]["objectId"],
+                    "functionDeclaration":"function() { return navigator.userActivation.isActive; }",
+                    "userGesture":true,
+                }),
+            )
         } else {
             close_watcher_protocol(
                 &mut vm,
                 "Runtime.evaluate",
-                serde_json::json!({"expression":"0","userGesture":true}),
-            );
-        }
+                serde_json::json!({"expression":"navigator.userActivation.isActive","userGesture":true}),
+            )
+        };
+        assert_eq!(result["result"]["value"], true);
+        assert_eq!(
+            vm.eval(
+                "navigator.userActivation.isActive + '/' + navigator.userActivation.hasBeenActive"
+            )
+            .unwrap(),
+            "false/false"
+        );
         close_watcher_key(&mut vm, "keydown", "Escape");
         close_watcher_key(&mut vm, "keydown", "Escape");
         assert_eq!(
@@ -277,6 +289,11 @@ fn close_watcher_canceling_a_request_consumes_activation_until_the_next_input() 
     assert_eq!(
         vm.eval("events.join('|')").unwrap(),
         "watcher:cancel:true:true"
+    );
+    assert_eq!(
+        vm.eval("String(navigator.userActivation.isActive)")
+            .unwrap(),
+        "true"
     );
     close_watcher_key(&mut vm, "keydown", "Escape");
     assert_eq!(
