@@ -374,6 +374,100 @@ fn finish_and_compare(
 }
 
 #[test]
+fn accepted_inline_static_position_survives_measurement_and_retained_layout() {
+    let request =
+        LayoutPassRequest::with_paint(LayoutViewport::new(320, 200, 1.0), LayoutFlushReason::Test)
+            .with_retained_layout_world();
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture {
+        children: BTreeMap::from([(0, vec![1, 5]), (1, vec![2, 3]), (3, vec![4])]),
+        styles: BTreeMap::from([
+            (2, (LayoutDisplay::InlineBlock, Style::default())),
+            (
+                3,
+                (
+                    LayoutDisplay::InlineBlock,
+                    Style {
+                        position: Position::Absolute,
+                        ..Style::default()
+                    },
+                ),
+            ),
+        ]),
+        text: BTreeMap::from([(4, "Positioned text")]),
+        ..Fixture::default()
+    };
+    before.set_size(1, 200.0, 60.0);
+    before.styles.get_mut(&1).unwrap().1.position = Position::Relative;
+    before.set_size(2, 80.0, 20.0);
+    before.set_size(5, 80.0, 20.0);
+
+    let mut initial = before.cold(&mut services, request);
+    let mut reused = relayout(
+        &before,
+        &before,
+        &mut initial,
+        &[],
+        request,
+        &mut services,
+        ExpectedLayout::Document,
+    );
+    assert!(reused.metrics.retained_numeric_layout_hits > 0);
+
+    let mut retained = reused.take_retained_layout().unwrap();
+    let world = &mut retained.world;
+    let producer = world.source_box(1).unwrap();
+    let child = world.source_box(3).unwrap();
+    let static_position = world.inline_static_positions[&child];
+    let accepted_geometry = world.boxes[child].unrounded_layout;
+    let probe = taffy::LayoutInput {
+        run_mode: taffy::RunMode::ComputeSize,
+        sizing_mode: taffy::SizingMode::ContentSize,
+        parent_size: Size {
+            width: Some(50.0),
+            height: None,
+        },
+        available_space: Size {
+            width: taffy::AvailableSpace::Definite(50.0),
+            height: taffy::AvailableSpace::MaxContent,
+        },
+        ..taffy::LayoutInput::HIDDEN
+    };
+    world.measure_complete_layout(producer.to_taffy(), probe, None);
+    assert_eq!(world.inline_static_positions[&child], static_position);
+    assert_eq!(world.boxes[child].unrounded_layout, accepted_geometry);
+
+    let mut after = before.clone();
+    after.set_size(2, 40.0, 20.0);
+    let prepared = prepare_layout_pass_reusing(
+        &after,
+        &mut after.styles_since(&before),
+        request,
+        Some(retained),
+        Some(&[LayoutSourceChange::ElementStyle(2)]),
+    )
+    .unwrap();
+    let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+    let updated = finish_and_compare(measured, &after, request, &mut services);
+    let bounds = updated
+        .box_model_for_source(3)
+        .unwrap()
+        .border
+        .bounding_rect();
+    assert_eq!(bounds.x, 40.0);
+    let point = LayoutPoint::new(bounds.x + 1.0, bounds.y + 1.0);
+    assert_eq!(updated.hit_test(point, true).unwrap().source, 4);
+    assert_eq!(
+        updated.paint_snapshot().unwrap().fragments,
+        after
+            .cold(&mut services, request)
+            .paint_snapshot()
+            .unwrap()
+            .fragments
+    );
+}
+
+#[test]
 fn relayout_scope_retains_outside_geometry_across_child_insertion() {
     let mut before = Fixture::panel(true);
     let wrapper = &mut before.styles.get_mut(&1).unwrap().1;
