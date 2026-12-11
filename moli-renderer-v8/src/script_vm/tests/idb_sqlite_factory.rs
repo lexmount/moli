@@ -7,6 +7,7 @@ mod lazy_blob_tests;
 mod maintenance_tests;
 mod query_tests;
 mod quota_tests;
+mod recovery_tests;
 mod schema_tests;
 mod version_tests;
 

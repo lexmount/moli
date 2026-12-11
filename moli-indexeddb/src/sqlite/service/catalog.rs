@@ -51,6 +51,8 @@ impl Service {
 
     /// Partition construction publishes a handle before filesystem recovery.
     /// The first factory task or native storage operation requests recovery.
+    /// A failed recovery makes the catalog unavailable for this service's
+    /// lifetime. Reopening the partition starts recovery with an empty registry.
     pub fn deferred_on_disk(
         root: PathBuf,
         config: ServiceConfig,
@@ -78,6 +80,7 @@ impl ServiceClient {
         self.ready_catalog().unwrap().expect("disk catalog")
     }
 
+    /// Whether recovery has settled, including a terminal error.
     pub fn catalog_recovered(&self) -> bool {
         self.catalog
             .as_ref()
@@ -129,6 +132,8 @@ impl ServiceClient {
         let Some(recovery) = &self.catalog else {
             return Ok(());
         };
+        // Recovery can fail after publishing part of the catalog. Keep the
+        // failure for all callers until a new service can rebuild from disk.
         recovery
             .ready
             .get_or_init(|| self.read_catalog(recovery.root.clone(), recovery.fresh))
