@@ -125,7 +125,7 @@ fn queue_popup_target_navigation(
     let window_open_event = RendererPendingWindowOpenEvent::browser_window(
         resolved_url,
         target_name,
-        runtime.protocol_user_gesture_activation(),
+        runtime.scope_has_transient_user_activation(dispatch_scope),
     );
     runtime.record_pending_popup_activation(
         RendererPendingPopupActivation::window(
@@ -308,13 +308,11 @@ fn navigate_hyperlink_popup_target<'s>(
     else {
         return false;
     };
+    let user_gesture = unsafe { &*runtime_ptr }.scope_has_transient_user_activation(dispatch_scope);
     let Some(mut creator) = hyperlink_popup_creator(scope, runtime_ptr, source_handle) else {
         let runtime = unsafe { &mut *runtime_ptr };
-        let window_open_event = RendererPendingWindowOpenEvent::browser_window(
-            resolved_url,
-            target_name,
-            runtime.protocol_user_gesture_activation(),
-        );
+        let window_open_event =
+            RendererPendingWindowOpenEvent::browser_window(resolved_url, target_name, user_gesture);
         runtime.record_pending_popup_activation(
             RendererPendingPopupActivation::window(
                 root_document,
@@ -374,7 +372,6 @@ fn navigate_hyperlink_popup_target<'s>(
                 return false;
             }
         };
-        let user_gesture = runtime.protocol_user_gesture_activation();
         let disposition = if opened.pending_page.is_some()
             || user_gesture
             || runtime.current_input_event().is_some()
@@ -425,11 +422,8 @@ fn navigate_hyperlink_popup_target<'s>(
         creator.policy_container,
         false,
     ) else {
-        let window_open_event = RendererPendingWindowOpenEvent::browser_window(
-            resolved_url,
-            target_name,
-            runtime.protocol_user_gesture_activation(),
-        );
+        let window_open_event =
+            RendererPendingWindowOpenEvent::browser_window(resolved_url, target_name, user_gesture);
         runtime.record_pending_popup_activation(
             RendererPendingPopupActivation::window(
                 root_document,
@@ -448,7 +442,7 @@ fn navigate_hyperlink_popup_target<'s>(
     };
     let popup_id = opened_popup.popup_id;
     let disposition = if opened_popup.created_new_browsing_context
-        || runtime.protocol_user_gesture_activation()
+        || user_gesture
         || runtime.current_input_event().is_some()
     {
         disposition
@@ -458,7 +452,6 @@ fn navigate_hyperlink_popup_target<'s>(
     let session_storage_store = runtime.lightweight_popup_session_storage_store(popup_id);
     let initial_empty_document_storage_key =
         runtime.lightweight_popup_initial_empty_document_storage_key(popup_id);
-    let user_gesture = runtime.protocol_user_gesture_activation();
     let window_open_event = opened_popup.created_new_browsing_context.then(|| {
         RendererPendingWindowOpenEvent::browser_window(resolved_url, target_name, user_gesture)
     });

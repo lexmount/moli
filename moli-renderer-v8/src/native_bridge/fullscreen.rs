@@ -59,9 +59,7 @@ pub(crate) fn request_fullscreen<'s>(
         return;
     };
     let connected = host.dom_host().is_connected(element);
-    let activated = host
-        .owner_dispatch_scope_for_node(document)
-        .is_some_and(|owner| host.scope_has_transient_user_activation(owner));
+    let activated = host.document_has_transient_user_activation(document);
     let message = if !connected {
         "The element is not connected."
     } else if !activated {

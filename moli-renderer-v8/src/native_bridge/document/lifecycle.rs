@@ -487,7 +487,8 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             return;
         }
         EditingCommand::Copy => {
-            let active = current_protocol_user_gesture_activation(scope);
+            let active =
+                unsafe { &*runtime_ptr }.document_has_transient_user_activation(document_handle);
             rv.set(v8::Boolean::new(scope, active).into());
             return;
         }
@@ -587,7 +588,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
         }
-        Ok(EditingCommand::Copy) => current_protocol_user_gesture_activation(scope),
+        Ok(EditingCommand::Copy) => runtime.document_has_transient_user_activation(document_handle),
         Err(_) => false,
     };
     rv.set(v8::Boolean::new(scope, enabled).into());
@@ -696,11 +697,6 @@ fn exec_command_select_all_target(
         .body_handle(dom, document_handle)
         .or_else(|| document.document_element_handle(dom, document_handle))
         .or(Some(document_handle))
-}
-
-fn current_protocol_user_gesture_activation(scope: &mut v8::PinScope<'_, '_>) -> bool {
-    crate::util::context_host_ptr_from_global_bridge(scope)
-        .is_some_and(|host_ptr| unsafe { (&*host_ptr).protocol_user_gesture_activation() })
 }
 
 fn editing_command_value<'s>(

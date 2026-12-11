@@ -81,24 +81,25 @@ pub(crate) fn element_request_pointer_lock_callback<'s>(
     };
     rv.set(resolver.get_promise(scope).into());
 
-    let owner_document = runtime.dom_host().owner_document_handle(handle);
-    let active_document = runtime.document_handle();
-    if owner_document != Some(active_document) || !runtime.dom_host().is_connected(handle) {
-        queue_pointer_lock_failure(
-            scope,
-            runtime_ptr,
-            owner_document.unwrap_or(active_document),
-            resolver,
-            PointerLockFailure::WrongDocument,
-        );
-        return;
-    }
-    let failure = if runtime.protocol_user_gesture_activation() {
+    let document = runtime.dom_host().owner_document_handle(handle);
+    let failure = if !runtime.dom_host().is_connected(handle)
+        || !document.is_some_and(|document| runtime.document_is_fully_active(document))
+    {
+        PointerLockFailure::WrongDocument
+    } else if document
+        .is_some_and(|document| runtime.document_has_transient_user_activation(document))
+    {
         PointerLockFailure::NotSupported
     } else {
         PointerLockFailure::NotAllowed
     };
-    queue_pointer_lock_failure(scope, runtime_ptr, active_document, resolver, failure);
+    queue_pointer_lock_failure(
+        scope,
+        runtime_ptr,
+        document.unwrap_or_else(|| runtime.document_handle()),
+        resolver,
+        failure,
+    );
 }
 
 pub(crate) fn document_pointer_lock_element_getter<'s>(

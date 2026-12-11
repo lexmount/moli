@@ -752,12 +752,16 @@ fn navigator_cookie_enabled_getter_callback<'s>(
     rv.set(v8::Boolean::new(scope, enabled).into());
 }
 
-pub(crate) fn current_protocol_user_gesture_activation(scope: &mut v8::PinScope<'_, '_>) -> bool {
-    context_host_ptr_from_global_bridge(scope)
-        .is_some_and(|host_ptr| unsafe { (&*host_ptr).protocol_user_gesture_activation() })
+pub(in crate::context_bootstrap) fn navigator_has_sticky_activation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    navigator: v8::Local<'s, v8::Object>,
+) -> bool {
+    navigator_runtime_data_object(scope, navigator)
+        .and_then(|backing| user_activation_owner(scope, backing))
+        .is_some_and(|(host, owner)| unsafe { &*host }.window_has_been_active(owner))
 }
 
-/// The Window whose activation state a `navigator.userActivation` object reports.
+/// Navigator backing objects and their UserActivation wrappers share a Window owner.
 fn user_activation_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,

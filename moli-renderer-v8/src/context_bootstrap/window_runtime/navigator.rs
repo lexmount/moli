@@ -18,7 +18,7 @@ use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiFunctionTemplate, WebA
 use crate::context_bootstrap::navigator_runtime::{
     STORAGE_BUCKET_MANAGER_CHILD_HANDLE_SLOT, STORAGE_BUCKET_MANAGER_POPUP_ID_SLOT,
     STORAGE_MANAGER_CHILD_HANDLE_SLOT, STORAGE_MANAGER_POPUP_ID_SLOT,
-    current_protocol_user_gesture_activation,
+    navigator_has_sticky_activation,
 };
 use crate::context_bootstrap::storage_buckets::{
     StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
@@ -326,7 +326,7 @@ pub(in crate::context_bootstrap) fn navigator_vibrate_callback<'s>(
     let Some(mut parsed) = webidl::parse_args::<NavigatorVibrateArgs>(scope, &args) else {
         return;
     };
-    if !current_protocol_user_gesture_activation(scope) {
+    if !navigator_has_sticky_activation(scope, args.this()) {
         rv.set_bool(false);
         return;
     }
