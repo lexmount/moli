@@ -169,7 +169,9 @@ pub fn set_event_target(
 ) {
     let event = event_backing(scope, event);
     let key = v8str(scope, "target");
-    if get_private_value(scope, event, MOUSE_EVENT_RELATIVE_POSITION_SLOT).is_some()
+    // Keep coordinates observed inside a shadow tree when dispatch clears its target.
+    if target.is_object()
+        && get_private_value(scope, event, MOUSE_EVENT_RELATIVE_POSITION_SLOT).is_some()
         && !event
             .get(scope, key.into())
             .is_some_and(|previous| previous.strict_equals(target))
