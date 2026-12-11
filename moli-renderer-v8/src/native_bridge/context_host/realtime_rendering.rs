@@ -25,7 +25,7 @@ fn next_frame_deadline(
     if now <= next {
         return next;
     }
-    // Preserve the active burst's cadence while skipping elapsed ticks in
+    // Preserve the visual cadence while skipping elapsed ticks in
     // constant time. A tick exactly at `now` is eligible; don't replay any of
     // the earlier opportunities missed by a long script or layout pass.
     let period = interval.as_nanos();
@@ -95,8 +95,7 @@ impl Drop for ViewportDisplayClock {
 pub(super) struct RealtimeFrameState {
     next_id: u64,
     phase: FramePhase,
-    // Realtime-only metadata for an active burst. Idle/canceled/retired work
-    // drops the cadence without creating a persistent wake-up source.
+    // Keep the phase of the most recent visual tick across idle turns.
     last_deadline: Option<Instant>,
     last_opportunity: Option<Instant>,
     max_fps: Option<u32>,
@@ -139,9 +138,9 @@ impl RealtimeFrameState {
             .max_fps
             .unwrap_or(moli_page_types::DEFAULT_REALTIME_MAX_FPS);
         let interval = realtime_frame_interval(max_fps);
-        if self.video_frame_requested && self.last_deadline.is_none() {
-            // The media clock already paces decoded frames. At the start of
-            // a burst, wait only for the remaining frame-rate budget.
+        if self.video_frame_requested {
+            // The media clock already paces decoded frames. Use the remaining
+            // budget since the last frame actually started.
             return self
                 .last_opportunity
                 .zip(interval)
@@ -446,13 +445,15 @@ impl PageScriptHost {
         };
         let Some(deadline) = deadline else {
             frame.phase = FramePhase::Idle;
-            frame.clear_cadence();
+            #[cfg(feature = "molio")]
+            if frame.display_clock.is_some() {
+                frame.clear_cadence();
+            }
             return;
         };
         if let Some(mut pending) = pending.filter(|pending| pending.deadline == deadline) {
             pending.sample_all_intersections = sample_all_intersections;
             frame.phase = FramePhase::Scheduled(pending);
-            frame.last_deadline = sample_all_intersections.then_some(deadline);
             #[cfg(feature = "molio")]
             frame.publish_display_tick_request();
             return;
@@ -484,10 +485,6 @@ impl PageScriptHost {
                 ?id,
                 "retired realtime opportunity after route closure"
             );
-        } else {
-            // Only a burst of ordinary work sets the cadence. An IO deadline
-            // can have an arbitrary offset from a previous rendering tick.
-            frame.last_deadline = sample_all_intersections.then_some(deadline);
         }
         #[cfg(feature = "molio")]
         frame.publish_display_tick_request();
@@ -566,6 +563,11 @@ impl PageScriptHost {
         {
             clock.consumed = clock.tick;
         }
+        // Anchor timer pacing when a visual opportunity starts. IO-only
+        // opportunities use their own sampling deadlines.
+        frame.last_deadline = scheduled
+            .sample_all_intersections
+            .then_some(scheduled.deadline);
         frame.phase = FramePhase::Running(RunningRealtimeFrame {
             ticket: (id, target),
             documents,
@@ -759,6 +761,7 @@ mod tests {
         let now = last + Duration::from_millis(10);
         let period = realtime_frame_interval(60).unwrap();
         let mut frame = RealtimeFrameState {
+            last_deadline: Some(last),
             last_opportunity: Some(last),
             max_fps: Some(60),
             now_for_test: Some(now),
@@ -772,7 +775,7 @@ mod tests {
         assert_eq!(frame.next_frame_deadline(), next);
 
         frame.clear_source_requests();
-        assert_eq!(frame.next_frame_deadline(), next + period);
+        assert_eq!(frame.next_frame_deadline(), last + period * 2);
     }
 
     #[cfg(feature = "molio")]
