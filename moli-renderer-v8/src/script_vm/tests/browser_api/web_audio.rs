@@ -1376,8 +1376,8 @@ fn web_audio_connections_validate_context_and_source_receivers() {
 
 #[test]
 fn offline_panner_applies_azimuth_distance_and_listener_automation() {
-    let mut vm = new_storage_test_vm("https://offline-panner.test/");
-    vm.exec(
+    let mut vm = new_storage_page_task_executor_test_vm("https://offline-panner.test/");
+    vm.eval(
         r#"
 globalThis.offlinePannerResult = 'pending';
 (async () => {
@@ -1406,16 +1406,19 @@ globalThis.offlinePannerResult = 'pending';
     globalThis.offlinePannerResult = String(error);
 });
 "#,
-        None,
     )
-    .expect("offline spatial panning should finish");
-    assert_eq!(vm.eval("offlinePannerResult").unwrap(), "true");
+    .expect("offline spatial panning should start");
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("offlinePannerResult")
+            .unwrap(),
+        "true"
+    );
 }
 
 #[test]
 fn offline_audio_param_cancels_or_holds_a_running_linear_ramp() {
-    let mut vm = new_storage_test_vm("https://offline-audio-cancel.test/");
-    vm.exec(
+    let mut vm = new_storage_page_task_executor_test_vm("https://offline-audio-cancel.test/");
+    vm.eval(
         r#"
 globalThis.offlineCancelResult = "pending";
 (async () => {
@@ -1448,10 +1451,13 @@ globalThis.offlineCancelResult = "pending";
     globalThis.offlineCancelResult = String(error);
 });
 "#,
-        None,
     )
-    .expect("offline cancellation should resolve");
-    assert_eq!(vm.eval("offlineCancelResult").unwrap(), "true");
+    .expect("offline cancellation should start");
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("offlineCancelResult")
+            .unwrap(),
+        "true"
+    );
 }
 
 #[test]

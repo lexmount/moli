@@ -75,13 +75,10 @@ struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(method = "createBiquadFilter", length = 0, resolved_callback = biquad::create_biquad_filter)]
     create_biquad_filter: (),
 
-    #[webapi(method = "createPanner", length = 0, resolved_callback = panner::create)]
-    create_panner: (),
-
     #[webapi(method = "createGain", length = 0, resolved_callback = gain::create)]
     create_gain: (),
 
-    #[webapi(method = "createPanner", length = 0, callback = panner::create)]
+    #[webapi(method = "createPanner", length = 0, resolved_callback = panner::create)]
     create_panner: (),
 
     #[webapi(

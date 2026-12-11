@@ -351,7 +351,7 @@ fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
     use moli_file_api::{BlobData, BlobReadCompletion, BlobSource};
     use moli_indexeddb::{
         DatabaseHandle, IndexedDbExternalObject, IndexedDbName, IndexedDbValue,
-        TransactionRequestLease,
+        TransactionDurability, TransactionRequestLease,
         sqlite::{Query, StoreId},
     };
     use moli_storage_service::{OpfsError, OpfsPath, StorageService, storage_bucket_quota_owner};
@@ -371,6 +371,7 @@ fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
             Command::Begin {
                 transaction: TX,
                 mode,
+                durability: TransactionDurability::Relaxed,
                 stores: BTreeSet::from([store]),
                 version: None,
                 admission: Some(lease.handle().clone()),
