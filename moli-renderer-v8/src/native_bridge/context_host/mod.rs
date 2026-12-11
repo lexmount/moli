@@ -634,10 +634,17 @@ pub(crate) struct PendingMediaLoadSequence {
     owner_document_handle: DomHandle,
     owner: PendingMediaLoadOwner,
     network_state: PendingMediaLoadNetworkState,
-    loadstart_dispatched: bool,
-    terminal_followup_queued: bool,
+    event_state: PendingMediaLoadEventState,
     pending_text_track_count: usize,
     canplay_waiting_for_text_tracks: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PendingMediaLoadEventState {
+    BeforeLoadStart,
+    AfterLoadStart,
+    TerminalFollowupQueued,
+    TerminalFollowupDispatched,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -660,8 +667,7 @@ impl PendingMediaLoadSequence {
             owner_document_handle,
             owner,
             network_state: PendingMediaLoadNetworkState::Unbound,
-            loadstart_dispatched: false,
-            terminal_followup_queued: false,
+            event_state: PendingMediaLoadEventState::BeforeLoadStart,
             pending_text_track_count: 0,
             canplay_waiting_for_text_tracks: false,
         }

@@ -1,6 +1,6 @@
 use super::{
-    MediaLoadSequenceId, PageScriptHost, PendingMediaLoadNetworkState, PendingMediaLoadOwner,
-    PendingMediaLoadSequence,
+    MediaLoadSequenceId, PageScriptHost, PendingMediaLoadEventState, PendingMediaLoadNetworkState,
+    PendingMediaLoadOwner, PendingMediaLoadSequence,
 };
 use crate::{
     document_runtime::DomHandle,
@@ -147,6 +147,14 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn pending_media_load_awaits_metadata(&self, media_handle: DomHandle) -> bool {
+        self.pending_media_load_sequence(media_handle)
+            .is_some_and(|pending| {
+                pending.event_state != PendingMediaLoadEventState::TerminalFollowupDispatched
+                    && self.pending_media_load_sequence_is_current(media_handle, pending.id())
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_media_text_track_count(
         &self,
@@ -268,11 +276,24 @@ impl PageScriptHost {
         id: MediaLoadSequenceId,
     ) -> Option<PendingMediaLoadTerminalFollowup> {
         let pending = self.pending_media_load_sequences.get_mut(&media_handle)?;
-        if pending.id != id {
+        if pending.id != id || pending.event_state != PendingMediaLoadEventState::BeforeLoadStart {
             return None;
         }
-        pending.loadstart_dispatched = true;
+        pending.event_state = PendingMediaLoadEventState::AfterLoadStart;
         pending_media_load_terminal_followup(pending)
+    }
+
+    pub(crate) fn mark_pending_media_load_followup_dispatched_if_matches(
+        &mut self,
+        media_handle: DomHandle,
+        id: MediaLoadSequenceId,
+    ) {
+        if let Some(pending) = self.pending_media_load_sequences.get_mut(&media_handle)
+            && pending.id == id
+            && pending.event_state == PendingMediaLoadEventState::TerminalFollowupQueued
+        {
+            pending.event_state = PendingMediaLoadEventState::TerminalFollowupDispatched;
+        }
     }
 
     pub(crate) fn settle_pending_media_load_delay_if_matches(
@@ -469,7 +490,7 @@ impl PageScriptHost {
 fn pending_media_load_terminal_followup(
     pending: &mut PendingMediaLoadSequence,
 ) -> Option<PendingMediaLoadTerminalFollowup> {
-    if !pending.loadstart_dispatched || pending.terminal_followup_queued {
+    if pending.event_state != PendingMediaLoadEventState::AfterLoadStart {
         return None;
     }
     let followup = match pending.network_state {
@@ -481,6 +502,6 @@ fn pending_media_load_terminal_followup(
             return None;
         }
     };
-    pending.terminal_followup_queued = true;
+    pending.event_state = PendingMediaLoadEventState::TerminalFollowupQueued;
     Some(followup)
 }
