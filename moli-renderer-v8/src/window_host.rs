@@ -1482,7 +1482,9 @@ fn mouse_event_relative_coordinates<'s>(
         };
         let fractional = event_subclass_kind(scope, event) == Some(EventSubclassKind::PointerEvent)
             && !matches!(
-                event_type_string(scope, event).as_deref(),
+                event_type_value(scope, event)
+                    .as_ref()
+                    .and_then(EventTypeKey::as_str),
                 Some("click" | "auxclick" | "contextmenu")
             );
         let offset = |value: f32| {
@@ -1544,14 +1546,7 @@ fn mouse_event_relative_getter<'s>(
             MouseRelativeCoordinate::LayerX | MouseRelativeCoordinate::LayerY => {
                 rv.set_int32(value.floor() as i32);
             }
-            _ if event_subclass_kind(scope, receiver) == Some(EventSubclassKind::PointerEvent)
-                && !matches!(
-                    event_type_value(scope, receiver)
-                        .as_ref()
-                        .and_then(EventTypeKey::as_str),
-                    Some("click" | "auxclick" | "contextmenu")
-                ) =>
-            {
+            MouseRelativeCoordinate::OffsetX | MouseRelativeCoordinate::OffsetY => {
                 rv.set_double(value);
             }
         }
