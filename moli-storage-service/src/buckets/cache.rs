@@ -237,6 +237,7 @@ impl CacheStorageClient {
     }
 
     fn execute(&self, operation: CacheStorageOperation) -> Result<CacheStorageResult> {
+        self.store.initialize()?;
         if let CacheStorageOperation::Estimate(locator) = operation {
             let owner = storage_bucket_quota_owner(&self.store, &locator)
                 .context("CacheStorage bucket no longer exists")?;

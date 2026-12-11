@@ -23,7 +23,7 @@ pub(crate) fn set_storage_bucket_store_for_context(
     store: Option<SharedStorageBucketStore>,
 ) {
     if let Some(store) = store {
-        let service = store.lock().storage_service();
+        let service = store.storage_service();
         context.set_slot(std::rc::Rc::new(StorageBucketStoreSlot { store, service }));
     } else {
         context.remove_slot::<StorageBucketStoreSlot>();
