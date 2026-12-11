@@ -331,6 +331,227 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_opfs_read() {
 }
 
 #[test]
+fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
+    use moli_file_api::{BlobData, BlobReadCompletion, BlobSource};
+    use moli_indexeddb::{
+        DatabaseHandle, IndexedDbExternalObject, IndexedDbName, IndexedDbValue,
+        TransactionRequestLease,
+        sqlite::{Query, StoreId},
+    };
+    use moli_storage_service::{OpfsError, OpfsPath, StorageService, storage_bucket_quota_owner};
+
+    const OWNER: &str = "https://shutdown.test";
+
+    fn start(
+        client: &DatabaseClient,
+        mode: TransactionMode,
+    ) -> (StoreId, TransactionRequestLease<StoreId>) {
+        let store = client.committed().unwrap().stores[&IndexedDbName::from("blobs")].id;
+        let lease = client
+            .queue_transaction_start(DatabaseHandle::from_raw(7), &[store], mode, Arc::new(|| {}))
+            .unwrap();
+        execute(
+            client,
+            Command::Begin {
+                transaction: TX,
+                mode,
+                stores: BTreeSet::from([store]),
+                version: None,
+                admission: Some(lease.handle().clone()),
+            },
+        );
+        (store, lease)
+    }
+
+    fn write(store: StoreId, key: i64, bytes: BlobData) -> Command {
+        Command::Write {
+            transaction: TX,
+            store,
+            key: Some(key.into()),
+            value: IndexedDbValue::new(
+                vec![1],
+                vec![IndexedDbExternalObject::Blob {
+                    bytes,
+                    mime_type: "application/octet-stream".into(),
+                }],
+            ),
+            indexes: Vec::new(),
+            add_only: false,
+            quota: None,
+        }
+    }
+
+    #[derive(Debug)]
+    struct HeldBlobRead {
+        source: BlobData,
+        ready: mpsc::Sender<Box<dyn FnOnce() + Send>>,
+    }
+
+    impl BlobSource for HeldBlobRead {
+        fn read(&self, range: std::ops::Range<usize>, complete: BlobReadCompletion) {
+            let ready = self.ready.clone();
+            self.source.read(
+                range,
+                Box::new(move |bytes| {
+                    assert!(ready.send(Box::new(|| complete(bytes))).is_ok());
+                }),
+            );
+        }
+    }
+
+    let commit = |client: &DatabaseClient| {
+        execute(
+            client,
+            Command::Commit {
+                transaction: TX,
+                quota: None,
+            },
+        );
+    };
+    let root = TempProfileDir::new("cold-blob-shutdown");
+    let (removed_owner, opfs_key, removed_file) = {
+        let partition = partition(&root.path);
+        let store = &partition.storage_bucket_store;
+        store.initialize().unwrap();
+        let removed = store.lock().open_bucket(OWNER, "remove").unwrap();
+        let opfs_key = StorageService::opfs_bucket_key(&removed.locator()).unwrap();
+        let file = partition
+            .storage_service
+            .with_opfs(|opfs| opfs.get_file(&opfs_key, &OpfsPath::root(), "old", true))
+            .unwrap();
+        let service = partition.indexed_db_manager.lock().sqlite_service();
+        let removed_owner = removed.indexed_db_storage_key();
+        let old = database(&service, removed_owner.as_bytes());
+        upgrade(&old, 1, "old");
+        commit(&old);
+        let client = database(&service, OWNER.as_bytes());
+        upgrade(&client, 1, "blobs");
+        commit(&client);
+        let (store_id, _lease) = start(&client, TransactionMode::ReadWrite);
+        execute(&client, write(store_id, 1, vec![7; 4096].into()));
+        commit(&client);
+        assert_eq!(
+            store.lock().delete_bucket(OWNER, "remove").unwrap(),
+            Some(removed)
+        );
+        (removed_owner, opfs_key, file)
+    };
+
+    let partition = partition(&root.path);
+    let store = partition.storage_bucket_store.clone();
+    let storage = partition.storage_service.clone();
+    let service = partition.indexed_db_manager.lock().sqlite_service();
+    assert_eq!(
+        service.databases(removed_owner.as_bytes()).unwrap().len(),
+        1
+    );
+    storage
+        .with_opfs(|opfs| opfs.read_file(&opfs_key, &removed_file))
+        .unwrap();
+    let client = database(&service, OWNER.as_bytes());
+    let (store_id, read_lease) = start(&client, TransactionMode::ReadOnly);
+    let CommandResult::Records(records) = execute(
+        &client,
+        Command::Query {
+            transaction: TX,
+            store: store_id,
+            query: Query {
+                blob_references: true,
+                ..Default::default()
+            },
+        },
+    ) else {
+        panic!("expected a persisted Blob record");
+    };
+    let [IndexedDbExternalObject::Blob { bytes, .. }] =
+        records[0].value.as_ref().unwrap().external_objects()
+    else {
+        panic!("expected a lazy SQL Blob");
+    };
+    assert!(bytes.as_bytes().is_none());
+    commit(&client);
+    drop(read_lease);
+
+    let (ready, waiting) = mpsc::channel();
+    let held = BlobData::from_source(
+        Arc::new(HeldBlobRead {
+            source: bytes.clone(),
+            ready,
+        }),
+        bytes.len(),
+    );
+    let quota = storage_bucket_quota_owner(
+        &store,
+        &moli_storage_service::StorageBucketLocator::default_bucket(OWNER),
+    )
+    .unwrap();
+    let (_, _write_lease) = start(&client, TransactionMode::ReadWrite);
+    let (written, completed) = mpsc::channel();
+    quota
+        .dispatch_indexed_db(client.clone(), write(store_id, 2, held), move |reply| {
+            let _ = written.send(reply);
+        })
+        .unwrap();
+    let complete_blob_read = receive(&waiting);
+
+    let (done, finished) = mpsc::channel();
+    let closing_service = service.clone();
+    let closing_storage = storage.clone();
+    let profile = root.path.clone();
+    let owner = thread::spawn(move || {
+        let result = partition.shutdown_with_storage_checks(
+            // Both empty maintenance barriers can finish while Blob preparation
+            // still owns its completion and has yet to submit quota sampling.
+            || closing_storage.drain_maintenance().unwrap(),
+            || {
+                assert!(!closing_service.is_closed());
+                assert!(
+                    closing_service
+                        .databases(removed_owner.as_bytes())
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(matches!(
+                    closing_storage.with_opfs(|opfs| opfs.read_file(&opfs_key, &removed_file)),
+                    Err(OpfsError::NotFound(_))
+                ));
+                assert!(store.lock().pending_deletions().is_empty());
+                assert!(BrowserProfile::open(&profile).is_err());
+            },
+        );
+        drop(partition);
+        let _ = done.send(result);
+    });
+    let deadline = Instant::now() + SHUTDOWN_WATCHDOG;
+    while !storage.indexed_db_submissions_closed_for_test() {
+        assert!(matches!(
+            finished.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert!(
+            Instant::now() < deadline,
+            "shutdown must seal IndexedDB submissions"
+        );
+        thread::yield_now();
+    }
+    assert!(!service.is_closed());
+    assert!(BrowserProfile::open(&root.path).is_err());
+    assert!(matches!(
+        completed.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    complete_blob_read();
+    assert!(matches!(
+        receive(&completed).unwrap().result.unwrap(),
+        CommandResult::Key(_)
+    ));
+    receive(&finished).unwrap();
+    owner.join().unwrap();
+    assert!(service.is_closed());
+    assert!(BrowserProfile::open(&root.path).is_ok());
+}
+
+#[test]
 fn temporary_partition_stores_sql_on_disk_and_retires_retained_clients_before_cleanup() {
     let partition = StoragePartitionState::open(None).unwrap();
     let root = partition.temporary_directory.path().to_path_buf();

@@ -372,9 +372,14 @@ impl StoragePartitionState {
             .drain_maintenance()
             .map_err(anyhow::Error::new);
         after_initial_maintenance();
-        // A cold OPFS access can admit Bucket tombstone recovery. Finish
-        // those accepted operations and their cleanup before retiring IDB.
+        // OPFS first access and IndexedDB quota sampling can both enqueue
+        // recovered bucket deletions. Seal and join those producers before
+        // draining their deletion work while SQL is still available.
         let early_io = self.storage_service.drain_io().map_err(anyhow::Error::new);
+        let indexed_db_submissions = self
+            .storage_service
+            .drain_indexed_db_submissions()
+            .map_err(anyhow::Error::new);
         let recovery = self
             .storage_service
             .drain_maintenance()
@@ -385,9 +390,7 @@ impl StoragePartitionState {
             .lock()
             .shutdown_sqlite()
             .map_err(anyhow::Error::new);
-        // Accepted Blob reads may finish preparing a write while SQL drains.
-        // Closed clients reject later continuations before quota sampling;
-        // finish sampling already started before releasing the profile lock.
+        // Finish cleanup published by SQL retirement before releasing the profile lock.
         let late_maintenance = self
             .storage_service
             .drain_maintenance()
@@ -407,6 +410,7 @@ impl StoragePartitionState {
             });
         let result = maintenance
             .and(early_io)
+            .and(indexed_db_submissions)
             .and(recovery)
             .and(sql)
             .and(late_maintenance)

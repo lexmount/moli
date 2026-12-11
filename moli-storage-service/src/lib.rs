@@ -63,6 +63,7 @@ pub struct StorageService {
     quota_queue: io_queue::StorageIoQueue,
     cache_pending_write_bytes: Arc<std::sync::atomic::AtomicUsize>,
     quota_coordinator: quota::StorageQuotaCoordinator,
+    indexed_db_submissions: Arc<buckets::indexed_db::IndexedDbSubmissions>,
     active_buckets:
         Arc<Mutex<HashMap<StorageBucketId, (StorageBucketIdentity, buckets::BucketRecord)>>>,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
@@ -75,6 +76,28 @@ impl StorageService {
     /// After renderer/network producers join, finish accepted quota and bucket
     /// maintenance jobs before shutting down the SQL service they may use.
     pub fn drain_maintenance(&self) -> Result<(), StorageServiceDispatchError> {
+        self.check_draining_thread()?;
+        // Maintenance may wait for a quota holder, whose ready work runs on
+        // the independent quota queue while SQL is still alive.
+        self.maintenance_queue.drain()?;
+        self.quota_coordinator.wait_for_dispatch();
+        self.quota_queue.drain()
+    }
+
+    /// Seal IndexedDB submissions and wait for accepted work, including Blob
+    /// preparations that have yet to enter the quota queue.
+    pub fn drain_indexed_db_submissions(&self) -> Result<(), StorageServiceDispatchError> {
+        self.check_draining_thread()?;
+        self.indexed_db_submissions.close_and_wait();
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn indexed_db_submissions_closed_for_test(&self) -> bool {
+        self.indexed_db_submissions.is_closed_for_test()
+    }
+
+    fn check_draining_thread(&self) -> Result<(), StorageServiceDispatchError> {
         if self.opfs.is_worker_thread()
             || [&self.maintenance_queue, &self.quota_queue]
                 .into_iter()
@@ -82,11 +105,7 @@ impl StorageService {
         {
             return Err(StorageServiceDispatchError::ReentrantDrain);
         }
-        // Maintenance may wait for a quota holder, whose ready work runs on
-        // the independent quota queue while SQL is still alive.
-        self.maintenance_queue.drain()?;
-        self.quota_coordinator.wait_for_dispatch();
-        self.quota_queue.drain()
+        Ok(())
     }
 
     /// After SQL shutdown, finish accepted OPFS work before releasing a profile.
@@ -112,6 +131,7 @@ impl StorageService {
             quota_queue: io_queue::StorageIoQueue::default(),
             cache_pending_write_bytes: Default::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
+            indexed_db_submissions: Default::default(),
             active_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         })

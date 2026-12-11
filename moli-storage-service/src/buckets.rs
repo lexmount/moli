@@ -14,7 +14,7 @@ use moli_crypto::sha256_hex;
 use moli_indexeddb::IndexedDbManager;
 mod database;
 mod deletion;
-mod indexed_db;
+pub(crate) mod indexed_db;
 mod maintenance;
 use database::{BucketDatabase, BucketOptions};
 pub use deletion::{SqlBucketDeletion, SqlBucketDeletionResult, prepare_sql_bucket_deletion};
