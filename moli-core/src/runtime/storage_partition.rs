@@ -355,12 +355,11 @@ impl StoragePartitionState {
     /// Called after renderer and network producers have joined. All accepted
     /// bucket cleanup and SQL rollback/commit must finish before profile unlock.
     pub fn shutdown(&self) -> Result<()> {
-        self.shutdown_with_storage_checks(|| {}, || {})
+        self.shutdown_with_indexed_db_check(|| {})
     }
 
-    fn shutdown_with_storage_checks(
+    fn shutdown_with_indexed_db_check(
         &self,
-        after_initial_maintenance: impl FnOnce(),
         before_indexed_db_shutdown: impl FnOnce(),
     ) -> Result<()> {
         let mut closed = self.shutdown_result.lock();
@@ -369,22 +368,9 @@ impl StoragePartitionState {
         }
         // Run every stage even when an earlier stage reports failure. In
         // particular, a failed storage barrier must not skip SQL retirement.
-        let maintenance = self
+        let before_sql = self
             .storage_service
-            .drain_maintenance()
-            .map_err(anyhow::Error::new);
-        after_initial_maintenance();
-        // OPFS first access and IndexedDB quota sampling can both enqueue
-        // recovered bucket deletions. Seal and join those producers before
-        // draining their deletion work while SQL is still available.
-        let early_io = self.storage_service.drain_io().map_err(anyhow::Error::new);
-        let indexed_db_submissions = self
-            .storage_service
-            .drain_indexed_db_submissions()
-            .map_err(anyhow::Error::new);
-        let recovery = self
-            .storage_service
-            .drain_maintenance()
+            .drain_before_indexed_db_shutdown()
             .map_err(anyhow::Error::new);
         before_indexed_db_shutdown();
         let sql = self
@@ -392,12 +378,10 @@ impl StoragePartitionState {
             .lock()
             .shutdown_sqlite()
             .map_err(anyhow::Error::new);
-        // Finish cleanup published by SQL retirement before releasing the profile lock.
-        let late_maintenance = self
+        let after_sql = self
             .storage_service
-            .drain_maintenance()
+            .drain_after_indexed_db_shutdown()
             .map_err(anyhow::Error::new);
-        let io = self.storage_service.drain_io().map_err(anyhow::Error::new);
         let cookies = self.cookie_database.close().map_err(anyhow::Error::new);
         let local = self.local_storage_database.close();
         let buckets = self.storage_bucket_store.close();
@@ -410,13 +394,9 @@ impl StoragePartitionState {
             .map_or(Ok(()), |mut runtime| {
                 runtime.shutdown().map_err(anyhow::Error::new)
             });
-        let result = maintenance
-            .and(early_io)
-            .and(indexed_db_submissions)
-            .and(recovery)
+        let result = before_sql
             .and(sql)
-            .and(late_maintenance)
-            .and(io)
+            .and(after_sql)
             .and(cookies)
             .and(local)
             .and(buckets)

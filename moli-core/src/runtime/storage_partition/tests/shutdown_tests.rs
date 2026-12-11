@@ -20,6 +20,24 @@ fn receive<T>(receiver: &mpsc::Receiver<T>) -> T {
         .expect("partition shutdown must progress after its explicit gate opens")
 }
 
+fn wait_for_submission_seal(
+    storage: &moli_storage_service::StorageService,
+    finished: &mpsc::Receiver<anyhow::Result<()>>,
+) {
+    let deadline = Instant::now() + SHUTDOWN_WATCHDOG;
+    while !storage.indexed_db_submissions_closed_for_test() {
+        assert!(matches!(
+            finished.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert!(
+            Instant::now() < deadline,
+            "shutdown must seal IndexedDB submissions"
+        );
+        thread::yield_now();
+    }
+}
+
 fn partition(root: &std::path::Path) -> StoragePartitionState {
     StoragePartitionState::open(Some(root)).unwrap()
 }
@@ -262,17 +280,19 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_opfs_read() {
             store.lock().delete_bucket("owner", "remove").unwrap(),
             Some(remove_bucket)
         );
+        assert_eq!(
+            service.databases(removed_owner.as_bytes()).unwrap().len(),
+            1
+        );
         (locator, file, removed_owner)
     };
 
     let partition = partition(&root.path);
     let store = partition.storage_bucket_store.clone();
+    let storage = partition.storage_service.clone();
     let service = partition.indexed_db_manager.lock().sqlite_service();
-    assert!(!partition.storage_service.opfs_bucket_is_active(&locator));
-    assert_eq!(
-        service.databases(removed_owner.as_bytes()).unwrap().len(),
-        1
-    );
+    assert!(!storage.opfs_bucket_is_active(&locator));
+    assert!(!service.catalog_recovered());
 
     let (entered, waiting) = mpsc::channel();
     let (release, resume) = mpsc::channel();
@@ -296,31 +316,28 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_opfs_read() {
         .unwrap();
     receive(&waiting);
 
-    let (maintenance_drained, before_opfs) = mpsc::channel();
     let (done, finished) = mpsc::channel();
     let profile = root.path.clone();
     let closing_service = service.clone();
     let owner = thread::spawn(move || {
-        let result = partition.shutdown_with_storage_checks(
-            || maintenance_drained.send(()).unwrap(),
-            || {
-                assert!(!closing_service.is_closed());
-                assert!(
-                    closing_service
-                        .databases(removed_owner.as_bytes())
-                        .unwrap()
-                        .is_empty()
-                );
-                assert!(store.lock().pending_deletions().is_empty());
-                assert!(BrowserProfile::open(&profile).is_err());
-            },
-        );
+        let result = partition.shutdown_with_indexed_db_check(|| {
+            assert!(!closing_service.is_closed());
+            assert!(closing_service.catalog_recovered());
+            assert!(
+                closing_service
+                    .databases(removed_owner.as_bytes())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(store.lock().pending_deletions().is_empty());
+            assert!(BrowserProfile::open(&profile).is_err());
+        });
         drop(partition);
         let _ = done.send(result);
     });
-    // The first maintenance drain has finished. The accepted read will now
-    // initialize the registry and admit deletion onto that same queue.
-    receive(&before_opfs);
+    // Only the accepted OPFS read may trigger recovery of either store.
+    wait_for_submission_seal(&storage, &finished);
+    assert!(!service.catalog_recovered());
     assert!(BrowserProfile::open(&root.path).is_err());
     drop(opfs_gate);
     receive(&completed).unwrap().unwrap();
@@ -499,41 +516,25 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
     let closing_storage = storage.clone();
     let profile = root.path.clone();
     let owner = thread::spawn(move || {
-        let result = partition.shutdown_with_storage_checks(
-            // Both empty maintenance barriers can finish while Blob preparation
-            // still owns its completion and has yet to submit quota sampling.
-            || closing_storage.drain_maintenance().unwrap(),
-            || {
-                assert!(!closing_service.is_closed());
-                assert!(
-                    closing_service
-                        .databases(removed_owner.as_bytes())
-                        .unwrap()
-                        .is_empty()
-                );
-                assert!(matches!(
-                    closing_storage.with_opfs(|opfs| opfs.read_file(&opfs_key, &removed_file)),
-                    Err(OpfsError::NotFound(_))
-                ));
-                assert!(store.lock().pending_deletions().is_empty());
-                assert!(BrowserProfile::open(&profile).is_err());
-            },
-        );
+        let result = partition.shutdown_with_indexed_db_check(|| {
+            assert!(!closing_service.is_closed());
+            assert!(
+                closing_service
+                    .databases(removed_owner.as_bytes())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(matches!(
+                closing_storage.with_opfs(|opfs| opfs.read_file(&opfs_key, &removed_file)),
+                Err(OpfsError::NotFound(_))
+            ));
+            assert!(store.lock().pending_deletions().is_empty());
+            assert!(BrowserProfile::open(&profile).is_err());
+        });
         drop(partition);
         let _ = done.send(result);
     });
-    let deadline = Instant::now() + SHUTDOWN_WATCHDOG;
-    while !storage.indexed_db_submissions_closed_for_test() {
-        assert!(matches!(
-            finished.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
-        assert!(
-            Instant::now() < deadline,
-            "shutdown must seal IndexedDB submissions"
-        );
-        thread::yield_now();
-    }
+    wait_for_submission_seal(&storage, &finished);
     assert!(!service.is_closed());
     assert!(BrowserProfile::open(&root.path).is_err());
     assert!(matches!(

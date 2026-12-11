@@ -73,23 +73,38 @@ pub struct StorageService {
 pub type SharedStorageService = Arc<StorageService>;
 
 impl StorageService {
-    /// After renderer/network producers join, finish accepted quota and bucket
-    /// maintenance jobs before shutting down the SQL service they may use.
-    pub fn drain_maintenance(&self) -> Result<(), StorageServiceDispatchError> {
+    /// Call after renderer and network producers have joined, with IndexedDB
+    /// still available for quota sampling and recovered bucket deletions.
+    pub fn drain_before_indexed_db_shutdown(&self) -> Result<(), StorageServiceDispatchError> {
         self.check_draining_thread()?;
-        // Maintenance may wait for a quota holder, whose ready work runs on
-        // the independent quota queue while SQL is still alive.
-        self.maintenance_queue.drain()?;
-        self.quota_coordinator.wait_for_dispatch();
-        self.quota_queue.drain()
+        let pending = self.drain_maintenance_queues();
+        // An admitted Blob write may still be preparing bytes before it
+        // submits quota work. Both it and an OPFS read can open cold buckets
+        // and enqueue recovery on the maintenance queue.
+        self.indexed_db_submissions.close_and_wait();
+        let io = self.opfs.drain();
+        let recovery = self.drain_maintenance_queues();
+        pending.and(io).and(recovery)
     }
 
-    /// Seal IndexedDB submissions and wait for accepted work, including Blob
-    /// preparations that have yet to enter the quota queue.
-    pub fn drain_indexed_db_submissions(&self) -> Result<(), StorageServiceDispatchError> {
+    /// Finish work published by IndexedDB retirement before profile unlock.
+    pub fn drain_after_indexed_db_shutdown(&self) -> Result<(), StorageServiceDispatchError> {
         self.check_draining_thread()?;
-        self.indexed_db_submissions.close_and_wait();
-        Ok(())
+        self.drain_maintenance_queues().and(self.opfs.drain())
+    }
+
+    fn drain_maintenance_queues(&self) -> Result<(), StorageServiceDispatchError> {
+        // Maintenance may wait for a quota holder, whose ready work runs on
+        // the independent quota queue while SQL is still alive.
+        let maintenance = self.maintenance_queue.drain();
+        self.quota_coordinator.wait_for_dispatch();
+        maintenance.and(self.quota_queue.drain())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn drain_maintenance(&self) -> Result<(), StorageServiceDispatchError> {
+        self.check_draining_thread()?;
+        self.drain_maintenance_queues()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -106,11 +121,6 @@ impl StorageService {
             return Err(StorageServiceDispatchError::ReentrantDrain);
         }
         Ok(())
-    }
-
-    /// After SQL shutdown, finish accepted OPFS work before releasing a profile.
-    pub fn drain_io(&self) -> Result<(), StorageServiceDispatchError> {
-        self.opfs.drain()
     }
 
     /// Create a storage fixture with an in-memory OPFS backend.
@@ -860,7 +870,7 @@ mod tests {
             );
         }
         assert_eq!(completed.len(), PRODUCERS * SUBMISSIONS);
-        service.drain_io().unwrap();
+        service.drain_after_indexed_db_shutdown().unwrap();
     }
 
     #[test]
