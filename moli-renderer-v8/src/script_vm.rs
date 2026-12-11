@@ -308,20 +308,6 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
     }
 }
 
-fn runtime_protocol_message_user_gesture(raw_json: &str) -> bool {
-    let Ok(message) = serde_json::from_str::<Value>(raw_json) else {
-        return false;
-    };
-    match message.get("method").and_then(Value::as_str) {
-        Some("Runtime.evaluate") | Some("Runtime.callFunctionOn") => message
-            .get("params")
-            .and_then(|params| params.get("userGesture"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        _ => false,
-    }
-}
-
 #[derive(Clone)]
 enum InspectorWindowDispatchTarget {
     DefaultTop,
@@ -330,9 +316,8 @@ enum InspectorWindowDispatchTarget {
 }
 
 fn runtime_protocol_message_window_dispatch_target(
-    raw_json: &str,
+    message: &Value,
 ) -> Option<InspectorWindowDispatchTarget> {
-    let message = serde_json::from_str::<Value>(raw_json).ok()?;
     let params = message.get("params")?;
     if matches!(
         message.get("method").and_then(Value::as_str),
@@ -369,19 +354,20 @@ struct InspectorWindowDispatchScope {
 fn notify_inspector_user_gesture<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     session: &v8::inspector::V8InspectorSession,
-    raw_json: &str,
+    message: &Value,
     target: Option<InspectorWindowDispatchScope>,
 ) {
-    if !runtime_protocol_message_user_gesture(raw_json) {
-        return;
-    }
-    let Ok(message) = serde_json::from_str::<Value>(raw_json) else {
+    let Some(params) = message.get("params") else {
         return;
     };
-    let object_id = message
-        .get("params")
-        .and_then(|params| params.get("objectId"))
-        .and_then(Value::as_str);
+    if params.get("userGesture").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let object_id = match message.get("method").and_then(Value::as_str) {
+        Some("Runtime.evaluate") => None,
+        Some("Runtime.callFunctionOn") => params.get("objectId").and_then(Value::as_str),
+        _ => return,
+    };
     let context = if let Some(object_id) = object_id {
         let Ok((_, context, _)) =
             session.unwrap_object(scope, v8::inspector::StringView::from(object_id.as_bytes()))
@@ -403,7 +389,7 @@ fn notify_inspector_user_gesture<'s>(
         host.window_execution_context_identity_for_v8_context(target_scope, context)
         && host.window_execution_context_identity_is_current(identity)
     {
-        host.notify_protocol_user_gesture(identity.dispatch_scope());
+        host.notify_user_activation(identity.dispatch_scope());
     }
 }
 
@@ -1749,13 +1735,7 @@ impl ScriptVm {
         internal_dispatch_call_id: Option<i32>,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         let context_ptr = self.ensure_main_world()?.context_ptr();
-        let user_gesture = runtime_protocol_message_user_gesture(request.json);
         let file_prompt_handler = runtime_protocol_message_file_prompt_handler(request.json);
-        if user_gesture {
-            self._context_host
-                .borrow_mut()
-                .begin_protocol_user_gesture_activation();
-        }
         if let Some(handler) = file_prompt_handler.as_deref() {
             self._context_host
                 .borrow_mut()
@@ -1772,7 +1752,7 @@ impl ScriptVm {
             ._context_host
             .borrow_mut()
             .replace_active_inspector_dispatch(true);
-        let result = self.dispatch_inspector_protocol_message_with_current_activation(
+        let result = self.dispatch_inspector_protocol_message_in_context(
             context_ptr,
             target,
             request,
@@ -1801,15 +1781,10 @@ impl ScriptVm {
                 .borrow_mut()
                 .end_webdriver_bidi_file_prompt_handler();
         }
-        if user_gesture {
-            self._context_host
-                .borrow_mut()
-                .end_protocol_user_gesture_activation();
-        }
         result
     }
 
-    fn dispatch_inspector_protocol_message_with_current_activation(
+    fn dispatch_inspector_protocol_message_in_context(
         &mut self,
         context_ptr: *const v8::Global<v8::Context>,
         target: PageInspectorSessionTarget<'_>,
@@ -1823,9 +1798,11 @@ impl ScriptVm {
             webdriver_script_bindings: webdriver_bindings,
         } = request;
         let timing_started = moli_trace::cdp_nav_timing_enabled().then(Instant::now);
-        let inspector_window_dispatch_scope =
-            runtime_protocol_message_window_dispatch_target(raw_json)
-                .and_then(|target| self.inspector_window_dispatch_scope_for_target(target));
+        let message = serde_json::from_str::<Value>(raw_json).ok();
+        let inspector_window_dispatch_scope = message
+            .as_ref()
+            .and_then(runtime_protocol_message_window_dispatch_target)
+            .and_then(|target| self.inspector_window_dispatch_scope_for_target(target));
         let runtime_binding_replay_context_ptrs = self.runtime_binding_replay_context_ptrs();
         let renderer_document_isolate = self.renderer_document_isolate.clone();
         let page_inspector = &mut self.page_inspector;
@@ -1904,12 +1881,14 @@ impl ScriptVm {
                                 }
                             }
                         }
-                        notify_inspector_user_gesture(
-                            scope,
-                            session,
-                            raw_json,
-                            inspector_window_dispatch_scope,
-                        );
+                        if let Some(message) = message.as_ref() {
+                            notify_inspector_user_gesture(
+                                scope,
+                                session,
+                                message,
+                                inspector_window_dispatch_scope,
+                            );
+                        }
                         let _internal_response_capture = internal_dispatch_call_id
                             .map(|call_id| outbound.capture_internal_dispatch_response(call_id));
                         // Active dispatch responses are returned directly from this call. Deferred

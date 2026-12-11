@@ -107,9 +107,34 @@ fn protocol_user_activation_can_be_consumed_inside_the_request() {
         "{reply}"
     );
     assert_eq!(
-        vm.eval("navigator.userActivation.hasBeenActive").unwrap(),
-        "false"
+        vm.eval("navigator.userActivation.isActive + '/' + navigator.userActivation.hasBeenActive")
+            .unwrap(),
+        "false/true"
     );
+}
+
+#[tokio::test]
+async fn inspector_gestures_persist_on_the_target_window_and_its_ancestors() {
+    let mut vm = activation_vm(true).await;
+    let child = vm
+        .live_child_default_runtime_realm_inventory()
+        .into_iter()
+        .find(|realm| realm.origin == "null")
+        .unwrap();
+    vm.evaluate_expression_payload_in_context_with_await(
+        Some(child.context_id),
+        "void 0",
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(opaque_child_state(&mut vm), "true/true");
+    assert_eq!(vm.eval("state()").unwrap(), "true/true");
+    assert_eq!(vm.eval("childState()").unwrap(), "false/false");
+    assert_eq!(vm.eval("open(); state()").unwrap(), "false/true");
+    assert_eq!(opaque_child_state(&mut vm), "false/true");
+    assert_eq!(vm.eval("childState()").unwrap(), "false/false");
 }
 
 #[tokio::test]
