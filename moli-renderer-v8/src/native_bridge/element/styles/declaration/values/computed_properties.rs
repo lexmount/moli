@@ -1,7 +1,7 @@
 use super::*;
+use style::properties::ShorthandId;
 
 mod background;
-mod font;
 
 pub(in crate::native_bridge::element::styles) fn style_property_value_with_context(
     runtime: &PageScriptHost,
@@ -106,7 +106,7 @@ pub(super) fn computed_style_property_value_after_style_update(
         return computed_text_emphasis_shorthand_value(runtime, handle, context);
     }
     if property == "font" {
-        return font::computed_shorthand(runtime, handle, resolution);
+        return computed_shorthand_from_longhands(runtime, handle, resolution, ShorthandId::Font);
     }
     if property == "font-variant" {
         return computed_font_variant_shorthand_value(runtime, handle, resolution);
@@ -115,7 +115,7 @@ pub(super) fn computed_style_property_value_after_style_update(
         return background::computed_shorthand(runtime, handle, resolution);
     }
     if property == "mask" {
-        return computed_mask_shorthand_value(runtime, handle, resolution);
+        return computed_shorthand_from_longhands(runtime, handle, resolution, ShorthandId::Mask);
     }
     if property == "border" {
         return computed_border_shorthand_value(runtime, handle, context);
@@ -149,12 +149,8 @@ pub(super) fn computed_style_property_value_after_style_update(
         return value;
     }
     if matches!(property, "background-position" | "mask-position")
-        && let Some(value) = computed_axis_position_shorthand_value(
-            runtime,
-            handle,
-            property.strip_suffix("position").unwrap_or_default(),
-            context,
-        )
+        && let Some(value) =
+            computed_axis_position_shorthand_value(runtime, handle, property, resolution)
     {
         return value;
     }
@@ -385,39 +381,24 @@ fn computed_font_variant_shorthand_value(
     super::super::properties::serialize_font_variant_longhands(&values).unwrap_or_default()
 }
 
-fn computed_mask_shorthand_value(
+fn computed_shorthand_from_longhands(
     runtime: &PageScriptHost,
     handle: DomHandle,
     resolution: StyleResolutionContext<'_>,
+    shorthand: ShorthandId,
 ) -> String {
-    const LONGHANDS: [&str; 9] = [
-        "mask-mode",
-        "mask-repeat",
-        "mask-clip",
-        "mask-origin",
-        "mask-composite",
-        "mask-position-x",
-        "mask-position-y",
-        "mask-size",
-        "mask-image",
-    ];
-
     let mut block = moli_css_parse::CssDeclarationBlock::default();
-    for property in LONGHANDS {
+    for longhand in shorthand.longhands() {
+        let property = longhand.cssom_name();
         let value = resolution.computed_property(runtime, handle, property);
-        let specified_name = match property {
-            "mask-position-x" => "-webkit-mask-position-x",
-            "mask-position-y" => "-webkit-mask-position-y",
-            _ => property,
-        };
         if value.is_empty()
-            || block.set_property(specified_name, &value, false)
+            || block.set_property(property, &value, false)
                 == moli_css_parse::CssSetResult::ParseError
         {
             return String::new();
         }
     }
-    block.property_value("mask").unwrap_or_default()
+    block.property_value(shorthand.name()).unwrap_or_default()
 }
 
 fn computed_webkit_text_stroke_shorthand_value(

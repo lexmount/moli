@@ -15,7 +15,10 @@
     check(names.length > 250, 'complete computed declaration');
     same([...map.keys()], names, 'keys enumerate the computed declaration');
     check(map.size === names.length && new Set(names).size === names.length, 'unique size');
-    for (const name of ['font-size', 'direction', 'inline-size', 'mask-position', 'unicode-bidi', 'zoom']) {
+    for (const name of [
+        'font-size', 'font-stretch', 'direction', 'inline-size', 'mask-position',
+        '-webkit-mask-position-x', '-webkit-mask-position-y', 'unicode-bidi', 'zoom',
+    ]) {
         check(names.includes(name), 'enabled longhand: ' + name);
     }
     check(String(map.get('mask-position')) === '10% 20%', 'public mask position value');

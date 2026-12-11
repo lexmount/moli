@@ -33,16 +33,16 @@ static COMPUTED_LONGHAND_METADATA: LazyLock<ComputedLonghandMetadata> = LazyLock
     // longhand except direction and unicode-bidi.
     let mut longhands = ShorthandId::All
         .longhands()
-        .filter(|id| stylo_property_is_enabled_for_style_rule(id.name()))
-        .map(|id| id.name())
+        .map(LonghandId::cssom_name)
+        .filter(|name| stylo_property_is_enabled_for_style_rule(name))
         .collect::<Vec<_>>();
     for id in [LonghandId::Direction, LonghandId::UnicodeBidi] {
         if stylo_property_is_enabled_for_style_rule(id.name()) {
             longhands.push(id.name());
         }
     }
-    // CSS Masking exposes one mask-position longhand. Stylo represents it with
-    // private x/y longhands and a shorthand, so expose its public name here.
+    // CSS Masking exposes mask-position as a longhand, while Stylo represents
+    // it as a shorthand over the prefixed position axes.
     if stylo_property_is_enabled_for_style_rule("mask-position") {
         longhands.push("mask-position");
     }
