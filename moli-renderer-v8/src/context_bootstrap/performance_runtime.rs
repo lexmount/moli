@@ -20,6 +20,7 @@ const PERFORMANCE_ON_RESOURCE_TIMING_BUFFER_FULL_SLOT: &str =
     "__moliPerformanceOnResourceTimingBufferFull";
 
 pub(crate) const PERFORMANCE_TIME_ORIGIN_SLOT: &str = "__moliPerformanceTimeOrigin";
+pub(crate) const PERFORMANCE_TIME_TICKS_SLOT: &str = "__moliPerformanceTimeTicks";
 pub(in crate::context_bootstrap) const PERFORMANCE_TIMING_SLOT: &str = "__moliPerformanceTiming";
 pub(in crate::context_bootstrap) const PERFORMANCE_NAVIGATION_SLOT: &str =
     "__moliPerformanceNavigation";
@@ -91,7 +92,37 @@ pub(in crate::context_bootstrap) fn performance_now<'s>(
 ) -> f64 {
     let time_origin = performance_slot_number(scope, performance, PERFORMANCE_TIME_ORIGIN_SLOT)
         .expect("branded Performance receiver should retain its time origin");
-    dom_time_since_origin_millis(time_origin)
+    moli_time::dom_time_since_origin_millis_at_resolution(
+        time_origin,
+        performance_time_ticks(scope, performance),
+    )
+}
+
+fn performance_time_ticks<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    performance: v8::Local<'s, v8::Object>,
+) -> f64 {
+    performance_slot_number(scope, performance, PERFORMANCE_TIME_TICKS_SLOT)
+        .unwrap_or(moli_time::DOM_TIME_TICKS_PER_MILLISECOND)
+}
+
+/// Bind the realm's clock resolution: cross-origin-isolated realms expose a
+/// 5 microsecond clock, every other realm stops at 100 microseconds.
+pub(in crate::context_bootstrap) fn bind_performance_time_ticks<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    performance: v8::Local<'s, v8::Object>,
+    cross_origin_isolated: bool,
+) {
+    set_private_value(
+        scope,
+        performance,
+        PERFORMANCE_TIME_TICKS_SLOT,
+        v8::Number::new(
+            scope,
+            moli_time::dom_time_ticks_per_millisecond(cross_origin_isolated),
+        )
+        .into(),
+    );
 }
 
 pub(super) fn ensure_current_performance_for_api<'s>(

@@ -164,6 +164,7 @@ pub(in crate::context_bootstrap) fn install_performance_template_bindings<'s>(
 pub(in crate::context_bootstrap) fn install_worker_performance_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
+    cross_origin_isolated: bool,
 ) -> Result<()> {
     install_performance_observer_runtime_state(
         scope,
@@ -178,6 +179,7 @@ pub(in crate::context_bootstrap) fn install_worker_performance_runtime_state<'s>
     )
     .bind(scope)
     .map_err(|error| anyhow!("failed to create worker performance: {error}"))?;
+    super::bind_performance_time_ticks(scope, performance, cross_origin_isolated);
     initialize_simple_event_target(scope, performance);
 
     set_private_value(scope, global, WINDOW_PERFORMANCE_SLOT, performance.into());
@@ -216,6 +218,12 @@ pub(super) fn create_performance_object<'s>(
     )
     .bind(scope)
     .expect("Performance declaration should bind");
+    if let Some(window) = window {
+        let cross_origin_isolated =
+            super::super::window_accessors::window_cross_origin_isolated(scope, window)
+                .unwrap_or_default();
+        super::bind_performance_time_ticks(scope, performance, cross_origin_isolated);
+    }
     let navigation_type =
         v8_string(scope, navigation_type).unwrap_or_else(|| v8::String::empty(scope));
     set_private_value(
