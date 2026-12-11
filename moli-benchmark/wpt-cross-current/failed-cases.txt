@@ -1336,15 +1336,12 @@ css/css-mixins/apply-within-mixin.html
 css/css-mixins/contents-nested-declarations-fallback.html
 css/css-mixins/contents-nested-declarations.html
 css/css-mixins/contents-rule.html
-css/css-mixins/dashed-function-cycles.html
-css/css-mixins/dashed-function-eval.html
 css/css-mixins/dashed-function-parsing.html
 css/css-mixins/dashed-function-standard-property.html
 css/css-mixins/function-attr.html
 css/css-mixins/function-conditionals.html
 css/css-mixins/function-container-dynamic.html
 css/css-mixins/function-container-self.html
-css/css-mixins/function-container-style.html
 css/css-mixins/function-invalidation.html
 css/css-mixins/function-shadow-animations.html
 css/css-mixins/function-shadow-cache.html

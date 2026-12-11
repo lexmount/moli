@@ -3007,6 +3007,9 @@ css/css-link-params/link-parameters-valid.html
 css/css-mixins/apply-top-level.html
 css/css-mixins/at-function-cssom.html
 css/css-mixins/at-function-parsing.html
+css/css-mixins/dashed-function-cycles.html
+css/css-mixins/dashed-function-eval.html
+css/css-mixins/function-container-style.html
 css/css-mixins/function-in-media.html
 css/css-mixins/function-layer.html
 css/css-mixins/function-media-dynamic.html

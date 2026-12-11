@@ -1391,6 +1391,50 @@ fn ident_substitution_resolves_font_relative_arguments() {
 }
 
 #[test]
+fn css_functions_compute_standard_declarations_and_follow_rule_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://standard-css-functions.test/",
+        r#"<!doctype html>
+        <style id="functions">
+          @function --scale(--length <length>) returns <length> {
+            result: calc(var(--length) * 2);
+          }
+          @function --shade() { result: green; }
+          #target {
+            --space: 3px;
+            padding: --scale(var(--space));
+            color: if(supports(display: block): --shade(); else: red);
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const sheet = document.getElementById('functions').sheet;
+  const before = getComputedStyle(target);
+  const initial = [before.paddingLeft, before.color];
+  const syntax = sheet.cssRules[2].style.getPropertyValue('padding');
+  sheet.cssRules[1].cssRules[0].style.result = 'blue';
+  target.style.setProperty('--space', '5px');
+  const after = getComputedStyle(target);
+  const validArguments = CSS.supports('padding', '--scale(3px,)');
+  const invalidArguments = CSS.supports('padding', '--scale({3px !important})');
+  return [...initial, syntax, after.paddingLeft, after.color, validArguments, invalidArguments]
+    .join('|');
+})()
+"#,
+        )
+        .expect("custom CSS functions should be substituted during the normal cascade");
+    assert_eq!(
+        result,
+        "6px|rgb(0, 128, 0)|--scale(var(--space))|10px|rgb(0, 0, 255)|true|false"
+    );
+}
+
+#[test]
 fn inline_css_conditions_substitute_the_selected_branch() {
     let mut vm = new_storage_test_vm("https://inline-css-conditions.test/");
 

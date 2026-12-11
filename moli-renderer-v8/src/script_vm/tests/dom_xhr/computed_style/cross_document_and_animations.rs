@@ -1590,10 +1590,7 @@ fn keyframes_and_functions_follow_live_owner_media_mutations() {
       ].join('|');
     })()"#;
 
-    assert_eq!(
-        vm.eval(probe).expect("initial stylesheet state"),
-        "0px|0|--owner-gated()",
-    );
+    assert_eq!(vm.eval(probe).expect("initial stylesheet state"), "0px|0|");
     vm.eval("document.getElementById('gated').media = 'screen'")
         .expect("owner media should become effective");
     assert_eq!(
@@ -1605,7 +1602,7 @@ fn keyframes_and_functions_follow_live_owner_media_mutations() {
         .expect("owner media should become ineffective");
     assert_eq!(
         vm.eval(probe).expect("ineffective stylesheet state"),
-        "0px|0|--owner-gated()",
+        "0px|0|",
         "the retained source must not leak after a second owner media mutation",
     );
 }
