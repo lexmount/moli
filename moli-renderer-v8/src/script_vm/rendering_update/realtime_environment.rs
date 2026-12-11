@@ -82,7 +82,7 @@ impl ScriptVm {
                             break;
                         };
                         invoked |= unsafe { &mut *host_ptr }
-                            .dispatch_realtime_rendering_event(scope, host_ptr, target, event);
+                            .dispatch_rendering_event(scope, host_ptr, target, event);
                         if let Err(error) = Self::environment_checkpoint(scope) {
                             if let Some(target) = unsafe { &*host_ptr }.realtime_rendering_document(
                                 id,
