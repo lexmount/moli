@@ -74,8 +74,8 @@ mod tests {
 
     use super::{
         InstalledScriptLookup, ServiceWorkerResourceStore, ServiceWorkerStoredRegistration,
-        ServiceWorkerUpdateViaCache, ServiceWorkerVersionLifecycleState, WorkerScriptKind,
-        WorkerScriptResource,
+        ServiceWorkerUpdateViaCache, ServiceWorkerVersionLifecycleState, StoredRegistrationLookup,
+        WorkerScriptKind, WorkerScriptResource,
     };
     use crate::service_worker_runtime::{
         ServiceWorkerNavigationPreloadState,
@@ -162,6 +162,41 @@ mod tests {
             assert!(store.ensure_open().is_err());
             assert!(!temp.path.exists());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn service_worker_cold_lookup_recovers_after_a_database_lock() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("deferred-lock");
+        let registration = stored_registration();
+        let key = ServiceWorkerRegistrationKey {
+            scope_url: registration.scope_url.clone(),
+            storage_key: registration.storage_key.clone(),
+        };
+        {
+            let store = temp.open()?;
+            store.store_installed_version(registration.clone())?;
+        }
+
+        let lock = rusqlite::Connection::open(&temp.path)?;
+        lock.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        lock.execute_batch("BEGIN EXCLUSIVE")?;
+        let reopened = ServiceWorkerResourceStore::deferred(
+            temp.path.clone(),
+            super::runtime_for_test(),
+            false,
+        );
+        assert!(reopened.is_empty_for_navigation().await.is_err());
+        assert!(
+            reopened
+                .load_registrations(StoredRegistrationLookup::Key(&key))
+                .is_empty()
+        );
+        lock.execute_batch("ROLLBACK")?;
+        drop(lock);
+
+        assert!(!reopened.is_empty_for_navigation().await?);
+        assert_eq!(reopened.registration_for_key(&key), Some(registration));
         Ok(())
     }
 
