@@ -64,6 +64,11 @@ pub enum CssDeclaredNumericValue {
 pub type CssDeclaredNumericValues = Vec<Option<CssDeclaredNumericValue>>;
 
 impl CssDeclarationBlock {
+    /// Read paint-order before CSSOM serialization shortens its list.
+    pub fn typed_paint_order_value(&self) -> Option<crate::ParsedTypedStyleValue> {
+        self.with_declarations(crate::typed_om::paint_order_value_from_block)
+    }
+
     pub fn has_typed_numeric_values(&self) -> bool {
         !self.typed_numeric.is_empty()
     }

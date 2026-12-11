@@ -18,6 +18,21 @@ use style_traits::ToCss;
 
 mod number;
 
+const OPAQUE_DECLARATION_TEXT_SLOT: &str = "__moliOpaqueDeclarationText";
+
+fn opaque_declaration_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    property: &str,
+    css_text: &str,
+    declaration_text: Option<&str>,
+) -> v8::Local<'s, v8::Object> {
+    let value = opaque_style_value(scope, property, css_text);
+    if let Some(text) = declaration_text.and_then(|text| v8_string(scope, text)) {
+        set_private_value(scope, value, OPAQUE_DECLARATION_TEXT_SLOT, text.into());
+    }
+    value
+}
+
 pub(super) fn from_parsed<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     property: &str,
@@ -26,7 +41,12 @@ pub(super) fn from_parsed<'s>(
     typed_values: Option<&[Option<CssDeclaredNumericValue>]>,
 ) -> Vec<v8::Local<'s, v8::Object>> {
     let Some(typed) = parsed.values.filter(|list| !list.is_empty()) else {
-        return vec![opaque_style_value(scope, property, &parsed.css_text)];
+        return vec![opaque_declaration_value(
+            scope,
+            property,
+            &parsed.css_text,
+            parsed.declaration_text.as_deref(),
+        )];
     };
     let typed = match typed {
         TypedStyleValueList::Native(typed) => typed,
@@ -189,6 +209,18 @@ pub(super) fn serialize<'s>(
     moli_webapi::css_values::style_value_text(scope, value)
 }
 
+pub(super) fn serialize_for_declaration<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    if let Some(text) = get_private_value(scope, value, OPAQUE_DECLARATION_TEXT_SLOT)
+        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
+    {
+        return Some(text.to_rust_string_lossy(scope));
+    }
+    serialize(scope, value)
+}
+
 fn image_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     images: Vec<TypedImageValue>,
@@ -242,7 +274,12 @@ pub(super) fn from_computed<'s>(
         }
     };
     let Some(typed) = parsed.values.filter(|list| !list.is_empty()) else {
-        return vec![opaque_style_value(scope, property, &parsed.css_text)];
+        return vec![opaque_declaration_value(
+            scope,
+            property,
+            &parsed.css_text,
+            parsed.declaration_text.as_deref(),
+        )];
     };
     let typed = match typed {
         TypedStyleValueList::Native(typed) => typed,
