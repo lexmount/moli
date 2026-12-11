@@ -1,6 +1,8 @@
 //! SQL submissions retain the shared bucket reservation through publication.
 //! Quota contention occupies no worker; usage sampling is off V8 and SQL.
 
+use std::sync::mpsc;
+
 use super::*;
 use moli_indexeddb::{
     IndexedDbError,
@@ -13,12 +15,63 @@ use moli_indexeddb::{
 #[cfg(test)]
 mod tests;
 
+type IndexedDbReply = Result<Completion, IndexedDbError>;
+type SharedIndexedDbCompletion<F> = Arc<Mutex<Option<F>>>;
+
+/// One sender is held by each admitted write, including while its Blob
+/// bytes are being prepared. No messages are sent on this channel.
+#[derive(Debug)]
+pub(crate) struct IndexedDbSubmissions {
+    admission: Mutex<Option<mpsc::Sender<()>>>,
+    completion: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Default for IndexedDbSubmissions {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Self {
+            admission: Mutex::new(Some(sender)),
+            completion: Mutex::new(receiver),
+        }
+    }
+}
+
+impl IndexedDbSubmissions {
+    fn admit(&self) -> Result<mpsc::Sender<()>, crate::StorageServiceDispatchError> {
+        self.admission
+            .lock()
+            .clone()
+            .ok_or(crate::StorageServiceDispatchError::QueueClosed)
+    }
+
+    pub(crate) fn close_and_wait(&self) {
+        drop(self.admission.lock().take());
+        let disconnected = self.completion.lock().recv();
+        debug_assert!(disconnected.is_err());
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_closed_for_test(&self) -> bool {
+        self.admission.lock().is_none()
+    }
+}
+
+fn complete_indexed_db(
+    completion: &SharedIndexedDbCompletion<impl FnOnce(IndexedDbReply)>,
+    result: IndexedDbReply,
+) {
+    let completion = completion.lock().take();
+    if let Some(completion) = completion {
+        completion(result);
+    }
+}
+
 impl StorageBucketQuotaOwner {
     pub fn dispatch_indexed_db(
         &self,
         client: DatabaseClient,
-        mut command: Command,
-        completion: impl FnOnce(Result<Completion, IndexedDbError>) + Send + 'static,
+        command: Command,
+        completion: impl FnOnce(IndexedDbReply) + Send + 'static,
     ) -> Result<(), crate::StorageServiceDispatchError> {
         if client.is_closed() {
             completion(Err(IndexedDbError::InvalidState(
@@ -26,6 +79,37 @@ impl StorageBucketQuotaOwner {
             )));
             return Ok(());
         }
+        let submission = self.storage_service.indexed_db_submissions.admit()?;
+        let completion = move |reply| {
+            drop(submission);
+            completion(reply);
+        };
+        let completion = Arc::new(Mutex::new(Some(completion)));
+        if !command.has_deferred_blob_bytes() {
+            return self.dispatch_prepared_indexed_db(client, command, completion);
+        }
+
+        let owner = self.clone();
+        // Read a lazy attachment before taking quota or submitting a write
+        // to the destination SQL owner. The submission is already tracked.
+        command.prepare_blob_bytes(move |command, prepared| {
+            if let Err(error) = prepared {
+                submit_indexed_db_checked(client, command, None, Err(error), completion);
+            } else if let Err(error) =
+                owner.dispatch_prepared_indexed_db(client, command, completion.clone())
+            {
+                complete_indexed_db(&completion, Err(IndexedDbError::Io(error.to_string())));
+            }
+        });
+        Ok(())
+    }
+
+    fn dispatch_prepared_indexed_db(
+        &self,
+        client: DatabaseClient,
+        command: Command,
+        completion: SharedIndexedDbCompletion<impl FnOnce(IndexedDbReply) + Send + 'static>,
+    ) -> Result<(), crate::StorageServiceDispatchError> {
         let locator = self.locator.clone();
         let owner = self.clone();
         let sampling_client = client.clone();
@@ -40,44 +124,7 @@ impl StorageBucketQuotaOwner {
                     Ok((reservation, check)) => (Some(reservation), check),
                     Err(error) => (None, Err(IndexedDbError::Io(error.to_string()))),
                 };
-                let is_write =
-                    matches!(command, Command::Write { .. } | Command::FinishWrite { .. });
-                if let Ok(check) = &check {
-                    match &mut command {
-                        Command::Write { quota, .. } | Command::FinishWrite { quota, .. } => {
-                            *quota = Some(check.database_limit())
-                        }
-                        Command::Commit { quota, .. } => *quota = Some(*check),
-                        _ => {}
-                    }
-                }
-                let preflight = check.as_ref().map(|_| ()).map_err(Clone::clone);
-                // Late dispatch errors have no SQL rollback receipt. Report
-                // them separately so the owner keeps its emergency rollback.
-                let completion = Arc::new(Mutex::new(Some(completion)));
-                let delivered = completion.clone();
-                let submitted = client.submit_checked(command, preflight, move |mut reply| {
-                    if is_write
-                        && let Ok(check) = check
-                        && let Err(IndexedDbError::QuotaExceeded { requested, .. }) = &reply.result
-                    {
-                        reply.result = Err(IndexedDbError::QuotaExceeded {
-                            quota: check.quota,
-                            requested: check.other_usage.saturating_add(*requested),
-                        });
-                    }
-                    // Native committed metadata and admission are published
-                    // before this callback. Release before waking the owner.
-                    drop(reservation);
-                    if let Some(completion) = delivered.lock().take() {
-                        completion(Ok(reply));
-                    }
-                });
-                if let Err(error) = submitted
-                    && let Some(completion) = completion.lock().take()
-                {
-                    completion(Err(IndexedDbError::Resource(error.to_string())));
-                }
+                submit_indexed_db_checked(client, command, reservation, check, completion);
             },
         )
     }
@@ -124,5 +171,49 @@ impl StorageBucketQuotaOwner {
             quota,
             other_usage: other_backends.saturating_add(other_databases),
         })
+    }
+}
+
+fn submit_indexed_db_checked(
+    client: DatabaseClient,
+    mut command: Command,
+    reservation: Option<crate::StorageQuotaReservation>,
+    check: Result<QuotaCheck, IndexedDbError>,
+    completion: SharedIndexedDbCompletion<impl FnOnce(IndexedDbReply) + Send + 'static>,
+) {
+    let is_write = matches!(command, Command::Write { .. } | Command::FinishWrite { .. });
+    if let Ok(check) = &check {
+        match &mut command {
+            Command::Write { quota, .. } | Command::FinishWrite { quota, .. } => {
+                *quota = Some(check.database_limit());
+            }
+            Command::Commit { quota, .. } => *quota = Some(*check),
+            _ => {}
+        }
+    }
+    let preflight = check.as_ref().map(|_| ()).map_err(Clone::clone);
+    // A submit failure has no SQL rollback receipt. Keep it separate from
+    // a preflight failure that the SQL owner has reconciled.
+    let delivered = completion.clone();
+    let submitted = client.submit_checked(command, preflight, move |mut reply| {
+        if is_write
+            && let Ok(check) = check
+            && let Err(IndexedDbError::QuotaExceeded { requested, .. }) = &reply.result
+        {
+            reply.result = Err(IndexedDbError::QuotaExceeded {
+                quota: check.quota,
+                requested: check.other_usage.saturating_add(*requested),
+            });
+        }
+        // Native metadata and admission have been published. Release quota
+        // and the submission before waking the renderer owner.
+        drop(reservation);
+        complete_indexed_db(&delivered, Ok(reply));
+    });
+    if let Err(error) = submitted {
+        complete_indexed_db(
+            &completion,
+            Err(IndexedDbError::Resource(error.to_string())),
+        );
     }
 }
