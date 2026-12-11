@@ -196,7 +196,6 @@ fn partition_shutdown_finishes_accepted_bucket_cleanup_before_closing_sql() {
     let root = TempProfileDir::new("sqlite-cleanup-shutdown");
     let partition = partition(&root.path);
     let store = partition.storage_bucket_store.clone();
-    store.initialize().unwrap();
     let identity = store
         .lock()
         .open_bucket("shutdown-owner", "remove")
@@ -219,11 +218,13 @@ fn partition_shutdown_finishes_accepted_bucket_cleanup_before_closing_sql() {
         .delete_bucket(identity.storage_key(), identity.name())
         .unwrap();
     let (sender, receiver) = mpsc::channel();
+    let cleanup_store = store.clone();
     moli_storage_service::prepare_sql_bucket_deletion(&store, &identity)
         .unwrap()
         .unwrap()
         .dispatch(move |result| {
-            let _ = sender.send(result);
+            let pending = cleanup_store.lock().pending_deletions();
+            let _ = sender.send((result, pending));
         })
         .unwrap();
     let (done, finished) = mpsc::channel();
@@ -237,13 +238,15 @@ fn partition_shutdown_finishes_accepted_bucket_cleanup_before_closing_sql() {
         Err(mpsc::TryRecvError::Empty)
     ));
     drop(quota);
+    let (result, pending) = receive(&receiver);
     assert!(
-        receive(&receiver).result.is_ok(),
+        result.result.is_ok(),
         "accepted cleanup must run while SQL is still available"
     );
+    assert!(pending.is_empty());
     receive(&finished);
     owner.join().unwrap();
-    assert!(store.lock().pending_deletions().is_empty());
+    assert!(store.usage_for_origin("shutdown-owner").is_err());
     assert!(client.is_retired() && service.is_closed());
     let _profile = BrowserProfile::open(&root.path).unwrap();
 }
@@ -256,7 +259,6 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_opfs_read() {
     let (locator, file, removed_owner) = {
         let partition = partition(&root.path);
         let store = &partition.storage_bucket_store;
-        store.initialize().unwrap();
         let read_bucket = store.lock().open_bucket("owner", "read").unwrap();
         let remove_bucket = store.lock().open_bucket("owner", "remove").unwrap();
         let locator = read_bucket.locator();
@@ -429,7 +431,6 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
     let (removed_owner, opfs_key, removed_file) = {
         let partition = partition(&root.path);
         let store = &partition.storage_bucket_store;
-        store.initialize().unwrap();
         let removed = store.lock().open_bucket(OWNER, "remove").unwrap();
         let opfs_key = StorageService::opfs_bucket_key(&removed.locator()).unwrap();
         let file = partition

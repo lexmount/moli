@@ -89,20 +89,20 @@ pub(crate) struct StoredCacheEntry {
 impl BucketDatabase {
     #[cfg(test)]
     pub(crate) fn execute_cache_fault_sql(&self, sql: &str) -> Result<()> {
-        self.connection()?.execute_batch(sql)?;
+        self.connection.execute_batch(sql)?;
         Ok(())
     }
 
     pub(crate) fn needs_cache_import(&self) -> Result<bool> {
         Ok(self
-            .connection()?
+            .connection
             .query_row("SELECT cache_imported = 0 FROM registry", [], |row| {
                 row.get(0)
             })?)
     }
 
     pub(crate) fn finish_cache_import(&self) -> Result<()> {
-        self.connection()?
+        self.connection
             .execute("UPDATE registry SET cache_imported = 1", [])?;
         Ok(())
     }
@@ -110,7 +110,7 @@ impl BucketDatabase {
     /// Staged writes and detached cache objects are process-local. Any rows for
     /// them left by an interrupted shutdown no longer have an owner.
     pub(crate) fn reap_abandoned_cache_storage(&mut self) -> Result<()> {
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         tx.execute("DELETE FROM cache_instances WHERE name IS NULL", [])?;
         tx.execute("DELETE FROM cache_bodies WHERE state != 1", [])?;
         tx.commit()?;
@@ -122,7 +122,7 @@ impl BucketDatabase {
         bucket: StorageBucketId,
         name: &str,
     ) -> Result<StorageBucketCacheId> {
-        let connection = self.connection()?;
+        let connection = &self.connection;
         let key = bucket.get().to_be_bytes();
         connection.execute(
             "INSERT INTO cache_instances(bucket_id, name) VALUES (?1, ?2)
@@ -141,7 +141,7 @@ impl BucketDatabase {
         name: &str,
     ) -> Result<Option<StorageBucketCacheId>> {
         let id: Option<i64> = self
-            .connection()?
+            .connection
             .prepare_cached("SELECT id FROM cache_instances WHERE bucket_id = ?1 AND name = ?2")?
             .query_row(params![bucket.get().to_be_bytes(), name], |row| row.get(0))
             .optional()?;
@@ -153,7 +153,7 @@ impl BucketDatabase {
         bucket: StorageBucketId,
         id: StorageBucketCacheId,
     ) -> Result<bool> {
-        Ok(self.connection()?.query_row(
+        Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM cache_instances WHERE bucket_id = ?1 AND id = ?2)",
             params![bucket.get().to_be_bytes(), i64::try_from(id.get())?],
             |row| row.get(0),
@@ -161,7 +161,7 @@ impl BucketDatabase {
     }
 
     pub(crate) fn cache_names(&self, bucket: StorageBucketId) -> Result<Vec<String>> {
-        let mut query = self.connection()?.prepare_cached(
+        let mut query = self.connection.prepare_cached(
             "SELECT name FROM cache_instances
              WHERE bucket_id = ?1 AND name IS NOT NULL ORDER BY name",
         )?;
@@ -170,7 +170,7 @@ impl BucketDatabase {
     }
 
     pub(crate) fn cache_detach(&self, id: StorageBucketCacheId) -> Result<()> {
-        self.connection()?.execute(
+        self.connection.execute(
             "UPDATE cache_instances SET name = NULL WHERE id = ?1",
             [i64::try_from(id.get())?],
         )?;
@@ -193,7 +193,7 @@ impl BucketDatabase {
         id: StorageBucketCacheId,
         detached_only: bool,
     ) -> Result<Vec<CacheBodyId>> {
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         let bodies = collect_body_ids(
             &tx,
             "SELECT body_id FROM cache_entries JOIN cache_instances AS cache ON cache.id = cache_id
@@ -212,7 +212,7 @@ impl BucketDatabase {
         &mut self,
         bucket: StorageBucketId,
     ) -> Result<Vec<CacheBodyId>> {
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         let bodies = delete_bucket_caches(&tx, bucket)?;
         tx.commit()?;
         Ok(bodies)
@@ -220,7 +220,7 @@ impl BucketDatabase {
 
     pub(crate) fn cache_usage(&self, bucket: StorageBucketId) -> Result<u64> {
         Ok(self
-            .connection()?
+            .connection
             .prepare_cached(
                 "SELECT coalesce(sum(usage_bytes), 0) FROM cache_instances
                  WHERE bucket_id = ?1 AND name IS NOT NULL",
@@ -231,7 +231,7 @@ impl BucketDatabase {
 
     pub(crate) fn cache_origin_usage(&self, storage_key: &str) -> Result<u64> {
         Ok(self
-            .connection()?
+            .connection
             .prepare_cached(
                 "SELECT coalesce(sum(cache.usage_bytes), 0) FROM cache_instances AS cache
              JOIN buckets ON buckets.id = cache.bucket_id
@@ -245,7 +245,7 @@ impl BucketDatabase {
         &self,
         cache: StorageBucketCacheId,
     ) -> Result<Vec<super::super::CacheStorageRequest>> {
-        let mut query = self.connection()?.prepare_cached(
+        let mut query = self.connection.prepare_cached(
             "SELECT request_url, request FROM cache_entries WHERE cache_id = ?1 ORDER BY position, id",
         )?;
         let mut rows = query.query([i64::try_from(cache.get())?])?;
@@ -264,14 +264,14 @@ impl BucketDatabase {
         cache: StorageBucketCacheId,
         url_without_fragment: &str,
     ) -> Result<u64> {
-        Ok(self.connection()?.prepare_cached(
+        Ok(self.connection.prepare_cached(
             "SELECT usage_bytes FROM cache_entries WHERE cache_id = ?1 AND url_without_fragment = ?2",
         )?.query_row(params![i64::try_from(cache.get())?, url_without_fragment], |row| row.get::<_, i64>(0))
             .optional()?.unwrap_or(0).try_into()?)
     }
 
     pub(crate) fn begin_cache_body(&self, bucket: StorageBucketId) -> Result<CacheBodyId> {
-        let connection = self.connection()?;
+        let connection = &self.connection;
         let id = connection.query_row(
             "INSERT INTO cache_bodies(bucket_id) VALUES (?1) RETURNING id",
             [bucket.get().to_be_bytes()],
@@ -282,7 +282,7 @@ impl BucketDatabase {
 
     pub(crate) fn cache_body_length(&self, body: CacheBodyId) -> Result<u64> {
         Ok(self
-            .connection()?
+            .connection
             .prepare_cached("SELECT byte_length FROM cache_bodies WHERE id = ?1")?
             .query_row([body.0], |row| row.get::<_, i64>(0))?
             .try_into()?)
@@ -293,7 +293,7 @@ impl BucketDatabase {
         body: CacheBodyId,
         chunks: impl Iterator<Item = impl AsRef<[u8]>>,
     ) -> Result<u64> {
-        let connection = self.connection_mut()?;
+        let connection = &mut self.connection;
         // Staged chunks cannot be observed by a cache reader. The FULL WAL
         // commit that publishes the entry also syncs its preceding chunks.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
@@ -336,7 +336,7 @@ impl BucketDatabase {
         &mut self,
         entry: StagedCacheEntry<'_>,
     ) -> Result<Option<CacheBodyId>> {
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         let position = tx.query_row(
             "SELECT coalesce(max(position), 0) + 1 FROM cache_entries WHERE cache_id = ?1",
             [i64::try_from(entry.cache.get())?],
@@ -351,7 +351,7 @@ impl BucketDatabase {
         position: u64,
     ) -> Result<Option<CacheBodyId>> {
         let position = i64::try_from(position)?;
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         Self::publish_cache_entry_at(tx, entry, position)
     }
 
@@ -393,7 +393,7 @@ impl BucketDatabase {
         &mut self,
         entries: impl IntoIterator<Item = i64>,
     ) -> Result<Vec<CacheBodyId>> {
-        let tx = self.connection_mut()?.transaction()?;
+        let tx = self.connection.transaction()?;
         let mut retired = Vec::new();
         {
             let mut delete =
@@ -409,7 +409,7 @@ impl BucketDatabase {
     }
 
     pub(crate) fn reap_cache_body(&self, body: CacheBodyId) -> Result<()> {
-        self.connection()?
+        self.connection
             .prepare_cached("DELETE FROM cache_bodies WHERE id = ?1 AND state != 1")?
             .execute([body.0])?;
         Ok(())
@@ -423,7 +423,7 @@ impl BucketDatabase {
         if range.is_empty() {
             return Ok(Vec::new());
         }
-        let mut query = self.connection()?.prepare_cached(
+        let mut query = self.connection.prepare_cached(
             "SELECT start, bytes FROM cache_body_chunks
              WHERE body_id = ?1 AND start < ?3 AND start >= (
                  SELECT max(start) FROM cache_body_chunks WHERE body_id = ?1 AND start <= ?2
@@ -462,7 +462,7 @@ impl BucketDatabase {
     ) -> Result<Vec<T>> {
         let select_row = "SELECT id, request_url, request, response_head, body_id,
             (SELECT byte_length FROM cache_bodies AS body WHERE body.id = cache_entries.body_id) AS body_length FROM cache_entries";
-        let connection = self.connection()?;
+        let connection = &self.connection;
         let (mut query, key) = match url {
             None => (
                 connection.prepare_cached(&format!(

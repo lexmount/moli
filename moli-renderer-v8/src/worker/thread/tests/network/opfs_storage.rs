@@ -406,7 +406,7 @@ async fn worker_opfs_mutation_leases_span_owner_promise_settlement() {
 async fn worker_teardown_drops_pending_opfs_mutation_completion_and_releases_lock() {
     ensure_v8();
     let bucket_store = moli_storage_service::new_test_storage_bucket_store(None);
-    let storage_service = bucket_store.lock().storage_service();
+    let storage_service = bucket_store.storage_service();
     let script_url = "https://opfs-mutation-teardown.test/worker.js";
     let mut first = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
@@ -1056,7 +1056,7 @@ async fn worker_context_teardown_aborts_opfs_writable_and_releases_lock() {
 async fn worker_teardown_drops_pending_opfs_writable_acquisition_and_releases_lock() {
     ensure_v8();
     let bucket_store = moli_storage_service::new_test_storage_bucket_store(None);
-    let storage_service = bucket_store.lock().storage_service();
+    let storage_service = bucket_store.storage_service();
     let script_url = "https://opfs-acquisition-teardown.test/worker.js";
     let mut first = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(
@@ -1169,7 +1169,7 @@ async fn worker_teardown_drops_pending_opfs_writable_acquisition_and_releases_lo
 async fn worker_teardown_drops_pending_opfs_sync_acquisition_and_releases_lock() {
     ensure_v8();
     let bucket_store = moli_storage_service::new_test_storage_bucket_store(None);
-    let storage_service = bucket_store.lock().storage_service();
+    let storage_service = bucket_store.storage_service();
     let script_url = "https://opfs-sync-acquisition-teardown.test/worker.js";
     let mut first = spawn_test_worker_with_options(
         WorkerSpawnOptions::new(

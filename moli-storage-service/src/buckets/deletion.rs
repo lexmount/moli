@@ -24,18 +24,14 @@ pub fn prepare_sql_bucket_deletion(
     store: &SharedStorageBucketStore,
     identity: &StorageBucketIdentity,
 ) -> Result<Option<SqlBucketDeletion>> {
-    let (service, manager) = {
-        let store = store.lock();
-        (store.storage_service(), store.indexed_db_manager.clone())
-    };
-    let Some(manager) = manager else {
+    let Some(manager) = &store.indexed_db_manager else {
         return Ok(None);
     };
     let sql = manager.lock().sqlite_service();
     let clear = sql.request_clear_owner(identity.indexed_db_storage_key().into_bytes())?;
     Ok(Some(SqlBucketDeletion {
         store: store.clone(),
-        service,
+        service: store.storage_service(),
         identity: identity.clone(),
         clear,
     }))

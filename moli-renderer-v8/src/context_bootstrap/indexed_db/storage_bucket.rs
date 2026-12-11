@@ -6,7 +6,7 @@ use super::{
     storage_scope_for_current_partition,
 };
 use crate::context_bootstrap::storage_buckets::{
-    storage_bucket_quota_owner_for_locator, with_storage_bucket_store_entry,
+    current_storage_bucket_service, storage_bucket_quota_owner_for_locator,
 };
 use moli_storage_service::{StorageBucketIdentity, StorageBucketLocator};
 
@@ -63,7 +63,8 @@ fn live_bucket_locator(
     scope: &mut v8::PinScope<'_, '_>,
     identity: &StorageBucketIdentity,
 ) -> std::result::Result<StorageBucketLocator, IndexedDbError> {
-    with_storage_bucket_store_entry(scope, |store| store.bucket_locator_for_identity(identity))
+    current_storage_bucket_service(scope)
+        .map(|service| service.bucket_locator_for_identity(identity))
         .ok_or_else(|| {
             IndexedDbError::InvalidState("StorageBucket IndexedDB store is unavailable".to_owned())
         })?

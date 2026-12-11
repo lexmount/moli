@@ -34,6 +34,75 @@ impl Drop for Root {
 }
 
 #[test]
+fn bucket_operations_retry_failed_open_and_never_reopen_after_close() -> Result<()> {
+    use moli_indexeddb::sqlite::service::Service;
+
+    let root = Root::new("deferred");
+    let runtime = moli_sqlite::Runtime::new()?;
+    let manager = Arc::new(Mutex::new(IndexedDbManager::with_sqlite_service(
+        Service::in_memory_for_test(Default::default())?,
+    )));
+    let store = || {
+        new_partition_storage_bucket_store(
+            &root.path(),
+            None,
+            &manager,
+            StorageService::in_memory_for_test(),
+            runtime.handle(),
+            false,
+        )
+    };
+    let path = root.path().with_extension("sqlite");
+    let cold = store();
+    let pending = prepare_sql_bucket_maintenance(
+        &cold,
+        SqlBucketOperation::Keys {
+            storage_key: "owner".into(),
+        },
+    )?;
+    cold.close()?;
+    assert!(pending.execute().result.is_err());
+    assert!(!path.exists());
+
+    let store = store();
+    let owner =
+        storage_bucket_quota_owner(&store, &StorageBucketLocator::default_bucket("owner")).unwrap();
+    assert!(!path.exists());
+    fs::create_dir_all(&path)?;
+    assert!(owner.usage_snapshot().is_err());
+    fs::remove_dir(&path)?;
+    assert_eq!(owner.usage_snapshot()?.total(), 0);
+    assert!(path.is_file());
+    store.close()?;
+    assert!(owner.usage_snapshot().is_err());
+    assert!(store.clear_origin("owner").is_err());
+    Ok(())
+}
+
+#[test]
+fn active_bucket_access_and_job_preparation_do_not_wait_for_sql() -> Result<()> {
+    let store = new_test_storage_bucket_store(None);
+    let mut registry = store.registry()?;
+    let identity = registry.open_bucket("owner", "active")?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let store = &store;
+        scope.spawn(move || {
+            let service = store.storage_service();
+            assert!(service.bucket_identity_is_live(&identity));
+            assert_eq!(service.bucket_expires_for_identity(&identity), Some(None));
+            assert!(storage_bucket_quota_owner(store, &identity.locator()).is_some());
+            prepare_sql_bucket_maintenance(store, SqlBucketOperation::Expire { identity }).unwrap();
+            send.send(()).unwrap();
+        });
+        let result = receive.recv_timeout(std::time::Duration::from_secs(10));
+        drop(registry);
+        result.expect("metadata reads and admission must not acquire the database lock");
+    });
+    Ok(())
+}
+
+#[test]
 fn failed_bucket_creation_rolls_back_identity_and_allocator() -> Result<()> {
     let root = Root::new("creation");
     let store = root.open();
@@ -92,8 +161,13 @@ fn failed_updates_and_cleanup_keep_the_committed_bucket_state() -> Result<()> {
             .set_bucket_expires_for_identity(&identity, Some(1.0))
             .is_err()
     );
-    assert!(registry.bucket_identity_is_live(&identity));
-    assert_eq!(registry.bucket_expires_for_identity(&identity), Some(None));
+    assert!(registry.storage_service.bucket_identity_is_live(&identity));
+    assert_eq!(
+        registry
+            .storage_service
+            .bucket_expires_for_identity(&identity),
+        Some(None)
+    );
     assert!(registry.pending_deletions().is_empty());
 
     registry
@@ -103,7 +177,7 @@ fn failed_updates_and_cleanup_keep_the_committed_bucket_state() -> Result<()> {
         registry.delete_bucket("owner", "kept")?,
         Some(identity.clone())
     );
-    assert!(!registry.bucket_identity_is_live(&identity));
+    assert!(!registry.storage_service.bucket_identity_is_live(&identity));
     registry.database.execute_batch_for_test(
         "CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON buckets
          BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END",

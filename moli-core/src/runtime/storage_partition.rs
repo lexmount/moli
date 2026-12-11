@@ -549,7 +549,7 @@ mod tests {
         assert!(!partition.cookie_database_path().exists());
         assert!(!partition.local_storage_database_path().exists());
         let service = partition.storage_service.clone();
-        let facade_service = partition.storage_bucket_store().lock().storage_service();
+        let facade_service = partition.storage_bucket_store().storage_service();
         assert!(Arc::ptr_eq(&service, &facade_service));
         assert!(!root.join("idb-lite").exists());
         assert!(!root.join("opfs").exists(), "OPFS remains lazy");
@@ -705,7 +705,7 @@ mod tests {
             "opening a profile partition must not eagerly create its OPFS root"
         );
         let service = partition.storage_service.clone();
-        let facade_service = partition.storage_bucket_store().lock().storage_service();
+        let facade_service = partition.storage_bucket_store().storage_service();
         assert!(Arc::ptr_eq(&service, &facade_service));
         let storage_key = MoliStorageKey::first_party_from_url(
             &url::Url::parse("https://partition-opfs-lazy.test/")?,

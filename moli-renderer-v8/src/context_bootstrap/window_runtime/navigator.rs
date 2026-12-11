@@ -22,9 +22,9 @@ use crate::context_bootstrap::navigator_runtime::{
 };
 use crate::context_bootstrap::storage_buckets::{
     StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
-    StorageBucketDurability, StorageBucketIdentity, current_storage_bucket_storage_key,
-    current_storage_bucket_store, storage_bucket_origin_allows_storage,
-    with_storage_bucket_store_entry,
+    StorageBucketDurability, StorageBucketIdentity, current_storage_bucket_service,
+    current_storage_bucket_storage_key, current_storage_bucket_store,
+    storage_bucket_origin_allows_storage,
 };
 use crate::document_runtime::DomHandle;
 use crate::util::{get_private_value, set_private_value};
@@ -955,9 +955,8 @@ fn storage_bucket_persisted_value<'s>(
     resolver: v8::Local<'s, v8::PromiseResolver>,
     method: &'static str,
 ) -> Option<bool> {
-    let persisted = with_storage_bucket_store_entry(scope, |store| {
-        store.bucket_persisted_for_identity(&handle.identity)
-    });
+    let persisted = current_storage_bucket_service(scope)
+        .map(|service| service.bucket_persisted_for_identity(&handle.identity));
     match persisted {
         Some(Some(persisted)) => Some(persisted),
         Some(None) => {
@@ -1271,9 +1270,8 @@ pub(in crate::context_bootstrap) fn storage_bucket_durability_callback<'s>(
     ) else {
         return;
     };
-    let durability = with_storage_bucket_store_entry(scope, |store| {
-        store.bucket_durability_for_identity(&handle.identity)
-    });
+    let durability = current_storage_bucket_service(scope)
+        .map(|service| service.bucket_durability_for_identity(&handle.identity));
     let value = match durability {
         Some(Some(durability)) => v8str(scope, durability.as_str()).into(),
         Some(None) => {
@@ -1352,9 +1350,8 @@ pub(in crate::context_bootstrap) fn storage_bucket_expires_callback<'s>(
     ) else {
         return;
     };
-    let expires = with_storage_bucket_store_entry(scope, |store| {
-        store.bucket_expires_for_identity(&handle.identity)
-    });
+    let expires = current_storage_bucket_service(scope)
+        .map(|service| service.bucket_expires_for_identity(&handle.identity));
     let value = match expires {
         Some(Some(expires)) => expires
             .map(|expires| v8::Number::new(scope, expires).into())
@@ -1392,10 +1389,8 @@ pub(in crate::context_bootstrap) fn storage_bucket_get_directory_callback<'s>(
     ) else {
         return;
     };
-    let locator = with_storage_bucket_store_entry(scope, |store| {
-        store.bucket_locator_for_identity(&handle.identity)
-    })
-    .flatten();
+    let locator = current_storage_bucket_service(scope)
+        .and_then(|service| service.bucket_locator_for_identity(&handle.identity));
     let Some(locator) = locator else {
         reject_storage_bucket_unknown_error(scope, resolver, "getDirectory");
         return;
@@ -1550,9 +1545,9 @@ fn storage_bucket_handle_is_current<'s>(
     stale_error: StorageBucketStaleError,
 ) -> bool {
     let now_ms = storage_bucket_now_ms();
-    let Some(expiration) = with_storage_bucket_store_entry(scope, |store| {
-        store.bucket_expires_for_identity(&handle.identity)
-    }) else {
+    let Some(expiration) = current_storage_bucket_service(scope)
+        .map(|service| service.bucket_expires_for_identity(&handle.identity))
+    else {
         let message = format!("StorageBucket.{method} storage bucket store is unavailable.");
         reject_type_error(scope, resolver, &message);
         return false;
