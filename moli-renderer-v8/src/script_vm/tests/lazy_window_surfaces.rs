@@ -851,6 +851,44 @@ fn detached_child_screen_keeps_identity_and_zeros_geometry() {
 }
 
 #[test]
+fn detached_child_screen_materializes_on_first_read() {
+    let mut vm = new_storage_test_vm("https://detached-child-screen-first-read.test/");
+    vm.eval(
+        r#"
+        (() => {
+          const root = document.documentElement ||
+            document.appendChild(document.createElement("html"));
+          const body = document.body || root.appendChild(document.createElement("body"));
+          const frame = document.createElement("iframe");
+          body.appendChild(frame);
+          void frame.contentWindow;
+        })()
+        "#,
+    )
+    .expect("child frame should be created");
+    materialize_single_child_default_realm_for_test(&mut vm, "detached child Screen first read");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const frame = document.querySelector("iframe");
+              const child = frame.contentWindow;
+              frame.remove();
+              const screen = child.screen;
+              return JSON.stringify([
+                Object.prototype.toString.call(screen), child.screen === screen,
+                screen.width, screen.height, screen.availWidth, screen.availHeight,
+                screen.availLeft, screen.availTop, screen.colorDepth, screen.pixelDepth
+              ]);
+            })()
+            "#,
+        )
+        .expect("first reading a detached child Screen should succeed");
+    assert_eq!(result, r#"["[object Screen]",true,0,0,0,0,0,0,24,24]"#);
+}
+
+#[test]
 fn borrowed_navigator_getters_materialize_subobjects_in_the_receiver_realm() {
     let mut vm = new_storage_test_vm("https://lazy-navigator-borrowed-getter.test/");
     vm.eval(
