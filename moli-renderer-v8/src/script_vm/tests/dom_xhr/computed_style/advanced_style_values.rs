@@ -525,6 +525,44 @@ fn computed_style_resolves_zoom() {
 }
 
 #[test]
+fn computed_sign_resolves_relative_lengths_before_folding() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-relative-sign.test/",
+        r#"<!doctype html>
+           <div id="container" style="container-type: inline-size; width: 100px">
+             <div id="target" style="font-size: 16px"></div>
+           </div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const container = document.getElementById('container');
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const values = [];
+  function read(length) {
+    target.style.zIndex = `sign(${length})`;
+    values.push(computed.zIndex);
+  }
+  for (const length of ['1em', '-1em', '1cqw', '-1cqw']) read(length);
+  target.style.fontSize = '0px';
+  container.style.width = '0px';
+  for (const length of ['1em', '-1em', '1cqw', '-1cqw']) read(length);
+  target.style.fontSize = '12px';
+  container.style.width = '50px';
+  for (const length of ['1em', '-1em', '1cqw', '-1cqw']) read(length);
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("computed sign values should evaluate");
+
+    assert_eq!(result, "1|-1|1|-1|0|0|0|0|1|-1|1|-1");
+}
+
+#[test]
 fn computed_style_resolves_animation_duration_auto_against_timeline() {
     let mut vm = new_parsed_test_vm(
         "https://css-animation-duration-auto.test/",
