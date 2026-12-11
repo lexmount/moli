@@ -186,6 +186,31 @@ fn mouse_layer_coordinates_include_document_root_and_hidden_backface_layers() {
 }
 
 #[test]
+fn mouse_layer_coordinates_require_a_css_box_for_hidden_backface_layers() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-relative.test/",
+        r#"<!doctype html><body style="margin:0">
+        <div style="margin-left:100px"><span id="plain" style="backface-visibility:hidden">plain</span></div>
+        <div style="margin-left:100px"><span id="atomic" style="display:inline-block;backface-visibility:hidden">atomic</span></div>
+        <div style="margin-left:100px"><span id="relative" style="position:relative;backface-visibility:hidden">relative</span></div>
+        <div style="margin-left:100px"><span id="grouped" style="opacity:.5;backface-visibility:hidden">grouped</span></div>
+        </body>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+            JSON.stringify(["plain", "atomic", "relative", "grouped"].map(id => {
+                const event = new MouseEvent("sample", {clientX:150, clientY:10, view:window});
+                document.getElementById(id).dispatchEvent(event);
+                return event.layerX;
+            }))
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[150,50,50,50]");
+}
+
+#[test]
 fn mouse_layer_coordinates_use_layout_layers_and_transformed_origins() {
     let mut vm = new_rendered_test_vm("https://mouse-relative.test/", RELATIVE_POSITION_PAGE);
     let result = eval_with_layout_publications(

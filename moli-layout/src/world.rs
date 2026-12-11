@@ -1478,7 +1478,7 @@ where
                 self.is_document_element(id),
                 crate::stacking::is_flex_or_grid_item(self, id),
             )
-            || layout_box.style.has_hidden_backface())
+            || (layout_box.is_css_box() && layout_box.style.has_hidden_backface()))
     }
 
     pub(crate) fn replace_children(
