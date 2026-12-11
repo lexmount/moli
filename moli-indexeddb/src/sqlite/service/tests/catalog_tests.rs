@@ -57,6 +57,33 @@ fn verify_record(client: &DatabaseClient) {
 }
 
 #[test]
+fn deferred_catalog_failure_is_shared_until_the_partition_reopens() {
+    let directory = Directory::new();
+    let unavailable = directory.0.join("unavailable");
+    let root = unavailable.join("idb-lite");
+    fs::write(&unavailable, b"blocks creation of the catalog directory").unwrap();
+    let runtime = moli_sqlite::Runtime::new().unwrap();
+    let open = || Service::deferred_on_disk(root.clone(), config(), runtime.handle(), false);
+    let mut service = open().unwrap();
+    assert!(!service.catalog_recovered());
+
+    let error = service.databases(OWNER).unwrap_err();
+    assert!(matches!(error, IndexedDbError::Io(_)));
+    assert!(service.catalog_recovered());
+    fs::remove_file(&unavailable).unwrap();
+    fs::create_dir(&unavailable).unwrap();
+
+    assert_eq!(service.client().databases(OWNER).unwrap_err(), error);
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap_err(), error);
+    assert!(!root.exists());
+    service.shutdown().unwrap();
+
+    let reopened = open().unwrap();
+    assert!(reopened.databases(OWNER).unwrap().is_empty());
+    assert!(root.join("format.json").is_file());
+}
+
+#[test]
 fn catalog_recovers_the_largest_webidl_version_without_changing_generation_or_records() {
     let directory = Directory::new();
     let root = directory.0.join("idb-lite");
