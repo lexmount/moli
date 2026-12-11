@@ -364,6 +364,188 @@ fn table_positioned_auto_width_uses_block_inline_and_flex_static_positions() -> 
     Ok(())
 }
 
+#[test]
+fn positioned_inline_containing_block_uses_first_and_last_padding_edges() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          html, body { margin: 0; font: 0/16px sans-serif }
+          #owner { width: 180px }
+          i { display: inline-block; height: 16px; vertical-align: top }
+          #cb { position: relative; margin: 0 10px; padding: 2px 6px; border: 3px solid }
+          #fill { position: absolute; inset: 0; background: red }
+        </style>
+        <div id="owner"><i style="width:30px"></i><span id="cb"><i style="width:90px"></i><br><i style="width:100px"></i><span id="fill"></span></span></div>"#,
+        r#"(() => {
+            const fill = document.getElementById('fill'), cb = document.getElementById('cb');
+            const read = element => Array.from(element.getClientRects(), r => [r.x, r.y, r.width, r.height]);
+            const rect = fill.getBoundingClientRect();
+            return [read(cb), read(fill), document.elementFromPoint(rect.x + 1, rect.y + 1) === fill,
+                    document.getElementById('owner').scrollWidth];
+        })()"#,
+    )?;
+    assert_eq!(
+        geometry,
+        json!([
+            [[40, 3, 99, 10], [0, 19, 109, 10]],
+            [[43, 6, 63, 20]],
+            true,
+            180
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn positioned_fixed_descendant_reads_its_absolute_ancestor_after_placement() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          html, body { margin: 0; font: 0/10px sans-serif }
+          .prefix { display: inline-block; width: 60px; height: 10px; vertical-align: top }
+          .absolute { position: absolute; left: 30px; top: 40px; width: 160px; height: 30px; order: 2 }
+          .fixed { position: fixed; width: 20px; height: 10px; order: -1; background: red }
+          #transform { display: flex; transform: translate(0); margin-left: 200px; width: 200px; height: 120px }
+        </style>
+        <div class="absolute"><span class="prefix"></span><span class="fixed"></span></div>
+        <div id="transform"><div class="absolute"><span class="prefix"></span><span class="fixed"></span></div></div>"#,
+        r#"(() => {
+            const read = () => Array.from(document.querySelectorAll('.fixed'), node => {
+                const r = node.getBoundingClientRect();
+                return [r.x, r.y, r.width, r.height, document.elementFromPoint(r.x + 1, r.y + 1) === node];
+            });
+            const initial = read();
+            for (const prefix of document.querySelectorAll('.prefix')) prefix.style.width = '80px';
+            return [initial, read()];
+        })()"#,
+    )?;
+    assert_eq!(
+        geometry,
+        json!([
+            [[90, 40, 20, 10, true], [290, 40, 20, 10, true]],
+            [[110, 40, 20, 10, true], [310, 40, 20, 10, true]]
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn positioned_fixed_descendant_uses_the_iframe_viewport() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><iframe id="frame" width="180" height="80" srcdoc="<!doctype html>
+        <style>
+          body { margin: 0; font: 0/10px sans-serif }
+          #absolute { position: absolute; left: 30px; top: 20px; width: 140px }
+          i { display: inline-block; width: 60px; height: 10px; vertical-align: top }
+          #fixed { position: fixed; width: 20px; height: 10px }
+        </style><div id='absolute'><i></i><span id='fixed'></span></div>"></iframe>"#,
+        r#"(() => {
+            const element = document.getElementById('frame').contentDocument.getElementById('fixed');
+            const rect = element.getBoundingClientRect();
+            return [rect.x, rect.y, rect.width, rect.height];
+        })()"#,
+    )?;
+    assert_eq!(geometry, json!([90, 20, 20, 10]));
+    Ok(())
+}
+
+#[test]
+fn positioned_inline_anchor_survives_pdf_pagination_relayout() -> Result<()> {
+    let markup = r#"<!doctype html><style>
+      body { margin: 0; font: 0/16px sans-serif }
+      aside { height: 60px }
+      section { position: relative; break-before: page; margin-top: -8px; height: 60px }
+      i { display: inline-block; width: 80px; height: 16px; vertical-align: top }
+      span { position: absolute; background: red; width: 20px; height: 16px }
+    </style><aside>first</aside><section><i></i><span></span></section>"#;
+    let url = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(markup));
+    let output =
+        run_fetch_cli_with_dump_and_args(&url, "pdf", &["--realtime", "--viewport", "320x240"])?;
+    assert_success(&output);
+    let pdf = lopdf::Document::load_mem(&output.stdout)?;
+    let pages = pdf.get_pages();
+    assert_eq!(pages.len(), 2);
+    let paint = lopdf::content::Content::decode(&pdf.get_page_content(pages[&2]))?;
+    assert!(paint.operations.iter().any(|op| {
+        op.operator == "rg"
+            && op.operands.len() == 3
+            && op
+                .operands
+                .iter()
+                .zip([1.0, 0.0, 0.0])
+                .all(|(component, expected)| {
+                    component.as_float().is_ok_and(|value| value == expected)
+                })
+    }));
+    Ok(())
+}
+
+#[test]
+fn positioned_grid_children_use_tracks_only_when_grid_is_the_containing_block() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          body { margin: 0 }
+          .grid { display: grid; width: 200px; height: 80px;
+                  grid-template-columns: 80px 120px; grid-template-rows: 30px 50px }
+          #native, #owner { position: relative }
+          #owner { width: 240px; padding-left: 40px }
+          .static { justify-items: end; align-items: end }
+          #area, #hoisted { position: absolute; grid-column: 2; grid-row: 2 }
+          #area { inset: 0 }
+          #hoisted { width: 20px; height: 10px }
+        </style>
+        <div class="grid" id="native"><div id="area"></div></div>
+        <div id="owner"><div class="grid static"><div id="hoisted"></div></div></div>"#,
+        r#"['area', 'hoisted'].map(id => {
+            const r = document.getElementById(id).getBoundingClientRect();
+            return [r.x, r.y, r.width, r.height];
+        })"#,
+    )?;
+    assert_eq!(geometry, json!([[80, 30, 120, 50], [220, 150, 20, 10]]));
+    Ok(())
+}
+
+#[test]
+fn positioned_inline_containing_block_respects_rtl_start_and_end() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          html, body { margin: 0; font: 0/16px sans-serif }
+          #owner { width: 180px; direction: rtl }
+          i { display: inline-block; height: 16px; vertical-align: top }
+          #cb { position: relative }
+          #fill { position: absolute; inset: 0; background: red }
+        </style>
+        <div id="owner"><i style="width:30px"></i><span id="cb"><i style="width:90px"></i><br><i style="width:100px"></i><span id="fill"></span></span></div>"#,
+        r#"['cb', 'fill'].map(id => Array.from(
+            document.getElementById(id).getClientRects(), r => [r.x, r.y, r.width, r.height]))"#,
+    )?;
+    assert_eq!(
+        geometry,
+        json!([[[60, 8, 90, 0], [80, 24, 100, 0]], [[80, 8, 70, 16]]])
+    );
+    Ok(())
+}
+
+#[test]
+fn relative_inset_changes_when_retained_height_becomes_definite_without_resizing() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          html, body { margin: 0; font: 0/0 sans-serif }
+          #owner { display: inline-block; width: 200px; vertical-align: top }
+          #child { display: inline-block; width: 20px; height: 100px; vertical-align: top;
+                   position: relative; top: 50% }
+        </style><div id="owner"><span id="child"></span></div>"#,
+        r#"(() => {
+            const owner = document.getElementById('owner'), child = document.getElementById('child');
+            return ['auto', '100px', 'auto'].map(height => {
+                owner.style.height = height;
+                const rect = owner.getBoundingClientRect();
+                return [rect.height, child.getBoundingClientRect().top - rect.top];
+            });
+        })()"#,
+    )?;
+    assert_eq!(geometry, json!([[100, 0], [100, 50], [100, 0]]));
+    Ok(())
+}
+
 fn realtime_layout_geometry(markup: &str, expression: &str) -> Result<Value> {
     let url = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(markup));
     let output = run_fetch_cli_without_dump_with_args(
