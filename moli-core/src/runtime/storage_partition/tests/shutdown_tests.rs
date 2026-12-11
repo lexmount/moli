@@ -178,6 +178,7 @@ fn partition_shutdown_finishes_accepted_bucket_cleanup_before_closing_sql() {
     let root = TempProfileDir::new("sqlite-cleanup-shutdown");
     let partition = partition(&root.path);
     let store = partition.storage_bucket_store.clone();
+    store.initialize().unwrap();
     let identity = store
         .lock()
         .open_bucket("shutdown-owner", "remove")

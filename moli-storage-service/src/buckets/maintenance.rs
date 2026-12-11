@@ -78,6 +78,7 @@ impl SqlBucketOperation {
     }
 
     fn execute(self, store: &SharedStorageBucketStore) -> Result<SqlBucketOperationValue> {
+        store.initialize()?;
         match self {
             Self::Open {
                 storage_key,
@@ -189,7 +190,7 @@ impl SqlBucketMaintenance {
         self,
         completion: impl FnOnce(SqlBucketOperationResult) + Send + 'static,
     ) -> std::result::Result<(), crate::StorageServiceDispatchError> {
-        let service = self.store.lock().storage_service();
+        let service = self.store.storage_service();
         service.maintenance_queue.dispatch(
             move || self.execute(),
             move |result| {

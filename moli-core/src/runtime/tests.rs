@@ -1688,7 +1688,7 @@ async fn browser_profile_dir_persists_storage_bucket_indexeddb_separately() -> R
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn browser_profile_dir_prunes_expired_storage_bucket_indexeddb_on_open() -> Result<()> {
+async fn browser_profile_dir_prunes_expired_storage_bucket_indexeddb_on_first_use() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let profile = TempProfileDir::new("storage-bucket-expired-indexeddb");
     let mut config = AppConfig::default();
@@ -1755,12 +1755,21 @@ async fn browser_profile_dir_prunes_expired_storage_bucket_indexeddb_on_open() -
 
     {
         let browser = Browser::new(config)?;
+        let mut page = browser.fetch(&page_url).await?;
+        let keys = page
+            .evaluate_runtime_expression_with_await_async(
+                "navigator.storageBuckets.keys().then(keys => keys.join(','))",
+                true,
+            )
+            .await?;
+        assert_eq!(keys["value"], serde_json::json!(""));
+        drop(page);
         drop(browser);
     }
 
     assert!(
         !indexed_db_origin_exists(&profile.path, &bucket_storage_key),
-        "profile-open pruning should remove expired bucket IndexedDB backing"
+        "first use should remove expired bucket IndexedDB backing"
     );
     let registry = open_bucket_metadata_for_test(&profile_paths.storage_buckets_path)?;
     assert!(

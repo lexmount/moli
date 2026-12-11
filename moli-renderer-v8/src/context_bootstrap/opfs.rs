@@ -308,7 +308,11 @@ fn authorize_opfs_bucket(
     store: &SharedStorageBucketStore,
     locator: &StorageBucketLocator,
 ) -> OpfsResult<()> {
-    if service.opfs_bucket_is_active(locator) || store.lock().activate_opfs_bucket(locator) {
+    if service.opfs_bucket_is_active(locator) {
+        return Ok(());
+    }
+    store.initialize().map_err(|_| OpfsError::InvalidState)?;
+    if store.lock().activate_opfs_bucket(locator) {
         Ok(())
     } else {
         Err(OpfsError::NotFound(

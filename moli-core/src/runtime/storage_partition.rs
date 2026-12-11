@@ -175,14 +175,8 @@ impl StoragePartitionState {
                 &indexed_db_manager,
                 storage_service.clone(),
                 sqlite_runtime.handle(),
-            )
-            .with_context(|| {
-                anyhow!(
-                    "failed to initialize browser profile Storage Buckets `{}` with CacheStorage root `{}`",
-                    storage_buckets_path.display(),
-                    cache_storage_root.display()
-                )
-            })?;
+                false,
+            );
             (
                 StoragePartitionPersistence::ProfileBacked,
                 partition.id(),
@@ -209,8 +203,8 @@ impl StoragePartitionState {
                 &indexed_db_manager,
                 storage_service.clone(),
                 sqlite_runtime.handle(),
-            )
-            .context("failed to initialize temporary Storage Buckets")?;
+                true,
+            );
             (
                 StoragePartitionPersistence::Ephemeral,
                 "default",
@@ -369,6 +363,13 @@ impl StoragePartitionState {
             .storage_service
             .drain_maintenance()
             .map_err(anyhow::Error::new);
+        // A cold OPFS access can admit Bucket tombstone recovery. Finish
+        // those accepted operations and their cleanup before retiring IDB.
+        let early_io = self.storage_service.drain_io().map_err(anyhow::Error::new);
+        let recovery = self
+            .storage_service
+            .drain_maintenance()
+            .map_err(anyhow::Error::new);
         let sql = self
             .indexed_db_manager
             .lock()
@@ -384,7 +385,7 @@ impl StoragePartitionState {
         let io = self.storage_service.drain_io().map_err(anyhow::Error::new);
         let cookies = self.cookie_database.close().map_err(anyhow::Error::new);
         let local = self.local_storage_database.close();
-        let buckets = self.storage_bucket_store.lock().close();
+        let buckets = self.storage_bucket_store.close();
         let session = self.session_storage.close();
         let workers = self.service_worker_resource_store.close();
         let runtime = self
@@ -395,6 +396,8 @@ impl StoragePartitionState {
                 runtime.shutdown().map_err(anyhow::Error::new)
             });
         let result = maintenance
+            .and(early_io)
+            .and(recovery)
             .and(sql)
             .and(late_maintenance)
             .and(io)
@@ -553,6 +556,7 @@ mod tests {
         assert!(Arc::ptr_eq(&service, &facade_service));
         assert!(root.join("idb-lite/format.json").is_file());
         assert!(!root.join("opfs").exists(), "OPFS remains lazy");
+        assert!(!root.join("storage-buckets.sqlite").exists());
 
         drop(partition);
         assert!(
@@ -560,6 +564,31 @@ mod tests {
             "normal partition teardown removes temporary data"
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn temporary_bucket_registry_opens_on_first_use_without_legacy_import() -> Result<()> {
+        let partition = StoragePartitionState::open(None)?;
+        let root = partition.temporary_directory.path();
+        let database = root.join("storage-buckets.sqlite");
+        let legacy = database.with_extension("json");
+        fs::write(&legacy, b"invalid legacy data in a fresh partition")?;
+        assert!(!database.exists());
+
+        let store = partition.storage_bucket_store();
+        let operation = moli_storage_service::prepare_sql_bucket_maintenance(
+            &store,
+            moli_storage_service::SqlBucketOperation::Keys {
+                storage_key: "owner".into(),
+            },
+        )?;
+        let result = operation.execute().result.map_err(anyhow::Error::msg)?;
+        assert!(
+            matches!(result, moli_storage_service::SqlBucketOperationValue::Keys { names } if names.is_empty())
+        );
+        assert!(database.is_file());
+        assert!(legacy.is_file());
         Ok(())
     }
 

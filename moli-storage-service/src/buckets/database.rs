@@ -85,20 +85,27 @@ impl BucketDatabase {
         statement_cache_capacity: 16,
     };
 
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub(super) fn unopened() -> Self {
+        Self(None)
+    }
+
+    pub(super) fn open(path: &Path, fresh: bool) -> Result<Self> {
         let connection = moli_sqlite::open_disk(path, OpenMode::Create, Self::CONNECTION_OPTIONS)?;
         // Other stores reference an ID or remove its files only after
         // this commit. The ID allocation or tombstone must survive it.
         connection.pragma_update(None, "synchronous", "FULL")?;
-        Self::initialize(connection)
+        Self::initialize(connection, fresh)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn open_memory_for_test() -> Result<Self> {
-        Self::initialize(moli_sqlite::open_private_memory(Self::CONNECTION_OPTIONS)?)
+        Self::initialize(
+            moli_sqlite::open_private_memory(Self::CONNECTION_OPTIONS)?,
+            false,
+        )
     }
 
-    fn initialize(mut connection: Connection) -> Result<Self> {
+    fn initialize(mut connection: Connection, fresh: bool) -> Result<Self> {
         connection.pragma_update(None, "foreign_keys", true)?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let application: i32 =
@@ -107,6 +114,9 @@ impl BucketDatabase {
             let tx = connection.transaction()?;
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(cache::SCHEMA)?;
+            if fresh {
+                tx.execute("UPDATE registry SET imported = 1, cache_imported = 1", [])?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.commit()?;

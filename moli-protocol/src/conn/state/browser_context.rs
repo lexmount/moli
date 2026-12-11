@@ -711,7 +711,9 @@ impl BrowserContext {
             &storage_key,
         )?;
         let (bucket_identities, cache_storage_usage, storage_service) = {
-            let store = self.storage_partition.storage_bucket_store().lock();
+            let store = self.storage_partition.storage_bucket_store();
+            store.initialize().map_err(|error| error.to_string())?;
+            let store = store.lock();
             (
                 store
                     .bucket_identities_checked(&storage_key)
@@ -1329,9 +1331,11 @@ impl BrowserContext {
         }
 
         if options.storage_buckets {
-            let cleanups = self
-                .storage_partition
-                .storage_bucket_store()
+            let store = self.storage_partition.storage_bucket_store();
+            store
+                .initialize()
+                .map_err(|error| format!("FailedToInitializeStorageBuckets: {error}"))?;
+            let cleanups = store
                 .lock()
                 .clear_origin_areas(&serialized_origin)
                 .map_err(|error| format!("FailedToClearStorageBuckets: {error}"))?;
@@ -1380,9 +1384,11 @@ impl BrowserContext {
         }
 
         if options.storage_buckets {
-            let cleanups = self
-                .storage_partition
-                .storage_bucket_store()
+            let store = self.storage_partition.storage_bucket_store();
+            store
+                .initialize()
+                .map_err(|error| format!("FailedToInitializeStorageBuckets: {error}"))?;
+            let cleanups = store
                 .lock()
                 .clear_origin(&serialized_storage_key)
                 .map_err(|error| format!("FailedToClearStorageBuckets: {error}"))?;
@@ -1453,7 +1459,9 @@ impl BrowserContext {
 
     #[cfg(test)]
     pub(crate) fn storage_bucket_store_for_test(&self) -> &SharedStorageBucketStore {
-        self.storage_partition.storage_bucket_store()
+        let store = self.storage_partition.storage_bucket_store();
+        store.initialize().expect("test storage bucket registry");
+        store
     }
 
     #[cfg(test)]
