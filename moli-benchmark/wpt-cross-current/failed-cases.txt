@@ -1838,7 +1838,6 @@ css/css-typed-om/the-stylepropertymap/properties/text-align.html
 css/css-typed-om/the-stylepropertymap/properties/text-anchor.html
 css/css-typed-om/the-stylepropertymap/properties/text-combine-upright.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-color.html
-css/css-typed-om/the-stylepropertymap/properties/text-decoration-line.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-skip-ink.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-skip.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-style.html

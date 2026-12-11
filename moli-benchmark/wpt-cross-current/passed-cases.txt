@@ -3717,6 +3717,7 @@ css/css-typed-om/the-stylepropertymap/inline/get-shorthand.html
 css/css-typed-om/the-stylepropertymap/inline/get.html
 css/css-typed-om/the-stylepropertymap/inline/getAll-shorthand.html
 css/css-typed-om/the-stylepropertymap/inline/set-shorthand.html
+css/css-typed-om/the-stylepropertymap/properties/text-decoration-line.html
 css/css-typed-om/the-stylepropertymap/properties/transform-interpolated.html
 css/css-values/absolute-length-units-001.html
 css/css-values/acos-asin-atan-atan2-computed.html
