@@ -1339,7 +1339,6 @@ css/css-mixins/contents-rule.html
 css/css-mixins/dashed-function-eval.html
 css/css-mixins/dashed-function-parsing.html
 css/css-mixins/function-attr.html
-css/css-mixins/function-container-style.html
 css/css-mixins/function-shadow-animations.html
 css/css-mixins/local-attr-substitution.html
 css/css-mixins/local-if-substitution.html

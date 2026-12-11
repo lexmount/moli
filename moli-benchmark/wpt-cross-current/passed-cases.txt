@@ -3012,6 +3012,7 @@ css/css-mixins/dashed-function-standard-property.html
 css/css-mixins/function-conditionals.html
 css/css-mixins/function-container-dynamic.html
 css/css-mixins/function-container-self.html
+css/css-mixins/function-container-style.html
 css/css-mixins/function-in-media.html
 css/css-mixins/function-invalidation.html
 css/css-mixins/function-layer.html
