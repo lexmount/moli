@@ -1692,6 +1692,10 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::StereoPannerNode,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::PannerNode::DESCRIPTOR,
+        kind: ConstructorKind::PannerNode,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::AudioDestinationNode::DESCRIPTOR,
         kind: ConstructorKind::AudioDestinationNode,
     },

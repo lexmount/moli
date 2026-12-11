@@ -1,0 +1,209 @@
+use super::{Param, render::Block};
+use std::f64::consts::FRAC_PI_2;
+
+#[derive(Clone, Copy)]
+pub enum DistanceModel {
+    Linear,
+    Inverse,
+    Exponential,
+}
+
+pub struct PannerSettings {
+    pub distance_model: DistanceModel,
+    pub ref_distance: f64,
+    pub max_distance: f64,
+    pub rolloff_factor: f64,
+    pub cone_inner_angle: f64,
+    pub cone_outer_angle: f64,
+    pub cone_outer_gain: f64,
+}
+
+pub struct Panner {
+    // Source position and orientation, then listener position, forward, and up.
+    parameters: [Param; 15],
+    settings: PannerSettings,
+}
+
+impl Panner {
+    pub fn new(parameters: [Param; 15], settings: PannerSettings) -> Self {
+        Self {
+            parameters,
+            settings,
+        }
+    }
+
+    pub(super) fn begin_quantum(&mut self, frame: usize) {
+        for parameter in &mut self.parameters {
+            parameter.begin_quantum(frame);
+        }
+    }
+
+    pub(super) fn parameter_values(&self) -> [f32; 15] {
+        self.parameters.each_ref().map(Param::current_value)
+    }
+
+    pub(super) fn render(
+        &mut self,
+        start: usize,
+        end: usize,
+        input_width: usize,
+        output: &mut [Block],
+    ) {
+        let [left, right] = output else {
+            unreachable!("PannerNode has two output channels while processing");
+        };
+        let mut frame = start;
+        while frame < end {
+            let [x, y, z, ox, oy, oz, lx, ly, lz, fx, fy, fz, ux, uy, uz] = self
+                .parameters
+                .each_mut()
+                .map(|parameter| f64::from(parameter.at(frame)));
+            let source = Vector(x - lx, y - ly, z - lz);
+            let distance = source.dot(source).sqrt();
+            let direction = source.normalized();
+            let pan = equal_power_pan(direction, Vector(fx, fy, fz), Vector(ux, uy, uz));
+            let gain = (self.settings.distance_gain(distance)
+                * self.settings.cone_gain(direction, Vector(ox, oy, oz)))
+                as f32;
+            let span_end = self
+                .parameters
+                .iter_mut()
+                .filter_map(Param::next_change)
+                .min()
+                .unwrap_or(end)
+                .min(end);
+            let range = frame - start..span_end - start;
+            let left = &mut left[range.clone()];
+            let right = &mut right[range];
+            pan_channels(pan, input_width, left, right, equal_power_gains);
+            for (left, right) in left.iter_mut().zip(right) {
+                *left *= gain;
+                *right *= gain;
+            }
+            frame = span_end;
+        }
+    }
+}
+
+impl PannerSettings {
+    fn distance_gain(&self, distance: f64) -> f64 {
+        let reference = self.ref_distance;
+        let rolloff = self.rolloff_factor;
+        match self.distance_model {
+            DistanceModel::Linear => {
+                let min = reference.min(self.max_distance);
+                let max = reference.max(self.max_distance);
+                let rolloff = rolloff.min(1.0);
+                if min == max {
+                    1.0 - rolloff
+                } else {
+                    1.0 - rolloff * ((distance.clamp(min, max) - min) / (max - min))
+                }
+            }
+            DistanceModel::Inverse if reference != 0.0 => {
+                reference / (reference + rolloff * (distance.max(reference) - reference))
+            }
+            DistanceModel::Exponential if reference != 0.0 => {
+                (distance.max(reference) / reference).powf(-rolloff)
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn cone_gain(&self, direction: Vector, orientation: Vector) -> f64 {
+        if orientation == Vector::ZERO
+            || (self.cone_inner_angle == 360.0 && self.cone_outer_angle == 360.0)
+        {
+            return 1.0;
+        }
+        let angle = (-direction.dot(orientation.normalized()))
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        let inner = self.cone_inner_angle.abs() / 2.0;
+        let outer = self.cone_outer_angle.abs() / 2.0;
+        if angle <= inner {
+            1.0
+        } else if angle >= outer {
+            self.cone_outer_gain
+        } else {
+            let fraction = (angle - inner) / (outer - inner);
+            1.0 - fraction * (1.0 - self.cone_outer_gain)
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Vector(f64, f64, f64);
+
+impl Vector {
+    const ZERO: Self = Self(0.0, 0.0, 0.0);
+
+    fn dot(self, other: Self) -> f64 {
+        self.0 * other.0 + self.1 * other.1 + self.2 * other.2
+    }
+
+    fn cross(self, other: Self) -> Self {
+        Self(
+            self.1 * other.2 - self.2 * other.1,
+            self.2 * other.0 - self.0 * other.2,
+            self.0 * other.1 - self.1 * other.0,
+        )
+    }
+
+    fn normalized(self) -> Self {
+        let length = self.dot(self).sqrt();
+        if length == 0.0 {
+            Self::ZERO
+        } else {
+            Self(self.0 / length, self.1 / length, self.2 / length)
+        }
+    }
+}
+
+fn equal_power_pan(direction: Vector, forward: Vector, up: Vector) -> f64 {
+    let right = forward.cross(up).normalized();
+    if right == Vector::ZERO || direction == Vector::ZERO {
+        return 0.0;
+    }
+    // The azimuth ignores elevation. Folding the back half of the listener's
+    // plane forward gives the same stereo pan for corresponding directions.
+    direction
+        .dot(right)
+        .atan2(direction.dot(forward.normalized()).abs())
+        / FRAC_PI_2
+}
+
+fn pan_channels(
+    value: f64,
+    input_width: usize,
+    left: &mut [f32],
+    right: &mut [f32],
+    gains: impl Fn(f64) -> (f32, f32),
+) {
+    let samples = left.iter_mut().zip(right);
+    if input_width == 1 {
+        let (left_gain, right_gain) = gains((value + 1.0) / 2.0);
+        for (left, right) in samples {
+            *right = *left * right_gain;
+            *left *= left_gain;
+        }
+    } else if value <= 0.0 {
+        let (left_gain, right_gain) = gains(value + 1.0);
+        for (left, right) in samples {
+            *left += *right * left_gain;
+            *right *= right_gain;
+        }
+    } else {
+        let (left_gain, right_gain) = gains(value);
+        for (left, right) in samples {
+            *right += *left * right_gain;
+            *left *= left_gain;
+        }
+    }
+}
+
+fn equal_power_gains(position: f64) -> (f32, f32) {
+    let (right, left) = (position * FRAC_PI_2).sin_cos();
+    (left as f32, right as f32)
+}

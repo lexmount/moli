@@ -987,3 +987,41 @@ fn web_audio_connections_validate_context_and_source_receivers() {
 "#).expect("audio graph operations should validate receivers and context ownership");
     assert_eq!(result, "[]");
 }
+
+#[test]
+fn offline_panner_applies_azimuth_distance_and_listener_automation() {
+    let mut vm = new_storage_test_vm("https://offline-panner.test/");
+    vm.exec(
+        r#"
+globalThis.offlinePannerResult = 'pending';
+(async () => {
+    const rate = 8192, quantum = 128;
+    const context = new OfflineAudioContext(2, 3 * quantum, rate);
+    const source = new WaveShaperNode(context, {curve: Float32Array.of(0.25, 0.25)});
+    const panner = new PannerNode(context, {positionX: -2});
+    if (!(context.createPanner() instanceof PannerNode) || panner.distanceModel !== 'inverse') {
+        throw new Error('expected native Panner initialization');
+    }
+    panner.positionX.setValueAtTime(2, quantum / rate);
+    context.listener.positionX.setValueAtTime(2, 2 * quantum / rate);
+    source.connect(panner).connect(context.destination);
+    const rendered = await context.startRendering();
+    const expected = [[0.125, 0], [0, 0.125], [0.25 * Math.SQRT1_2, 0.25 * Math.SQRT1_2]];
+    for (let channel = 0; channel < 2; ++channel) {
+        rendered.getChannelData(channel).forEach((value, frame) => {
+            const sample = expected[Math.floor(frame / quantum)][channel];
+            if (!(Math.abs(value - sample) < 1e-6)) {
+                throw new Error(`channel ${channel} frame ${frame}, expected ${sample}, got ${value}`);
+            }
+        });
+    }
+    return panner.positionX.value === 2 && context.listener.positionX.value === 2;
+})().then(value => { globalThis.offlinePannerResult = value; }, error => {
+    globalThis.offlinePannerResult = String(error);
+});
+"#,
+        None,
+    )
+    .expect("offline spatial panning should finish");
+    assert_eq!(vm.eval("offlinePannerResult").unwrap(), "true");
+}
