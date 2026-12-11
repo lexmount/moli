@@ -33,6 +33,21 @@ class CdpMemoryAblationProbeTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.probe = load_probe_module()
 
+    def test_compact_snapshot_sums_private_dirty_across_process_tree_mappings(self) -> None:
+        row = {
+            "label": "after_close",
+            "resources": {},
+            "smaps": {
+                "categories": {
+                    "heap": {"Private_Dirty": 3 * 2**20},
+                    "anonymous_unnamed": {"Private_Dirty": 2**20},
+                },
+            },
+        }
+        self.assertEqual(self.probe.compact_snapshot(row)["private_dirty_mib"], 4.0)
+        row["smaps"]["categories"].clear()
+        self.assertIsNone(self.probe.compact_snapshot(row)["private_dirty_mib"])
+
     def test_fixed_probe_data_page_url_has_no_shared_worker_constructor(self) -> None:
         url = self.probe.fixed_probe_page_url(
             self.probe.FIXED_PROBE_DATA_PAGES,

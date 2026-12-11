@@ -1297,7 +1297,7 @@ async def run_fixed_probe_count(
     snapshots: list[dict[str, Any]] = []
     started = time.perf_counter()
     try:
-        if probe in FIXED_PROBE_WORKER_MODES:
+        if args.local_fixture or probe in FIXED_PROBE_WORKER_MODES:
             fixture_server = start_fixed_probe_fixture_server()
         snapshots.append(
             snapshot(
@@ -1409,7 +1409,7 @@ async def run_fixed_probe_count(
                 cleanup_targets.append(target)
                 url = fixed_probe_page_url(
                     probe,
-                    index,
+                    1 if args.local_fixture and probe == FIXED_PROBE_DATA_PAGES else index,
                     args.fixed_payload_kib,
                     base_url=fixture_server.base_url if fixture_server else None,
                 )
@@ -1453,6 +1453,7 @@ async def run_fixed_probe_count(
         }
         snapshots.append(snapshot("fixed_before_close_targets", serve.process.pid, before_close_extra))
 
+        closed_ids = {target.target_id for target in cleanup_targets}
         await close_fixed_targets(client, cleanup_targets, deadline, counter)
         targets = []
         cleanup_targets = []
@@ -1465,6 +1466,12 @@ async def run_fixed_probe_count(
             )
             cleanup_browser_context_ids = []
         await asyncio.sleep(args.post_close_sleep)
+        deadline = time.perf_counter() + args.timeout
+        remaining_targets = await target_infos(client, deadline, counter)
+        if args.local_fixture and "error" in remaining_targets:
+            raise RuntimeError(f"could not verify page closure: {remaining_targets['error']}")
+        if closed_ids & page_target_ids(remaining_targets):
+            raise RuntimeError("targets remained open after Target.closeTarget")
         snapshots.append(
             snapshot(
                 "fixed_after_close_targets",
@@ -1472,7 +1479,7 @@ async def run_fixed_probe_count(
                 {
                     "probe": probe,
                     "count": count,
-                    "targets": await target_infos(client, deadline, counter),
+                    "targets": remaining_targets,
                     "browserContextIds": list(cleanup_browser_context_ids),
                     "moliDiagnostics": await moli_diagnostics(
                         client, deadline, counter
@@ -1800,6 +1807,7 @@ async def run_case_on_serve(
         snapshots.append(snapshot("before_close_target", serve.process.pid, before_close_extra))
 
         close_started = time.perf_counter()
+        closing_target_id = target_id
         close_id = await client.send("Target.closeTarget", {"targetId": target_id})
         _, seen = await _recv_command_response(
             client,
@@ -1811,12 +1819,18 @@ async def run_case_on_serve(
         target_id = None
         timings["close_target_ms"] = (time.perf_counter() - close_started) * 1000.0
         await asyncio.sleep(args.post_close_sleep)
+        deadline = time.perf_counter() + args.timeout
+        remaining_targets = await target_infos(client, deadline, counter)
+        if args.local_fixture and (
+            "error" in remaining_targets or closing_target_id in page_target_ids(remaining_targets)
+        ):
+            raise RuntimeError(f"could not verify closure of target {closing_target_id}")
         snapshots.append(
             snapshot(
                 "after_close_target",
                 serve.process.pid,
                 {
-                    "targets": await target_infos(client, deadline, counter),
+                    "targets": remaining_targets,
                     "moliDiagnostics": await moli_diagnostics(
                         client, deadline, counter
                     ),
@@ -1874,8 +1888,9 @@ async def run_case_on_serve(
 
 def compact_snapshot(row: dict[str, Any]) -> dict[str, Any]:
     resources = row["resources"]
+    mappings = row["smaps"]["categories"]
     categories = []
-    for name, values in row["smaps"]["categories"].items():
+    for name, values in mappings.items():
         pss = values.get("Pss", 0)
         if pss:
             categories.append(
@@ -1891,6 +1906,10 @@ def compact_snapshot(row: dict[str, Any]) -> dict[str, Any]:
         "label": row["label"],
         "rss_mib": round(mib(resources.get("rss_bytes")) or 0.0, 1),
         "pss_mib": round(mib(resources.get("pss_bytes")) or 0.0, 1),
+        "private_dirty_mib": (
+            round(sum(values.get("Private_Dirty", 0) for values in mappings.values()) / 2**20, 1)
+            if mappings else None
+        ),
         "threads": resources.get("thread_count"),
         "top_categories": sorted(categories, key=lambda item: item["pss_mib"], reverse=True)[:5],
     }
@@ -2044,6 +2063,15 @@ async def run_sequence(args: argparse.Namespace) -> tuple[list[dict[str, Any]], 
                     },
                 )
             )
+        if args.post_sequence_sleep > 0:
+            await asyncio.sleep(args.post_sequence_sleep)
+            sequence_snapshots.append(
+                snapshot(
+                    "sequence_after_idle",
+                    serve.process.pid,
+                    {"idle_seconds": args.post_sequence_sleep},
+                )
+            )
         return rows, sequence_snapshots
     finally:
         stopped = stop_target_serve(serve)
@@ -2067,16 +2095,27 @@ async def run_fixed_probes(args: argparse.Namespace) -> list[dict[str, Any]]:
 async def async_main(args: argparse.Namespace) -> dict[str, Any]:
     rows = []
     sequence_snapshots: list[dict[str, Any]] = []
-    if args.fixed_probe != FIXED_PROBE_NONE:
-        rows = await run_fixed_probes(args)
-    elif args.sequence_targets > 0:
-        rows, sequence_snapshots = await run_sequence(args)
-    else:
-        selected = [CASES[name] for name in args.cases]
-        for run_index in range(1, args.runs + 1):
-            for case in selected:
-                print(f"\n=== case={case.name} run={run_index}/{args.runs} ===", flush=True)
-                rows.append(await run_case(args, case, run_index))
+    fixture = None
+    try:
+        if args.fixed_probe != FIXED_PROBE_NONE:
+            rows = await run_fixed_probes(args)
+        else:
+            if args.local_fixture:
+                fixture = start_fixed_probe_fixture_server()
+                args.url = fixed_probe_page_url(
+                    FIXED_PROBE_DATA_PAGES, 1, args.fixed_payload_kib, base_url=fixture.base_url
+                )
+            if args.sequence_targets > 0:
+                rows, sequence_snapshots = await run_sequence(args)
+            else:
+                selected = [CASES[name] for name in args.cases]
+                for run_index in range(1, args.runs + 1):
+                    for case in selected:
+                        print(f"\n=== case={case.name} run={run_index}/{args.runs} ===", flush=True)
+                        rows.append(await run_case(args, case, run_index))
+    finally:
+        if fixture is not None:
+            fixture.stop()
     return {
         "created_at": datetime.now(timezone.utc).astimezone().isoformat(),
         "url": args.url,
@@ -2092,6 +2131,8 @@ async def async_main(args: argparse.Namespace) -> dict[str, Any]:
         "gc_repeat": args.gc_repeat,
         "sequence_targets": args.sequence_targets,
         "sequence_case": args.sequence_case,
+        "post_sequence_sleep_seconds": args.post_sequence_sleep,
+        "local_fixture": args.local_fixture,
         "fixed_probe": args.fixed_probe,
         "fixed_counts": args.fixed_counts,
         "fixed_payload_kib": args.fixed_payload_kib,
@@ -2119,6 +2160,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--idle-seconds", type=float, default=2.0)
     parser.add_argument("--gc-repeat", type=int, default=1)
     parser.add_argument("--post-close-sleep", type=float, default=0.3)
+    parser.add_argument(
+        "--post-sequence-sleep", type=float, default=0.0,
+        help="Sample one final idle interval after all sequence targets close.",
+    )
+    parser.add_argument(
+        "--local-fixture", action="store_true",
+        help="Use the deterministic loopback HTTP fixture for page probes and sequences.",
+    )
     parser.add_argument(
         "--timeline-interval",
         type=float,
@@ -2204,6 +2253,8 @@ def main() -> None:
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\nWROTE {output}")
     print(json.dumps(result["compact_rows"], ensure_ascii=False, indent=2))
+    if args.local_fixture and any(not row["ok"] for row in result["rows"]):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
