@@ -164,8 +164,6 @@ struct OfflineAudioContextObjectDeclaration<'scope> {
     #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
     event_listeners: (),
     #[webapi(data_property)]
-    state: &'static str,
-    #[webapi(data_property)]
     destination: v8::Local<'scope, v8::Object>,
 }
 
@@ -261,6 +259,9 @@ struct BaseAudioContextPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable)]
 struct OfflineAudioContextPrototypeDeclaration {
+    #[webapi(accessor_property, getter = offline_context::state_getter, enumerable)]
+    state: (),
+
     #[webapi(
         accessor_property = "oncomplete",
         getter = simple_event_target_handler_getter_callback,
@@ -1040,6 +1041,15 @@ fn offline_audio_context_start_rendering_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let context = args.this();
+    if !offline_context::owner_document_is_active(scope, context) {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "Offline audio context document is inactive.",
+        );
+        return;
+    }
     if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
         throw_dom_exception(
             scope,
@@ -1060,7 +1070,6 @@ fn offline_audio_context_start_rendering_callback<'s>(
         OFFLINE_AUDIO_RENDERED_SLOT,
         v8::Boolean::new(scope, true).into(),
     );
-    define_non_enumerable_string_property(scope, context, "state", "closed");
 
     let payload = OfflineAudioCompletePayloadDeclaration::new(
         context,
@@ -1097,6 +1106,9 @@ fn offline_audio_context_complete_microtask_callback<'s>(
     else {
         return;
     };
+    if !offline_context::owner_document_is_active(scope, context) {
+        return;
+    }
     let Some(rendered_buffer) =
         web_audio_object_slot(scope, payload, OFFLINE_AUDIO_COMPLETE_BUFFER_SLOT)
     else {
