@@ -7,6 +7,7 @@
 //! key and never receive a host filesystem path.
 
 mod catalog;
+mod disk_io;
 mod error;
 #[cfg(test)]
 mod fault_injection;
