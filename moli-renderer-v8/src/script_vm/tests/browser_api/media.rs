@@ -80,6 +80,42 @@ async fn media_cue_state_and_list_updates_ignore_author_getters() {
 }
 
 #[test]
+fn moving_cues_uses_native_track_membership_and_refreshes_both_lists() {
+    let mut vm = new_storage_html_test_vm("https://text-track-reparent.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.body.appendChild(document.createElement('video'));
+  const first = media.addTextTrack('metadata');
+  const second = media.addTextTrack('metadata');
+  first.mode = second.mode = 'hidden';
+  const moved = new VTTCue(0, 1, 'moved');
+  const sibling = new VTTCue(0, 1, 'sibling');
+  first.addCue(moved);
+  first.addCue(sibling);
+  first.addCue(moved);
+  const reinsertedAfterSibling = first.cues.length === 2
+    && first.cues[0] === sibling && first.cues[1] === moved;
+  media.play();
+  let reads = 0;
+  Object.defineProperty(moved, 'track', {
+    configurable: true,
+    get() { ++reads; throw new Error('Public track getter should not run'); },
+  });
+  const nativeTrack = Object.getOwnPropertyDescriptor(TextTrackCue.prototype, 'track').get;
+  second.addCue(moved);
+  return JSON.stringify([reinsertedAfterSibling, reads, nativeTrack.call(moved) === second,
+    first.cues.length, first.cues[0] === sibling, first.activeCues.length,
+    first.activeCues[0] === sibling, second.cues[0] === moved, second.activeCues[0] === moved]);
+})()
+"#,
+        )
+        .expect("native cue membership should update both tracks");
+    assert_eq!(result, "[true,0,true,1,true,1,true,true,true]");
+}
+
+#[test]
 fn media_cue_updates_use_the_receiver_across_frame_realms() {
     let mut vm = new_parsed_test_vm(
         "https://media-cue-realms.test/",

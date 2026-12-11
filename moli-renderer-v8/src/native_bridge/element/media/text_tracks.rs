@@ -987,11 +987,11 @@ fn text_track_add_cue_callback<'s>(
         );
         return;
     };
-    if let Some(previous_track) = cue
-        .get(scope, v8str(scope, "track").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
+    if let Some(previous_track) = text_track_cue_track(scope, cue) {
         remove_cue_from_track(scope, previous_track, cue);
+        if !previous_track.strict_equals(track.into()) {
+            refresh_text_track_active_cues(scope, previous_track);
+        }
     }
     add_cue_to_track(scope, track, cue);
     set_text_track_cue_track(scope, cue, track.into());
