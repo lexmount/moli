@@ -1,7 +1,7 @@
 use super::*;
 
 #[cfg(feature = "devtools")]
-async fn activation_vm() -> StandaloneScriptVmHarness {
+async fn activation_vm(sandboxed_sibling: bool) -> StandaloneScriptVmHarness {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_test_vm_with_loader("https://user-activation.test/", &loader);
     vm.eval(
@@ -14,27 +14,54 @@ async fn activation_vm() -> StandaloneScriptVmHarness {
         for (const type of ['mousedown', 'click']) {
             document.addEventListener(type, () => seen.push(navigator.userActivation.isActive + '/' + navigator.userActivation.hasBeenActive), true);
         }
-        globalThis.frame = document.createElement('iframe');
-        frame.style.cssText = 'position:absolute;left:300px;top:0;width:100px;height:60px;border:0';
-        frame.srcdoc = '<!doctype html><body style="margin:0">child</body>';
-        document.body.appendChild(frame);
-        globalThis.state = () => navigator.userActivation.isActive + '/' + navigator.userActivation.hasBeenActive;
-        globalThis.childState = () => frame.contentWindow.navigator.userActivation.isActive + '/' + frame.contentWindow.navigator.userActivation.hasBeenActive;
+        globalThis.addActivationFrame = (top, sandboxed) => {
+            const iframe = document.createElement('iframe');
+            iframe.style.cssText = `position:absolute;left:300px;top:${top}px;width:100px;height:60px;border:0`;
+            if (sandboxed) iframe.sandbox = 'allow-scripts';
+            iframe.srcdoc = '<!doctype html><body style="margin:0">child</body>';
+            document.body.appendChild(iframe);
+            return iframe;
+        };
+        globalThis.frame = addActivationFrame(0, false);
+        globalThis.activationState = target =>
+            target.navigator.userActivation.isActive + '/' + target.navigator.userActivation.hasBeenActive;
+        globalThis.state = () => activationState(window);
+        globalThis.childState = () => activationState(frame.contentWindow);
         "#,
     )
     .expect("prepare user activation document");
     publish_layout_for_test(&mut vm);
     run_child_navigation_commit_and_host_load_for_test(&mut vm, "User activation frame").await;
+    vm.eval(&format!(
+        "globalThis.sibling = addActivationFrame(90, {sandboxed_sibling})"
+    ))
+    .expect("append sibling activation frame");
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "User activation sibling").await;
     publish_layout_for_test(&mut vm);
     vm
 }
 
 #[cfg(feature = "devtools")]
+fn opaque_child_state(vm: &mut ScriptVm) -> String {
+    let child = vm
+        .live_child_default_runtime_realm_inventory()
+        .into_iter()
+        .find(|realm| realm.origin == "null")
+        .expect("sandboxed child default realm");
+    vm.eval_in_child_default_context(
+        child.context_id,
+        "navigator.userActivation.isActive + '/' + navigator.userActivation.hasBeenActive",
+    )
+    .unwrap()
+}
+
+#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
-async fn trusted_mouse_input_activates_the_target_window_and_its_descendants() {
-    let mut vm = activation_vm().await;
+async fn trusted_mouse_input_activates_the_target_and_same_origin_descendants() {
+    let mut vm = activation_vm(true).await;
     assert_eq!(vm.eval("state()").unwrap(), "false/false");
     assert_eq!(vm.eval("childState()").unwrap(), "false/false");
+    assert_eq!(opaque_child_state(&mut vm), "false/false");
 
     // A script-generated click is not an activation notifying input.
     vm.eval("document.getElementById('button').click()")
@@ -46,11 +73,8 @@ async fn trusted_mouse_input_activates_the_target_window_and_its_descendants() {
         .expect("trusted mouse press");
     assert_eq!(vm.eval("seen.join('|')").unwrap(), "false/false|true/true");
     assert_eq!(vm.eval("state()").unwrap(), "true/true");
-    assert_eq!(
-        vm.eval("childState()").unwrap(),
-        "true/true",
-        "the targeted Window activates its descendants"
-    );
+    assert_eq!(vm.eval("childState()").unwrap(), "true/true");
+    assert_eq!(opaque_child_state(&mut vm), "false/false");
     vm.dispatch_mouse_event_at_point(100.0, 30.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("trusted mouse release");
     assert_eq!(
@@ -61,27 +85,48 @@ async fn trusted_mouse_input_activates_the_target_window_and_its_descendants() {
 
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
-async fn trusted_mouse_input_in_a_frame_does_not_activate_its_ancestors() {
-    let mut vm = activation_vm().await;
-    vm.dispatch_mouse_event_at_point(350.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
-        .expect("trusted mouse press in the frame");
-    assert_eq!(vm.eval("childState()").unwrap(), "true/true");
-    assert_eq!(vm.eval("state()").unwrap(), "false/false");
+async fn trusted_mouse_and_touch_input_activate_cross_origin_ancestors() {
+    for touch in [false, true] {
+        let mut vm = activation_vm(true).await;
+        if touch {
+            vm.dispatch_touch_event_at_point(350.0, 110.0, "touchstart", false)
+                .expect("trusted touch start in the sandboxed frame");
+            assert_eq!(opaque_child_state(&mut vm), "false/false");
+            vm.dispatch_touch_event_at_point(350.0, 110.0, "touchend", false)
+                .expect("trusted touch end in the sandboxed frame");
+        } else {
+            vm.dispatch_mouse_event_at_point(350.0, 110.0, "mousedown", 0, Some(1), 0.0, 0.0)
+                .expect("trusted mouse press in the sandboxed frame");
+        }
+        assert_eq!(opaque_child_state(&mut vm), "true/true");
+        assert_eq!(vm.eval("state()").unwrap(), "true/true");
+        assert_eq!(vm.eval("childState()").unwrap(), "false/false");
+    }
 }
 
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
-async fn trusted_key_input_activates_every_window_in_the_frame_tree() {
-    let mut vm = activation_vm().await;
-    let realms = vm.live_child_default_runtime_realm_inventory();
-    assert_eq!(realms.len(), 1);
-    vm.exec_in_execution_context(
-        realms[0].context_id,
-        "document.body.tabIndex = -1; document.body.focus()",
+async fn trusted_key_input_activates_the_focused_frame_and_its_ancestors() {
+    let mut vm = activation_vm(false).await;
+    vm.eval(
+        r#"
+        const target = frame.contentDocument.body;
+        target.tabIndex = -1;
+        target.focus();
+        target.addEventListener('keydown', () => globalThis.keyActivation = childState());
+        "#,
     )
     .unwrap();
+    vm.dispatch_key_event("keydown", "Escape", "Escape", "", 0, false, false)
+        .expect("trusted Escape input");
+    assert_eq!(vm.eval("keyActivation").unwrap(), "false/false");
     vm.dispatch_key_event("keydown", "a", "KeyA", "", 0, false, false)
         .expect("trusted key input");
+    assert_eq!(vm.eval("keyActivation").unwrap(), "true/true");
     assert_eq!(vm.eval("state()").unwrap(), "true/true");
     assert_eq!(vm.eval("childState()").unwrap(), "true/true");
+    assert_eq!(
+        vm.eval("activationState(sibling.contentWindow)").unwrap(),
+        "false/false"
+    );
 }

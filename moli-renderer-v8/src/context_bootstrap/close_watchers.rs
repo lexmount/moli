@@ -305,8 +305,7 @@ fn request_close<'s>(
     if should_close {
         close(scope, watcher);
     } else if context_is_fully_active(context) {
-        unsafe { &mut *host_ptr }
-            .consume_close_watcher_history_activation(identity.dispatch_scope());
+        unsafe { &mut *host_ptr }.consume_history_action_user_activation(identity.dispatch_scope());
     }
     should_close
 }
