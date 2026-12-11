@@ -365,6 +365,95 @@ fn table_positioned_auto_width_uses_block_inline_and_flex_static_positions() -> 
 }
 
 #[test]
+fn positioned_flex_uses_explicit_safe_alignment_in_its_actual_containing_block() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          body { margin: 0 }
+          .table { position: relative; display: table; width: 200px; border-spacing: 0; margin-bottom: 60px }
+          .cell { display: table-cell; vertical-align: top }
+          .flex { display: flex; width: 200px; height: 20px; align-items: start }
+          .abs { position: absolute; width: 10px; height: 40px }
+          .safe { align-self: safe center }
+          .unsafe { align-self: unsafe center }
+          .parent-safe { align-items: safe center }
+          .taller .flex { margin: 40px 0 60px }
+          .rtl { flex-direction: column; direction: rtl; width: 20px; height: 60px }
+          .rtl .abs { width: 40px; height: 10px }
+          .reverse { flex-wrap: wrap-reverse }
+          .positioned { position: relative }
+        </style>
+        <div class="table"><div class="cell"><div class="flex"><div class="abs safe"></div></div></div></div>
+        <div class="table"><div class="cell"><div class="flex"><div class="abs unsafe"></div></div></div></div>
+        <div class="table"><div class="cell"><div class="flex parent-safe"><div class="abs"></div></div></div></div>
+        <div class="table taller"><div class="cell"><div class="flex"><div class="abs safe"></div></div></div></div>
+        <div class="table"><div class="cell"><div class="flex reverse"><div class="abs safe"></div></div></div></div>
+        <div class="table"><div class="cell"><div class="flex rtl"><div class="abs safe"></div></div></div></div>
+        <div class="flex positioned parent-safe"><div class="abs"></div></div>
+        <div class="flex positioned rtl"><div class="abs safe"></div></div>"#,
+        r#"Array.from(document.querySelectorAll('.abs'), box => {
+            const rect = box.getBoundingClientRect(), flex = box.parentElement.getBoundingClientRect();
+            return [rect.x - flex.x, rect.y - flex.y];
+        })"#,
+    )?;
+    assert_eq!(
+        geometry,
+        json!([
+            [0, 0],
+            [0, -10],
+            [0, -10],
+            [0, -10],
+            [0, 0],
+            [0, 0],
+            [0, -10],
+            [-20, 0]
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn positioned_vertical_block_children_follow_the_preceding_margin_box() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          body { margin: 0 }
+          .owner { position: relative; display: flow-root; width: 200px; height: 160px }
+          .flow { display: flow-root; width: 140px; height: 100px; padding: 5px 7px 11px 13px;
+                  border: 3px solid; margin: 4px; writing-mode: vertical-rl }
+          .prior { width: 40px; height: 40px; margin: 2px 6px 8px 10px }
+          .abs { position: absolute; width: 30px; height: 20px; margin: 3px 4px 5px 6px }
+          .direct { position: relative }
+          .rtl { direction: rtl }
+          .lr { writing-mode: vertical-lr }
+        </style>
+        <div class="owner"><div class="flow"><div class="prior" style="position:relative;left:8px;top:-3px"></div><div class="abs"></div></div></div>
+        <div class="owner"><div class="flow direct"><div class="prior"></div><div class="abs"></div></div></div>
+        <div class="owner"><div class="flow rtl"><div class="prior"></div><div class="abs"></div></div></div>
+        <div class="owner"><div class="flow direct rtl"><div class="prior"></div><div class="abs"></div></div></div>
+        <div class="owner"><div class="flow lr"><div class="prior"></div><div class="abs"></div></div></div>
+        <div class="owner"><div class="flow direct lr"><div class="prior"></div><div class="abs"></div></div></div>"#,
+        r#"Array.from(document.querySelectorAll('.flow'), flow => {
+            const owner = flow.getBoundingClientRect();
+            return Array.from(flow.children, box => {
+                const r = box.getBoundingClientRect();
+                return [r.x - owner.x, r.y - owner.y, r.width, r.height];
+            });
+        })"#,
+    )?;
+    assert_eq!(
+        geometry,
+        json!([
+            [[118, 7, 40, 40], [66, 11, 30, 20]],
+            [[110, 10, 40, 40], [66, 11, 30, 20]],
+            [[110, 60, 40, 40], [66, 83, 30, 20]],
+            [[110, 60, 40, 40], [66, 83, 30, 20]],
+            [[26, 10, 40, 40], [78, 11, 30, 20]],
+            [[26, 10, 40, 40], [78, 11, 30, 20]]
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn positioned_inline_containing_block_uses_first_and_last_padding_edges() -> Result<()> {
     let geometry = realtime_layout_geometry(
         r#"<!doctype html><style>
@@ -464,17 +553,59 @@ fn positioned_inline_anchor_survives_pdf_pagination_relayout() -> Result<()> {
     let pages = pdf.get_pages();
     assert_eq!(pages.len(), 2);
     let paint = lopdf::content::Content::decode(&pdf.get_page_content(pages[&2]))?;
-    assert!(paint.operations.iter().any(|op| {
-        op.operator == "rg"
-            && op.operands.len() == 3
-            && op
-                .operands
-                .iter()
-                .zip([1.0, 0.0, 0.0])
-                .all(|(component, expected)| {
-                    component.as_float().is_ok_and(|value| value == expected)
-                })
-    }));
+    let red = paint
+        .operations
+        .iter()
+        .position(|op| {
+            op.operator == "rg"
+                && op.operands.len() == 3
+                && op
+                    .operands
+                    .iter()
+                    .zip([1.0, 0.0, 0.0])
+                    .all(|(component, expected)| {
+                        component.as_float().is_ok_and(|value| value == expected)
+                    })
+        })
+        .expect("second page paints the positioned red box");
+    let matrix = paint.operations[..red]
+        .iter()
+        .rev()
+        .find(|op| op.operator == "cm")
+        .expect("positioned fill has a page transform");
+    let transform = matrix
+        .operands
+        .iter()
+        .map(|operand| operand.as_float())
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let [a, b, c, d, e, f] = transform[..] else {
+        panic!("invalid PDF page transform {transform:?}");
+    };
+    let points = paint.operations[red + 1..]
+        .iter()
+        .take_while(|op| !matches!(op.operator.as_str(), "f" | "f*" | "rg"))
+        .filter(|op| matches!(op.operator.as_str(), "m" | "l"))
+        .map(|op| {
+            let x = op.operands[0].as_float()?;
+            let y = op.operands[1].as_float()?;
+            Ok([a * x + c * y + e, b * x + d * y + f])
+        })
+        .collect::<std::result::Result<Vec<_>, lopdf::Error>>()?;
+    // The paint is 15 × 12 pt at an 80 CSS px offset from the content's
+    // left edge. Its top edge sits on the second page's top margin.
+    let expected = [
+        [88.346, 763.654],
+        [103.346, 763.654],
+        [103.346, 751.654],
+        [88.346, 751.654],
+    ];
+    assert_eq!(points.len(), expected.len(), "{points:?}");
+    for (actual, expected) in points.iter().zip(expected) {
+        assert!(
+            (actual[0] - expected[0]).abs() < 0.01 && (actual[1] - expected[1]).abs() < 0.01,
+            "expected {expected:?}, got {actual:?}"
+        );
+    }
     Ok(())
 }
 
