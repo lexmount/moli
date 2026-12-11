@@ -77,6 +77,36 @@ fn mouse_layer_coordinates_webidl_surface() {
     );
 }
 
+#[test]
+fn mouse_offsets_preserve_fractional_page_coordinates_without_a_layout_target() {
+    let mut vm = new_storage_test_vm("https://mouse-relative.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const options = {clientX: 10.25, clientY: 20.75};
+                const events = [
+                    new MouseEvent("mousemove", options),
+                    new PointerEvent("click", options),
+                    new DragEvent("dragover", options),
+                    new WheelEvent("wheel", options),
+                ];
+                const position = event => [event.offsetX, event.offsetY, event.layerX, event.layerY];
+                const target = new EventTarget();
+                return JSON.stringify(events.map(event => {
+                    const before = position(event);
+                    target.dispatchEvent(event);
+                    return [before, position(event)];
+                }));
+            })()
+            "#,
+        )
+        .unwrap();
+    let position = serde_json::json!([10.25, 20.75, 10, 20]);
+    let expected = vec![[position.clone(), position]; 4];
+    assert_eq!(result, serde_json::to_string(&expected).unwrap());
+}
+
 const RELATIVE_POSITION_PAGE: &str = r#"<!doctype html>
 <body style="margin:0;height:2000px">
 <div id="root" style="margin-left:20px;height:40px"></div>

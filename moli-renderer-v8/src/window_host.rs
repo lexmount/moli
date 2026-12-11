@@ -1529,14 +1529,14 @@ enum MouseRelativeCoordinate {
 fn mouse_event_relative_coordinates<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Array>> {
+) -> Option<(v8::Local<'s, v8::Array>, bool)> {
     use crate::context_bootstrap::{event_attribute, event_private_value, set_event_private_value};
     use moli_layout::LayoutPoint;
 
     if let Some(cached) = event_private_value(scope, event, MOUSE_EVENT_RELATIVE_POSITION_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     {
-        return Some(cached);
+        return Some((cached, true));
     }
     let read = |scope: &mut v8::PinScope<'s, '_>, name| {
         event_attribute(scope, event, name)
@@ -1548,6 +1548,7 @@ fn mouse_event_relative_coordinates<'s>(
     let target = event_attribute(scope, event, "target")
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .and_then(|target| node_runtime_and_handle_from_object(scope, target).ok());
+    let relative_to_target = target.is_some();
     let coordinates = if let Some((runtime, source)) = target {
         let point = LayoutPoint::new(read(scope, "clientX") as f32, read(scope, "clientY") as f32);
         let page_point = LayoutPoint::new(page_x as f32, page_y as f32);
@@ -1578,14 +1579,16 @@ fn mouse_event_relative_coordinates<'s>(
         [page_x, page_y, page_x, page_y]
     };
     let values = coordinates.map(|coordinate| v8::Number::new(scope, coordinate).into());
-    let cached = v8::Array::new_with_elements(scope, &values);
-    set_event_private_value(
-        scope,
-        event,
-        MOUSE_EVENT_RELATIVE_POSITION_SLOT,
-        cached.into(),
-    );
-    Some(cached)
+    let coordinates = v8::Array::new_with_elements(scope, &values);
+    if relative_to_target {
+        set_event_private_value(
+            scope,
+            event,
+            MOUSE_EVENT_RELATIVE_POSITION_SLOT,
+            coordinates.into(),
+        );
+    }
+    Some((coordinates, relative_to_target))
 }
 
 fn mouse_event_relative_getter<'s>(
@@ -1609,14 +1612,19 @@ fn mouse_event_relative_getter<'s>(
         rv.set_double(0.0);
         return;
     }
-    if let Some(value) = mouse_event_relative_coordinates(scope, receiver)
-        .and_then(|coordinates| coordinates.get_index(scope, coordinate as u32))
+    let Some((coordinates, relative_to_target)) = mouse_event_relative_coordinates(scope, receiver)
+    else {
+        return;
+    };
+    if let Some(value) = coordinates
+        .get_index(scope, coordinate as u32)
         .and_then(|value| value.number_value(scope))
     {
         match coordinate {
             MouseRelativeCoordinate::LayerX | MouseRelativeCoordinate::LayerY => {
                 rv.set_int32(value.floor() as i32);
             }
+            _ if !relative_to_target => rv.set_double(value),
             _ if event_subclass_kind(scope, receiver) == Some(EventSubclassKind::PointerEvent)
                 && !matches!(
                     event_type_value(scope, receiver)
