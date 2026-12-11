@@ -1777,13 +1777,6 @@ impl PageScriptHost {
             .map(|value| value.utf16_units().into_owned())
     }
 
-    pub(crate) fn text_content_utf16_units(&self, handle: DomHandle) -> Vec<u16> {
-        let host = self.dom_host();
-        host.node(handle)
-            .map(|node| node.text_content_utf16_units(host.dom()))
-            .unwrap_or_default()
-    }
-
     pub(crate) fn set_character_data_utf16_units(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

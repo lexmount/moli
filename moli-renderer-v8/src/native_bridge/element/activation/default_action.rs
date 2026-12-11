@@ -31,8 +31,7 @@ use crate::{
 use super::super::super::PageScriptHost;
 use super::super::details_dialog::{closed_details_child_participates, run_dialog_command_steps};
 use super::super::forms::{
-    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, normalized_button_command,
-    reset_form_default_action,
+    dispatch_form_reset_event, normalized_button_command, reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -1390,12 +1389,7 @@ fn perform_click_default_action(
         && let Some(form_handle) = form_handle
     {
         if dispatch_form_reset_event(scope, runtime_ptr, form_handle).allows_default() {
-            let _ = reset_form_default_action(
-                scope,
-                runtime_ptr,
-                form_handle,
-                FormAssociatedResetCallbackTiming::Microtask,
-            );
+            let _ = reset_form_default_action(scope, runtime_ptr, form_handle);
         }
         return None;
     }

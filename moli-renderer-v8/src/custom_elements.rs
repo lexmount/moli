@@ -66,8 +66,8 @@ pub(crate) use form_owner_mutation::form_owner_mutation_effects_touch_html_form;
 mod form_lifecycle_scans;
 pub(crate) use form_lifecycle_scans::{
     dispatch_form_association_callbacks_for_all, dispatch_form_disabled_callbacks_in_subtree,
-    dispatch_form_reset_callbacks_for_form, enqueue_form_association_callbacks_for_all,
-    enqueue_form_disabled_callbacks_in_subtree, enqueue_form_reset_callbacks_for_form,
+    enqueue_form_association_callbacks_for_all, enqueue_form_disabled_callbacks_in_subtree,
+    enqueue_form_reset_callbacks_for_form,
 };
 mod html_constructor;
 pub(crate) use html_constructor::{
