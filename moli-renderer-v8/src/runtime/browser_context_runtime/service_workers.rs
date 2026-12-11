@@ -39,6 +39,11 @@ impl RendererReservedServiceWorkerClient {
         }
     }
 
+    pub(crate) fn id(&self) -> ServiceWorkerClientId {
+        self.client_id
+            .expect("reserved service worker client must still be owned")
+    }
+
     pub(crate) fn release(mut self) -> ServiceWorkerClientId {
         self.client_id
             .take()
@@ -76,16 +81,12 @@ impl RendererBrowserContextRuntime {
         navigation_loader: &NavigationResourceLoader,
     ) -> Result<RendererServiceWorkerMainResourceFetch> {
         let bypass_service_worker = navigation_loader.request_client().bypass_service_worker();
-        if !matches!(request.url.scheme(), "http" | "https") {
-            return Ok(RendererServiceWorkerMainResourceFetch {
-                reserved_client: None,
-                response: None,
-            });
-        }
-        let Some(service) = self
-            .inner
-            .service_worker_runtime
-            .for_main_resource_navigation()
+        let Some(reserved_client) = self
+            .reserve_service_worker_navigation_client(
+                &request.url,
+                ServiceWorkerClientFrameType::TopLevel,
+                bypass_service_worker,
+            )
             .await
         else {
             return Ok(RendererServiceWorkerMainResourceFetch {
@@ -93,35 +94,15 @@ impl RendererBrowserContextRuntime {
                 response: None,
             });
         };
-
-        let storage_key =
-            moli_storage_key::MoliStorageKey::first_party_from_url(&request.url, None)
-                .serialized_storage_key();
-        let completion_tx =
-            crate::page_task_queue::RendererResourceCompletionSender::direct_completion_only();
-        let client_id = if bypass_service_worker {
-            self.register_reserved_service_worker_client_bypassing_service_worker(
-                request.url.clone(),
-                storage_key,
-                ServiceWorkerClientFrameType::TopLevel,
-                None,
-            )
-        } else {
-            self.register_reserved_service_worker_client(
-                request.url.clone(),
-                storage_key,
-                ServiceWorkerClientFrameType::TopLevel,
-                None,
-            )
-        };
-        let reserved_client = RendererReservedServiceWorkerClient::new(self.clone(), client_id);
+        let client_id = reserved_client.id();
         if bypass_service_worker {
             return Ok(RendererServiceWorkerMainResourceFetch {
                 reserved_client: Some(reserved_client),
                 response: None,
             });
         }
-        let Some(controller) = service
+        let Some(controller) = self
+            .service_worker_runtime()
             .controller_for_reserved_navigation(client_id, &request.url)
             .await
         else {
@@ -153,7 +134,7 @@ impl RendererBrowserContextRuntime {
                 request,
                 navigation_loader.request_client(),
                 navigation_loader.task_runner(),
-                completion_tx,
+                crate::page_task_queue::RendererResourceCompletionSender::direct_completion_only(),
                 ServiceWorkerRequestDestination::Document,
             )
             .await?;
@@ -414,36 +395,42 @@ impl RendererBrowserContextRuntime {
         self.inner.service_worker_runtime.allocate_client_id()
     }
 
-    pub(crate) fn register_reserved_service_worker_client(
+    pub(crate) async fn reserve_service_worker_navigation_client(
         &self,
-        document_url: Url,
-        storage_key: String,
+        document_url: &Url,
         frame_type: ServiceWorkerClientFrameType,
-        document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
-    ) -> ServiceWorkerClientId {
-        self.service_worker_runtime()
-            .register_reserved_client_with_storage_key(
-                document_url,
+        bypass_service_worker: bool,
+    ) -> Option<RendererReservedServiceWorkerClient> {
+        if !matches!(document_url.scheme(), "http" | "https") {
+            return None;
+        }
+        let service = self
+            .inner
+            .service_worker_runtime
+            .for_main_resource_navigation()
+            .await?;
+        let storage_key =
+            moli_storage_key::MoliStorageKey::first_party_from_url(document_url, None)
+                .serialized_storage_key();
+        let client_id = if bypass_service_worker {
+            service.register_reserved_client_with_storage_key_bypassing_service_worker(
+                document_url.clone(),
                 storage_key,
                 frame_type,
-                document_owner,
+                None,
             )
-    }
-
-    fn register_reserved_service_worker_client_bypassing_service_worker(
-        &self,
-        document_url: Url,
-        storage_key: String,
-        frame_type: ServiceWorkerClientFrameType,
-        document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
-    ) -> ServiceWorkerClientId {
-        self.service_worker_runtime()
-            .register_reserved_client_with_storage_key_bypassing_service_worker(
-                document_url,
+        } else {
+            service.register_reserved_client_with_storage_key(
+                document_url.clone(),
                 storage_key,
                 frame_type,
-                document_owner,
+                None,
             )
+        };
+        Some(RendererReservedServiceWorkerClient::new(
+            self.clone(),
+            client_id,
+        ))
     }
 
     pub(crate) fn register_reserved_service_worker_worker_client(

@@ -769,13 +769,6 @@ impl RendererBrowserContextRuntime {
         self.inner.service_worker_runtime.get()
     }
 
-    pub(crate) fn ensure_service_worker_runtime_for_navigation(&self) -> bool {
-        self.inner
-            .service_worker_runtime
-            .get_or_init_for_navigation()
-            .is_some()
-    }
-
     pub(crate) fn next_web_storage_opaque_context_nonce(
         &self,
     ) -> moli_storage_key::OpaqueOriginNonce {
@@ -1121,8 +1114,8 @@ mod tests {
         assert!(runtime.clipboard_data_for_type("text/plain").is_none());
     }
 
-    #[test]
-    fn worker_services_stay_deferred_until_first_use() {
+    #[tokio::test]
+    async fn worker_services_stay_deferred_until_first_use() {
         let runtime = RendererBrowserContextRuntime::new();
 
         assert_eq!(
@@ -1155,7 +1148,14 @@ mod tests {
         #[cfg(feature = "devtools")]
         runtime.set_service_worker_pause_on_start_for_devtools(true);
 
-        assert!(!runtime.ensure_service_worker_runtime_for_navigation());
+        assert!(
+            runtime
+                .inner
+                .service_worker_runtime
+                .for_main_resource_navigation()
+                .await
+                .is_none()
+        );
         assert_eq!(
             runtime.moli_memory_diagnostics()["sharedWorker"]["runtimeInitialized"],
             false

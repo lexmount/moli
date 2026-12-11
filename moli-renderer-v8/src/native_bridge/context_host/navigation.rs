@@ -1,46 +1,13 @@
 use super::{OwnerDispatchScope, PageScriptHost};
 use crate::page_task_queue::RendererTopLevelNavigationHandoff;
 use crate::runtime::{
-    RendererBrowserContextRuntime, RendererDocumentLifecycleIdentity,
-    RendererDocumentLifecycleJournalHandle, RendererPendingTopLevelHistoryTraversal,
-    RendererRuntimeCommandCausalIdentity,
+    RendererDocumentLifecycleIdentity, RendererDocumentLifecycleJournalHandle,
+    RendererPendingTopLevelHistoryTraversal, RendererRuntimeCommandCausalIdentity,
 };
-use crate::service_worker_runtime::{ServiceWorkerClientId, ServiceWorkerClientNavigateError};
+use crate::service_worker_runtime::ServiceWorkerClientNavigateError;
 use moli_fetch::BrowserNavigationRequestKind;
 use moli_page_types::{NavigationHistoryEntrySeed, NavigationHistoryMutation};
 use url::Url;
-
-pub(crate) struct PendingReservedServiceWorkerClient {
-    client_id: Option<ServiceWorkerClientId>,
-    browser_context_runtime: RendererBrowserContextRuntime,
-}
-
-impl PendingReservedServiceWorkerClient {
-    fn new(
-        client_id: ServiceWorkerClientId,
-        browser_context_runtime: RendererBrowserContextRuntime,
-    ) -> Self {
-        Self {
-            client_id: Some(client_id),
-            browser_context_runtime,
-        }
-    }
-
-    pub(crate) fn release(mut self) -> ServiceWorkerClientId {
-        self.client_id
-            .take()
-            .expect("pending reserved service worker client should release at most once")
-    }
-}
-
-impl Drop for PendingReservedServiceWorkerClient {
-    fn drop(&mut self) {
-        if let Some(client_id) = self.client_id.take() {
-            self.browser_context_runtime
-                .unregister_service_worker_client(client_id);
-        }
-    }
-}
 
 pub(crate) struct PendingLocationNavigation {
     /// Exact producer-to-owner handoff identity for this value of the Page's
@@ -70,7 +37,6 @@ pub(crate) struct PendingLocationNavigation {
     pub(crate) entry_seed: Option<NavigationHistoryEntrySeed>,
     /// Resolved history handling for requests without a prebuilt entry seed.
     pub(crate) history_mutation: Option<NavigationHistoryMutation>,
-    pub(crate) reserved_service_worker_client: Option<PendingReservedServiceWorkerClient>,
     pub(crate) service_worker_client_navigate:
         Option<crate::types::ServiceWorkerClientNavigateContinuation>,
     pub(crate) web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,
@@ -206,8 +172,6 @@ impl PageScriptHost {
     ) {
         self.clear_pending_top_level_navigation();
         let handoff = self.top_level_navigation_handoff_tx.next_handoff();
-        let reserved_service_worker_client =
-            self.pending_reserved_service_worker_top_level_client_for_navigation(&url);
         let from_address_bar = matches!(source, Some(LocationNavigationSource::AddressBar));
         let (navigation_initiator, initial_document_environment) = match source {
             Some(LocationNavigationSource::Document {
@@ -234,7 +198,6 @@ impl PageScriptHost {
                 initial_document_environment,
                 entry_seed,
                 history_mutation: None,
-                reserved_service_worker_client,
                 service_worker_client_navigate: None,
                 web_mcp_invocation: None,
             },
@@ -249,8 +212,6 @@ impl PageScriptHost {
     ) {
         self.clear_pending_top_level_navigation();
         let handoff = self.top_level_navigation_handoff_tx.next_handoff();
-        let reserved_service_worker_client =
-            self.pending_reserved_service_worker_top_level_client_for_navigation(&url);
         self.pending_top_level_navigation = Some(PendingTopLevelNavigation::Location(Box::new(
             PendingLocationNavigation {
                 handoff,
@@ -269,7 +230,6 @@ impl PageScriptHost {
                 initial_document_environment: None,
                 entry_seed: None,
                 history_mutation: None,
-                reserved_service_worker_client,
                 service_worker_client_navigate: Some(continuation),
                 web_mcp_invocation: None,
             },
@@ -448,19 +408,6 @@ impl PageScriptHost {
                     )),
                 },
             );
-    }
-
-    fn pending_reserved_service_worker_top_level_client_for_navigation(
-        &mut self,
-        url: &Url,
-    ) -> Option<PendingReservedServiceWorkerClient> {
-        self.register_reserved_service_worker_top_level_client_for_navigation(url)
-            .map(|client_id| {
-                PendingReservedServiceWorkerClient::new(
-                    client_id,
-                    self.browser_context_runtime.clone(),
-                )
-            })
     }
 
     pub(crate) fn record_same_document_navigation(&mut self, url: &Url, navigation_type: &str) {

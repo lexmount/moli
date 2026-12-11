@@ -232,9 +232,11 @@ impl NavigationInterception {
         }
 
         let (reserved_service_worker_client, response) = if let Some(runtime) = runtime {
-            let fetched = runtime
-                .fetch_service_worker_main_resource_for_navigation(&self.request, &self.loader)
-                .await?;
+            let fetched = tokio::select! {
+                biased;
+                () = self.loader.cancelled() => return Err(moli_fetch::FetchCancelled.into()),
+                result = runtime.fetch_service_worker_main_resource_for_navigation(&self.request, &self.loader) => result?,
+            };
             (fetched.reserved_client, fetched.response)
         } else {
             (None, None)

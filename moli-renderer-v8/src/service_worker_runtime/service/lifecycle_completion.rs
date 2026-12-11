@@ -463,6 +463,7 @@ impl ServiceWorkerRuntimeService {
             LifecycleProgress::StartWorker(launch) => {
                 self.start_queued_launch(*launch);
             }
+            LifecycleProgress::OpenRegistrationStore => self.open_registration_store(),
             LifecycleProgress::StartMainScriptUpdateCheck(update_check) => {
                 let (registration_id, load_params) = *update_check;
                 self.start_main_script_update_check(registration_id, load_params);

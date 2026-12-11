@@ -4,7 +4,7 @@ use crate::service_worker_request_ids::{
 };
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -531,9 +531,37 @@ impl ServiceWorkerRegistrationKey {
 #[derive(Default)]
 pub(super) struct ServiceWorkerJobCoordinator {
     queues: HashMap<ServiceWorkerRegistrationKey, VecDeque<ServiceWorkerQueuedJob>>,
+    scopes_waiting_for_store: HashSet<ServiceWorkerRegistrationKey>,
 }
 
 impl ServiceWorkerJobCoordinator {
+    /// Park the scope's front job on the shared store open. The existing
+    /// queue still owns all jobs, including unregisters accepted afterward.
+    pub(super) fn enqueue_register_waiting_for_store(
+        &mut self,
+        key: ServiceWorkerRegistrationKey,
+        job: ServiceWorkerQueuedRegisterJob,
+    ) -> bool {
+        let start_open = self.scopes_waiting_for_store.is_empty();
+        self.scopes_waiting_for_store.insert(key.clone());
+        self.enqueue_register(key, job);
+        start_open
+    }
+
+    pub(super) fn scope_waiting_for_store(&self, key: &ServiceWorkerRegistrationKey) -> bool {
+        self.scopes_waiting_for_store.contains(key)
+    }
+
+    pub(super) fn waiting_for_store(&self) -> bool {
+        !self.scopes_waiting_for_store.is_empty()
+    }
+
+    pub(super) fn take_scopes_waiting_for_store(
+        &mut self,
+    ) -> HashSet<ServiceWorkerRegistrationKey> {
+        std::mem::take(&mut self.scopes_waiting_for_store)
+    }
+
     pub(super) fn enqueue_register(
         &mut self,
         key: ServiceWorkerRegistrationKey,
@@ -576,6 +604,7 @@ impl ServiceWorkerJobCoordinator {
     }
 
     pub(super) fn abort_all(&mut self) -> Vec<ServiceWorkerAbortedJob> {
+        self.scopes_waiting_for_store.clear();
         self.queues
             .drain()
             .flat_map(|(_, queue)| queue.into_iter().map(ServiceWorkerQueuedJob::abort))

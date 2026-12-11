@@ -418,11 +418,13 @@ impl ServiceWorkerRuntimeService {
             if state.live_clients.contains_key(&client_id) {
                 return false;
             }
-            self.restore_stored_registrations_for_document_url_locked(
-                &mut state,
-                &current_document_url,
-                &storage_key,
-            );
+            if self.inner.resource_store.is_open() {
+                self.restore_stored_registrations_for_document_url_locked(
+                    &mut state,
+                    &current_document_url,
+                    &storage_key,
+                );
+            }
             state.live_clients.insert(
                 client_id,
                 ServiceWorkerClient {

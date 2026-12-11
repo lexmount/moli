@@ -548,6 +548,24 @@ async fn spawn_service_worker_response_server_with_headers(
         &'static str,
     )>,
 ) -> (String, JoinHandle<()>) {
+    spawn_service_worker_response_server_with_gate(responses, None).await
+}
+
+struct ServiceWorkerResponseGate {
+    path: &'static str,
+    arrived: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+async fn spawn_service_worker_response_server_with_gate(
+    responses: Vec<(
+        &'static str,
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+        &'static str,
+    )>,
+    mut gate: Option<ServiceWorkerResponseGate>,
+) -> (String, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind service worker response server");
@@ -570,6 +588,11 @@ async fn spawn_service_worker_response_server_with_headers(
                 .and_then(|line| line.split_whitespace().nth(1))
                 .expect("service worker response request path");
             assert_eq!(path, expected_path);
+            if gate.as_ref().is_some_and(|gate| gate.path == path) {
+                let gate = gate.take().unwrap();
+                gate.arrived.send(()).expect("notify the waiting test");
+                gate.resume.await.expect("release the held response");
+            }
             let extra_headers = extra_headers
                 .into_iter()
                 .map(|(name, value)| format!("{name}: {value}\r\n"))

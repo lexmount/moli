@@ -132,7 +132,6 @@ impl PageScriptHost {
                 false,
                 None,
             )?;
-            self.promote_pending_service_worker_child_client(handle);
             self.register_or_update_service_worker_child_client(handle);
             self.complete_pending_service_worker_child_client_navigation(handle);
             return Some(ChildDocumentCommitResult::from_install(install));
@@ -195,7 +194,6 @@ impl PageScriptHost {
             self.clear_child_browsing_context_current_document(handle);
             ChildDocumentCommitResult::ready(None)
         };
-        self.promote_pending_service_worker_child_client(handle);
         self.register_or_update_service_worker_child_client(handle);
         self.complete_pending_service_worker_child_client_navigation(handle);
         Some(result)
