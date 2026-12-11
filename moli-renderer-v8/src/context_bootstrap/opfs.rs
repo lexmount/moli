@@ -269,7 +269,7 @@ fn dispatch_opfs_task<'s, T, Operation, Wrap>(
         reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
         return;
     };
-    let operation = bucket_opfs_operation(&service, store, locator.clone(), operation);
+    let operation = bucket_opfs_operation(store, locator.clone(), operation);
     let Some(registered) = register_storage_promise(
         scope,
         resolver,
@@ -303,45 +303,24 @@ fn dispatch_opfs_task<'s, T, Operation, Wrap>(
     }
 }
 
-fn authorize_opfs_bucket(
-    service: &StorageService,
-    store: &SharedStorageBucketStore,
-    locator: &StorageBucketLocator,
-) -> OpfsResult<()> {
-    if service.opfs_bucket_is_active(locator) {
-        return Ok(());
-    }
-    store.initialize().map_err(|_| OpfsError::InvalidState)?;
-    if store.lock().activate_opfs_bucket(locator) {
-        Ok(())
-    } else {
-        Err(OpfsError::NotFound(
-            "The storage bucket that owns this handle no longer exists.".to_owned(),
-        ))
-    }
-}
-
 fn bucket_opfs_operation<T>(
-    service: &SharedStorageService,
     store: SharedStorageBucketStore,
     locator: StorageBucketLocator,
     operation: impl FnOnce(&Opfs) -> OpfsResult<T> + Send + 'static,
 ) -> impl FnOnce(&Opfs) -> OpfsResult<T> + Send + 'static {
-    let service = service.clone();
     move |opfs| {
-        authorize_opfs_bucket(&service, &store, &locator)?;
+        store.authorize_opfs_bucket(&locator)?;
         operation(opfs)
     }
 }
 
 fn bucket_opfs_quota_operation<T>(
-    service: &SharedStorageService,
     store: SharedStorageBucketStore,
     locator: StorageBucketLocator,
     operation: impl FnOnce(&Opfs, u64) -> OpfsResult<T> + Send + 'static,
 ) -> impl FnOnce(&Opfs) -> OpfsResult<T> + Send + 'static {
     let quota_locator = locator.clone();
-    bucket_opfs_operation(service, store.clone(), locator, move |opfs| {
+    bucket_opfs_operation(store.clone(), locator, move |opfs| {
         let owner = moli_storage_service::storage_bucket_quota_owner(&store, &quota_locator)
             .ok_or(OpfsError::InvalidState)?;
         let max_usage = owner
@@ -374,7 +353,7 @@ fn with_opfs_quota_mutation<T: Send + 'static>(
     operation: impl FnOnce(&Opfs, u64) -> OpfsResult<T> + Send + 'static,
 ) -> OpfsResult<T> {
     let store = current_storage_bucket_store(scope).ok_or(OpfsError::InvalidState)?;
-    let operation = bucket_opfs_quota_operation(service, store, locator.clone(), operation);
+    let operation = bucket_opfs_quota_operation(store, locator.clone(), operation);
     wait_for_opfs(|finish| service.dispatch_opfs_quota_commit(locator.clone(), operation, finish))
         .map_err(|_| OpfsError::InvalidState)?
 }
@@ -397,7 +376,7 @@ fn dispatch_opfs_quota_mutation_task<'s, T, Operation, Wrap>(
         reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
         return;
     };
-    let operation = bucket_opfs_quota_operation(&service, store, locator.clone(), operation);
+    let operation = bucket_opfs_quota_operation(store, locator.clone(), operation);
     let requires_owner = writable_cleanup.is_some();
     let Some(registered) = register_storage_promise(
         scope,
@@ -1565,7 +1544,7 @@ fn file_system_handle_move_callback<'s>(
         reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
         return;
     };
-    let operation = bucket_opfs_quota_operation(&service, store, locator.clone(), operation);
+    let operation = bucket_opfs_quota_operation(store, locator.clone(), operation);
     let pending = PendingStorageTask {
         locator: locator.clone(),
         handle_access: handle_access.clone(),
@@ -1946,7 +1925,7 @@ fn file_system_directory_iterator_next_callback<'s>(
         reject_directory_iterator_load(scope, &registry, iterator_id, exception);
         return;
     };
-    let operation = bucket_opfs_operation(&service, store, locator.clone(), move |opfs| {
+    let operation = bucket_opfs_operation(store, locator.clone(), move |opfs| {
         opfs.read_directory(&key, &directory)
     });
     let pending = PendingStorageTask {
