@@ -19,15 +19,18 @@ use std::{
 use parley::{
     BreakReason, InlineBox, InlineBoxBidi, InlineBoxKind, Layout, PositionedLayoutItem, TextStyle,
 };
-use taffy::{MaybeResolve as _, Point, Size};
+use taffy::{CoreStyle, MaybeResolve as _, Point, ResolveOrZero, Size};
 
 use crate::text_normalization::{TextCharacter, TextTransformState, classify_text_character};
 
 use crate::{
-    LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutWorld, PaintColor, PaintRect,
+    LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutFragmentBoxModel, LayoutPoint, LayoutRect,
+    LayoutWorld, PaintColor, PaintRect,
+    overflow::{inset_rect, outset_rect},
     style::{
         InlineDirection, InlineTextTransform, InlineUnicodeBidi, InlineVerticalAlign,
-        InlineWhiteSpaceCollapse, LayoutInlineAlignment,
+        InlineWhiteSpaceCollapse, LayoutInlineAlignment, ResolvedLayoutStyle,
+        resolve_stylo_calc_value,
     },
     stylo_to_parley::TextBrush,
     text::{DocumentLayoutServices, InlineFontMetrics},
@@ -821,6 +824,68 @@ pub(crate) struct InlineBoxFragment {
     pub(crate) rect: PaintRect,
     pub(crate) has_start_edge: bool,
     pub(crate) has_end_edge: bool,
+}
+
+impl InlineBoxFragment {
+    pub(crate) fn box_model(
+        &self,
+        style: &ResolvedLayoutStyle,
+        content_origin: LayoutPoint,
+        containing_width: Option<f32>,
+    ) -> LayoutFragmentBoxModel {
+        let numeric = style.numeric();
+        let padding = numeric
+            .padding()
+            .resolve_or_zero(containing_width, resolve_stylo_calc_value);
+        let border = numeric
+            .border()
+            .resolve_or_zero(containing_width, resolve_stylo_calc_value);
+        let margin = numeric
+            .margin()
+            .resolve_or_zero(containing_width, resolve_stylo_calc_value);
+        let (has_left, has_right) = if style.direction() == InlineDirection::Ltr {
+            (self.has_start_edge, self.has_end_edge)
+        } else {
+            (self.has_end_edge, self.has_start_edge)
+        };
+        let left_margin = if has_left { margin.left.max(0.0) } else { 0.0 };
+        let right_margin = if has_right {
+            margin.right.max(0.0)
+        } else {
+            0.0
+        };
+        let border_box = LayoutRect::new(
+            content_origin.x + self.rect.x + left_margin,
+            content_origin.y + self.rect.y - padding.top - border.top,
+            (self.rect.width - left_margin - right_margin).max(0.0),
+            self.rect.height + padding.top + padding.bottom + border.top + border.bottom,
+        );
+        let padding_box = inset_rect(
+            border_box,
+            border.top,
+            if has_right { border.right } else { 0.0 },
+            border.bottom,
+            if has_left { border.left } else { 0.0 },
+        );
+        LayoutFragmentBoxModel {
+            content: inset_rect(
+                padding_box,
+                padding.top,
+                if has_right { padding.right } else { 0.0 },
+                padding.bottom,
+                if has_left { padding.left } else { 0.0 },
+            ),
+            padding: padding_box,
+            border: border_box,
+            margin: outset_rect(
+                border_box,
+                margin.top,
+                right_margin,
+                margin.bottom,
+                left_margin,
+            ),
+        }
+    }
 }
 
 pub(crate) fn build_inline_fragments(
@@ -2479,7 +2544,6 @@ where
             layout_box.inline_context_owner = None;
             layout_box.inline_flattened = false;
         }
-        layout_box.inline_static_position = None;
     };
     if let Some(ids) = &scoped_boxes {
         for &id in ids {

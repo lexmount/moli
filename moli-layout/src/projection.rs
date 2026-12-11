@@ -11,7 +11,6 @@
 //! a FrozenLayoutTree and can retain the inputs for an active screen paint
 //! consumer. Clip inheritance and paint order remain separate relations.
 
-use taffy::CoreStyle;
 mod coordinates;
 mod paint_space;
 mod paint_view;
@@ -32,13 +31,12 @@ use std::{
     num::NonZeroU32,
     time::Instant,
 };
-
-use taffy::ResolveOrZero;
+use taffy::CoreStyle;
 
 use crate::layout_tree::{
     CssSizing, CssSizingBox, LayoutCoordinateSpace, LayoutScrollbarControls, PublishedSvgLayouts,
 };
-use crate::overflow::{OverflowProjection, inset_rect, offset_rect, outset_rect};
+use crate::overflow::{OverflowProjection, offset_rect};
 use crate::stacking::{PaintOrderEvent, build_paint_order};
 use crate::style::ResolvedLayoutTransform;
 use crate::{
@@ -1728,79 +1726,11 @@ where
     let owner = world.boxes.id_at(owner_index);
     let content_origin = world.inline_content_origin(owner);
     let containing_width = crate::overflow::query_content_box_size(world, owner).width;
-    let inline_box = &world.boxes[fragment.box_id];
-    let style = &inline_box.style;
-    let numeric = style.numeric();
-    let padding = numeric.padding().resolve_or_zero(
+    fragment.box_model(
+        &world.boxes[fragment.box_id].style,
+        content_origin,
         Some(containing_width),
-        crate::style::resolve_stylo_calc_value,
-    );
-    let border = numeric.border().resolve_or_zero(
-        Some(containing_width),
-        crate::style::resolve_stylo_calc_value,
-    );
-    let margin = numeric.margin().resolve_or_zero(
-        Some(containing_width),
-        crate::style::resolve_stylo_calc_value,
-    );
-    let ltr = style.direction() == crate::style::InlineDirection::Ltr;
-    let has_left_edge = if ltr {
-        fragment.has_start_edge
-    } else {
-        fragment.has_end_edge
-    };
-    let has_right_edge = if ltr {
-        fragment.has_end_edge
-    } else {
-        fragment.has_start_edge
-    };
-    let left_margin = if has_left_edge {
-        margin.left.max(0.0)
-    } else {
-        0.0
-    };
-    let right_margin = if has_right_edge {
-        margin.right.max(0.0)
-    } else {
-        0.0
-    };
-    let left_padding = if has_left_edge { padding.left } else { 0.0 };
-    let right_padding = if has_right_edge { padding.right } else { 0.0 };
-    let left_border = if has_left_edge { border.left } else { 0.0 };
-    let right_border = if has_right_edge { border.right } else { 0.0 };
-    let border_box = LayoutRect::new(
-        content_origin.x + fragment.rect.x + left_margin,
-        content_origin.y + fragment.rect.y - padding.top - border.top,
-        (fragment.rect.width - left_margin - right_margin).max(0.0),
-        fragment.rect.height + padding.top + padding.bottom + border.top + border.bottom,
-    );
-    let padding_box = inset_rect(
-        border_box,
-        border.top,
-        right_border,
-        border.bottom,
-        left_border,
-    );
-    let content_box = inset_rect(
-        padding_box,
-        padding.top,
-        right_padding,
-        padding.bottom,
-        left_padding,
-    );
-    let margin_box = outset_rect(
-        border_box,
-        margin.top,
-        right_margin,
-        margin.bottom,
-        left_margin,
-    );
-    LayoutFragmentBoxModel {
-        content: content_box,
-        padding: padding_box,
-        border: border_box,
-        margin: margin_box,
-    }
+    )
 }
 
 #[cfg(test)]

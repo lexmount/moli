@@ -39,6 +39,7 @@ fn input() -> LayoutInput {
             width: Some(240.0),
             height: None,
         },
+        percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
         parent_writing_mode: WritingMode::HorizontalTb,
         available_space: Size {
             width: AvailableSpace::Definite(60.0),

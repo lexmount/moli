@@ -8,32 +8,26 @@ use std::{
 use parley::{AlignmentOptions, PositionedLayoutItem, YieldData};
 use style::Atom;
 use taffy::{
-    AbsoluteAxis, AlignContent, AlignContentKeyword, AlignmentSafety, AutoSizeBehavior,
-    AvailableSpace, BlockContext, BlockFormattingContext, BlockItemStyle, BoxSizing, CacheTree,
-    Clear, CoreStyle, DetailedGridInfo, Dimension, Display, FlexDirection, FlexboxContainerStyle,
-    FloatDirection, Layout, LayoutBlockContainer, LayoutFlexboxContainer, LayoutGridContainer,
-    LayoutInput, LayoutOutput, LayoutPartialTree, LeafLayoutContext, Line, MaybeMath, MaybeResolve,
-    NodeId, Point, ResolveOrZero, RoundTree, RunMode, Size, SizingMode, SizingPurpose, Style,
-    TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
-    compute_flexbox_layout, compute_grid_layout, compute_hidden_layout,
-    compute_leaf_layout_with_context, compute_leaf_layout_with_definiteness, compute_root_layout,
-    round_layout_with_scale_factor,
+    AlignContent, AlignContentKeyword, AlignmentSafety, AutoSizeBehavior, AvailableSpace,
+    BlockContext, BlockFormattingContext, BlockItemStyle, BoxSizing, CacheTree, Clear, CoreStyle,
+    DetailedGridInfo, Dimension, Display, FloatDirection, Layout, LayoutBlockContainer,
+    LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
+    LeafLayoutContext, Line, MaybeMath, MaybeResolve, NodeId, Point, ResolveOrZero, RoundTree,
+    RunMode, Size, SizingMode, SizingPurpose, Style, TraversePartialTree, TraverseTree,
+    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
+    compute_hidden_layout, compute_leaf_layout_with_context, compute_leaf_layout_with_definiteness,
+    compute_root_layout, round_layout_with_scale_factor,
 };
 
 use crate::{
     LAYOUT_SUBPIXELS_PER_CSS_PIXEL, LayoutBoxId, LayoutBoxKind, LayoutCapabilityDiagnostic,
-    LayoutError, LayoutWorld, PaintRect, PaintViewport,
+    LayoutError, LayoutWorld, PaintViewport,
     inline::{
         InlineContentWidthsMemo, InlineEdgeContribution, InlineFormattingContext, InlineFragments,
         InlineLinePlacement, InlineMeasurementInputs, InlineNumericInputs, InlineObjectRole,
         break_inline_lines, build_inline_fragments, build_inline_line_placements,
         measure_inline_lines, position_inline_edges, relative_atomic_inset_offset,
         reset_inline_layout_for_probe,
-    },
-    positioned::{
-        FlexCrossAxisStaticContext, HorizontalStaticEdge, PhysicalStaticPosition,
-        VerticalStaticEdge, flex_main_axis_static_edge, physical_static_position_from_logical,
-        resolve_absolute_axis_margins,
     },
     replaced::{AvailableSpaceMargins, ReplacedContext, measure_replaced},
     style::{InlineDirection, LayoutStyleView, resolve_stylo_calc_value},
@@ -43,6 +37,7 @@ use crate::{
 
 mod listbox;
 mod measurement;
+mod oof;
 mod quirks;
 pub(crate) mod relayout_scope;
 use measurement::FullMeasurementTree;
@@ -53,10 +48,12 @@ pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
 pub(crate) struct NumericTree {
     box_count: usize,
     separate_fixed_viewport: bool,
-    positioned_static_sources: Arc<[PositionedStaticSource]>,
+    static_sources: Arc<HashMap<LayoutBoxId, PositionedStaticSource>>,
     static_position_dependents: HashSet<LayoutBoxId>,
     static_placeholder_count: usize,
-    table_static_sources: HashMap<LayoutBoxId, usize>,
+    adapter_oof_owners: HashSet<LayoutBoxId>,
+    inline_oof_producers: HashSet<LayoutBoxId>,
+    inline_containing_blocks: HashSet<LayoutBoxId>,
     table_roots: Vec<LayoutBoxId>,
     has_frames: bool,
     pub(crate) overflow: Option<Box<crate::overflow::OverflowProjection>>,
@@ -69,11 +66,11 @@ impl NumericTree {
     }
 
     pub(crate) fn positioned_static_placeholders(&self) -> impl Iterator<Item = LayoutBoxId> + '_ {
-        self.positioned_static_sources
-            .iter()
+        self.static_sources
+            .values()
             .filter_map(|source| match *source {
                 PositionedStaticSource::BlockPlaceholder { placeholder, .. } => Some(placeholder),
-                PositionedStaticSource::FlexContainer { .. } => None,
+                _ => None,
             })
     }
 
@@ -170,6 +167,10 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     reuse_numeric_layout: bool,
 ) {
+    if !reuse_numeric_layout {
+        world.inline_static_positions.clear();
+        world.inline_containing_areas.clear();
+    }
     world.grid_layout_outputs.clear();
     world.native_grid_details.clear();
     if !reuse_numeric_layout {
@@ -194,7 +195,6 @@ fn reset_box_geometry<N>(
     if !preserve_final {
         layout_box.final_layout = Layout::with_order(0);
     }
-    layout_box.inline_static_position = None;
 }
 
 /// Discard the first solve's numeric results while keeping its prepared inputs,
@@ -216,55 +216,43 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     separate_fixed_viewport: bool,
 ) -> Result<NumericTree, LayoutError> {
+    let mut has_frames = false;
     for layout_box in world.boxes.values_mut() {
         layout_box.layout_parent = None;
         layout_box.layout_children.clear();
         layout_box.positioned_containing_block = None;
+        has_frames |= layout_box
+            .element_semantics()
+            .is_some_and(|item| item.replaced == Some(crate::LayoutReplacedKind::Frame));
     }
     world.viewport_layout.children.clear();
     world.fixed_viewport_layout = None;
-    let (positioned_static_sources, table_roots) =
-        prepare_layout_tree(world, separate_fixed_viewport);
-    let table_static_sources = positioned_static_sources
-        .iter()
-        .enumerate()
-        .filter_map(|(index, source)| {
-            let (child, _) = source.child_and_container();
-            world.boxes[child]
-                .positioned_containing_block
-                .filter(|&id| is_table_root(world.boxes[id].kind))
-                .map(|_| (child, index))
-        })
-        .collect();
-    validate_numeric_depth(world)?;
-    let mut static_position_dependents = HashSet::new();
-    let mut static_placeholder_count = 0;
-    for source in &positioned_static_sources {
-        match *source {
-            PositionedStaticSource::BlockPlaceholder { container, .. } => {
-                static_position_dependents.insert(container);
-                static_placeholder_count += 1;
-            }
-            PositionedStaticSource::FlexContainer { child, container } => {
-                static_position_dependents.extend([child, container]);
-            }
+    let mut tree = NumericTree {
+        box_count: 0,
+        separate_fixed_viewport,
+        static_sources: Arc::default(),
+        static_position_dependents: HashSet::new(),
+        static_placeholder_count: 0,
+        adapter_oof_owners: HashSet::new(),
+        inline_oof_producers: HashSet::new(),
+        inline_containing_blocks: HashSet::new(),
+        table_roots: Vec::new(),
+        has_frames,
+        overflow: None,
+        overflow_dirty: HashSet::new(),
+    };
+    prepare_layout_tree(world, &mut tree);
+    for (&child, &source) in tree.static_sources.iter() {
+        tree.static_position_dependents.insert(source.container());
+        if matches!(source, PositionedStaticSource::BlockPlaceholder { .. }) {
+            tree.static_placeholder_count += 1;
+        } else {
+            tree.static_position_dependents.insert(child);
         }
     }
-    Ok(NumericTree {
-        box_count: world.boxes.len(),
-        separate_fixed_viewport,
-        positioned_static_sources: positioned_static_sources.into(),
-        static_position_dependents,
-        static_placeholder_count,
-        table_static_sources,
-        table_roots,
-        has_frames: world.boxes.values().any(|item| {
-            item.element_semantics()
-                .is_some_and(|element| element.replaced == Some(crate::LayoutReplacedKind::Frame))
-        }),
-        overflow: None,
-        overflow_dirty: std::collections::HashSet::new(),
-    })
+    validate_numeric_depth(world)?;
+    tree.box_count = world.boxes.len();
+    Ok(tree)
 }
 
 fn validate_numeric_depth<N: Copy + Debug + Eq + Hash>(
@@ -319,7 +307,7 @@ pub(crate) fn compute_full_numeric_layout<N: Copy + Debug + Eq + Hash>(
     prepared: &PreparedWorldLayout,
 ) {
     compute_numeric_layout(world, viewport);
-    finish_numeric_layout(world, viewport, prepared);
+    finish_numeric_layout(world, prepared);
 }
 
 fn compute_numeric_layout<N: Copy + Debug + Eq + Hash>(
@@ -356,12 +344,8 @@ fn compute_numeric_layout<N: Copy + Debug + Eq + Hash>(
 
 fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
-    viewport: PaintViewport,
     prepared: &PreparedWorldLayout,
 ) {
-    physicalize_vertical_block_flow(world);
-    finish_positioned_static_layout(world, viewport);
-    finish_inline_positioned_layout(world, viewport, None);
     finish_form_control_contents(world);
     finish_outside_list_markers(world, &prepared.outside_list_markers);
     let root = world.viewport_taffy_node();
@@ -379,47 +363,44 @@ fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(
     }
 }
 
-/// Converts Taffy's horizontal block anchors into the physical edges used by
-/// a vertical writing mode.
-///
-/// Taffy's block algorithm produces physical sizes, margins and relative
-/// insets, but it still chooses the x anchor from CSS `direction`: left for LTR and
-/// right for RTL. In a vertical formatting context, direction controls the
-/// vertical inline axis instead; block-start is always left for `vertical-lr`
-/// and right for `vertical-rl`. RTL also anchors the inline axis at the bottom.
-///
-/// Apply this adapter immediately after numeric layout so positioned, sticky,
-/// scroll-overflow, CSSOM and paint all observe the same real box coordinates.
-/// The preserved delta carries any physical relative inset through unchanged.
-fn physicalize_vertical_block_flow<N>(world: &mut LayoutWorld<N>)
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let mut adjusted_locations = Vec::new();
-
-    for (parent, parent_box) in world.boxes.keyed() {
+impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
+    /// Resolve physical block-flow positions before they are used as OOF anchors.
+    fn physicalize_vertical_block_children(
+        &mut self,
+        parent: LayoutBoxId,
+        inputs: LayoutInput,
+        size: Size<f32>,
+    ) {
+        let parent_box = &self.boxes[parent];
         let Some(block_start_is_right) = parent_box.style.vertical_block_start_is_right() else {
-            continue;
+            return;
         };
-        if !original_parent_uses_block_layout(world, parent) {
-            continue;
+        if !original_parent_uses_block_layout(self, parent) {
+            return;
         }
-
-        let parent_layout = parent_box.unrounded_layout;
-        let content_left = parent_layout.border.left + parent_layout.padding.left;
-        let content_right =
-            parent_layout.size.width - parent_layout.border.right - parent_layout.padding.right;
-        let content_top = parent_layout.border.top + parent_layout.padding.top;
-        let content_bottom =
-            parent_layout.size.height - parent_layout.border.bottom - parent_layout.padding.bottom;
+        let style = parent_box.style.numeric();
+        let basis = inputs
+            .constraint_space(parent_box.style.writing_mode())
+            .margin_padding_percentage_basis();
+        let insets = style
+            .padding()
+            .resolve_or_zero(basis, resolve_stylo_calc_value)
+            + style
+                .border()
+                .resolve_or_zero(basis, resolve_stylo_calc_value);
+        let content_left = insets.left;
+        let content_right = size.width - insets.right;
+        let content_top = insets.top;
+        let content_bottom = size.height - insets.bottom;
+        let mut adjusted_locations = Vec::new();
         let direction = parent_box.style.direction();
         let taffy_anchored_right = parent_box.style.numeric().direction() == taffy::Direction::Rtl;
 
         for &child in &parent_box.layout_children {
-            let child_box = &world.boxes[child];
+            let child_box = &self.boxes[child];
             if child_box.style.is_absolute_positioned()
                 || child_box.style.is_fixed_positioned()
-                || box_is_effectively_floated(world, child)
+                || box_is_effectively_floated(self, child)
             {
                 continue;
             }
@@ -469,10 +450,11 @@ where
                 },
             ));
         }
-    }
-
-    for (child, location) in adjusted_locations {
-        world.boxes[child].unrounded_layout.location = location;
+        for (child, location) in adjusted_locations {
+            let mut layout = self.boxes[child].unrounded_layout;
+            layout.location = location;
+            self.set_unrounded_layout(child.to_taffy(), &layout);
+        }
     }
 }
 
@@ -481,20 +463,17 @@ fn round_layout_to_css_subpixels(tree: &mut impl RoundTree, root: NodeId) {
     round_layout_with_scale_factor(tree, root, LAYOUT_SUBPIXELS_PER_CSS_PIXEL);
 }
 
-fn prepare_layout_tree<N>(
-    world: &mut LayoutWorld<N>,
-    separate_fixed_viewport: bool,
-) -> (Vec<PositionedStaticSource>, Vec<LayoutBoxId>)
+fn prepare_layout_tree<N>(world: &mut LayoutWorld<N>, tree: &mut NumericTree)
 where
     N: Copy + Debug + Eq + Hash,
 {
-    let mut positioned_static_sources = Vec::new();
-    let mut tables = Vec::new();
     let mut table_children = Vec::new();
+    let static_sources =
+        Arc::get_mut(&mut tree.static_sources).expect("preparing a new numeric tree");
     let root = world.root;
     world.viewport_layout.children.push(root);
     if is_table_root(world.boxes[root].kind) {
-        tables.push(root);
+        tree.table_roots.push(root);
     }
 
     let mut stack = world.boxes[root]
@@ -510,7 +489,7 @@ where
             .parent
             .expect("every non-root layout box has a box-tree parent");
         if is_table_root(layout_box.kind) {
-            tables.push(id);
+            tree.table_roots.push(id);
         }
         // Table groups, rows and columns have already been normalized in
         // the box tree. The parent was visited first, so a structural part's
@@ -563,8 +542,27 @@ where
         } else {
             Some(original_parent)
         };
+        if is_positioned {
+            if let Some(owner) = inline_owner
+                && world.boxes[id].style.has_auto_inset_axis()
+            {
+                tree.inline_oof_producers.insert(owner);
+            }
+            if let Some(owner) = layout_parent
+                && (world.boxes[owner].inline_formatting_context
+                    || is_table_root(world.boxes[owner].kind))
+            {
+                tree.adapter_oof_owners.insert(owner);
+            }
+            if let Some(cb) = positioned_containing_block
+                && world.boxes[cb].inline_flattened
+            {
+                tree.inline_containing_blocks.insert(cb);
+            }
+        }
+        let parent_kind = world.boxes[original_parent].kind;
         let needs_static_position = is_positioned
-            && layout_parent != Some(original_parent)
+            && (layout_parent != Some(original_parent) || is_table_root(parent_kind))
             && world.boxes[id].style.has_auto_inset_axis()
             && inline_owner.is_none();
         if needs_static_position {
@@ -573,10 +571,30 @@ where
                 .display()
                 .is_flex_container()
             {
-                positioned_static_sources.push(PositionedStaticSource::FlexContainer {
-                    child: id,
-                    container: original_parent,
-                });
+                static_sources.insert(
+                    id,
+                    PositionedStaticSource::FlexContainer {
+                        container: original_parent,
+                    },
+                );
+            } else if world.boxes[original_parent]
+                .style
+                .display()
+                .is_grid_container()
+            {
+                static_sources.insert(
+                    id,
+                    PositionedStaticSource::GridContainer {
+                        container: original_parent,
+                    },
+                );
+            } else if is_table_root(parent_kind) || is_table_structural(parent_kind) {
+                static_sources.insert(
+                    id,
+                    PositionedStaticSource::TablePart {
+                        container: original_parent,
+                    },
+                );
             } else if original_parent_uses_block_layout(world, original_parent) {
                 let placeholder_style = world.boxes[id].style.positioned_static_placeholder();
                 let mut placeholder = LayoutWorld::new_box(
@@ -602,11 +620,13 @@ where
                         .layout_children
                         .push(placeholder);
                 }
-                positioned_static_sources.push(PositionedStaticSource::BlockPlaceholder {
-                    child: id,
-                    placeholder,
-                    container: original_parent,
-                });
+                static_sources.insert(
+                    id,
+                    PositionedStaticSource::BlockPlaceholder {
+                        placeholder,
+                        container: original_parent,
+                    },
+                );
             } else {
                 push_layout_diagnostic(
                     world,
@@ -634,7 +654,7 @@ where
                     continue;
                 }
                 world.boxes[parent].layout_children.push(id);
-            } else if is_fixed && separate_fixed_viewport {
+            } else if is_fixed && tree.separate_fixed_viewport {
                 world
                     .fixed_viewport_layout
                     .get_or_insert_with(Default::default)
@@ -662,7 +682,6 @@ where
     for (table, child) in table_children {
         world.boxes[table].layout_children.push(child);
     }
-    (positioned_static_sources, tables)
 }
 
 /// Compares the roles used by numeric tree preparation for an in-place
@@ -789,6 +808,7 @@ where
                 width: Some(parent_width),
                 height: None,
             },
+            percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
             parent_writing_mode,
             available_space: Size {
                 width: AvailableSpace::MaxContent,
@@ -881,6 +901,7 @@ where
                 width: Some(label_width),
                 height: None,
             },
+            percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
             parent_writing_mode,
             available_space: Size {
                 width: AvailableSpace::Definite(label_width),
@@ -952,754 +973,31 @@ where
 }
 
 #[derive(Clone, Copy, Debug)]
-struct PositionedContainingArea {
-    origin: Point<f32>,
-    size: Size<f32>,
-    direction: taffy::Direction,
-    writing_mode: taffy::WritingMode,
-    requires_inline_layout: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct StaticPositionInputs {
-    area_origin: Point<f32>,
-    position: PhysicalStaticPosition,
-    parent_origin: Point<f32>,
-}
-
-#[derive(Clone, Copy, Debug)]
 enum PositionedStaticSource {
     /// A block formatting context computes the hypothetical position through
     /// a zero-sized out-of-flow probe in the original formatting parent.
     BlockPlaceholder {
-        child: LayoutBoxId,
         placeholder: LayoutBoxId,
         container: LayoutBoxId,
     },
-    /// Flex alignment contributes a static-position point and edge pair even
+    /// Flex contributes a static alignment area even
     /// when the flex container is not the child's absolute containing block.
-    FlexContainer {
-        child: LayoutBoxId,
-        container: LayoutBoxId,
-    },
+    FlexContainer { container: LayoutBoxId },
+    /// A grid's content edges establish the static alignment area of a hoisted child.
+    GridContainer { container: LayoutBoxId },
+    /// A positioned child of a table structural part uses that part's flow start.
+    TablePart { container: LayoutBoxId },
 }
 
 impl PositionedStaticSource {
-    fn child_and_container(self) -> (LayoutBoxId, LayoutBoxId) {
+    fn container(self) -> LayoutBoxId {
         match self {
-            Self::BlockPlaceholder {
-                child, container, ..
-            }
-            | Self::FlexContainer { child, container } => (child, container),
+            Self::BlockPlaceholder { container, .. }
+            | Self::FlexContainer { container }
+            | Self::GridContainer { container }
+            | Self::TablePart { container } => container,
         }
     }
-
-    fn position<N: Copy + Debug + Eq + Hash>(
-        self,
-        world: &LayoutWorld<N>,
-        container_origin: Point<f32>,
-        child_margin_box: Option<Size<f32>>,
-    ) -> PhysicalStaticPosition {
-        match self {
-            Self::BlockPlaceholder {
-                placeholder,
-                container,
-                ..
-            } => block_static_position(world, placeholder, container, container_origin),
-            Self::FlexContainer { child, container } => {
-                flex_static_position(world, child, container, container_origin, child_margin_box)
-            }
-        }
-    }
-}
-
-/// Resolves static-position contributions after the normal-flow formatting
-/// parents have their final numeric geometry. The real positioned box remains
-/// attached to its CSS containing block throughout numeric layout.
-fn finish_positioned_static_layout<N>(world: &mut LayoutWorld<N>, viewport: PaintViewport)
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let source_count = world
-        .numeric_tree
-        .as_ref()
-        .expect("prepared numeric tree")
-        .positioned_static_sources
-        .len();
-    for index in 0..source_count {
-        let source = world
-            .numeric_tree
-            .as_ref()
-            .expect("prepared numeric tree")
-            .positioned_static_sources[index];
-        let (child, container) = source.child_and_container();
-        let child_box = &world.boxes[child];
-        if let Some(table) = child_box.positioned_containing_block
-            && is_table_root(world.boxes[table].kind)
-            && table_flow_origin(world, table, container).is_some()
-        {
-            continue;
-        }
-        let child_layout = child_box.unrounded_layout;
-        let static_global = source.position(
-            world,
-            unrounded_global_origin(world, container),
-            Some(child_layout.size + child_layout.margin.sum_axes()),
-        );
-        let area = positioned_containing_area(world, child, viewport);
-        let inputs = StaticPositionInputs {
-            area_origin: area.origin,
-            position: static_global.relative_to(area.origin),
-            parent_origin: world.boxes[child]
-                .layout_parent
-                .map_or(Point::ZERO, |parent| unrounded_global_origin(world, parent)),
-        };
-        if matches!(source, PositionedStaticSource::BlockPlaceholder { .. })
-            && let Some(boundaries) = &mut world.relayout_boundaries
-        {
-            boundaries.observe_static_position(child, inputs);
-        }
-        apply_static_position(world, child, inputs);
-    }
-}
-
-fn block_static_position<N>(
-    world: &LayoutWorld<N>,
-    placeholder: LayoutBoxId,
-    container: LayoutBoxId,
-    container_origin: Point<f32>,
-) -> PhysicalStaticPosition
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let placeholder_layout = world.boxes[placeholder].unrounded_layout;
-    let is_rtl = world.boxes[container].style.numeric().direction() == taffy::Direction::Rtl;
-    let (x, horizontal_edge) = if is_rtl {
-        (
-            placeholder_layout.location.x
-                + placeholder_layout.size.width
-                + placeholder_layout.margin.right,
-            HorizontalStaticEdge::Right,
-        )
-    } else {
-        (
-            placeholder_layout.location.x - placeholder_layout.margin.left,
-            HorizontalStaticEdge::Left,
-        )
-    };
-    PhysicalStaticPosition::new(
-        Point {
-            x: container_origin.x + x,
-            y: container_origin.y + placeholder_layout.location.y - placeholder_layout.margin.top,
-        },
-        horizontal_edge,
-        VerticalStaticEdge::Top,
-    )
-}
-
-/// A table can resolve a descendant's static position once its cells and
-/// captions are placed. Use only in-flow anchors with physical coordinates.
-fn table_flow_origin<N>(
-    world: &LayoutWorld<N>,
-    table: LayoutBoxId,
-    mut id: LayoutBoxId,
-) -> Option<Point<f32>>
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    if !world.boxes[table].style.uses_horizontal_writing_mode() {
-        return None;
-    }
-    let mut origin = Point::ZERO;
-    while id != table {
-        let item = &world.boxes[id];
-        if item.style.is_out_of_flow() || !item.style.uses_horizontal_writing_mode() {
-            return None;
-        }
-        origin = origin + item.unrounded_layout.location;
-        id = item.layout_parent?;
-    }
-    Some(origin)
-}
-
-pub(crate) fn table_child_static_position<N>(
-    world: &LayoutWorld<N>,
-    table: LayoutBoxId,
-    child: LayoutBoxId,
-) -> Option<PhysicalStaticPosition>
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    if let Some(position) = world.boxes[child].inline_static_position {
-        let origin = table_flow_origin(world, table, position.owner)?;
-        return Some(inline_static_position(
-            origin + position.point,
-            world.boxes[table].style.numeric().direction(),
-            position.inline_level,
-        ));
-    }
-    let tree = world.numeric_tree.as_ref()?;
-    let source = tree.positioned_static_sources[*tree.table_static_sources.get(&child)?];
-    let (_, container) = source.child_and_container();
-    let origin = table_flow_origin(world, table, container)?;
-    // The table sizes the child against the anchor from its formatting parent.
-    Some(source.position(world, origin, None))
-}
-
-fn inline_static_position(
-    point: Point<f32>,
-    direction: taffy::Direction,
-    inline_level: bool,
-) -> PhysicalStaticPosition {
-    PhysicalStaticPosition::new(
-        point,
-        if direction == taffy::Direction::Rtl && inline_level {
-            HorizontalStaticEdge::Right
-        } else {
-            HorizontalStaticEdge::Left
-        },
-        VerticalStaticEdge::Top,
-    )
-}
-
-fn flex_static_position<N>(
-    world: &LayoutWorld<N>,
-    child: LayoutBoxId,
-    container: LayoutBoxId,
-    container_origin: Point<f32>,
-    child_margin_box: Option<Size<f32>>,
-) -> PhysicalStaticPosition
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let container_box = &world.boxes[container];
-    let child_box = &world.boxes[child];
-    let container_layout = container_box.unrounded_layout;
-    let content_origin = Point {
-        x: container_origin.x + container_layout.border.left + container_layout.padding.left,
-        y: container_origin.y + container_layout.border.top + container_layout.padding.top,
-    };
-    let content_size = Size {
-        width: (container_layout.size.width
-            - container_layout.border.left
-            - container_layout.border.right
-            - container_layout.padding.left
-            - container_layout.padding.right)
-            .max(0.0),
-        height: (container_layout.size.height
-            - container_layout.border.top
-            - container_layout.border.bottom
-            - container_layout.padding.top
-            - container_layout.padding.bottom)
-            .max(0.0),
-    };
-    let flex_direction = container_box.style.numeric().flex_direction();
-    let is_column = matches!(
-        flex_direction,
-        FlexDirection::Column | FlexDirection::ColumnReverse
-    );
-    let is_reverse = matches!(
-        flex_direction,
-        FlexDirection::RowReverse | FlexDirection::ColumnReverse
-    );
-    let container_writing_mode = container_box.style.writing_mode();
-    let physical_cross_axis = if is_column {
-        container_writing_mode.inline_axis()
-    } else {
-        container_writing_mode.block_axis()
-    };
-    let cross_overflows = child_margin_box.is_some_and(|margin_box| {
-        margin_box.get_abs(physical_cross_axis) > content_size.get_abs(physical_cross_axis)
-    });
-    let main_edge = flex_main_axis_static_edge(
-        Some(container_box.style.numeric().justify_content()),
-        is_reverse,
-    );
-    let cross_edge = FlexCrossAxisStaticContext {
-        align_self: child_box.style.numeric().align_self(),
-        align_items: Some(container_box.style.numeric().align_items()),
-        flex_wrap: container_box.style.numeric().flex_wrap(),
-        child_writing_mode: child_box.style.writing_mode(),
-        child_direction: child_box.style.numeric().direction(),
-        container_writing_mode,
-        container_direction: container_box.style.numeric().direction(),
-        physical_axis: physical_cross_axis,
-        overflows: cross_overflows,
-    }
-    .resolve();
-    let (inline_edge, block_edge) = if is_column {
-        (cross_edge, main_edge)
-    } else {
-        (main_edge, cross_edge)
-    };
-    physical_static_position_from_logical(
-        content_origin,
-        content_size,
-        container_writing_mode,
-        container_box.style.numeric().direction(),
-        inline_edge,
-        block_edge,
-    )
-}
-
-/// Completes positioned descendants whose hypothetical position came from an
-/// IFC. Taffy can size ordinary absolute children itself, but an IFC is a leaf
-/// in the numeric tree and a flattened positioned inline is not a numeric node
-/// at all. Parley's zero-sized out-of-flow placeholder is therefore the sole
-/// owner of the static position for these cases.
-fn finish_inline_positioned_layout<N>(
-    world: &mut LayoutWorld<N>,
-    viewport: PaintViewport,
-    scope: Option<LayoutBoxId>,
-) where
-    N: Copy + Debug + Eq + Hash,
-{
-    let mut pending = Vec::new();
-    if let Some(scope) = scope {
-        // A scoped pass retains the root's accepted placement.
-        pending.extend(world.boxes[scope].children.iter().rev().copied());
-    } else if world
-        .boxes
-        .values()
-        .any(|layout_box| layout_box.inline_static_position.is_some())
-    {
-        pending.push(world.root);
-    }
-    // Placing an out-of-flow parent may establish the static positions of
-    // its descendants. Visit each parent before checking its children.
-    while let Some(child) = pending.pop() {
-        let layout_box = &world.boxes[child];
-        pending.extend(layout_box.children.iter().rev().copied());
-        let Some(static_position) = layout_box.inline_static_position else {
-            continue;
-        };
-        let area = positioned_containing_area(world, child, viewport);
-        let owner_origin = unrounded_global_origin(world, static_position.owner);
-        let static_global = Point {
-            x: owner_origin.x + static_position.point.x,
-            y: owner_origin.y + static_position.point.y,
-        };
-        let static_in_area = Point {
-            x: static_global.x - area.origin.x,
-            y: static_global.y - area.origin.y,
-        };
-        let numeric_parent_origin = world.boxes[child]
-            .layout_parent
-            .map(|parent| unrounded_global_origin(world, parent))
-            .unwrap_or(Point::ZERO);
-
-        if area.requires_inline_layout {
-            layout_inline_absolute_child(
-                world,
-                child,
-                area,
-                static_in_area,
-                static_position.inline_level,
-                numeric_parent_origin,
-            );
-        } else {
-            apply_static_position(
-                world,
-                child,
-                StaticPositionInputs {
-                    area_origin: area.origin,
-                    position: inline_static_position(
-                        static_in_area,
-                        area.direction,
-                        static_position.inline_level,
-                    ),
-                    parent_origin: numeric_parent_origin,
-                },
-            );
-        }
-    }
-}
-
-fn positioned_containing_area<N>(
-    world: &LayoutWorld<N>,
-    child: LayoutBoxId,
-    viewport: PaintViewport,
-) -> PositionedContainingArea
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let Some(containing_block) = world.boxes[child].positioned_containing_block else {
-        let (width, height) = if world.boxes[child].style.is_fixed_positioned() {
-            viewport.frame_size()
-        } else {
-            (viewport.css_width, viewport.css_height)
-        };
-        return PositionedContainingArea {
-            origin: Point::ZERO,
-            size: Size {
-                width: width as f32,
-                height: height as f32,
-            },
-            direction: world.boxes[world.root].style.numeric().direction(),
-            writing_mode: world.boxes[world.root].style.writing_mode(),
-            requires_inline_layout: false,
-        };
-    };
-    let containing_box = &world.boxes[containing_block];
-    if containing_box.inline_flattened
-        && let Some(owner) = containing_box.inline_context_owner
-        && let Some(rect) = inline_box_containing_rect(world, owner, containing_block)
-    {
-        let owner_box = &world.boxes[owner];
-        let owner_layout = owner_box.unrounded_layout;
-        let owner_origin = unrounded_global_origin(world, owner);
-        return PositionedContainingArea {
-            origin: Point {
-                x: owner_origin.x + owner_layout.border.left + owner_layout.padding.left + rect.x,
-                y: owner_origin.y + owner_layout.border.top + owner_layout.padding.top + rect.y,
-            },
-            size: Size {
-                width: rect.width,
-                height: rect.height,
-            },
-            direction: containing_box.style.numeric().direction(),
-            writing_mode: containing_box.style.writing_mode(),
-            requires_inline_layout: true,
-        };
-    }
-
-    let layout = containing_box.unrounded_layout;
-    let origin = unrounded_global_origin(world, containing_block);
-    let padding_box_size = Size {
-        width: (layout.size.width - layout.border.left - layout.border.right).max(0.0),
-        height: (layout.size.height - layout.border.top - layout.border.bottom).max(0.0),
-    };
-    PositionedContainingArea {
-        origin: Point {
-            x: origin.x + layout.border.left,
-            y: origin.y + layout.border.top,
-        },
-        size: padding_box_size,
-        direction: containing_box.style.numeric().direction(),
-        writing_mode: containing_box.style.writing_mode(),
-        requires_inline_layout: containing_box.inline_formatting_context,
-    }
-}
-
-fn inline_box_containing_rect<N>(
-    world: &LayoutWorld<N>,
-    owner: LayoutBoxId,
-    containing_block: LayoutBoxId,
-) -> Option<PaintRect>
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let context = world.boxes[owner].inline_layout.as_ref()?;
-    context
-        .fragments
-        .boxes
-        .iter()
-        .filter(|fragment| fragment.box_id == containing_block)
-        .map(|fragment| fragment.rect)
-        .reduce(union_paint_rect)
-}
-
-fn union_paint_rect(left: PaintRect, right: PaintRect) -> PaintRect {
-    let min_x = left.x.min(right.x);
-    let min_y = left.y.min(right.y);
-    let max_x = (left.x + left.width).max(right.x + right.width);
-    let max_y = (left.y + left.height).max(right.y + right.height);
-    PaintRect::new(
-        min_x,
-        min_y,
-        (max_x - min_x).max(0.0),
-        (max_y - min_y).max(0.0),
-    )
-}
-
-fn unrounded_global_origin<N>(world: &LayoutWorld<N>, id: LayoutBoxId) -> Point<f32>
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let mut origin = Point::ZERO;
-    let mut current = Some(id);
-    while let Some(box_id) = current {
-        let layout_box = &world.boxes[box_id];
-        origin.x += layout_box.unrounded_layout.location.x;
-        origin.y += layout_box.unrounded_layout.location.y;
-        current = layout_box.layout_parent;
-    }
-    origin
-}
-
-fn apply_static_position<N>(
-    world: &mut LayoutWorld<N>,
-    child: LayoutBoxId,
-    inputs: StaticPositionInputs,
-) where
-    N: Copy + Debug + Eq + Hash,
-{
-    let inset = world.boxes[child].style.numeric().inset();
-    let both_horizontal_insets_auto = inset.left.is_auto() && inset.right.is_auto();
-    let both_vertical_insets_auto = inset.top.is_auto() && inset.bottom.is_auto();
-    if !both_horizontal_insets_auto && !both_vertical_insets_auto {
-        return;
-    }
-    let layout = &mut world.boxes[child].unrounded_layout;
-    let origin = inputs
-        .position
-        .margin_box_origin(layout.size, layout.margin);
-    if both_horizontal_insets_auto {
-        layout.location.x = inputs.area_origin.x + origin.x - inputs.parent_origin.x;
-    }
-    if both_vertical_insets_auto {
-        layout.location.y = inputs.area_origin.y + origin.y - inputs.parent_origin.y;
-    }
-}
-
-fn layout_inline_absolute_child<N>(
-    world: &mut LayoutWorld<N>,
-    child: LayoutBoxId,
-    area: PositionedContainingArea,
-    static_position: Point<f32>,
-    inline_level: bool,
-    numeric_parent_origin: Point<f32>,
-) where
-    N: Copy + Debug + Eq + Hash,
-{
-    let child_writing_mode = world.boxes[child].style.writing_mode();
-    let style = world.boxes[child].style.numeric();
-    if style.display() == Display::None || !style.position().is_out_of_flow() {
-        return;
-    }
-
-    let area_width = area.size.width;
-    let area_height = area.size.height;
-    let percentage_basis = area.writing_mode.to_logical(area.size).inline_size;
-    let aspect_ratio = style.aspect_ratio();
-    let margin = style
-        .margin()
-        .map(|value| value.maybe_resolve(percentage_basis, resolve_stylo_calc_value));
-    let padding = style
-        .padding()
-        .resolve_or_zero(Some(percentage_basis), resolve_stylo_calc_value);
-    let border = style
-        .border()
-        .resolve_or_zero(Some(percentage_basis), resolve_stylo_calc_value);
-    let padding_border_sum = (padding + border).sum_axes();
-    let box_sizing_adjustment = if style.box_sizing() == BoxSizing::ContentBox {
-        padding_border_sum
-    } else {
-        Size::ZERO
-    };
-    let inset = style.inset();
-    let left = inset
-        .left
-        .maybe_resolve(area_width, resolve_stylo_calc_value);
-    let right = inset
-        .right
-        .maybe_resolve(area_width, resolve_stylo_calc_value);
-    let top = inset
-        .top
-        .maybe_resolve(area_height, resolve_stylo_calc_value);
-    let bottom = inset
-        .bottom
-        .maybe_resolve(area_height, resolve_stylo_calc_value);
-    let block_auto_behavior = match child_writing_mode.block_axis() {
-        AbsoluteAxis::Horizontal if left.is_some() && right.is_some() => {
-            AutoSizeBehavior::StretchExplicit
-        }
-        AbsoluteAxis::Vertical if top.is_some() && bottom.is_some() => {
-            AutoSizeBehavior::StretchExplicit
-        }
-        _ => AutoSizeBehavior::FitContent,
-    };
-    let style_size = style
-        .size()
-        .maybe_resolve(area.size, resolve_stylo_calc_value)
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
-    let min_size = style
-        .min_size()
-        .maybe_resolve(area.size, resolve_stylo_calc_value)
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment)
-        .or(padding_border_sum.map(Some))
-        .maybe_max(padding_border_sum);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(area.size, resolve_stylo_calc_value)
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
-    let mut known_dimensions = style_size.maybe_clamp(min_size, max_size);
-
-    if let (None, Some(left), Some(right)) = (known_dimensions.width, left, right) {
-        known_dimensions.width = Some(
-            (area_width.maybe_sub(margin.left).maybe_sub(margin.right) - left - right).max(0.0),
-        );
-        known_dimensions = known_dimensions
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_clamp(min_size, max_size);
-    }
-    if let (None, Some(top), Some(bottom)) = (known_dimensions.height, top, bottom) {
-        known_dimensions.height = Some(
-            (area_height.maybe_sub(margin.top).maybe_sub(margin.bottom) - top - bottom).max(0.0),
-        );
-        known_dimensions = known_dimensions
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_clamp(min_size, max_size);
-    }
-
-    let available_space = Size {
-        width: AvailableSpace::Definite(area_width.maybe_clamp(min_size.width, max_size.width)),
-        height: AvailableSpace::Definite(area_height.maybe_clamp(min_size.height, max_size.height)),
-    };
-    if known_dimensions.width.is_none() {
-        // CSS 2.2 §10.3.7 resolves an auto-width absolute box with at least
-        // one auto horizontal inset as fit-content. Taffy's block/flex paths
-        // already implement this contract, but an IFC's Parley placeholder
-        // requires Moli to perform the same sizing at this custom seam.
-        let non_auto_margin_width = margin.left.unwrap_or(0.0) + margin.right.unwrap_or(0.0);
-        let available_width = match (left, right) {
-            (Some(left), None) => area_width - left,
-            (None, Some(right)) => area_width - right,
-            (None, None) if area.direction == taffy::Direction::Rtl && inline_level => {
-                static_position.x
-            }
-            (None, None) => area_width - static_position.x,
-            (Some(_), Some(_)) => unreachable!("both insets already resolve auto width"),
-        } - non_auto_margin_width;
-        known_dimensions.width = Some(world.measure_fit_content_width(
-            child,
-            LayoutInput {
-                known_dimensions,
-                known_dimensions_are_definite: Size {
-                    width: true,
-                    height: true,
-                },
-                parent_size: area.size.map(Some),
-                parent_writing_mode: area.writing_mode,
-                available_space,
-                sizing_mode: SizingMode::ContentSize,
-                sizing_purpose: SizingPurpose::IntrinsicContribution,
-                run_mode: RunMode::ComputeSize,
-                axis: taffy::RequestedAxis::Horizontal,
-                block_auto_behavior,
-                vertical_margins_are_collapsible: Line::FALSE,
-            },
-            available_width,
-        ));
-        known_dimensions = known_dimensions
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_clamp(min_size, max_size);
-    }
-    let measured_size = world
-        .compute_child_layout(
-            child.to_taffy(),
-            LayoutInput {
-                known_dimensions,
-                known_dimensions_are_definite: Size {
-                    width: true,
-                    height: true,
-                },
-                parent_size: area.size.map(Some),
-                parent_writing_mode: area.writing_mode,
-                available_space,
-                sizing_mode: SizingMode::ContentSize,
-                sizing_purpose: SizingPurpose::Layout,
-                run_mode: RunMode::ComputeSize,
-                axis: taffy::RequestedAxis::Both,
-                block_auto_behavior,
-                vertical_margins_are_collapsible: Line::FALSE,
-            },
-        )
-        .size;
-    let final_size = known_dimensions
-        .unwrap_or(measured_size)
-        .maybe_clamp(min_size, max_size);
-    let output = world.compute_child_layout(
-        child.to_taffy(),
-        LayoutInput {
-            known_dimensions: final_size.map(Some),
-            known_dimensions_are_definite: (final_size.map(Some))
-                .zip_map(known_dimensions, |known, definite| {
-                    known.is_none() || definite.is_some()
-                }),
-            parent_size: area.size.map(Some),
-            parent_writing_mode: area.writing_mode,
-            available_space,
-            sizing_mode: SizingMode::ContentSize,
-            sizing_purpose: SizingPurpose::Layout,
-            run_mode: RunMode::PerformLayout,
-            axis: taffy::RequestedAxis::Both,
-            block_auto_behavior,
-            vertical_margins_are_collapsible: Line::FALSE,
-        },
-    );
-
-    let horizontal_margin = resolve_absolute_axis_margins(
-        Line {
-            start: margin.left,
-            end: margin.right,
-        },
-        Line {
-            start: left,
-            end: right,
-        },
-        area_width,
-        final_size.width,
-        false,
-        area.direction != taffy::Direction::Rtl,
-    );
-    let vertical_margin = resolve_absolute_axis_margins(
-        Line {
-            start: margin.top,
-            end: margin.bottom,
-        },
-        Line {
-            start: top,
-            end: bottom,
-        },
-        area_height,
-        final_size.height,
-        true,
-        true,
-    );
-    let resolved_margin = taffy::Rect {
-        left: horizontal_margin.start,
-        right: horizontal_margin.end,
-        top: vertical_margin.start,
-        bottom: vertical_margin.end,
-    };
-    let x = match (left, right) {
-        (Some(left), Some(right)) => {
-            if area.direction == taffy::Direction::Rtl {
-                area_width - final_size.width - right - resolved_margin.right
-            } else {
-                left + resolved_margin.left
-            }
-        }
-        (Some(left), None) => left + resolved_margin.left,
-        (None, Some(right)) => area_width - final_size.width - right - resolved_margin.right,
-        (None, None) if area.direction == taffy::Direction::Rtl && inline_level => {
-            static_position.x - final_size.width - resolved_margin.right
-        }
-        (None, None) => static_position.x + resolved_margin.left,
-    };
-    let y = top
-        .map(|top| top + resolved_margin.top)
-        .or_else(|| {
-            bottom.map(|bottom| area_height - final_size.height - bottom - resolved_margin.bottom)
-        })
-        .unwrap_or(static_position.y + resolved_margin.top);
-    world.boxes[child].unrounded_layout = Layout {
-        order: 0,
-        size: final_size,
-        scrollable_overflow_rect: output.scrollable_overflow_rect,
-        scrollbar_size: Size::ZERO,
-        location: Point {
-            x: area.origin.x + x - numeric_parent_origin.x,
-            y: area.origin.y + y - numeric_parent_origin.y,
-        },
-        padding,
-        border,
-        margin: resolved_margin,
-    };
 }
 
 pub struct ChildIter<'a>(std::slice::Iter<'a, LayoutBoxId>);
@@ -1879,13 +1177,16 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             // an auto-width float stretch across its margins again. Only the
             // resolved border-box width crosses this seam.
             known_dimensions: resolved_width_inputs.inputs.known_dimensions,
+            known_dimensions_are_definite: resolved_width_inputs
+                .inputs
+                .known_dimensions_are_definite,
             ..inputs
         };
         if self.is_viewport_taffy_node(node_id) {
             return compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
                 let mut output = compute_block_layout(world, node_id, inputs, None);
                 if inputs.run_mode == RunMode::PerformLayout {
-                    world.layout_out_of_flow_children(node_id, &mut output);
+                    world.complete_oof_layout(node_id, inputs, &mut output);
                 }
                 output
             });
@@ -1999,23 +1300,12 @@ where
         self.get_core_container_style(child_node_id)
     }
 
-    fn get_block_percentage_resolution_height(
-        &self,
-        node_id: NodeId,
-        height: Option<f32>,
-    ) -> Option<f32> {
-        match self.table_cell_percentage_height {
-            Some((cell, false)) if cell.to_taffy() == node_id => None,
-            _ => height,
-        }
-    }
-
     fn get_inherited_block_percentage_resolution_height(
         &self,
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> Option<f32> {
-        self.quirks_percentage_height_for_children(node_id, inputs)
+        self.inherited_percentage_height_for_children(node_id, inputs)
     }
 
     fn block_alignment_includes_floats(&self, node_id: NodeId) -> bool {
@@ -2257,21 +1547,14 @@ where
         {
             self.uncached_layout_calls += 1;
         }
+        let accepting_layout =
+            inputs.run_mode == RunMode::PerformLayout && measured_sizes.is_none();
         let mut output =
             self.compute_child_layout_for_box(node_id, inputs, block_context, measured_sizes);
-        if inputs.run_mode == RunMode::PerformLayout {
-            self.layout_out_of_flow_children(node_id, &mut output);
+        if accepting_layout {
+            self.complete_oof_layout(node_id, inputs, &mut output);
         }
         output
-    }
-
-    fn layout_out_of_flow_children(&mut self, node: NodeId, output: &mut LayoutOutput) {
-        if node == self.viewport_taffy_node() {
-            relayout_scope::observe_positioning(self, None, output);
-        } else if !self.is_viewport_taffy_node(node) {
-            relayout_scope::observe_positioning(self, Some(LayoutBoxId::from_taffy(node)), output);
-        }
-        taffy::compute_oof_layout(self, node, output);
     }
 
     fn compute_child_layout_for_box(
@@ -2505,11 +1788,9 @@ where
         let resolved_aspect_ratio = self.boxes[id].resolved_aspect_ratio();
         let is_floated = box_is_effectively_floated(self, id);
         let alignment = self.boxes[id].style.text_align();
-        let final_layout_requested = inputs.run_mode == RunMode::PerformLayout;
+        let final_layout_requested =
+            inputs.run_mode == RunMode::PerformLayout && measured_sizes.is_none();
         let numeric_inputs = (self.inline_numeric_reuse.is_some()
-            && self
-                .table_cell_percentage_height
-                .is_none_or(|(cell, _)| cell != id)
             && !self.boxes[id].kind.is_internal_table_box()
             && !is_floated
             && !block_context
@@ -2616,7 +1897,7 @@ where
             &style,
             context,
             resolve_stylo_calc_value,
-            |known_dimensions, available_space| {
+            |known_dimensions, available_space, definite_content_size| {
                 // Taffy's known dimensions describe the border box, while
                 // this callback measures Parley's content box. For fixed axes,
                 // use the content space already resolved by the leaf adapter
@@ -2632,6 +1913,7 @@ where
                     inputs,
                     known_dimensions,
                     available_space,
+                    definite_content_size,
                     alignment,
                     &inline_context,
                     text_layout,
@@ -2690,7 +1972,12 @@ where
             if measurement.has_non_phantom_line {
                 output.margins_can_collapse_through = false;
             }
-            if inputs.run_mode == RunMode::PerformLayout {
+            output = output.with_block_constraint_dependency(
+                self.quirks_mode == style::context::QuirksMode::Quirks
+                    && !definite_size.height
+                    && !inline_context.objects.is_empty(),
+            );
+            if final_layout_requested {
                 // Intrinsic and flex/grid probes need only the numeric IFC
                 // result. Materialize CSSOM/paint fragments once, after the
                 // accepted layout has received its final block alignment.
@@ -2703,14 +1990,21 @@ where
                 }
                 let fragments =
                     build_inline_fragments(&inline_context, text_layout, line_placements);
+                let content_offset = Point {
+                    x: padding.left + border.left,
+                    y: padding.top + border.top,
+                };
+                self.record_inline_containing_areas(
+                    id,
+                    &fragments,
+                    content_offset,
+                    containing_block_size.width,
+                );
                 self.position_inline_objects(
                     &inline_context,
                     text_layout,
                     &measurement,
-                    Point {
-                        x: padding.left + border.left,
-                        y: padding.top + border.top,
-                    },
+                    content_offset,
                     containing_block_size,
                     self.boxes[id].style.direction(),
                 );
@@ -2758,6 +2052,7 @@ where
         inputs: LayoutInput,
         known_dimensions: Size<Option<f32>>,
         available_space: Size<AvailableSpace>,
+        definite_content_size: Size<Option<f32>>,
         alignment: parley::Alignment,
         context: &InlineFormattingContext,
         layout: &mut parley::Layout<crate::stylo_to_parley::TextBrush>,
@@ -2786,25 +2081,14 @@ where
             },
             parent_size: available_space.into_options(),
             parent_writing_mode,
+            percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
             available_space,
             block_auto_behavior: AutoSizeBehavior::FitContent,
             vertical_margins_are_collapsible: Line::FALSE,
         };
-        if self.boxes[owner].kind == LayoutBoxKind::AnonymousBlock {
-            // Skip the anonymous wrapper when resolving percentage heights.
-            // Its parent supplies the containing block's content-box height.
-            child_inputs.parent_size.height = inputs.parent_size.height;
-        } else if self.table_cell_percentage_height == Some((owner, false))
-            || (inputs.known_dimensions.height.is_some()
-                && !inputs.known_dimensions_are_definite.height)
-        {
-            child_inputs.parent_size.height = None;
-        } else {
-            child_inputs.parent_size.height = child_inputs
-                .parent_size
-                .height
-                .or_else(|| self.quirks_percentage_height_for_children(owner.to_taffy(), inputs));
-        }
+        child_inputs.parent_size.height = definite_content_size
+            .height
+            .or_else(|| self.inherited_percentage_height_for_children(owner.to_taffy(), inputs));
         // A float's max-content contribution is measured independently from
         // the finite line slot it will eventually occupy. Final fit-content
         // layout still uses the IFC owner's content width; it must not use
@@ -3399,6 +2683,34 @@ where
         containing_block_size: Size<Option<f32>>,
         container_direction: InlineDirection,
     ) {
+        let flow_start_x = if container_direction == InlineDirection::Rtl {
+            containing_block_size.width.unwrap_or_default()
+        } else {
+            0.0
+        };
+        // Even an empty or clamped paragraph has a static flow start. A
+        // positioned line fragment below supplies the more specific anchor.
+        if self
+            .numeric_tree
+            .as_ref()
+            .is_some_and(|tree| tree.inline_oof_producers.contains(&context.root_style))
+        {
+            for object in context.objects.iter().filter(|object| {
+                object.role == InlineObjectRole::OutOfFlow
+                    && self.boxes[object.box_id].style.has_auto_inset_axis()
+            }) {
+                self.inline_static_positions.insert(
+                    object.box_id,
+                    InlineStaticPosition {
+                        owner: context.root_style,
+                        point: Point {
+                            x: content_offset.x + flow_start_x,
+                            y: content_offset.y,
+                        },
+                    },
+                );
+            }
+        }
         for floated in &measurement.floats {
             self.set_inline_child_layout(
                 floated.child,
@@ -3428,6 +2740,9 @@ where
                     .unwrap_or_default();
                 if object.role == InlineObjectRole::OutOfFlow {
                     let style = &self.boxes[object.box_id].style;
+                    if !style.has_auto_inset_axis() {
+                        continue;
+                    }
                     let inline_level = style.hypothetical_display_is_inline_level();
                     let block_offset = if style.numeric().inset().top.is_auto()
                         && style.numeric().inset().bottom.is_auto()
@@ -3452,16 +2767,21 @@ where
                     } else {
                         positioned.y + vertical_offset
                     };
-                    self.boxes[object.box_id].inline_static_position = Some(InlineStaticPosition {
-                        owner: self.boxes[object.box_id]
-                            .inline_context_owner
-                            .unwrap_or_else(|| panic!("out-of-flow IFC object lost its owner")),
-                        point: Point {
-                            x: content_offset.x + if inline_level { positioned.x } else { 0.0 },
-                            y: content_offset.y + block_offset,
+                    self.inline_static_positions.insert(
+                        object.box_id,
+                        InlineStaticPosition {
+                            owner: context.root_style,
+                            point: Point {
+                                x: content_offset.x
+                                    + if inline_level {
+                                        positioned.x
+                                    } else {
+                                        flow_start_x
+                                    },
+                                y: content_offset.y + block_offset,
+                            },
                         },
-                        inline_level,
-                    });
+                    );
                     continue;
                 }
                 if object.role == InlineObjectRole::Float {
@@ -3753,6 +3073,16 @@ impl<N: Copy + Debug + Eq + Hash> taffy::LayoutContainingBlock for LayoutWorld<N
             .get(&LayoutBoxId::from_taffy(node))
             .unwrap_or(&taffy::DetailedLayoutInfo::None)
     }
+    fn resolve_oof_input(
+        &self,
+        owner: NodeId,
+        candidate: taffy::OofCandidate,
+        containing_block: taffy::OofContainingBlock,
+        pending: &[taffy::OofCandidate],
+    ) -> Result<taffy::OofLayoutInput, NodeId> {
+        self.resolve_positioned_input(owner, candidate, containing_block, pending)
+    }
+
     fn get_containing_block_claims(&self, _: NodeId) -> taffy::ContainingBlockClaims {
         // prepare_layout_tree has already attached every positioned box to
         // its CSS containing block. Internal static-position probes retain
@@ -3964,6 +3294,7 @@ mod tests {
                 width: Some(240.0),
                 height: None,
             },
+            percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
             parent_writing_mode: WritingMode::HorizontalTb,
             available_space: Size {
                 width: AvailableSpace::Definite(60.0),
@@ -4161,6 +3492,7 @@ mod tests {
                 width: Some(100.0),
                 height: None,
             },
+            percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
             parent_writing_mode: WritingMode::HorizontalTb,
             available_space: Size {
                 width: AvailableSpace::Definite(100.0),

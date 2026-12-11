@@ -140,15 +140,6 @@ impl<N: Copy + Debug + Eq + Hash> LayoutBlockContainer for FullMeasurementTree<'
         self.world.get_block_child_style(node_id)
     }
 
-    fn get_block_percentage_resolution_height(
-        &self,
-        node_id: NodeId,
-        height: Option<f32>,
-    ) -> Option<f32> {
-        self.world
-            .get_block_percentage_resolution_height(node_id, height)
-    }
-
     fn get_inherited_block_percentage_resolution_height(
         &self,
         node_id: NodeId,

@@ -13,11 +13,10 @@ use std::{fmt::Debug, hash::Hash, sync::Arc};
 
 use style::Atom;
 use taffy::{
-    AbsoluteAxis, AutoSizeBehavior, AvailableSpace, AxisStaticEdge, AxisStaticPosition, CacheTree,
-    CoreStyle, DetailedGridInfo, Dimension, Display, FlexboxContainerStyle, FlexboxItemStyle,
-    GridAutoFlow, GridContainerStyle, IntrinsicSizeResult, Layout, LayoutGridContainer,
-    LayoutInput, LayoutOutput, LayoutPartialTree, Line, LogicalSize, MaybeResolve, NodeId,
-    OofCandidate, Point, Rect, RequestedAxis, ResolveOrZero, RunMode, Size, SizingMode,
+    AutoSizeBehavior, AvailableSpace, CacheTree, CoreStyle, DetailedGridInfo, Dimension, Display,
+    FlexboxContainerStyle, FlexboxItemStyle, GridAutoFlow, GridContainerStyle, IntrinsicSizeResult,
+    Layout, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, Line, LogicalSize,
+    MaybeResolve, NodeId, Point, Rect, RequestedAxis, ResolveOrZero, RunMode, Size, SizingMode,
     SizingPurpose, Style, TraversePartialTree, TraverseTree, WritingMode, compute_grid_layout,
     style_helpers,
 };
@@ -25,7 +24,7 @@ use taffy::{
 use crate::{
     LayoutBoxId, LayoutBoxKind, LayoutWorld,
     style::{LayoutInlineAlignment, LayoutStyleView, NumericStyle, resolve_stylo_calc_value},
-    taffy_tree::{MeasuredSizes, table_child_static_position},
+    taffy_tree::MeasuredSizes,
 };
 
 mod block;
@@ -366,56 +365,7 @@ where
             .bottom
             .min(output.size.height);
     }
-    if inputs.run_mode == RunMode::PerformLayout {
-        record_table_positioned_children(world, root, &mut output);
-    }
     output
-}
-
-fn record_table_positioned_children<N>(
-    world: &mut LayoutWorld<N>,
-    root: LayoutBoxId,
-    output: &mut LayoutOutput,
-) where
-    N: Copy + Debug + Eq + Hash,
-{
-    let Some(area) = output.oof_positioning_area else {
-        return;
-    };
-    let wrapper = &world.boxes[root];
-    let direction = wrapper.style.numeric().direction();
-    let writing_mode = wrapper.style.writing_mode();
-    let static_start = |axis, offset| {
-        if writing_mode.is_axis_flow_reversed(axis, direction) {
-            AxisStaticPosition::from_edge(offset + area.size.get_abs(axis), AxisStaticEdge::End)
-        } else {
-            AxisStaticPosition::from_edge(offset, AxisStaticEdge::Start)
-        }
-    };
-    let default_position = Point {
-        x: static_start(AbsoluteAxis::Horizontal, area.offset.x),
-        y: static_start(AbsoluteAxis::Vertical, area.offset.y),
-    };
-    for order in 0..wrapper.layout_children.len() {
-        let child = world.boxes[root].layout_children[order];
-        let child_box = &world.boxes[child];
-        if child_box.positioned_containing_block == Some(root) {
-            let position = child_box.style.numeric().position();
-            let static_position =
-                if let Some(position) = table_child_static_position(world, root, child) {
-                    world.boxes[child].inline_static_position = None;
-                    position.to_taffy()
-                } else {
-                    default_position
-                };
-            output.oof_candidates.push(OofCandidate {
-                node: child.to_taffy(),
-                order: order as u32,
-                position,
-                static_position,
-            });
-        }
-    }
 }
 
 fn build_table_context<N>(
@@ -619,6 +569,7 @@ impl TableContext {
                         height: true,
                     },
                     parent_size: Size::NONE,
+                    percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
                     parent_writing_mode: self.writing_mode,
                     available_space: self.writing_mode.to_physical(LogicalSize {
                         inline_size: AvailableSpace::MinContent,
@@ -986,6 +937,7 @@ where
             height: true,
         },
         parent_size: Size::NONE,
+        percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
         parent_writing_mode: table_writing_mode,
         available_space,
         sizing_mode: SizingMode::ContentSize,
@@ -1067,6 +1019,7 @@ where
                 width: Some(width),
                 height: None,
             },
+            percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
             parent_writing_mode,
             available_space: Size {
                 width: AvailableSpace::Definite(width),
@@ -1601,6 +1554,7 @@ mod tests {
                 width: Some(200.0),
                 height: None,
             },
+            percentage_resolution_context: taffy::PercentageResolutionContext::Ordinary,
             parent_writing_mode: WritingMode::HorizontalTb,
             available_space: Size {
                 width: AvailableSpace::Definite(200.0),

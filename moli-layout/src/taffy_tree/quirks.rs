@@ -1,44 +1,40 @@
 use std::{fmt::Debug, hash::Hash};
 
 use style::context::QuirksMode;
-use taffy::{CoreStyle, LayoutInput, LayoutPartialTree, NodeId, ResolveOrZero};
+use taffy::{
+    CoreStyle, LayoutInput, LayoutPartialTree, NodeId, PercentageResolutionContext, ResolveOrZero,
+};
 
 use crate::{
     LayoutBoxId, LayoutBoxKind, LayoutDisplay, LayoutWorld, style::resolve_stylo_calc_value,
 };
 
 impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
-    pub(super) fn quirks_percentage_height_for_children(
+    pub(super) fn inherited_percentage_height_for_children(
         &self,
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> Option<f32> {
-        if self.quirks_mode != QuirksMode::Quirks
-            || !inputs.parent_writing_mode.is_horizontal()
-            || self.is_viewport_taffy_node(node_id)
-        {
+        if !inputs.parent_writing_mode.is_horizontal() || self.is_viewport_taffy_node(node_id) {
             return None;
         }
         let parent_height = inputs.parent_size.height?;
         let id = LayoutBoxId::from_taffy(node_id);
         let layout_box = &self.boxes[id];
+        if layout_box.kind == LayoutBoxKind::AnonymousBlock {
+            // Transparent formatting wrappers keep the parent's percentage basis.
+            return Some(parent_height);
+        }
+        if self.quirks_mode != QuirksMode::Quirks
+            || inputs.percentage_resolution_context == PercentageResolutionContext::TableCellChild
+        {
+            return None;
+        }
         let style = self.get_core_container_style(node_id);
-        // A cell's in-flow block children keep the table-cell constraint.
-        // Atomic inline and float layout carry the cell's percentage basis
-        // into their own formatting contexts.
-        let is_table_cell_block_child = layout_box.inline_context_owner.is_none()
-            && !layout_box.style.is_floated()
-            && layout_box.parent.is_some_and(|parent| {
-                matches!(
-                    self.boxes[parent].kind,
-                    LayoutBoxKind::TableCell | LayoutBoxKind::AnonymousTableCell
-                )
-            });
         if !layout_box.style.uses_horizontal_writing_mode()
             || !style.size().height.is_auto()
             || style.position().is_out_of_flow()
             || layout_box.is_replaced()
-            || is_table_cell_block_child
             || !matches!(
                 layout_box.style.display(),
                 LayoutDisplay::Block

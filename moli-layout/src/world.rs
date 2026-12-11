@@ -214,13 +214,12 @@ pub enum LayoutCapabilityDiagnostic {
 /// Hypothetical position contributed by an out-of-flow placeholder in one IFC.
 ///
 /// Coordinates are relative to the formatting-context owner's border box.
-/// The record exists only for the current layout pass and is consumed before
-/// Taffy's rounding traversal.
+/// Retained layout keeps the accepted position independently of paint data so
+/// another candidate can use it when the IFC's final layout hits its cache.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct InlineStaticPosition {
     pub(crate) owner: LayoutBoxId,
     pub(crate) point: Point<f32>,
-    pub(crate) inline_level: bool,
 }
 
 impl LayoutCapabilityDiagnostic {
@@ -272,8 +271,6 @@ pub struct LayoutBox<N> {
     /// is contained by a flattened inline box. `layout_parent` remains a real
     /// numeric-tree node; this field retains the semantic containing block.
     pub(crate) positioned_containing_block: Option<LayoutBoxId>,
-    /// Static position emitted by the shared IFC's out-of-flow placeholder.
-    pub(crate) inline_static_position: Option<InlineStaticPosition>,
     pub(crate) style: ResolvedLayoutStyle,
     pub(crate) text: Option<Arc<str>>,
     pub(crate) text_selection: Option<crate::LayoutTextSelection>,
@@ -599,6 +596,9 @@ where
     pub(crate) viewport_scroll_policy: ViewportScrollPolicy,
     pub(crate) viewport_layout: ViewportLayoutState,
     pub(crate) numeric_tree: Option<crate::taffy_tree::NumericTree>,
+    /// Accepted geometry produced by IFCs for out-of-flow consumers.
+    pub(crate) inline_static_positions: HashMap<LayoutBoxId, InlineStaticPosition>,
+    pub(crate) inline_containing_areas: HashMap<LayoutBoxId, taffy::OofPositioningArea>,
     pub(crate) relayout_boundaries:
         Option<Box<crate::taffy_tree::relayout_scope::BoundarySnapshots<N>>>,
     pub(crate) fixed_viewport_layout: Option<Box<ViewportLayoutState>>,
@@ -614,8 +614,6 @@ where
         Option<HashMap<LayoutBoxId, crate::taffy_tree::CompleteMeasureCache>>,
     #[cfg(test)]
     pub(crate) uncached_layout_calls: usize,
-    /// The active table cell's used height need not be a percentage guarantee.
-    pub(crate) table_cell_percentage_height: Option<(LayoutBoxId, bool)>,
     numeric_layout_tracking: bool,
     numeric_layout_touched: Vec<LayoutBoxId>,
     numeric_layout_touched_marks: Vec<bool>,
@@ -916,6 +914,8 @@ where
             viewport_scroll_policy: ViewportScrollPolicy::default(),
             viewport_layout: ViewportLayoutState::default(),
             numeric_tree: None,
+            inline_static_positions: HashMap::new(),
+            inline_containing_areas: HashMap::new(),
             relayout_boundaries: None,
             fixed_viewport_layout: None,
             css_image_references: Vec::new(),
@@ -926,7 +926,6 @@ where
             complete_measurements: None,
             #[cfg(test)]
             uncached_layout_calls: 0,
-            table_cell_percentage_height: None,
             numeric_layout_tracking: false,
             numeric_layout_touched: Vec::new(),
             numeric_layout_touched_marks: vec![false],
@@ -1373,6 +1372,10 @@ where
         let started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
         self.numeric_tree = None;
         self.boxes.retain(|id| live.contains_key(id));
+        self.inline_static_positions
+            .retain(|id, position| live.contains_key(*id) && live.contains_key(position.owner));
+        self.inline_containing_areas
+            .retain(|id, _| live.contains_key(*id));
         assert_eq!(self.boxes.len(), live.len());
         if let Some(layouts) = self.relayout_boundaries.as_mut() {
             layouts.retain(|id| live.contains_key(id));
@@ -1741,7 +1744,6 @@ where
             layout_parent: None,
             layout_children: Vec::new(),
             positioned_containing_block: None,
-            inline_static_position: None,
             style,
             text,
             text_selection: None,
