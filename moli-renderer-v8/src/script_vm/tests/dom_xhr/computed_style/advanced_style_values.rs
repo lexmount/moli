@@ -563,6 +563,94 @@ fn computed_font_variant_serializes_from_computed_longhands() {
 }
 
 #[test]
+fn computed_custom_functions_validate_required_arguments_and_result_types() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-signature.test/",
+        r#"<!doctype html>
+        <style>
+          @function --constant(--required, --optional: 12px) { result: var(--optional); }
+          @function --typed-keyword() returns <length> { result: revert-layer; }
+          @function --untyped-keyword() { result: revert-layer; }
+          @layer lower {
+            #target { --typed: earlier; --untyped: earlier; }
+          }
+          @layer higher {
+            #target {
+              --missing: --constant();
+              --provided: --constant(1px);
+              --empty-slot: --constant(, 12px);
+              --typed: --typed-keyword();
+              --untyped: --untyped-keyword();
+            }
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"(() => {
+  const style = getComputedStyle(document.getElementById('target'));
+  return ['--missing', '--provided', '--empty-slot', '--typed', '--untyped']
+    .map(name => style.getPropertyValue(name).trim()).join('|');
+})()"#,
+        )
+        .expect("custom function arguments and result types should be validated");
+    assert_eq!(result, "|12px|12px||earlier");
+}
+
+#[test]
+fn computed_custom_functions_resolve_dependencies_in_the_callers_scope() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-arguments.test/",
+        r#"<!doctype html>
+        <style>
+          @function --read-alias() {
+            --caller-0-a: 0.8;
+            result: var(--caller-0-b);
+          }
+          @function --read-cycle() {
+            --caller-0-a: var(--caller-0-b, 0.6);
+            result: var(--caller-0-a);
+          }
+          @function --read-argument(--amount <number>: 0.7) {
+            result: var(--amount);
+          }
+          #alias {
+            --caller-0-a: 0.4;
+            --caller-0-b: var(--caller-0-a);
+            --value: --read-alias();
+          }
+          #cycle {
+            --caller-0-a: var(--caller-0-b);
+            --caller-0-b: var(--caller-0-a);
+            --value: --read-cycle();
+          }
+          #missing {
+            --value: --read-argument(var(--undefined));
+          }
+          div { opacity: var(--value); }
+        </style>
+        <div id="alias"></div>
+        <div id="cycle"></div>
+        <div id="missing"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+['alias', 'cycle', 'missing'].map(id => {
+  const style = getComputedStyle(document.getElementById(id));
+  return style.getPropertyValue('--value') + ' ' + style.opacity;
+}).join('|')
+"#,
+        )
+        .expect("custom function arguments and caller bindings should compute");
+
+    assert_eq!(result, "0.4 0.4|0.6 0.6|0.7 0.7");
+}
+
+#[test]
 fn computed_ranges_zoom_and_decoration_follow_the_same_live_cascade() {
     let mut vm = new_parsed_test_vm(
         "https://css-cascade.test/",
