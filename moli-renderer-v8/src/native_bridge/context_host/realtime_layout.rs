@@ -657,6 +657,20 @@ impl PageScriptHost {
         }
     }
 
+    #[cfg(feature = "devtools")]
+    pub(crate) fn notify_screencast_scroll_commit(&self) {
+        let Some(state) = &self.realtime_layout_state else {
+            return;
+        };
+        if !state.dirty_scroll_documents.borrow().is_empty()
+            && state.has_screen_paint_consumers()
+            && self.realtime_screen_layout_is_current()
+            && let Some(slot) = state.frame.borrow().scroll_presentation_slot()
+        {
+            state.notify_screencast_frame_ready(slot);
+        }
+    }
+
     pub(crate) fn retained_box_tree_updates(
         &self,
         document: DomHandle,
