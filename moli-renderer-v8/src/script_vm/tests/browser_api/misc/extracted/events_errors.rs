@@ -1266,3 +1266,42 @@ fn opening_a_dialog_dismisses_unrelated_auto_popovers() {
     "#).unwrap();
     assert_eq!(result, "[[true,false,true],[true,false,true]]");
 }
+
+#[test]
+fn popover_toggle_rechecks_owner_document_after_beforetoggle() {
+    let mut vm = new_storage_test_vm("https://popover-toggle-document.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const bodyFor = doc => {
+    const root = doc.documentElement || doc.appendChild(doc.createElement('html'));
+    return doc.body || root.appendChild(doc.createElement('body'));
+  };
+  const body = bodyFor(document);
+  const child = body.appendChild(document.createElement('iframe')).contentDocument;
+  const destination = bodyFor(child);
+  const outcomes = [];
+  for (const action of ['hidePopover', 'togglePopover', 'showPopover']) {
+    const popup = body.appendChild(document.createElement('div'));
+    popup.popover = 'manual';
+    if (action !== 'showPopover') popup.showPopover();
+    popup.addEventListener('beforetoggle', () => {
+      destination.appendChild(popup);
+      if (action !== 'showPopover') popup.showPopover();
+    }, {once: true});
+    let error = null;
+    try { popup[action](false); } catch (caught) { error = caught.name; }
+    outcomes.push([error, popup.ownerDocument === child, popup.matches(':popover-open')]);
+    popup.remove();
+  }
+  return JSON.stringify(outcomes);
+})()
+"#,
+        )
+        .expect("popover beforetoggle adoption should evaluate");
+    assert_eq!(
+        result,
+        r#"[["InvalidStateError",true,true],["InvalidStateError",true,true],["InvalidStateError",true,false]]"#
+    );
+}

@@ -108,12 +108,13 @@ fn set_popover_open_state(
     handle: DomHandle,
     open: bool,
     source: Option<DomHandle>,
-) -> bool {
+) -> Option<bool> {
     let runtime = unsafe { &*runtime_ptr };
     let was_open = popover_is_open(runtime, handle);
     if was_open == open {
-        return open;
+        return Some(open);
     }
+    let document = runtime.dom_host().owner_document_handle(handle);
     let old_style_state = runtime.retained_current_element_state(handle);
     let (old_state, new_state) = if open {
         (
@@ -136,17 +137,31 @@ fn set_popover_open_state(
     ) {
         let outcome = dispatch_public_event(scope, runtime_ptr, handle, event);
         if open && !outcome.allows_default() {
-            return false;
+            return Some(false);
         }
     }
+    if unsafe { &*runtime_ptr }
+        .dom_host()
+        .owner_document_handle(handle)
+        != document
+    {
+        return None;
+    }
     if open && !ensure_popover_connected(scope, unsafe { &*runtime_ptr }, handle) {
-        return false;
+        return Some(false);
     }
     if open && !is_manual_popover(unsafe { &*runtime_ptr }, handle) {
         close_open_auto_popovers(scope, runtime_ptr, handle, source);
     }
+    if unsafe { &*runtime_ptr }
+        .dom_host()
+        .owner_document_handle(handle)
+        != document
+    {
+        return None;
+    }
     if open && !ensure_popover_connected(scope, unsafe { &*runtime_ptr }, handle) {
-        return false;
+        return Some(false);
     }
     if open && !is_manual_popover(unsafe { &*runtime_ptr }, handle) {
         let runtime = unsafe { &*runtime_ptr };
@@ -180,7 +195,25 @@ fn set_popover_open_state(
             source,
         );
     }
-    open
+    Some(open)
+}
+
+fn set_requested_popover_open_state(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    open: bool,
+    source: Option<DomHandle>,
+) -> bool {
+    set_popover_open_state(scope, runtime_ptr, handle, open, source).unwrap_or_else(|| {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "Popover changed documents during its toggle.",
+        );
+        false
+    })
 }
 
 fn autofocus_popover_descendant(
@@ -436,7 +469,7 @@ pub(in crate::native_bridge) fn node_show_popover_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let _ = set_popover_open_state(scope, runtime_ptr, handle, true, source);
+    let _ = set_requested_popover_open_state(scope, runtime_ptr, handle, true, source);
     rv.set_undefined();
 }
 
@@ -462,7 +495,7 @@ pub(in crate::native_bridge) fn node_hide_popover_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let _ = set_popover_open_state(scope, runtime_ptr, handle, false, None);
+    let _ = set_requested_popover_open_state(scope, runtime_ptr, handle, false, None);
     rv.set_undefined();
 }
 
@@ -488,7 +521,7 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
         return;
     }
     let next = force.unwrap_or_else(|| !popover_is_open(unsafe { &*runtime_ptr }, handle));
-    let opened = set_popover_open_state(scope, runtime_ptr, handle, next, source);
+    let opened = set_requested_popover_open_state(scope, runtime_ptr, handle, next, source);
     rv.set_bool(opened);
 }
 
