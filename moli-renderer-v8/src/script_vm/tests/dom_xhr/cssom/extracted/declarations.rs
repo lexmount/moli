@@ -1611,7 +1611,13 @@ fn live_inline_css_text_reset_preserves_all_adapter_with_pdb_storage() {
     target.getAttribute('style')
   ].join('|');
 
-  return [afterReset, afterLonghand, afterRemoveAll].join('/');
+  style.cssText = 'width: 100px; --a: a; all: inherit; --b: b; height: inherit;';
+  const afterRedundantLonghand = [style.cssText, target.getAttribute('style')].join('|');
+
+  style.cssText = 'all: var(--token); height: var(--token); --token: 10px;';
+  const pendingLonghand = style.cssText.includes('height: var(--token);');
+
+  return [afterReset, afterLonghand, afterRemoveAll, afterRedundantLonghand, pendingLonghand].join('/');
 })()
 "#,
         )
@@ -1619,7 +1625,7 @@ fn live_inline_css_text_reset_preserves_all_adapter_with_pdb_storage() {
 
     assert_eq!(
         result,
-        "2|all,padding-left|inherit|1px|true|true/|inline|1px|all,padding-left,display|true|true/|||0||"
+        "2|all,padding-left|inherit|1px|true|true/|inline|1px|all,padding-left,display|true|true/|||0||/--a: a; all: inherit; --b: b;|--a: a; all: inherit; --b: b;/true"
     );
 }
 

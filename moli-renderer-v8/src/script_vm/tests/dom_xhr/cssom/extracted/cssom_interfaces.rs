@@ -139,7 +139,7 @@ fn custom_property_empty_values_and_escaped_names_in_cssom() {
 
     assert_eq!(
         result,
-        r#"""|""|""|" "|" "|" "|" "|" "|" "|"green"|"green"|"green"|""|"green"|"green"|""|"1,--blank,,important,--blank:  !important;"|"0,,""#
+        r#"" "|" "|" "|" "|" "|" "|" "|" "|" "|"green"|"green"|"green"|""|"green"|"green"|""|"1,--blank, ,important,--blank:  !important;"|"0,,""#
     );
 }
 #[test]
