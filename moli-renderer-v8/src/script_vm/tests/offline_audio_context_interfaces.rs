@@ -32,14 +32,14 @@ globalThis.offlineRetirementResult = 'pending';
     const parent = new OfflineAudioContext(1, 128, 48000);
     let completionEvents = 0;
     rendering.oncomplete = () => { ++completionEvents; };
-    const pending = rendering.startRendering();
+    const pending = rendering.startRendering().then(() => null, error => error.name);
     frame.remove();
     let errorName = null;
     try { await idle.startRendering(); } catch (error) { errorName = error.name; }
-    await pending;
+    const renderErrorName = await pending;
     const parentWasSuspended = parent.state === 'suspended';
     const buffer = await parent.startRendering();
-    return JSON.stringify([idle.state, rendering.state, errorName, completionEvents, parentWasSuspended, buffer.length]);
+    return JSON.stringify([idle.state, rendering.state, errorName, renderErrorName, completionEvents, parentWasSuspended, buffer.length]);
 })().then(value => { globalThis.offlineRetirementResult = value; }, error => {
     globalThis.offlineRetirementResult = String(error);
 });
@@ -49,7 +49,7 @@ globalThis.offlineRetirementResult = 'pending';
     assert_eq!(
         vm.eval_after_selected_page_tasks("offlineRetirementResult")
             .unwrap(),
-        r#"["closed","closed","InvalidStateError",0,true,128]"#,
+        r#"["closed","closed","InvalidStateError","InvalidStateError",0,true,128]"#,
     );
 }
 

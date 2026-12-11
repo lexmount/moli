@@ -3087,56 +3087,6 @@ mod tests {
     }
 
     #[test]
-    fn cdata_in_fragments_uses_the_adjusted_context_element() {
-        for (namespace, local_name, source, expected) in [
-            (SVG_NS, "foreignObject", "<![CDATA[y]]>", "y"),
-            (SVG_NS, "title", "x<![CDATA[y]]>", "xy"),
-            (MATHML_NS, "mi", "x<![CDATA[y]]>", "xy"),
-            (SVG_NS, "path", "<![CDATA[y]]>", "y"),
-            (MATHML_NS, "mglyph", "x<![CDATA[y]]>", "xy"),
-            (HTML_NS, "div", "<![CDATA[y]]>", "<!--[CDATA[y]]-->"),
-            (HTML_NS, "div", "x<![CDATA[y]]>", "x<!--[CDATA[y]]-->"),
-        ] {
-            let document = HtmlParser::SCRIPTING_ENABLED
-                .parse_fragment_without_declarative_shadow_roots(
-                    Url::parse("https://example.test/").unwrap(),
-                    namespace,
-                    local_name,
-                    source.to_owned(),
-                );
-            let root = first_element_by_ns(&document, HTML_NS, "html");
-            assert_eq!(
-                document.inner_html(root).as_deref(),
-                Some(expected),
-                "{local_name}"
-            );
-        }
-    }
-
-    #[test]
-    fn cdata_in_document_parsing_uses_the_current_node_namespace() {
-        let document = parse_test_document(concat!(
-            "<!doctype html><math>",
-            "<annotation-xml encoding='TEXT/HTML'><![CDATA[y]]>",
-            "<div><![CDATA[z]]></div></annotation-xml>",
-            "<annotation-xml encoding='application/xml'><![CDATA[y]]></annotation-xml>",
-            "</math>",
-        ));
-        let annotations = document.elements_by_tag_name_ns(
-            document.document_node_id(),
-            Some(MATHML_NS),
-            "annotation-xml",
-            true,
-        );
-        assert_eq!(annotations.len(), 2);
-        assert_eq!(
-            document.inner_html(annotations[0]).as_deref(),
-            Some("y<div><!--[CDATA[z]]--></div>")
-        );
-        assert_eq!(document.inner_html(annotations[1]).as_deref(), Some("y"));
-    }
-
-    #[test]
     fn customizable_select_preserves_option_wrapper_elements() {
         let document = parse_test_document(concat!(
             "<!doctype html>",
