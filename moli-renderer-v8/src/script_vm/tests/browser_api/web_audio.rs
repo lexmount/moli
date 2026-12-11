@@ -1025,3 +1025,45 @@ globalThis.offlinePannerResult = 'pending';
     .expect("offline spatial panning should finish");
     assert_eq!(vm.eval("offlinePannerResult").unwrap(), "true");
 }
+
+#[test]
+fn offline_audio_param_cancels_or_holds_a_running_linear_ramp() {
+    let mut vm = new_storage_test_vm("https://offline-audio-cancel.test/");
+    vm.exec(
+        r#"
+globalThis.offlineCancelResult = "pending";
+(async () => {
+    const rate = 8192;
+    const render = async (method) => {
+        const context = new OfflineAudioContext(1, 512, rate);
+        const oscillator = new OscillatorNode(context, {type: 'square', frequency: 128});
+        const gain = new GainNode(context, {gain: 0.5});
+        oscillator.connect(gain).connect(context.destination);
+        const parameter = gain.gain;
+        parameter.setValueAtTime(0.5, 0).linearRampToValueAtTime(1.5, 256 / rate);
+        parameter.setValueAtTime(4, 384 / rate);
+        if (method === 'reference') {
+            parameter.cancelScheduledValues(0).setValueAtTime(1, 0);
+        } else {
+            if (parameter[method](128 / rate) !== parameter) throw Error('parameter return');
+        }
+        oscillator.start();
+        const rendered = await context.startRendering();
+        return rendered.getChannelData(0);
+    };
+    const [reference, held, cancelled] = await Promise.all([
+        render('reference'), render('cancelAndHoldAtTime'), render('cancelScheduledValues')
+    ]);
+    const near = (a, b) => Math.abs(a - b) < 1e-5;
+    return reference.some(sample => Math.abs(sample) > 0.2) &&
+        reference.every((sample, frame) => near(cancelled[frame], sample * 0.5) &&
+            near(held[frame], sample * (0.5 + Math.min(frame, 128) / 256)));
+})().then(value => { globalThis.offlineCancelResult = value; }, error => {
+    globalThis.offlineCancelResult = String(error);
+});
+"#,
+        None,
+    )
+    .expect("offline cancellation should resolve");
+    assert_eq!(vm.eval("offlineCancelResult").unwrap(), "true");
+}

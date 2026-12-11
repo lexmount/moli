@@ -41,6 +41,10 @@ struct AudioParamPrototypeDeclaration {
     automation_rate: (),
     #[webapi(method, length = 2, callback = linear_ramp_to_value_at_time)]
     linear_ramp_to_value_at_time: (),
+    #[webapi(method, length = 1, callback = cancel_scheduled_values)]
+    cancel_scheduled_values: (),
+    #[webapi(method, length = 1, callback = cancel_and_hold_at_time)]
+    cancel_and_hold_at_time: (),
 }
 
 pub fn install<'s>(
@@ -193,6 +197,14 @@ pub(super) fn render_value<'s>(
     let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
     let k_rate = get_private_value(scope, param, AUTOMATION_RATE)
         .is_some_and(|value| value.strict_equals(v8str(scope, "k-rate").into()));
+    let events = read_events(scope, param);
+    dsp::Param::with_automation(value, events, rate, min..=max, k_rate)
+}
+
+fn read_events<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+) -> Vec<AutomationEvent> {
     let mut events = Vec::new();
     if let Some(schedule) = web_audio_array_slot(scope, param, SCHEDULE) {
         for index in 0..schedule.length() {
@@ -216,7 +228,7 @@ pub(super) fn render_value<'s>(
             });
         }
     }
-    dsp::Param::with_automation(value, events, rate, min..=max, k_rate)
+    events
 }
 
 fn automation_rate_getter<'s>(
@@ -332,6 +344,63 @@ fn linear_ramp_to_value_at_time<'s>(
     rv.set(param.into());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam")]
+struct CancelTimeArgs {
+    #[webidl(required, converter = "double")]
+    cancel_time: f64,
+}
+
+fn cancel_scheduled_values<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    if let Some(param) = cancel_events(scope, &args, false) {
+        rv.set(param.into());
+    }
+}
+
+fn cancel_and_hold_at_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    if let Some(param) = cancel_events(scope, &args, true) {
+        rv.set(param.into());
+    }
+}
+
+fn cancel_events<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    hold: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let parsed = webidl::parse_args::<CancelTimeArgs>(scope, args)?;
+    if parsed.cancel_time < 0.0 {
+        throw_range_error(scope, "AudioParam cancellation time must not be negative.");
+        return None;
+    }
+    let param = args.this();
+    let mut events = read_events(scope, param);
+    if hold {
+        dsp::cancel_and_hold(
+            intrinsic_value(scope, param) as f32,
+            &mut events,
+            parsed.cancel_time,
+        );
+    } else {
+        events.retain(|event| event.time < parsed.cancel_time);
+    }
+    let entries: Vec<_> = events
+        .into_iter()
+        .map(|event| store_event(scope, event).into())
+        .collect();
+    let schedule = v8::Array::new_with_elements(scope, &entries);
+    set_private_value(scope, param, SCHEDULE, schedule.into());
+    Some(param)
+}
+
 fn schedule_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     param: v8::Local<'s, v8::Object>,
@@ -342,12 +411,8 @@ fn schedule_event<'s>(
         set_private_value(scope, param, SCHEDULE, schedule.into());
         schedule
     });
-    let (kind, detail) = match event.kind {
-        AutomationKind::SetValue => (0, 0.0),
-        AutomationKind::LinearRamp { initial_value } => (1, initial_value),
-    };
     let mut index = schedule.length();
-    if kind == 0
+    if matches!(event.kind, AutomationKind::SetValue)
         && let Some((last_index, last)) = index.checked_sub(1).and_then(|last_index| {
             schedule
                 .get_index(scope, last_index)
@@ -360,7 +425,22 @@ fn schedule_event<'s>(
         // Adjacent steps at the same time collapse to the most recent value.
         index = last_index;
     }
-    let stored = v8::Array::new_with_elements(
+    let stored = store_event(scope, event);
+    let index = v8::Integer::new_from_unsigned(scope, index)
+        .to_string(scope)
+        .expect("native array index should stringify");
+    let _ = schedule.create_data_property(scope, index.into(), stored.into());
+}
+
+fn store_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: AutomationEvent,
+) -> v8::Local<'s, v8::Array> {
+    let (kind, detail) = match event.kind {
+        AutomationKind::SetValue => (0, 0.0),
+        AutomationKind::LinearRamp { initial_value } => (1, initial_value),
+    };
+    v8::Array::new_with_elements(
         scope,
         &[
             v8::Number::new(scope, event.time).into(),
@@ -368,11 +448,7 @@ fn schedule_event<'s>(
             v8::Integer::new(scope, kind).into(),
             v8::Number::new(scope, detail).into(),
         ],
-    );
-    let index = v8::Integer::new_from_unsigned(scope, index)
-        .to_string(scope)
-        .expect("native array index should stringify");
-    let _ = schedule.create_data_property(scope, index.into(), stored.into());
+    )
 }
 
 fn read_event_number<'s>(
