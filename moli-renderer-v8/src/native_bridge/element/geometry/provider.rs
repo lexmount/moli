@@ -230,6 +230,34 @@ pub(crate) fn observable_event_offset(
     }
 }
 
+/// Client origin of the paint layer `MouseEvent::layerX` / `layerY` are
+/// relative to: the nearest positioned or transformed ancestor of the event's
+/// target, including the target. Without one, coordinates stay root-relative.
+pub(crate) fn mouse_event_layer_origin(
+    runtime: &PageScriptHost,
+    target: Option<DomHandle>,
+) -> Result<(f64, f64), LayoutError> {
+    let dom_host = runtime.dom_host();
+    let mut handle = target.filter(|handle| {
+        dom_host
+            .node(*handle)
+            .is_some_and(|node| node.as_element().is_some())
+    });
+    while let Some(current) = handle {
+        let read = super::super::styles::ComputedStyleRead::new(runtime, current);
+        if read.property("position") != "static" || read.property("transform") != "none" {
+            let rect = read_bounding_client_rect(runtime, current)?;
+            return Ok((rect.left, rect.top));
+        }
+        handle = dom_host.flat_tree_parent(current).filter(|parent| {
+            dom_host
+                .node(*parent)
+                .is_some_and(|node| node.as_element().is_some())
+        });
+    }
+    Ok((0.0, 0.0))
+}
+
 pub(crate) fn read_element_metrics(
     runtime: &PageScriptHost,
     source: DomHandle,
