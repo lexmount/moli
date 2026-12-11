@@ -122,19 +122,12 @@ impl ServiceWorkerRuntimeService {
         let service = self.clone();
         let lookup = move || {
             let mut state = service.inner.state.lock();
-            if matching {
-                service.restore_stored_registrations_for_document_url_locked(
-                    &mut state,
-                    &current_url,
-                    &storage_key,
-                );
-            } else {
-                service.restore_stored_registrations_in_context(
-                    &mut state,
-                    &current_url,
-                    &storage_key,
-                );
-            }
+            service.restore_stored_registrations_in_context(
+                &mut state,
+                &current_url,
+                &storage_key,
+                matching.then_some(&current_url),
+            );
             let result = if matching {
                 let snapshot =
                     matching_registration_snapshot_locked(&state, &current_url, &storage_key);
@@ -311,6 +304,7 @@ impl ServiceWorkerRuntimeService {
             &mut state,
             &current_document_url,
             storage_key,
+            None,
         );
         registration_snapshots_for_storage_key_locked(&state, storage_key)
     }

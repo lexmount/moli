@@ -304,7 +304,7 @@ impl std::ops::Deref for ServiceWorkerRuntimeServiceOwner {
 #[cfg(test)]
 pub(crate) fn new_service_worker_runtime_service() -> ServiceWorkerRuntimeServiceOwner {
     new_service_worker_runtime_service_with_resource_store(
-        ServiceWorkerResourceStore::default(),
+        ServiceWorkerResourceStore::new_for_test(),
         RendererWorkerContextRuntime::new(
             crate::message_port_runtime::new_message_port_registry(),
             crate::broadcast_channel_runtime::new_broadcast_channel_registry(),
@@ -1204,7 +1204,7 @@ mod tests {
     }
 
     fn failing_resource_store() -> ServiceWorkerResourceStore {
-        let store = ServiceWorkerResourceStore::default();
+        let store = ServiceWorkerResourceStore::new_for_test();
         store.fail_next_persist_for_test();
         store
     }
@@ -1228,8 +1228,8 @@ mod tests {
 
         fn open(&self) -> ServiceWorkerResourceStore {
             ServiceWorkerResourceStore::open(
-                Some(self.path.clone()),
-                crate::service_worker_runtime::resource_store::standalone_runtime(),
+                self.path.clone(),
+                crate::service_worker_runtime::resource_store::runtime_for_test(),
             )
             .expect("open test Service Worker store")
         }

@@ -1,3 +1,4 @@
+use super::{BrowserLifetimeOwner, storage_partition::StoragePartitionState};
 use crate::network::{NavigationMainResource, ResourceRequestClient, SharedWebStorageStore};
 #[cfg(feature = "devtools")]
 use crate::page::CompletedPageCommand;
@@ -10,7 +11,7 @@ use crate::page::{
 };
 use crate::renderer::{ExternalRawDocumentBodyStream, JsRuntime, PageVmInitStage};
 use anyhow::{Context, Result, anyhow};
-use moli_cookie_jar::{SharedBrowserCookieStore, new_shared_browser_cookie_store};
+use moli_cookie_jar::SharedBrowserCookieStore;
 use moli_fetch::{
     BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, NetworkFetchResult, Request,
     ensure_http_status_success,
@@ -575,23 +576,7 @@ pub struct NavigationEngine {
     document_activity: moli_page_types::DocumentActivity,
     // Standalone engines share this last-drop owner. BrowserContext engines
     // leave it empty and borrow only the context's weak, bound access.
-    standalone_lifetime_owner: Option<Rc<NavigationEngineLifetimeOwner>>,
-}
-
-#[derive(Debug)]
-struct NavigationEngineLifetimeOwner {
-    js_runtime: Option<JsRuntime>,
-    browser_context_owner: RendererBrowserContextRuntimeOwner,
-}
-
-impl Drop for NavigationEngineLifetimeOwner {
-    fn drop(&mut self) {
-        if let Some(js_runtime) = self.js_runtime.take() {
-            js_runtime.terminate_resource_producers_for_owner_shutdown();
-            drop(js_runtime);
-        }
-        self.browser_context_owner.shutdown_and_join();
-    }
+    standalone_lifetime_owner: Option<Rc<BrowserLifetimeOwner>>,
 }
 
 impl Default for NavigationEngine {
@@ -676,13 +661,15 @@ impl NavigationEngine {
     }
 
     pub fn new_with_runtime_config(config: NavigationRuntimeConfig) -> Self {
-        let resource_runtime = BrowserResourceRuntimeOwner::new(
-            config.fetch_config(),
-            new_shared_browser_cookie_store(),
+        let partition = Arc::new(
+            StoragePartitionState::open(None)
+                .expect("initialize temporary navigation storage partition"),
         );
+        let resource_runtime =
+            BrowserResourceRuntimeOwner::new(config.fetch_config(), partition.cookie_store());
         let browser_context_owner =
             RendererBrowserContextRuntime::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
-                moli_renderer_v8::ServiceWorkerResourceStore::default(),
+                partition.renderer_service_worker_storage(),
                 resource_runtime,
                 config.debugger_enabled(),
             );
@@ -690,7 +677,7 @@ impl NavigationEngine {
         Self::new_with_runtime_config_and_browser_context_access_inner(
             config,
             browser_context_access,
-            Some(browser_context_owner),
+            Some((browser_context_owner, partition)),
             None,
         )
         .expect("standalone browser context owner must remain live during construction")
@@ -741,7 +728,10 @@ impl NavigationEngine {
     fn new_with_runtime_config_and_browser_context_access_inner(
         config: NavigationRuntimeConfig,
         browser_context_access: RendererBrowserContextRuntimeOwnerAccess,
-        standalone_browser_context_owner: Option<RendererBrowserContextRuntimeOwner>,
+        standalone_owner: Option<(
+            RendererBrowserContextRuntimeOwner,
+            Arc<StoragePartitionState>,
+        )>,
         existing_runtime: Option<JsRuntime>,
     ) -> Result<Self> {
         let NavigationRuntimeConfig {
@@ -773,12 +763,14 @@ impl NavigationEngine {
         js_runtime
             .renderer_owner_handle()
             .configure_layout_configuration(layout_configuration)?;
-        let standalone_lifetime_owner = standalone_browser_context_owner.map(|owner| {
-            Rc::new(NavigationEngineLifetimeOwner {
-                js_runtime: Some(js_runtime.clone()),
-                browser_context_owner: owner,
-            })
-        });
+        let standalone_lifetime_owner =
+            standalone_owner.map(|(browser_context_owner, partition)| {
+                Rc::new(BrowserLifetimeOwner {
+                    js_runtime: Some(js_runtime.clone()),
+                    browser_context_owner,
+                    partition,
+                })
+            });
         Ok(Self {
             fetch_config,
             page_network_policy: PageNetworkPolicy::new(

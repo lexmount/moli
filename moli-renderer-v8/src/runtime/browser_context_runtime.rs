@@ -205,6 +205,7 @@ impl RendererServiceWorkerStorage {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl From<crate::ServiceWorkerResourceStore> for RendererServiceWorkerStorage {
     fn from(registrations: crate::ServiceWorkerResourceStore) -> Self {
         Self {
@@ -285,12 +286,6 @@ fn terminate_browser_context_resource_producers(inner: &RendererBrowserContextRu
     }
 }
 
-impl Default for RendererBrowserContextRuntimeOwner {
-    fn default() -> Self {
-        RendererBrowserContextRuntime::new()
-    }
-}
-
 impl RendererBrowserContextRuntime {
     pub(crate) fn clipboard_snapshot(&self) -> ClipboardSnapshot {
         self.inner.clipboard_snapshot.lock().clone()
@@ -312,20 +307,17 @@ impl RendererBrowserContextRuntime {
 
     // A browser-context runtime is only valid while its thread-affine owner is
     // retained, so construction returns that owner rather than a bare handle.
+    #[cfg(any(test, feature = "test-support"))]
     #[allow(clippy::new_ret_no_self)]
     pub fn new() -> RendererBrowserContextRuntimeOwner {
-        Self::new_with_debugger_enabled(false)
-    }
-
-    pub fn new_with_debugger_enabled(debugger_enabled: bool) -> RendererBrowserContextRuntimeOwner {
         Self::new_with_service_worker_resource_store(
-            crate::ServiceWorkerResourceStore::default(),
-            debugger_enabled,
+            crate::ServiceWorkerResourceStore::new_for_test().into(),
+            false,
         )
     }
 
     pub fn new_with_service_worker_resource_store(
-        service_worker_resource_store: crate::ServiceWorkerResourceStore,
+        service_worker_storage: RendererServiceWorkerStorage,
         debugger_enabled: bool,
     ) -> RendererBrowserContextRuntimeOwner {
         let browser_resource_runtime_owner = crate::network::BrowserResourceRuntimeOwner::new(
@@ -333,14 +325,14 @@ impl RendererBrowserContextRuntime {
             moli_cookie_jar::new_shared_browser_cookie_store(),
         );
         Self::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
-            service_worker_resource_store,
+            service_worker_storage,
             browser_resource_runtime_owner,
             debugger_enabled,
         )
     }
 
     pub fn new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
-        service_worker_storage: impl Into<RendererServiceWorkerStorage>,
+        service_worker_storage: RendererServiceWorkerStorage,
         browser_resource_runtime_owner: crate::network::BrowserResourceRuntimeOwnerRegistration,
         debugger_enabled: bool,
     ) -> RendererBrowserContextRuntimeOwner {
@@ -348,7 +340,7 @@ impl RendererBrowserContextRuntime {
             crate::network::BrowserResourceRuntimeOwnerRoot::new(browser_resource_runtime_owner);
         let runtime =
             Self::new_with_service_worker_resource_store_and_browser_resource_runtime_binding(
-                service_worker_storage.into(),
+                service_worker_storage,
                 browser_resource_runtime_binding,
                 debugger_enabled,
             );
@@ -392,7 +384,7 @@ impl RendererBrowserContextRuntime {
             message_port_registry,
             broadcast_channel_registry,
             None,
-            crate::ServiceWorkerResourceStore::default().into(),
+            crate::ServiceWorkerResourceStore::new_for_test().into(),
             browser_resource_runtime,
             false,
         );
@@ -419,7 +411,7 @@ impl RendererBrowserContextRuntime {
             message_port_registry,
             broadcast_channel_registry,
             Some(shared_worker_runtime),
-            crate::ServiceWorkerResourceStore::default().into(),
+            crate::ServiceWorkerResourceStore::new_for_test().into(),
             browser_resource_runtime,
             false,
         );
@@ -1246,7 +1238,10 @@ mod tests {
 
     #[test]
     fn worker_debugger_setting_is_inherited_by_captured_and_nested_contexts() {
-        let runtime = RendererBrowserContextRuntime::new_with_debugger_enabled(true);
+        let runtime = RendererBrowserContextRuntime::new_with_service_worker_resource_store(
+            crate::ServiceWorkerResourceStore::new_for_test().into(),
+            true,
+        );
         let captured = runtime.worker_context_runtime();
         let nested = captured.clone();
         assert!(captured.debugger_enabled());
@@ -1291,7 +1286,7 @@ mod tests {
         );
         let owner = RendererBrowserContextRuntime::new_with_worker_context_and_service_worker_store_for_test(
             restored.clone(),
-            crate::ServiceWorkerResourceStore::default(),
+            crate::ServiceWorkerResourceStore::new_for_test(),
         );
 
         let page_worker_id = owner.handle().allocate_dedicated_worker_instance_id();

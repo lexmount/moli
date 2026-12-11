@@ -248,12 +248,14 @@ pub use native_bridge::element::ClientRect as RendererClientRect;
 #[cfg(feature = "molio")]
 #[doc(hidden)]
 pub use raster_worker::RendererRasterStream;
+#[cfg(any(test, feature = "test-support"))]
+pub use runtime::JsRuntimeOwner;
 pub use runtime::RendererPopupActivationParts;
 #[cfg(feature = "devtools")]
 pub use runtime::RendererScreencastPaintSession;
 pub use runtime::{
     CompletedWorkerRuntimeInspectorCommandDispatch, DevToolsSessionKey,
-    ExternalRawDocumentBodyStream, JsRuntime, JsRuntimeOwner, PageId, PendingHtmlPage,
+    ExternalRawDocumentBodyStream, JsRuntime, PageId, PendingHtmlPage,
     PendingRendererPageReplacement, PendingWorkerRuntimeInspectorSessionResponse,
     PreparedRendererDocument, RendererAccessibilityPayloadsForObjectId,
     RendererActivityDiagnostics, RendererAgentAttachmentId, RendererAutofillAddressField,

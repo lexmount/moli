@@ -348,9 +348,11 @@ pub use self::owner_local::{
     RendererRuntimeInspectorSessionDetachGuard, RendererRuntimeInspectorSessionRetirement,
 };
 pub(crate) use self::owner_local_store::RendererPageToken;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::page::JsRuntimeOwner;
 pub use self::page::{
-    JsRuntime, JsRuntimeOwner, PendingHtmlPage, PendingRendererPageReplacement,
-    PreparedRendererDocument, RendererDocumentOptions,
+    JsRuntime, PendingHtmlPage, PendingRendererPageReplacement, PreparedRendererDocument,
+    RendererDocumentOptions,
 };
 use self::page::{PageVmNavigationResponse, PageVmStateCapture};
 pub(crate) use self::page_context_cancel::{

@@ -13,15 +13,17 @@ use crate::{
     render_runtime::RenderRuntimeOwner, types::ScriptExecutionReport,
 };
 
+#[cfg(any(test, feature = "test-support"))]
+use super::RendererBrowserContextRuntimeOwner;
 use super::{
     DocumentStartScript, ExternalRawDocumentBodyStream, PageVmInitStage,
-    RendererBrowserContextRuntime, RendererBrowserContextRuntimeOwner,
-    RendererBrowserContextRuntimeOwnerAccess, RendererDocumentCommitPermit,
-    RendererDocumentIsolateAccountingDiagnostics, RendererInspectorSessionRestoreSnapshot,
-    RendererOwnerCommand, RendererOwnerHandle, RendererOwnerReply, RendererPageCreationArtifacts,
-    RendererPageCreationDiagnostics, RendererPageHandle, RendererPageReservationToken,
-    RendererPageState, RendererPageStateRevision, RendererPendingDownloadActivation,
-    RendererPerformanceMetricSnapshot, RendererReservedServiceWorkerClient,
+    RendererBrowserContextRuntime, RendererBrowserContextRuntimeOwnerAccess,
+    RendererDocumentCommitPermit, RendererDocumentIsolateAccountingDiagnostics,
+    RendererInspectorSessionRestoreSnapshot, RendererOwnerCommand, RendererOwnerHandle,
+    RendererOwnerReply, RendererPageCreationArtifacts, RendererPageCreationDiagnostics,
+    RendererPageHandle, RendererPageReservationToken, RendererPageState, RendererPageStateRevision,
+    RendererPendingDownloadActivation, RendererPerformanceMetricSnapshot,
+    RendererReservedServiceWorkerClient,
 };
 
 /// Optional document bootstrap inputs shared by HTML and streaming creation.
@@ -78,6 +80,7 @@ pub struct JsRuntime {
 /// Thread-affine owner returned by the standalone JS runtime constructor.
 /// Explicit browser-context callers keep their owner at the outer root and use
 /// `JsRuntime` as a renderer handle only.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct JsRuntimeOwner {
     runtime: Option<JsRuntime>,
@@ -162,13 +165,8 @@ fn cancel_js_runtime_page_producers(inner: &JsRuntimeInner) {
     inner.renderer_owner.terminate_for_context_owner_shutdown();
 }
 
-impl Default for JsRuntimeOwner {
-    fn default() -> Self {
-        JsRuntime::initialize()
-    }
-}
-
 impl JsRuntime {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn initialize() -> JsRuntimeOwner {
         let browser_context_owner = RendererBrowserContextRuntime::new();
         let runtime = Self::initialize_with_browser_context_owner_access(
@@ -193,10 +191,6 @@ impl JsRuntime {
             .register_renderer_producer(&runtime)
             .map_err(|error| anyhow!("browser context producer owner unavailable: {error}"))?;
         Ok(runtime)
-    }
-
-    pub fn initialize_with_page_vm_document_isolate_for_diagnostics() -> JsRuntimeOwner {
-        Self::initialize()
     }
 
     fn initialize_with_browser_context_runtime_inner(
@@ -639,6 +633,7 @@ impl JsRuntime {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl JsRuntimeOwner {
     pub fn handle(&self) -> JsRuntime {
         self.runtime
@@ -648,6 +643,7 @@ impl JsRuntimeOwner {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl std::ops::Deref for JsRuntimeOwner {
     type Target = JsRuntime;
 
@@ -658,6 +654,7 @@ impl std::ops::Deref for JsRuntimeOwner {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for JsRuntimeOwner {
     fn drop(&mut self) {
         if let Some(runtime) = self.runtime.take() {

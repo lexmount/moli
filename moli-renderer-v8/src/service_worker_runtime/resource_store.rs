@@ -1,7 +1,6 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::OnceLock};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::Result;
-use moli_sqlite::{Runtime, RuntimeHandle};
 use url::Url;
 
 use crate::worker::{WorkerScriptKind, WorkerScriptResource};
@@ -36,6 +35,17 @@ pub(super) struct ServiceWorkerStoredRegistration {
     pub(super) imported_script_resources: BTreeMap<String, WorkerScriptResource>,
 }
 
+pub(super) enum StoredRegistrationLookup<'a> {
+    Key(&'a ServiceWorkerRegistrationKey),
+    Scope(&'a Url),
+    StorageKey {
+        storage_key: &'a str,
+        document_url: Option<&'a Url>,
+    },
+    #[cfg(test)]
+    All,
+}
+
 pub(crate) type InstalledScript = (WorkerScriptResource, bytes::Bytes);
 
 pub(super) struct InstalledScriptLookup {
@@ -44,17 +54,12 @@ pub(super) struct InstalledScriptLookup {
     pub(super) digest: String,
 }
 
-pub(super) fn standalone_runtime() -> RuntimeHandle {
-    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn runtime_for_test() -> moli_sqlite::RuntimeHandle {
+    static RUNTIME: std::sync::OnceLock<moli_sqlite::Runtime> = std::sync::OnceLock::new();
     RUNTIME
-        .get_or_init(|| Runtime::new().expect("Service Worker SQLite runtime"))
+        .get_or_init(|| moli_sqlite::Runtime::new().expect("test Service Worker SQLite runtime"))
         .handle()
-}
-
-impl Default for ServiceWorkerResourceStore {
-    fn default() -> Self {
-        Self::open(None, standalone_runtime()).expect("in-memory standalone Service Worker store")
-    }
 }
 
 #[cfg(test)]
@@ -98,7 +103,7 @@ mod tests {
         }
 
         fn open(&self) -> anyhow::Result<ServiceWorkerResourceStore> {
-            ServiceWorkerResourceStore::open(Some(self.path.clone()), super::standalone_runtime())
+            ServiceWorkerResourceStore::open(self.path.clone(), super::runtime_for_test())
         }
     }
 
@@ -289,7 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn installed_script_lookup_yields_while_storage_is_blocked() -> anyhow::Result<()> {
-        let store = ServiceWorkerResourceStore::default();
+        let store = ServiceWorkerResourceStore::new_for_test();
         let (entered, started) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let (complete, mut completion) = tokio::sync::oneshot::channel();
@@ -439,41 +444,42 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_service_worker_upgrade_discards_imported_versions() -> anyhow::Result<()> {
-        let temp = TempStorePath::new("discard-imported");
-        let legacy = stored_registration();
-        let mut installed = stored_registration();
-        installed.version_id = ServiceWorkerVersionId(2);
-        installed.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
-        let mut legacy_only = stored_registration();
-        legacy_only.version_id = ServiceWorkerVersionId(3);
-        legacy_only.storage_key = "https://embedder.test".to_owned();
-        let legacy_only_key = registration_key_for(&legacy_only);
+    fn sqlite_service_worker_schema_3_upgrade_reaps_only_unregistered_entries() -> anyhow::Result<()>
+    {
+        let temp = TempStorePath::new("schema-3-retirement");
+        let kept = stored_registration();
+        let mut retired = stored_registration();
+        retired.version_id = ServiceWorkerVersionId(2);
+        retired.storage_key = "https://retired.test".to_owned();
         {
             let store = temp.open()?;
-            store.store_installed_version(legacy)?;
-            store.store_installed_version(installed.clone())?;
-            store.store_installed_version(legacy_only)?;
+            store.store_installed_version(kept.clone())?;
+            store.store_installed_version(retired.clone())?;
         }
         rusqlite::Connection::open(&temp.path)?.execute_batch(
-            "PRAGMA user_version=2;
-             CREATE TABLE store_state (imported INTEGER NOT NULL);
-             INSERT INTO store_state VALUES (1);
-             UPDATE versions SET properties=json_set(properties, '$.legacy_metadata_only', 1)
-             WHERE version_id IN (1, 3);
-             UPDATE script_resources SET body=NULL WHERE version_id IN (1, 3);",
+            "DROP INDEX registrations_pending_reap;
+             ALTER TABLE registrations DROP COLUMN unregistered;
+             UPDATE registrations SET options=json_set(options, '$.unregistered', 1)
+             WHERE storage_key='https://retired.test';
+             CREATE INDEX registrations_pending_reap ON registrations(storage_key, scope_url)
+             WHERE json_extract(options, '$.unregistered') = 1;
+             PRAGMA user_version=3;",
         )?;
         let store = temp.open()?;
         assert_eq!(store.registration_count(), 1);
-        assert!(store.versions_for_key(&legacy_only_key).is_empty());
+        assert!(
+            store
+                .versions_for_key(&registration_key_for(&retired))
+                .is_empty()
+        );
         assert_eq!(
-            store.versions_for_key(&registration_key_for(&installed)),
-            vec![installed.clone()]
+            store.versions_for_key(&registration_key_for(&kept)),
+            vec![kept.clone()]
         );
         let (_, body) = store.read_installed_source(InstalledScriptLookup {
-            version_id: installed.version_id,
-            request_url: installed.script_url.clone(),
-            digest: installed.main_script_resource.metadata.body_sha256,
+            version_id: kept.version_id,
+            request_url: kept.script_url.clone(),
+            digest: kept.main_script_resource.metadata.body_sha256,
         })?;
         assert_eq!(body, b"hello world".as_slice());
         Ok(())

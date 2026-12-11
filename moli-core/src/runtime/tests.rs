@@ -827,23 +827,10 @@ async fn installed_service_worker_reopens_and_activates_waiting_with_saved_scrip
             Default::default(),
         )?;
         let tx = connection.transaction()?;
-        // Model a preview profile whose old active version came from the
-        // JSON importer, followed by an installed version with saved bytes.
-        tx.execute_batch(
-            "CREATE TABLE store_state (imported INTEGER NOT NULL CHECK(imported IN (0, 1))) STRICT;
-             INSERT INTO store_state VALUES (1);
-             INSERT INTO versions (storage_key, scope_url, version_id, slot, properties)
-             SELECT storage_key, scope_url, version_id + 1, 'waiting', properties
-             FROM versions WHERE slot = 'active';
-             INSERT INTO script_resources (version_id, name, request_url, digest, properties, body)
-             SELECT scripts.version_id + 1, name, request_url, digest, scripts.properties, body
-             FROM script_resources AS scripts JOIN versions USING (version_id)
-             WHERE slot = 'active';
-             UPDATE versions SET properties = json_set(properties, '$.legacy_metadata_only', 1)
-             WHERE slot = 'active';
-             UPDATE script_resources SET body = NULL
-             WHERE version_id IN (SELECT version_id FROM versions WHERE slot = 'active');
-             PRAGMA user_version=2;",
+        // Model a process that persisted its first install before activation.
+        tx.execute(
+            "UPDATE versions SET slot = 'waiting' WHERE slot = 'active'",
+            [],
         )?;
         let waiting_version_id = tx.query_row(
             "SELECT version_id FROM versions WHERE slot = 'waiting'",
