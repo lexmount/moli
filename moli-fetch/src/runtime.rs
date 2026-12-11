@@ -276,6 +276,32 @@ impl FetchRuntimeOwner {
         let runtime_id = NEXT_FETCH_RUNTIME_ID
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
+        let (owner, handle) = Self::prepare_runtime(config, cookie_store, client_hint_preferences);
+        let owner_thread = thread::Builder::new()
+            .name("lm-fetch-semantics".to_owned())
+            .spawn(move || owner.run())
+            .expect("failed to spawn fetch runtime semantic owner thread");
+        let thread = owner_thread.thread();
+        let identity = FetchRuntimeIdentity {
+            runtime_id,
+            thread_name: thread.name().unwrap_or("unnamed-fetch-runtime").to_owned(),
+            thread_id: format!("{:?}", thread.id()),
+        };
+
+        Self {
+            handle,
+            owner_thread: Some(owner_thread),
+            identity,
+            join_report: None,
+            _thread_affine: PhantomData,
+        }
+    }
+
+    fn prepare_runtime(
+        config: &FetchConfig,
+        cookie_store: SharedBrowserCookieStore,
+        client_hint_preferences: SharedClientHintPreferences,
+    ) -> (RuntimeOwner, FetchRuntimeHandle) {
         let (request_tx, request_rx) = crossbeam_channel::unbounded();
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
@@ -291,7 +317,8 @@ impl FetchRuntimeOwner {
         .expect("failed to start fetch curl multi runtime");
         let websocket_connector = curl_runtime
             .websocket_connector()
-            .with_network_address_policy(config.network_address_policy());
+            .with_network_address_policy(config.network_address_policy())
+            .with_host_resolve_config(config.host_resolve_config().clone());
         let curl_http = curl_runtime.http_sender();
         let curl_waker = curl_runtime.waker();
         let owner = RuntimeOwner {
@@ -306,20 +333,6 @@ impl FetchRuntimeOwner {
             #[cfg(test)]
             owner_started: Arc::clone(&owner_started),
         };
-        let owner_handle = thread::Builder::new()
-            .name("lm-fetch-semantics".to_owned())
-            .spawn(move || owner.run())
-            .expect("failed to spawn fetch runtime semantic owner thread");
-        let identity = FetchRuntimeIdentity {
-            runtime_id,
-            thread_name: owner_handle
-                .thread()
-                .name()
-                .unwrap_or("unnamed-fetch-runtime")
-                .to_owned(),
-            thread_id: format!("{:?}", owner_handle.thread().id()),
-        };
-
         let handle = FetchRuntimeHandle {
             inner: Arc::new(FetchRuntimeInner {
                 websocket_connector,
@@ -330,13 +343,7 @@ impl FetchRuntimeOwner {
                 owner_started,
             }),
         };
-        Self {
-            handle,
-            owner_thread: Some(owner_handle),
-            identity,
-            join_report: None,
-            _thread_affine: PhantomData,
-        }
+        (owner, handle)
     }
 
     pub(crate) fn handle(&self) -> FetchRuntimeHandle {
@@ -582,39 +589,6 @@ struct RuntimeOwner {
 }
 
 impl RuntimeOwner {
-    /// A semantic owner over caller-provided channels, without its own
-    /// thread. Batch-boundary tests drive `drain_commands` directly and feed
-    /// synthetic completions through `test_curl_completion_rx`; completions
-    /// of the real transfers this owner still submits are returned alongside
-    /// so the caller can hold them for the owner's lifetime.
-    #[cfg(test)]
-    fn for_test(
-        config: &FetchConfig,
-        cookie_store: SharedBrowserCookieStore,
-        request_rx: Receiver<RuntimeCommand>,
-        test_curl_completion_rx: Receiver<RuntimeCurlCompletion>,
-    ) -> (Self, Receiver<RuntimeCurlCompletion>) {
-        let (curl_runtime, real_curl_completions) =
-            CurlMultiRuntime::new(curl_runtime_config(config))
-                .expect("failed to start fetch curl multi runtime");
-        let curl_http = curl_runtime.http_sender();
-        let owner = RuntimeOwner {
-            config: config.clone(),
-            cookie_store,
-            client_hint_preferences: Arc::new(Mutex::new(
-                crate::client_hints::ClientHintPreferences::default(),
-            )),
-            request_rx,
-            curl_runtime,
-            curl_http,
-            curl_completion_rx: test_curl_completion_rx,
-            shutdown_requested: Arc::new(AtomicBool::new(false)),
-            #[cfg(test)]
-            owner_started: Arc::new(AtomicBool::new(false)),
-        };
-        (owner, real_curl_completions)
-    }
-
     fn run(self) {
         #[cfg(test)]
         self.owner_started.store(true, Ordering::SeqCst);
@@ -642,7 +616,9 @@ impl RuntimeOwner {
 
     /// Submissions arrive on an unbounded channel, so bound each batch: a
     /// sustained stream of new requests must not starve the completed
-    /// transfers waiting on `curl_completion_rx`.
+    /// transfers waiting on `curl_completion_rx`. Once closed, drain all
+    /// queued commands so each accepted request gets a terminal result
+    /// before the owner can exit with no active transfers.
     fn drain_commands(&self, state: &mut OwnerState) {
         let mut handled = 0;
         loop {
@@ -3776,23 +3752,23 @@ mod tests {
 
     #[test]
     fn completions_are_processed_between_bounded_command_batches() {
-        let config = FetchConfig::default();
-        let (request_tx, request_rx) = crossbeam_channel::unbounded();
-        let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
-        let (owner, _real_curl_completions) = RuntimeOwner::for_test(
-            &config,
+        let (mut owner, handle) = FetchRuntimeOwner::prepare_runtime(
+            &FetchConfig::default(),
             new_shared_browser_cookie_store(),
-            request_rx,
-            completion_rx,
+            Default::default(),
         );
-        let mut state = OwnerState::default();
-
-        // One completion is ready before any command batch runs.
+        // All submissions are pre-cancelled, so only this ready completion
+        // enters the loop and no real transfer needs to finish on a timer.
+        let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
+        owner.curl_completion_rx = completion_rx;
+        let commands = owner.request_rx.clone();
         let (monitor_tx, mut monitor_rx) = oneshot::channel();
         let monitor_request = Request::get("http://monitor.test/completion").unwrap();
         let monitor_job = RuntimeJob::new(
             monitor_request.clone(),
-            RuntimeResponseTx::Text(monitor_tx),
+            RuntimeResponseTx::TextCallback(Box::new(move |result| {
+                monitor_tx.send((commands.len(), result)).unwrap();
+            })),
             FetchCancelHandle::new(),
         );
         completion_tx
@@ -3813,36 +3789,58 @@ mod tests {
             })
             .expect("the test completion channel stays connected");
 
-        // More than one batch of plain submissions. The queue size is fixed
-        // rather than derived from the bound, so inflating or removing the
-        // bound cannot satisfy the assertions vacuously.
-        const QUEUED_COMMANDS: usize = 200;
-        for _ in 0..QUEUED_COMMANDS {
-            let (response_tx, _pending) = oneshot::channel();
-            request_tx
-                .send(RuntimeCommand::Request(RuntimeJob::new(
-                    Request::get("http://127.0.0.1:1/slack").unwrap(),
-                    RuntimeResponseTx::Text(response_tx),
-                    FetchCancelHandle::new(),
-                )))
-                .expect("the test request channel stays connected");
+        // A fixed workload also catches a batch limit raised above it.
+        let request = Request::get("http://queued.test/").unwrap();
+        for _ in 0..200 {
+            let cancel = FetchCancelHandle::new();
+            cancel.cancel();
+            drop(handle.submit_with_cancel(request.clone(), cancel).unwrap());
         }
+        handle
+            .inner
+            .request_tx
+            .send(RuntimeCommand::Shutdown)
+            .unwrap();
+        owner.run();
 
-        // One owner cycle: the batch must stop at its bound and the ready
-        // completion must be processed while commands are still queued.
-        owner.drain_commands(&mut state);
-        owner.drain_curl_completions(&mut state);
-
-        match monitor_rx.try_recv() {
-            Ok(Err(_)) => {}
-            other => panic!(
-                "the ready completion must be delivered while commands remain queued: {other:?}"
-            ),
-        }
+        let (pending, result) = monitor_rx.try_recv().expect("ready completion delivered");
         assert!(
-            !owner.request_rx.is_empty(),
-            "queued commands must outlive the completion, not drain before it"
+            pending > 1,
+            "at least one request must remain ahead of Shutdown when the callback runs"
         );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "synthetic completion between command batches"
+        );
+    }
+
+    #[test]
+    fn shutdown_replies_to_all_admitted_requests_beyond_the_batch_limit() {
+        let (owner, handle) = FetchRuntimeOwner::prepare_runtime(
+            &FetchConfig::default(),
+            new_shared_browser_cookie_store(),
+            Default::default(),
+        );
+        // Model submissions that passed admission just before shutdown but
+        // reached the channel after its shutdown command.
+        handle
+            .inner
+            .request_tx
+            .send(RuntimeCommand::Shutdown)
+            .unwrap();
+        let request = Request::get("http://queued.test/").unwrap();
+        let pending: Vec<_> = (0..=MAX_COMMANDS_PER_BATCH)
+            .map(|_| handle.submit(request.clone()).unwrap())
+            .collect();
+        owner.run();
+
+        for mut response in pending {
+            let error = response
+                .try_recv()
+                .expect("every admitted request gets a reply")
+                .unwrap_err();
+            assert!(error.to_string().contains("shutting down"), "{error:#}");
+        }
     }
 
     #[tokio::test]

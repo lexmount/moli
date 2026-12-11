@@ -5,7 +5,9 @@ use cidr::AnyIpCidr;
 use moli_dns_resolver::DnsTarget;
 use url::{Host, Position, Url};
 
-use crate::{CurlDnsResolution, HostResolveOverrides, NetworkAddressPolicy};
+use crate::{
+    CurlDnsResolution, HostResolveOverrides, NetworkAddressPolicy, dns_adapter::curl_resolve_entry,
+};
 
 /// How an accepted proxy resolves the request target hostname.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,28 +222,6 @@ impl ProxyRoute {
         }
     }
 
-    /// The host-resolve entries for the one endpoint libcurl dials on this
-    /// route: the request target for a direct route, or the proxy endpoint.
-    ///
-    /// Remote-DNS proxies resolve the target themselves, so a target entry
-    /// cannot apply to a proxied transfer.
-    pub fn curl_resolve_entries(
-        &self,
-        request_url: &Url,
-        host_resolve: &HostResolveOverrides,
-    ) -> Vec<String> {
-        let endpoint = match self {
-            Self::Direct => request_url
-                .host_str()
-                .zip(request_url.port_or_known_default()),
-            Self::Proxy(proxy) => Some((proxy.endpoint_host(), proxy.endpoint_port())),
-        };
-        endpoint
-            .and_then(|(host, port)| host_resolve.curl_entry_for(host, port))
-            .into_iter()
-            .collect()
-    }
-
     /// Returns the one hostname Moli must resolve locally for this route.
     ///
     /// IP literals and fixed host-resolve entries need no lookup. A direct
@@ -316,13 +296,13 @@ impl ProxyRoute {
                 )
             }
         };
-        let entry = host_resolve.entry_for(host, port);
+        let addresses = host_resolve.addresses_for(host, port);
         // The proxy owns request-target DNS. Configured proxies may themselves
         // use private addresses. Direct requests check the literal as well as a
         // matching override because curl can connect to an IP without DNS.
         if !self.is_proxy() && address_policy.is_enforced() {
-            if let Some(entry) = entry {
-                address_policy.check_addresses(&entry.addresses, request_url.as_str())?;
+            if let Some(addresses) = addresses {
+                address_policy.check_addresses(addresses, request_url.as_str())?;
             }
             if let Some(address) = literal_ip {
                 address_policy.check_address(address, request_url.as_str())?;
@@ -330,7 +310,7 @@ impl ProxyRoute {
         }
 
         let mut dns_resolution = CurlDnsResolution::no_shared_resolution();
-        if entry.is_none() && literal_ip.is_none() {
+        if addresses.is_none() && literal_ip.is_none() {
             dns_resolution =
                 CurlDnsResolution::resolve_endpoint(DnsTarget::new(host, port), Vec::new());
             if !self.is_proxy() && address_policy.is_enforced() {
@@ -339,7 +319,7 @@ impl ProxyRoute {
         }
         Ok(ConnectionResolution {
             dns_resolution,
-            resolve_entry: entry.map(|entry| entry.curl_entry_for_host(host)),
+            resolve_entry: addresses.map(|addresses| curl_resolve_entry(host, port, addresses)),
         })
     }
 }
@@ -460,7 +440,9 @@ fn no_proxy_matches(host: &str, no_proxy: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, ffi::c_int, time::Duration};
+
+    use curl::easy::{Easy2, Handler, List};
 
     use super::*;
 
@@ -777,29 +759,25 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct RefuseSockets {
+        attempts: usize,
+    }
+
+    impl Handler for RefuseSockets {
+        fn open_socket(
+            &mut self,
+            _family: c_int,
+            _socktype: c_int,
+            _protocol: c_int,
+        ) -> Option<curl::multi::Socket> {
+            self.attempts += 1;
+            None
+        }
+    }
+
     #[test]
     fn proxy_dns_pin_matches_libcurl_proxy_ports() {
-        use std::{ffi::c_int, time::Duration};
-
-        use curl::easy::{Easy2, Handler};
-
-        #[derive(Default)]
-        struct RefuseSockets {
-            attempts: usize,
-        }
-
-        impl Handler for RefuseSockets {
-            fn open_socket(
-                &mut self,
-                _family: c_int,
-                _socktype: c_int,
-                _protocol: c_int,
-            ) -> Option<curl::multi::Socket> {
-                self.attempts += 1;
-                None
-            }
-        }
-
         for (raw, curl_port) in [
             ("http://proxy.invalid", 80),
             ("https://proxy.invalid", 443),
@@ -836,6 +814,63 @@ mod tests {
                 assert!(error.is_couldnt_connect(), "{curl_proxy}: {error}");
                 assert_eq!(easy.get_ref().attempts, 1, "{curl_proxy}");
             }
+        }
+    }
+
+    #[test]
+    fn ipv6_wildcard_pins_match_libcurl_host_spelling() {
+        let overrides =
+            HostResolveOverrides::parse(&["*:80:127.0.0.1,127.0.0.2".to_owned()]).unwrap();
+        let origin = Url::parse("https://origin.test/").unwrap();
+        for host in [
+            "[::ffff:101:101]",
+            "[::101:101]",
+            "[::ffff:c000:201]",
+            "[::c000:201]",
+            "[::1]",
+            "[2001:db8::1]",
+        ] {
+            let url = Url::parse(&format!("http://{host}/")).unwrap();
+            let direct = ProxyRoute::Direct
+                .resolve_connection(&url, &overrides, NetworkAddressPolicy::default())
+                .unwrap();
+            assert!(direct.dns_resolution.target().is_none());
+            let entry = direct.resolve_entry.unwrap();
+            let mut list = List::new();
+            list.append(&entry).unwrap();
+            let mut easy = Easy2::new(RefuseSockets::default());
+            easy.url(url.as_str()).unwrap();
+            easy.proxy("").unwrap();
+            easy.resolve(list).unwrap();
+            let error = easy.perform().expect_err("test refuses every socket");
+            assert!(error.is_couldnt_connect(), "{host}: {error}");
+
+            // Read libcurl's normalized URL verbatim. Re-parsing it with Url
+            // would turn a dotted IPv4 tail back into hexadecimal groups.
+            let effective = easy.effective_url().unwrap().unwrap();
+            let curl_host = effective
+                .strip_prefix("http://")
+                .unwrap()
+                .strip_suffix('/')
+                .unwrap();
+            assert_eq!(
+                entry,
+                format!("{curl_host}:80:127.0.0.1,127.0.0.2"),
+                "{host}"
+            );
+            // Both pinned addresses must be tried. Falling back to the URL
+            // literal would produce only one socket attempt.
+            assert_eq!(easy.get_ref().attempts, 2, "{host}");
+
+            let proxy = ProxyRoute::from_proxy_url(&format!("http://{host}:80")).unwrap();
+            let proxied = proxy
+                .resolve_connection(&origin, &overrides, NetworkAddressPolicy::default())
+                .unwrap();
+            assert_eq!(
+                proxied.resolve_entry.as_deref(),
+                Some(entry.as_str()),
+                "{host}"
+            );
         }
     }
 
@@ -902,87 +937,59 @@ mod tests {
     #[test]
     fn resolve_entries_cover_only_the_dialed_endpoint() {
         let overrides = HostResolveOverrides::parse(&[
-            "a.test:80:127.0.0.1".to_owned(),
+            "a.test:80:127.0.0.1,[2001:db8::1]".to_owned(),
             "a.test:8080:127.0.0.2".to_owned(),
             "b.test:80:127.0.0.3".to_owned(),
             "proxy.test:3128:127.0.0.4".to_owned(),
             "*:8443:127.0.0.5".to_owned(),
-        ])
-        .unwrap();
-        let direct = ProxyRoute::Direct;
-        let entries = |route: &ProxyRoute, url: &str| {
-            route.curl_resolve_entries(&Url::parse(url).unwrap(), &overrides)
-        };
-
-        assert_eq!(
-            entries(&direct, "http://a.test/path"),
-            ["a.test:80:127.0.0.1"]
-        );
-        assert_eq!(
-            entries(&direct, "http://A.TEST:8080/path"),
-            ["a.test:8080:127.0.0.2"]
-        );
-        assert_eq!(
-            entries(&direct, "https://c.test:8443/"),
-            ["*:8443:127.0.0.5"]
-        );
-        assert!(entries(&direct, "https://c.test/").is_empty());
-        assert!(entries(&direct, "http://127.0.0.1/").is_empty());
-
-        let proxy = ProxyRoute::from_proxy_url("http://proxy.test:3128").unwrap();
-        assert_eq!(
-            entries(&proxy, "http://a.test/path"),
-            ["proxy.test:3128:127.0.0.4"],
-            "a proxied transfer dials the proxy endpoint, not the target"
-        );
-    }
-
-    #[test]
-    fn resolve_entries_match_ipv6_endpoints() {
-        let overrides = HostResolveOverrides::parse(&[
             "[2001:db8::1]:80:203.0.113.1".to_owned(),
             "[::1]:8321:127.0.0.6".to_owned(),
             "*:80:192.0.2.1".to_owned(),
         ])
         .unwrap();
         let direct = ProxyRoute::Direct;
-        let entries = |route: &ProxyRoute, url: &str| {
-            route.curl_resolve_entries(&Url::parse(url).unwrap(), &overrides)
-        };
+        let proxy = ProxyRoute::from_proxy_url("http://proxy.test:3128").unwrap();
+        let ipv6_proxy = ProxyRoute::from_proxy_url("http://[::1]:8321").unwrap();
 
-        assert_eq!(
-            entries(&direct, "http://[2001:db8::1]/path"),
-            ["[2001:db8::1]:80:203.0.113.1"],
-            "a bracketed IPv6 request target must find its entry"
-        );
-        assert_eq!(
-            entries(&direct, "http://other.test/path"),
-            ["*:80:192.0.2.1"],
-            "hosts without an exact entry fall back to the wildcard"
-        );
-        assert!(entries(&direct, "http://[2001:db8::1]:8080/path").is_empty());
-
-        let proxy = ProxyRoute::from_proxy_url("http://[::1]:8321").unwrap();
-        assert_eq!(
-            entries(&proxy, "http://a.test/path"),
-            ["[::1]:8321:127.0.0.6"],
-            "an IPv6 proxy endpoint must find its entry"
-        );
-    }
-
-    #[test]
-    fn wildcard_override_pins_only_the_selected_host() {
-        let overrides = HostResolveOverrides::parse(&["*:8443:192.0.2.1".to_owned()]).unwrap();
-        let url = Url::parse("https://example.test:8443/path").unwrap();
-        let resolution = ProxyRoute::Direct
-            .resolve_connection(&url, &overrides, NetworkAddressPolicy::default())
-            .unwrap();
-
-        assert_eq!(
-            resolution.resolve_entry.as_deref(),
-            Some("example.test:8443:192.0.2.1")
-        );
-        assert!(resolution.dns_resolution.target().is_none());
+        for (route, url, expected) in [
+            (
+                &direct,
+                "http://a.test/path",
+                Some("a.test:80:127.0.0.1,[2001:db8::1]"),
+            ),
+            (
+                &direct,
+                "http://A.TEST:8080/path",
+                Some("a.test:8080:127.0.0.2"),
+            ),
+            (
+                &direct,
+                "https://c.test:8443/",
+                Some("c.test:8443:127.0.0.5"),
+            ),
+            (
+                &direct,
+                "http://[2001:db8::1]/",
+                Some("[2001:db8::1]:80:203.0.113.1"),
+            ),
+            (&direct, "http://[2001:db8::1]:8080/", None),
+            (&direct, "https://c.test/", None),
+            (&direct, "https://127.0.0.1/", None),
+            (&proxy, "https://a.test/", Some("proxy.test:3128:127.0.0.4")),
+            (&ipv6_proxy, "https://a.test/", Some("[::1]:8321:127.0.0.6")),
+        ] {
+            let resolution = route
+                .resolve_connection(
+                    &Url::parse(url).unwrap(),
+                    &overrides,
+                    NetworkAddressPolicy::default(),
+                )
+                .unwrap();
+            assert_eq!(resolution.resolve_entry.as_deref(), expected, "{url}");
+            if expected.is_some() {
+                assert!(resolution.dns_resolution.target().is_none(), "{url}");
+            }
+        }
     }
 
     #[test]

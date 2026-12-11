@@ -73,11 +73,7 @@ impl PageScriptHost {
             .as_ref()
             .ok()
             .and_then(|header| header.clone());
-        let connector = loader.map(|loader| {
-            loader
-                .websocket_connector()
-                .with_host_resolve_config(loader.host_resolve_config().clone())
-        });
+        let connector = loader.map(|loader| loader.websocket_connector());
         let context = WebSocketConnectOptions {
             origin,
             user_agent: loader
