@@ -1500,6 +1500,36 @@ impl PageScriptHost {
             })
     }
 
+    pub(crate) fn text_content_utf16_units(&self, handle: DomHandle) -> Vec<u16> {
+        if let Some(units) = self.character_data_utf16_units(handle) {
+            return units;
+        }
+        let host = self.dom_host();
+        let mut stack = host.child_handles_reversed(handle).collect::<Vec<_>>();
+        let mut units = Vec::new();
+        while let Some(child) = stack.pop() {
+            let Some(node) = host.node(child) else {
+                continue;
+            };
+            match node.node_type() {
+                moli_dom::native::NodeType::Text | moli_dom::native::NodeType::CDataSection => {
+                    units.extend(self.character_data_utf16_units(child).unwrap_or_default());
+                }
+                moli_dom::native::NodeType::Element
+                | moli_dom::native::NodeType::DocumentFragment => {
+                    stack.extend(host.child_handles_reversed(child));
+                }
+                _ => {}
+            }
+        }
+        units
+    }
+
+    pub(crate) fn remember_unpaired_character_data(&mut self, handle: DomHandle, units: Vec<u16>) {
+        self.character_data_utf16_overrides
+            .insert(handle, U16String::from_vec(units));
+    }
+
     pub(crate) fn create_text_node_with_utf16(
         &mut self,
         document: Option<DomHandle>,
@@ -1511,8 +1541,7 @@ impl PageScriptHost {
             None => self.create_text_node(&value),
         };
         if utf16_units_contain_unpaired_surrogate(&units) {
-            self.character_data_utf16_overrides
-                .insert(handle, U16String::from_vec(units));
+            self.remember_unpaired_character_data(handle, units);
         }
         handle
     }

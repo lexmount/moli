@@ -1,6 +1,7 @@
+use super::simple_controls::output_default_value;
 use super::*;
 use crate::context_bootstrap::sandbox_blocks_ancestor_or_top_navigation_from_source;
-use crate::dom::native::DocumentReadyState;
+use crate::dom::native::{DocumentReadyState, DomStringValue};
 use crate::frame_owner_model::MainDocumentLoadCompletionState;
 use crate::native_bridge::context_host::ChildBrowsingContextNavigationRequest;
 use crate::native_bridge::element::NodePublicEventDispatchOutcome;
@@ -154,7 +155,7 @@ enum FormResetPlan {
     },
     Output {
         handle: DomHandle,
-        value: String,
+        value: DomStringValue,
     },
 }
 
@@ -468,54 +469,73 @@ pub(in crate::native_bridge) fn reset_form_default_action(
     form_handle: DomHandle,
     callback_timing: FormAssociatedResetCallbackTiming,
 ) -> bool {
-    let runtime = unsafe { &mut *runtime_ptr };
-    let controls = form_control_elements(runtime, form_handle);
-    let plans = controls
-        .iter()
-        .copied()
-        .filter_map(|handle| build_form_reset_plan(runtime, handle))
-        .collect::<Vec<_>>();
-    let mut did_change = false;
-    for handle in controls {
-        did_change |= runtime.set_user_validity(handle, false);
-    }
-    for plan in plans {
-        match plan {
-            FormResetPlan::InputValue { handle, value } => {
-                let previous_value = text_control_value(runtime, handle);
-                did_change |= runtime.set_input_value_with_dirty(handle, &value, false);
-                let next_value = text_control_value(runtime, handle);
-                if next_value != previous_value {
-                    let end = next_value.chars().count() as u32;
-                    did_change |= runtime.dom_host_mut().set_selection_range(handle, end, end);
+    let (controls, plans) = {
+        let runtime = unsafe { &*runtime_ptr };
+        let controls = form_control_elements(runtime, form_handle);
+        let plans = controls
+            .iter()
+            .copied()
+            .filter_map(|handle| build_form_reset_plan(runtime, handle))
+            .collect::<Vec<_>>();
+        (controls, plans)
+    };
+    let did_change =
+        custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+            let runtime = unsafe { &mut *runtime_ptr };
+            let mut did_change = false;
+            for handle in controls {
+                did_change |= runtime.set_user_validity(handle, false);
+            }
+            for plan in plans {
+                match plan {
+                    FormResetPlan::InputValue { handle, value } => {
+                        let previous_value = text_control_value(runtime, handle);
+                        did_change |= runtime.set_input_value_with_dirty(handle, &value, false);
+                        let next_value = text_control_value(runtime, handle);
+                        if next_value != previous_value {
+                            let end = next_value.chars().count() as u32;
+                            did_change |=
+                                runtime.dom_host_mut().set_selection_range(handle, end, end);
+                        }
+                    }
+                    FormResetPlan::Checked { handle, checked } => {
+                        did_change |= runtime.set_checked_state_with_dirty(
+                            runtime_ptr,
+                            handle,
+                            checked,
+                            false,
+                        );
+                    }
+                    FormResetPlan::Select { handle, options } => {
+                        for (option, selected) in options {
+                            did_change |= runtime.set_selected_state_with_dirty(
+                                scope,
+                                runtime_ptr,
+                                option,
+                                selected,
+                                false,
+                            );
+                        }
+                        did_change |= runtime
+                            .dom_host_mut()
+                            .set_select_explicit_none_state(handle, false);
+                    }
+                    FormResetPlan::Output { handle, value } => {
+                        did_change |= runtime
+                            .set_text_content_value_appending_to_current_reaction_queue(
+                                scope,
+                                runtime_ptr,
+                                handle,
+                                &value,
+                            );
+                        did_change |= runtime
+                            .dom_host_mut()
+                            .set_output_default_value_state(handle, None);
+                    }
                 }
             }
-            FormResetPlan::Checked { handle, checked } => {
-                did_change |=
-                    runtime.set_checked_state_with_dirty(runtime_ptr, handle, checked, false);
-            }
-            FormResetPlan::Select { handle, options } => {
-                for (option, selected) in options {
-                    did_change |= runtime.set_selected_state_with_dirty(
-                        scope,
-                        runtime_ptr,
-                        option,
-                        selected,
-                        false,
-                    );
-                }
-                did_change |= runtime
-                    .dom_host_mut()
-                    .set_select_explicit_none_state(handle, false);
-            }
-            FormResetPlan::Output { handle, value } => {
-                did_change |= runtime.dom_host_mut().set_text_content(handle, &value);
-                did_change |= runtime
-                    .dom_host_mut()
-                    .set_output_default_value_state(handle, None);
-            }
-        }
-    }
+            did_change
+        });
     match callback_timing {
         FormAssociatedResetCallbackTiming::Sync => {
             crate::custom_elements::dispatch_form_reset_callbacks_for_form(
@@ -1452,10 +1472,7 @@ fn build_form_reset_plan(runtime: &PageScriptHost, handle: DomHandle) -> Option<
         }),
         "output" => Some(FormResetPlan::Output {
             handle,
-            value: element
-                .output_default_value()
-                .map(str::to_owned)
-                .unwrap_or_else(|| runtime.dom_host().text_content(handle).unwrap_or_default()),
+            value: output_default_value(runtime, handle),
         }),
         _ => None,
     }

@@ -324,16 +324,7 @@ pub(in crate::native_bridge) fn node_text_content_getter_function<'s>(
                 .dom_host()
                 .node(node.handle)
                 .filter(|node| !node.is_document() && node.as_document_type().is_none())
-                .map(|native| {
-                    runtime
-                        .character_data_utf16_units(node.handle)
-                        .unwrap_or_else(|| {
-                            native
-                                .text_content(runtime.dom_host().dom())
-                                .encode_utf16()
-                                .collect()
-                        })
-                })
+                .map(|_| runtime.text_content_utf16_units(node.handle))
         }
     };
     match units.and_then(|units| v8_string_from_utf16_units(scope, &units)) {
@@ -375,12 +366,7 @@ pub(super) fn node_text_content_setter_function<'s>(
                     &value.utf16_units(),
                 );
             } else {
-                set_text_content_in_reaction_scope(
-                    scope,
-                    node.runtime_ptr,
-                    node.handle,
-                    value.as_str_lossy(),
-                );
+                set_text_content_in_reaction_scope(scope, node.runtime_ptr, node.handle, value);
             }
             if let Some(removed_count) = removed_count {
                 context_bootstrap::live_ranges_character_data_reset(
