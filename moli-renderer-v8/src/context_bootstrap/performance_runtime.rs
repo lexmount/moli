@@ -168,7 +168,7 @@ pub(crate) struct ResourcePerformanceEntry {
     name: String,
     initiator_type: String,
     initiator_url: String,
-    start_unix_millis: Option<f64>,
+    start_monotonic_millis: Option<f64>,
     transfer_size: f64,
     encoded_body_size: f64,
     decoded_body_size: f64,
@@ -186,27 +186,27 @@ impl ResourcePerformanceEntry {
     pub(crate) fn from_network_result(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
     ) -> Self {
         match result {
             Ok(response) => {
-                Self::from_network_response(name, initiator_type, start_unix_millis, response)
+                Self::from_network_response(name, initiator_type, start_monotonic_millis, response)
             }
-            Err(_) => Self::from_network_failure(name, initiator_type, start_unix_millis),
+            Err(_) => Self::from_network_failure(name, initiator_type, start_monotonic_millis),
         }
     }
 
     pub(crate) fn from_network_response(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
         response: &crate::protocol_types::NavigationResponse,
     ) -> Self {
         Self::from_network_response_with_body_size(
             name,
             initiator_type,
-            start_unix_millis,
+            start_monotonic_millis,
             response,
             response.body_bytes().len(),
         )
@@ -215,14 +215,14 @@ impl ResourcePerformanceEntry {
     pub(crate) fn from_network_response_with_body_size(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
         response: &crate::protocol_types::NavigationResponse,
         body_size: usize,
     ) -> Self {
         Self::from_response_parts(
             name,
             initiator_type,
-            start_unix_millis,
+            start_monotonic_millis,
             response.status,
             &response.headers,
             body_size as f64,
@@ -233,14 +233,14 @@ impl ResourcePerformanceEntry {
     pub(crate) fn from_streaming_network_response(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
         response: &moli_fetch::ResponseHead,
         body_size: usize,
     ) -> Self {
         Self::from_response_parts(
             name,
             initiator_type,
-            start_unix_millis,
+            start_monotonic_millis,
             response.status,
             &response.headers,
             body_size as f64,
@@ -251,13 +251,13 @@ impl ResourcePerformanceEntry {
     pub(crate) fn from_fetch_response(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
         response: &moli_fetch::Response,
     ) -> Self {
         Self::from_response_parts(
             name,
             initiator_type,
-            start_unix_millis,
+            start_monotonic_millis,
             response.status,
             &response.headers,
             response.body_bytes().len() as f64,
@@ -273,7 +273,7 @@ impl ResourcePerformanceEntry {
     fn from_response_parts(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
         response_status: u16,
         response_headers: &[(String, Vec<u8>)],
         body_size: f64,
@@ -291,7 +291,7 @@ impl ResourcePerformanceEntry {
             name: name.into(),
             initiator_type: initiator_type.to_owned(),
             initiator_url: String::new(),
-            start_unix_millis,
+            start_monotonic_millis,
             transfer_size,
             encoded_body_size: body_size,
             decoded_body_size: body_size,
@@ -306,13 +306,13 @@ impl ResourcePerformanceEntry {
     pub(crate) fn from_child_frame_document_network(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
         network: &crate::protocol_types::ChildFrameDocumentNetworkSnapshot,
     ) -> Self {
         Self::from_response_parts(
             name,
             initiator_type,
-            start_unix_millis,
+            start_monotonic_millis,
             network.status,
             &network.response_headers,
             network.encoded_data_length as f64,
@@ -323,14 +323,14 @@ impl ResourcePerformanceEntry {
     pub(crate) fn from_child_frame_no_content(
         name: String,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
         response_status: u16,
         cache_state: moli_fetch::ResponseCacheState,
     ) -> Self {
         Self::from_response_parts(
             name,
             initiator_type,
-            start_unix_millis,
+            start_monotonic_millis,
             response_status,
             &[],
             0.0,
@@ -341,21 +341,21 @@ impl ResourcePerformanceEntry {
     pub(crate) fn from_network_failure(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
     ) -> Self {
-        Self::without_network_result(name, initiator_type, start_unix_millis)
+        Self::without_network_result(name, initiator_type, start_monotonic_millis)
     }
 
     pub(crate) fn without_network_result(
         name: impl Into<String>,
         initiator_type: &'static str,
-        start_unix_millis: Option<f64>,
+        start_monotonic_millis: Option<f64>,
     ) -> Self {
         Self {
             name: name.into(),
             initiator_type: initiator_type.to_owned(),
             initiator_url: String::new(),
-            start_unix_millis,
+            start_monotonic_millis,
             transfer_size: 0.0,
             encoded_body_size: 0.0,
             decoded_body_size: 0.0,
@@ -387,7 +387,7 @@ fn append_resource_performance_entry<'s>(
 ) {
     let start_time = performance_clock(scope, performance).relative_millis(
         entry
-            .start_unix_millis
+            .start_monotonic_millis
             .unwrap_or_else(monotonic_epoch_millis),
     );
     let resource = entries::create_performance_entry(
@@ -497,7 +497,7 @@ mod tests {
 
         assert_eq!(entry.name, "https://example.test/non_exist.css");
         assert_eq!(entry.initiator_type, "link");
-        assert_eq!(entry.start_unix_millis, Some(42.0));
+        assert_eq!(entry.start_monotonic_millis, Some(42.0));
         assert_eq!(entry.transfer_size, 0.0);
         assert_eq!(entry.encoded_body_size, 0.0);
         assert_eq!(entry.decoded_body_size, 0.0);

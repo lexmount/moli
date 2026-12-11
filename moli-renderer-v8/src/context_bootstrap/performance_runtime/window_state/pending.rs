@@ -77,7 +77,7 @@ pub(in crate::context_bootstrap::performance_runtime) fn queue_pending_resource_
         return;
     };
     let start_time: v8::Local<'_, v8::Value> = entry
-        .start_unix_millis
+        .start_monotonic_millis
         .map(|value| v8::Number::new(scope, value).into())
         .unwrap_or_else(|| v8::undefined(scope).into());
     let fields = [
@@ -115,7 +115,7 @@ pub(in crate::context_bootstrap::performance_runtime) fn take_pending_resource_e
             Some(ResourcePerformanceEntry {
                 name: array_string(scope, record, 0)?,
                 initiator_type: array_string(scope, record, 1)?,
-                start_unix_millis: record
+                start_monotonic_millis: record
                     .get_index(scope, 2)
                     .filter(|value| !value.is_undefined())
                     .and_then(|value| value.number_value(scope)),

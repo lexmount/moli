@@ -440,7 +440,7 @@ impl DocumentRuntime {
                         .map(|node_id| DomHandle::new(node_id.index()))
                         .collect(),
                     resource_type: SubresourceResourceType::Stylesheet,
-                    start_unix_millis: Some(result.start_unix_millis),
+                    start_monotonic_millis: Some(result.start_monotonic_millis),
                     origin_clean,
                     result: physical_result,
                 }

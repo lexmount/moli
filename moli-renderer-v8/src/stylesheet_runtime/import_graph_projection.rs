@@ -35,7 +35,7 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
         .iter()
         .map(|result| {
             let request_url = result.request_url().clone();
-            let start_unix_millis = result.start_unix_millis();
+            let start_monotonic_millis = result.start_monotonic_millis();
             let terminal = result.terminal();
             let origin_clean = terminal.origin_clean().unwrap_or(false);
             let parsed_stylesheet = result.parsed_stylesheet().cloned();
@@ -50,7 +50,7 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
                 request_url,
                 source_owners: source_owners.clone(),
                 resource_type: SubresourceResourceType::Stylesheet,
-                start_unix_millis: Some(start_unix_millis),
+                start_monotonic_millis: Some(start_monotonic_millis),
                 origin_clean,
                 result,
             }

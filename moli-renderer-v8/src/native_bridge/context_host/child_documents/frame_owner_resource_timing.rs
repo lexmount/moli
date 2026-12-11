@@ -19,7 +19,7 @@ pub(in crate::native_bridge::context_host) struct PendingFrameOwnerResourceTimin
     target: FrameOwnerDocumentTarget,
     request_url: String,
     initiator_type: &'static str,
-    start_unix_millis_bits: u64,
+    start_monotonic_millis_bits: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,8 +62,8 @@ impl PendingFrameOwnerResourceTiming {
         }
     }
 
-    fn start_unix_millis(&self) -> f64 {
-        f64::from_bits(self.start_unix_millis_bits)
+    fn start_monotonic_millis(&self) -> f64 {
+        f64::from_bits(self.start_monotonic_millis_bits)
     }
 }
 
@@ -76,7 +76,7 @@ impl CompletedFrameOwnerResourceTiming {
         ResourcePerformanceEntry::from_child_frame_document_network(
             self.timing.request_url.clone(),
             self.timing.initiator_type,
-            Some(self.timing.start_unix_millis()),
+            Some(self.timing.start_monotonic_millis()),
             &self.network,
         )
     }
@@ -102,7 +102,7 @@ impl PageScriptHost {
             target,
             request_url: target_url.as_str().to_owned(),
             initiator_type,
-            start_unix_millis_bits: moli_time::monotonic_epoch_millis().to_bits(),
+            start_monotonic_millis_bits: moli_time::monotonic_epoch_millis().to_bits(),
         })
     }
 
@@ -138,7 +138,7 @@ impl PageScriptHost {
         let entry = ResourcePerformanceEntry::from_child_frame_no_content(
             timing.request_url.clone(),
             timing.initiator_type,
-            Some(timing.start_unix_millis()),
+            Some(timing.start_monotonic_millis()),
             response_status,
             network.cache_state,
         );

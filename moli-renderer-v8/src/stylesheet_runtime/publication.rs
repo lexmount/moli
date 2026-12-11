@@ -111,7 +111,7 @@ impl DocumentRuntime {
                 request_url,
                 source_owners,
                 resource_type,
-                start_unix_millis,
+                start_monotonic_millis,
                 origin_clean,
                 result,
             } = network_result;
@@ -132,7 +132,7 @@ impl DocumentRuntime {
             performance_entries.push(ResourcePerformanceEntry::from_network_result(
                 request_url.as_str(),
                 resource_timing_initiator_type,
-                start_unix_millis,
+                start_monotonic_millis,
                 &result,
             ));
             if resource_type == SubresourceResourceType::Stylesheet && stylesheet_fetch.is_none() {
