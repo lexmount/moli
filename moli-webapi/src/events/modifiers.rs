@@ -21,6 +21,11 @@ const MODIFIER_KEYS: [&str; 14] = [
     "Shift",
 ];
 
+/// Whether a DOM key value represents a modifier key itself.
+pub fn is_modifier_key(key: &str) -> bool {
+    MODIFIER_KEYS.contains(&key) || matches!(key, "Accel" | "ShiftLevel5")
+}
+
 /// The UIEventInit ancestor is converted before the modifier members.
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "EventModifierInit")]
