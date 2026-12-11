@@ -30,7 +30,7 @@ use super::media_capabilities::{
 use super::media_devices::{build_media_devices_object, install_media_devices_template_bindings};
 use super::navigator_subobjects::{NavigatorSubobject, ensure_navigator_subobject};
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::OwnerDispatchScope;
+use crate::native_bridge::{OwnerDispatchScope, PageScriptHost, WindowExecutionContextOwner};
 use crate::util::{
     callback_data_index_value, callback_data_item, get_private_value, serialize_v8_array,
     set_private_value, throw_type_error,
@@ -758,24 +758,24 @@ pub(crate) fn current_protocol_user_gesture_activation(scope: &mut v8::PinScope<
 }
 
 /// The Window whose activation state a `navigator.userActivation` object reports.
-fn user_activation_owner_scope<'s>(
+fn user_activation_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
-) -> Option<(
-    *mut crate::native_bridge::PageScriptHost,
-    OwnerDispatchScope,
-)> {
-    let host_ptr = receiver
-        .get_creation_context(scope)
-        .and_then(crate::util::context_host_ptr_from_context_slot)?;
-    let (owner_child, owner_popup) = navigator_backing_owner(scope, receiver);
-    let owner = if let Some(popup_id) = owner_popup {
-        OwnerDispatchScope::LightweightPopup(popup_id)
-    } else if let Some(child) = owner_child {
-        OwnerDispatchScope::Child(child)
-    } else {
-        OwnerDispatchScope::Top
-    };
+) -> Option<(*mut PageScriptHost, WindowExecutionContextOwner)> {
+    let context = receiver.get_creation_context(scope)?;
+    let host_ptr = crate::util::context_host_ptr_from_context_slot(context)?;
+    let host = unsafe { &*host_ptr };
+    let (_, owner_popup) = navigator_backing_owner(scope, receiver);
+    let owner = match owner_popup {
+        // Lightweight popups share the opener's V8 realm and keep their Navigator.
+        Some(popup_id) => host
+            .current_window_execution_context_owner(OwnerDispatchScope::LightweightPopup(popup_id)),
+        // Navigator subobjects are created in the original Navigator's realm,
+        // including when first accessed after an iframe navigation.
+        None => host
+            .window_execution_context_identity_for_access_check(context)
+            .map(|identity| identity.owner()),
+    }?;
     Some((host_ptr, owner))
 }
 
@@ -785,12 +785,8 @@ fn navigator_user_activation_is_active_getter_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let active = current_protocol_user_gesture_activation(scope)
-        || user_activation_owner_scope(scope, args.this()).is_some_and(|(host_ptr, owner)| {
-            unsafe { &*host_ptr }
-                .current_window_execution_context_owner(owner)
-                .is_some_and(|owner| {
-                    unsafe { &*host_ptr }.window_has_transient_user_activation(owner)
-                })
+        || user_activation_owner(scope, args.this()).is_some_and(|(host_ptr, owner)| {
+            unsafe { &*host_ptr }.window_has_transient_user_activation(owner)
         });
     rv.set(v8::Boolean::new(scope, active).into());
 }
@@ -801,11 +797,8 @@ fn navigator_user_activation_has_been_active_getter_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let active = current_protocol_user_gesture_activation(scope)
-        || user_activation_owner_scope(scope, args.this()).is_some_and(|(host_ptr, owner)| {
-            unsafe { &*host_ptr }
-                .current_window_execution_context_owner(owner)
-                .is_some_and(|owner| unsafe { &*host_ptr }.window_has_been_active(owner))
-        });
+        || user_activation_owner(scope, args.this())
+            .is_some_and(|(host_ptr, owner)| unsafe { &*host_ptr }.window_has_been_active(owner));
     rv.set(v8::Boolean::new(scope, active).into());
 }
 
@@ -1024,13 +1017,12 @@ pub(in crate::context_bootstrap) fn service_worker_owner_token_value<'s>(
 
 fn build_user_activation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    owner_child: Option<DomHandle>,
     owner_popup: Option<u64>,
 ) -> Result<v8::Local<'s, v8::Object>> {
     let activation = UserActivationObjectDeclaration::default()
         .bind(scope)
         .map_err(|error| anyhow!("failed to bind UserActivation object: {error}"))?;
-    set_navigator_storage_owner(scope, activation, owner_child, owner_popup);
+    set_navigator_storage_owner(scope, activation, None, owner_popup);
     Ok(activation)
 }
 
@@ -1098,9 +1090,7 @@ pub(super) fn build_lazy_navigator_subobject_in_current_realm<'s>(
         NavigatorSubobject::MediaSession => {
             super::media_session::build(scope, backing, owner_child, owner_popup)?.into()
         }
-        NavigatorSubobject::UserActivation => {
-            build_user_activation(scope, owner_child, owner_popup)?.into()
-        }
+        NavigatorSubobject::UserActivation => build_user_activation(scope, owner_popup)?.into(),
         NavigatorSubobject::StorageBuckets => {
             build_storage_bucket_manager(scope, owner_child, owner_popup)?.into()
         }

@@ -2980,7 +2980,9 @@ impl ScriptVm {
                                 .map(|(_, context)| context)
                         })
                 } else {
-                    host.notify_input_user_activation(handle);
+                    if !moli_webapi::events::modifiers::is_modifier_key(key) {
+                        host.notify_input_user_activation(handle);
+                    }
                     None
                 }
             } else {

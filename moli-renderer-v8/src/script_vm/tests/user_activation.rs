@@ -130,3 +130,77 @@ async fn trusted_key_input_activates_the_focused_frame_and_its_ancestors() {
         "false/false"
     );
 }
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn retained_user_activation_reads_its_original_iframe_window() {
+    for read_before_navigation in [true, false] {
+        let mut vm = activation_vm(false).await;
+        vm.eval("globalThis.savedNavigator = frame.contentWindow.navigator")
+            .unwrap();
+        if read_before_navigation {
+            vm.eval("globalThis.savedActivation = savedNavigator.userActivation")
+                .unwrap();
+        }
+        vm.eval(
+            r#"frame.srcdoc = '<!doctype html><title>replacement</title><body>replacement</body>'"#,
+        )
+        .unwrap();
+        run_child_navigation_commit_and_host_load_for_test(&mut vm, "Replacement iframe").await;
+        publish_layout_for_test(&mut vm);
+        assert_eq!(
+            vm.eval("frame.contentDocument.title").unwrap(),
+            "replacement"
+        );
+        assert_eq!(
+            vm.eval("savedNavigator === frame.contentWindow.navigator")
+                .unwrap(),
+            "false"
+        );
+        assert_eq!(vm.eval("childState()").unwrap(), "false/false");
+
+        vm.dispatch_mouse_event_at_point(350.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
+            .expect("trusted mouse press in the replacement iframe");
+        assert_eq!(vm.eval("childState()").unwrap(), "true/true");
+        assert_eq!(
+            vm.eval(
+                "(() => {
+                    const activation = globalThis.savedActivation ?? savedNavigator.userActivation;
+                    return activation.isActive + '/' + activation.hasBeenActive;
+                })()",
+            )
+            .unwrap(),
+            "false/false",
+            "userActivation read before navigation: {read_before_navigation}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn modifier_keydown_leaves_activation_off_until_a_character_key() {
+    let mut vm = activation_vm(false).await;
+    vm.eval(
+        "addEventListener('keydown', event => {
+            globalThis.lastKey = event.key + '/' + event.shiftKey + '/' + state();
+        })",
+    )
+    .unwrap();
+    for (key, code, modifiers) in [
+        ("Alt", "AltLeft", 1),
+        ("Control", "ControlLeft", 2),
+        ("Meta", "MetaLeft", 4),
+        ("Shift", "ShiftLeft", 8),
+        ("CapsLock", "CapsLock", 0),
+    ] {
+        vm.dispatch_key_event("keydown", key, code, "", modifiers, false, false)
+            .expect("trusted modifier keydown");
+        assert_eq!(
+            vm.eval("lastKey").unwrap(),
+            format!("{key}/{}/false/false", key == "Shift")
+        );
+    }
+    vm.dispatch_key_event("keydown", "A", "KeyA", "", 8, false, false)
+        .expect("trusted Shift+A input");
+    assert_eq!(vm.eval("lastKey").unwrap(), "A/true/true/true");
+}
