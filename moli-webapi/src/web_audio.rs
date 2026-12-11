@@ -204,3 +204,5 @@ fn throw_dom_exception(
 ) {
     crate::embedding::throw_dom_exception_value(scope, message, name);
 }
+
+pub const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";

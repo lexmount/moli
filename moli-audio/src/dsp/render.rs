@@ -30,6 +30,7 @@ pub enum Processor {
     Destination,
     WaveShaper(Box<super::WaveShaper>),
     Unsupported { generates_signal: bool },
+    ConstantSource(Box<super::ConstantSource>),
 }
 
 pub struct Node {
@@ -39,6 +40,7 @@ pub struct Node {
 }
 
 pub enum Observation {
+    ConstantSourceOffset(f32),
     Waveform(Vec<f32>),
     Gain(f32),
     OscillatorParameters([f32; 2]),
@@ -170,6 +172,12 @@ pub fn render(
                     }
                     oscillator.render(start, &mut buffer[0][..block_length], &mut wave_tables);
                 }
+                Processor::ConstantSource(source) => {
+                    if quantum_offset == 0 {
+                        source.begin_quantum(start);
+                    }
+                    source.render(start, &mut buffer[0][..block_length]);
+                }
                 Processor::Compressor(compressor) => {
                     if quantum_offset == 0 {
                         compressor.begin_quantum(start);
@@ -228,6 +236,9 @@ pub fn render(
                     parameters: compressor.parameter_values(),
                 },
             )),
+            Processor::ConstantSource(source) if active[id] => {
+                Some((id, Observation::ConstantSourceOffset(source.offset())))
+            }
             _ => None,
         })
         .collect();
@@ -270,7 +281,7 @@ fn prepare(
             .max()
             .unwrap_or(1);
         let input = match node.processor {
-            Processor::Oscillator(_) | Processor::Silent => 1,
+            Processor::ConstantSource(_) | Processor::Oscillator(_) | Processor::Silent => 1,
             _ => match node.channels.mode {
                 ChannelMode::Max => input_width,
                 ChannelMode::ClampedMax => input_width.min(node.channels.count),
@@ -288,7 +299,7 @@ fn prepare(
         // once widths have been negotiated, so only budgeted edges are mixed.
         node.inputs.retain(|&input| active[input]);
         active[id] = match node.processor {
-            Processor::Oscillator(_) => true,
+            Processor::ConstantSource(_) | Processor::Oscillator(_) => true,
             Processor::Silent | Processor::Unsupported { .. } => false,
             Processor::WaveShaper(ref shaper) => {
                 shaper.generates_signal() || !node.inputs.is_empty()

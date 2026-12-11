@@ -2,7 +2,8 @@ use super::media_queries::dispatch_simple_event_target_event;
 use super::*;
 use crate::native_bridge::throw_dom_exception;
 use crate::util::{
-    call_object_method, get_private_value, object_string_property, set_private_value,
+    call_object_method, context_host_ptr_from_global_bridge, get_private_value,
+    object_string_property, set_private_value,
 };
 use crate::web_api_interfaces;
 use crate::webidl;
@@ -62,7 +63,6 @@ const AUDIO_WORKLET_CALLBACK_MODULE_SLOT: &str = "__moliAudioWorkletCallbackModu
 const OFFLINE_AUDIO_COMPLETE_CONTEXT_SLOT: &str = "__moliOfflineAudioCompleteContext";
 const OFFLINE_AUDIO_COMPLETE_BUFFER_SLOT: &str = "__moliOfflineAudioCompleteBuffer";
 const OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT: &str = "__moliOfflineAudioCompleteObservations";
-const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::AudioContext)]
@@ -1062,6 +1062,10 @@ fn offline_audio_context_start_rendering_callback<'s>(
     );
     define_non_enumerable_string_property(scope, context, "state", "closed");
 
+    for source in rendered.ended_sources {
+        queue_offline_source_ended(scope, source);
+    }
+
     let payload = OfflineAudioCompletePayloadDeclaration::new(
         context,
         rendered_buffer,
@@ -1083,6 +1087,38 @@ fn offline_audio_context_start_rendering_callback<'s>(
         return;
     }
     rv.set(v8::undefined(scope).into());
+}
+
+fn queue_offline_source_ended<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+) {
+    let Some(realm) = source.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let Some(host) = context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    if let Some(task) = v8::Function::builder(offline_source_ended_callback)
+        .data(source.into())
+        .build(scope)
+    {
+        unsafe { &mut *host }.queue_internal_task(scope, task);
+    }
+}
+
+fn offline_source_ended_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let Ok(source) = v8::Local::<v8::Object>::try_from(args.data()) else {
+        return;
+    };
+    if let Some(event) = events::construct_original_event(scope, "ended") {
+        let _ = dispatch_simple_event_target_event(scope, source, "ended", event);
+    }
 }
 
 fn offline_audio_context_complete_microtask_callback<'s>(
