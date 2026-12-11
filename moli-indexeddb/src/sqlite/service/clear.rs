@@ -137,6 +137,7 @@ impl ServiceClient {
                 "IndexedDB clear cannot run on a SQL worker".into(),
             ));
         }
+        self.ensure_catalog()?;
         let mut registry = self.registry.lock();
         if registry.closed {
             return Err(IndexedDbError::InvalidState(

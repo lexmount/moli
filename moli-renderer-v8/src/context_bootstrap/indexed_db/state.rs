@@ -44,13 +44,14 @@ pub fn new_sqlite_indexed_db_manager(
         .map_err(|error| error.to_string())
 }
 
-/// Initialize a namespace using the enclosing partition's SQL executor.
+/// Defer recovery on the enclosing partition's SQL executor.
 pub fn new_sqlite_indexed_db_manager_with_runtime(
     root: PathBuf,
     config: ServiceConfig,
     runtime: moli_sqlite::RuntimeHandle,
+    fresh_partition: bool,
 ) -> std::result::Result<SharedIndexedDbManager, String> {
-    Service::on_disk_with_runtime(root, config, runtime)
+    Service::deferred_on_disk(root, config, runtime, fresh_partition)
         .map(shared_indexed_db_manager)
         .map_err(|error| error.to_string())
 }

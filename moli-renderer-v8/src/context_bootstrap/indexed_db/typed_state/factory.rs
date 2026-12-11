@@ -97,6 +97,13 @@ pub(in crate::context_bootstrap::indexed_db) fn enqueue_sql_factory_request<'s>(
             return Err(error);
         }
     };
+    let recover_wake = wake.clone();
+    if let Err(error) = service.request_catalog_recovery(move || {
+        recover_wake();
+    }) {
+        unregister_indexed_db_task(scope, task);
+        return Err(IndexedDbError::Resource(error.to_string()));
+    }
     let payload = FactoryRequest {
         rollback: None,
         connection: None,
@@ -137,7 +144,8 @@ pub(in crate::context_bootstrap::indexed_db) fn factory_task_is_ready(
         return false;
     }
     match &payload.stage {
-        Stage::Queued | Stage::Ready | Stage::Failed(_) => true,
+        Stage::Queued => payload.service.catalog_recovered(),
+        Stage::Ready | Stage::Failed(_) => true,
         Stage::Waiting => false,
         Stage::Notifying { batch, blocked, .. } => match batch.blocked_event_required() {
             None => false,

@@ -12,13 +12,12 @@ fn owner_clear_waits_for_delete_catalog_retirement_after_sqlite_close() {
     let (entered, waiting) = mpsc::channel();
     let (release, blocked) = mpsc::channel();
     let held = HeldDatabase(release);
-    service.catalog.as_ref().unwrap().on_boundary(
-        super::super::catalog::Boundary::Retiring,
-        move || {
+    service
+        .catalog_for_test()
+        .on_boundary(super::super::catalog::Boundary::Retiring, move || {
             entered.send(()).unwrap();
             blocked.recv_timeout(Duration::from_secs(10)).unwrap();
-        },
-    );
+        });
     let (deleted, deletion) = mpsc::channel();
     client
         .submit(Command::DeleteDatabase, move |reply| {
@@ -445,7 +444,7 @@ fn uncertain_disk_clear_keeps_owner_fenced_and_restart_uses_durable_locations() 
     let client = resolve(&service, OWNER, "uncertain");
     seed(&client);
     let generation = client.identity().generation;
-    let catalog = service.catalog.as_ref().unwrap();
+    let catalog = service.catalog_for_test();
     catalog.interrupt_at(super::super::catalog::Boundary::Renamed);
     assert!(
         service
