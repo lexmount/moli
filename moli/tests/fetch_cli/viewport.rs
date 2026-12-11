@@ -251,6 +251,110 @@ fn captioned_table_keeps_auto_inset_static_positions_in_flow_order() -> Result<(
 }
 
 #[test]
+fn relative_inset_uses_a_definite_aspect_ratio_height() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          html, body { margin: 0; font: 0/0 sans-serif }
+          #inline { display: inline-block; width: 200px; vertical-align: top }
+          #inline, #caption { aspect-ratio: 2; min-height: 0 }
+          .child { display: inline-block; width: 20px; height: 20px;
+                   position: relative; top: 50%; vertical-align: top }
+          table { width: 200px; border-spacing: 0 }
+        </style>
+        <div id="inline"><div class="child"></div></div>
+        <table><caption id="caption"><span class="child"></span></caption><tr><td></td></tr></table>"#,
+        r#"['inline', 'caption'].map(id => {
+            const box = document.getElementById(id);
+            const rect = box.getBoundingClientRect();
+            return [rect.width, rect.height, box.firstElementChild.getBoundingClientRect().top - rect.top];
+        })"#,
+    )?;
+    assert_eq!(geometry, json!([[200, 100, 50], [200, 100, 50]]));
+    Ok(())
+}
+
+#[test]
+fn quirks_percentage_height_stops_at_an_auto_height_table_cell_child() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<style>
+          html, body { margin: 0; font: 0/0 sans-serif }
+          table { border-spacing: 0 }
+          td { height: 100px; padding: 0; vertical-align: top }
+          .probe { height: 50% }
+          .content { height: 20px }
+        </style><table><tr>
+          <td><div><div class="probe"><div class="content"></div></div></div></td>
+          <td><div style="height:60px"><div class="probe"><div class="content"></div></div></div></td>
+          <td><div class="probe"><div class="content"></div></div></td>
+          <td><div><span class="probe" style="display:inline-block;vertical-align:top"><div class="content"></div></span></div></td>
+        </tr></table>"#,
+        r#"[document.compatMode, ...Array.from(document.querySelectorAll('.probe'),
+            probe => probe.getBoundingClientRect().height)]"#,
+    )?;
+    assert_eq!(geometry, json!(["BackCompat", 20, 30, 50, 20]));
+    Ok(())
+}
+
+#[test]
+fn table_positioned_auto_width_uses_the_block_and_inline_static_positions() -> Result<()> {
+    let geometry = realtime_layout_geometry(
+        r#"<!doctype html><style>
+          html, body { margin: 0 }
+          .table { display: table; position: relative; width: 200px; border-spacing: 0 }
+          .cell { display: table-cell; font: 0/10px sans-serif }
+          #prefix, .absolute i { display: inline-block; height: 10px; vertical-align: top }
+          #prefix { width: 80px }
+          .absolute { position: absolute }
+          .absolute i { width: 50px }
+          #wrapper { display: flow-root; width: 120px; margin-left: 80px }
+          #prior { height: 10px }
+        </style>
+        <div class="table"><div class="cell"><span id="prefix"></span><span id="inline" class="absolute"><i></i><i></i><i></i><i></i><i></i></span></div></div>
+        <div class="table"><div class="cell"><div id="wrapper"><div id="prior"></div><div id="block" class="absolute"><i></i><i></i><i></i><i></i><i></i></div></div></div></div>"#,
+        r#"(() => {
+            function measure() {
+                return ['inline', 'block'].map(id => {
+                    const box = document.getElementById(id), rect = box.getBoundingClientRect();
+                    const table = box.closest('.table').getBoundingClientRect();
+                    return [rect.left - table.left, rect.top - table.top, rect.width, rect.height,
+                            Array.from(box.children, item => item.getBoundingClientRect().top - rect.top)];
+                });
+            }
+            const initial = measure();
+            document.getElementById('prefix').style.width = '40px';
+            const wrapper = document.getElementById('wrapper');
+            wrapper.style.marginLeft = '40px';
+            wrapper.style.width = '160px';
+            return [initial, measure()];
+        })()"#,
+    )?;
+    assert_eq!(
+        geometry,
+        json!([
+            [
+                [80, 0, 120, 30, [0, 0, 10, 10, 20]],
+                [80, 10, 120, 30, [0, 0, 10, 10, 20]]
+            ],
+            [
+                [40, 0, 160, 20, [0, 0, 0, 10, 10]],
+                [40, 10, 160, 20, [0, 0, 0, 10, 10]]
+            ]
+        ]),
+    );
+    Ok(())
+}
+
+fn realtime_layout_geometry(markup: &str, expression: &str) -> Result<Value> {
+    let url = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(markup));
+    let output = run_fetch_cli_without_dump_with_args(
+        &url,
+        &["--realtime", "--wait", "load", "--eval", expression],
+    )?;
+    assert_success(&output);
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
 fn screenshots_use_the_viewport_size_in_device_pixels() -> Result<()> {
     let url = page_url();
     let args = [

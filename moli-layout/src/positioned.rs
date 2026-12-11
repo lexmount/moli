@@ -1,6 +1,7 @@
 use taffy::{
     AbsoluteAxis, AlignContent, AlignContentKeyword, AlignItems, AlignItemsKeyword, AlignSelf,
-    AlignmentSafety, Direction, FlexWrap, Line, Point, Rect, Size, WritingMode,
+    AlignmentSafety, AxisStaticEdge, AxisStaticPosition, Direction, FlexWrap, Line, Point, Rect,
+    Size, WritingMode,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,23 @@ impl PhysicalStaticPosition {
                 y: self.point.y - origin.y,
             },
             ..self
+        }
+    }
+
+    pub(crate) fn to_taffy(self) -> Point<AxisStaticPosition> {
+        let horizontal = match self.horizontal_edge {
+            HorizontalStaticEdge::Left => AxisStaticEdge::Start,
+            HorizontalStaticEdge::Center => AxisStaticEdge::Center,
+            HorizontalStaticEdge::Right => AxisStaticEdge::End,
+        };
+        let vertical = match self.vertical_edge {
+            VerticalStaticEdge::Top => AxisStaticEdge::Start,
+            VerticalStaticEdge::Center => AxisStaticEdge::Center,
+            VerticalStaticEdge::Bottom => AxisStaticEdge::End,
+        };
+        Point {
+            x: AxisStaticPosition::from_edge(self.point.x, horizontal),
+            y: AxisStaticPosition::from_edge(self.point.y, vertical),
         }
     }
 

@@ -25,7 +25,7 @@ use taffy::{
 use crate::{
     LayoutBoxId, LayoutBoxKind, LayoutWorld,
     style::{LayoutInlineAlignment, LayoutStyleView, NumericStyle, resolve_stylo_calc_value},
-    taffy_tree::MeasuredSizes,
+    taffy_tree::{MeasuredSizes, table_child_static_position},
 };
 
 mod block;
@@ -373,7 +373,7 @@ where
 }
 
 fn record_table_positioned_children<N>(
-    world: &LayoutWorld<N>,
+    world: &mut LayoutWorld<N>,
     root: LayoutBoxId,
     output: &mut LayoutOutput,
 ) where
@@ -392,17 +392,26 @@ fn record_table_positioned_children<N>(
             AxisStaticPosition::from_edge(offset, AxisStaticEdge::Start)
         }
     };
-    let static_position = Point {
+    let default_position = Point {
         x: static_start(AbsoluteAxis::Horizontal, area.offset.x),
         y: static_start(AbsoluteAxis::Vertical, area.offset.y),
     };
-    for (order, &child) in wrapper.layout_children.iter().enumerate() {
+    for order in 0..wrapper.layout_children.len() {
+        let child = world.boxes[root].layout_children[order];
         let child_box = &world.boxes[child];
         if child_box.positioned_containing_block == Some(root) {
+            let position = child_box.style.numeric().position();
+            let static_position =
+                if let Some(position) = table_child_static_position(world, root, child) {
+                    world.boxes[child].inline_static_position = None;
+                    position.to_taffy()
+                } else {
+                    default_position
+                };
             output.oof_candidates.push(OofCandidate {
                 node: child.to_taffy(),
                 order: order as u32,
-                position: child_box.style.numeric().position(),
+                position,
                 static_position,
             });
         }

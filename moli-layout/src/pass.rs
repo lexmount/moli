@@ -1304,6 +1304,7 @@ where
         ..NumericLayoutMetrics::default()
     };
     if !request.requests_pagination() {
+        world.numeric_tree = None;
         return Ok((metrics, None));
     }
     let mut trims = PrintMarginTrims::default();
@@ -1316,6 +1317,7 @@ where
         metrics.followup_passes_elapsed = started.elapsed();
         breaks = PrintBreaks::collect(world, None);
     }
+    world.numeric_tree = None;
     Ok((metrics, Some(Box::new(breaks))))
 }
 
@@ -1329,14 +1331,16 @@ where
     N: Copy + std::fmt::Debug + Eq + Hash,
 {
     let started = Instant::now();
-    let mut prepared = prepare_world_layout(world, viewport, reuse_numeric_layout)?;
+    let prepared = prepare_world_layout(world, viewport, reuse_numeric_layout)?;
     if reuse_numeric_layout {
         world.track_retained_cache_reads();
         prepared.invalidate_cached_layout_paths(world, invalidated);
     }
 
-    let mut overflow = prepared
-        .tree
+    let mut overflow = world
+        .numeric_tree
+        .as_mut()
+        .expect("prepared numeric tree")
         .overflow
         .take()
         .filter(|_| reuse_numeric_layout)
@@ -1345,6 +1349,7 @@ where
         world.begin_numeric_layout_tracking();
     }
     compute_full_numeric_layout(world, viewport, &prepared);
+    let mut tree = world.numeric_tree.take().expect("prepared numeric tree");
 
     let mut metrics = NumericLayoutMetrics {
         pass_count: 1,
@@ -1356,14 +1361,14 @@ where
     if let Some(projection) = &mut overflow {
         let started = Instant::now();
         let mut touched = world.finish_numeric_layout_tracking();
-        touched.extend(prepared.tree.overflow_dirty.drain());
+        touched.extend(tree.overflow_dirty.drain());
         touched.extend_from_slice(invalidated);
         projection.refresh(world, viewport, &touched);
         metrics.overflow_detection_elapsed = started.elapsed();
     }
-    prepared.tree.overflow_dirty.clear();
+    tree.overflow_dirty.clear();
     if world.inline_numeric_reuse.is_some() {
-        world.numeric_tree = Some(prepared.tree);
+        world.numeric_tree = Some(tree);
     }
     metrics.retained_layout_hits = world.finish_retained_cache_reads();
     Ok((metrics, overflow))
