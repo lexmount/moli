@@ -147,65 +147,47 @@ impl FlexCrossAxisStaticContext {
             .align_self
             .or(self.align_items)
             .unwrap_or(AlignItems::STRETCH);
-        let mut keyword = if alignment.safety == AlignmentSafety::Safe && self.overflows {
+        let keyword = if alignment.safety == AlignmentSafety::Safe && self.overflows {
             AlignItemsKeyword::Start
         } else {
             alignment.keyword()
         };
-
-        keyword =
-            match keyword {
-                AlignItemsKeyword::Start => AlignItemsKeyword::FlexStart,
-                AlignItemsKeyword::End => AlignItemsKeyword::FlexEnd,
-                AlignItemsKeyword::SelfStart | AlignItemsKeyword::SelfEnd => {
-                    let child_start_reversed = self
-                        .child_writing_mode
-                        .is_axis_flow_reversed(self.physical_axis, self.child_direction);
-                    let container_start_reversed = self
-                        .container_writing_mode
-                        .is_axis_flow_reversed(self.physical_axis, self.container_direction);
-                    let starts_match = child_start_reversed == container_start_reversed;
-                    match (keyword, starts_match) {
-                        (AlignItemsKeyword::SelfStart, true)
-                        | (AlignItemsKeyword::SelfEnd, false) => AlignItemsKeyword::FlexStart,
-                        (AlignItemsKeyword::SelfStart, false)
-                        | (AlignItemsKeyword::SelfEnd, true) => AlignItemsKeyword::FlexEnd,
-                        _ => unreachable!("self-relative alignment was matched above"),
-                    }
-                }
-                keyword => keyword,
-            };
-
-        if matches!(
+        let wrap_reverse = matches!(
             self.flex_wrap,
             FlexWrap::WrapReverse | FlexWrap::BalanceReverse
-        ) {
-            keyword = match keyword {
-                AlignItemsKeyword::FlexStart => AlignItemsKeyword::FlexEnd,
-                AlignItemsKeyword::FlexEnd => AlignItemsKeyword::FlexStart,
-                keyword => keyword,
-            };
-        }
-
-        match keyword {
-            AlignItemsKeyword::Center => LogicalStaticEdge::Center,
-            AlignItemsKeyword::FlexEnd => LogicalStaticEdge::End,
-            AlignItemsKeyword::Normal | AlignItemsKeyword::Stretch
-                if matches!(
-                    self.flex_wrap,
-                    FlexWrap::WrapReverse | FlexWrap::BalanceReverse
-                ) =>
-            {
-                LogicalStaticEdge::End
+        );
+        match (keyword, wrap_reverse) {
+            (AlignItemsKeyword::Start | AlignItemsKeyword::Baseline, _)
+            | (
+                AlignItemsKeyword::Normal
+                | AlignItemsKeyword::Stretch
+                | AlignItemsKeyword::FlexStart,
+                false,
+            )
+            | (AlignItemsKeyword::FlexEnd, true) => LogicalStaticEdge::Start,
+            (AlignItemsKeyword::End, _)
+            | (
+                AlignItemsKeyword::Normal
+                | AlignItemsKeyword::Stretch
+                | AlignItemsKeyword::FlexStart,
+                true,
+            )
+            | (AlignItemsKeyword::FlexEnd, false) => LogicalStaticEdge::End,
+            (AlignItemsKeyword::Center, _) => LogicalStaticEdge::Center,
+            (AlignItemsKeyword::SelfStart | AlignItemsKeyword::SelfEnd, _) => {
+                let child_start_reversed = self
+                    .child_writing_mode
+                    .is_axis_flow_reversed(self.physical_axis, self.child_direction);
+                let container_start_reversed = self
+                    .container_writing_mode
+                    .is_axis_flow_reversed(self.physical_axis, self.container_direction);
+                let starts_match = child_start_reversed == container_start_reversed;
+                if starts_match == (keyword == AlignItemsKeyword::SelfStart) {
+                    LogicalStaticEdge::Start
+                } else {
+                    LogicalStaticEdge::End
+                }
             }
-            AlignItemsKeyword::Normal
-            | AlignItemsKeyword::Start
-            | AlignItemsKeyword::End
-            | AlignItemsKeyword::FlexStart
-            | AlignItemsKeyword::SelfStart
-            | AlignItemsKeyword::SelfEnd
-            | AlignItemsKeyword::Baseline
-            | AlignItemsKeyword::Stretch => LogicalStaticEdge::Start,
         }
     }
 }
