@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use super::{DomAttributeMutation, DomChildListMutation, DomHandle, DomMutationEffects};
+use crate::native::DomStringValue;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DomMutationRecordBatch {
@@ -156,7 +157,7 @@ pub struct DomMutationRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomMutationRecordKind {
     Attributes(DomAttributeMutation),
-    CharacterData { old_value: Option<String> },
+    CharacterData { old_value: Option<DomStringValue> },
     ChildList(DomChildListMutation),
 }
 
@@ -183,7 +184,7 @@ impl DomMutationEffects {
     pub(in crate::native::host::mutation) fn mark_character_data_mutation(
         &mut self,
         target: DomHandle,
-        old_value: Option<String>,
+        old_value: Option<DomStringValue>,
     ) {
         self.push_mutation_record(DomMutationRecord {
             target,
@@ -191,8 +192,30 @@ impl DomMutationEffects {
         });
     }
 
-    pub fn queue_character_data_mutation(&mut self, target: DomHandle, old_value: Option<String>) {
+    pub fn queue_character_data_mutation(
+        &mut self,
+        target: DomHandle,
+        old_value: Option<DomStringValue>,
+    ) {
         self.mark_character_data_mutation(target, old_value);
+    }
+
+    pub fn set_character_data_old_value(&mut self, target: DomHandle, value: DomStringValue) {
+        let old_value =
+            self.observer_records
+                .records
+                .iter_mut()
+                .find_map(|record| match &mut record.kind {
+                    DomMutationRecordKind::CharacterData { old_value }
+                        if record.target == target =>
+                    {
+                        Some(old_value)
+                    }
+                    _ => None,
+                });
+        if let Some(old_value) = old_value {
+            *old_value = Some(value);
+        }
     }
 
     fn push_child_list_mutation_record(

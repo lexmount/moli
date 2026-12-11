@@ -4,7 +4,7 @@ use dom::ElementState as StyloElementState;
 use tracing::debug;
 
 use crate::style_engine;
-use moli_dom::native::{Element, Node, NodeType};
+use moli_dom::native::{DomStringValue, Element, Node, NodeType};
 
 use super::*;
 
@@ -305,7 +305,11 @@ impl DocumentRuntime {
                     )
             })
             .collect::<Vec<_>>();
-        let effects = self.dom_host.set_text_content_effects(handle, value);
+        let previous = unsafe { &mut *host_ptr }.take_character_data_utf16_override(handle);
+        let mut effects = self.dom_host.set_text_content_effects(handle, value);
+        if let Some(previous) = previous {
+            effects.set_character_data_old_value(handle, previous);
+        }
         if break_after_character_data_change && effects.did_change() {
             unsafe { &mut *host_ptr }.break_on_dom_debugger_character_data_modified(handle);
         }
@@ -351,7 +355,7 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
-        old_value: Option<String>,
+        old_value: Option<DomStringValue>,
     ) -> bool {
         let mut effects = DomMutationEffects::default();
         effects.queue_character_data_mutation(handle, old_value);

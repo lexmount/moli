@@ -705,7 +705,7 @@ impl DomHost {
             self.mark_stylesheet_owner_contents_change_for_parent(&mut effects, parent);
         }
         if records_enabled {
-            effects.mark_character_data_mutation(handle, old_value);
+            effects.mark_character_data_mutation(handle, old_value.map(Into::into));
         }
         effects
     }
@@ -820,7 +820,7 @@ impl DomHost {
                 self.record_mutation(MutationScope::QueryState, [handle]);
                 let mut effects = self.node_update_effects(handle);
                 if records_enabled {
-                    effects.mark_character_data_mutation(handle, old_value);
+                    effects.mark_character_data_mutation(handle, old_value.map(Into::into));
                 }
                 effects
             }
@@ -846,7 +846,7 @@ impl DomHost {
                 self.record_mutation(MutationScope::QueryState, [handle]);
                 let mut effects = self.node_update_effects(handle);
                 if records_enabled {
-                    effects.mark_character_data_mutation(handle, old_value);
+                    effects.mark_character_data_mutation(handle, old_value.map(Into::into));
                 }
                 effects
             }
