@@ -555,6 +555,7 @@ impl PageScriptHost {
         self.retire_realtime_animation_frame_owner(owner);
         self.retire_event_callbacks_for_execution_context(owner);
         self.close_watcher_managers.remove(&owner);
+        self.user_activations.remove(&owner);
         crate::observer_runtime::retire_execution_context_owner(self, owner);
         let retired = self.window_execution_contexts.remove(&owner);
         if let Some(binding) = retired.as_ref() {
@@ -602,6 +603,7 @@ impl PageScriptHost {
             self.retire_realtime_animation_frame_owner(owner);
             crate::observer_runtime::retire_realtime_resize_observer_controller(self, owner);
             self.close_watcher_managers.remove(&owner);
+            self.user_activations.remove(&owner);
             self.window_execution_contexts.remove(&owner);
         }
         self.bridge

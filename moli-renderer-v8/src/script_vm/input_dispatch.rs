@@ -1862,6 +1862,8 @@ impl ScriptVm {
                 {
                     unsafe { &mut *runtime_ptr }
                         .notify_close_watcher_input_activation(pointer_dispatch_handle);
+                    unsafe { &mut *runtime_ptr }
+                        .notify_targeted_user_activation(pointer_dispatch_handle);
                 }
                 let dispatched =
                     dispatch_public_event(scope, runtime_ptr, pointer_dispatch_handle, event);
@@ -1925,6 +1927,8 @@ impl ScriptVm {
                     if event_name == "mousedown" && pointer_event_name != Some("pointerdown") {
                         unsafe { &mut *runtime_ptr }
                             .notify_close_watcher_input_activation(mouse_dispatch_handle);
+                        unsafe { &mut *runtime_ptr }
+                            .notify_targeted_user_activation(mouse_dispatch_handle);
                     }
                     #[cfg(feature = "molio")]
                     if event_name == "mousedown" {
@@ -2610,6 +2614,8 @@ impl ScriptVm {
                         if event_name_for_pointer == "pointerup" {
                             unsafe { &mut *runtime_ptr }
                                 .notify_close_watcher_input_activation(pointer_handle);
+                            unsafe { &mut *runtime_ptr }
+                                .notify_targeted_user_activation(pointer_handle);
                         }
                         let dispatched =
                             dispatch_public_event(scope, runtime_ptr, pointer_handle, event);
@@ -2981,6 +2987,7 @@ impl ScriptVm {
                         })
                 } else {
                     host.notify_close_watcher_input_activation(handle);
+                    host.notify_untargeted_user_activation(handle);
                     None
                 }
             } else {

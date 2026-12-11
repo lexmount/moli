@@ -463,10 +463,10 @@ fn service_worker_start_messages_callback(
 #[derive(Default, WebApiObject)]
 #[webapi(interface = web_api_interfaces::UserActivation)]
 struct UserActivationObjectDeclaration {
-    #[webapi(accessor_property, getter = navigator_user_activation_state_getter_callback, enumerable)]
+    #[webapi(accessor_property, getter = navigator_user_activation_is_active_getter_callback, enumerable)]
     is_active: (),
 
-    #[webapi(accessor_property, getter = navigator_user_activation_state_getter_callback, enumerable)]
+    #[webapi(accessor_property, getter = navigator_user_activation_has_been_active_getter_callback, enumerable)]
     has_been_active: (),
 }
 
@@ -757,12 +757,55 @@ pub(crate) fn current_protocol_user_gesture_activation(scope: &mut v8::PinScope<
         .is_some_and(|host_ptr| unsafe { (&*host_ptr).protocol_user_gesture_activation() })
 }
 
-fn navigator_user_activation_state_getter_callback<'s>(
+/// The Window whose activation state a `navigator.userActivation` object reports.
+fn user_activation_owner_scope<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<(
+    *mut crate::native_bridge::PageScriptHost,
+    OwnerDispatchScope,
+)> {
+    let host_ptr = receiver
+        .get_creation_context(scope)
+        .and_then(crate::util::context_host_ptr_from_context_slot)?;
+    let (owner_child, owner_popup) = navigator_backing_owner(scope, receiver);
+    let owner = if let Some(popup_id) = owner_popup {
+        OwnerDispatchScope::LightweightPopup(popup_id)
+    } else if let Some(child) = owner_child {
+        OwnerDispatchScope::Child(child)
+    } else {
+        OwnerDispatchScope::Top
+    };
+    Some((host_ptr, owner))
+}
+
+fn navigator_user_activation_is_active_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let active = current_protocol_user_gesture_activation(scope);
+    let active = current_protocol_user_gesture_activation(scope)
+        || user_activation_owner_scope(scope, args.this()).is_some_and(|(host_ptr, owner)| {
+            unsafe { &*host_ptr }
+                .current_window_execution_context_owner(owner)
+                .is_some_and(|owner| {
+                    unsafe { &*host_ptr }.window_has_transient_user_activation(owner)
+                })
+        });
+    rv.set(v8::Boolean::new(scope, active).into());
+}
+
+fn navigator_user_activation_has_been_active_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let active = current_protocol_user_gesture_activation(scope)
+        || user_activation_owner_scope(scope, args.this()).is_some_and(|(host_ptr, owner)| {
+            unsafe { &*host_ptr }
+                .current_window_execution_context_owner(owner)
+                .is_some_and(|owner| unsafe { &*host_ptr }.window_has_been_active(owner))
+        });
     rv.set(v8::Boolean::new(scope, active).into());
 }
 
@@ -981,10 +1024,14 @@ pub(in crate::context_bootstrap) fn service_worker_owner_token_value<'s>(
 
 fn build_user_activation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    owner_child: Option<DomHandle>,
+    owner_popup: Option<u64>,
 ) -> Result<v8::Local<'s, v8::Object>> {
-    UserActivationObjectDeclaration::default()
+    let activation = UserActivationObjectDeclaration::default()
         .bind(scope)
-        .map_err(|error| anyhow!("failed to bind UserActivation object: {error}"))
+        .map_err(|error| anyhow!("failed to bind UserActivation object: {error}"))?;
+    set_navigator_storage_owner(scope, activation, owner_child, owner_popup);
+    Ok(activation)
 }
 
 fn build_navigator_plugin_collection_subobject<'s>(
@@ -1051,7 +1098,9 @@ pub(super) fn build_lazy_navigator_subobject_in_current_realm<'s>(
         NavigatorSubobject::MediaSession => {
             super::media_session::build(scope, backing, owner_child, owner_popup)?.into()
         }
-        NavigatorSubobject::UserActivation => build_user_activation(scope)?.into(),
+        NavigatorSubobject::UserActivation => {
+            build_user_activation(scope, owner_child, owner_popup)?.into()
+        }
         NavigatorSubobject::StorageBuckets => {
             build_storage_bucket_manager(scope, owner_child, owner_popup)?.into()
         }
