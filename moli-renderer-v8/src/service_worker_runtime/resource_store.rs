@@ -180,6 +180,39 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn cold_registration_reads_are_ordered_with_deletion_and_partition_close() -> anyhow::Result<()>
+    {
+        let temp = TempStorePath::new("ordered-reads");
+        let registration = stored_registration();
+        let key = registration_key_for(&registration);
+        let store = temp.open()?;
+        store.store_installed_version(registration.clone())?;
+        store.close()?;
+
+        let cold = ServiceWorkerResourceStore::deferred(
+            temp.path.clone(),
+            super::runtime_for_test(),
+            false,
+        );
+        let (reply, reads) = std::sync::mpsc::channel();
+        let lookup = || {
+            let reply = reply.clone();
+            cold.enqueue_registration_lookup(StoredRegistrationLookup::All, move |result| {
+                let _ = reply.send(result);
+            })
+        };
+        lookup()?;
+        cold.clone().delete_registration(&key)?;
+        lookup()?;
+        cold.close()?;
+        assert_eq!(reads.try_recv()??, vec![registration]);
+        assert!(reads.try_recv()??.is_empty());
+        assert!(lookup().is_err());
+        assert!(temp.open()?.registrations().is_empty());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn service_worker_cold_lookup_recovers_after_a_database_lock() -> anyhow::Result<()> {
         let temp = TempStorePath::new("deferred-lock");
@@ -396,6 +429,13 @@ mod tests {
             completion.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         ));
+        // A lifecycle update holding the lock that the locator needs must
+        // still be able to access the store before the locator returns.
+        let (reply, rows) = tokio::sync::oneshot::channel();
+        store.enqueue_registration_lookup(StoredRegistrationLookup::All, move |result| {
+            let _ = reply.send(result);
+        })?;
+        assert!(tokio::time::timeout(timeout, rows).await???.is_empty());
         release.send(())?;
         assert!(tokio::time::timeout(timeout, completion).await???.is_none());
         Ok(())
