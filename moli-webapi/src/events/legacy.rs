@@ -143,10 +143,8 @@ struct LegacyMouseEventBaseInitDeclaration {
     x: i32,
     #[webapi(constructor_default = client_y)]
     y: i32,
-    #[webapi(constructor_default = client_x)]
-    page_x: i32,
-    #[webapi(constructor_default = client_y)]
-    page_y: i32,
+    page_x: f64,
+    page_y: f64,
     button: i16,
 }
 
@@ -281,11 +279,19 @@ pub fn mouse_event_init_callback<'s>(
         return;
     }
     initialize_legacy_ui_event(scope, event, parsed.view, parsed.detail);
+    let (page_x, page_y) = super::ui::mouse_event_page_point(
+        scope,
+        event,
+        f64::from(parsed.client_x),
+        f64::from(parsed.client_y),
+    );
     LegacyMouseEventBaseInitDeclaration::new(
         parsed.screen_x,
         parsed.screen_y,
         parsed.client_x,
         parsed.client_y,
+        page_x,
+        page_y,
         parsed.button,
     )
     .initialize(scope, event)

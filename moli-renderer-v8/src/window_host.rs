@@ -26,8 +26,7 @@ use super::{
             STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT, STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT,
             STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
-            mouse_event_layer_origin, observable_event_offset,
-            perform_click_default_action_for_dispatched_event,
+            observable_event_relative_position, perform_click_default_action_for_dispatched_event,
             prepare_legacy_activation_for_dispatched_click,
             queue_animation_start_for_listener_target, queue_scroll_observable_effects,
         },
@@ -48,7 +47,9 @@ use crate::event_listener_args::{
 };
 use crate::native_bridge::OwnerDispatchScope;
 use crate::web_api_interfaces;
-use moli_webapi::events::{construct_native_event, init::EventInit};
+use moli_webapi::events::{
+    construct_native_event, init::EventInit, state::MOUSE_EVENT_RELATIVE_POSITION_SLOT,
+};
 pub(crate) use moli_webapi::idle_deadline::install_idle_deadline_template_bindings;
 use moli_webapi::window_values::options::{IdleRequestOptions, WindowPostMessageOptionsArgs};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1388,142 +1389,128 @@ fn computed_style_pseudo_element_supported_by_stylo(pseudo_element: &str) -> boo
     ComputedStylePseudoKey::from_stylo_pseudo(pseudo_element).is_some()
 }
 
-fn mouse_event_offset_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-    horizontal: bool,
-) -> Option<f64> {
-    let client_x = crate::context_bootstrap::event_attribute(scope, event, "clientX")
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0);
-    let client_y = crate::context_bootstrap::event_attribute(scope, event, "clientY")
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0);
-    let coordinate = if horizontal { client_x } else { client_y };
-    let Some(target) = crate::context_bootstrap::event_backing(scope, event)
-        .get(scope, v8str(scope, "target").into())
+#[derive(Clone, Copy)]
+enum MouseRelativeCoordinate {
+    OffsetX,
+    OffsetY,
+    LayerX,
+    LayerY,
+}
+
+fn mouse_event_relative_coordinates<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    use crate::context_bootstrap::{event_attribute, event_private_value, set_event_private_value};
+    use moli_layout::LayoutPoint;
+
+    if let Some(cached) = event_private_value(scope, event, MOUSE_EVENT_RELATIVE_POSITION_SLOT)
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+    {
+        return Some(cached);
+    }
+    let read = |scope: &mut v8::PinScope<'s, '_>, name| {
+        event_attribute(scope, event, name)
+            .and_then(|value| value.number_value(scope))
+            .unwrap_or(0.0)
+    };
+    let page_x = read(scope, "pageX");
+    let page_y = read(scope, "pageY");
+    let target = event_attribute(scope, event, "target")
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return Some(coordinate);
+        .and_then(|target| node_runtime_and_handle_from_object(scope, target).ok());
+    let coordinates = if let Some((runtime, source)) = target {
+        let point = LayoutPoint::new(read(scope, "clientX") as f32, read(scope, "clientY") as f32);
+        let page_point = LayoutPoint::new(page_x as f32, page_y as f32);
+        let position = match observable_event_relative_position(
+            unsafe { &*runtime },
+            source,
+            point,
+            page_point,
+        ) {
+            Ok(position) => position,
+            Err(error) => {
+                let message = v8_string(
+                    scope,
+                    &format!("Layout failed while resolving MouseEvent coordinates: {error}"),
+                )?;
+                let exception = v8::Exception::error(scope, message);
+                scope.throw_exception(exception);
+                return None;
+            }
+        };
+        [
+            f64::from(position.offset.x).round(),
+            f64::from(position.offset.y).round(),
+            f64::from(position.layer.x.floor() as i32),
+            f64::from(position.layer.y.floor() as i32),
+        ]
+    } else {
+        [
+            page_x.round(),
+            page_y.round(),
+            f64::from(page_x.floor() as i32),
+            f64::from(page_y.floor() as i32),
+        ]
     };
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, target) else {
-        return Some(coordinate);
-    };
-    let offset = match observable_event_offset(
-        unsafe { &*runtime_ptr },
-        handle,
-        moli_layout::LayoutPoint::new(client_x as f32, client_y as f32),
-    ) {
-        Ok(offset) => offset,
-        Err(error) => {
-            let message = v8_string(
-                scope,
-                &format!("Layout failed while resolving MouseEvent offset: {error}"),
-            )?;
-            let exception = v8::Exception::error(scope, message);
-            scope.throw_exception(exception);
-            return None;
-        }
-    };
-    Some(f64::from(if horizontal { offset.x } else { offset.y }).round())
+    let values = coordinates.map(|coordinate| v8::Number::new(scope, coordinate).into());
+    let cached = v8::Array::new_with_elements(scope, &values);
+    set_event_private_value(
+        scope,
+        event,
+        MOUSE_EVENT_RELATIVE_POSITION_SLOT,
+        cached.into(),
+    );
+    Some(cached)
+}
+
+fn mouse_event_relative_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+    coordinate: MouseRelativeCoordinate,
+) {
+    if !event_is_mouse_event(scope, receiver) {
+        throw_type_error(scope, "Illegal invocation");
+        return;
+    }
+    if let Some(value) = mouse_event_relative_coordinates(scope, receiver)
+        .and_then(|coordinates| coordinates.get_index(scope, coordinate as u32))
+    {
+        rv.set(value);
+    }
 }
 
 pub(crate) fn mouse_event_offset_x_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !event_is_mouse_event(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if let Some(value) = mouse_event_offset_getter(scope, args.this(), true) {
-        rv.set(v8::Number::new(scope, value).into());
-    }
+    mouse_event_relative_getter(scope, args.this(), rv, MouseRelativeCoordinate::OffsetX);
 }
 
 pub(crate) fn mouse_event_offset_y_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !event_is_mouse_event(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if let Some(value) = mouse_event_offset_getter(scope, args.this(), false) {
-        rv.set(v8::Number::new(scope, value).into());
-    }
-}
-
-fn mouse_event_layer_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-    horizontal: bool,
-) -> Option<f64> {
-    let client_x = crate::context_bootstrap::event_attribute(scope, event, "clientX")
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0);
-    let client_y = crate::context_bootstrap::event_attribute(scope, event, "clientY")
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0);
-    let coordinate = if horizontal { client_x } else { client_y };
-    let target = crate::context_bootstrap::event_backing(scope, event)
-        .get(scope, v8str(scope, "target").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let layer =
-        match target.and_then(|target| node_runtime_and_handle_from_object(scope, target).ok()) {
-            Some((runtime_ptr, handle)) => {
-                match mouse_event_layer_origin(unsafe { &*runtime_ptr }, Some(handle)) {
-                    Ok(layer) => layer,
-                    Err(error) => {
-                        let message = v8_string(
-                            scope,
-                            &format!("Layout failed while resolving MouseEvent layer: {error}"),
-                        )?;
-                        let exception = v8::Exception::error(scope, message);
-                        scope.throw_exception(exception);
-                        return None;
-                    }
-                }
-            }
-            None => (0.0, 0.0),
-        };
-    let layer = if horizontal { layer.0 } else { layer.1 };
-    // Blink exposes the layer position as a saturated 32-bit integer.
-    Some(f64::from(
-        (coordinate - layer)
-            .floor()
-            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
-    ))
+    mouse_event_relative_getter(scope, args.this(), rv, MouseRelativeCoordinate::OffsetY);
 }
 
 pub(crate) fn mouse_event_layer_x_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !event_is_mouse_event(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if let Some(value) = mouse_event_layer_getter(scope, args.this(), true) {
-        rv.set(v8::Number::new(scope, value).into());
-    }
+    mouse_event_relative_getter(scope, args.this(), rv, MouseRelativeCoordinate::LayerX);
 }
 
 pub(crate) fn mouse_event_layer_y_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !event_is_mouse_event(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if let Some(value) = mouse_event_layer_getter(scope, args.this(), false) {
-        rv.set(v8::Number::new(scope, value).into());
-    }
+    mouse_event_relative_getter(scope, args.this(), rv, MouseRelativeCoordinate::LayerY);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1909,6 +1896,51 @@ fn collect_timer_extra_args(
     (2..args.length())
         .map(|i| v8::Global::new(scope, args.get(i)))
         .collect()
+}
+
+pub(crate) fn mouse_event_view_scroll_offset<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    view: v8::Local<'s, v8::Object>,
+) -> (f64, f64) {
+    let Some(target) = view.get_creation_context(scope) else {
+        return (0.0, 0.0);
+    };
+    let current = scope.get_current_context();
+    let entered = v8::Local::new(scope, scope.get_entered_or_microtask_context());
+    if !crate::native_bridge::window_contexts_allow_access(scope, current, target)
+        || !crate::native_bridge::window_contexts_allow_access(scope, entered, target)
+    {
+        return (0.0, 0.0);
+    }
+    (scroll_x(scope, view), scroll_y(scope, view))
+}
+
+/// Platform input supplies target-frame client coordinates. Sample that
+/// Window's scroll at first dispatch, including for pointers with no UI view.
+pub(crate) fn sample_input_event_page_point<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+    target: v8::Local<'s, v8::Object>,
+) {
+    use moli_webapi::events::state::{define_event_property, event_attribute};
+
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, target)
+        .or_else(|| target.get_creation_context(scope))
+    else {
+        return;
+    };
+    let view = context.global(scope);
+    for (client, page, scroll) in [
+        ("clientX", "pageX", scroll_x(scope, view)),
+        ("clientY", "pageY", scroll_y(scope, view)),
+    ] {
+        if let Some(value) =
+            event_attribute(scope, event, client).and_then(|value| value.number_value(scope))
+        {
+            let page_point = v8::Number::new(scope, value + scroll);
+            define_event_property(scope, event, page, page_point.into());
+        }
+    }
 }
 
 fn scroll_x<'s>(scope: &mut v8::PinScope<'s, '_>, global: v8::Local<'s, v8::Object>) -> f64 {

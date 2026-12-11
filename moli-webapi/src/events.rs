@@ -109,6 +109,9 @@ pub struct EventRuntime {
     /// Applies the embedder's native Window predicate, including retained globals.
     pub is_window_receiver:
         for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>) -> bool,
+    /// Samples an accessible event view's layout viewport scroll offset.
+    pub window_scroll_offset:
+        for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>) -> (f64, f64),
     /// Binds the author's wrapper to private state and the embedder's world cache.
     pub initialize_wrapper: for<'s, 'i> fn(
         &mut v8::PinScope<'s, 'i>,

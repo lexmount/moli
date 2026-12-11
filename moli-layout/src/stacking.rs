@@ -575,7 +575,7 @@ fn emit_entries<N>(
     }
 }
 
-fn is_flex_or_grid_item<N>(world: &LayoutWorld<N>, id: LayoutBoxId) -> bool
+pub(crate) fn is_flex_or_grid_item<N>(world: &LayoutWorld<N>, id: LayoutBoxId) -> bool
 where
     N: Copy + Debug + Eq + Hash,
 {

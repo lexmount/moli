@@ -86,3 +86,17 @@ pub(crate) fn is_window_receiver<'s>(
 ) -> bool {
     (super::runtime(scope).is_window_receiver)(scope, receiver)
 }
+
+pub(super) fn mouse_event_page_point<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+    client_x: f64,
+    client_y: f64,
+) -> (f64, f64) {
+    let (scroll_x, scroll_y) = super::state::event_attribute(scope, event, "view")
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        .map_or((0.0, 0.0), |view| {
+            (super::runtime(scope).window_scroll_offset)(scope, view)
+        });
+    (client_x + scroll_x, client_y + scroll_y)
+}

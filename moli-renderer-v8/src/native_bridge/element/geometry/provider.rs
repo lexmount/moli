@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
 use moli_layout::{
-    LayoutAnswers, LayoutBoxModel, LayoutCaretPosition, LayoutDocumentMetrics,
-    LayoutElementMetrics, LayoutError, LayoutFlushReason, LayoutHit, LayoutPoint, LayoutQuery,
-    LayoutQueryAnswer, LayoutQueryBatch, LayoutResolvedGridTracks, LayoutScrollIntoViewGeometry,
+    EventRelativePosition, LayoutAnswers, LayoutBoxModel, LayoutCaretPosition,
+    LayoutDocumentMetrics, LayoutElementMetrics, LayoutError, LayoutFlushReason, LayoutHit,
+    LayoutPoint, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutResolvedGridTracks,
+    LayoutScrollIntoViewGeometry,
 };
 
 use super::client_rect::{ClientRect, union_client_rect, zero_client_rect};
@@ -218,44 +219,31 @@ pub(crate) fn read_box_model(
     }
 }
 
-pub(crate) fn observable_event_offset(
+pub(crate) fn observable_event_relative_position(
     runtime: &PageScriptHost,
     source: DomHandle,
     point: LayoutPoint,
-) -> Result<LayoutPoint, LayoutError> {
-    match query_source(runtime, source, LayoutQuery::EventOffset { source, point })? {
-        Some(LayoutQueryAnswer::EventOffset(offset)) => Ok(offset.unwrap_or(point)),
-        None => Ok(point),
-        _ => Err(provider_contract_error("event offset")),
-    }
-}
-
-/// Client origin of the paint layer `MouseEvent::layerX` / `layerY` are
-/// relative to: the nearest positioned or transformed ancestor of the event's
-/// target, including the target. Without one, coordinates stay root-relative.
-pub(crate) fn mouse_event_layer_origin(
-    runtime: &PageScriptHost,
-    target: Option<DomHandle>,
-) -> Result<(f64, f64), LayoutError> {
+    page_point: LayoutPoint,
+) -> Result<EventRelativePosition, LayoutError> {
     let dom_host = runtime.dom_host();
-    let mut handle = target.filter(|handle| {
-        dom_host
-            .node(*handle)
-            .is_some_and(|node| node.as_element().is_some())
-    });
-    while let Some(current) = handle {
-        let read = super::super::styles::ComputedStyleRead::new(runtime, current);
-        if read.property("position") != "static" || read.property("transform") != "none" {
-            let rect = read_bounding_client_rect(runtime, current)?;
-            return Ok((rect.left, rect.top));
-        }
-        handle = dom_host.flat_tree_parent(current).filter(|parent| {
-            dom_host
-                .node(*parent)
-                .is_some_and(|node| node.as_element().is_some())
-        });
+    let ancestors = std::iter::successors(dom_host.parent_node(source), |&node| {
+        dom_host.parent_node(node)
+    })
+    .collect();
+    let query = LayoutQuery::EventRelativePosition {
+        source,
+        ancestors,
+        point,
+        page_point,
+    };
+    match query_source(runtime, source, query)? {
+        Some(LayoutQueryAnswer::EventRelativePosition(position)) => Ok(position),
+        None => Ok(EventRelativePosition {
+            offset: page_point,
+            layer: page_point,
+        }),
+        _ => Err(provider_contract_error("event relative position")),
     }
-    Ok((0.0, 0.0))
 }
 
 pub(crate) fn read_element_metrics(

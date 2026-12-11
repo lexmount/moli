@@ -84,7 +84,12 @@ fn compare_svg_query_publications() {
                         target: source,
                         root: Some(root),
                     },
-                    LayoutQuery::EventOffset { source, point },
+                    LayoutQuery::EventRelativePosition {
+                        source,
+                        ancestors: Vec::new(),
+                        point,
+                        page_point: point,
+                    },
                 ]
             })
             .collect(),

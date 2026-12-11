@@ -100,6 +100,7 @@ fn install(scope: &mut v8::PinScope<'_, '_>, now: f64) {
         EventRuntime {
             timestamp,
             is_window_receiver: |scope, receiver| interfaces::Window::is_instance(scope, receiver),
+            window_scroll_offset: |_, _| (0.0, 0.0),
             initialize_wrapper,
         },
     );
@@ -1296,6 +1297,7 @@ fn ui_event_window_checks_use_the_embedder_predicate_before_initializing_state()
         EventRuntime {
             timestamp,
             is_window_receiver: |_, _| false,
+            window_scroll_offset: |_, _| (0.0, 0.0),
             initialize_wrapper,
         },
     );
@@ -1328,6 +1330,7 @@ fn ui_event_window_checks_use_the_embedder_predicate_before_initializing_state()
         EventRuntime {
             timestamp,
             is_window_receiver: |scope, receiver| interfaces::Window::is_instance(scope, receiver),
+            window_scroll_offset: |_, _| (0.0, 0.0),
             initialize_wrapper,
         },
     );
