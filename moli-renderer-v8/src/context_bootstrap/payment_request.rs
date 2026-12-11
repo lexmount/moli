@@ -94,14 +94,21 @@ struct PaymentDetailsModifier<'s> {
 }
 
 #[derive(webidl::WebIdlDictionary)]
-#[webidl(prefix = "PaymentDetailsInit")]
-struct PaymentDetailsInit<'s> {
-    #[webidl(converter = "raw")]
-    id: Option<webidl::DomString16>,
+#[webidl(prefix = "PaymentDetailsBase")]
+struct PaymentDetailsBase<'s> {
     #[webidl(sequence, converter = "dictionary", default = Vec::new())]
     display_items: Vec<PaymentItem>,
     #[webidl(sequence, converter = "dictionary", default = Vec::new())]
     modifiers: Vec<PaymentDetailsModifier<'s>>,
+}
+
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "PaymentDetailsInit")]
+struct PaymentDetailsInit<'s> {
+    #[webidl(inherit)]
+    base: PaymentDetailsBase<'s>,
+    #[webidl(converter = "raw")]
+    id: Option<webidl::DomString16>,
     #[webidl(required, dictionary)]
     total: PaymentItem,
 }
@@ -197,16 +204,16 @@ pub(super) fn payment_request_constructor_callback<'s>(
             return;
         }
     }
-    if !validate_amount(scope, &parsed.details.total.amount, true)
-        || !parsed
-            .details
+    let PaymentDetailsInit { base, id, total } = parsed.details;
+    if !validate_amount(scope, &total.amount, true)
+        || !base
             .display_items
             .iter()
             .all(|item| validate_amount(scope, &item.amount, false))
     {
         return;
     }
-    for modifier in parsed.details.modifiers {
+    for modifier in base.modifiers {
         if modifier
             .total
             .is_some_and(|total| !validate_amount(scope, &total.amount, true))
@@ -223,7 +230,7 @@ pub(super) fn payment_request_constructor_callback<'s>(
             return;
         }
     }
-    let id = match parsed.details.id {
+    let id = match id {
         Some(id) => id,
         None => {
             let mut bytes = [0; 16];

@@ -57,6 +57,7 @@ async fn dispatch_main_document_domcontentloaded_for_rendering_test(
 }
 
 mod form_controls;
+mod fullscreen_events;
 mod layout_geometry;
 mod media_queries;
 mod optical_sizing;

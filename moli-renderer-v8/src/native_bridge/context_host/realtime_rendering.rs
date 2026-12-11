@@ -221,6 +221,7 @@ impl PageScriptHost {
         // Callback residence can follow document.open().
         let pending_media = self.media_queries.borrow_mut().rebind(retired, current);
         let Some(state) = &self.realtime_layout_state else {
+            self.rebind_pending_fullscreen_errors(retired, current);
             // The old exact-owner environment task cannot carry sampling work
             // into its successor. Re-admit it through the existing driver.
             if pending_media {
