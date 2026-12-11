@@ -31,20 +31,13 @@ pub(in crate::native_bridge) fn media_play_callback<'s>(
         rv.set_undefined();
         return;
     };
+    queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
     {
-        if unsafe { &*runtime_ptr }
-            .dom_host()
-            .node(handle)
-            .and_then(crate::dom::native::Node::as_element)
-            .is_some_and(|element| element.is_html_element("video"))
-        {
-            queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
-        }
         if unsafe { &*runtime_ptr }.manages_video(handle) {
             if let Some(promise) = play_decoded_video(scope, runtime_ptr, handle) {
                 rv.set(promise.into());

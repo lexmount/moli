@@ -1225,6 +1225,53 @@ async fn media_simulated_play_preserves_the_latest_start_position_until_metadata
 }
 
 #[tokio::test]
+async fn media_play_preserves_the_default_start_position_for_deferred_loads() {
+    use base64::Engine;
+
+    let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
+        "../../../../../moli-video/tests/fixtures/aac-fragmented.mp4"
+    ));
+    for (attribute, value, after_play) in [
+        ("preload", "none", "media.load();"),
+        ("loading", "lazy", ""),
+    ] {
+        let loader =
+            ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://media-deferred-start.test/",
+            &loader,
+        );
+        assert_eq!(
+            vm.eval(&format!(
+                r#"
+        const media = document.createElement('audio');
+        media.setAttribute({attribute:?}, {value:?});
+        media.src = 'data:audio/mp4;base64,{audio}';
+        let startAtMetadata;
+        media.addEventListener('loadedmetadata', () => startAtMetadata = media.currentTime);
+        const deferred = [media.readyState, media.networkState];
+        media.currentTime = 1;
+        media.play();
+        {after_play}
+        JSON.stringify([deferred, media.currentTime, media.seeking])
+        "#
+            ))
+            .expect("start playback of a deferred media resource"),
+            "[[0,1],1,false]",
+            "{attribute}={value}"
+        );
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "String(startAtMetadata)",
+            "1",
+            "deferred media applies the start position when metadata arrives",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn media_simulated_play_without_a_source_applies_the_default_start_position() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
