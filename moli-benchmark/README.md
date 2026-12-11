@@ -507,6 +507,32 @@ Run the command with `--help` to see fixture, public-site, sampling, and output
 options. The pull-request workflows under `.github/workflows/` are the source
 of truth for CI execution and permissions.
 
+## Memory after closing pages
+
+Build each revision with `cargo build -p moli --locked --release`, then run both
+probes for each binary. Use separate output paths to keep the raw samples.
+
+```bash
+cd moli-benchmark
+uv run python scripts/probe-cdp-memory-ablation.py --binary /path/to/moli \
+  --local-fixture --fixed-probe data-pages --fixed-counts 1 20 \
+  --fixed-payload-kib 64 --post-close-sleep 60 --output held.json
+uv run python scripts/probe-cdp-memory-ablation.py --binary /path/to/moli \
+  --local-fixture --sequence-targets 20 --sequence-case page \
+  --fixed-payload-kib 64 --post-sequence-sleep 60 --output serial.json
+```
+
+The held probe uses a fresh process for each page count. Compare server-ready,
+before-close, and after-close samples. The serial probe reuses one process,
+closes each page before opening the next one, and adds a final idle sample.
+Both serve the same document over loopback and verify that the workload targets
+closed. The browser's initial blank target may remain.
+
+Use the Linux process-tree RSS, PSS, and Private Dirty samples to compare
+resident mappings and private memory. The raw `smaps` categories distinguish
+binary-backed and anonymous pages. They do not identify which subsystem owns
+the remaining anonymous memory.
+
 ## Sampling and failure evidence
 
 Resource samples retain process identities, read errors, and the raw observations
