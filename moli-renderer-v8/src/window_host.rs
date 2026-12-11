@@ -26,7 +26,8 @@ use super::{
             STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT, STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT,
             STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
-            observable_event_offset, perform_click_default_action_for_dispatched_event,
+            mouse_event_layer_origin, observable_event_offset,
+            perform_click_default_action_for_dispatched_event,
             prepare_legacy_activation_for_dispatched_click,
             queue_animation_start_for_listener_target, queue_scroll_observable_effects,
         },
@@ -1451,6 +1452,76 @@ pub(crate) fn mouse_event_offset_y_getter<'s>(
         return;
     }
     if let Some(value) = mouse_event_offset_getter(scope, args.this(), false) {
+        rv.set(v8::Number::new(scope, value).into());
+    }
+}
+
+fn mouse_event_layer_getter(
+    scope: &mut v8::PinScope<'_, '_>,
+    event: v8::Local<'_, v8::Object>,
+    horizontal: bool,
+) -> Option<f64> {
+    let client_x = crate::context_bootstrap::event_attribute(scope, event, "clientX")
+        .and_then(|value| value.number_value(scope))
+        .unwrap_or(0.0);
+    let client_y = crate::context_bootstrap::event_attribute(scope, event, "clientY")
+        .and_then(|value| value.number_value(scope))
+        .unwrap_or(0.0);
+    let coordinate = if horizontal { client_x } else { client_y };
+    let target = crate::context_bootstrap::event_backing(scope, event)
+        .get(scope, v8str(scope, "target").into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+    let layer =
+        match target.and_then(|target| node_runtime_and_handle_from_object(scope, target).ok()) {
+            Some((runtime_ptr, handle)) => {
+                match mouse_event_layer_origin(unsafe { &*runtime_ptr }, Some(handle)) {
+                    Ok(layer) => layer,
+                    Err(error) => {
+                        let message = v8_string(
+                            scope,
+                            &format!("Layout failed while resolving MouseEvent layer: {error}"),
+                        )?;
+                        let exception = v8::Exception::error(scope, message);
+                        scope.throw_exception(exception);
+                        return None;
+                    }
+                }
+            }
+            None => (0.0, 0.0),
+        };
+    let layer = if horizontal { layer.0 } else { layer.1 };
+    // Blink exposes the layer position as a saturated 32-bit integer.
+    Some(f64::from(
+        (coordinate - layer)
+            .floor()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+    ))
+}
+
+pub(crate) fn mouse_event_layer_x_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !event_is_mouse_event(scope, args.this()) {
+        throw_type_error(scope, "Illegal invocation");
+        return;
+    }
+    if let Some(value) = mouse_event_layer_getter(scope, args.this(), true) {
+        rv.set(v8::Number::new(scope, value).into());
+    }
+}
+
+pub(crate) fn mouse_event_layer_y_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !event_is_mouse_event(scope, args.this()) {
+        throw_type_error(scope, "Illegal invocation");
+        return;
+    }
+    if let Some(value) = mouse_event_layer_getter(scope, args.this(), false) {
         rv.set(v8::Number::new(scope, value).into());
     }
 }

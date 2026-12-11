@@ -337,6 +337,12 @@ struct MouseEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "offsetY", getter = window_host::mouse_event_offset_y_getter)]
     offset_y: (),
 
+    #[webapi(accessor_property = "layerX", getter = window_host::mouse_event_layer_x_getter)]
+    layer_x: (),
+
+    #[webapi(accessor_property = "layerY", getter = window_host::mouse_event_layer_y_getter)]
+    layer_y: (),
+
     #[webapi(method = "initMouseEvent", length = 1, callback = mouse_event_init_callback)]
     init_mouse_event: (),
 }
