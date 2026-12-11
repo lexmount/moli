@@ -1742,6 +1742,53 @@ fn computed_custom_functions_resolve_shadow_scoped_container_queries() {
 }
 
 #[test]
+fn computed_custom_function_style_query_uses_the_pseudo_origin() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-style-query.test/",
+        r#"<!doctype html>
+        <style>
+          @function --match-container() {
+            result: unmatched;
+            @container style(--scope: parent) { result: parent; }
+            @container style(--scope: origin) { result: origin; }
+            @container style(--scope: updated) { result: updated; }
+            @container style(--scope: pseudo) { result: pseudo; }
+          }
+          #parent { --scope: parent; }
+          #target {
+            --scope: origin;
+            --value: --match-container();
+          }
+          #target::before {
+            content: "x";
+            --scope: pseudo;
+            --value: --match-container();
+          }
+        </style>
+        <div id="parent"><div id="target"></div></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const read = () => [
+    getComputedStyle(target).getPropertyValue('--value'),
+    getComputedStyle(target, '::before').getPropertyValue('--value')
+  ].join(' ');
+  const before = read();
+  target.style.setProperty('--scope', 'updated');
+  return before + '|' + read();
+})()
+"#,
+        )
+        .expect("custom function style queries should follow their caller's context");
+
+    assert_eq!(result, "parent origin|parent updated");
+}
+
+#[test]
 fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-arguments.test/",
