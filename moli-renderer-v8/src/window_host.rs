@@ -1,7 +1,6 @@
 use super::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT as WINDOW_CHILD_CONTEXT_HANDLE_SLOT,
     context_bootstrap::ResolvedSimpleEventTarget,
-    context_bootstrap::current_performance_time_origin,
     context_bootstrap::event_initialized,
     context_bootstrap::event_is_dispatching,
     context_bootstrap::event_is_mouse_event,
@@ -50,7 +49,6 @@ use moli_webapi::events::{
 };
 pub(crate) use moli_webapi::idle_deadline::install_idle_deadline_template_bindings;
 use moli_webapi::window_values::options::{IdleRequestOptions, WindowPostMessageOptionsArgs};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 mod animation_frames;
@@ -1985,16 +1983,11 @@ pub(crate) fn build_window_idle_deadline<'s>(
     } else {
         now_ms + IDLE_CALLBACK_BUDGET_MS
     };
-    let time_origin_ms = current_performance_time_origin(scope);
-    moli_webapi::idle_deadline::build(scope, deadline_ms, time_origin_ms, did_timeout)
+    moli_webapi::idle_deadline::build(scope, deadline_ms, did_timeout)
 }
 
 pub(crate) fn current_time_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs_f64()
-        * 1000.0
+    moli_time::monotonic_epoch_millis()
 }
 
 fn dom_handle_from_marker_value(

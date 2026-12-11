@@ -211,7 +211,11 @@ pub(super) fn worker_request_animation_frame_callback<'s>(
         return;
     };
 
-    let target_timestamp = monotonic_unix_epoch_millis() + 16.0;
+    let Some(clock) = moli_webapi::performance::clock::current(scope) else {
+        rv.set_uint32(0);
+        return;
+    };
+    let target_timestamp = clock.relative_millis(moli_time::monotonic_epoch_millis() + 16.0);
     let callback =
         WorkerTimerCallback::webidl_animation_frame(scope, parsed.callback, target_timestamp);
     let id = schedule_worker_timer(&timers, WorkerTimerTask::once(callback), 16);

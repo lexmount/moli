@@ -1517,7 +1517,7 @@ impl PageScriptHost {
         self.child_browsing_contexts
             .get(&handle)
             .map(|entry| entry.performance_time_origin_millis())
-            .unwrap_or_else(moli_time::unix_epoch_millis)
+            .unwrap_or_else(moli_time::monotonic_epoch_millis)
     }
 }
 

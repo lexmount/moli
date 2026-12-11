@@ -1,5 +1,4 @@
 use super::*;
-use crate::context_bootstrap::{current_performance_time_origin, dom_time_since_origin_millis};
 use crate::util::get_private_value;
 pub(in crate::context_bootstrap) use moli_webapi::events::init::event_type_argument;
 
@@ -33,7 +32,7 @@ pub(crate) fn event_composed_path_value<'s>(
 }
 
 fn event_timestamp_millis(scope: &mut v8::PinScope<'_, '_>) -> f64 {
-    dom_time_since_origin_millis(current_performance_time_origin(scope))
+    moli_webapi::performance::clock::now_millis(scope)
 }
 
 pub(crate) fn initialize_event_object<'s>(

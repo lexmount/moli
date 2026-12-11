@@ -74,7 +74,7 @@ pub(super) struct ChildPerformanceTimeOrigin(u64);
 
 impl ChildPerformanceTimeOrigin {
     pub(super) fn now() -> Self {
-        Self(moli_time::unix_epoch_millis().to_bits())
+        Self(moli_time::monotonic_epoch_millis().to_bits())
     }
 
     pub(super) fn as_millis(self) -> f64 {

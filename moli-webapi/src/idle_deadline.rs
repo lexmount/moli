@@ -1,16 +1,14 @@
 use crate::interfaces as web_api_interfaces;
+use crate::performance::clock;
 use moli_v8_util::{get_private_value, throw_type_error};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 const IDLE_DEADLINE_DID_TIMEOUT_SLOT: &str = "__moliIdleDeadlineDidTimeout";
 const IDLE_DEADLINE_MS_SLOT: &str = "__moliIdleDeadlineMs";
-const IDLE_DEADLINE_TIME_ORIGIN_SLOT: &str = "__moliIdleDeadlineTimeOrigin";
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::IdleDeadline)]
 struct IdleDeadlineDeclaration {
     #[webapi(slot = IDLE_DEADLINE_MS_SLOT)]
     deadline_ms: f64,
-    #[webapi(slot = IDLE_DEADLINE_TIME_ORIGIN_SLOT)]
-    time_origin_ms: f64,
     #[webapi(slot = IDLE_DEADLINE_DID_TIMEOUT_SLOT)]
     did_timeout: bool,
 }
@@ -73,31 +71,25 @@ fn window_idle_deadline_time_remaining_callback<'s>(
     let Some(deadline) = idle_deadline_receiver(scope, args.this()) else {
         return;
     };
-    let now_ms = moli_time::unix_epoch_millis();
-    let time_origin_ms = get_private_value(scope, deadline, IDLE_DEADLINE_TIME_ORIGIN_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0);
-    let remaining_ms = get_private_value(scope, deadline, IDLE_DEADLINE_MS_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .map_or(0.0, |deadline_ms| {
-            // Use the captured origin even if timeRemaining is borrowed from
-            // another realm. Both timestamps must match performance.now()'s
-            // relative clock and precision rather than the raw wall clock.
-            moli_time::coarsened_dom_time_remaining_millis(
-                (deadline_ms - time_origin_ms).max(0.0),
-                (now_ms - time_origin_ms).max(0.0),
-            )
-        });
+    let remaining_ms = (|| {
+        let clock = clock::get(scope, deadline)?;
+        let deadline_ms =
+            get_private_value(scope, deadline, IDLE_DEADLINE_MS_SLOT)?.number_value(scope)?;
+        Some(clock.remaining_millis(deadline_ms, moli_time::monotonic_epoch_millis()))
+    })()
+    .unwrap_or(0.0);
     rv.set(v8::Number::new(scope, remaining_ms).into());
 }
 
 pub fn build<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     deadline_ms: f64,
-    time_origin_ms: f64,
     did_timeout: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    IdleDeadlineDeclaration::new(deadline_ms, time_origin_ms, did_timeout)
+    let deadline = IdleDeadlineDeclaration::new(deadline_ms, did_timeout)
         .bind(scope)
-        .ok()
+        .ok()?;
+    let global = scope.get_current_context().global(scope);
+    clock::inherit(scope, deadline, global)?;
+    Some(deadline)
 }

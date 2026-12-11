@@ -1,5 +1,7 @@
 use super::*;
 use crate::util::{get_private_value, set_private_value};
+use moli_time::{HighResolutionClock, monotonic_epoch_millis};
+use moli_webapi::performance::clock;
 pub(in crate::context_bootstrap) use moli_webapi::performance::slots::*;
 
 mod entries;
@@ -19,8 +21,6 @@ const PERFORMANCE_RESOURCE_TIMING_BUFFER_ID_SLOT: &str = "__moliPerformanceResou
 const PERFORMANCE_ON_RESOURCE_TIMING_BUFFER_FULL_SLOT: &str =
     "__moliPerformanceOnResourceTimingBufferFull";
 
-pub(crate) const PERFORMANCE_TIME_ORIGIN_SLOT: &str = "__moliPerformanceTimeOrigin";
-pub(crate) const PERFORMANCE_TIME_TICKS_SLOT: &str = "__moliPerformanceTimeTicks";
 pub(in crate::context_bootstrap) const PERFORMANCE_TIMING_SLOT: &str = "__moliPerformanceTiming";
 pub(in crate::context_bootstrap) const PERFORMANCE_NAVIGATION_SLOT: &str =
     "__moliPerformanceNavigation";
@@ -77,10 +77,7 @@ pub(super) use marks_measures::{
 pub(crate) use moli_webapi::performance::observer::finalize_performance_observer_realm_bindings;
 pub(super) use resource_buffer::resource_timing_dropped_entries_count;
 pub(crate) use resource_buffer::run_resource_timing_buffer_full_task;
-pub(crate) use window_state::{
-    bind_document_performance, bind_window_performance_seed,
-    current_window_performance_time_origin_seed,
-};
+pub(crate) use window_state::{bind_document_performance, bind_window_performance_seed};
 pub(super) use window_state::{
     build_window_performance_for_receiver, ensure_current_window_performance,
     finish_window_performance_materialization, install_default_window_performance_seed,
@@ -90,39 +87,14 @@ pub(in crate::context_bootstrap) fn performance_now<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     performance: v8::Local<'s, v8::Object>,
 ) -> f64 {
-    let time_origin = performance_slot_number(scope, performance, PERFORMANCE_TIME_ORIGIN_SLOT)
-        .expect("branded Performance receiver should retain its time origin");
-    moli_time::dom_time_since_origin_millis_at_resolution(
-        time_origin,
-        performance_time_ticks(scope, performance),
-    )
+    performance_clock(scope, performance).now_millis()
 }
 
-fn performance_time_ticks<'s>(
+fn performance_clock<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     performance: v8::Local<'s, v8::Object>,
-) -> f64 {
-    performance_slot_number(scope, performance, PERFORMANCE_TIME_TICKS_SLOT)
-        .unwrap_or(moli_time::DOM_TIME_TICKS_PER_MILLISECOND)
-}
-
-/// Bind the realm's clock resolution: cross-origin-isolated realms expose a
-/// 5 microsecond clock, every other realm stops at 100 microseconds.
-pub(in crate::context_bootstrap) fn bind_performance_time_ticks<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    performance: v8::Local<'s, v8::Object>,
-    cross_origin_isolated: bool,
-) {
-    set_private_value(
-        scope,
-        performance,
-        PERFORMANCE_TIME_TICKS_SLOT,
-        v8::Number::new(
-            scope,
-            moli_time::dom_time_ticks_per_millisecond(cross_origin_isolated),
-        )
-        .into(),
-    );
+) -> HighResolutionClock {
+    clock::get(scope, performance).expect("branded Performance receiver should retain its clock")
 }
 
 pub(super) fn ensure_current_performance_for_api<'s>(
@@ -131,17 +103,12 @@ pub(super) fn ensure_current_performance_for_api<'s>(
     if let Some(performance) = window_performance_value(scope) {
         return Some(performance);
     }
-    if window_state::current_window_performance_time_origin_seed(scope).is_some() {
-        return ensure_current_window_performance(scope).ok();
-    }
-    let global = scope.get_current_context().global(scope);
-    global
-        .get(scope, v8str(scope, "performance").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    clock::current(scope)?;
+    ensure_current_window_performance(scope).ok()
 }
 
 pub(in crate::context_bootstrap) struct WindowNavigationTimingSnapshot {
-    pub(in crate::context_bootstrap) time_origin_millis: f64,
+    pub(in crate::context_bootstrap) clock: HighResolutionClock,
     pub(in crate::context_bootstrap) dom_content_loaded_end_millis: Option<f64>,
     pub(in crate::context_bootstrap) load_event_end_millis: Option<f64>,
     pub(in crate::context_bootstrap) navigation_type: String,
@@ -151,22 +118,21 @@ pub(in crate::context_bootstrap) fn current_window_navigation_timing_snapshot(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<WindowNavigationTimingSnapshot> {
     let performance = ensure_current_performance_for_api(scope)?;
+    let clock = performance_clock(scope, performance);
     Some(WindowNavigationTimingSnapshot {
-        time_origin_millis: performance_slot_number(
-            scope,
-            performance,
-            PERFORMANCE_TIME_ORIGIN_SLOT,
-        )?,
+        clock,
         dom_content_loaded_end_millis: install::performance_lifecycle_timestamp(
             scope,
             performance,
             install::DOM_CONTENT_LOADED_END_INDEX,
-        ),
+        )
+        .map(|timestamp| clock.coarsen_elapsed_millis(timestamp)),
         load_event_end_millis: install::performance_lifecycle_timestamp(
             scope,
             performance,
             install::LOAD_END_INDEX,
-        ),
+        )
+        .map(|timestamp| clock.coarsen_elapsed_millis(timestamp)),
         navigation_type: install::performance_navigation_type_seed(scope, performance),
     })
 }
@@ -176,20 +142,6 @@ pub(in crate::context_bootstrap) fn ensure_navigation_performance_entry_for_api<
     performance: v8::Local<'s, v8::Object>,
 ) {
     install::ensure_navigation_performance_entry(scope, performance)
-}
-
-pub(crate) fn current_performance_time_origin(scope: &mut v8::PinScope<'_, '_>) -> f64 {
-    if let Some(time_origin) = window_state::current_window_performance_time_origin_seed(scope) {
-        return time_origin;
-    }
-    let global = scope.get_current_context().global(scope);
-    global
-        .get(scope, v8str(scope, "performance").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .and_then(|performance| {
-            performance_slot_number(scope, performance, PERFORMANCE_TIME_ORIGIN_SLOT)
-        })
-        .unwrap_or(0.0)
 }
 
 fn resource_timing_content_type(headers: &[(String, Vec<u8>)]) -> String {
@@ -433,8 +385,11 @@ fn append_resource_performance_entry<'s>(
     performance: v8::Local<'s, v8::Object>,
     entry: ResourcePerformanceEntry,
 ) {
-    let start_time = entry.start_unix_millis.unwrap_or_else(unix_epoch_millis)
-        - performance_slot_number(scope, performance, PERFORMANCE_TIME_ORIGIN_SLOT).unwrap_or(0.0);
+    let start_time = performance_clock(scope, performance).relative_millis(
+        entry
+            .start_unix_millis
+            .unwrap_or_else(monotonic_epoch_millis),
+    );
     let resource = entries::create_performance_entry(
         scope,
         performance,
@@ -472,14 +427,6 @@ pub(in crate::context_bootstrap) fn performance_slot_value<'s>(
     slot: &'static str,
 ) -> Option<v8::Local<'s, v8::Value>> {
     get_private_value(scope, performance, slot)
-}
-
-pub(crate) fn performance_slot_number<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    performance: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<f64> {
-    performance_slot_value(scope, performance, slot).and_then(|value| value.number_value(scope))
 }
 
 pub(in crate::context_bootstrap) fn performance_slot_object<'s>(

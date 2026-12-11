@@ -127,7 +127,7 @@ impl ScriptVm {
             .forces_opaque_origin;
         self.document_runtime
             .set_main_navigation_policy_container(policy);
-        // A deferred Context reads the policy at bootstrap; update only an existing token.
+        // A deferred Context reads the policy during bootstrap.
         let _ = self.with_current_main_world_scope(|scope, host_ptr| {
             let key = unsafe { &*host_ptr }.main_default_world_security_token_key();
             let context = scope.get_current_context();
@@ -137,6 +137,11 @@ impl ScriptVm {
                 );
             }
             let host = unsafe { &*host_ptr };
+            moli_webapi::performance::clock::set_cross_origin_isolated(
+                scope,
+                context.global(scope),
+                host.cross_origin_isolated(),
+            );
             let is_opaque = host.document_sandbox_policy().forces_opaque_origin;
             if was_opaque != is_opaque {
                 let origin = if is_opaque {

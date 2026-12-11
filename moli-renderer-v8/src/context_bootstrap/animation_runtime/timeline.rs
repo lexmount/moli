@@ -104,6 +104,5 @@ pub(super) fn current_time<'s>(
     let context = document_associated_window_for_handle(scope, host_ptr, handle)?
         .get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    let origin = performance_runtime::current_window_performance_time_origin_seed(scope)?;
-    Some(dom_time_since_origin_millis(origin))
+    moli_webapi::performance::clock::current(scope).map(moli_time::HighResolutionClock::now_millis)
 }

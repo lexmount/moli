@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use crate::{
     broadcast_channel_runtime::SharedBroadcastChannelRegistry,
@@ -105,7 +105,6 @@ mod messaging;
 mod nested_workers;
 mod network_state;
 mod origin;
-mod performance;
 mod service_worker_api;
 mod service_worker_results;
 mod state;
@@ -196,7 +195,6 @@ pub(crate) use network_state::{
 use network_state::{merge_worker_request_headers, next_fetch_id, next_xhr_id, worker_url_blocked};
 pub(crate) use origin::worker_global_origin;
 use origin::{WorkerGlobalOriginDeclaration, WorkerGlobalOriginPrototypeDeclaration};
-use performance::monotonic_unix_epoch_millis;
 pub(super) use service_worker_results::{
     PendingServiceWorkerClientQuery, PendingServiceWorkerClientQueryType,
     PendingServiceWorkerRegistrationUpdate, PendingServiceWorkerRequests,

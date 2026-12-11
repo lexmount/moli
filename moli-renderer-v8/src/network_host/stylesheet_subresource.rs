@@ -129,7 +129,7 @@ pub(crate) fn start_stylesheet_subresource_fetch(
             crate::types::PendingSubresourceContinuation::StylesheetSubresource {
                 binding,
                 target,
-                start_unix_millis: crate::context_bootstrap::unix_epoch_millis(),
+                start_unix_millis: moli_time::monotonic_epoch_millis(),
             },
             prepared.pending_info.clone(),
         )

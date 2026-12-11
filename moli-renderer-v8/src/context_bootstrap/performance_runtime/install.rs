@@ -26,9 +26,6 @@ fn initial_performance_entry_id() -> f64 {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Performance)]
 struct PerformanceObjectDeclaration<'scope> {
-    #[webapi(slot = PERFORMANCE_TIME_ORIGIN_SLOT)]
-    time_origin: f64,
-
     #[webapi(slot = PERFORMANCE_LAST_ENTRY_ID_SLOT)]
     last_entry_id: f64,
 
@@ -48,9 +45,6 @@ struct PerformanceObjectDeclaration<'scope> {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Performance)]
 struct WorkerPerformanceObjectDeclaration {
-    #[webapi(slot = PERFORMANCE_TIME_ORIGIN_SLOT)]
-    time_origin: f64,
-
     #[webapi(slot = PERFORMANCE_LAST_ENTRY_ID_SLOT)]
     last_entry_id: f64,
 
@@ -99,11 +93,7 @@ struct PerformancePrototypeMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Performance, enumerable)]
 struct PerformancePrototypeCommonAccessorsDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = performance_attribute_getter_callback,
-        data = callback_data_index_value(scope, 0)
-    )]
+    #[webapi(accessor_property, getter = performance_time_origin_getter)]
     time_origin: (),
 }
 
@@ -116,21 +106,21 @@ struct PerformancePrototypeWindowAccessorsDeclaration {
     #[webapi(
         accessor_property,
         getter = performance_attribute_getter_callback,
-        data = callback_data_index_value(scope, 1)
+        data = callback_data_index_value(scope, 0)
     )]
     timing: (),
 
     #[webapi(
         accessor_property,
         getter = performance_attribute_getter_callback,
-        data = callback_data_index_value(scope, 2)
+        data = callback_data_index_value(scope, 1)
     )]
     navigation: (),
 
     #[webapi(
         accessor_property,
         getter = performance_attribute_getter_callback,
-        data = callback_data_index_value(scope, 3)
+        data = callback_data_index_value(scope, 2)
     )]
     event_counts: (),
 }
@@ -173,13 +163,12 @@ pub(in crate::context_bootstrap) fn install_worker_performance_runtime_state<'s>
     )?;
     super::super::exposed_interfaces::ensure_intrinsic_interface_constructor(scope, "Performance")?;
 
-    let performance = WorkerPerformanceObjectDeclaration::new(
-        unix_epoch_millis(),
-        initial_performance_entry_id(),
-    )
-    .bind(scope)
-    .map_err(|error| anyhow!("failed to create worker performance: {error}"))?;
-    super::bind_performance_time_ticks(scope, performance, cross_origin_isolated);
+    let realm_clock = HighResolutionClock::new(monotonic_epoch_millis(), cross_origin_isolated);
+    clock::bind(scope, global, realm_clock);
+    let performance = WorkerPerformanceObjectDeclaration::new(initial_performance_entry_id())
+        .bind(scope)
+        .map_err(|error| anyhow!("failed to create worker performance: {error}"))?;
+    clock::inherit(scope, performance, global).expect("Worker clock should be installed");
     initialize_simple_event_target(scope, performance);
 
     set_private_value(scope, global, WINDOW_PERFORMANCE_SLOT, performance.into());
@@ -205,12 +194,10 @@ pub(super) fn install_performance_observer_runtime_state<'s>(
 
 pub(super) fn create_performance_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    window: Option<v8::Local<'s, v8::Object>>,
+    window: v8::Local<'s, v8::Object>,
     navigation_type: &str,
-    time_origin: f64,
 ) -> v8::Local<'s, v8::Object> {
     let performance = PerformanceObjectDeclaration::new(
-        time_origin,
         initial_performance_entry_id(),
         v8::undefined(scope).into(),
         v8::undefined(scope).into(),
@@ -218,12 +205,7 @@ pub(super) fn create_performance_object<'s>(
     )
     .bind(scope)
     .expect("Performance declaration should bind");
-    if let Some(window) = window {
-        let cross_origin_isolated =
-            super::super::window_accessors::window_cross_origin_isolated(scope, window)
-                .unwrap_or_default();
-        super::bind_performance_time_ticks(scope, performance, cross_origin_isolated);
-    }
+    clock::inherit(scope, performance, window).expect("Window clock should be installed");
     let navigation_type =
         v8_string(scope, navigation_type).unwrap_or_else(|| v8::String::empty(scope));
     set_private_value(
@@ -336,18 +318,9 @@ fn performance_navigation_legacy_type(navigation_type: &str) -> f64 {
 
 fn performance_navigation_entry_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    window: Option<v8::Local<'s, v8::Object>>,
+    window: v8::Local<'s, v8::Object>,
 ) -> String {
-    let location = window
-        .and_then(|window| {
-            get_private_value(scope, window, WINDOW_LOCATION_SLOT)
-                .filter(|value| !value.is_undefined())
-        })
-        .or_else(|| {
-            let global = scope.get_current_context().global(scope);
-            get_private_value(scope, global, WINDOW_LOCATION_SLOT)
-                .filter(|value| !value.is_undefined())
-        })
+    let location = get_private_value(scope, window, WINDOW_LOCATION_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
     location
         .and_then(|location| object_string_property(scope, location, "href"))
@@ -445,11 +418,11 @@ fn apply_dom_content_loaded_start<'s>(
     update_legacy_timing(scope, performance, "domInteractive", timestamp);
     update_legacy_timing(scope, performance, "domContentLoadedEventStart", timestamp);
     if let Some(entry) = navigation_performance_entry(scope, performance) {
-        set_performance_entry_slot_number(scope, entry, NAV_DOM_INTERACTIVE_SLOT, timestamp);
-        set_performance_entry_slot_number(
+        project_navigation_lifecycle_phase(
             scope,
+            performance,
             entry,
-            NAV_DOM_CONTENT_LOADED_EVENT_START_SLOT,
+            DOM_CONTENT_LOADED_START_INDEX,
             timestamp,
         );
     }
@@ -468,10 +441,11 @@ fn apply_dom_content_loaded_end<'s>(
     );
     update_legacy_timing(scope, performance, "domContentLoadedEventEnd", timestamp);
     if let Some(entry) = navigation_performance_entry(scope, performance) {
-        set_performance_entry_slot_number(
+        project_navigation_lifecycle_phase(
             scope,
+            performance,
             entry,
-            NAV_DOM_CONTENT_LOADED_EVENT_END_SLOT,
+            DOM_CONTENT_LOADED_END_INDEX,
             timestamp,
         );
     }
@@ -486,8 +460,7 @@ fn apply_load_start<'s>(
     update_legacy_timing(scope, performance, "domComplete", timestamp);
     update_legacy_timing(scope, performance, "loadEventStart", timestamp);
     if let Some(entry) = navigation_performance_entry(scope, performance) {
-        set_performance_entry_slot_number(scope, entry, NAV_DOM_COMPLETE_SLOT, timestamp);
-        set_performance_entry_slot_number(scope, entry, NAV_LOAD_EVENT_START_SLOT, timestamp);
+        project_navigation_lifecycle_phase(scope, performance, entry, LOAD_START_INDEX, timestamp);
     }
 }
 
@@ -500,9 +473,7 @@ fn apply_load_end<'s>(
     set_performance_lifecycle_timestamp(scope, performance, LOAD_END_INDEX, timestamp);
     update_legacy_timing(scope, performance, "loadEventEnd", timestamp);
     if let Some(entry) = navigation_performance_entry(scope, performance) {
-        set_performance_entry_slot_number(scope, entry, NAV_LOAD_EVENT_END_SLOT, timestamp);
-        // PerformanceNavigationTiming.duration is loadEventEnd relative to timeOrigin.
-        set_performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_DURATION_SLOT, timestamp);
+        project_navigation_lifecycle_phase(scope, performance, entry, LOAD_END_INDEX, timestamp);
         if notify_observers {
             queue_matching_performance_observers(scope, performance, entry, "navigation");
         }
@@ -515,8 +486,7 @@ fn update_legacy_timing<'s>(
     name: &'static str,
     high_res_timestamp: f64,
 ) {
-    let time_origin =
-        performance_slot_number(scope, performance, PERFORMANCE_TIME_ORIGIN_SLOT).unwrap_or(0.0);
+    let time_origin = performance_clock(scope, performance).origin_epoch_millis();
     if let Some(timing) = performance_slot_object(scope, performance, PERFORMANCE_TIMING_SLOT) {
         define_non_enumerable_number_property(
             scope,
@@ -566,34 +536,32 @@ fn apply_lifecycle_to_navigation_entry<'s>(
     performance: v8::Local<'s, v8::Object>,
     entry: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(timestamp) =
-        performance_lifecycle_timestamp(scope, performance, DOM_CONTENT_LOADED_START_INDEX)
-    {
-        set_performance_entry_slot_number(scope, entry, NAV_DOM_INTERACTIVE_SLOT, timestamp);
-        set_performance_entry_slot_number(
-            scope,
-            entry,
+    for index in 0..LIFECYCLE_TIMESTAMP_COUNT {
+        if let Some(timestamp) = performance_lifecycle_timestamp(scope, performance, index) {
+            project_navigation_lifecycle_phase(scope, performance, entry, index, timestamp);
+        }
+    }
+}
+
+fn project_navigation_lifecycle_phase<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    performance: v8::Local<'s, v8::Object>,
+    entry: v8::Local<'s, v8::Object>,
+    index: usize,
+    timestamp: f64,
+) {
+    const SLOTS: [&[&str]; LIFECYCLE_TIMESTAMP_COUNT] = [
+        &[
+            NAV_DOM_INTERACTIVE_SLOT,
             NAV_DOM_CONTENT_LOADED_EVENT_START_SLOT,
-            timestamp,
-        );
-    }
-    if let Some(timestamp) =
-        performance_lifecycle_timestamp(scope, performance, DOM_CONTENT_LOADED_END_INDEX)
-    {
-        set_performance_entry_slot_number(
-            scope,
-            entry,
-            NAV_DOM_CONTENT_LOADED_EVENT_END_SLOT,
-            timestamp,
-        );
-    }
-    if let Some(timestamp) = performance_lifecycle_timestamp(scope, performance, LOAD_START_INDEX) {
-        set_performance_entry_slot_number(scope, entry, NAV_DOM_COMPLETE_SLOT, timestamp);
-        set_performance_entry_slot_number(scope, entry, NAV_LOAD_EVENT_START_SLOT, timestamp);
-    }
-    if let Some(timestamp) = performance_lifecycle_timestamp(scope, performance, LOAD_END_INDEX) {
-        set_performance_entry_slot_number(scope, entry, NAV_LOAD_EVENT_END_SLOT, timestamp);
-        set_performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_DURATION_SLOT, timestamp);
+        ],
+        &[NAV_DOM_CONTENT_LOADED_EVENT_END_SLOT],
+        &[NAV_DOM_COMPLETE_SLOT, NAV_LOAD_EVENT_START_SLOT],
+        &[NAV_LOAD_EVENT_END_SLOT, PERFORMANCE_ENTRY_DURATION_SLOT],
+    ];
+    let timestamp = performance_clock(scope, performance).coarsen_elapsed_millis(timestamp);
+    for slot in SLOTS[index] {
+        set_performance_entry_slot_number(scope, entry, slot, timestamp);
     }
 }
 
@@ -657,8 +625,7 @@ fn performance_timing_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     performance: v8::Local<'s, v8::Object>,
 ) -> PerformanceTimingSnapshot {
-    let time_origin =
-        performance_slot_number(scope, performance, PERFORMANCE_TIME_ORIGIN_SLOT).unwrap_or(0.0);
+    let time_origin = performance_clock(scope, performance).origin_epoch_millis();
     let mut snapshot = PerformanceTimingSnapshot::new(time_origin);
     if let Some(timestamp) =
         performance_lifecycle_timestamp(scope, performance, DOM_CONTENT_LOADED_START_INDEX)
@@ -683,6 +650,19 @@ fn performance_timing_snapshot<'s>(
     snapshot
 }
 
+fn performance_time_origin_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !web_api_interfaces::Performance::is_instance(scope, args.this()) {
+        throw_type_error(scope, "Illegal invocation");
+        return;
+    }
+    let time_origin = performance_clock(scope, args.this()).time_origin_millis();
+    rv.set(v8::Number::new(scope, time_origin).into());
+}
+
 fn performance_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -697,7 +677,7 @@ fn performance_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if performance_slot_number(scope, args.this(), PERFORMANCE_TIME_ORIGIN_SLOT).is_none() {
+    if !web_api_interfaces::Performance::is_instance(scope, args.this()) {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
@@ -715,7 +695,6 @@ fn performance_attribute_getter_callback<'s>(
 }
 
 const PERFORMANCE_ATTRIBUTE_SLOTS: &[&str] = &[
-    PERFORMANCE_TIME_ORIGIN_SLOT,
     PERFORMANCE_TIMING_SLOT,
     PERFORMANCE_NAVIGATION_SLOT,
     PERFORMANCE_EVENT_COUNTS_SLOT,

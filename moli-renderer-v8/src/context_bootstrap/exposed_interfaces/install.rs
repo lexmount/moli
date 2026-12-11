@@ -238,11 +238,7 @@ fn install_event_runtime(scope: &mut v8::PinScope<'_, '_>) {
     moli_webapi::events::install_runtime(
         scope,
         moli_webapi::events::EventRuntime {
-            timestamp: |scope| {
-                crate::context_bootstrap::dom_time_since_origin_millis(
-                    crate::context_bootstrap::current_performance_time_origin(scope),
-                )
-            },
+            timestamp: moli_webapi::performance::clock::now_millis,
             is_window_receiver: crate::context_bootstrap::is_window_receiver,
             window_scroll_offset: crate::window_host::mouse_event_view_scroll_offset,
             initialize_wrapper: crate::context_bootstrap::events::initialize_event_wrapper,

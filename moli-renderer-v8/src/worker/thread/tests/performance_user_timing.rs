@@ -1,6 +1,45 @@
 use super::*;
 
 #[tokio::test]
+async fn worker_realm_clock_projects_events_and_animation_frame_timestamps() {
+    ensure_v8();
+    let probe = include_str!("../../../../tests/fixtures/realm-clock.js");
+    let source = format!(
+        r#"
+        const result = ({probe})(globalThis);
+        requestAnimationFrame(timestamp => {{
+            const ticks = crossOriginIsolated ? 200 : 10;
+            result.frameOnClock = timestamp >= 0 && timestamp <= performance.now() + 20 &&
+                Math.abs(timestamp * ticks - Math.round(timestamp * ticks)) < 1e-7;
+            postMessage(result);
+            close();
+        }});
+        "#,
+    );
+    for isolated in [false, true] {
+        let mut worker = spawn_test_worker_with_options(
+            WorkerSpawnOptions::new(source.clone(), "https://realm-clock.test/worker.js".into())
+                .with_policy_context(crate::types::SubresourcePolicyContext {
+                    cross_origin_isolated: isolated,
+                    ..Default::default()
+                }),
+        );
+        let message = timeout(TIMEOUT, worker.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "isolated": isolated, "now": true, "events": true, "eventTimeline": true,
+                "origin": true, "frameOnClock": true,
+            }),
+        );
+    }
+}
+
+#[tokio::test]
 async fn worker_user_timing_implicit_timestamps_share_the_performance_now_clock() {
     ensure_v8();
     let source = format!(
