@@ -614,6 +614,8 @@ impl SelectorsElement for QueryElement<'_> {
             NonTSPseudoClass::Muted => {
                 self.element().is_html_media() && self.element().media_muted()
             }
+            // Media volume is page-controlled on Moli's supported platforms.
+            NonTSPseudoClass::VolumeLocked => false,
             NonTSPseudoClass::Paused => {
                 self.element().is_html_media() && self.element().media_paused()
             }

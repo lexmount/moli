@@ -495,6 +495,7 @@ where
             | NonTSPseudoClass::MozMeterSubSubOptimum
             | NonTSPseudoClass::Modal
             | NonTSPseudoClass::Muted
+            | NonTSPseudoClass::VolumeLocked
             | NonTSPseudoClass::Paused
             | NonTSPseudoClass::Playing
             | NonTSPseudoClass::Seeking
