@@ -24,8 +24,8 @@ pub use oscillator::{Oscillator, Waveform};
 pub use panner::{DistanceModel, Panner, PannerSettings};
 pub use param::{AutomationEvent, AutomationKind, Param};
 pub use render::{
-    ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, Rendered,
-    render,
+    ChannelMode, Channels, InputConnection, Node, Observation, Processor, RenderError,
+    RenderFrames, Rendered, render,
 };
 
 pub use render::MAX_PCM_BYTES;

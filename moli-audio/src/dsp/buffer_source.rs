@@ -108,11 +108,11 @@ impl BufferSource {
         (end <= frames).then_some(end)
     }
 
-    pub(super) fn begin_quantum(&mut self, start: usize, end: usize) -> usize {
+    pub(super) fn begin_quantum(&mut self, start: usize, end: usize) -> bool {
         self.playback_rate.begin_quantum(start);
         self.detune.begin_quantum(start);
         if self.finished_at.is_some() || self.schedule.first >= end || self.schedule.stop <= start {
-            return 1;
+            return false;
         }
         let rate = f64::from(self.playback_rate.current_value());
         self.step = if rate == 0.0 {
@@ -134,9 +134,9 @@ impl BufferSource {
         }
         if !self.can_play() {
             self.finished_at = Some(start.max(self.schedule.first));
-            return 1;
+            return false;
         }
-        self.channel_count()
+        true
     }
 
     pub(super) fn render<const BLOCK: usize>(

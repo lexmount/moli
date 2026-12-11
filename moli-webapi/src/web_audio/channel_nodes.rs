@@ -1,4 +1,4 @@
-//! Native channel-routing interfaces and constraints for the partial audio backend.
+//! Native channel-routing interfaces and constraints.
 
 use super::*;
 use webidl::WebIdlDictionary;
@@ -93,11 +93,7 @@ fn initialize<'s>(
 ) -> bool {
     graph::initialize_node(scope, node, context);
     node::initialize_channel_layout(scope, node, kind.layout(options.ports));
-    if !node::apply_options(scope, node, options.node) {
-        return false;
-    }
-    graph::mark_unsupported_processor(scope, node);
-    true
+    node::apply_options(scope, node, options.node)
 }
 
 fn construct<'s>(
