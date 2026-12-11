@@ -26,7 +26,6 @@ type BodyChunkWriter = dyn for<'s, 'i> Fn(
 pub(crate) struct BodyChunkSink<'s> {
     pub(crate) write: Rc<BodyChunkWriter>,
     pub(crate) admission: Option<v8::Local<'s, v8::Promise>>,
-    pub(crate) collect_body: bool,
 }
 
 struct PendingSink {
@@ -221,17 +220,14 @@ pub(super) fn consume_readable_body_stream<'s>(
         return (NetworkBodyConsumption::Rejected(error), None);
     }
     let promise = resolver.get_promise(scope);
-    let kind = sink
-        .as_ref()
-        .is_none_or(|sink| sink.collect_body)
-        .then_some(match kind {
-            NetworkBodyConsumptionKind::Text => "text",
-            NetworkBodyConsumptionKind::Json => "json",
-            NetworkBodyConsumptionKind::ArrayBuffer => "arrayBuffer",
-            NetworkBodyConsumptionKind::Bytes => "bytes",
-            NetworkBodyConsumptionKind::Blob => "blob",
-            NetworkBodyConsumptionKind::FormData => "formData",
-        });
+    let kind = sink.is_none().then_some(match kind {
+        NetworkBodyConsumptionKind::Text => "text",
+        NetworkBodyConsumptionKind::Json => "json",
+        NetworkBodyConsumptionKind::ArrayBuffer => "arrayBuffer",
+        NetworkBodyConsumptionKind::Bytes => "bytes",
+        NetworkBodyConsumptionKind::Blob => "blob",
+        NetworkBodyConsumptionKind::FormData => "formData",
+    });
     let chunks = kind.map(|_| {
         let chunks = v8::Array::new(scope, 0);
         set_null_prototype(scope, chunks.into());
@@ -330,20 +326,7 @@ fn chunk_callback_step<'s>(
     let mut bytes = vec![0; chunk.byte_length()];
     let written = chunk.copy_contents(&mut bytes);
     bytes.truncate(written);
-    let sink_id = consumer.sink_id(scope);
-    if let Ok(chunks) = v8::Local::<v8::Array>::try_from(consumer.value(scope, CHUNKS)) {
-        let collected = if sink_id.is_some() {
-            bytes.clone()
-        } else {
-            std::mem::take(&mut bytes)
-        };
-        let buffer =
-            blob::array_buffer_from_bytes(scope, collected).expect("chunk copy must allocate");
-        chunks
-            .set_index(scope, chunks.length(), buffer.into())
-            .expect("private chunk list must append");
-    }
-    if let Some(id) = sink_id {
+    if let Some(id) = consumer.sink_id(scope) {
         // Streaming response delivery first publishes its head and cancel
         // handle. Host network enqueue paths can also hold a mutable worker
         // borrow: invoke their chunk consumer after that delivery returns.
@@ -359,6 +342,11 @@ fn chunk_callback_step<'s>(
             .expect("body chunk delivery callback must allocate");
         scope.enqueue_microtask(callback);
     } else {
+        let chunks = consumer.array(scope, CHUNKS);
+        let buffer = blob::array_buffer_from_bytes(scope, bytes).expect("chunk copy must allocate");
+        chunks
+            .set_index(scope, chunks.length(), buffer.into())
+            .expect("private chunk list must append");
         consumer.read(scope);
     }
 }
@@ -455,7 +443,7 @@ fn materialize_callback<'s>(
                 }
             }
         }
-    } else if consumer.value(scope, KIND).is_null_or_undefined() {
+    } else if sink_id.is_some() {
         let value = v8::undefined(scope);
         let _ = resolver.resolve(scope, value.into());
     } else {

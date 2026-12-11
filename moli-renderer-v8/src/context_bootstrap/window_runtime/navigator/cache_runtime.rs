@@ -283,7 +283,6 @@ pub(super) fn write_cache_response<'s>(
     let sink = BodyChunkSink {
         write: Rc::new(write_cache_body_chunk),
         admission: Some(admission),
-        collect_body: false,
     };
     let read =
         match crate::network_host::consume_response_body_into_sink(scope, response, owner, sink) {
