@@ -621,6 +621,96 @@ fn table_caption_tracks_rows_cells_and_common_spans_share_one_wrapper_geometry()
 }
 
 #[test]
+fn absolute_table_child_lays_out_its_own_cells() {
+    let element = |label, children| {
+        Node::element(label, "div", LayoutElementCategory::Generic, None, children)
+    };
+    let source = Source(vec![
+        element("root", vec![1]),
+        element("table", vec![2]),
+        element("absolute-table", vec![3]),
+        element("label", vec![4]),
+        Node::text("label-text", "Label"),
+    ]);
+    let mut styles = Styles::default();
+    styles
+        .primary
+        .insert(0, style(LayoutDisplay::Block, PaintColor::TRANSPARENT));
+    styles.primary.insert(
+        1,
+        sized(LayoutDisplay::Table, 240.0, 80.0, RED).with_position(LayoutPosition::Relative),
+    );
+    styles.primary.insert(
+        2,
+        style(LayoutDisplay::Table, PaintColor::TRANSPARENT)
+            .tap_taffy(|taffy| taffy.size = Size::percent(1.0))
+            .with_position(LayoutPosition::Absolute),
+    );
+    styles
+        .primary
+        .insert(3, style(LayoutDisplay::TableCell, GREEN));
+
+    let snapshot = render(&source, &mut styles, 400, 200);
+    let wrapper = rect(&snapshot, RED);
+    assert_eq!(wrapper, PaintRect::new(0.0, 0.0, 240.0, 80.0));
+    assert_eq!(rect(&snapshot, GREEN), wrapper);
+}
+
+#[test]
+fn absolute_child_percentages_use_the_table_wrapper_padding_box() {
+    let element = |label, children| {
+        Node::element(label, "div", LayoutElementCategory::Generic, None, children)
+    };
+    let source = Source(vec![
+        element("root", vec![1]),
+        element("table", vec![2, 3, 4]),
+        element("caption", vec![]),
+        element("cell", vec![]),
+        element("absolute-box", vec![]),
+    ]);
+    let mut styles = Styles::default();
+    styles
+        .primary
+        .insert(0, style(LayoutDisplay::Block, PaintColor::TRANSPARENT));
+    styles.primary.insert(
+        1,
+        style(LayoutDisplay::Table, BLUE)
+            .tap_taffy(|taffy| {
+                taffy.box_sizing = BoxSizing::BorderBox;
+                taffy.size = Size {
+                    width: Dimension::length(120.0),
+                    height: Dimension::length(60.0),
+                };
+                taffy.border = Rect::length(4.0);
+            })
+            .with_position(LayoutPosition::Relative),
+    );
+    styles
+        .primary
+        .insert(2, sized(LayoutDisplay::TableCaption, 120.0, 20.0, YELLOW));
+    styles
+        .primary
+        .insert(3, style(LayoutDisplay::TableCell, GREEN));
+    styles.primary.insert(
+        4,
+        style(LayoutDisplay::Block, RED)
+            .tap_taffy(|taffy| {
+                taffy.size = Size::percent(0.5);
+                taffy.inset.left = taffy::LengthPercentageAuto::percent(0.25);
+                taffy.inset.top = taffy::LengthPercentageAuto::percent(0.25);
+            })
+            .with_position(LayoutPosition::Absolute),
+    );
+
+    let snapshot = render(&source, &mut styles, 400, 200);
+    assert_eq!(
+        rect(&snapshot, YELLOW),
+        PaintRect::new(0.0, 0.0, 120.0, 20.0)
+    );
+    assert_eq!(rect(&snapshot, RED), PaintRect::new(32.0, 22.0, 56.0, 36.0));
+}
+
+#[test]
 fn zero_row_span_reaches_the_end_of_its_row_group() {
     use LayoutElementCategory::Table;
     use LayoutTableRole::{BodyGroup, Cell, Row, Table as Root};
