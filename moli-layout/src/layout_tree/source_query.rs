@@ -11,9 +11,10 @@ use super::{
         LayoutRect, LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutUsedSize,
     },
     query::{
-        LayoutElementMetrics, LayoutNodeOutput, LayoutResizeObserverMetrics,
+        EventRelativePosition, LayoutElementMetrics, LayoutNodeOutput, LayoutResizeObserverMetrics,
         LayoutResizeObserverSize, LayoutScrollInput,
     },
+    source_view::LayoutSourceView,
     tree::{CssSizingBox, FrozenLayoutBox, FrozenLayoutTree},
 };
 
@@ -373,22 +374,79 @@ where
         Some(grid)
     }
 
-    /// Resolves a viewport point into the coordinate system Blink uses for
-    /// `MouseEvent.offsetX/Y`: a box target's padding edge, or the shared IFC
-    /// coordinate space for a flattened inline layout object.
-    pub fn event_offset_for_source(
+    /// Resolve both relative coordinate pairs from the target's layout.
+    pub fn event_relative_position(
         &self,
         source: N,
+        ancestors: &[N],
         viewport_point: LayoutPoint,
-    ) -> Option<LayoutPoint> {
+        page_point: LayoutPoint,
+    ) -> EventRelativePosition {
         let view = self.source_view(source);
-        let to_local = view.viewport_space()?.local_to_viewport.inverse()?;
-        view.tree
-            .local_event_offset(source, to_local.map_point(viewport_point))
+        let output = view.tree.source_output(source);
+        let offset = output
+            .as_ref()
+            .and_then(|output| {
+                let to_local = view.viewport_space()?.local_to_viewport.inverse()?;
+                view.tree
+                    .local_event_offset(output, to_local.map_point(viewport_point))
+            })
+            .unwrap_or(page_point);
+        let layer_box = output.as_ref().and_then(|output| {
+            output.principal_box.or_else(|| {
+                output
+                    .object_geometry
+                    .first()
+                    .map(|&index| view.tree.object_geometry[index].owner)
+            })
+        });
+        let layer_origin = if let Some(start) = layer_box {
+            Self::event_layer_origin(&view, start)
+        } else {
+            // Only a target without a layout object falls back to DOM ancestry.
+            ancestors
+                .iter()
+                .find_map(|&ancestor| {
+                    let view = self.source_view(ancestor);
+                    let (_, layout_box) = view.principal_box()?;
+                    Some(Self::event_layer_origin(&view, layout_box.id))
+                })
+                .flatten()
+        };
+        let layer = layer_origin.map_or(page_point, |origin| {
+            LayoutPoint::new(
+                page_point.x - self.viewport_scroll.x - origin.x,
+                page_point.y - self.viewport_scroll.y - origin.y,
+            )
+        });
+        EventRelativePosition { offset, layer }
     }
 
-    fn local_event_offset(&self, source: N, viewport_point: LayoutPoint) -> Option<LayoutPoint> {
-        let output = self.source_output(source)?;
+    fn event_layer_origin(
+        view: &LayoutSourceView<'_, N>,
+        start: LayoutOutputBoxId,
+    ) -> Option<LayoutPoint> {
+        view.ancestor_origins(Some(start))
+            .find_map(|(tree, start)| {
+                let layer = std::iter::successors(tree.boxes.get(start.index()), |layout_box| {
+                    tree.boxes.get(layout_box.structural_parent?.index())
+                })
+                .find(|layout_box| layout_box.is_event_layer)?;
+                let local_to_viewport = tree
+                    .coordinate_space(layer.geometry.coordinate_space)?
+                    .local_to_viewport;
+                let viewport_to_document = view.viewport_space_for_tree(tree)?.local_to_viewport;
+                Some(viewport_to_document.map_point(local_to_viewport.map_point(LayoutPoint::ZERO)))
+            })
+    }
+
+    // Offset coordinates use the target's padding edge, or the shared IFC
+    // coordinate space for a flattened inline layout object.
+    fn local_event_offset(
+        &self,
+        output: &LayoutNodeOutput,
+        viewport_point: LayoutPoint,
+    ) -> Option<LayoutPoint> {
         let box_id = output.principal_box?;
         if let Some(inline_fragment) = output.fragments.iter().find_map(|id| {
             let fragment = self.fragment(*id)?;
@@ -1087,6 +1145,7 @@ mod tests {
                 hit_source: Some(1),
                 pseudo: None,
                 css_sizing: None,
+                is_event_layer: false,
                 svg_layout: None,
                 resolved_grid_tracks: None,
             }],

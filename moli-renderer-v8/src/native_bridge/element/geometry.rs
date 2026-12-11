@@ -35,13 +35,12 @@ pub(crate) use mock::{
     compute_mock_client_rect, compute_mock_intersection_client_rect,
     compute_mock_intersection_scrollport_client_rect,
 };
-pub(crate) use provider::mouse_event_layer_origin;
 #[cfg(feature = "devtools")]
 pub(crate) use provider::observable_geometry_query;
 pub(in crate::native_bridge) use provider::{element_for_hit_source, live_interaction_target};
 pub(crate) use provider::{
     observable_bounding_client_rects, observable_caret_position, observable_document_metrics,
-    observable_event_offset, observable_geometry_batch, observable_hit_test,
+    observable_event_relative_position, observable_geometry_batch, observable_hit_test,
     observable_hit_test_all, observable_sources_with_fragments, observable_used_grid_tracks,
     published_geometry_batch, read_bounding_client_rect, read_client_rects, read_element_metrics,
 };

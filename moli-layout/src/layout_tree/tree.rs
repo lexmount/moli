@@ -78,6 +78,8 @@ pub struct FrozenLayoutBox<N> {
     /// or box-sizing/writing-mode when an ordinary read reuses an older layout
     /// snapshot. This is interpretation metadata, not another copy of sizes.
     pub(crate) css_sizing: Option<CssSizing>,
+    /// A box that can own a self-painting layer for MouseEvent coordinates.
+    pub(crate) is_event_layer: bool,
     /// Index into this tree's SVG layout publication.
     pub(crate) svg_layout: Option<InlineSvgLayoutId>,
     pub resolved_grid_tracks: Option<super::model::LayoutResolvedGridTracks>,

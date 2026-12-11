@@ -15,6 +15,7 @@ const EVENT_TRUSTED_PRIVATE_SLOT: &str = "__moliEventTrusted";
 const EVENT_TIMESTAMP_PRIVATE_SLOT: &str = "__moliEventTimeStamp";
 const EVENT_IS_TRUSTED_GETTER_FUNCTION_SLOT: &str = "__moliEventIsTrustedGetterFunction";
 pub const EVENT_BACKING_SLOT: &str = "__moliEventBacking";
+pub const MOUSE_EVENT_RELATIVE_POSITION_SLOT: &str = "__moliMouseEventRelativePosition";
 
 pub fn event_backing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -147,8 +148,7 @@ pub fn set_event_dispatch_fields_for_targets<'s>(
     event: v8::Local<'s, v8::Object>,
 ) {
     let event = event_backing(scope, event);
-    let _ = event.set(scope, v8str(scope, "target").into(), target.into());
-    let _ = event.set(scope, v8str(scope, "srcElement").into(), target.into());
+    set_event_target(scope, event, target.into());
     let _ = event.set(
         scope,
         v8str(scope, "currentTarget").into(),
@@ -160,6 +160,36 @@ pub fn set_event_dispatch_fields_for_targets<'s>(
         v8::Integer::new_from_unsigned(scope, 2).into(),
     );
     set_event_dispatching(scope, event, true);
+}
+
+pub fn set_event_target(
+    scope: &mut v8::PinScope<'_, '_>,
+    event: v8::Local<'_, v8::Object>,
+    target: v8::Local<'_, v8::Value>,
+) {
+    let event = event_backing(scope, event);
+    let key = v8str(scope, "target");
+    if get_private_value(scope, event, MOUSE_EVENT_RELATIVE_POSITION_SLOT).is_some()
+        && !event
+            .get(scope, key.into())
+            .is_some_and(|previous| previous.strict_equals(target))
+    {
+        clear_mouse_event_relative_position(scope, event);
+    }
+    let _ = event.set(scope, key.into(), target);
+    let _ = event.set(scope, v8str(scope, "srcElement").into(), target);
+}
+
+fn clear_mouse_event_relative_position(
+    scope: &mut v8::PinScope<'_, '_>,
+    event: v8::Local<'_, v8::Object>,
+) {
+    set_private_value(
+        scope,
+        event,
+        MOUSE_EVENT_RELATIVE_POSITION_SLOT,
+        v8::undefined(scope).into(),
+    );
 }
 
 pub fn clear_event_dispatch_fields(
@@ -322,6 +352,7 @@ pub fn reinitialize_event_object<'s>(
         return false;
     };
     // Creation-only state (including composed and timeStamp) is retained.
+    clear_mouse_event_relative_position(scope, event);
     initialize_event_attributes(scope, event, event_type, bubbles, cancelable);
     true
 }

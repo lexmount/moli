@@ -10,7 +10,7 @@ use crate::{
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
-use moli_webapi::events::{construct_native_event, init::EventInit};
+use moli_webapi::events::{construct_native_event, init::EventInit, state::set_event_target};
 use std::collections::HashSet;
 
 struct EventListenerEntry {
@@ -1940,21 +1940,6 @@ fn set_event_current_target(
     let _ = crate::context_bootstrap::event_backing(scope, event).set(scope, key.into(), value);
 }
 
-fn set_event_target(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-    value: v8::Local<'_, v8::Value>,
-) {
-    let key = v8str(scope, "target");
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(scope, key.into(), value);
-    let src_element_key = v8str(scope, "srcElement");
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(
-        scope,
-        src_element_key.into(),
-        value,
-    );
-}
-
 fn set_event_phase(scope: &mut v8::PinScope<'_, '_>, event: v8::Local<'_, v8::Object>, phase: u32) {
     let key = v8str(scope, "eventPhase");
     let _ = crate::context_bootstrap::event_backing(scope, event).set(
@@ -2077,16 +2062,13 @@ fn normalize_public_event_record<'s>(
     let target_value =
         crate::context_bootstrap::event_backing(scope, event).get(scope, target_key.into());
     if target_value.is_none() || target_value.is_some_and(|value| value.is_null_or_undefined()) {
-        let _ = crate::context_bootstrap::event_backing(scope, event).set(
-            scope,
-            target_key.into(),
-            default_target,
-        );
-        let _ = crate::context_bootstrap::event_backing(scope, event).set(
-            scope,
-            v8str(scope, "srcElement").into(),
-            default_target,
-        );
+        if crate::context_bootstrap::event_trusted(scope, event)
+            && crate::context_bootstrap::event_is_mouse_event(scope, event)
+            && let Ok(target) = v8::Local::<v8::Object>::try_from(default_target)
+        {
+            crate::window_host::sample_input_event_page_point(scope, event, target);
+        }
+        set_event_target(scope, event, default_target);
     }
     let _ = crate::context_bootstrap::event_backing(scope, event).set(
         scope,

@@ -187,12 +187,17 @@ pub(crate) fn answer_query(
                 }
             }),
         ),
-        LayoutQuery::EventOffset { source, point } => {
+        LayoutQuery::EventRelativePosition {
+            source,
+            point,
+            page_point,
+            ..
+        } => {
             let rect = compute_mock_client_rect(runtime, *source);
-            LayoutQueryAnswer::EventOffset(Some(LayoutPoint::new(
-                point.x - rect.left as f32,
-                point.y - rect.top as f32,
-            )))
+            LayoutQueryAnswer::EventRelativePosition(moli_layout::EventRelativePosition {
+                offset: LayoutPoint::new(point.x - rect.left as f32, point.y - rect.top as f32),
+                layer: *page_point,
+            })
         }
     }
 }

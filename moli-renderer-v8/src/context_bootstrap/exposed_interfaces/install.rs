@@ -244,6 +244,7 @@ fn install_event_runtime(scope: &mut v8::PinScope<'_, '_>) {
                 )
             },
             is_window_receiver: crate::context_bootstrap::is_window_receiver,
+            window_scroll_offset: crate::window_host::mouse_event_view_scroll_offset,
             initialize_wrapper: crate::context_bootstrap::events::initialize_event_wrapper,
         },
     );

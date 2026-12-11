@@ -2797,8 +2797,8 @@ fn event_offset_uses_the_shared_ifc_space_for_inline_targets() {
     assert_close(metrics.offset_position.y, inline_rect.y);
     let point = LayoutPoint::new(inline_rect.x + 1.0, inline_rect.y + 2.0);
     let offset = output
-        .event_offset_for_source(2, point)
-        .expect("an inline layout object has an IFC coordinate space");
+        .event_relative_position(2, &[], point, LayoutPoint::ZERO)
+        .offset;
     assert_close(offset.x, point.x);
     assert_close(offset.y, point.y);
     assert_close(point.x - inline_rect.x, 1.0);

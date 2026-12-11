@@ -35,6 +35,13 @@ pub struct LayoutDocumentMetrics {
     pub content_size: LayoutSize,
 }
 
+/// MouseEvent coordinates resolved together from one Document layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EventRelativePosition {
+    pub offset: LayoutPoint,
+    pub layer: LayoutPoint,
+}
+
 /// CSSOM View metrics for one source element.
 ///
 /// Transformed quads use viewport CSS pixels and therefore include CSS
@@ -199,9 +206,14 @@ pub enum LayoutQuery<N> {
     CaretPosition {
         point: LayoutPoint,
     },
-    EventOffset {
+    EventRelativePosition {
         source: N,
+        /// Ancestors of the target, used when it has no layout object.
+        ancestors: Vec<N>,
+        /// Event point in the target viewport.
         point: LayoutPoint,
+        /// Page coordinates recorded when the event was initialized.
+        page_point: LayoutPoint,
     },
 }
 
@@ -245,7 +257,7 @@ pub enum LayoutQueryAnswer<N> {
     HitTest(Option<LayoutHit<N>>),
     HitTestAll(Vec<LayoutHit<N>>),
     CaretPosition(Option<LayoutCaretPosition<N>>),
-    EventOffset(Option<LayoutPoint>),
+    EventRelativePosition(EventRelativePosition),
 }
 
 /// Minimal owned results derived from one frozen layout tree.
@@ -408,9 +420,17 @@ where
             LayoutQuery::CaretPosition { point } => {
                 LayoutQueryAnswer::CaretPosition(self.caret_position(*point))
             }
-            LayoutQuery::EventOffset { source, point } => {
-                LayoutQueryAnswer::EventOffset(self.event_offset_for_source(*source, *point))
-            }
+            LayoutQuery::EventRelativePosition {
+                source,
+                ancestors,
+                point,
+                page_point,
+            } => LayoutQueryAnswer::EventRelativePosition(self.event_relative_position(
+                *source,
+                ancestors,
+                *point,
+                *page_point,
+            )),
         }
     }
 }

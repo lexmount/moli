@@ -68,8 +68,16 @@ impl<'tree, N: Copy + Debug + Eq + Hash> LayoutSourceView<'tree, N> {
 
     /// The source's owner viewport mapped into the Document viewport.
     pub(super) fn viewport_space(&self) -> Option<FrozenCoordinateSpace> {
+        self.viewport_space_for_tree(self.tree)
+    }
+
+    pub(super) fn viewport_space_for_tree(
+        &self,
+        tree: &FrozenLayoutTree<N>,
+    ) -> Option<FrozenCoordinateSpace> {
         self.embeddings
             .iter()
+            .take_while(|embedding| !std::ptr::eq(embedding.parent, tree))
             .try_fold(FrozenCoordinateSpace::VIEWPORT, |mut space, embedding| {
                 let child = embedding.placement()?.css_space;
                 space.local_to_viewport =

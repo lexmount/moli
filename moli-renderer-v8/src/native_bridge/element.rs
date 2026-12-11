@@ -462,12 +462,6 @@ pub(crate) use geometry::{
     select_wheel_scroll_target,
 };
 pub(super) use geometry::{element_for_hit_source, live_interaction_target};
-pub(crate) use geometry::{
-    mouse_event_layer_origin, observable_caret_position, observable_document_metrics,
-    observable_event_offset, observable_geometry_batch, observable_hit_test,
-    observable_hit_test_all, observable_sources_with_fragments, published_geometry_batch,
-    queue_scroll_observable_effects, scroll_node_into_view_at_start,
-};
 pub(super) use geometry::{
     node_client_height_getter_function, node_client_left_getter_function,
     node_client_top_getter_function, node_client_width_getter_function,
@@ -479,6 +473,12 @@ pub(super) use geometry::{
     node_scroll_left_getter_function, node_scroll_left_setter_function, node_scroll_to_callback,
     node_scroll_top_getter_function, node_scroll_top_setter_function,
     node_scroll_width_getter_function,
+};
+pub(crate) use geometry::{
+    observable_caret_position, observable_document_metrics, observable_event_relative_position,
+    observable_geometry_batch, observable_hit_test, observable_hit_test_all,
+    observable_sources_with_fragments, published_geometry_batch, queue_scroll_observable_effects,
+    scroll_node_into_view_at_start,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::{observable_deep_hit_test, scroll_node_into_view_at_center};

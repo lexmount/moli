@@ -1168,7 +1168,7 @@ impl PageScriptHost {
                 | LayoutQuery::OffsetSize { source }
                 | LayoutQuery::ResizeObserverMetrics { source }
                 | LayoutQuery::UsedGridTracks { source }
-                | LayoutQuery::EventOffset { source, .. }
+                | LayoutQuery::EventRelativePosition { source, .. }
                 | LayoutQuery::ScrollIntoViewGeometry { source } => Some(source),
                 LayoutQuery::IntersectionGeometry { target, .. } => Some(target),
                 _ => None,

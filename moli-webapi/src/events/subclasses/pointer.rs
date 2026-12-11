@@ -66,6 +66,8 @@ impl<'s> MouseEventInit<'s> {
         event: v8::Local<'s, v8::Object>,
     ) {
         self.modifiers.initialize(scope, event);
+        let (page_x, page_y) =
+            crate::events::ui::mouse_event_page_point(scope, event, self.client_x, self.client_y);
         MouseEventBaseInitDeclaration::new(
             self.screen_x,
             self.screen_y,
@@ -73,8 +75,8 @@ impl<'s> MouseEventInit<'s> {
             self.client_y,
             self.client_x,
             self.client_y,
-            self.client_x,
-            self.client_y,
+            page_x,
+            page_y,
             self.button,
             self.buttons,
             self.movement_x,
