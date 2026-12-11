@@ -1779,6 +1779,57 @@ fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
 }
 
 #[test]
+fn computed_custom_functions_resolve_dependencies_in_the_callers_scope() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-arguments.test/",
+        r#"<!doctype html>
+        <style>
+          @function --read-alias() {
+            --caller-0-a: 0.8;
+            result: var(--caller-0-b);
+          }
+          @function --read-cycle() {
+            --caller-0-a: var(--caller-0-b, 0.6);
+            result: var(--caller-0-a);
+          }
+          @function --read-argument(--amount <number>: 0.7) {
+            result: var(--amount);
+          }
+          #alias {
+            --caller-0-a: 0.4;
+            --caller-0-b: var(--caller-0-a);
+            --value: --read-alias();
+          }
+          #cycle {
+            --caller-0-a: var(--caller-0-b);
+            --caller-0-b: var(--caller-0-a);
+            --value: --read-cycle();
+          }
+          #missing {
+            --value: --read-argument(var(--undefined));
+          }
+          div { opacity: var(--value); }
+        </style>
+        <div id="alias"></div>
+        <div id="cycle"></div>
+        <div id="missing"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+['alias', 'cycle', 'missing'].map(id => {
+  const style = getComputedStyle(document.getElementById(id));
+  return style.getPropertyValue('--value') + ' ' + style.opacity;
+}).join('|')
+"#,
+        )
+        .expect("custom function arguments and caller bindings should compute");
+
+    assert_eq!(result, "0.4 0.4|0.6 0.6|0.7 0.7");
+}
+
+#[test]
 fn custom_function_definitions_follow_layer_order_across_stylesheets_and_cssom_edits() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-layers.test/",
@@ -1919,7 +1970,7 @@ fn custom_function_provenance_probe_preserves_the_retained_style_world() {
 }
 
 #[test]
-fn raw_custom_function_scanner_respects_owner_media_changes() {
+fn computed_custom_function_respects_owner_media_changes() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-owner-media.test/",
         r#"<!doctype html>
@@ -1935,7 +1986,7 @@ fn raw_custom_function_scanner_respects_owner_media_changes() {
             "getComputedStyle(document.getElementById('target')).getPropertyValue('--actual')",
         )
         .expect("screen custom property should evaluate"),
-        "--print-only()",
+        "",
         "a function in a print-only source must not resolve in screen media",
     );
 
@@ -1958,13 +2009,13 @@ fn raw_custom_function_scanner_respects_owner_media_changes() {
             "getComputedStyle(document.getElementById('target')).getPropertyValue('--actual')",
         )
         .expect("restored screen custom property should evaluate"),
-        "--print-only()",
-        "leaving print must hide the raw custom function source again",
+        "",
+        "leaving print must hide the custom function again",
     );
 }
 
 #[test]
-fn raw_custom_function_scanner_filters_shadow_owner_media() {
+fn computed_shadow_custom_function_respects_owner_media_changes() {
     let mut vm = new_parsed_test_vm(
         "https://shadow-custom-function-owner-media.test/",
         "<!doctype html><body></body>",
@@ -1986,10 +2037,7 @@ fn raw_custom_function_scanner_filters_shadow_owner_media() {
     .expect("shadow custom function fixture should initialize");
     let probe = "getComputedStyle(__shadowFunctionTarget).getPropertyValue('--actual')";
 
-    assert_eq!(
-        vm.eval(probe).expect("screen shadow function state"),
-        "--shadow-print-only()",
-    );
+    assert_eq!(vm.eval(probe).expect("screen shadow function state"), "",);
     vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
         media: Some("print".to_owned()),
         ..Default::default()
@@ -2000,8 +2048,5 @@ fn raw_custom_function_scanner_filters_shadow_owner_media() {
         "a shadow-scoped function must become visible only in its effective owner media",
     );
     vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides::default());
-    assert_eq!(
-        vm.eval(probe).expect("restored shadow function state"),
-        "--shadow-print-only()",
-    );
+    assert_eq!(vm.eval(probe).expect("restored shadow function state"), "",);
 }

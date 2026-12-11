@@ -35,7 +35,7 @@ use style::{
     shared_lock::{Locked, SharedRwLock},
     stylesheets::scope_rule::ImplicitScopeRoot,
     stylist::CascadeData,
-    values::AtomIdent,
+    values::{AtomIdent, computed::Size},
 };
 
 use crate::{
@@ -2469,21 +2469,11 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn query_container_size(&self, display: &Display) -> Size2D<Option<Au>> {
-        if display.is_none() || display.is_contents() {
-            return Size2D::new(None, None);
-        }
-        if let Some(sizes) = self
-            .style_state()
-            .query_container_sizes
-            .borrow()
-            .get(&self.document())
-        {
-            return sizes
-                .get(&self.handle())
-                .copied()
-                .unwrap_or_else(|| Size2D::new(None, None));
-        }
-        inline_container_size(self.host(), self.handle())
+        self.container_size(display, None)
+    }
+
+    fn query_container_size_with_style(&self, style: &ComputedValues) -> Size2D<Option<Au>> {
+        self.container_size(&style.get_box().clone_display(), Some(style))
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
@@ -2498,6 +2488,46 @@ impl<'a> TElement for StyleElement<'a> {
             .element_data
             .selector_flags_for_document(self.document(), self.handle())
             & ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING
+    }
+}
+
+impl StyleElement<'_> {
+    fn container_size(
+        &self,
+        display: &Display,
+        style: Option<&ComputedValues>,
+    ) -> Size2D<Option<Au>> {
+        if display.is_none() || display.is_contents() {
+            return Size2D::new(None, None);
+        }
+        if let Some(sizes) = self
+            .style_state()
+            .query_container_sizes
+            .borrow()
+            .get(&self.document())
+        {
+            return sizes
+                .get(&self.handle())
+                .copied()
+                .unwrap_or_else(|| Size2D::new(None, None));
+        }
+        let inline = inline_container_size(self.host(), self.handle());
+        let Some(style) = style else {
+            return inline;
+        };
+        // Mock layout can use definite CSS sizes for container queries.
+        let definite_size = |size| {
+            let Size::LengthPercentage(length) = size else {
+                return None;
+            };
+            length.0.to_length().map(|px| Au::from_f32_px(px.px()))
+        };
+        Size2D::new(
+            inline.width.or_else(|| definite_size(style.clone_width())),
+            inline
+                .height
+                .or_else(|| definite_size(style.clone_height())),
+        )
     }
 }
 
