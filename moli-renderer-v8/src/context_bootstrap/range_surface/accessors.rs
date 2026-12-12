@@ -37,6 +37,17 @@ fn range_attribute_value<'s>(
     range: v8::Local<'s, v8::Object>,
     attribute: RangeAttribute,
 ) -> v8::Local<'s, v8::Value> {
+    if crate::web_api_interfaces::OpaqueRange::is_instance(scope, range) {
+        let offsets = super::opaque::offsets(scope, range);
+        return match attribute {
+            RangeAttribute::StartOffset => {
+                v8::Integer::new_from_unsigned(scope, offsets.start).into()
+            }
+            RangeAttribute::EndOffset => v8::Integer::new_from_unsigned(scope, offsets.end).into(),
+            RangeAttribute::Collapsed => v8::Boolean::new(scope, offsets.is_empty()).into(),
+            _ => v8::null(scope).into(),
+        };
+    }
     match attribute {
         RangeAttribute::StartContainer => {
             range_boundary_container_object(scope, range, RangeBoundarySide::Start)

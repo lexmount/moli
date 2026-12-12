@@ -376,7 +376,8 @@ fn replace_text_control_selection_with_events(
         value.replace_utf16_range(start, end.saturating_sub(start), &replacement_units);
 
     let runtime = unsafe { &mut *runtime_ptr };
-    let changed = runtime.set_input_value_from_user_edit(handle, &next_value);
+    let changed =
+        runtime.set_input_value_from_user_edit(handle, &next_value, start as u32..end as u32);
     if changed {
         if user_initiated {
             runtime
@@ -759,7 +760,7 @@ pub(in crate::native_bridge) fn text_control_set_range_text_callback<'s>(
     }
 
     let runtime = unsafe { &mut *runtime_ptr };
-    let _ = runtime.set_input_value(handle, &next_value);
+    let _ = runtime.set_input_value_replacing(handle, &next_value, Some(start..end));
     let value_changed = text_control_value_dom_string(runtime, handle) != value;
     let replacement_end = start + replacement_len;
     let (next_start, next_end) = match mode {

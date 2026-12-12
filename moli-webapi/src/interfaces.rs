@@ -494,6 +494,7 @@ interfaces! {
     Observable;
     OffscreenCanvas;
     OffscreenCanvasRenderingContext2D;
+    OpaqueRange: AbstractRange;
     Option;
     OscillatorNode: AudioScheduledSourceNode;
     PageRevealEvent: Event;

@@ -10,7 +10,7 @@ impl PageScriptHost {
         &mut self,
         mut removed_roots: impl Iterator<Item = DomHandle>,
     ) -> bool {
-        if !self.range_record_registry.active_is_empty() {
+        if !self.range_record_registry.active_is_empty() || !self.value_ranges.is_empty() {
             return true;
         }
         // Focus positions repair insertion offsets from their sibling anchor.

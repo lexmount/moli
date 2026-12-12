@@ -799,6 +799,10 @@ impl PageScriptHost {
         previous_sibling: Option<DomHandle>,
         state_preserving_move: bool,
     ) {
+        if !state_preserving_move && !self.value_ranges.is_empty() {
+            self.value_ranges
+                .disconnect_subtree(self.dom_host(), removed_child);
+        }
         self.update_sequential_focus_starting_points_for_child_removal(
             parent,
             removed_child,

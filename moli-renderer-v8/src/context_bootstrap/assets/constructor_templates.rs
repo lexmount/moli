@@ -58,8 +58,8 @@ use super::super::{
         performance_mark_constructor_callback, performance_observer_constructor_callback,
     },
     range_surface::{
-        build_abstract_range_template, build_range_constructor_template,
-        build_static_range_constructor_template,
+        build_abstract_range_template, build_opaque_range_template,
+        build_range_constructor_template, build_static_range_constructor_template,
     },
     resize_observer_runtime::resize_observer_constructor_callback,
     shared_worker_host::shared_worker_constructor_callback,
@@ -1557,6 +1557,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         }
         ConstructorKind::AbstractRange => build_abstract_range_template(scope),
         ConstructorKind::Range => build_range_constructor_template(scope),
+        ConstructorKind::OpaqueRange => build_opaque_range_template(scope),
         ConstructorKind::StaticRange => build_static_range_constructor_template(scope),
         ConstructorKind::AudioProcessingEvent => {
             super::super::events::audio::build_audio_event_template(

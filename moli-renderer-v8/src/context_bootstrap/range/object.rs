@@ -14,7 +14,7 @@ const RANGE_ATTRIBUTE_CONTAINER_SLOT: &str = "__moliRangeAttributeContainer";
 
 // Constructors read ordinary wrappers before branding is complete. Only native
 // world wrappers and registered native Proxies may use another object's storage.
-pub(super) fn range_backing_object<'s>(
+pub(in crate::context_bootstrap) fn range_backing_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
