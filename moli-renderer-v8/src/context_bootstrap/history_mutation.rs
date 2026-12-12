@@ -1,7 +1,12 @@
 use super::history_runtime::require_fully_active_history_owner;
 use super::history_runtime::state::{push_history_entry, replace_history_entry};
+use super::location_navigation::LocationNavigationKind;
 use super::location_runtime::{location_href_slot, sync_location_object};
-use super::navigation_callbacks::cancel_active_intercepted_same_document_navigation;
+use super::navigation_callbacks::{
+    cancel_active_intercepted_same_document_navigation,
+    cancel_pending_precommit_same_document_navigation,
+    queue_pending_precommit_same_document_navigation,
+};
 use super::navigation_entry::{
     cache_current_history_state, copy_navigation_entry_document_id, create_navigation_entry,
     navigation_current_entry, navigation_current_entry_index, navigation_entry_key_value,
@@ -60,7 +65,6 @@ pub(crate) fn update_history_for_document_open<'s>(
     let state = super::history_runtime::state::history_state_value(scope, history);
     replace_history_entry(scope, history, entry);
     cache_current_history_state(scope, history, state);
-    sync_navigation_current_entry_from_history_entry(scope, window, entry);
     super::session_history::commit(
         scope,
         window,
@@ -232,13 +236,14 @@ fn mutate_history_object<'s>(
     if let Some(navigation) = window_navigation_for_holder(scope, owner) {
         let _ = cancel_active_navigation_event(scope, navigation);
         abort_cross_document_navigation_api(scope, navigation);
+        cancel_pending_precommit_same_document_navigation(scope, navigation);
         cancel_active_intercepted_same_document_navigation(scope, navigation);
         cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
         let navigation_type = match kind {
             HistoryMutationKind::Push => "push",
             HistoryMutationKind::Replace => "replace",
         };
-        let outcome = dispatch_navigation_navigate_event_with_outcome(
+        let mut outcome = dispatch_navigation_navigate_event_with_outcome(
             scope,
             navigation,
             url.as_str(),
@@ -252,92 +257,51 @@ fn mutate_history_object<'s>(
             None,
             None,
         );
-        if !outcome.proceed {
+        if !outcome.proceed || outcome.abort_error.is_some() {
+            return;
+        }
+        if let Some(error) = outcome.precommit_error {
+            finish_navigation_error_events(scope, navigation, error, &current_href);
             return;
         }
         cancel_pending_same_document_navigation_finishes(scope, navigation);
+        if let Some(event) = outcome.precommit_event
+            && outcome.precommit_result.is_some()
+        {
+            outcome.classic_history_state = Some(snapshot);
+            let kind = match kind {
+                HistoryMutationKind::Push => LocationNavigationKind::Assign,
+                HistoryMutationKind::Replace => LocationNavigationKind::Replace,
+            };
+            queue_pending_precommit_same_document_navigation(
+                scope,
+                owner,
+                event,
+                &outcome,
+                &current_href,
+                url.as_str(),
+                kind,
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+            return;
+        }
         navigate_outcome = Some(outcome);
     }
 
-    let current_navigation_index = navigation_current_entry_index(scope, owner).unwrap_or(0);
-    let previous_entry = navigation_current_entry(scope, owner);
-    let mut pruned = Vec::new();
-    let entry = match kind {
-        HistoryMutationKind::Push => {
-            let next_navigation_index = current_navigation_index + 1;
-            let entry = create_navigation_entry(
-                scope,
-                owner,
-                url.as_str(),
-                None,
-                next_navigation_index,
-                &new_navigation_entry_id(),
-                &new_navigation_entry_key(),
-            );
-            if let Some(previous_entry) = previous_entry {
-                copy_navigation_entry_document_id(scope, previous_entry, entry);
-            }
-            pruned = push_history_entry(scope, history, entry);
-            entry
-        }
-        HistoryMutationKind::Replace => {
-            let key = previous_entry
-                .and_then(|entry| navigation_entry_key_value(scope, entry))
-                .unwrap_or_else(|| new_navigation_entry_key().as_str().to_owned());
-            let entry = create_navigation_entry(
-                scope,
-                owner,
-                url.as_str(),
-                None,
-                current_navigation_index,
-                &new_navigation_entry_id(),
-                &key,
-            );
-            if let Some(previous_entry) = previous_entry {
-                copy_navigation_entry_document_id(scope, previous_entry, entry);
-            }
-            replace_history_entry(scope, history, entry);
-            entry
-        }
-    };
-    // Keep the pre-event serialized snapshot authoritative even if a callback
-    // has modified an exposed JS value during the navigation.
-    if let Some(record) = super::history_runtime::native::entry(scope, entry) {
-        record.borrow_mut().history_state = Some(snapshot);
-    }
-    let current_state =
-        clone_history_entry_state(scope, entry).unwrap_or_else(|| v8::null(scope).into());
-    cache_current_history_state(scope, history, current_state);
-    sync_location_object(scope, location, url.as_str());
-    super::session_history::commit(
+    let pruned = commit_history_update(
         scope,
         owner,
-        entry,
-        match kind {
-            HistoryMutationKind::Push => moli_page_types::SessionHistoryCommit::Push,
-            HistoryMutationKind::Replace => moli_page_types::SessionHistoryCommit::Replace,
-        },
+        history,
+        location,
+        url.as_str(),
+        kind,
+        snapshot,
     );
-    pruned.extend(super::session_history::prune_views(scope, owner));
-    sync_same_document_navigation_commit(scope, owner, url.as_str(), "historyApi", true);
-    // A currententrychange listener may immediately start another navigation.
-    // Its source Document and frame owner must already reflect this commit.
-    sync_navigation_entry_seed_from_owner(scope, owner);
     if let Some(navigation) = window_navigation_for_holder(scope, owner) {
-        dispatch_navigation_currententrychange(
-            scope,
-            navigation,
-            previous_entry,
-            Some(match kind {
-                HistoryMutationKind::Push => "push",
-                HistoryMutationKind::Replace => "replace",
-            }),
-        );
-        if matches!(kind, HistoryMutationKind::Replace)
-            && let Some(previous_entry) = previous_entry
-        {
-            dispatch_navigation_entry_dispose(scope, previous_entry);
-        }
         if navigate_outcome
             .as_ref()
             .is_some_and(|outcome| outcome.intercepted)
@@ -370,6 +334,124 @@ fn mutate_history_object<'s>(
     for entry in pruned {
         dispatch_navigation_entry_dispose(scope, entry);
     }
+}
+
+pub(super) fn commit_deferred_history_update<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    href: &str,
+    kind: LocationNavigationKind,
+    snapshot: moli_history::SerializedScriptValue,
+) -> v8::Local<'s, v8::Value> {
+    let Some(history) = window_history_for_holder(scope, owner) else {
+        return v8::undefined(scope).into();
+    };
+    let Some(location) = window_location_for_holder(scope, owner) else {
+        return v8::undefined(scope).into();
+    };
+    let kind = match kind {
+        LocationNavigationKind::Assign => HistoryMutationKind::Push,
+        LocationNavigationKind::Replace => HistoryMutationKind::Replace,
+        LocationNavigationKind::Reload => unreachable!("a History API mutation cannot reload"),
+    };
+    for entry in commit_history_update(scope, owner, history, location, href, kind, snapshot) {
+        dispatch_navigation_entry_dispose(scope, entry);
+    }
+    navigation_current_entry(scope, owner)
+        .map(v8::Local::<v8::Value>::from)
+        .unwrap_or_else(|| v8::undefined(scope).into())
+}
+
+fn commit_history_update<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    history: v8::Local<'s, v8::Object>,
+    location: v8::Local<'s, v8::Object>,
+    href: &str,
+    kind: HistoryMutationKind,
+    snapshot: moli_history::SerializedScriptValue,
+) -> Vec<v8::Local<'s, v8::Object>> {
+    let current_navigation_index = navigation_current_entry_index(scope, owner).unwrap_or(0);
+    let previous_entry = navigation_current_entry(scope, owner);
+    let mut pruned = Vec::new();
+    let entry = match kind {
+        HistoryMutationKind::Push => {
+            let next_navigation_index = current_navigation_index + 1;
+            let entry = create_navigation_entry(
+                scope,
+                owner,
+                href,
+                None,
+                next_navigation_index,
+                &new_navigation_entry_id(),
+                &new_navigation_entry_key(),
+            );
+            if let Some(previous_entry) = previous_entry {
+                copy_navigation_entry_document_id(scope, previous_entry, entry);
+            }
+            pruned = push_history_entry(scope, history, entry);
+            entry
+        }
+        HistoryMutationKind::Replace => {
+            let key = previous_entry
+                .and_then(|entry| navigation_entry_key_value(scope, entry))
+                .unwrap_or_else(|| new_navigation_entry_key().as_str().to_owned());
+            let entry = create_navigation_entry(
+                scope,
+                owner,
+                href,
+                None,
+                current_navigation_index,
+                &new_navigation_entry_id(),
+                &key,
+            );
+            if let Some(previous_entry) = previous_entry {
+                copy_navigation_entry_document_id(scope, previous_entry, entry);
+            }
+            replace_history_entry(scope, history, entry);
+            entry
+        }
+    };
+    // Keep the pre-event serialized snapshot authoritative even if a callback
+    // has modified an exposed JS value during the navigation.
+    if let Some(record) = super::history_runtime::native::entry(scope, entry) {
+        record.borrow_mut().history_state = Some(snapshot);
+    }
+    let current_state =
+        clone_history_entry_state(scope, entry).unwrap_or_else(|| v8::null(scope).into());
+    cache_current_history_state(scope, history, current_state);
+    sync_location_object(scope, location, href);
+    super::session_history::commit(
+        scope,
+        owner,
+        entry,
+        match kind {
+            HistoryMutationKind::Push => moli_page_types::SessionHistoryCommit::Push,
+            HistoryMutationKind::Replace => moli_page_types::SessionHistoryCommit::Replace,
+        },
+    );
+    pruned.extend(super::session_history::prune_views(scope, owner));
+    sync_same_document_navigation_commit(scope, owner, href, "historyApi", true);
+    // A currententrychange listener may immediately start another navigation.
+    // Its source Document and frame owner must already reflect this commit.
+    sync_navigation_entry_seed_from_owner(scope, owner);
+    if let Some(navigation) = window_navigation_for_holder(scope, owner) {
+        dispatch_navigation_currententrychange(
+            scope,
+            navigation,
+            previous_entry,
+            Some(match kind {
+                HistoryMutationKind::Push => "push",
+                HistoryMutationKind::Replace => "replace",
+            }),
+        );
+        if matches!(kind, HistoryMutationKind::Replace)
+            && let Some(previous_entry) = previous_entry
+        {
+            dispatch_navigation_entry_dispose(scope, previous_entry);
+        }
+    }
+    pruned
 }
 
 fn resolve_history_state_url(base_url: &url::Url, target: &str) -> Option<url::Url> {

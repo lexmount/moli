@@ -197,6 +197,15 @@ pub(super) fn execute<'s>(
             abort(scope, &admission, None);
             return;
         }
+        if let Some(navigation) = navigation {
+            super::navigation_callbacks::cancel_pending_precommit_same_document_navigation(
+                scope, navigation,
+            );
+            if validate(scope, &admission).is_none() {
+                abort(scope, &admission, None);
+                return;
+            }
+        }
         // Each changing Window promotes its own upcoming tracker immediately
         // before navigate. Another Window can initiate the shared traversal;
         // its tracker and info must not replace this Window's API method.

@@ -46,9 +46,10 @@ pub(super) fn enqueue_navigation_lifecycle_microtask<'s>(
 pub(super) fn begin_navigation_attempt<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: &'static str,
+    classic_history_state: Option<moli_history::SerializedScriptValue>,
 ) -> Option<NavigationAttemptId> {
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    Some(unsafe { &mut *host_ptr }.begin_navigation_lifecycle_attempt(kind))
+    Some(unsafe { &mut *host_ptr }.begin_navigation_attempt_with_state(kind, classic_history_state))
 }
 
 pub(super) fn navigation_attempt_is_active<'s>(
@@ -63,10 +64,9 @@ pub(super) fn navigation_attempt_is_active<'s>(
 pub(super) fn complete_navigation_attempt<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     attempt_id: NavigationAttemptId,
-) {
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        unsafe { &mut *host_ptr }.complete_navigation_lifecycle_attempt(attempt_id);
-    }
+) -> Option<moli_history::SerializedScriptValue> {
+    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+    unsafe { &mut *host_ptr }.complete_navigation_lifecycle_attempt(attempt_id)
 }
 
 pub(super) fn cancel_navigation_attempt<'s>(

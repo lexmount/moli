@@ -878,8 +878,12 @@ pub(in crate::context_bootstrap) fn queue_pending_precommit_same_document_naviga
     let Some(navigation) = window_navigation_for_holder(scope, owner) else {
         return false;
     };
-    let attempt_id = begin_navigation_attempt(scope, "precommit-commit")
-        .map(|attempt_id| v8::BigInt::new_from_u64(scope, attempt_id.raw()));
+    let attempt_id = begin_navigation_attempt(
+        scope,
+        "precommit-commit",
+        outcome.classic_history_state.clone(),
+    )
+    .map(|attempt_id| v8::BigInt::new_from_u64(scope, attempt_id.raw()));
     let current_href = v8_string(scope, current_href).unwrap_or_else(|| v8::String::empty(scope));
     let effective_href =
         v8_string(scope, effective_href).unwrap_or_else(|| v8::String::empty(scope));
@@ -1026,12 +1030,10 @@ fn precommit_commit_active<'s>(
 fn complete_precommit_commit_attempt<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     data: v8::Local<'s, v8::Object>,
-) {
-    if let Some(attempt_id) =
-        navigation_attempt_id_from_slot(scope, data, PRECOMMIT_COMMIT_ATTEMPT_ID_SLOT)
-    {
-        complete_navigation_attempt(scope, attempt_id);
-    }
+) -> Option<moli_history::SerializedScriptValue> {
+    let attempt_id =
+        navigation_attempt_id_from_slot(scope, data, PRECOMMIT_COMMIT_ATTEMPT_ID_SLOT)?;
+    complete_navigation_attempt(scope, attempt_id)
 }
 
 fn cancel_precommit_commit_attempt<'s>(
@@ -1165,19 +1167,33 @@ fn precommit_commit_fulfilled_callback<'s>(
         return;
     };
     finish_navigation_precommit(scope, data.event);
-    if let Ok(raw_data) = v8::Local::<v8::Object>::try_from(args.data()) {
-        complete_precommit_commit_attempt(scope, raw_data);
-        set_pending_precommit_commit_active(scope, data.navigation, raw_data, false);
+    let Ok(raw_data) = v8::Local::<v8::Object>::try_from(args.data()) else {
+        return;
+    };
+    let history_state = complete_precommit_commit_attempt(scope, raw_data);
+    set_pending_precommit_commit_active(scope, data.navigation, raw_data, false);
+    if !runtime_window_document_is_fully_active(scope, data.owner) {
+        return;
     }
-    let resolved_value = commit_navigation_navigate_same_document(
-        scope,
-        data.owner,
-        &data.current_href,
-        &data.effective_href,
-        data.effective_kind,
-        data.effective_state,
-        true,
-    );
+    let resolved_value = if let Some(snapshot) = history_state {
+        super::super::history_mutation::commit_deferred_history_update(
+            scope,
+            data.owner,
+            &data.effective_href,
+            data.effective_kind,
+            snapshot,
+        )
+    } else {
+        commit_navigation_navigate_same_document(
+            scope,
+            data.owner,
+            &data.current_href,
+            &data.effective_href,
+            data.effective_kind,
+            data.effective_state,
+            true,
+        )
+    };
     if matches!(data.effective_kind, LocationNavigationKind::Reload) {
         let current_entry = navigation_current_entry(scope, data.owner);
         dispatch_navigation_currententrychange(
@@ -1200,6 +1216,7 @@ fn precommit_commit_fulfilled_callback<'s>(
         redirected_url: None,
         redirected_history: None,
         redirected_state: None,
+        classic_history_state: None,
         precommit_event: Some(data.event),
         precommit_error: None,
         precommit_result: None,
@@ -1360,7 +1377,7 @@ pub(in crate::context_bootstrap) fn settle_intercepted_same_document_navigation<
     filename: &str,
 ) {
     let _execution = crate::script_cleanup::ScriptExecutionScope::enter(scope);
-    let attempt_id = begin_navigation_attempt(scope, "intercept-settlement")
+    let attempt_id = begin_navigation_attempt(scope, "intercept-settlement", None)
         .map(|attempt_id| v8::BigInt::new_from_u64(scope, attempt_id.raw()));
     let filename_value = v8_string(scope, filename).unwrap_or_else(|| v8::String::empty(scope));
     let data = InterceptSettlementDataDeclaration {
