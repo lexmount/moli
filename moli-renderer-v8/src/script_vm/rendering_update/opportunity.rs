@@ -2,7 +2,6 @@ use anyhow::{Result, anyhow};
 
 use super::ScriptVm;
 use crate::{
-    context_bootstrap::current_window_performance_time_origin_seed,
     native_bridge::{
         PageScriptHost, WindowDocumentTaskTarget,
         element::{queue_revealed_lazy_image_load, revealed_lazy_image_load_candidates},
@@ -38,7 +37,7 @@ impl ScriptVm {
     ) -> Result<bool> {
         // One monotonic sample per opportunity, then each target Window's
         // internal time origin. Neither performance nor Date is read from JS.
-        let epoch_ms = moli_time::monotonic_timestamp_seconds() * 1000.0;
+        let epoch_ms = moli_time::monotonic_epoch_millis();
         let mut invoked = Self::run_pre_animation_phases(scope, host_ptr, id, root)?;
         let mut next_document_index = 0;
         while let Some(target) =
@@ -67,13 +66,13 @@ impl ScriptVm {
             let Some(binding) = binding else {
                 continue;
             };
-            let origin = binding
+            let clock = binding
                 .with_current_scope(scope, host_ptr, |scope, _| {
-                    current_window_performance_time_origin_seed(scope)
+                    moli_webapi::performance::clock::current(scope)
                 })
                 .flatten()
-                .ok_or_else(|| anyhow!("animation frame target has no native time origin"))?;
-            let timestamp = moli_time::coarsened_dom_time_millis((epoch_ms - origin).max(0.0));
+                .ok_or_else(|| anyhow!("animation frame target has no native clock"))?;
+            let timestamp = clock.relative_millis(epoch_ms);
 
             for handle in handles {
                 if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {

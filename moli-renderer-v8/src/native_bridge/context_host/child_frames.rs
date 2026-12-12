@@ -74,7 +74,7 @@ pub(super) struct ChildPerformanceTimeOrigin(u64);
 
 impl ChildPerformanceTimeOrigin {
     pub(super) fn now() -> Self {
-        Self(moli_time::unix_epoch_millis().to_bits())
+        Self(moli_time::monotonic_epoch_millis().to_bits())
     }
 
     pub(super) fn as_millis(self) -> f64 {
@@ -412,7 +412,6 @@ impl ChildBrowsingContextEntry {
         credentialless_storage_nonce: Option<moli_storage_key::OpaqueOriginNonce>,
     ) {
         self.set_live_url_bootstrap(final_url.clone());
-        self.reset_performance_time_origin();
         self.clear_document_runtime_state();
         self.rewrite_current_navigation_url_after_load(final_url);
         self.apply_loaded_referrer_policy_to_current_document(
@@ -436,7 +435,6 @@ impl ChildBrowsingContextEntry {
         credentialless_storage_nonce: Option<moli_storage_key::OpaqueOriginNonce>,
     ) {
         self.set_live_bootstrap(bootstrap);
-        self.reset_performance_time_origin();
         self.clear_pending_document_load();
         self.clear_document_runtime_state();
         self.set_document_credentialless_state(credentialless, credentialless_storage_nonce);
@@ -454,7 +452,6 @@ impl ChildBrowsingContextEntry {
         credentialless_storage_nonce: Option<moli_storage_key::OpaqueOriginNonce>,
     ) {
         self.set_live_bootstrap(bootstrap);
-        self.reset_performance_time_origin();
         self.clear_pending_document_load();
         self.clear_document_runtime_state();
         self.set_document_credentialless_state(credentialless, credentialless_storage_nonce);

@@ -387,7 +387,7 @@ impl StylesheetImportParsedResponse {
 #[derive(Debug, Clone)]
 pub struct StylesheetImportNetworkResult {
     pub(crate) request_url: Url,
-    pub(crate) start_unix_millis: f64,
+    pub(crate) start_monotonic_millis: f64,
     pub(crate) terminal: StylesheetFetchTerminal,
     parsed_stylesheet: Option<StylesheetImportParsedResponse>,
     observed: Arc<AtomicBool>,
@@ -396,12 +396,12 @@ pub struct StylesheetImportNetworkResult {
 impl StylesheetImportNetworkResult {
     pub fn new(
         request_url: Url,
-        start_unix_millis: f64,
+        start_monotonic_millis: f64,
         terminal: StylesheetFetchTerminal,
     ) -> Self {
         Self {
             request_url,
-            start_unix_millis,
+            start_monotonic_millis,
             terminal,
             parsed_stylesheet: None,
             observed: Arc::default(),
@@ -420,8 +420,8 @@ impl StylesheetImportNetworkResult {
         &self.request_url
     }
 
-    pub fn start_unix_millis(&self) -> f64 {
-        self.start_unix_millis
+    pub fn start_monotonic_millis(&self) -> f64 {
+        self.start_monotonic_millis
     }
 
     pub fn terminal(&self) -> &StylesheetFetchTerminal {
@@ -433,7 +433,7 @@ impl StylesheetImportNetworkResult {
     }
 
     pub fn into_parts(self) -> (Url, f64, StylesheetFetchTerminal) {
-        (self.request_url, self.start_unix_millis, self.terminal)
+        (self.request_url, self.start_monotonic_millis, self.terminal)
     }
 }
 

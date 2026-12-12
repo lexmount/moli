@@ -1,5 +1,6 @@
 //! Performance entry values, lists and legacy timing snapshots.
 //! Collection, navigation lifecycle projection and observer delivery are host work.
+pub mod clock;
 pub mod entries;
 pub mod entry_list;
 pub mod legacy;

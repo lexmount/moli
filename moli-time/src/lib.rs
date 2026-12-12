@@ -48,6 +48,11 @@ pub fn monotonic_timestamp_seconds() -> f64 {
     monotonic_epoch_duration().as_secs_f64()
 }
 
+/// Sample the process monotonic clock projected onto the Unix epoch.
+pub fn monotonic_epoch_millis() -> f64 {
+    monotonic_timestamp_seconds() * 1000.0
+}
+
 pub fn monotonic_timestamp_micros() -> u64 {
     monotonic_epoch_duration()
         .as_micros()
@@ -55,49 +60,70 @@ pub fn monotonic_timestamp_micros() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-// High Resolution Time requires the default, non-isolated clock to expose
-// no finer than 100 microseconds. Cross-origin-isolated realms expose
-// a clock no finer than 5 microseconds.
-pub const DOM_TIME_TICKS_PER_MILLISECOND: f64 = 10.0;
-pub const CROSS_ORIGIN_ISOLATED_DOM_TIME_TICKS_PER_MILLISECOND: f64 = 200.0;
+/// A realm's time origin and precision on the shared monotonic clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HighResolutionClock {
+    origin_epoch_millis: f64,
+    cross_origin_isolated: bool,
+}
 
-pub const fn dom_time_ticks_per_millisecond(cross_origin_isolated: bool) -> f64 {
-    if cross_origin_isolated {
-        CROSS_ORIGIN_ISOLATED_DOM_TIME_TICKS_PER_MILLISECOND
-    } else {
-        DOM_TIME_TICKS_PER_MILLISECOND
+impl HighResolutionClock {
+    pub const fn new(origin_epoch_millis: f64, cross_origin_isolated: bool) -> Self {
+        Self {
+            origin_epoch_millis,
+            cross_origin_isolated,
+        }
     }
-}
 
-pub fn coarsened_dom_time_millis(millis: f64) -> f64 {
-    coarsened_dom_time_millis_at_resolution(millis, DOM_TIME_TICKS_PER_MILLISECOND)
-}
+    /// The unexposed origin used for native timing samples.
+    pub const fn origin_epoch_millis(self) -> f64 {
+        self.origin_epoch_millis
+    }
 
-pub fn coarsened_dom_time_millis_at_resolution(millis: f64, ticks_per_millisecond: f64) -> f64 {
-    (millis * ticks_per_millisecond).floor() / ticks_per_millisecond
-}
+    pub const fn cross_origin_isolated(self) -> bool {
+        self.cross_origin_isolated
+    }
 
-/// Remaining time between two timestamps on the same relative DOM timeline.
-/// Subtract in ticks so floating-point cancellation cannot expose sub-tick
-/// residuals or change the precision of the remaining duration.
-pub fn coarsened_dom_time_remaining_millis(deadline_millis: f64, now_millis: f64) -> f64 {
-    let deadline_ticks = (deadline_millis * DOM_TIME_TICKS_PER_MILLISECOND).floor();
-    let now_ticks = (now_millis * DOM_TIME_TICKS_PER_MILLISECOND).floor();
-    (deadline_ticks - now_ticks).max(0.0) / DOM_TIME_TICKS_PER_MILLISECOND
-}
+    pub fn time_origin_millis(self) -> f64 {
+        self.ticks(self.origin_epoch_millis) / self.ticks_per_millisecond()
+    }
 
-pub fn dom_time_since_origin_millis(time_origin: f64) -> f64 {
-    dom_time_since_origin_millis_at_resolution(time_origin, DOM_TIME_TICKS_PER_MILLISECOND)
-}
+    pub fn now_millis(self) -> f64 {
+        self.relative_millis(monotonic_epoch_millis())
+    }
 
-pub fn dom_time_since_origin_millis_at_resolution(
-    time_origin: f64,
-    ticks_per_millisecond: f64,
-) -> f64 {
-    coarsened_dom_time_millis_at_resolution(
-        (unix_epoch_millis() - time_origin).max(0.0),
-        ticks_per_millisecond,
-    )
+    /// Convert a shared monotonic sample to a DOMHighResTimeStamp.
+    pub fn relative_millis(self, epoch_millis: f64) -> f64 {
+        self.elapsed_between(self.origin_epoch_millis, epoch_millis)
+    }
+
+    /// Project an elapsed duration measured from this clock's native origin.
+    pub fn coarsen_elapsed_millis(self, elapsed_millis: f64) -> f64 {
+        self.relative_millis(self.origin_epoch_millis + elapsed_millis)
+    }
+
+    pub fn remaining_millis(self, deadline_millis: f64, now_millis: f64) -> f64 {
+        self.elapsed_between(now_millis, deadline_millis)
+    }
+
+    fn elapsed_between(self, start: f64, end: f64) -> f64 {
+        // Subtract in ticks to keep the result on the same resolution grid.
+        (self.ticks(end) - self.ticks(start)).max(0.0) / self.ticks_per_millisecond()
+    }
+
+    fn ticks(self, millis: f64) -> f64 {
+        (millis * self.ticks_per_millisecond()).floor()
+    }
+
+    const fn ticks_per_millisecond(self) -> f64 {
+        // High Resolution Time permits 5 μs for an isolated realm and 100 μs
+        // for an ordinary realm. Each tier also applies to the exposed origin.
+        if self.cross_origin_isolated {
+            200.0
+        } else {
+            10.0
+        }
+    }
 }
 
 /// Formats HTML's fixed, locale-independent Document.lastModified surface.
@@ -157,50 +183,41 @@ mod tests {
 
     #[test]
     fn dom_time_coarsening_uses_default_hundred_microsecond_resolution() {
-        assert_eq!(coarsened_dom_time_millis(1.234_567), 1.2);
-        assert_eq!(coarsened_dom_time_millis(1.299_999), 1.2);
-        assert_eq!(coarsened_dom_time_millis(1.3), 1.3);
-        assert_eq!(
-            dom_time_since_origin_millis(unix_epoch_millis() + 1000.0),
-            0.0
-        );
+        let clock = HighResolutionClock::new(1.27, false);
+        assert_eq!(clock.time_origin_millis(), 1.2);
+        assert_eq!(clock.relative_millis(1.299_999), 0.0);
+        assert_eq!(clock.relative_millis(1.3), 0.1);
+        assert_eq!(clock.relative_millis(1.1), 0.0);
     }
 
     #[test]
     fn dom_time_coarsening_uses_five_microseconds_in_isolated_realms() {
-        let isolated = dom_time_ticks_per_millisecond(true);
-        assert_eq!(
-            coarsened_dom_time_millis_at_resolution(1.234_567, isolated),
-            1.23
-        );
-        assert_eq!(
-            coarsened_dom_time_millis_at_resolution(1.239_999, isolated),
-            1.235
-        );
-        assert_eq!(coarsened_dom_time_millis_at_resolution(1.3, isolated), 1.3);
-        assert_eq!(
-            dom_time_ticks_per_millisecond(false),
-            DOM_TIME_TICKS_PER_MILLISECOND
-        );
+        let clock = HighResolutionClock::new(1.273, true);
+        assert_eq!(clock.time_origin_millis(), 1.27);
+        assert_eq!(clock.relative_millis(1.279_999), 0.005);
+        assert_eq!(clock.coarsen_elapsed_millis(0.008), 0.01);
     }
 
     #[test]
     fn remaining_dom_time_uses_the_same_clock_buckets_as_performance_now() {
-        let first =
-            coarsened_dom_time_millis(24.381) + coarsened_dom_time_remaining_millis(74.331, 24.381);
-        let next =
-            coarsened_dom_time_millis(24.393) + coarsened_dom_time_remaining_millis(74.352, 24.393);
-        assert_eq!(first, 74.3);
-        assert_eq!(next, first);
-        assert_eq!(coarsened_dom_time_remaining_millis(74.331, 24.414), 49.9);
+        for isolated in [false, true] {
+            let clock = HighResolutionClock::new(10.032, isolated);
+            let deadline = 74.331;
+            for now in [24.381, 24.393, 24.414] {
+                let sum = clock.relative_millis(now) + clock.remaining_millis(deadline, now);
+                assert!((sum - clock.relative_millis(deadline)).abs() < 1e-12);
+            }
+        }
     }
 
     #[test]
     fn remaining_dom_time_preserves_resolution_and_clamps_expired_deadlines() {
-        assert_eq!(coarsened_dom_time_remaining_millis(1.3, 1.2), 0.1);
-        assert_eq!(coarsened_dom_time_remaining_millis(1.31, 1.29), 0.1);
-        assert_eq!(coarsened_dom_time_remaining_millis(1.39, 1.399), 0.0);
-        assert_eq!(coarsened_dom_time_remaining_millis(1.3, 1.4), 0.0);
+        let clock = HighResolutionClock::new(0.0, false);
+        assert_eq!(clock.remaining_millis(1.31, 1.29), 0.1);
+        assert_eq!(clock.remaining_millis(1.39, 1.399), 0.0);
+        let isolated = HighResolutionClock::new(0.0, true);
+        assert_eq!(isolated.remaining_millis(1.31, 1.299), 0.015);
+        assert_eq!(isolated.remaining_millis(1.3, 1.4), 0.0);
     }
 
     #[test]

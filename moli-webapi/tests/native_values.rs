@@ -137,7 +137,13 @@ fn standalone_observer_entry_and_idle_deadline_need_no_document_host() {
             scope,
             "const target={}; const rect={width:4}; const entry=new IntersectionObserverEntry({time:3,target,rootBounds:null,boundingClientRect:rect,intersectionRect:rect,isIntersecting:true,intersectionRatio:0.5}); if(entry.target!==target || entry.boundingClientRect!==rect || entry.intersectionRatio!==0.5 || entry.time!==3) throw 'entry';",
         );
-        let deadline = idle_deadline::build(scope, 0., 0., true).unwrap();
+        let global = scope.get_current_context().global(scope);
+        moli_webapi::performance::clock::bind(
+            scope,
+            global,
+            moli_time::HighResolutionClock::new(0.0, false),
+        );
+        let deadline = idle_deadline::build(scope, 0., true).unwrap();
         publish(scope, "deadline", deadline);
         eval(
             scope,

@@ -5,11 +5,13 @@ use super::{
 use crate::{
     context_bootstrap::{
         WindowLazySurface, ensure_window_lazy_surface_object,
-        rematerialize_window_lazy_surface_if_cached, unix_epoch_millis,
+        rematerialize_window_lazy_surface_if_cached,
     },
     util::{get_private_value, set_private_value, v8_string},
 };
 use anyhow::{Result, anyhow};
+use moli_time::{HighResolutionClock, monotonic_epoch_millis};
+use moli_webapi::performance::clock;
 
 mod pending;
 
@@ -20,7 +22,6 @@ pub(super) use pending::{
     take_projected_lifecycle_timestamps,
 };
 
-const WINDOW_PERFORMANCE_TIME_ORIGIN_SEED_SLOT: &str = "__moliWindowPerformanceTimeOriginSeed";
 const WINDOW_PERFORMANCE_NAVIGATION_TYPE_SEED_SLOT: &str =
     "__moliWindowPerformanceNavigationTypeSeed";
 
@@ -68,25 +69,26 @@ fn bind_window_performance_seed_in_current_realm<'s>(
     navigation_type: &str,
     time_origin: f64,
 ) -> Result<()> {
-    if time_origin_seed_value(scope, window) == Some(time_origin)
-        && navigation_type_seed_value(scope, window).as_deref() == Some(navigation_type)
-    {
+    // The native timing origin belongs to the committed Document. Policy and
+    // history refreshes of that Document keep its clock and buffered entries.
+    if clock::get(scope, window).is_some_and(|clock| clock.origin_epoch_millis() == time_origin) {
         return Ok(());
     }
+    let cross_origin_isolated =
+        super::super::window_accessors::window_cross_origin_isolated(scope, window)
+            .unwrap_or_default();
     let navigation_type = v8_string(scope, navigation_type)
         .ok_or_else(|| anyhow!("failed to allocate Performance navigation type seed"))?;
-    let time_origin = v8::Number::new(scope, time_origin);
     set_private_value(
         scope,
         window,
         WINDOW_PERFORMANCE_NAVIGATION_TYPE_SEED_SLOT,
         navigation_type.into(),
     );
-    set_private_value(
+    clock::bind(
         scope,
         window,
-        WINDOW_PERFORMANCE_TIME_ORIGIN_SEED_SLOT,
-        time_origin.into(),
+        HighResolutionClock::new(time_origin, cross_origin_isolated),
     );
     clear_pending_window_performance_state(scope, window);
     rematerialize_window_lazy_surface_if_cached(scope, window, WindowLazySurface::Performance)?;
@@ -102,7 +104,7 @@ pub(in crate::context_bootstrap) fn install_default_window_performance_seed<'s>(
         window,
         WINDOW_PERFORMANCE_OBSERVER_SUPPORTED_ENTRY_TYPES,
     )?;
-    bind_window_performance_seed(scope, window, "navigate", unix_epoch_millis())
+    bind_window_performance_seed(scope, window, "navigate", monotonic_epoch_millis())
 }
 
 pub(in crate::context_bootstrap) fn build_window_performance_for_receiver<'s>(
@@ -110,8 +112,7 @@ pub(in crate::context_bootstrap) fn build_window_performance_for_receiver<'s>(
     window: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
     let navigation_type = navigation_type_seed(scope, window);
-    let time_origin = time_origin_seed(scope, window);
-    create_performance_object(scope, Some(window), &navigation_type, time_origin)
+    create_performance_object(scope, window, &navigation_type)
 }
 
 pub(in crate::context_bootstrap) fn finish_window_performance_materialization<'s>(
@@ -129,13 +130,6 @@ pub(in crate::context_bootstrap) fn ensure_current_window_performance<'s>(
     ensure_window_lazy_surface_object(scope, global, WindowLazySurface::Performance)
 }
 
-pub(crate) fn current_window_performance_time_origin_seed(
-    scope: &mut v8::PinScope<'_, '_>,
-) -> Option<f64> {
-    let global = scope.get_current_context().global(scope);
-    time_origin_seed_value(scope, global)
-}
-
 fn navigation_type_seed<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
@@ -149,30 +143,4 @@ fn navigation_type_seed<'s>(
             _ => "navigate".to_owned(),
         })
         .unwrap_or_else(|| "navigate".to_owned())
-}
-
-fn navigation_type_seed_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    window: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    get_private_value(scope, window, WINDOW_PERFORMANCE_NAVIGATION_TYPE_SEED_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
-pub(super) fn time_origin_seed<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    window: v8::Local<'s, v8::Object>,
-) -> f64 {
-    get_private_value(scope, window, WINDOW_PERFORMANCE_TIME_ORIGIN_SEED_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or_else(unix_epoch_millis)
-}
-
-fn time_origin_seed_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    window: v8::Local<'s, v8::Object>,
-) -> Option<f64> {
-    get_private_value(scope, window, WINDOW_PERFORMANCE_TIME_ORIGIN_SEED_SLOT)
-        .and_then(|value| value.number_value(scope))
 }

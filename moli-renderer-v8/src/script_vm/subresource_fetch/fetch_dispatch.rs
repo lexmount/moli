@@ -910,14 +910,14 @@ impl ScriptVm {
                         PendingSubresourceContinuation::StylesheetSubresource {
                             binding,
                             target,
-                            start_unix_millis,
+                            start_monotonic_millis,
                         } => {
                             completed_web_font = match target {
                                 StylesheetSubresourceTarget::Image(identity) => {
                                     let encoded = parkable_image
                                         .as_ref()
                                         .expect("a CSS image response must be parkable");
-                                    let timing = crate::context_bootstrap::FetchResourceTiming::stylesheet_image(start_unix_millis);
+                                    let timing = crate::context_bootstrap::FetchResourceTiming::stylesheet_image(start_monotonic_millis);
                                     let entry = timing.completed(
                                         &pending.info.url,
                                         &response_head,

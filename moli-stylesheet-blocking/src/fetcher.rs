@@ -339,7 +339,7 @@ pub trait StylesheetFetcher: Clone + Send + 'static {
                     .into_iter()
                     .map(|url| {
                         requests.get_or_start(url, |url| {
-                            let start_unix_millis = moli_time::unix_epoch_millis();
+                            let start_monotonic_millis = moli_time::monotonic_epoch_millis();
                             let request = self.fetch_stylesheet_resource(
                                 document_url.clone(),
                                 url.clone(),
@@ -348,7 +348,7 @@ pub trait StylesheetFetcher: Clone + Send + 'static {
                             Box::pin(async move {
                                 StylesheetImportNetworkResult::new(
                                     url,
-                                    start_unix_millis,
+                                    start_monotonic_millis,
                                     request.await,
                                 )
                             })
@@ -391,7 +391,7 @@ struct StylesheetFetchRequest {
     document_url: Url,
     key: StylesheetResourceKey,
     options: StylesheetFetchOptions,
-    start_unix_millis: f64,
+    start_monotonic_millis: f64,
     transport_finished: AtomicBool,
     terminal: OnceLock<Arc<StylesheetFetchTerminal>>,
     physical_observation_emitted: AtomicBool,
@@ -403,7 +403,7 @@ impl StylesheetFetch {
         document_url: Url,
         request_url: Url,
         options: StylesheetFetchOptions,
-        start_unix_millis: f64,
+        start_monotonic_millis: f64,
     ) -> Self {
         let key = options.resource_key(request_url);
         Self(Arc::new(StylesheetFetchRequest {
@@ -411,7 +411,7 @@ impl StylesheetFetch {
             document_url,
             key,
             options,
-            start_unix_millis,
+            start_monotonic_millis,
             transport_finished: AtomicBool::new(false),
             terminal: OnceLock::new(),
             physical_observation_emitted: AtomicBool::new(false),
@@ -460,8 +460,8 @@ impl StylesheetFetch {
         &self.0.options
     }
 
-    pub(crate) fn start_unix_millis(&self) -> f64 {
-        self.0.start_unix_millis
+    pub(crate) fn start_monotonic_millis(&self) -> f64 {
+        self.0.start_monotonic_millis
     }
 
     pub(crate) fn status(&self) -> StylesheetBlockingStatus {
@@ -506,6 +506,6 @@ pub struct StylesheetFetchNetworkResult {
     pub document_url: Url,
     pub request_url: Url,
     pub owner_node_ids: Vec<NodeId>,
-    pub start_unix_millis: f64,
+    pub start_monotonic_millis: f64,
     pub terminal: Arc<StylesheetFetchTerminal>,
 }

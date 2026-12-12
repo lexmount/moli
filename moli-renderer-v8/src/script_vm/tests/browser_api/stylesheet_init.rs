@@ -49,6 +49,7 @@ async fn stylesheet_resource_timing_distinguishes_links_from_imports() {
     let mut page = new_storage_page_task_executor_test_vm_with_loader(document.as_str(), &loader);
     page.eval(
         r#"
+        const beforeStylesheet = performance.now();
         const sheet = document.createElement('link');
         sheet.rel = 'stylesheet';
         sheet.href = '/outer.css';
@@ -63,5 +64,17 @@ async fn stylesheet_resource_timing_distinguishes_links_from_imports() {
         "link,css",
         "linked root and imported stylesheet timing",
     ).await;
+    assert_eq!(
+        page.eval(
+            r#"(() => {
+                const entry = path => performance.getEntriesByName(new URL(path, location.href).href)[0];
+                const outer = entry('/outer.css'), inner = entry('/inner.css');
+                return beforeStylesheet <= outer.startTime && outer.startTime <= inner.startTime &&
+                    inner.startTime <= performance.now();
+            })()"#,
+        )
+        .unwrap(),
+        "true",
+    );
     assert_eq!(server.finish_targets().await, ["/outer.css", "/inner.css"]);
 }

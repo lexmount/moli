@@ -160,7 +160,7 @@ async fn stale_child_stylesheet_graph_has_no_network_or_document_effect() {
                 request_url,
                 source_owners: vec![child_handle],
                 resource_type: SubresourceResourceType::Stylesheet,
-                start_unix_millis: Some(0.0),
+                start_monotonic_millis: Some(0.0),
                 origin_clean: false,
                 result,
             },

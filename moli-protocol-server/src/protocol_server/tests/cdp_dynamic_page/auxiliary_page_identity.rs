@@ -1443,6 +1443,107 @@ async fn initial_same_origin_popup_commit_preserves_window_and_replaces_document
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_isolated_popup_commit_keeps_its_performance_clock() {
+    let response_gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let fixture_gate = response_gate.clone();
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new().fallback(get(move |uri: axum::http::Uri| {
+            let gate = fixture_gate.clone();
+            async move {
+                let body = if uri.path() == "/child" {
+                    gate.notified().await;
+                    "<!doctype html><p id=committed>child</p>"
+                } else {
+                    "<!doctype html><p>parent</p>"
+                };
+                (
+                    [
+                        ("cross-origin-opener-policy", "same-origin"),
+                        ("cross-origin-embedder-policy", "require-corp"),
+                    ],
+                    axum::response::Html(body),
+                )
+            }
+        })),
+        "initial-isolated-popup-clock",
+    );
+    let base = format!("http://{fixture_addr}");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut opener, 2, &format!("{base}/opener")).await;
+
+    let (_, mut child) = open_auxiliary_with_url(
+        addr,
+        &mut opener,
+        &format!("{base}/child"),
+        r#"
+        window.probeClock = view => {
+            const samples = Array.from({length: 512}, () => view.performance.now());
+            const onGrid = (value, scale) => Math.abs(value * scale - Math.round(value * scale)) < 1e-7;
+            return samples.every(value => onGrid(value, 200)) &&
+                samples.some(value => !onGrid(value, 10));
+        };
+        window.initialClock = p.performance;
+        window.initialOrigin = initialClock.timeOrigin;
+        window.initialMark = initialClock.mark('initial-clock');
+        window.initialNow = initialClock.now();
+        window.initialDocument = p.document;
+        window.initialIsolation = p.crossOriginIsolated;
+        window.initialPrecision = probeClock(p);
+        "#,
+    )
+    .await;
+    response_gate.notify_one();
+    wait_for_value(
+        &mut child,
+        "document.getElementById('committed')?.textContent",
+        json!("child"),
+    )
+    .await;
+    wait_for_value(
+        &mut child,
+        "performance.getEntriesByType('navigation')[0]?.loadEventEnd > 0",
+        json!(true),
+    )
+    .await;
+    let observed = evaluate_window_name_probe(
+        &mut opener,
+        3,
+        r#"(() => {
+            const performance = p.performance;
+            const navigation = performance.getEntriesByType('navigation')[0];
+            const event = new p.Event('after-commit');
+            return {
+                committed: p.document !== initialDocument,
+                isolated: initialIsolation && p.crossOriginIsolated,
+                precision: initialPrecision && probeClock(p),
+                samePerformance: performance === initialClock,
+                sameOrigin: performance.timeOrigin === initialOrigin,
+                sameMark: performance.getEntriesByName('initial-clock')[0] === initialMark,
+                ordered: navigation.loadEventEnd >= navigation.loadEventStart &&
+                    navigation.loadEventStart >= initialNow &&
+                    event.timeStamp >= navigation.loadEventEnd &&
+                    performance.now() >= event.timeStamp
+            };
+        })()"#,
+    )
+    .await;
+    abort_test_cdp_server(server).await;
+    assert_eq!(
+        observed,
+        json!({
+            "committed": true, "isolated": true, "precision": true, "samePerformance": true,
+            "sameOrigin": true, "sameMark": true, "ordered": true,
+        }),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auxiliary_adopted_iframe_loads_once_after_native_connection() {
     let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
         Router::new().fallback(get(|| async {

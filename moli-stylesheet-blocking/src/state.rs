@@ -554,14 +554,14 @@ impl StylesheetBlockingState {
         // new request when caching is disabled, after any preload was consumed.
         // Existing owners retain their terminal; concurrent new owners join
         // this newly pending transfer.
-        let start_unix_millis = moli_time::unix_epoch_millis();
+        let start_monotonic_millis = moli_time::monotonic_epoch_millis();
         let request_url = resource_key.request_url().clone();
         let fetch = StylesheetFetch::new(
             resource_cache_scope,
             document_url.clone(),
             request_url.clone(),
             options.clone(),
-            start_unix_millis,
+            start_monotonic_millis,
         );
         let completion_fetch = fetch.clone();
         self.url_fetches.insert(
@@ -832,7 +832,7 @@ impl StylesheetBlockingState {
                         document_url: fetch.document_url().clone(),
                         request_url: fetch.request_url().clone(),
                         owner_node_ids: Vec::new(),
-                        start_unix_millis: fetch.start_unix_millis(),
+                        start_monotonic_millis: fetch.start_monotonic_millis(),
                         terminal,
                     });
                 Some(fetch)
@@ -874,7 +874,8 @@ impl StylesheetBlockingState {
                     if !network_result.claim_physical_observation() {
                         continue;
                     }
-                    let (request_url, start_unix_millis, terminal) = network_result.into_parts();
+                    let (request_url, start_monotonic_millis, terminal) =
+                        network_result.into_parts();
                     self.ready_network_results
                         .push_back(StylesheetFetchNetworkResult {
                             fetch: None,
@@ -882,7 +883,7 @@ impl StylesheetBlockingState {
                             document_url: operation.document_url().clone(),
                             request_url,
                             owner_node_ids: owner_node_ids.clone(),
-                            start_unix_millis,
+                            start_monotonic_millis,
                             terminal: Arc::new(terminal),
                         });
                 }

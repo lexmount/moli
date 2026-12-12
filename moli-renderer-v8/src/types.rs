@@ -121,7 +121,7 @@ pub(super) enum PendingSubresourceContinuation {
     StylesheetSubresource {
         binding: crate::frame_owner_model::StylesheetSubresourceLoadDelayBinding,
         target: crate::css_resource_urls::StylesheetSubresourceTarget,
-        start_unix_millis: f64,
+        start_monotonic_millis: f64,
     },
     Xhr {
         xhr: v8::Global<v8::Object>,
@@ -2020,7 +2020,7 @@ mod tests {
                 load_delay_token: None,
             },
             target: crate::css_resource_urls::StylesheetSubresourceTarget::Image(None),
-            start_unix_millis: 0.0,
+            start_monotonic_millis: 0.0,
         };
 
         assert!(image.delays_document_load_event());

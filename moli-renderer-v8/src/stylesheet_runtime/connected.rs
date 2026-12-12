@@ -1338,7 +1338,7 @@ impl DocumentRuntime {
                 ))
             };
             let document_url = resource_loader.fetch_context().document_url().clone();
-            let start_unix_millis = moli_time::unix_epoch_millis();
+            let start_monotonic_millis = moli_time::monotonic_epoch_millis();
             let request_origin = resource_loader.fetch_context().request_origin();
             let request = connected_link_readiness_request(
                 &document_url,
@@ -1383,7 +1383,7 @@ impl DocumentRuntime {
                         request_url: url,
                         source_owners: vec![handle],
                         resource_type,
-                        start_unix_millis: Some(start_unix_millis),
+                        start_monotonic_millis: Some(start_monotonic_millis),
                         origin_clean: result.as_ref().is_ok_and(|response| response.origin_clean),
                         result: result.map(|response| response.response),
                     }],
