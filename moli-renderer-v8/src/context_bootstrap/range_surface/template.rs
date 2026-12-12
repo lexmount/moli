@@ -41,6 +41,20 @@ struct RangeConstructorTemplateDeclaration {
 )]
 struct StaticRangeConstructorTemplateDeclaration {}
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(
+    interface = web_api_interfaces::OpaqueRange,
+    constructor = "illegal",
+    constructor_length = 0
+)]
+struct OpaqueRangeTemplateDeclaration {}
+
+pub(in crate::context_bootstrap) fn build_opaque_range_template<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+) -> v8::Local<'s, v8::FunctionTemplate> {
+    OpaqueRangeTemplateDeclaration::build(scope)
+}
+
 pub(in crate::context_bootstrap) fn build_abstract_range_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {

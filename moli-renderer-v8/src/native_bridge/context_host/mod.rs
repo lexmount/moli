@@ -212,6 +212,7 @@ mod range_records;
 mod resource_loading;
 mod resource_timing;
 mod storage_tasks;
+mod value_ranges;
 pub(crate) use resource_timing::ResourceTimingBufferId;
 mod render_blocking_expect;
 mod rendering_updates;
@@ -1107,6 +1108,7 @@ pub(crate) struct PageScriptHost {
     >,
     #[cfg(test)]
     bridge_ref_count: Rc<Cell<usize>>,
+    value_ranges: value_ranges::ValueRanges,
     range_record_registry: range_records::RangeRecordRegistry,
     selection_record_registry: selection_records::SelectionRecordRegistry,
     executing_editing_commands: std::collections::HashSet<DomHandle>,

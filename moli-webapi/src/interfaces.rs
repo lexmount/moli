@@ -528,6 +528,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     Observable;
     OffscreenCanvas: EventTarget;
     OffscreenCanvasRenderingContext2D;
+    OpaqueRange: AbstractRange;
     Option;
     OscillatorNode: AudioScheduledSourceNode;
     PageRevealEvent: Event;
