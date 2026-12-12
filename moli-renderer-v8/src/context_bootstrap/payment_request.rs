@@ -359,10 +359,10 @@ fn show<'s>(
     };
     let activated = {
         let host = unsafe { &mut *owner.host };
-        let activated = host.window_has_transient_user_activation(owner.identity.dispatch_scope())
+        let activated = host.scope_has_transient_user_activation(owner.identity.dispatch_scope())
             || host.protocol_user_gesture_activation();
         if activated {
-            host.consume_window_user_activation(owner.identity.dispatch_scope());
+            host.consume_transient_user_activation(owner.identity.dispatch_scope());
         }
         activated
     };
