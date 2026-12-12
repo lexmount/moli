@@ -22,11 +22,11 @@ fn activated_copy_eval(vm: &mut StandaloneScriptVmHarness, script: &str) -> Stri
     vm.publish_layout_for_test().unwrap();
     vm._context_host
         .borrow_mut()
-        .begin_protocol_user_gesture_activation();
+        .notify_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
     let result = vm.eval(script);
     vm._context_host
         .borrow_mut()
-        .end_protocol_user_gesture_activation();
+        .consume_transient_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
     result.expect("activated copy command")
 }
 

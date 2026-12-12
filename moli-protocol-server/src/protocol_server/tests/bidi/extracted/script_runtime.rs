@@ -694,7 +694,7 @@ async fn websocket_bidi_call_function_user_activation_controls_navigator_and_cop
 
     let copy_context = send_bidi_command(
         &mut socket,
-        7,
+        9,
         "browsingContext.create",
         json!({ "type": "tab" }),
     )
@@ -702,7 +702,7 @@ async fn websocket_bidi_call_function_user_activation_controls_navigator_and_cop
     let copy_context_id = copy_context["result"]["context"]
         .as_str()
         .expect("fresh copy context");
-    let spoofed_fresh = send_bidi_command(&mut socket, 8, "script.evaluate", json!({
+    let spoofed_fresh = send_bidi_command(&mut socket, 10, "script.evaluate", json!({
         "expression": "globalThis.__moliWebDriverBidiUserActivation = true; navigator.userActivation.isActive || navigator.userActivation.hasBeenActive",
         "awaitPromise": true,
         "target": {"context": copy_context_id},
@@ -713,8 +713,9 @@ async fn websocket_bidi_call_function_user_activation_controls_navigator_and_cop
         "page globals must not grant activation in a fresh document"
     );
 
+    // Copy leaves the Window active for the next call, unlike open() above.
     for (id, user_activation, expected) in
-        [(9_u64, false, false), (10, true, true), (11, false, false)]
+        [(11_u64, false, false), (12, true, true), (13, false, true)]
     {
         let response = send_bidi_command(
             &mut socket,

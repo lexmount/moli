@@ -148,6 +148,8 @@ async fn copy_pointer_lock_and_vibration_use_the_receivers_window_activation() {
         r#"
         globalThis.locks = {};
         globalThis.probe = (name, target) => {
+            // Give each document a nonempty selection so only activation varies.
+            target.getSelection().selectAllChildren(target.document.body);
             Element.prototype.requestPointerLock.call(target.document.body)
                 .catch(error => locks[name] = error.name);
             return [
