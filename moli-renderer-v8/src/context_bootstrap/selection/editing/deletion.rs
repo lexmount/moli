@@ -2,6 +2,7 @@ use super::block_join::{blocks_to_join, child_within, join_blocks};
 use super::indentation::{
     BackspaceEdit, allows_list_item, apply_backspace_edit, backspace_at_block_start,
 };
+use super::inline_style::EditingInlineStyleOverrides;
 use super::line_break::{
     collapses_white_space, create_break, enclosing_sibling_blocks, is_inline_container,
     merge_sibling_blocks, table, white_space,
@@ -188,12 +189,17 @@ pub(crate) fn delete_editable_selection(
                         .is_some_and(|child| is_text(runtime, child)))));
     // The collapsed caret in a selected inline span carries its formatting
     // into subsequent typing, even when the deletion leaves its text empty.
+    let within_text = from.container == to.container && is_text(runtime, from.container);
     let retains_formatting = !order.is_eq()
-        && from.container == to.container
-        && is_text(runtime, from.container)
+        && within_text
         && dom
             .parent_node(from.container)
             .is_some_and(|parent| parent != host && !is_rendered_block(runtime, parent));
+    let typing_styles = if !order.is_eq() && !within_text {
+        EditingInlineStyleOverrides::for_replacement(runtime, document, host, [from, to])
+    } else {
+        None
+    };
     let deletion_range = new_editing_range(scope, document, from, to)?;
     table::delete_contents(
         scope,
@@ -275,6 +281,9 @@ pub(crate) fn delete_editable_selection(
         if is_editable(runtime, caret.container) {
             let caret = canonical_caret(runtime, host, caret);
             let _ = collapse_editing_selection(scope, selection, caret.container, caret.offset);
+            if let Some(styles) = typing_styles {
+                styles.restore_at_caret(unsafe { &mut *runtime_ptr }, document, caret);
+            }
         }
     }
     Some(true)
