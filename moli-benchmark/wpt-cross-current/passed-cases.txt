@@ -4360,6 +4360,7 @@ css/cssom/cssom-cssText-serialize.html
 css/cssom/cssom-cssstyledeclaration-set.html
 css/cssom/cssom-fontfacerule-constructors.html
 css/cssom/cssom-fontfacerule.html
+css/cssom/cssom-getPropertyValue-common-checks.html
 css/cssom/cssom-pagerule.html
 css/cssom/cssom-ruleTypeAndOrder.html
 css/cssom/cssom-setProperty-shorthand.html
@@ -4388,6 +4389,7 @@ css/cssom/delete-namespace-rule-when-child-rule-exists.html
 css/cssom/escape.html
 css/cssom/font-shorthand-serialization.html
 css/cssom/getComputedStyle-animations-replaced-into-ib-split.html
+css/cssom/getComputedStyle-detached-subtree.html
 css/cssom/getComputedStyle-display-none-001.html
 css/cssom/getComputedStyle-display-none-002.html
 css/cssom/getComputedStyle-display-none-003.html
