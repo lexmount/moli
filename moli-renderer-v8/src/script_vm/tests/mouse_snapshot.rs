@@ -17,6 +17,95 @@ fn mouse(
 }
 
 #[test]
+fn realtime_mouse_places_the_caret_in_a_revealed_editing_host() {
+    let mut vm = new_parsed_test_vm(
+        "https://mouse-editing.test/",
+        r#"<!doctype html><section id=panel style="display:none">
+        <div id=editor contenteditable style="position:absolute;left:20px;top:40px;width:300px;font:16px/40px monospace"><div><span id=leaf>ab</span></div></div>
+        </section>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    assert_eq!(vm.eval("editor.getClientRects().length").unwrap(), "0");
+    vm.eval(
+        r#"
+        panel.style.display = 'block';
+        window.reads = 0;
+        for (const key of ['nodeType', 'ownerDocument']) {
+            Object.defineProperty(leaf.firstChild, key, {
+                get() { ++reads; throw new Error('author getter'); }
+            });
+        }
+        "#,
+    )
+    .unwrap();
+    let selection = "JSON.stringify([document.activeElement === editor, getSelection().anchorNode === leaf.firstChild, getSelection().anchorOffset])";
+
+    // Click the blank part of the line after the text, then its start.
+    for event in ["mousedown", "mouseup"] {
+        mouse(&mut vm, event).unwrap();
+    }
+    assert_eq!(vm.eval(selection).unwrap(), "[true,true,2]");
+    assert_eq!(vm.eval("reads").unwrap(), "0");
+    for event in ["mousedown", "mouseup"] {
+        vm.dispatch_mouse_event_at_point(
+            21.0,
+            60.0,
+            event,
+            0,
+            Some(i32::from(event == "mousedown")),
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    }
+    assert_eq!(vm.eval(selection).unwrap(), "[true,true,0]");
+    vm.eval("editor.onmousedown = e => e.preventDefault()")
+        .unwrap();
+    for event in ["mousedown", "mouseup"] {
+        mouse(&mut vm, event).unwrap();
+    }
+    assert_eq!(vm.eval(selection).unwrap(), "[true,true,0]");
+}
+
+#[test]
+fn realtime_mouse_down_preserves_selected_editable_text_for_dragging() {
+    let mut vm = new_parsed_test_vm(
+        "https://mouse-editing.test/",
+        r#"<!doctype html><div id=editor contenteditable style="position:absolute;left:20px;top:40px;width:300px;font:16px/40px monospace">selected text</div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval("editor.focus(); getSelection().setBaseAndExtent(editor.firstChild, 0, editor.firstChild, 8)").unwrap();
+    mouse(&mut vm, "mousedown").unwrap();
+    assert_eq!(vm.eval("String(getSelection())").unwrap(), "selected");
+}
+
+#[test]
+fn realtime_mouse_caret_respects_noneditable_placeholders_and_focus_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://mouse-editing.test/",
+        r#"<!doctype html>
+        <div id=editor contenteditable style="position:absolute;left:20px;top:40px;width:300px;font:16px/40px monospace"><span id=placeholder contenteditable=false style="position:absolute;pointer-events:none">placeholder</span><span>x</span></div>
+        <div id=other contenteditable>other</div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    for event in ["mousedown", "mouseup"] {
+        mouse(&mut vm, event).unwrap();
+    }
+    assert_eq!(
+        vm.eval("editor.contains(getSelection().anchorNode) && !placeholder.contains(getSelection().anchorNode)").unwrap(),
+        "true"
+    );
+    vm.eval("editor.blur(); placeholder.remove(); editor.onfocus = () => other.focus()")
+        .unwrap();
+    mouse(&mut vm, "mousedown").unwrap();
+    assert_eq!(
+        vm.eval("document.activeElement === other && other.contains(getSelection().anchorNode)")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn mouse_input_initializes_layout_once_and_shares_it_with_geometry() {
     let mut vm = new_parsed_test_vm(
         "https://mouse-snapshot.test/",

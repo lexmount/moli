@@ -237,6 +237,15 @@ pub(crate) fn focus_editing_host_selection(
     }
     let (start, offset) =
         crate::native_bridge::element::initial_contenteditable_caret(host, target);
+    set_editing_host_caret(scope, selection, start, offset);
+}
+
+fn set_editing_host_caret<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+    start: crate::document_runtime::DomHandle,
+    offset: u32,
+) {
     if let Some(node) = crate::util::node_wrapper_from_handle(scope, start)
         && let Some(document) = selection_owner_document(scope, selection)
         && let Some(range) = super::range::new_range_for_document(scope, document)
@@ -244,6 +253,67 @@ pub(crate) fn focus_editing_host_selection(
         selection_store(scope, selection, range, node, offset, node, offset, "none");
         selection_dispatch_change(scope);
     }
+}
+
+/// Mouse focus can move the caret even if the same editor already had focus.
+/// Resolve the text position after the down and focus handlers have run.
+#[cfg(feature = "devtools")]
+pub(crate) fn place_mouse_caret_in_editing_host(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    hit: crate::document_runtime::DomHandle,
+    point: moli_layout::LayoutPoint,
+) -> Result<(), moli_layout::LayoutError> {
+    use native_bridge::element::{contenteditable_editing_host, observable_caret_position};
+
+    // SAFETY: the input dispatch owns the live host for the current isolate.
+    let host = unsafe { &*host_ptr };
+    let dom = host.dom_host();
+    let Some(editor) = host.active_element_handle() else {
+        return Ok(());
+    };
+    if contenteditable_editing_host(host, hit) != Some(editor) {
+        return Ok(());
+    }
+    let Some(document) = dom.owner_document_handle(hit) else {
+        return Ok(());
+    };
+    // Mouse movement can still start a drag from an existing selection.
+    let current = host.document_selection_snapshot(document);
+    if current.is_some_and(|range| range.start != range.end) {
+        return Ok(());
+    }
+    let Some(moli_layout::LayoutCaretPosition {
+        source,
+        utf16_offset: Some(offset),
+        ..
+    }) = observable_caret_position(host, document, point)?
+    else {
+        return Ok(());
+    };
+    // A nearby text fragment can belong to a non-editable placeholder.
+    if !dom.node(source).is_some_and(|node| node.is_text())
+        || dom.is_inert_in_document(source)
+        || contenteditable_editing_host(host, source) != Some(editor)
+        || current.is_some_and(|range| {
+            range.start.container == source && range.start.offset as usize == offset
+        })
+    {
+        return Ok(());
+    }
+    let Some(context) =
+        native_bridge::node_owner_document_relevant_context(scope, host_ptr, editor)
+    else {
+        return Ok(());
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let window = scope.get_current_context().global(scope);
+    if let Some(selection) = selection_value_for_window(scope, window)
+        && let Ok(offset) = u32::try_from(offset)
+    {
+        set_editing_host_caret(scope, selection, source, offset);
+    }
+    Ok(())
 }
 
 pub(crate) fn selection_value_for_window<'s>(

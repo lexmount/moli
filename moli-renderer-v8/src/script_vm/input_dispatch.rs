@@ -1965,11 +1965,24 @@ impl ScriptVm {
                         // their default action was not canceled. Focus the
                         // actual hit target rather than a pointer-capture
                         // target retained from an earlier event.
-                        perform_mouse_focus_default_action(
-                            scope,
-                            runtime_ptr,
-                            routed_target.unwrap_or(initial_target),
-                        );
+                        let hit = routed_target.unwrap_or(initial_target);
+                        perform_mouse_focus_default_action(scope, runtime_ptr, hit);
+                        if button == 0
+                            && click_count <= 1
+                            && modifiers == 0
+                            && mouse_dispatch_handle == hit
+                            && runtime().layout_policy().is_realtime()
+                        {
+                            crate::context_bootstrap::place_mouse_caret_in_editing_host(
+                                scope,
+                                runtime_ptr,
+                                hit,
+                                LayoutPoint::new(
+                                    mouse_coordinates.client_x as f32,
+                                    mouse_coordinates.client_y as f32,
+                                ),
+                            )?;
+                        }
                     }
                 }
             }

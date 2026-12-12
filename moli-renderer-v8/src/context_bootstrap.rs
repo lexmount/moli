@@ -250,11 +250,13 @@ pub(crate) use navigation_result::{
 };
 pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissions;
 pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
-#[cfg(feature = "devtools")]
-pub(crate) use selection_surface::window_selection_is_collapsed;
 pub(crate) use selection_surface::{
     bind_isolated_window_selection_owner, focus_editing_host_selection, selection_value_for_window,
     sync_selection_owner_document_for_window,
+};
+#[cfg(feature = "devtools")]
+pub(crate) use selection_surface::{
+    place_mouse_caret_in_editing_host, window_selection_is_collapsed,
 };
 pub(crate) use shared::{dom_time_since_origin_millis, unix_epoch_millis};
 pub(crate) mod encoded_frames;
