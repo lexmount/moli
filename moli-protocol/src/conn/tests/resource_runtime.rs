@@ -461,8 +461,8 @@ fn browser_context_cookie_snapshot_and_delete_use_storage_partition_cookie_handl
     );
 }
 
-#[test]
-fn browser_context_quota_usage_excludes_web_storage() {
+#[tokio::test]
+async fn browser_context_quota_usage_excludes_web_storage() {
     let browser_context = BrowserContext::new("BID-storage-usage".to_owned());
     let origin = Url::parse("https://usage.example/app")
         .unwrap()
@@ -479,6 +479,7 @@ fn browser_context_quota_usage_excludes_web_storage() {
     let usage = browser_context
         .storage_partition_handles()
         .storage_usage_for_origin(&origin)
+        .await
         .expect("storage usage should be readable");
 
     assert_eq!(usage.indexed_db_usage, 0);

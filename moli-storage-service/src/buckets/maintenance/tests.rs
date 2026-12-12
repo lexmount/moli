@@ -144,7 +144,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        self.store.storage_service().drain_maintenance().unwrap();
+        self.store.wait_for_cleanup().unwrap();
         self.manager.lock().shutdown_sqlite().unwrap();
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -156,33 +156,15 @@ fn receive<T>(receiver: &mpsc::Receiver<T>) -> T {
         .expect("maintenance must finish after its gate opens")
 }
 
-struct Gate(Option<mpsc::Sender<()>>);
-impl Drop for Gate {
-    fn drop(&mut self) {
-        if let Some(sender) = self.0.take() {
-            let _ = sender.send(());
-        }
-    }
-}
-
 #[test]
-fn bucket_creation_does_not_wait_for_unrelated_maintenance() {
+fn a_blocked_deletion_does_not_delay_another_buckets_creation_or_deletion() {
     let fixture = Fixture::new();
-    let storage = fixture.store.storage_service();
-    let (entered, waiting) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    let gate = Gate(Some(release));
-    storage
-        .maintenance_queue
-        .dispatch(
-            move || {
-                entered.send(()).unwrap();
-                receive(&resume);
-            },
-            |reply| reply.unwrap(),
-        )
-        .unwrap();
-    receive(&waiting);
+    let old = fixture.open("held");
+    let gate = fixture.store.service.reserve_quota_commit(&old.locator());
+    let blocked = fixture.dispatch(SqlBucketOperation::Delete {
+        storage_key: OWNER.into(),
+        name: "held".into(),
+    });
     let reply = fixture.dispatch(SqlBucketOperation::Open {
         storage_key: OWNER.into(),
         name: "new".into(),
@@ -193,7 +175,6 @@ fn bucket_creation_does_not_wait_for_unrelated_maintenance() {
     });
     assert!(!fixture.root.join("buckets.json").exists());
     let reply = receive(&reply);
-    drop(gate);
     let SqlBucketOperationValue::Opened(identity) = reply.result.as_ref().unwrap() else {
         panic!("expected opened bucket")
     };
@@ -202,6 +183,14 @@ fn bucket_creation_does_not_wait_for_unrelated_maintenance() {
         Some(identity)
     );
     assert!(fixture.root.join("buckets.sqlite").exists());
+    fixture.run(SqlBucketOperation::Delete {
+        storage_key: OWNER.into(),
+        name: "new".into(),
+    });
+    assert_eq!(fixture.store.lock().pending_deletions(), [old]);
+    assert!(matches!(blocked.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    drop(gate);
+    receive(&blocked).result.unwrap();
 }
 
 #[test]
@@ -211,6 +200,7 @@ fn delete_after_a_blocked_reopen_targets_the_replacement() {
     fixture.expire(&old);
     let slow = fixture.open("slow");
     let other = fixture.open("other");
+    fixture.expire(&slow);
     let first = fixture.store.service.reserve_quota_commit(&old.locator());
     let second = fixture.store.service.reserve_quota_commit(&slow.locator());
     let reopened = fixture.dispatch(SqlBucketOperation::Open {
@@ -221,16 +211,16 @@ fn delete_after_a_blocked_reopen_targets_the_replacement() {
         quota: None,
         persisted: None,
     });
-    let delete = |name: &str| {
-        fixture.dispatch(SqlBucketOperation::Delete {
-            storage_key: OWNER.into(),
-            name: name.into(),
-        })
-    };
-    let slow_delete = delete("slow");
-    let deleted = delete("images");
-    // Make the catalog process all three admissions before the reopen can
-    // publish a replacement. The slow bucket holds up physical cleanup only.
+    // Keys waits for the replacement and then cleans up the expired slow
+    // bucket. This keeps the following delete pending for "images" without
+    // depending on a global maintenance queue.
+    let keys = fixture.dispatch(SqlBucketOperation::Keys {
+        storage_key: OWNER.into(),
+    });
+    let deleted = fixture.dispatch(SqlBucketOperation::Delete {
+        storage_key: OWNER.into(),
+        name: "images".into(),
+    });
     fixture.store.database.drain().unwrap();
     drop(first);
     let SqlBucketOperationValue::Opened(new) = receive(&reopened).result.unwrap() else {
@@ -268,7 +258,10 @@ fn delete_after_a_blocked_reopen_targets_the_replacement() {
     ));
     assert!(matches!(expires.try_recv(), Err(mpsc::TryRecvError::Empty)));
     drop(second);
-    receive(&slow_delete).result.unwrap();
+    let SqlBucketOperationValue::Keys { names } = receive(&keys).result.unwrap() else {
+        panic!("expected bucket names")
+    };
+    assert_eq!(names, ["images", "other"]);
     receive(&deleted).result.unwrap();
     assert!(
         receive(&replacement)
