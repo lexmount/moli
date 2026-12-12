@@ -368,10 +368,7 @@ impl StoragePartitionState {
         }
         // Run every stage even when an earlier stage reports failure. In
         // particular, a failed storage barrier must not skip SQL retirement.
-        let before_sql = self
-            .storage_service
-            .drain_before_indexed_db_shutdown()
-            .map_err(anyhow::Error::new);
+        let before_sql = self.storage_bucket_store.drain_before_indexed_db_shutdown();
         before_indexed_db_shutdown();
         let sql = self
             .indexed_db_manager

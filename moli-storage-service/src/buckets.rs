@@ -221,6 +221,7 @@ pub enum StorageBucketCachePutOutcome {
 #[derive(Debug)]
 pub struct StorageBucketRegistry {
     database: BucketDatabase,
+    reopening: Vec<std::sync::Weak<StorageBucketIdentity>>,
     #[cfg(any(test, feature = "test-support"))]
     cache: testing::FixtureCache,
     storage_service: SharedStorageService,
@@ -233,6 +234,7 @@ type StoreDatabase<S> = moli_sqlite::Database<anyhow::Error, S>;
 pub struct StorageBucketRegistryHandle {
     database: StoreDatabase<StorageBucketRegistry>,
     cache: StoreDatabase<cache::CacheRegistry>,
+    changes: maintenance::PendingBucketChanges,
     indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
     service: SharedStorageService,
     cache_write_gate: Arc<cache::CacheWriteGate>,
@@ -255,12 +257,13 @@ impl StorageBucketRegistryHandle {
         testing::borrow(self)
     }
 
+    // A writer admitted later still needs one reply if shutdown won the race.
     fn submit_sql<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut StorageBucketRegistry) -> Result<T> + Send + 'static,
         finish: impl FnOnce(Result<T>) + Send + 'static,
     ) {
-        self.forward_sql(&self.database, operation, finish);
+        Self::submit(&self.database, operation, finish);
     }
 
     fn submit_cache<T: Send + 'static>(
@@ -268,34 +271,35 @@ impl StorageBucketRegistryHandle {
         operation: impl FnOnce(&mut cache::CacheRegistry) -> Result<T> + Send + 'static,
         finish: impl FnOnce(Result<T>) + Send + 'static,
     ) {
-        self.forward_sql(&self.cache, operation, finish);
+        Self::submit(&self.cache, operation, finish);
     }
 
-    fn forward_sql<S: Send + 'static, T: Send + 'static>(
-        &self,
+    fn submit<S: Send + 'static, T: Send + 'static>(
         database: &StoreDatabase<S>,
         operation: impl FnOnce(&mut S) -> Result<T> + Send + 'static,
         finish: impl FnOnce(Result<T>) + Send + 'static,
     ) {
         let reply = Arc::new(Mutex::new(Some(finish)));
-        let submitted = reply.clone();
-        let db = database.clone();
-        let scheduled = self.service.maintenance_queue.forward(move |ticket| {
-            let accepted = submitted.clone();
-            let result = db.submit(None, operation, move |result| {
-                let finish = accepted.lock().take().expect("SQL reply");
-                finish(result);
-                drop(ticket);
-            });
-            if let Err(error) = result {
-                let finish = submitted.lock().take().expect("SQL admission failed");
-                finish(Err(error.into()));
-            }
-        });
-        if let Err(error) = scheduled {
-            let finish = reply.lock().take().expect("maintenance admission failed");
+        let accepted = reply.clone();
+        if let Err(error) = database.submit(None, operation, move |result| {
+            let finish = accepted.lock().take().expect("SQL reply");
+            finish(result);
+        }) {
+            let finish = reply.lock().take().expect("SQL admission failed");
             finish(Err(error.into()));
         }
+    }
+
+    /// The partition has stopped its producers. A first SQL turn can publish
+    /// recovery or tombstone cleanup, both of which still need IndexedDB.
+    pub fn drain_before_indexed_db_shutdown(&self) -> Result<()> {
+        self.service.check_draining_thread()?;
+        let sql = self.database.drain().map_err(anyhow::Error::from);
+        sql.and(
+            self.service
+                .drain_before_indexed_db_shutdown()
+                .map_err(Into::into),
+        )
     }
 
     /// Synchronous bridge for native storage workers and profile management.
@@ -534,6 +538,7 @@ fn test_bucket_store(
         service,
         indexed_db_manager: indexed_db_manager.cloned(),
         cache_write_gate: Default::default(),
+        changes: Default::default(),
     })
 }
 
@@ -644,6 +649,7 @@ fn bucket_store(
             service,
             indexed_db_manager,
             cache_write_gate: Default::default(),
+            changes: Default::default(),
         }
     })
 }
@@ -815,6 +821,7 @@ impl StorageBucketRegistry {
     fn new(database: BucketDatabase, storage_service: SharedStorageService) -> Self {
         Self {
             database,
+            reopening: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             cache: Default::default(),
             storage_service,
@@ -2541,8 +2548,7 @@ mod tests {
             )?;
         }
         drop(handle);
-        let service = store.storage_service();
-        service.drain_maintenance()?;
+        store.cache.drain()?;
         if fail_instance_delete {
             {
                 let registry = store.lock();
@@ -2590,17 +2596,32 @@ mod tests {
                     .is_err()
             );
         }
-        assert_eq!(body.read_blocking()?, b"before-delete");
-        drop(body);
-        service.drain_maintenance()?;
-        assert!(
-            store
-                .lock()
-                .cache
-                .database
-                .cache_body_length(leased_body)
-                .is_err()
+        // A body already leased to a Response depends only on the cache.
+        // Neither the catalog nor maintenance is available for this read or
+        // the final release.
+        let catalog = store.database.borrow_for_test()?;
+        let (release, gate) = std::sync::mpsc::channel();
+        store.service.maintenance_queue.dispatch(
+            move || {
+                let _ = gate.recv_timeout(std::time::Duration::from_secs(10));
+            },
+            |result| result.unwrap(),
+        )?;
+        let (send, received) = std::sync::mpsc::channel();
+        body.read_all(Box::new(move |bytes| {
+            let _ = send.send(bytes);
+        }));
+        assert_eq!(
+            received.recv_timeout(std::time::Duration::from_secs(5))??,
+            b"before-delete"
         );
+        drop(body);
+        let gone = store.cache.execute_blocking(None, move |cache| {
+            Ok(cache.database.cache_body_length(leased_body).is_err())
+        })?;
+        assert!(gone);
+        release.send(())?;
+        drop(catalog);
         Ok(())
     }
 

@@ -45,10 +45,53 @@ pub struct SqlBucketOperationResult {
     pub result: std::result::Result<SqlBucketOperationValue, String>,
 }
 
+// CacheStorage can trust a hot identity except while a submitted operation
+// may change that particular name. The SQL turn owns the name until commit
+// or rollback. Rejection drops it too, without mutating the active snapshot.
+type BucketName = (String, String);
+
+#[derive(Default)]
+pub(super) struct PendingBucketChanges(Mutex<Vec<std::sync::Weak<BucketName>>>);
+
+impl PendingBucketChanges {
+    fn begin(&self, op: &SqlBucketOperation) -> Option<Arc<BucketName>> {
+        let name = match op {
+            // An ordinary open preserves the quota and lifetime of a live
+            // identity. A new identity cannot have any existing cache handles.
+            SqlBucketOperation::Open {
+                expires: None,
+                quota: None,
+                ..
+            } => return None,
+            SqlBucketOperation::Open { name, .. } | SqlBucketOperation::Delete { name, .. } => name,
+            SqlBucketOperation::Expire { identity }
+            | SqlBucketOperation::SetExpires { identity, .. } => identity.name(),
+            // Enumeration only retires identities already rejected by is_live.
+            SqlBucketOperation::Keys { .. } => return None,
+        };
+        let bucket = Arc::new((op.storage_key().to_owned(), name.to_owned()));
+        let mut pending = self.0.lock();
+        pending.retain(|entry| entry.strong_count() > 0);
+        pending.push(Arc::downgrade(&bucket));
+        Some(bucket)
+    }
+
+    pub(super) fn affects(&self, id: &StorageBucketIdentity) -> bool {
+        id.name() != IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME
+            && self
+                .0
+                .lock()
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .any(|key| key.0 == id.storage_key() && key.1 == id.name())
+    }
+}
+
 pub struct SqlBucketMaintenance {
     store: SharedStorageBucketStore,
     sql: Option<ServiceClient>,
     operation: SqlBucketOperation,
+    pending_change: Option<Arc<BucketName>>,
 }
 
 pub fn prepare_sql_bucket_maintenance(
@@ -66,47 +109,47 @@ pub fn prepare_sql_bucket_maintenance(
         store: store.clone(),
         sql,
         operation,
+        pending_change: None,
     })
 }
 
-struct BucketList {
-    names: Result<Vec<String>>,
-    expired: Vec<StorageBucketIdentity>,
+// A committed tombstone hides the old identity immediately. A replacement
+// cannot claim its name until all backends have released the tombstone.
+enum BucketChange {
+    Ready(SqlBucketOperationValue),
+    Retire(Vec<StorageBucketIdentity>, Result<SqlBucketOperationValue>),
+    Reopen(Arc<StorageBucketIdentity>, BucketOptions),
+    AfterReopen(Arc<StorageBucketIdentity>, SqlBucketMaintenance),
 }
 
-impl BucketList {
-    fn read(registry: &mut StorageBucketRegistry, key: &str) -> Result<Self> {
-        let expired = registry.delete_expired_buckets(key, storage_bucket_current_unix_ms())?;
-        // Revocation hides tombstones. Read the names in the same SQL turn,
-        // even when cleanup must continue on the maintenance sequence.
-        Ok(Self {
-            names: registry.keys_checked(key),
-            expired,
-        })
-    }
-
+impl BucketChange {
     fn finish(self, store: &SharedStorageBucketStore) -> Result<SqlBucketOperationValue> {
-        for identity in self.expired {
-            complete_storage_bucket_deletion(store, &identity)?;
+        match self {
+            Self::Ready(value) => Ok(value),
+            Self::Retire(deleted, value) => {
+                for identity in deleted {
+                    complete_storage_bucket_deletion(store, &identity)?;
+                }
+                value
+            }
+            Self::Reopen(old, options) => {
+                complete_storage_bucket_deletion(store, &old)?;
+                store.execute(move |registry| {
+                    registry
+                        .open_bucket_with_options(
+                            old.storage_key(),
+                            old.name(),
+                            options.expires,
+                            options.durability,
+                            options.quota,
+                            options.persisted,
+                        )
+                        .map(SqlBucketOperationValue::Opened)
+                })
+            }
+            Self::AfterReopen(_name, job) => job.run(),
         }
-        Ok(SqlBucketOperationValue::Keys { names: self.names? })
     }
-}
-
-fn set_expires(
-    registry: &mut StorageBucketRegistry,
-    identity: StorageBucketIdentity,
-    expires: Option<f64>,
-) -> Result<SqlBucketOperationValue> {
-    Ok(
-        if registry.storage_service.bucket_identity_is_live(&identity)
-            && registry.set_bucket_expires_for_identity(&identity, expires)?
-        {
-            SqlBucketOperationValue::Complete
-        } else {
-            SqlBucketOperationValue::Stale
-        },
-    )
 }
 
 impl SqlBucketOperation {
@@ -119,8 +162,23 @@ impl SqlBucketOperation {
         }
     }
 
-    fn execute(self, store: &SharedStorageBucketStore) -> Result<SqlBucketOperationValue> {
-        match self {
+    // A name can span two SQL turns only when an expired or previously
+    // deleted bucket is reopened. Keep just that name ordered until the
+    // replacement has been published, even for open/delete/open sequences.
+    fn follows_reopen(&self, id: &StorageBucketIdentity) -> bool {
+        self.storage_key() == id.storage_key()
+            && match self {
+                Self::Open { name, .. } | Self::Delete { name, .. } => name == id.name(),
+                Self::Keys { .. } => true,
+                Self::Expire { .. } | Self::SetExpires { .. } => false,
+            }
+    }
+
+    fn apply(self, registry: &mut StorageBucketRegistry) -> Result<BucketChange> {
+        use SqlBucketOperationValue::{Complete, Keys, Opened, Stale};
+        let now = storage_bucket_current_unix_ms();
+        let mut deleted = Vec::new();
+        let value = match self {
             Self::Open {
                 storage_key,
                 name,
@@ -129,68 +187,71 @@ impl SqlBucketOperation {
                 quota,
                 persisted,
             } => {
-                let open = move |registry: &mut StorageBucketRegistry, key: &str, name: &str| {
-                    registry
-                        .open_bucket_with_options(key, name, expires, durability, quota, persisted)
-                };
-                let opened = store.execute(move |registry| {
-                    if let Some(expired) = registry.delete_bucket_if_expired(
+                if let Some(expired) =
+                    registry.delete_bucket_if_expired(&storage_key, &name, now)?
+                {
+                    return Ok(BucketChange::Reopen(
+                        Arc::new(expired),
+                        BucketOptions {
+                            expires,
+                            durability,
+                            quota,
+                            persisted,
+                        },
+                    ));
+                }
+                registry
+                    .open_bucket_with_options(
                         &storage_key,
                         &name,
-                        storage_bucket_current_unix_ms(),
-                    )? {
-                        return Ok(Err(expired));
-                    }
-                    open(registry, &storage_key, &name).map(Ok)
-                })?;
-                let identity = match opened {
-                    Ok(identity) => identity,
-                    Err(expired) => {
-                        complete_storage_bucket_deletion(store, &expired)?;
-                        store.execute(move |registry| {
-                            open(registry, expired.storage_key(), expired.name())
-                        })?
-                    }
-                };
-                Ok(SqlBucketOperationValue::Opened(identity))
+                        expires,
+                        durability,
+                        quota,
+                        persisted,
+                    )
+                    .map(Opened)
             }
-            Self::Keys { storage_key } => store
-                .execute(move |registry| BucketList::read(registry, &storage_key))?
-                .finish(store),
+            Self::Keys { storage_key } => {
+                deleted = registry.delete_expired_buckets(&storage_key, now)?;
+                // Preserve cleanup even if enumerating the remaining names fails.
+                registry
+                    .keys_checked(&storage_key)
+                    .map(|names| Keys { names })
+            }
             Self::Delete { storage_key, name } => {
-                let identity =
-                    store.execute(move |registry| registry.delete_bucket(&storage_key, &name))?;
-                if let Some(identity) = identity {
-                    complete_storage_bucket_deletion(store, &identity)?;
-                }
-                Ok(SqlBucketOperationValue::Complete)
+                deleted.extend(registry.delete_bucket(&storage_key, &name)?);
+                Ok(Complete)
             }
-            Self::SetExpires { identity, expires } => {
-                store.execute(move |registry| set_expires(registry, identity, expires))
-            }
+            Self::SetExpires { identity, expires } => Ok(
+                if registry.storage_service.bucket_identity_is_live(&identity)
+                    && registry.set_bucket_expires_for_identity(&identity, expires)?
+                {
+                    Complete
+                } else {
+                    Stale
+                },
+            ),
             Self::Expire { identity } => {
-                let expired = store.execute(move |store| {
-                    if store.bucket_deletion_is_pending(&identity)? {
-                        Ok(Some(identity))
-                    } else if store
-                        .database
-                        .by_name(identity.storage_key(), identity.name())?
-                        .is_some_and(|(id, _)| id == identity.bucket_id())
-                    {
-                        store.delete_bucket_if_expired(
-                            identity.storage_key(),
-                            identity.name(),
-                            storage_bucket_current_unix_ms(),
-                        )
-                    } else {
-                        Ok(None)
-                    }
-                })?;
-                if let Some(identity) = expired {
-                    complete_storage_bucket_deletion(store, &identity)?;
+                if registry.bucket_deletion_is_pending(&identity)? {
+                    deleted.push(identity);
+                } else if registry
+                    .database
+                    .by_name(identity.storage_key(), identity.name())?
+                    .is_some_and(|(id, _)| id == identity.bucket_id())
+                {
+                    deleted.extend(registry.delete_bucket_if_expired(
+                        identity.storage_key(),
+                        identity.name(),
+                        now,
+                    )?);
                 }
-                Ok(SqlBucketOperationValue::Complete)
+                Ok(Complete)
             }
+        };
+        if deleted.is_empty() {
+            value.map(BucketChange::Ready)
+        } else {
+            Ok(BucketChange::Retire(deleted, value))
         }
     }
 }
@@ -204,72 +265,85 @@ impl SqlBucketMaintenance {
         self.sql.is_some()
     }
 
-    pub fn execute(self) -> SqlBucketOperationResult {
-        let result = if self.sql.as_ref().is_some_and(ServiceClient::is_closed) {
-            Err("IndexedDB storage service is closed".into())
-        } else {
-            self.operation
-                .execute(&self.store)
-                .map_err(|error| error.to_string())
-        };
-        SqlBucketOperationResult { result }
+    fn apply(self, registry: &mut StorageBucketRegistry) -> Result<BucketChange> {
+        if self.sql.as_ref().is_some_and(ServiceClient::is_closed) {
+            bail!("IndexedDB storage service is closed");
+        }
+        self.operation.apply(registry)
+    }
+
+    fn run(self) -> Result<SqlBucketOperationValue> {
+        let store = self.store.clone();
+        store
+            .execute(move |registry| self.apply(registry))?
+            .finish(&store)
+    }
+
+    pub fn execute(mut self) -> SqlBucketOperationResult {
+        self.pending_change = self.store.changes.begin(&self.operation);
+        SqlBucketOperationResult::from_result(self.run())
     }
 
     pub fn dispatch(
-        self,
+        mut self,
         completion: impl FnOnce(SqlBucketOperationResult) + Send + 'static,
     ) -> std::result::Result<(), crate::StorageServiceDispatchError> {
-        let service = self.store.storage_service();
-        let reply = move |result: Result<SqlBucketOperationValue>| {
-            completion(SqlBucketOperationResult {
-                result: result.map_err(|error| error.to_string()),
-            });
-        };
-        let sql = self.sql;
-        let check = move || {
-            if sql.as_ref().is_some_and(ServiceClient::is_closed) {
-                bail!("IndexedDB storage service is closed");
-            }
-            Ok(())
-        };
-        let store = self.store;
-        match self.operation {
-            SqlBucketOperation::Keys { storage_key } => {
-                let owner = store.clone();
-                store.submit_sql(
-                    move |registry| {
-                        check()?;
-                        BucketList::read(registry, &storage_key)
-                    },
-                    move |result| match result {
-                        Err(error) => reply(Err(error)),
-                        Ok(list) if list.expired.is_empty() => reply(list.finish(&owner)),
-                        Ok(list) => service.maintenance_queue.dispatch_or_complete(
-                            move || list.finish(&owner),
-                            move |result| reply(result.unwrap_or_else(|error| Err(error.into()))),
-                        ),
-                    },
-                );
-            }
-            SqlBucketOperation::SetExpires { identity, expires } => {
-                store.submit_sql(
-                    move |registry| {
-                        check()?;
-                        set_expires(registry, identity, expires)
-                    },
-                    reply,
-                );
-            }
-            operation => {
-                return service.maintenance_queue.dispatch(
-                    move || {
-                        check()?;
-                        operation.execute(&store)
-                    },
-                    move |result| reply(result.unwrap_or_else(|error| Err(error.into()))),
-                );
-            }
-        }
+        let store = self.store.clone();
+        let reply = Arc::new(Mutex::new(Some(completion)));
+        let cleanup = reply.clone();
+        self.pending_change = store.changes.begin(&self.operation);
+        store.submit_sql(
+            move |registry| {
+                let owner = self.store.clone();
+                registry.reopening.retain(|name| name.strong_count() > 0);
+                let change = if let Some(name) = registry
+                    .reopening
+                    .iter()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .find(|name| self.operation.follows_reopen(name))
+                {
+                    BucketChange::AfterReopen(name, self)
+                } else {
+                    self.apply(registry)?
+                };
+                match change {
+                    BucketChange::Ready(value) => return Ok(Some(value)),
+                    BucketChange::Reopen(ref name, _) => {
+                        registry.reopening.push(Arc::downgrade(name))
+                    }
+                    _ => {}
+                }
+                // Transfer responsibility before yielding the SQL turn. The
+                // shutdown barrier can then drain all producers of cleanup.
+                let finish = cleanup.lock().take().expect("bucket cleanup reply");
+                registry
+                    .storage_service
+                    .maintenance_queue
+                    .dispatch_or_complete(
+                        move || change.finish(&owner),
+                        move |result| {
+                            finish(SqlBucketOperationResult::from_result(
+                                result.unwrap_or_else(|error| Err(error.into())),
+                            ))
+                        },
+                    );
+                Ok(None)
+            },
+            move |result| {
+                if let Some(result) = result.transpose() {
+                    let finish = reply.lock().take().expect("bucket SQL reply");
+                    finish(SqlBucketOperationResult::from_result(result));
+                }
+            },
+        );
         Ok(())
+    }
+}
+
+impl SqlBucketOperationResult {
+    fn from_result(result: Result<SqlBucketOperationValue>) -> Self {
+        Self {
+            result: result.map_err(|error| error.to_string()),
+        }
     }
 }

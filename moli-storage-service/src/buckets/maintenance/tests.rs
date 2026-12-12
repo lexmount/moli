@@ -166,7 +166,7 @@ impl Drop for Gate {
 }
 
 #[test]
-fn bucket_creation_is_queued_before_identity_publication_and_leaves_sql_available() {
+fn bucket_creation_does_not_wait_for_unrelated_maintenance() {
     let fixture = Fixture::new();
     let storage = fixture.store.storage_service();
     let (entered, waiting) = mpsc::channel();
@@ -192,12 +192,8 @@ fn bucket_creation_is_queued_before_identity_publication_and_leaves_sql_availabl
         persisted: None,
     });
     assert!(!fixture.root.join("buckets.json").exists());
-    assert!(fixture.store.lock().bucket_identity(OWNER, "new").is_none());
-    assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    let unrelated = fixture.seed(b"unrelated");
-    assert_eq!(unrelated.committed().unwrap().version, 1);
-    drop(gate);
     let reply = receive(&reply);
+    drop(gate);
     let SqlBucketOperationValue::Opened(identity) = reply.result.as_ref().unwrap() else {
         panic!("expected opened bucket")
     };
@@ -206,8 +202,73 @@ fn bucket_creation_is_queued_before_identity_publication_and_leaves_sql_availabl
         Some(identity)
     );
     assert!(fixture.root.join("buckets.sqlite").exists());
-    drop(reply);
-    assert_eq!(unrelated.committed().unwrap().version, 1);
+}
+
+#[test]
+fn delete_after_a_blocked_reopen_targets_the_replacement() {
+    let fixture = Fixture::new();
+    let old = fixture.open("images");
+    fixture.expire(&old);
+    let (release, resume) = mpsc::channel();
+    let gate = Gate(Some(release));
+    fixture
+        .store
+        .service
+        .maintenance_queue
+        .dispatch(move || receive(&resume), |reply| reply.unwrap())
+        .unwrap();
+    let reopened = fixture.dispatch(SqlBucketOperation::Open {
+        storage_key: OWNER.into(),
+        name: "images".into(),
+        expires: None,
+        durability: None,
+        quota: None,
+        persisted: None,
+    });
+    let delete = fixture.dispatch(SqlBucketOperation::Delete {
+        storage_key: OWNER.into(),
+        name: "images".into(),
+    });
+    fixture.open("unrelated");
+    assert_eq!(
+        fixture.store.lock().pending_deletions(),
+        std::slice::from_ref(&old)
+    );
+    drop(gate);
+    let SqlBucketOperationValue::Opened(new) = receive(&reopened).result.unwrap() else {
+        panic!("expected replacement")
+    };
+    assert_ne!(new.bucket_id(), old.bucket_id());
+    receive(&delete).result.unwrap();
+    assert!(!fixture.store.service.bucket_identity_is_live(&new));
+    assert_eq!(fixture.store.lock().keys(OWNER), ["unrelated"]);
+}
+
+#[test]
+fn shutdown_drains_bucket_sql_and_its_cleanup_before_indexed_db_retires() {
+    let fixture = Fixture::new();
+    let identity = fixture.open("shutdown");
+    let client = fixture.seed(identity.indexed_db_storage_key().as_bytes());
+    let sql = fixture.store.database.borrow_for_test().unwrap();
+    let reply = fixture.dispatch(SqlBucketOperation::Delete {
+        storage_key: OWNER.into(),
+        name: "shutdown".into(),
+    });
+    let store = fixture.store.clone();
+    let (done, drained) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        done.send(store.drain_before_indexed_db_shutdown()).unwrap();
+    });
+    assert!(matches!(
+        drained.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    drop(sql);
+    receive(&drained).unwrap();
+    worker.join().unwrap();
+    receive(&reply).result.unwrap();
+    assert!(client.is_retired());
+    assert!(fixture.store.lock().pending_deletions().is_empty());
 }
 
 #[test]
