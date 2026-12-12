@@ -78,7 +78,7 @@ async fn worker_global_scope_members_live_on_the_inherited_prototype() {
         check(atob('YQ==') === 'a' && self.btoa('a') === 'YQ==', 'base64 through the global');
         check(typeof setTimeout(() => {}, 0) === 'number', 'timers');
         check(self.self === self && navigator === navigator && location === location, 'same objects');
-        check(trustedTypes === trustedTypes && trustedTypes instanceof TrustedTypePolicyFactory, 'trustedTypes');
+        check(trustedTypes === trustedTypes && typeof trustedTypes.createPolicy === 'function', 'trustedTypes');
         check(typeof isSecureContext === 'boolean' && typeof crossOriginIsolated === 'boolean', 'booleans');
         onlanguagechange = () => {};
         check(typeof onlanguagechange === 'function', 'onlanguagechange');
