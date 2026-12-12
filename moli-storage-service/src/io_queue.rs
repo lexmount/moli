@@ -153,9 +153,21 @@ impl StorageIoQueue {
         Operation: FnOnce() -> T + Send + 'static,
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
+        self.dispatch_prepared_or_complete(|| operation, completion);
+    }
+
+    pub(super) fn dispatch_prepared_or_complete<T, Operation, Completion>(
+        &self,
+        prepare: impl FnOnce() -> Operation,
+        completion: Completion,
+    ) where
+        T: Send + 'static,
+        Operation: FnOnce() -> T + Send + 'static,
+        Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
+    {
         let completion = Arc::new(Mutex::new(Some(completion)));
         let enqueued = completion.clone();
-        if let Err(error) = self.dispatch(operation, move |result| {
+        if let Err(error) = self.dispatch_prepared(prepare, move |result| {
             let complete = enqueued.lock().take().expect("storage completion");
             complete(result);
         }) {
