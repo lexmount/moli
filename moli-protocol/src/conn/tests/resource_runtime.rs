@@ -477,6 +477,7 @@ fn browser_context_quota_usage_excludes_web_storage() {
     }
 
     let usage = browser_context
+        .storage_partition_handles()
         .storage_usage_for_origin(&origin)
         .expect("storage usage should be readable");
 

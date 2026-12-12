@@ -213,6 +213,51 @@ impl BrowserContextStoragePartitionIdentity {
 }
 
 impl BrowserContextStoragePartitionHandles {
+    pub(crate) fn storage_usage_for_origin(
+        &self,
+        serialized_origin: &str,
+    ) -> Result<BrowserContextOriginStorageUsage, String> {
+        // CDP queries the origin's first-party StorageKey, as Chromium does.
+        let url = url::Url::parse(serialized_origin).map_err(|error| error.to_string())?;
+        let storage_key = moli_storage_key::MoliStorageKey::first_party_from_url(&url, None)
+            .serialized_storage_key();
+        // Web Storage has its own per-area limit and is not a QuotaManager client.
+        let mut indexed_db_usage = moli_core::storage::indexed_db_origin_usage_bytes(
+            &self.indexed_db_manager,
+            &storage_key,
+        )?;
+        let store = &self.storage_bucket_store;
+        let (bucket_identities, cache_storage_usage) = store
+            .usage_for_origin(&storage_key)
+            .map_err(|error| error.to_string())?;
+        let storage_service = store.storage_service();
+        // OPFS can use the implicit default bucket before any CacheStorage or
+        // named-bucket metadata exists. Do not make its usage depend on that registry.
+        let locator = moli_core::storage::StorageBucketLocator::default_bucket(storage_key);
+        let mut file_system_usage = storage_service
+            .opfs_usage(&locator)
+            .map_err(|error| format!("FailedToReadStorageBucketOpfsUsage: {error}"))?;
+        for identity in bucket_identities {
+            let bucket_indexed_db_usage = moli_core::storage::indexed_db_origin_usage_bytes(
+                &self.indexed_db_manager,
+                &identity.indexed_db_storage_key(),
+            )?;
+            let opfs_usage = storage_service
+                .opfs_usage(&identity.locator())
+                .map_err(|error| format!("FailedToReadStorageBucketOpfsUsage: {error}"))?;
+            indexed_db_usage = indexed_db_usage.saturating_add(bucket_indexed_db_usage);
+            file_system_usage = file_system_usage.saturating_add(opfs_usage);
+        }
+        Ok(BrowserContextOriginStorageUsage {
+            indexed_db_usage,
+            cache_storage_usage,
+            file_system_usage,
+            total_usage: indexed_db_usage
+                .saturating_add(cache_storage_usage)
+                .saturating_add(file_system_usage),
+        })
+    }
+
     pub(crate) fn configure_http_cache(&self, fetch: &mut moli_fetch::FetchConfig) {
         self.owner.configure_http_cache(fetch);
     }
@@ -697,51 +742,6 @@ impl BrowserContext {
         self.storage_quota_overrides.remove(origin);
     }
 
-    pub(crate) fn storage_usage_for_origin(
-        &self,
-        serialized_origin: &str,
-    ) -> Result<BrowserContextOriginStorageUsage, String> {
-        // CDP queries the origin's first-party StorageKey, as Chromium does.
-        let url = url::Url::parse(serialized_origin).map_err(|error| error.to_string())?;
-        let storage_key = moli_storage_key::MoliStorageKey::first_party_from_url(&url, None)
-            .serialized_storage_key();
-        // Web Storage has its own per-area limit and is not a QuotaManager client.
-        let mut indexed_db_usage = moli_core::storage::indexed_db_origin_usage_bytes(
-            self.storage_partition.indexed_db_manager(),
-            &storage_key,
-        )?;
-        let store = self.storage_partition.storage_bucket_store();
-        let (bucket_identities, cache_storage_usage) = store
-            .usage_for_origin(&storage_key)
-            .map_err(|error| error.to_string())?;
-        let storage_service = store.storage_service();
-        // OPFS can use the implicit default bucket before any CacheStorage or
-        // named-bucket metadata exists. Do not make its usage depend on that registry.
-        let locator = moli_core::storage::StorageBucketLocator::default_bucket(storage_key);
-        let mut file_system_usage = storage_service
-            .opfs_usage(&locator)
-            .map_err(|error| format!("FailedToReadStorageBucketOpfsUsage: {error}"))?;
-        for identity in bucket_identities {
-            let bucket_indexed_db_usage = moli_core::storage::indexed_db_origin_usage_bytes(
-                self.storage_partition.indexed_db_manager(),
-                &identity.indexed_db_storage_key(),
-            )?;
-            let opfs_usage = storage_service
-                .opfs_usage(&identity.locator())
-                .map_err(|error| format!("FailedToReadStorageBucketOpfsUsage: {error}"))?;
-            indexed_db_usage = indexed_db_usage.saturating_add(bucket_indexed_db_usage);
-            file_system_usage = file_system_usage.saturating_add(opfs_usage);
-        }
-        Ok(BrowserContextOriginStorageUsage {
-            indexed_db_usage,
-            cache_storage_usage,
-            file_system_usage,
-            total_usage: indexed_db_usage
-                .saturating_add(cache_storage_usage)
-                .saturating_add(file_system_usage),
-        })
-    }
-
     fn complete_storage_bucket_deletions(
         &self,
         cleanups: Vec<StorageBucketIdentity>,
@@ -780,7 +780,7 @@ impl BrowserContext {
         self.renderer_runtime_owner.take()
     }
 
-    pub(crate) fn retain_storage_for_teardown(&self) -> BrowserContextStoragePartitionHandles {
+    pub(crate) fn storage_partition_handles(&self) -> BrowserContextStoragePartitionHandles {
         self.storage_partition.handles.clone()
     }
 
