@@ -2578,10 +2578,6 @@ longtask-timing/shared-renderer/longtask-in-new-window.html
 magnetometer/Magnetometer-supported-by-permissions-policy.html
 mediacapture-insertable-streams/legacy/MediaStreamTrackGenerator-in-service-worker.https.html
 navigation-api/navigate-event/dangling-navigate-event-after-bfcache-restore.html
-navigation-api/navigate-event/defer/tentative/defer-with-multiple-handlers-and-single-reject.html
-navigation-api/navigate-event/defer/tentative/defer-with-multiple-handlers.html
-navigation-api/navigate-event/defer/tentative/defer-with-single-handler-reject.html
-navigation-api/navigate-event/defer/tentative/defer-with-single-handler.html
 navigation-api/navigate-event/defer/tentative/restore-after-bfcache.html
 navigation-api/navigate-event/intercept-detach-multiple.html
 navigation-api/navigate-event/navigate-history-back-bfcache.html

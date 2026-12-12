@@ -686,6 +686,7 @@ impl PageScriptHost {
             active_runtime_command_cause: None,
             active_inspector_dispatch: false,
             pending_top_level_navigation: None,
+            deferred_page_swaps: HashMap::new(),
             #[cfg(test)]
             recorded_top_level_history_traversal: None,
             top_level_navigation_history: Default::default(),

@@ -115,8 +115,6 @@ import-maps/data-driven/resolving.html?url-specifiers.json
 infrastructure/assumptions/allowed-to-play.html
 infrastructure/expected-fail/timeout.html
 navigation-api/navigate-event/defer/tentative/defer-back.html
-navigation-api/navigate-event/defer/tentative/defer-restore-callback-abort.html
-navigation-api/navigate-event/defer/tentative/defer-same-document.html
 navigation-api/navigate-event/intercept-cross-origin.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document-before-navigate-event.html
 navigation-api/ordering-and-transition/anchor-download-intercept-reject.html?currententrychange

@@ -419,7 +419,11 @@ fn abort_tracked_cross_document_navigation<'s>(
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
         .unwrap_or_default();
-    if next_href.is_some_and(|next_href| next_href == href) {
+    let signal = get_private_value(scope, data, CROSS_DOCUMENT_PENDING_SIGNAL_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+    if next_href.is_some_and(|next_href| next_href == href)
+        && !super::navigation_page_swap::has_controller(scope, signal)
+    {
         return false;
     }
     set_private_value(
@@ -437,12 +441,14 @@ fn abort_tracked_cross_document_navigation<'s>(
         );
     }
     let error = navigation_dom_exception(scope, "Navigation was canceled", "AbortError");
-    if let Some(signal) = get_private_value(scope, data, CROSS_DOCUMENT_PENDING_SIGNAL_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        crate::native_bridge::abort::abort_signal(scope, signal, error);
-    }
-    finish_navigation_error_events(scope, navigation, error, &href);
+    super::navigation_page_swap::abort_navigation(
+        scope,
+        navigation,
+        signal,
+        error,
+        &href,
+        cancel_load,
+    );
     let receiver = v8::undefined(scope).into();
     if let Some(reject) =
         get_private_value(scope, data, CROSS_DOCUMENT_PENDING_COMMITTED_REJECT_SLOT)

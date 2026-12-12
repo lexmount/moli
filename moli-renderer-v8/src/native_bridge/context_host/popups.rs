@@ -3343,6 +3343,14 @@ impl PageScriptHost {
         if pending.target != target || !self.lightweight_popup_navigation_attempt_is_current(task) {
             return PopupDocumentLoadApplication::NotApplied;
         }
+        if let Some(swap) =
+            self.deferred_page_swap(OwnerDispatchScope::LightweightPopup(task.popup_id()))
+        {
+            swap.commit = Some(super::page_swap::DeferredCommit::Popup(Box::new(
+                completion,
+            )));
+            return PopupDocumentLoadApplication::NotApplied;
+        }
         let pending = self
             .pending_lightweight_popup_document_loads
             .remove(&target.load_id())

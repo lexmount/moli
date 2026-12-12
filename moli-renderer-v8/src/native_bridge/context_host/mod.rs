@@ -195,6 +195,7 @@ mod long_tasks;
 mod navigation;
 mod navigation_permissions;
 mod navigator_overrides;
+mod page_swap;
 mod permissions;
 mod pointer_capture;
 #[cfg(feature = "devtools")]
@@ -1369,6 +1370,7 @@ pub(crate) struct PageScriptHost {
     /// accessors are invalid, so callbacks use this scope to avoid probing them.
     active_inspector_dispatch: bool,
     pending_top_level_navigation: Option<PendingTopLevelNavigation>,
+    deferred_page_swaps: HashMap<WindowExecutionContextOwner, page_swap::DeferredPageSwap>,
     /// Capture the browser-owner action without replacing a pending Location.
     #[cfg(test)]
     recorded_top_level_history_traversal:

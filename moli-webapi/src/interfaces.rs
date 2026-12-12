@@ -475,6 +475,7 @@ interfaces! {
     Navigation: EventTarget;
     NavigationActivation;
     NavigationCurrentEntryChangeEvent: Event;
+    NavigationDeferPageSwapController;
     NavigationDestination;
     NavigationHistoryEntry: EventTarget;
     NavigationPrecommitController;

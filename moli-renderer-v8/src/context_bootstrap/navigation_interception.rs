@@ -19,9 +19,7 @@ use super::navigation_events::{
     dispatch_navigation_currententrychange,
     dispatch_navigation_navigate_event_with_form_data_and_outcome, finish_navigation_precommit,
 };
-use super::navigation_lifecycle::{
-    finish_navigation_error_events, settle_navigation_transition_finished_local,
-};
+use super::navigation_lifecycle::settle_navigation_transition_finished_local;
 use super::navigation_result::{
     cancel_active_cross_document_navigation, cancel_pending_same_document_navigation_finishes,
     cancel_pending_same_document_navigation_finishes_including_reentrant, navigation_dom_exception,
@@ -221,10 +219,14 @@ fn finish_cross_document_navigation_error<'s>(
     let committed_resolver = transition_resolver
         .filter(|resolver| navigation_transition_matches_resolver(scope, navigation, *resolver))
         .and_then(|_| take_navigation_transition_committed_resolver(scope, navigation));
-    if let Some(signal) = outcome.signal {
-        crate::native_bridge::abort::abort_signal(scope, signal, error);
-    }
-    finish_navigation_error_events(scope, navigation, error, href);
+    super::navigation_page_swap::abort_navigation(
+        scope,
+        navigation,
+        outcome.signal,
+        error,
+        href,
+        true,
+    );
     if let Some(resolver) = committed_resolver {
         let _ = resolver.reject(scope, error);
     }

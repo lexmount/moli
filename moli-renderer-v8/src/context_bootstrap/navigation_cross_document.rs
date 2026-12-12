@@ -80,14 +80,13 @@ pub(super) fn handle_navigation_navigate_cross_document<'s>(
                 "AbortError",
             );
             if let Some((navigation, signal)) = navigation_signal {
-                if let Some(signal) = signal {
-                    crate::native_bridge::abort::abort_signal(scope, signal, error);
-                }
-                super::navigation_lifecycle::finish_navigation_error_events(
+                super::navigation_page_swap::abort_navigation(
                     scope,
                     navigation,
+                    signal,
                     error,
                     current_href.as_deref().unwrap_or("about:blank"),
+                    true,
                 );
             }
             return super::navigation_result::navigation_rejected_value_result(scope, error).into();

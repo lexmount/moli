@@ -1,5 +1,6 @@
 use moli_webapi::navigation_values::options::{
-    NavigationFocusReset, NavigationInterceptOptionsMembers, NavigationScrollBehavior,
+    NavigationDeferPageSwapOptionsMembers, NavigationFocusReset, NavigationInterceptOptionsMembers,
+    NavigationScrollBehavior,
 };
 
 use super::*;
@@ -9,8 +10,9 @@ use crate::context_bootstrap::navigation_activation::{
     NAVIGATE_EVENT_PRECOMMIT_TRANSITION_RESOLVER_SLOT, install_navigation_transition,
 };
 use crate::context_bootstrap::navigation_events::{
-    NAVIGATE_EVENT_PRECOMMIT_CONTROLLER_SLOT, navigation_destination_url_value,
-    navigation_scroll_event_is_active, set_navigation_destination_url,
+    NAVIGATE_EVENT_PRECOMMIT_CONTROLLER_SLOT, navigation_destination_same_document_value,
+    navigation_destination_url_value, navigation_scroll_event_is_active,
+    set_navigation_destination_url,
 };
 use crate::context_bootstrap::navigation_handler_callbacks::{
     NAVIGATE_EVENT_ADDED_HANDLERS_SLOT, NAVIGATE_EVENT_DEFERRED_HANDLERS_SLOT,
@@ -593,17 +595,50 @@ fn navigate_event_defer_page_swap_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok(event) = v8::Local::<v8::Object>::try_from(args.data()) else {
+    let Ok(view) = v8::Local::<v8::Object>::try_from(args.data()) else {
         navigate_event_throw_synthetic_security_error(scope);
         return;
     };
+    let options = match webidl::parse_dictionary::<NavigationDeferPageSwapOptionsMembers>(
+        scope,
+        args.get(0),
+        webidl::Context::argument("NavigateEvent.deferPageSwap", 1),
+    ) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            throw_type_error(scope, "NavigateEvent.deferPageSwap requires a handler");
+            return;
+        }
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    let event = crate::context_bootstrap::event_backing(scope, view);
     if !navigate_event_can_use_navigation_api(scope, event) {
         navigate_event_throw_synthetic_security_error(scope);
         return;
     }
-    if !navigate_event_can_intercept_now(scope, event) {
+    let destination = crate::context_bootstrap::event_private_value(
+        scope,
+        event,
+        NAVIGATE_EVENT_PRECOMMIT_TRANSITION_DESTINATION_SLOT,
+    )
+    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+    if !navigate_event_can_intercept_now(scope, event)
+        || destination.is_none_or(|destination| {
+            navigation_destination_same_document_value(scope, destination)
+        })
+    {
         navigate_event_throw_invalid_state(scope);
+        return;
     }
+    let _residence = push_navigation_handler(
+        scope,
+        view,
+        crate::context_bootstrap::navigation_page_swap::HANDLERS_SLOT,
+        options.handler,
+    );
 }
 
 fn navigate_event_scroll_callback<'s>(

@@ -8817,6 +8817,12 @@ navigation-api/navigate-event/defaultPrevented-navigation-preempted.html
 navigation-api/navigate-event/defaultPrevented-window-stop-after-dispatch.html
 navigation-api/navigate-event/defer/tentative/defer-after-dispatch.html
 navigation-api/navigate-event/defer/tentative/defer-cross-origin.html
+navigation-api/navigate-event/defer/tentative/defer-restore-callback-abort.html
+navigation-api/navigate-event/defer/tentative/defer-same-document.html
+navigation-api/navigate-event/defer/tentative/defer-with-multiple-handlers-and-single-reject.html
+navigation-api/navigate-event/defer/tentative/defer-with-multiple-handlers.html
+navigation-api/navigate-event/defer/tentative/defer-with-single-handler-reject.html
+navigation-api/navigate-event/defer/tentative/defer-with-single-handler.html
 navigation-api/navigate-event/document-open-after-replaceState.html
 navigation-api/navigate-event/event-constructor.html
 navigation-api/navigate-event/intercept-after-dispatch.html

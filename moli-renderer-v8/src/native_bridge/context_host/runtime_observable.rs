@@ -556,6 +556,7 @@ impl PageScriptHost {
         &mut self,
         owner: WindowExecutionContextOwner,
     ) -> bool {
+        self.cancel_deferred_page_swap(owner);
         self.web_storage_areas.remove(&owner);
         self.retire_font_face_loads_for_execution_context_owner(owner);
         self.retire_media_query_owner(owner);
