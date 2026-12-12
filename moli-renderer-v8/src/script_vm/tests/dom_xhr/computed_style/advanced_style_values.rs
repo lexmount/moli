@@ -67,6 +67,30 @@ fn sibling_count_computed_styles_stay_local_to_their_parent() {
 }
 
 #[test]
+fn text_size_adjust_computes_before_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-size-adjust-computed.test/",
+        r#"<!doctype html>
+        <style>#target { text-size-adjust: calc(10% * sibling-index()); }</style>
+        <section><aside></aside><div id="target"><span id="child"></span></div></section>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+              const target = document.getElementById('target');
+              const child = document.getElementById('child');
+              const read = () => [getComputedStyle(target).textSizeAdjust, getComputedStyle(child).textSizeAdjust];
+              const initial = read();
+              target.before(document.createElement('aside'));
+              return JSON.stringify([initial, read()]);
+            })()"#,
+        )
+        .expect("text-size-adjust computed styles should be readable");
+
+    assert_eq!(result, r#"[["20%","20%"],["30%","30%"]]"#);
+}
+
+#[test]
 fn computed_style_blockifies_legacy_webkit_box_items_until_clamped() {
     let mut vm = new_parsed_test_vm(
         "https://webkit-box-blockification.test/",
