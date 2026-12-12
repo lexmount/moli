@@ -3104,6 +3104,10 @@ async fn servo_match_media_feature_states_follow_default_browser_like_assumption
     assert!(page.serialize_html_async().await.unwrap().contains(
         "data-display-mode-picture-in-picture-media=\"(display-mode: picture-in-picture)\""
     ));
+    let html = page.serialize_html_async().await?;
+    assert!(html.contains("data-display-mode-not-picture-in-picture=\"true\""));
+    assert!(html.contains("data-display-mode-not-application=\"true\""));
+    assert!(html.contains("data-display-mode-not-unknown=\"false\""));
     assert!(
         page.serialize_html_async()
             .await
