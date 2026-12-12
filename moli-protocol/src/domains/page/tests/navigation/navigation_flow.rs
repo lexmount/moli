@@ -717,6 +717,8 @@ async fn renderer_location_reload_keeps_browser_navigation_headers() {
         take_response_by_id(&mut ctx, 20_111)["result"]["result"]["value"],
         json!("reload requested")
     );
+    // The test scheduler must drive the reload before the server can observe it.
+    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
     let headers = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
         .await
         .expect("renderer reload should reach the server")
@@ -747,7 +749,6 @@ async fn renderer_location_reload_keeps_browser_navigation_headers() {
     assert!(value("sec-ch-ua-mobile").is_some());
     assert!(value("sec-ch-ua-platform").is_some());
 
-    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
     let messages = ctx.take_all();
     let request = messages
         .iter()
