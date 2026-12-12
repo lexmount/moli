@@ -149,18 +149,16 @@ pub(in crate::native_bridge) fn node_adopt_node_callback<'a>(
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let live_document = if detached_document_receiver_kind(scope, &args).is_some() {
-        None
-    } else {
-        let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args(scope, &args) else {
+    let receiver = args.this();
+    let Some((runtime_ptr, handle)) =
+        super::super::document_receiver_runtime_and_handle(scope, receiver)
+    else {
+        if detached_document_receiver_kind(scope, &args).is_some() {
+            detached_adopt_node_method_callback(scope, args, rv);
+        } else {
             rv.set_null();
-            return;
-        };
-        if !node_is_document(unsafe { &*runtime_ptr }, handle) {
-            rv.set_null();
-            return;
         }
-        Some((runtime_ptr, handle))
+        return;
     };
     if let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0))
         && let Some(attr) = AttrReference::from_object(scope, source)
@@ -169,10 +167,6 @@ pub(in crate::native_bridge) fn node_adopt_node_callback<'a>(
         rv.set(source.into());
         return;
     }
-    let Some((runtime_ptr, handle)) = live_document else {
-        detached_adopt_node_method_callback(scope, args, rv);
-        return;
-    };
     let Some(node) = node_arg_handle(scope, runtime_ptr, args.get(0)) else {
         if let Ok(node) = v8::Local::<v8::Object>::try_from(args.get(0)) {
             if object_is_shadow_root(scope, node) {

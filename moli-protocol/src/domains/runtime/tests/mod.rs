@@ -220,6 +220,7 @@ mod navigation;
 mod objects;
 mod service_worker;
 mod shared_worker;
+mod windowless_adoption;
 
 mod worker_emulation;
 mod worker_loading_attachment;
