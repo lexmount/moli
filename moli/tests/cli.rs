@@ -132,6 +132,8 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
                 http_proxy: Some("http://proxy.internal:8080".to_owned()),
                 http_no_proxy: None,
                 http_host_resolve: Vec::new(),
+                doh_url: None,
+                ech: None,
                 proxy_bearer_token: Some("secret".to_owned()),
                 http_max_concurrent: NonZeroU32::new(256),
                 http_max_host_open: NonZeroU32::new(256),

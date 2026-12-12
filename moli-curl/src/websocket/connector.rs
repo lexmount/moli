@@ -4,8 +4,8 @@ use super::{
     CurlWebSocketConnection, CurlWebSocketRequest, SESSION_CAPACITY, connection::SessionIo,
 };
 use crate::{
-    CurlTransferId, HostResolveConfig, HostResolveOverrides, NetworkAddressPolicy, ProxyRoute,
-    SelectedProxy, runtime::identity::next_transfer_id,
+    CurlTransferId, DnsOverHttps, HostResolveConfig, HostResolveOverrides, NetworkAddressPolicy,
+    ProxyRoute, SelectedProxy, runtime::identity::next_transfer_id,
 };
 use anyhow::{Context, Result, bail};
 use curl::multi::MultiWaker;
@@ -29,6 +29,7 @@ pub struct CurlWebSocketConnector {
     inner: Arc<ConnectorInner>,
     network_address_policy: NetworkAddressPolicy,
     host_resolve: Option<HostResolveConfig>,
+    doh: Option<DnsOverHttps>,
 }
 
 #[derive(Debug)]
@@ -66,6 +67,7 @@ impl CurlWebSocketConnector {
             }),
             network_address_policy: NetworkAddressPolicy::default(),
             host_resolve: None,
+            doh: None,
         }
     }
 
@@ -80,6 +82,11 @@ impl CurlWebSocketConnector {
     /// Supplies a browser's parsed defaults for requests with no explicit overrides.
     pub fn with_host_resolve_config(mut self, host_resolve: HostResolveConfig) -> Self {
         self.host_resolve = Some(host_resolve);
+        self
+    }
+
+    pub fn with_dns_over_https(mut self, doh: Option<DnsOverHttps>) -> Self {
+        self.doh = doh;
         self
     }
 
@@ -109,10 +116,11 @@ impl CurlWebSocketConnector {
                 parsed = HostResolveOverrides::parse_for_request(resolve_entries)?;
                 &parsed
             };
-            let resolution = route.resolve_connection(
+            let resolution = route.resolve_connection_with_doh(
                 &url,
                 host_resolve,
                 self.network_address_policy.clone(),
+                self.doh.as_ref(),
             )?;
             // Give curl the same host spelling used to derive the resolve key.
             request.url = url.into();

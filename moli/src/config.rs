@@ -216,6 +216,15 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
         .browser
         .fetch_mut()
         .set_http_host_resolve(common.http_host_resolve.clone())?;
+    if let Some(url) = &common.doh_url {
+        config
+            .browser
+            .fetch_mut()
+            .set_dns_over_https(Some(moli_fetch::DnsOverHttps::new(
+                url.clone(),
+                common.ech,
+            )?));
+    }
     config.browser.fetch_mut().set_connection_limits(
         common.http_max_concurrent,
         common.http_max_host_open,
@@ -479,6 +488,57 @@ mod tests {
             assert_eq!(config.browser.debugger_enabled(), expected);
             let runtime = moli_core::runtime::NavigationRuntimeConfig::from(&config.browser);
             assert_eq!(runtime.debugger_enabled(), expected);
+        }
+    }
+
+    #[test]
+    fn doh_and_ech_reach_the_fetch_configuration() {
+        let cli = Cli::parse_from([
+            "moli",
+            "fetch",
+            "--doh-url",
+            "https://resolver.test/dns-query?token=redacted",
+            "--ech",
+            "false",
+            "https://origin.test/",
+        ]);
+        let config = AppConfig::from_cli(&cli).unwrap();
+        let doh = config.browser.fetch().dns_over_https().unwrap();
+        assert_eq!(
+            doh.url().as_str(),
+            "https://resolver.test/dns-query?token=redacted"
+        );
+        assert_eq!(doh.ech(), moli_fetch::EchMode::Disabled);
+        assert!(!format!("{doh:?}").contains("redacted"));
+
+        for value in [
+            "http://resolver.test/",
+            "https://user@resolver.test/",
+            "https://resolver.test/#frag",
+        ] {
+            let cli =
+                Cli::parse_from(["moli", "fetch", "--doh-url", value, "https://origin.test/"]);
+            assert!(AppConfig::from_cli(&cli).is_err());
+        }
+        for options in [
+            vec!["--ech", "hard"],
+            vec!["--doh-url", "https://resolver.test", "--ech", "invalid"],
+            vec![
+                "--doh-url",
+                "https://resolver.test",
+                "--block-private-networks",
+            ],
+            vec![
+                "--doh-url",
+                "https://resolver.test",
+                "--block-cidrs",
+                "127.0.0.0/8",
+            ],
+        ] {
+            let args = ["moli", "fetch", "https://origin.test/"]
+                .into_iter()
+                .chain(options);
+            assert!(Cli::try_parse_from(args).is_err());
         }
     }
 

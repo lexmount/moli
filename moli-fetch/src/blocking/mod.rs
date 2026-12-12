@@ -648,16 +648,12 @@ pub(crate) fn configure_easy<H: Handler>(
     // from re-evaluating environment `no_proxy` after that security decision.
     easy.noproxy("")
         .context("failed to disable curl HTTP no_proxy evaluation")?;
-    // Only the entry for the endpoint this transfer dials is installed.
-    // libcurl loads every entry into its DNS cache when a transfer starts.
-    if let Some(entry) = &connection.endpoint.resolve_entry {
-        let mut resolve = List::new();
-        resolve
-            .append(entry)
-            .with_context(|| anyhow!("failed to build curl host resolve entry `{entry}`"))?;
-        easy.resolve(resolve)
-            .context("failed to configure curl host resolve overrides")?;
-    }
+    connection.endpoint.dns_resolution.configure(
+        easy,
+        request_url,
+        config.tls_config(),
+        &connection.endpoint.resolve_entry,
+    )?;
 
     let mut headers = List::new();
     let mut outgoing_headers =

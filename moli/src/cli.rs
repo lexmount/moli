@@ -604,6 +604,16 @@ pub struct CommonArgs {
     #[arg(long = "http-host-resolve", value_name = "HOST:PORT:ADDR")]
     pub http_host_resolve: Vec<String>,
 
+    /// Resolve direct HTTP(S) and WebSocket hostnames over HTTPS. The resolver
+    /// itself uses system DNS unless pinned with --http-host-resolve.
+    #[arg(long, value_name = "HTTPS_URL", conflicts_with_all = ["block_private_networks", "block_cidrs"])]
+    pub doh_url: Option<url::Url>,
+
+    /// Use TLS Encrypted Client Hello with --doh-url. Defaults to true on Unix
+    /// and false on Windows. Use hard to require ECH on direct TLS connections.
+    #[arg(long, value_name = "false|true|hard", requires = "doh_url")]
+    pub ech: Option<moli_fetch::EchMode>,
+
     #[arg(long)]
     pub proxy_bearer_token: Option<String>,
 
