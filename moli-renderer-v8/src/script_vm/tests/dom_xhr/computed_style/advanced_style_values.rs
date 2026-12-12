@@ -1880,6 +1880,78 @@ fn computed_custom_functions_validate_required_arguments_and_result_types() {
 }
 
 #[test]
+fn computed_custom_functions_resolve_typed_attributes_in_each_scope() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-attributes.test/",
+        r#"<!doctype html>
+        <style>
+          @function --read(--size) returns <length> {
+            result: attr(data-size type(<length>), 13px);
+          }
+          @function --local() returns <length> {
+            --size: calc(3px + 4px);
+            result: attr(data-size type(*), 13px);
+          }
+          @function --echo(--length <length>) { result: var(--length); }
+          #target {
+            --size: 4px;
+            --argument: --echo(attr(data-size type(<length>), 13px));
+            --local: --local();
+            outline-offset: --read(9px);
+          }
+        </style>
+        <div id="target" data-size="var(--size)"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+  const target = document.getElementById('target');
+  const read = () => {
+    const style = getComputedStyle(target);
+    return [style.getPropertyValue('--argument'), style.getPropertyValue('--local'),
+            style.outlineOffset].join(' ');
+  };
+  const initial = read();
+  target.setAttribute('data-size', '15px');
+  const changed = read();
+  target.removeAttribute('data-size');
+  return [initial, changed, read()].join('|');
+})()"#,
+        )
+        .expect("typed attributes should resolve with caller, local and parameter bindings");
+    assert_eq!(result, "4px 7px 9px|15px 15px 15px|13px 13px 13px");
+}
+
+#[test]
+fn computed_custom_functions_detect_calls_inside_typed_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-attribute-cycles.test/",
+        r#"<!doctype html>
+        <style>
+          @function --read() { result: attr(data-call type(*)); }
+          @function --outer() { --inner: --read(); result: var(--inner); }
+          @function --value() { result: resolved; }
+          #target { --call: --outer(); --result: var(--call, fallback); }
+        </style>
+        <div id="target" data-call="--outer()"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+  const target = document.getElementById('target');
+  const read = () => getComputedStyle(target).getPropertyValue('--result');
+  const cyclic = read();
+  target.setAttribute('data-call', '--value()');
+  return [cyclic, read()].join('|');
+})()"#,
+        )
+        .expect(
+            "custom function references in typed attributes should participate in cycle detection",
+        );
+    assert_eq!(result, "fallback|resolved");
+}
+
+#[test]
 fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-arguments.test/",
