@@ -36,8 +36,8 @@ const SERVICE_WORKER_PERIODIC_SYNC_MANAGER_SCOPE_SLOT: &str =
 const SERVICE_WORKER_PUSH_MANAGER_SCOPE_SLOT: &str = "__moliServiceWorkerPushManagerScope";
 const SERVICE_WORKER_PUSH_SUBSCRIPTION_SCOPE_SLOT: &str =
     "__moliServiceWorkerPushSubscriptionScope";
-const SERVICE_WORKER_NAVIGATION_PRELOAD_MANAGER_SCOPE_SLOT: &str =
-    "__moliServiceWorkerNavigationPreloadManagerScope";
+const SERVICE_WORKER_NAVIGATION_PRELOAD_MANAGER_ID_SLOT: &str =
+    "__moliServiceWorkerNavigationPreloadManagerId";
 const SERVICE_WORKER_WORKER_VERSION_ID_SLOT: &str = "__moliServiceWorkerVersionId";
 const SERVICE_WORKER_CONTAINER_ONMESSAGE_SLOT: &str = "__moliServiceWorkerContainerOnmessage";
 const SERVICE_WORKER_CONTAINER_ONMESSAGEERROR_SLOT: &str =
@@ -1419,13 +1419,13 @@ fn service_worker_navigation_preload_manager_set_enabled<'s>(
     let promise = resolver.get_promise(scope);
     rv.set(promise.into());
 
-    let Some(scope_url) =
-        service_worker_navigation_preload_manager_scope_from_this(scope, args.this())
+    let Some(registration_id) =
+        service_worker_navigation_preload_manager_id_from_this(scope, args.this())
     else {
         reject_service_worker_promise_with_type_error(
             scope,
             resolver,
-            "Failed to execute navigation preload operation: registration scope is unavailable.",
+            "Failed to execute navigation preload operation: registration is unavailable.",
         );
         return;
     };
@@ -1438,7 +1438,7 @@ fn service_worker_navigation_preload_manager_set_enabled<'s>(
         return;
     };
     let host = unsafe { &*host_ptr };
-    match host.set_service_worker_navigation_preload_enabled(&scope_url, enabled) {
+    match host.set_service_worker_navigation_preload_enabled(registration_id, enabled) {
         Ok(()) => {
             let _ = resolver.resolve(scope, v8::undefined(scope).into());
         }
@@ -1472,13 +1472,13 @@ fn service_worker_navigation_preload_manager_set_header_value_callback<'s>(
         );
         return;
     }
-    let Some(scope_url) =
-        service_worker_navigation_preload_manager_scope_from_this(scope, args.this())
+    let Some(registration_id) =
+        service_worker_navigation_preload_manager_id_from_this(scope, args.this())
     else {
         reject_service_worker_promise_with_type_error(
             scope,
             resolver,
-            "Failed to execute 'setHeaderValue' on 'NavigationPreloadManager': registration scope is unavailable.",
+            "Failed to execute 'setHeaderValue' on 'NavigationPreloadManager': registration is unavailable.",
         );
         return;
     };
@@ -1491,7 +1491,7 @@ fn service_worker_navigation_preload_manager_set_header_value_callback<'s>(
         return;
     };
     let host = unsafe { &*host_ptr };
-    match host.set_service_worker_navigation_preload_header_value(&scope_url, header_value) {
+    match host.set_service_worker_navigation_preload_header_value(registration_id, header_value) {
         Ok(()) => {
             let _ = resolver.resolve(scope, v8::undefined(scope).into());
         }
@@ -1510,13 +1510,13 @@ fn service_worker_navigation_preload_manager_get_state_callback<'s>(
     let promise = resolver.get_promise(scope);
     rv.set(promise.into());
 
-    let Some(scope_url) =
-        service_worker_navigation_preload_manager_scope_from_this(scope, args.this())
+    let Some(registration_id) =
+        service_worker_navigation_preload_manager_id_from_this(scope, args.this())
     else {
         reject_service_worker_promise_with_type_error(
             scope,
             resolver,
-            "Failed to execute 'getState' on 'NavigationPreloadManager': registration scope is unavailable.",
+            "Failed to execute 'getState' on 'NavigationPreloadManager': registration is unavailable.",
         );
         return;
     };
@@ -1529,7 +1529,7 @@ fn service_worker_navigation_preload_manager_get_state_callback<'s>(
         return;
     };
     let host = unsafe { &*host_ptr };
-    let Some(state) = host.service_worker_navigation_preload_state(&scope_url) else {
+    let Some(state) = host.service_worker_navigation_preload_state(registration_id) else {
         reject_service_worker_navigation_preload_state_error(
             scope,
             resolver,
@@ -1817,17 +1817,17 @@ fn service_worker_periodic_sync_manager_scope_from_this(
     url::Url::parse(&scope_string).ok()
 }
 
-fn service_worker_navigation_preload_manager_scope_from_this(
-    scope: &mut v8::PinScope<'_, '_>,
-    this: v8::Local<'_, v8::Object>,
-) -> Option<url::Url> {
-    let value = object_own_hidden_value(
+fn service_worker_navigation_preload_manager_id_from_this<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    this: v8::Local<'s, v8::Object>,
+) -> Option<crate::runtime::ServiceWorkerRegistrationId> {
+    let value = get_private_value(
         scope,
         this,
-        SERVICE_WORKER_NAVIGATION_PRELOAD_MANAGER_SCOPE_SLOT,
+        SERVICE_WORKER_NAVIGATION_PRELOAD_MANAGER_ID_SLOT,
     )?;
-    let scope_string = value.to_string(scope)?.to_rust_string_lossy(scope);
-    url::Url::parse(&scope_string).ok()
+    let (id, lossless) = v8::Local::<v8::BigInt>::try_from(value).ok()?.u64_value();
+    lossless.then(|| crate::runtime::ServiceWorkerRegistrationId::from_u64_for_binding(id))
 }
 
 use moli_webapi::worker_options::service_worker::service_worker_navigation_preload_header_value;
@@ -2169,7 +2169,8 @@ fn build_service_worker_registration_object<'s>(
     let sync_manager = build_service_worker_sync_manager(scope, scope_url);
     let periodic_sync_manager = build_service_worker_periodic_sync_manager(scope, scope_url);
     let push_manager = build_service_worker_push_manager(scope, scope_url);
-    let navigation_preload = build_service_worker_navigation_preload_manager(scope, scope_url);
+    let navigation_preload =
+        build_service_worker_navigation_preload_manager(scope, snapshot.registration_id());
     let declaration = ServiceWorkerRegistrationObjectDeclaration::new(
         scope_url.to_owned(),
         sync_manager,
@@ -2275,17 +2276,17 @@ fn build_service_worker_push_manager<'s>(
 
 fn build_service_worker_navigation_preload_manager<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    scope_url: &str,
+    registration_id: crate::runtime::ServiceWorkerRegistrationId,
 ) -> Option<v8::Local<'s, v8::Object>> {
     ensure_service_worker_constructor(scope, "NavigationPreloadManager");
     let declaration = ServiceWorkerNavigationPreloadManagerDeclaration::new();
     let navigation_preload = bind_declared_service_worker_object(scope, &declaration);
-    let scope_value = v8_string(scope, scope_url)?;
-    define_non_enumerable_value_property(
+    let id = v8::BigInt::new_from_u64(scope, registration_id.as_u64());
+    set_private_value(
         scope,
         navigation_preload,
-        SERVICE_WORKER_NAVIGATION_PRELOAD_MANAGER_SCOPE_SLOT,
-        scope_value.into(),
+        SERVICE_WORKER_NAVIGATION_PRELOAD_MANAGER_ID_SLOT,
+        id.into(),
     );
     Some(navigation_preload)
 }
