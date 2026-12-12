@@ -130,27 +130,10 @@ async fn idb_sqlite_bucket_delete_continues_after_the_accepting_page_retires() {
         .bucket_identity(&storage_key(), "retire")
         .unwrap();
     let storage = store.storage_service();
-    // A real earlier bucket operation holds the maintenance sequence before
-    // the target deletion can publish metadata or clean up SQL. OPFS quota
-    // work deliberately uses an independent queue.
-    let gate = store
-        .lock()
-        .open_bucket(&storage_key(), "retirement-gate")
-        .unwrap();
-    let gate_quota = storage.reserve_quota_commit(&gate.locator());
-    let (sender, receiver) = std::sync::mpsc::channel();
-    moli_storage_service::prepare_sql_bucket_maintenance(
-        &store,
-        moli_storage_service::SqlBucketOperation::Delete {
-            storage_key: storage_key(),
-            name: "retirement-gate".into(),
-        },
-    )
-    .unwrap()
-    .dispatch(move |reply| {
-        let _ = sender.send(reply);
-    })
-    .unwrap();
+    // Pause metadata before admission and hold the bucket reservation
+    // through publication. These gates exercise the two phases independently.
+    let quota = storage.reserve_quota_commit(&identity.locator());
+    let registry = store.lock();
     page.eval(r#"
         globalThis.deletionSettled = false;
         navigator.storageBuckets.delete('retire').then(() => deletionSettled = true, () => deletionSettled = true);
@@ -161,25 +144,19 @@ async fn idb_sqlite_bucket_delete_continues_after_the_accepting_page_retires() {
             .unwrap(),
         "false:42"
     );
-    assert!(
-        store
-            .lock()
-            .pending_deletions()
-            .iter()
-            .all(|old| old != &identity),
-        "the target deletion must still be behind the earlier maintenance operation"
-    );
-    assert!(store.storage_service().bucket_identity_is_live(&identity));
+    assert!(registry.pending_deletions().is_empty());
+    assert!(storage.bucket_identity_is_live(&identity));
     drop(page);
-    drop(gate_quota);
-    // The public maintenance receipt covers both deletion jobs, including
-    // the one whose accepting Page and Promise owner have already retired.
-    storage.drain_maintenance().unwrap();
-    receiver
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .unwrap()
-        .result
-        .unwrap();
+    drop(registry);
+    // The page retired before the metadata turn. The durable tombstone and
+    // invalidated handle must precede physical cleanup on the quota owner.
+    assert_eq!(
+        store.lock().pending_deletions(),
+        std::slice::from_ref(&identity)
+    );
+    assert!(!storage.bucket_identity_is_live(&identity));
+    drop(quota);
+    store.drain_before_indexed_db_shutdown().unwrap();
     assert!(store.lock().pending_deletions().is_empty());
     assert_eq!(
         service(&manager)

@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 
 type StorageIoJob = Box<dyn FnOnce() + Send + 'static>;
 
@@ -59,28 +59,12 @@ impl Error for StorageServiceTaskError {}
 #[derive(Clone, Default)]
 pub(crate) struct StorageIoQueue {
     state: Arc<Mutex<StorageIoQueueState>>,
-    idle: Arc<Condvar>,
 }
 
 #[derive(Default)]
 struct StorageIoQueueState {
     sender: Option<mpsc::Sender<StorageIoJob>>,
     worker: Option<thread::ThreadId>,
-    queued: usize,
-    forwarded: usize,
-}
-
-/// Keeps an asynchronous handoff visible to drain, including its completion.
-pub(crate) struct Forwarded(StorageIoQueue);
-
-impl Drop for Forwarded {
-    fn drop(&mut self) {
-        let mut state = self.0.state.lock();
-        state.forwarded -= 1;
-        if state.forwarded == 0 {
-            self.0.idle.notify_all();
-        }
-    }
 }
 
 impl fmt::Debug for StorageIoQueue {
@@ -105,14 +89,9 @@ impl StorageIoQueue {
     /// never on this queue's worker or a V8 event loop.
     pub(crate) fn drain(&self) -> Result<(), StorageServiceDispatchError> {
         let sender = {
-            let mut state = self.state.lock();
+            let state = self.state.lock();
             if state.worker == Some(thread::current().id()) {
                 return Err(StorageServiceDispatchError::ReentrantDrain);
-            }
-            // A cold SQL operation can itself enqueue recovery here. Take the
-            // queue barrier only after that producer has finished.
-            while state.forwarded != 0 {
-                self.idle.wait(&mut state);
             }
             let Some(sender) = &state.sender else {
                 return Ok(());
@@ -167,26 +146,6 @@ impl StorageIoQueue {
         }
     }
 
-    /// Submit directly to another FIFO unless earlier coordination (e.g. a
-    /// bucket deletion) still needs to run. The IO worker never waits for the
-    /// forwarded result.
-    pub(crate) fn forward(
-        &self,
-        submit: impl FnOnce(Forwarded) + Send + 'static,
-    ) -> Result<(), StorageServiceDispatchError> {
-        let mut state = self.state.lock();
-        state.forwarded += 1;
-        let queued = state.queued != 0;
-        drop(state);
-        let ticket = Forwarded(self.clone());
-        if queued {
-            self.dispatch(move || submit(ticket), |_| {})
-        } else {
-            submit(ticket);
-            Ok(())
-        }
-    }
-
     /// Prepare a job and append it to the FIFO in one admission step.
     /// Captured cleanup runs outside the admission lock if enqueueing fails.
     pub(super) fn dispatch_prepared<T, Operation, Completion>(
@@ -200,17 +159,8 @@ impl StorageIoQueue {
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
         let sender = self.sender()?;
-        let mut submission = self.state.lock();
-        let operation = prepare();
-        submission.queued += 1;
-        let state = self.state.clone();
-        let result = sender.send(Box::new(move || {
-            completion(Ok(operation()));
-            state.lock().queued -= 1;
-        }));
-        if result.is_err() {
-            submission.queued -= 1;
-        }
+        let submission = self.state.lock();
+        let result = sender.send(storage_io_job(prepare(), completion));
         // A rejected job can drop captures which submit cleanup to this queue.
         drop(submission);
         result.map_err(|_| StorageServiceDispatchError::QueueClosed)
@@ -240,6 +190,18 @@ impl StorageIoQueue {
         state.sender = Some(sender.clone());
         Ok(sender)
     }
+}
+
+fn storage_io_job<T, Operation, Completion>(
+    operation: Operation,
+    completion: Completion,
+) -> StorageIoJob
+where
+    T: Send + 'static,
+    Operation: FnOnce() -> T + Send + 'static,
+    Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
+{
+    Box::new(move || completion(Ok(operation())))
 }
 
 fn run_storage_io_queue(receiver: mpsc::Receiver<StorageIoJob>) {
