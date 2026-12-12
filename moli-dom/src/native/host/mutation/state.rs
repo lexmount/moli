@@ -532,6 +532,12 @@ impl DomHost {
         did_change
     }
 
+    pub fn set_media_has_playback_position(&mut self, handle: DomHandle, value: bool) -> bool {
+        self.node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+            .is_some_and(|element| element.set_media_has_playback_position(value))
+    }
+
     pub fn set_media_paused(&mut self, handle: DomHandle, paused: bool) -> bool {
         let did_change = {
             let Some(element) = self

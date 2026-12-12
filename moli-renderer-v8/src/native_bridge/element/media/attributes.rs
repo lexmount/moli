@@ -331,6 +331,7 @@ pub(crate) fn queue_media_load_if_source_or_loading_change(
         ))]
         runtime.reset_video_playback(scope, target);
         reset_media_load_state(runtime, target);
+        super::refresh_media_active_text_track_cues(scope, runtime_ptr, target);
     }
     queue_media_load_if_needed(scope, runtime_ptr, target);
 }
@@ -343,6 +344,9 @@ pub(super) fn reset_media_load_state(
     runtime.dom_host_mut().set_media_current_src(handle, "");
     let error_changed = runtime.set_media_error_code(handle, None);
     let paused_changed = runtime.set_media_paused(handle, true);
+    let _ = runtime
+        .dom_host_mut()
+        .set_media_has_playback_position(handle, false);
     let time_changed = runtime.set_media_current_time(handle, 0.0);
     let seeking_changed = runtime.set_media_seeking(handle, false);
     let ready_changed = runtime.set_media_ready_state(handle, 0);

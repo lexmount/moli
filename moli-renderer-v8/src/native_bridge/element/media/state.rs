@@ -403,6 +403,17 @@ pub(crate) fn dispatch_media_seek_completion(
     {
         crate::native_bridge::start_video_if_playing(scope, runtime_ptr, handle);
     }
+    let host = unsafe { &mut *runtime_ptr };
+    if host
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .is_some_and(|element| element.media_ready_state() > 0)
+    {
+        host.dom_host_mut()
+            .set_media_has_playback_position(handle, true);
+        refresh_media_active_text_track_cues(scope, runtime_ptr, handle);
+    }
     dispatch_text_control_event(scope, runtime_ptr, handle, "seeked");
     true
 }

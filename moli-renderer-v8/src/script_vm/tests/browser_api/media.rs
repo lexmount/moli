@@ -4127,3 +4127,62 @@ fn media_source_selection_ignores_namespaced_src_attributes() {
         .unwrap();
     assert_eq!(result, "[0,1,0,1]");
 }
+
+#[tokio::test]
+async fn paused_media_seek_updates_active_cues_at_boundary() {
+    use base64::Engine;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://paused-media-active-cues.test/",
+        &loader,
+    );
+    let video = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
+        "../../../../../moli-video/tests/fixtures/primary-colors.mp4"
+    ));
+    vm.eval(&format!(
+        "globalThis.pausedCueMedia = document.createElement('video'); pausedCueMedia.src = 'data:video/mp4;base64,{video}';"
+    )).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(pausedCueMedia.readyState === 4)",
+        "true",
+        "media should become ready while paused",
+    )
+    .await;
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media=pausedCueMedia;
+  const track=media.addTextTrack('subtitles');
+  track.mode='hidden';
+  track.addCue(new VTTCue(0, 1, 'ending'));
+  const starting = new VTTCue(1, 2, 'starting');
+  track.addCue(starting);
+  const active = globalThis.pausedCueList = track.activeCues;
+  globalThis.pausedCueResult = 'pending';
+  media.addEventListener('seeked', () => {
+    pausedCueResult = [media.paused, active.length, active[0] === starting].join(':');
+  }, {once: true});
+  media.currentTime = 1;
+  return String(active.length);
+})()
+"#,
+        )
+        .expect("an unfinished paused seek should leave the active cue list unchanged");
+    assert_eq!(result, "0");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "pausedCueResult",
+        "true:1:true",
+        "seeked should observe the cue beginning at the new playback time",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("pausedCueMedia.load(); String(pausedCueList.length)")
+            .unwrap(),
+        "0"
+    );
+}
