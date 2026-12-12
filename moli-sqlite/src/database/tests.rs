@@ -278,6 +278,26 @@ async fn stateful_database_retires_behind_accepted_commands_without_reopening() 
 }
 
 #[test]
+fn maintenance_skips_an_existing_database_until_first_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cold.db");
+    rusqlite::Connection::open(&path).unwrap().close().unwrap();
+    let runtime = Runtime::new().unwrap();
+    let db = TestDb::deferred(runtime.handle(), path, Default::default(), false, |_| {
+        panic!("maintenance must not initialize an existing file")
+    });
+    let (send, receive) = mpsc::channel();
+    db.maintain(
+        |_| panic!("no open connection to inspect"),
+        |_| panic!("no maintenance needed"),
+        move |result| send.send(result).unwrap(),
+    )
+    .unwrap();
+    receive.recv_timeout(TIMEOUT).unwrap().unwrap();
+    db.close().unwrap();
+}
+
+#[test]
 fn abandoned_retirement_still_runs_and_repeats_the_same_failure() {
     let runtime = Runtime::new().unwrap();
     let db = Database::<Failure, _>::from_state(runtime.handle(), ());

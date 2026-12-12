@@ -238,6 +238,33 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         operation: impl FnOnce(&mut S) -> Result<T, E> + Send + 'static,
         complete: impl FnOnce(Result<T, E>) + Send + 'static,
     ) -> Result<(), RuntimeError> {
+        self.submit_inner(if_absent, |_| None, operation, complete)
+    }
+
+    /// Check an open database in FIFO order without waking a cold store.
+    /// The check must be short, perform no I/O and never enter SQLite.
+    /// Only dispatch a blocking operation when maintenance is needed.
+    pub fn maintain(
+        &self,
+        needed: impl FnOnce(&mut S) -> bool + Send + 'static,
+        operation: impl FnOnce(&mut S) -> Result<(), E> + Send + 'static,
+        complete: impl FnOnce(Result<(), E>) + Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        self.submit_inner(
+            Some(()),
+            move |state| (!state.is_some_and(needed)).then_some(()),
+            operation,
+            complete,
+        )
+    }
+
+    fn submit_inner<T: Send + 'static>(
+        &self,
+        if_absent: Option<T>,
+        skip: impl FnOnce(Option<&mut S>) -> Option<T> + Send + 'static,
+        operation: impl FnOnce(&mut S) -> Result<T, E> + Send + 'static,
+        complete: impl FnOnce(Result<T, E>) + Send + 'static,
+    ) -> Result<(), RuntimeError> {
         let mut tail = self.queue.tail.lock();
         let previous = tail.take().ok_or(RuntimeError::Closed)?;
         let (send, receive) = oneshot::channel();
@@ -245,6 +272,14 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         let task = async move {
             let result = async {
                 let mut slot = previous.await.map_err(|_| RuntimeError::Stopped)?;
+                let state = match &mut slot {
+                    Slot::Open(state) => Some(state),
+                    Slot::Deferred { .. } => None,
+                };
+                if let Some(result) = skip(state) {
+                    let _ = send.send(slot);
+                    return Ok(result);
+                }
                 if matches!(slot, Slot::Deferred { absent: true, .. })
                     && let Some(empty) = if_absent
                 {

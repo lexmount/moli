@@ -1,31 +1,14 @@
-//! A database owns its state, not a thread. One mailbox serializes all access.
-
-use tokio::sync::{mpsc, oneshot, watch};
-
+//! The partition SQL FIFO owns one IndexedDB generation. Idle eviction can
+//! release its physical SQLite connection without retiring that generation.
 use super::*;
-
-type Work = Box<dyn Job>;
-pub(super) type CloseReceipt = watch::Receiver<Option<Result<(), IndexedDbError>>>;
-
-enum Message {
-    Run(Work),
-    Maintain {
-        now: Instant,
-        completion: oneshot::Sender<Result<(), IndexedDbError>>,
-    },
-    Stop,
-}
+use tokio::sync::oneshot;
 
 pub(super) struct Owner {
-    sender: Mutex<Option<mpsc::UnboundedSender<Message>>>,
-    state: Arc<Published>,
-    completion: CloseReceipt,
+    database: moli_sqlite::Database<DispatchError, DatabaseOwner>,
     #[cfg(test)]
     maintenance_submitted: AtomicU64,
 }
 
-/// Moves into a blocking task for exactly one command, then returns to its
-/// async mailbox. No connection borrow survives that task.
 pub(super) struct DatabaseOwner {
     pub(super) id: DatabaseId,
     pub(super) config: ServiceConfig,
@@ -34,32 +17,17 @@ pub(super) struct DatabaseOwner {
     terminal_failure: Option<IndexedDbError>,
 }
 
-trait Job: Send {
-    fn execute(self: Box<Self>, owner: &mut DatabaseOwner);
-    fn reject(self: Box<Self>, error: IndexedDbError);
-}
-
-struct Task<F, C> {
-    run: F,
-    completion: C,
-}
-
-impl<F, C, T> Job for Task<F, C>
-where
-    F: FnOnce(&mut DatabaseOwner) -> Result<T, IndexedDbError> + Send,
-    C: FnOnce(Result<T, IndexedDbError>) + Send,
-{
-    fn execute(self: Box<Self>, owner: &mut DatabaseOwner) {
-        let Self { run, completion } = *self;
-        let result = run(owner);
-        if let Some(entry) = owner.entry.as_mut() {
-            entry.update_idle(Instant::now());
-        }
-        completion(result);
+fn dispatch_error(error: RuntimeError) -> DispatchError {
+    match error {
+        RuntimeError::Closed => DispatchError::Closed,
+        error => DispatchError::Runtime(error),
     }
+}
 
-    fn reject(self: Box<Self>, error: IndexedDbError) {
-        (self.completion)(Err(error));
+fn storage_error(error: DispatchError) -> IndexedDbError {
+    match error {
+        DispatchError::Storage(error) => error,
+        error => IndexedDbError::Io(error.to_string()),
     }
 }
 
@@ -70,46 +38,76 @@ impl Owner {
         config: ServiceConfig,
         state: Arc<Published>,
         entry: impl FnOnce(std::sync::Weak<Self>) -> Entry,
-    ) -> Result<Arc<Self>, DispatchError> {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        let (completion, receipt) = watch::channel(None);
-        let owner = Arc::new(Self {
-            sender: Mutex::new(Some(sender)),
-            state: state.clone(),
-            completion: receipt,
-            #[cfg(test)]
-            maintenance_submitted: AtomicU64::new(0),
-        });
-        let database = DatabaseOwner {
-            id,
-            config,
-            entry: Some(entry(Arc::downgrade(&owner))),
-            state,
-            terminal_failure: None,
-        };
-        let endpoint = Arc::downgrade(&owner);
-        let worker = runtime.clone();
-        runtime.spawn(async move {
-            run(database, receiver, endpoint, worker, completion).await;
-        })?;
-        Ok(owner)
+    ) -> Arc<Self> {
+        Arc::new_cyclic(move |endpoint| {
+            let database = DatabaseOwner {
+                id,
+                config,
+                state,
+                entry: Some(entry(endpoint.clone())),
+                terminal_failure: None,
+            };
+            Self {
+                database: moli_sqlite::Database::from_state(runtime, database),
+                #[cfg(test)]
+                maintenance_submitted: AtomicU64::new(0),
+            }
+        })
     }
 
     pub(super) fn submit<T: Send + 'static>(
-        &self,
+        self: &Arc<Self>,
         run: impl FnOnce(&mut DatabaseOwner) -> Result<T, IndexedDbError> + Send + 'static,
         completion: impl FnOnce(Result<T, IndexedDbError>) + Send + 'static,
     ) -> Result<(), DispatchError> {
-        let sent = {
-            let sender = self.sender.lock();
-            sender
-                .as_ref()
-                .ok_or(DispatchError::Closed)?
-                .send(Message::Run(Box::new(Task { run, completion })))
-        };
-        // A rejected closure may own the last logical connection and enqueue
-        // its retirement on Drop. Destroy it after releasing the submit gate.
-        sent.map_err(|_| DispatchError::Closed)
+        let endpoint = self.clone();
+        // Completion normally runs on the blocking worker, before advancing
+        // the FIFO. A lost predecessor or a failed executor can bypass that
+        // worker entirely, so keep one fallback for the accepted request.
+        let reply = Arc::new(Mutex::new(Some(completion)));
+        let running = reply.clone();
+        let fallback = self.clone();
+        self.database
+            .submit(
+                None,
+                move |owner| {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if owner.entry.is_none() {
+                            return Err(owner.state.failure.lock().clone().unwrap_or_else(|| {
+                                IndexedDbError::InvalidState(
+                                    "IndexedDB database owner is closed".into(),
+                                )
+                            }));
+                        }
+                        let result = run(owner);
+                        if let Some(entry) = owner.entry.as_mut() {
+                            entry.update_idle(Instant::now());
+                        }
+                        result
+                    }))
+                    .unwrap_or_else(|_| Err(owner.fail_command()));
+                    let complete = running.lock().take().expect("pending IndexedDB command");
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| complete(result)))
+                        .is_err()
+                    {
+                        owner.fail_command();
+                    }
+                    if owner.entry.is_none() {
+                        endpoint.stop();
+                    }
+                    Ok(())
+                },
+                move |result| {
+                    if let Err(error) = result {
+                        fallback.stop();
+                        let complete = reply.lock().take();
+                        if let Some(complete) = complete {
+                            complete(Err(storage_error(error)));
+                        }
+                    }
+                },
+            )
+            .map_err(dispatch_error)
     }
 
     pub(super) fn maintain(
@@ -118,26 +116,51 @@ impl Owner {
     ) -> Result<oneshot::Receiver<Result<(), IndexedDbError>>, DispatchError> {
         #[cfg(test)]
         self.maintenance_submitted.fetch_add(1, Ordering::Release);
-        let (completion, receipt) = oneshot::channel();
-        let sent = {
-            let sender = self.sender.lock();
-            sender
-                .as_ref()
-                .ok_or(DispatchError::Closed)?
-                .send(Message::Maintain { now, completion })
-        };
-        sent.map_err(|_| DispatchError::Closed)?;
-        Ok(receipt)
+        let (send, receive) = oneshot::channel();
+        self.database
+            .maintain(
+                move |owner| {
+                    owner
+                        .entry
+                        .as_mut()
+                        .is_some_and(|entry| entry.idle_expired(now))
+                },
+                move |owner| {
+                    owner
+                        .entry()
+                        .and_then(|entry| entry.close_if_idle(now))
+                        .map_err(DispatchError::Storage)
+                },
+                move |result| {
+                    let _ = send.send(result.map_err(storage_error));
+                },
+            )
+            .map_err(dispatch_error)?;
+        Ok(receive)
     }
 
-    pub(super) fn stop(&self) -> CloseReceipt {
-        // The single final receipt describes owner cleanup, independently of
-        // already-delivered request errors such as a failed trash rename.
-        let sender = self.sender.lock().take();
-        if let Some(sender) = sender {
-            let _ = sender.send(Message::Stop);
-        }
-        self.completion.clone()
+    pub(super) fn stop(&self) -> moli_sqlite::CloseReceipt {
+        self.database.retire(|mut owner| {
+            if owner.entry.is_some() {
+                owner.close().map_err(DispatchError::Storage)
+            } else {
+                owner
+                    .terminal_failure
+                    .take()
+                    .map_or(Ok(()), |error| Err(DispatchError::Storage(error)))
+            }
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn lose_executor_slot(&self) {
+        self.database
+            .submit::<()>(
+                None,
+                |_| panic!("injected executor panic"),
+                |reply| assert!(reply.is_err()),
+            )
+            .unwrap();
     }
 
     #[cfg(test)]
@@ -147,7 +170,7 @@ impl Owner {
 
     #[cfg(test)]
     pub(super) fn is_stopping(&self) -> bool {
-        self.sender.lock().is_none()
+        self.database.is_retiring()
     }
 }
 
@@ -171,150 +194,37 @@ impl DatabaseOwner {
     }
 }
 
-async fn run(
-    mut database: DatabaseOwner,
-    mut receiver: mpsc::UnboundedReceiver<Message>,
-    endpoint: std::sync::Weak<Owner>,
-    runtime: RuntimeHandle,
-    completion: watch::Sender<Option<Result<(), IndexedDbError>>>,
-) {
-    let state = database.state.clone();
-    let entry = database.entry.as_ref().expect("initial database owner");
-    let admissions = entry.admissions.clone();
-    let blobs = entry.blobs.clone();
-    let id = database.id;
-    while let Some(message) = receiver.recv().await {
-        let message = match message {
-            Message::Maintain { now, completion } => {
-                // The owner can inspect its own idle state without any SQL.
-                // Do not allocate a blocking task for an already-closed file.
-                if database
-                    .entry
-                    .as_mut()
-                    .is_none_or(|entry| !entry.idle_expired(now))
-                {
-                    let _ = completion.send(Ok(()));
-                    continue;
-                }
-                Message::Run(Box::new(Task {
-                    run: move |owner: &mut DatabaseOwner| owner.entry()?.close_if_idle(now),
-                    completion: move |result| {
-                        let _ = completion.send(result);
-                    },
-                }))
-            }
-            message => message,
-        };
-        let result = runtime
-            .blocking(move || {
-                let stop = match message {
-                    Message::Run(job) => {
-                        job.execute(&mut database);
-                        database.entry.is_none()
-                    }
-                    Message::Maintain { .. } => {
-                        unreachable!("maintenance was resolved before blocking")
-                    }
-                    Message::Stop => {
-                        let _ = database.close();
-                        true
-                    }
-                };
-                (database, stop)
-            })
-            .await;
-        match result {
-            Ok((returned, stop)) => {
-                database = returned;
-                if stop {
-                    break;
-                }
-            }
-            Err(error) => {
-                // A failed blocking task is terminal for this database owner.
-                let failure = IndexedDbError::Io(error.to_string());
-                let failed = failure.clone();
-                let _ = runtime
-                    .blocking(move || {
-                        // JoinError means the blocking closure and its connection
-                        // have already dropped. Retire published handles even
-                        // though its exclusive Entry could not be returned.
-                        blobs.fail(&failed);
-                        *state.failure.lock() = Some(failed);
-                        let mut connections = {
-                            let _gate = state.admission_gate.lock();
-                            state.closed.store(true, Ordering::Release);
-                            std::mem::take(&mut *state.connections.lock())
-                        };
-                        for connection in connections.values_mut() {
-                            connection.mark_forced_closed();
-                        }
-                        let key = queue_key(id);
-                        admissions.cancel_database(&key.0, &key.1);
-                        for (handle, connection) in connections {
-                            connection.retire(&state.notifications, handle);
-                        }
-                    })
-                    .await;
-                finish_queue(receiver, endpoint, &runtime).await;
-                let _ = completion.send(Some(Err(failure)));
-                return;
-            }
-        }
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.stop();
     }
-    let result = if database.entry.is_some() {
-        runtime
-            .blocking(move || {
-                let _ = database.close();
-                database.terminal_failure.map_or(Ok(()), Err)
-            })
-            .await
-            .map_err(|error| IndexedDbError::Io(error.to_string()))
-            .and_then(|result| result)
-    } else {
-        database.terminal_failure.map_or(Ok(()), Err)
-    };
-    finish_queue(receiver, endpoint, &runtime).await;
-    let _ = completion.send(Some(result));
 }
 
-async fn finish_queue(
-    mut receiver: mpsc::UnboundedReceiver<Message>,
-    endpoint: std::sync::Weak<Owner>,
-    runtime: &RuntimeHandle,
-) {
-    let failure = if let Some(owner) = endpoint.upgrade() {
-        owner.sender.lock().take();
-        owner.state.failure.lock().clone()
-    } else {
-        None
-    };
-    receiver.close();
-    if receiver.is_empty() {
-        return;
+impl Drop for DatabaseOwner {
+    fn drop(&mut self) {
+        // Losing a blocking task discards its slot. Publish terminal failure
+        // and retire handles even when no later command can enter this state.
+        if self.entry.is_some() {
+            self.fail_command();
+        }
     }
-    // All accepted senders have been sealed. Rejection callbacks and large
-    // queued payload destruction stay off the sole async scheduler too.
-    let _ = runtime
-        .blocking(move || {
-            while let Ok(message) = receiver.try_recv() {
-                match message {
-                    Message::Run(job) => job.reject(failure.clone().unwrap_or_else(|| {
-                        IndexedDbError::InvalidState("IndexedDB database owner is closed".into())
-                    })),
-                    Message::Stop => (),
-                    Message::Maintain { completion, .. } => {
-                        let _ = completion.send(Err(failure.clone().unwrap_or_else(|| {
-                            IndexedDbError::InvalidState("IndexedDB owner is closed".into())
-                        })));
-                    }
-                }
-            }
-        })
-        .await;
 }
 
 impl DatabaseOwner {
+    // A panic invalidates this generation. Drop the physical connection
+    // without re-entering it and reject work already admitted behind it.
+    fn fail_command(&mut self) -> IndexedDbError {
+        let error = IndexedDbError::Io("IndexedDB database command panicked".into());
+        *self.state.failure.lock() = Some(error.clone());
+        self.terminal_failure = Some(error.clone());
+        if let Some(mut entry) = self.entry.take() {
+            drop(entry.database.take());
+            entry.blobs.fail(&error);
+            entry.retire_connections(self.id);
+        }
+        error
+    }
+
     pub(super) fn run(
         &mut self,
         command: Command,
