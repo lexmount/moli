@@ -14,6 +14,9 @@ use url::Url;
 use super::{TlsCredentials, TlsServer, Transport};
 use crate::{DnsOverHttps, EchMode, FetchClient, FetchConfig, Request};
 
+#[cfg(unix)]
+mod ech;
+
 struct Resolver {
     port: u16,
     queries: Arc<Mutex<Vec<(String, u16)>>>,
@@ -28,9 +31,14 @@ impl Drop for Resolver {
 
 impl Resolver {
     async fn spawn(credentials: &TlsCredentials) -> Result<Self> {
+        Self::with_ech_config(credentials, Vec::new()).await
+    }
+
+    async fn with_ech_config(credentials: &TlsCredentials, config: Vec<u8>) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let acceptor = credentials.acceptor.clone();
+        let config = Arc::new(config);
         let queries = Arc::new(Mutex::new(Vec::new()));
         let observed = queries.clone();
         let task = tokio::spawn(async move {
@@ -38,7 +46,9 @@ impl Resolver {
             while let Ok((socket, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 let observed = observed.clone();
-                connections.spawn(async move { answer(acceptor, socket, &observed).await });
+                let config = config.clone();
+                connections
+                    .spawn(async move { answer(acceptor, socket, &observed, &config).await });
             }
         });
         Ok(Self {
@@ -62,6 +72,7 @@ async fn answer(
     acceptor: TlsAcceptor,
     socket: TcpStream,
     observed: &Mutex<Vec<(String, u16)>>,
+    ech_config: &[u8],
 ) -> Result<()> {
     let mut stream = acceptor.accept(socket).await?;
     let mut head = Vec::new();
@@ -107,17 +118,16 @@ async fn answer(
     if qtype == 1 && matches!(name.as_str(), "origin.invalid" | "ech.invalid") {
         packet[7] = 1;
         packet.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1]);
-    } else if qtype == 65 && name.ends_with("._https.ech.invalid") {
+    } else if qtype == 65 && name.ends_with("._https.ech.invalid") && !ech_config.is_empty() {
         packet[7] = 1;
-        // HTTPS 1 . ech=... with a single X25519/HKDF-SHA256/AES-128-GCM
-        // config. We inspect the public ClientHello without decrypting it.
-        packet.extend_from_slice(&[0xc0, 12, 0, 65, 0, 1, 0, 0, 0, 30, 0, 70]);
-        packet.extend_from_slice(&[0, 1, 0, 0, 5, 0, 63, 0, 61, 0xfe, 0x0d, 0, 57]);
-        packet.extend_from_slice(&[1, 0, 32, 0, 32]);
-        packet.extend_from_slice(&[0x42; 32]);
-        packet.extend_from_slice(&[0, 4, 0, 1, 0, 1, 0, 10]);
-        packet.extend_from_slice(b"outer.test");
-        packet.extend_from_slice(&[0, 0]);
+        // HTTPS 1 . ech=<ECHConfigList containing one ECHConfig>
+        let len = u16::try_from(ech_config.len())?;
+        packet.extend_from_slice(&[0xc0, 12, 0, 65, 0, 1, 0, 0, 0, 30]);
+        packet.extend_from_slice(&(len + 9).to_be_bytes());
+        packet.extend_from_slice(&[0, 1, 0, 0, 5]);
+        packet.extend_from_slice(&(len + 2).to_be_bytes());
+        packet.extend_from_slice(&len.to_be_bytes());
+        packet.extend_from_slice(ech_config);
     }
     observed.lock().push((name, qtype));
     let head = format!(
@@ -165,7 +175,8 @@ async fn doh_https_record_changes_the_outer_name_for_https_and_wss() -> Result<(
     use tokio_rustls::{LazyConfigAcceptor, rustls::server::Acceptor};
 
     let credentials = TlsCredentials::new()?;
-    let resolver = Resolver::spawn(&credentials).await?;
+    let (_, ech_config) = ech::server(&credentials)?;
+    let resolver = Resolver::with_ech_config(&credentials, ech_config).await?;
     let mut config = credentials.fetch_config();
     resolver.configure(&mut config, Some(EchMode::Required))?;
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
