@@ -502,7 +502,12 @@ async fn spawn_storage_bucket_partition_child_server() -> (String, JoinHandle<St
 <meta charset="utf-8">
 <script>
 (async () => {
-  const bucket = await navigator.storageBuckets.open("partitioned-bucket");
+  // Start both requests in the iframe's inline script, before yielding to the event loop.
+  const [root, bucket] = await Promise.all([
+    navigator.storage.getDirectory(),
+    navigator.storageBuckets.open("partitioned-bucket")
+  ]);
+  await root.getDirectoryHandle("child-only", {create: true});
   parent.postMessage(JSON.stringify({
     bucketName: bucket.name,
     keys: await navigator.storageBuckets.keys()
