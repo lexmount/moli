@@ -670,6 +670,180 @@ fn exec_command_delete_leaves_typing_outside_partially_selected_formatting() {
 }
 
 #[test]
+fn exec_command_delete_prunes_empty_formatting_and_restores_typing_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://empty-line.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  document.execCommand("styleWithCSS", false, "false");
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const mode of ["text", "element", "link"]) {
+      host.innerHTML = mode === "link"
+          ? '<p>a<a href="x"><b><i>abc</i></b></a>b</p>'
+          : "<p><b><i>abc</i></b></p>";
+      host.focus();
+      const p = host.firstChild;
+      const text = host.querySelector("i").firstChild;
+      if (mode === "text") selection.setBaseAndExtent(text, 3, text, 0);
+      if (mode === "element") selection.setBaseAndExtent(p, 0, p, 1);
+      if (mode === "link") selection.setBaseAndExtent(p.firstChild, 1, text, 3);
+      if (!document.execCommand(command) || !selection.isCollapsed || !p.isConnected
+          || host.innerHTML !== (mode === "link" ? "<p>ab</p>" : "<p><br></p>")
+          || !document.queryCommandState("bold") || !document.queryCommandState("italic"))
+        return command + " " + mode + " deletion: " + host.innerHTML;
+      if (!document.execCommand("insertText", false, "x")
+          || host.innerHTML !== (mode === "link"
+              ? "<p>a<b><i>x</i></b>b</p>" : "<p><b><i>x</i></b></p>"))
+        return command + " " + mode + " typing: " + host.innerHTML;
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn exec_command_delete_keeps_the_typing_position_in_surviving_inline_content() {
+    let mut vm = new_parsed_test_vm(
+        "https://nonempty-line.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  document.execCommand("styleWithCSS", false, "true");
+  for (const html of ["a<b>abc</b>b", "<p><i><img>abc</i></p>", "<p><b><br>abc</b></p>",
+                      '<blockquote><font color="blue">abc</font></blockquote>']) {
+    host.innerHTML = html;
+    host.focus();
+    const wrapper = host.querySelector("b, i, font");
+    const text = wrapper.lastChild;
+    getSelection().setBaseAndExtent(text, 0, text, 3);
+    if (!document.execCommand("delete") || !document.execCommand("insertText", false, "x")
+        || !wrapper.isConnected || host.innerHTML !== html.replace("abc", "x"))
+      return host.innerHTML;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn exec_command_insert_paragraph_keeps_the_empty_editors_first_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-placeholder.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  document.execCommand("styleWithCSS", false, "false");
+  for (const sep of ["div", "p"]) {
+    document.execCommand("defaultParagraphSeparator", false, sep);
+    for (const mode of ["direct", "delete", "placeholder"]) {
+      host.innerHTML = mode === "placeholder" ? "<br>" : "<div><b>abc</b></div>";
+      host.focus();
+      const original = host.firstChild;
+      if (mode === "placeholder") {
+        selection.collapse(host, 0);
+      } else {
+        const text = host.querySelector("b").firstChild;
+        selection.setBaseAndExtent(text, 0, text, 3);
+      }
+      if (mode === "delete" && (!document.execCommand("delete") || host.innerHTML !== "<br>"))
+        return "placeholder: " + host.innerHTML;
+      const line = host.firstChild;
+      if (!document.execCommand("insertParagraph")
+          || host.innerHTML !== "<br><" + sep + "><br></" + sep + ">"
+          || original.isConnected !== (mode === "placeholder")
+          || (mode !== "direct" && host.firstChild !== line)
+          || selection.anchorNode !== host.lastChild || selection.anchorOffset !== 0)
+        return mode + " split: " + host.innerHTML;
+      const expected = mode === "placeholder" ? "x" : "<b>x</b>";
+      if (!document.execCommand("insertText", false, "x") || host.lastChild.innerHTML !== expected)
+        return mode + " typing: " + host.innerHTML;
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn exec_command_insert_paragraph_preserves_explicit_and_adjacent_empty_blocks() {
+    let mut vm = new_parsed_test_vm(
+        "https://explicit-paragraphs.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  document.execCommand("defaultParagraphSeparator", false, "p");
+  function split(html) {
+    host.innerHTML = html;
+    host.focus();
+    const first = host.firstChild;
+    const text = first.firstChild;
+    getSelection().setBaseAndExtent(text, 0, text, 3);
+    return document.execCommand("insertParagraph") && first.isConnected && host.innerHTML;
+  }
+  for (const html of ["<table><tr><td>abc</td></tr></table>", "abc<img>"]) {
+    host.innerHTML = html;
+    host.focus();
+    getSelection().selectAllChildren(host);
+    if (!document.execCommand("insertParagraph") || host.innerHTML !== "<p><br></p><p><br></p>")
+      return html + ": " + host.innerHTML;
+  }
+  for (const command of ["delete", "forwardDelete", "insertParagraph"]) {
+    for (const tail of ["<br>", "<br><br>"]) {
+      host.innerHTML = "<div>abc" + tail + "</div>";
+      const first = host.firstChild;
+      getSelection().selectAllChildren(first);
+      const line = "<div><br></div>";
+      if (!document.execCommand(command) || host.firstChild !== first ||
+          host.innerHTML !== (command === "insertParagraph" ? line + line : line))
+        return command + " " + tail + ": " + host.innerHTML;
+    }
+  }
+  return [split('<div class="keep">abc</div>'), split("<div>abc</div><p>x</p>"),
+          split("<div>abc<br></div>")].join("|");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            r#"<div class="keep"><br></div><div class="keep"><br></div>"#,
+            "|<div><br></div><div><br></div><p>x</p>",
+            "|<div><br></div><div><br></div>"
+        )
+    );
+}
+
+#[test]
 fn exec_command_delete_includes_hidden_nodes_between_caret_and_content() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-hidden-nodes.test/");
     let result = vm
