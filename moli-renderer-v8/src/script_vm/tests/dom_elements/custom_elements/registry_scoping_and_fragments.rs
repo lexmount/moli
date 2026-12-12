@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn scoped_registry_boundaries_round_trip_through_html_and_xml_serializers() {
+    let mut vm = new_storage_test_vm("https://registry-serialization.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const container = document.createElement('section');
+              const registry = new CustomElementRegistry();
+              const child = document.createElement('div', {customElementRegistry: registry});
+              const nested = document.createElement('span', {customElementRegistry: registry});
+              child.id = 'child';
+              child.append(nested);
+              container.append(child);
+
+              const html = '<div customelementregistry="" id="child"><span></span></div>';
+              const xml = '<div xmlns="http://www.w3.org/1999/xhtml" customelementregistry="" id="child"><span></span></div>';
+              const htmlMatches = [container.innerHTML, child.outerHTML, container.getHTML()]
+                .every(value => value === html);
+              const xmlMatches = new XMLSerializer().serializeToString(child) === xml;
+              const markerIsSynthetic = !child.hasAttribute('customelementregistry');
+
+              container.innerHTML = html;
+              const parsed = container.firstElementChild;
+              const roundTrip = parsed.customElementRegistry === null
+                && parsed.firstElementChild.customElementRegistry === null;
+              return JSON.stringify({htmlMatches, xmlMatches, markerIsSynthetic, roundTrip});
+            })()
+            "#,
+        )
+        .expect("custom element registry boundary serialization should evaluate");
+    assert_eq!(
+        result,
+        r#"{"htmlMatches":true,"xmlMatches":true,"markerIsSynthetic":true,"roundTrip":true}"#,
+    );
+}
+
+#[test]
 fn existing_upgrade_preserves_prototype_selected_by_wrapping_constructor() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
