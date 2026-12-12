@@ -386,6 +386,27 @@ impl EditingInlineProperty {
         })
     }
 
+    fn typing_value(
+        self,
+        observation: &mut StyleObservation<'_>,
+        node: DomHandle,
+        value: String,
+    ) -> Option<EditingPropertyValue> {
+        if self != Self::FontSize {
+            return self.parse(&value);
+        }
+        let size = self.parse(&self.query_value(observation, node, value.clone()))?;
+        if InlineStyleChange::Value(self, &size).matches(observation, node) {
+            return Some(size);
+        }
+        // An arbitrary CSS size cannot be represented by a legacy font size.
+        Some(EditingPropertyValue {
+            css_value: value.into(),
+            attribute_value: None,
+            ..size
+        })
+    }
+
     fn equivalent(self, earlier: &str, later: &str) -> bool {
         if self == Self::FontFamily {
             earlier.eq_ignore_ascii_case(later)
@@ -611,7 +632,9 @@ impl<'a> InlineStyleChange<'a> {
         }
         match self {
             Self::Toggle(font, enabled) => font.is_active(observation, node) == enabled,
-            Self::Value(EditingInlineProperty::FontSize, value) => {
+            Self::Value(EditingInlineProperty::FontSize, value)
+                if value.attribute_value.is_some() =>
+            {
                 let Some(element) = inline_style_element(observation.runtime(), node) else {
                     return false;
                 };
@@ -761,6 +784,88 @@ pub(crate) struct EditingInlineStyleOverrides {
 }
 
 impl EditingInlineStyleOverrides {
+    fn new(host: DomHandle) -> Self {
+        Self {
+            host,
+            toggles: [None; EditingInlineStyle::INDEPENDENT_TOGGLES.len()],
+            script_position: None,
+            values: std::array::from_fn(|_| None),
+        }
+    }
+
+    pub(super) fn for_paragraph_split(
+        runtime: &PageScriptHost,
+        host: DomHandle,
+        start: DomHandle,
+    ) -> Option<Self> {
+        let dom = runtime.dom_host();
+        let mut observation = StyleObservation::new(runtime);
+        let mut styles = Self::new(host);
+        let mut node = inline_style_element(runtime, start)?;
+        // An outer wrapper may stay entirely in the first paragraph even
+        // when only its last child was selected. Follow the inline ancestry.
+        while node != host {
+            let element = dom.node(node)?;
+            let link = super::link::is_editing_link(element);
+            if !link && !super::is_inline_formatting(element) {
+                break;
+            }
+            let parent = dom.parent_node(node)?;
+            // Link appearance belongs to the removed anchor.
+            if !link {
+                for style in EditingInlineStyle::INDEPENDENT_TOGGLES {
+                    if styles.get(style).is_some() {
+                        continue;
+                    }
+                    if let Some(line) = style.decoration_line() {
+                        if computed_decoration_lines(&mut observation, node).contains(line) {
+                            styles.set(InlineStyleChange::Toggle(style, true));
+                        }
+                        continue;
+                    }
+                    let active = style.is_active(&mut observation, node);
+                    if active != style.is_active(&mut observation, parent) {
+                        styles.set(InlineStyleChange::Toggle(style, active));
+                    }
+                }
+                for property in EditingInlineProperty::ALL {
+                    let slot = &mut styles.values[property as usize];
+                    if slot.is_some() {
+                        continue;
+                    }
+                    let Some(value) = property.effective_value(&mut observation, node) else {
+                        continue;
+                    };
+                    if property.effective_value(&mut observation, parent).as_ref() != Some(&value) {
+                        *slot = property.typing_value(&mut observation, node, value);
+                    }
+                }
+            }
+            node = parent;
+        }
+        styles.changes().next()?;
+        Some(styles)
+    }
+
+    pub(super) fn restore_at_caret(
+        mut self,
+        runtime: &mut PageScriptHost,
+        document: DomHandle,
+        caret: Boundary,
+    ) {
+        if !runtime
+            .document_editing_selection(document)
+            .is_some_and(|s| s.start == caret && s.end == caret)
+            || !node_has_rich_editing_host(runtime, document, self.host, caret.container)
+        {
+            return;
+        }
+        self.retain_changes_for_node(runtime, caret.container);
+        if self.changes().next().is_some() {
+            runtime.set_document_editing_style_overrides(document, self);
+        }
+    }
+
     fn get(&self, style: EditingInlineStyle) -> Option<bool> {
         if let Some(position) = style.script_position() {
             self.script_position.map(|pending| pending == position)
@@ -953,11 +1058,20 @@ pub(crate) fn editable_selection_inline_value_state(
         .and_then(|overrides| {
             overrides.values[property as usize].as_ref().map(|value| {
                 if property == EditingInlineProperty::FontSize {
-                    value.attribute_value.as_deref().unwrap_or_default()
+                    value
+                        .attribute_value
+                        .as_deref()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            property.query_value(
+                                &mut observation,
+                                bounds[0].container,
+                                value.css_value.to_string(),
+                            )
+                        })
                 } else {
-                    &value.css_value
+                    value.css_value.to_string()
                 }
-                .to_owned()
             })
         })
         .or_else(|| {
@@ -1038,12 +1152,7 @@ impl InlineStyleSelection {
             let mut overrides = runtime
                 .document_editing_style_overrides(document)
                 .filter(|overrides| overrides.host == host)
-                .unwrap_or(EditingInlineStyleOverrides {
-                    host,
-                    toggles: [None; EditingInlineStyle::INDEPENDENT_TOGGLES.len()],
-                    script_position: None,
-                    values: std::array::from_fn(|_| None),
-                });
+                .unwrap_or_else(|| EditingInlineStyleOverrides::new(host));
             overrides.set(change);
             unsafe { &mut *runtime_ptr }.set_document_editing_style_overrides(document, overrides);
             return Some(false);
