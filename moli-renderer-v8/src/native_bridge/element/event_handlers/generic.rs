@@ -188,7 +188,6 @@ pub(crate) fn element_event_handler_content_attribute_applies(
         _ => false,
     };
     (name != "onstorage" && GENERIC_EVENT_HANDLER_PROPERTIES.contains(&name))
-        || ELEMENT_FULLSCREEN_EVENT_HANDLER_PROPERTIES.contains(&name)
         || interface_specific
         || ((node.is_html_element_named("body") || node.is_html_element_named("frameset"))
             && name

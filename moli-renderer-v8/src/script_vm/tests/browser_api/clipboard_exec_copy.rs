@@ -2,6 +2,7 @@ use super::*;
 
 fn copy_command_vm(tag: &str) -> StandaloneScriptVmHarness {
     let mut vm = new_storage_test_vm("https://clipboard-command.test/");
+    grant_test_clipboard_permissions(&mut vm);
     vm.eval(&r#"
 if (!document.documentElement) document.appendChild(document.createElement('html'));
 if (!document.body) document.documentElement.appendChild(document.createElement('body'));

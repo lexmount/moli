@@ -330,6 +330,8 @@ impl ServiceWorkerRuntimeService {
                 client_id,
                 script_url,
                 &storage_key,
+                None,
+                moli_fetch::NavigationRequestDestination::Document,
                 false,
             )
         };
@@ -452,11 +454,6 @@ impl ServiceWorkerRuntimeService {
                 .expect("reserved worker remains live under the state lock");
             client.creation_url = script_url;
             client.document_url = current_url.clone();
-            self.restore_stored_registrations_for_document_url_locked(
-                &mut state,
-                &current_url,
-                &storage_key,
-            );
             if secure_context
                 && let Some(registration_id) =
                     matching_registration_locked(&state, &current_url, &storage_key)

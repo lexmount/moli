@@ -296,20 +296,20 @@ impl PageScriptHost {
                         .with_browser_navigation_kind(browser_navigation_kind)
                         .with_page_network_policy()
                         .with_network_partition_key(network_partition_key)
-                })
-                .map(|request| {
-                    crate::network::navigation::NavigationInterception::new(
-                        resource_loader.clone(),
-                        request,
-                    )
-                }),
-            reserved_service_worker_client: None,
-            browser_context_runtime,
-            resource_loader,
-            completion_tx,
-            encoding_context: self.child_document_encoding_context(handle),
-            source_policy,
-        };
+                    })
+                    .map(|request| {
+                        crate::network::navigation::NavigationInterception::new(
+                            resource_loader.clone(),
+                            request,
+                        )
+                    }),
+                reserved_service_worker_client: None,
+                browser_context_runtime,
+                resource_loader,
+                completion_tx,
+                encoding_context: self.child_document_encoding_context(handle),
+                source_policy,
+            };
         let paused_fetch =
             self.start_child_document_fetch(handle, initiating_owner, &initiating_loader, fetch);
         if let Some(pending) = self.pending_child_document_navigations.get_mut(&load_id) {

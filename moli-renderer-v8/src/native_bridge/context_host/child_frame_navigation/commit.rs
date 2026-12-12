@@ -1,6 +1,5 @@
 use super::super::{
-    ChildBrowsingContextBootstrap, ChildBrowsingContextNavigationRequest,
-    ChildBrowsingContextSnapshot, PageScriptHost,
+    ChildBrowsingContextBootstrap, ChildBrowsingContextSnapshot, PageScriptHost,
     child_documents::{ChildDocumentCommitResult, ChildDocumentCommitState},
     child_frames::PendingChildFrameNavigation,
 };
@@ -283,33 +282,6 @@ impl PageScriptHost {
                 ),
                 true,
                 initiator,
-            )
-            .is_none()
-        {
-            return false;
-        }
-        self.queue_child_browsing_context_navigation_commit(handle)
-    }
-
-    pub(in crate::native_bridge::context_host) fn queue_child_browsing_context_navigation_request(
-        &mut self,
-        handle: DomHandle,
-        request: ChildBrowsingContextNavigationRequest,
-    ) -> bool {
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return false;
-        }
-        self.reject_replaced_service_worker_child_client_navigation(
-            handle,
-            "The navigation was canceled.".to_owned(),
-        );
-        if self
-            .set_child_browsing_context_pending_navigation(
-                handle,
-                ChildBrowsingContextBootstrap::Request(request),
-                None,
-                true,
-                None,
             )
             .is_none()
         {
