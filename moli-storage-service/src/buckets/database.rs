@@ -4,10 +4,10 @@ use moli_sqlite::ConnectionOptions;
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
 mod cache;
-pub(super) use cache::{CacheBodyId, StagedCacheEntry, StoredCacheEntry};
+pub(super) use cache::{CacheBodyId, CacheDatabase, StagedCacheEntry, StoredCacheEntry};
 
 const APPLICATION_ID: i32 = 0x4d4c5342; // MLSB
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const SCHEMA: &str = "
 CREATE TABLE registry (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -96,7 +96,6 @@ impl BucketDatabase {
         if version == 0 && application == 0 {
             let tx = connection.transaction()?;
             tx.execute_batch(SCHEMA)?;
-            tx.execute_batch(cache::SCHEMA)?;
             if fresh {
                 tx.execute("UPDATE registry SET imported = 1, cache_imported = 1", [])?;
             }
@@ -107,20 +106,23 @@ impl BucketDatabase {
             if application != APPLICATION_ID {
                 bail!("SQLite file is not a storage bucket registry");
             }
-            if version == 1 {
-                let tx = connection.transaction()?;
-                tx.execute_batch(
-                    "ALTER TABLE registry ADD COLUMN cache_imported INTEGER NOT NULL DEFAULT 0
-                     CHECK (cache_imported IN (0, 1));
-                     ALTER TABLE registry DROP COLUMN legacy_cache_layout;",
-                )?;
-                tx.execute_batch(cache::SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-                tx.commit()?;
-            }
             moli_sqlite::require_schema_version(&connection, SCHEMA_VERSION)?;
         }
         Ok(Self { connection })
+    }
+
+    pub(crate) fn needs_cache_import(&self) -> Result<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT cache_imported = 0 FROM registry", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub(crate) fn finish_cache_import(&self) -> Result<()> {
+        self.connection
+            .execute("UPDATE registry SET cache_imported = 1", [])?;
+        Ok(())
     }
 
     pub(super) fn needs_import(&self) -> Result<bool> {
@@ -279,7 +281,7 @@ impl BucketDatabase {
         &mut self,
         filter: &'static str,
         values: &[&dyn rusqlite::ToSql],
-    ) -> Result<(Vec<StorageBucketIdentity>, Vec<CacheBodyId>)> {
+    ) -> Result<Vec<StorageBucketIdentity>> {
         let tx = self.connection.transaction()?;
         let pending = {
             let sql = format!(
@@ -302,12 +304,8 @@ impl BucketDatabase {
         changed
             .sort_unstable_by(|a, b| (a.storage_key(), a.name()).cmp(&(b.storage_key(), b.name())));
         let identities: Vec<_> = pending.into_iter().chain(changed).collect();
-        let mut retired_bodies = Vec::new();
-        for identity in &identities {
-            retired_bodies.extend(cache::delete_bucket_caches(&tx, identity.bucket_id())?);
-        }
         tx.commit()?;
-        Ok((identities, retired_bodies))
+        Ok(identities)
     }
 
     pub(super) fn set_expires(

@@ -1,9 +1,9 @@
 use super::{
     StorageBucketCacheId, StorageBucketCachePutOutcome, StorageBucketCacheQuery,
-    StorageBucketCachedRequest, StorageBucketIdentity, StorageBucketRegistry, cache_header_value,
+    StorageBucketCachedRequest, StorageBucketIdentity, cache_header_value,
     cache_request_key_without_fragment, cache_request_key_without_search_or_fragment,
     database::{CacheBodyId, StagedCacheEntry, StoredCacheEntry},
-    storage_bucket_current_unix_ms, storage_bucket_quota_owner,
+    storage_bucket_quota_owner,
 };
 use crate::{
     IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME, SharedStorageBucketStore, SharedStorageService,
@@ -49,17 +49,33 @@ impl CacheStorageBucket {
         }
     }
 
-    fn resolve(&self, registry: &mut StorageBucketRegistry) -> Result<StorageBucketIdentity> {
-        let identity = match self.identity.get() {
-            Some(identity) => identity.clone(),
-            None => {
-                let identity = registry
-                    .open_bucket(&self.storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)?;
-                self.identity.get_or_init(|| identity).clone()
-            }
-        };
-        registry.check_cache_bucket(&identity)?;
-        Ok(identity)
+    fn resolve(&self, registry: &CacheRegistry) -> Result<StorageBucketIdentity> {
+        let identity = self
+            .identity
+            .get()
+            .context("missing CacheStorage identity")?;
+        registry.check_cache_bucket(identity)?;
+        Ok(identity.clone())
+    }
+
+    fn prepare(&self, registry: &mut super::StorageBucketRegistry) -> Result<()> {
+        if let Some(identity) = self.identity.get() {
+            let (current, record) = registry
+                .database
+                .by_id(identity.bucket_id())?
+                .filter(|(current, record)| current == identity && record.is_live())
+                .context("CacheStorage bucket no longer exists")?;
+            registry
+                .storage_service
+                .active_buckets
+                .lock()
+                .insert(identity.bucket_id(), (current, record));
+        } else {
+            let identity =
+                registry.open_bucket(&self.storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)?;
+            self.identity.get_or_init(|| identity);
+        }
+        Ok(())
     }
 
     fn locator(&self) -> StorageBucketLocator {
@@ -206,7 +222,7 @@ impl CacheStorageClient {
                         return;
                     };
                     let client = CacheStorageClient::new(store.clone());
-                    store.submit_sql(
+                    store.submit_cache(
                         move |registry| {
                             client.begin_write(registry, cache, url, request, head, permit)
                         },
@@ -236,19 +252,46 @@ impl CacheStorageClient {
         } else {
             None
         };
-        self.store.submit_sql(
-            move |registry| {
-                let _permit = permit;
-                client.execute_sql(registry, operation)
-            },
-            finish,
-        );
+        // A newly exposed namespace needs an authoritative bucket identity.
+        // Existing handles, body reads and writer acknowledgements stay on
+        // the cache FIFO and consult only the active identity snapshot.
+        let unresolved = match &operation {
+            CacheStorageOperation::Open(bucket, _)
+            | CacheStorageOperation::Has(bucket, _)
+            | CacheStorageOperation::CacheNames(bucket)
+            | CacheStorageOperation::DeleteCache(bucket, _)
+            | CacheStorageOperation::StorageMatch(bucket, ..)
+                if !bucket
+                    .identity
+                    .get()
+                    .is_some_and(|id| self.service.bucket_identity_is_live(id)) =>
+            {
+                Some(bucket.clone())
+            }
+            _ => None,
+        };
+        let run = move |registry: &mut CacheRegistry| {
+            let _permit = permit;
+            client.execute_sql(registry, operation)
+        };
+        if let Some(bucket) = unresolved {
+            let store = self.store.clone();
+            self.store.submit_sql(
+                move |registry| bucket.prepare(registry),
+                move |result| match result {
+                    Ok(()) => store.submit_cache(run, finish),
+                    Err(error) => finish(Err(error)),
+                },
+            );
+        } else {
+            self.store.submit_cache(run, finish);
+        }
         Ok(())
     }
 
     fn execute_sql(
         &self,
-        registry: &mut StorageBucketRegistry,
+        registry: &mut CacheRegistry,
         operation: CacheStorageOperation,
     ) -> Result<CacheStorageResult> {
         registry.retry_cache_reclamation();
@@ -283,12 +326,8 @@ impl CacheStorageClient {
                 let Some(id) = registry.database.cache_named(bucket.bucket_id(), &name)? else {
                     return Ok(CacheStorageResult::Boolean(false));
                 };
-                if registry.has_cache_lease(CacheLeaseKey::Instance(id)) {
-                    registry.database.cache_detach(id)?;
-                } else {
-                    let retired = registry.database.cache_delete(id)?;
-                    registry.reclaim_cache_bodies_after_commit(retired);
-                }
+                registry.database.cache_detach(id)?;
+                registry.reclaim_unleased_cache_storage(CacheLeaseKey::Instance(id));
                 Ok(CacheStorageResult::Boolean(true))
             }
             CacheStorageOperation::StorageMatch(bucket, name, query) => {
@@ -375,7 +414,7 @@ impl CacheStorageClient {
 
     fn begin_write(
         &self,
-        registry: &mut StorageBucketRegistry,
+        registry: &mut CacheRegistry,
         cache: CacheStorageCache,
         request_url: String,
         request: StorageBucketCachedRequest,
@@ -406,7 +445,7 @@ impl CacheStorageClient {
         let owner = storage_bucket_quota_owner(&self.store, &locator)
             .context("StorageBucket quota owner is no longer live")?;
         let (quota, non_cache_usage) = owner.quota_and_non_cache_usage()?;
-        self.store.execute(move |registry| {
+        self.store.cache.execute_blocking(None, move |registry| {
             let state = write.0.as_ref();
             registry.check_cache(&state.cache)?;
             let bucket = state.cache.bucket.bucket_id();
@@ -440,11 +479,7 @@ impl CacheStorageClient {
         })
     }
 
-    fn acquire_lease(
-        &self,
-        registry: &mut StorageBucketRegistry,
-        key: CacheLeaseKey,
-    ) -> Arc<CacheLease> {
+    fn acquire_lease(&self, registry: &mut CacheRegistry, key: CacheLeaseKey) -> Arc<CacheLease> {
         if let Some(lease) = registry.cache_leases.get(&key).and_then(Weak::upgrade) {
             return lease;
         }
@@ -458,7 +493,7 @@ impl CacheStorageClient {
 
     fn responses(
         &self,
-        registry: &mut StorageBucketRegistry,
+        registry: &mut CacheRegistry,
         entries: Vec<StoredCacheEntry>,
     ) -> Vec<CacheStorageResponse> {
         entries
@@ -475,7 +510,50 @@ impl CacheStorageClient {
     }
 }
 
-impl StorageBucketRegistry {
+pub(super) struct CacheRegistry {
+    pub(super) database: super::database::CacheDatabase,
+    service: SharedStorageService,
+    cache_leases: CacheLeases,
+    pending_cache_reaps: VecDeque<CacheLeaseKey>,
+    owner: Weak<super::StorageBucketRegistryHandle>,
+    reap_scheduled: bool,
+}
+
+impl CacheRegistry {
+    pub(super) fn new(
+        database: super::database::CacheDatabase,
+        service: SharedStorageService,
+        owner: Weak<super::StorageBucketRegistryHandle>,
+    ) -> Self {
+        Self {
+            database,
+            service,
+            cache_leases: Default::default(),
+            pending_cache_reaps: Default::default(),
+            owner,
+            reap_scheduled: false,
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn memory(service: SharedStorageService) -> Self {
+        let conn =
+            moli_sqlite::open_private_memory(super::BucketDatabase::CONNECTION_OPTIONS).unwrap();
+        Self::new(
+            super::database::CacheDatabase::open(conn).unwrap(),
+            service,
+            Weak::new(),
+        )
+    }
+
+    pub(super) fn remove_retired_cache_storage(
+        &mut self,
+        identity: &StorageBucketIdentity,
+    ) -> Result<()> {
+        let retired = self.database.cache_delete_bucket(identity.bucket_id())?;
+        self.reclaim_cache_bodies_after_commit(retired);
+        Ok(())
+    }
+
     pub(super) fn publish_cache_entry_with_quota(
         &mut self,
         bucket: super::StorageBucketId,
@@ -497,22 +575,11 @@ impl StorageBucketRegistry {
         Ok(StorageBucketCachePutOutcome::Stored)
     }
 
-    pub(super) fn check_cache_bucket(
-        &self,
-        identity: &StorageBucketIdentity,
-    ) -> Result<super::BucketRecord> {
-        let (current, record) = self
-            .database
-            .by_id(identity.bucket_id())?
-            .filter(|(current, record)| {
-                current == identity
-                    && record
-                        .expires
-                        .is_none_or(|expires| expires > storage_bucket_current_unix_ms())
-            })
-            .context("CacheStorage bucket no longer exists")?;
-        debug_assert_eq!(&current, identity);
-        Ok(record)
+    fn check_cache_bucket(&self, identity: &StorageBucketIdentity) -> Result<super::BucketRecord> {
+        self.service
+            .record_for_identity(identity)
+            .filter(|record| record.is_live())
+            .context("CacheStorage bucket no longer exists")
     }
 
     fn check_cache(&self, cache: &CacheStorageCache) -> Result<super::BucketRecord> {
@@ -532,8 +599,54 @@ impl StorageBucketRegistry {
     }
 
     pub(super) fn retry_cache_reclamation(&mut self) {
-        for key in std::mem::take(&mut self.pending_cache_reaps) {
-            self.reclaim_unleased_cache_storage(key);
+        // Retry each failed key at most once in this pass. A failure at the
+        // head must not starve newer work, nor force every query to drain it.
+        let mut retry = Vec::new();
+        let mut progress = false;
+        for _ in 0..4 {
+            let key = match self.pending_cache_reaps.pop_front() {
+                Some(key) => key,
+                None => match self.database.next_abandoned() {
+                    Ok(Some(key)) => key,
+                    Ok(None) | Err(_) => break,
+                },
+            };
+            if self.has_cache_lease(key) {
+                continue;
+            }
+            self.cache_leases.remove(&key);
+            let result = match key {
+                CacheLeaseKey::Instance(id) => {
+                    self.database.reap_instance(id).map(|(retired, more)| {
+                        self.pending_cache_reaps
+                            .extend(retired.into_iter().map(CacheLeaseKey::Body));
+                        more
+                    })
+                }
+                CacheLeaseKey::Body(id) => self.database.reap_body_step(id),
+            };
+            progress |= result.is_ok();
+            if !matches!(result, Ok(false)) {
+                retry.push(key);
+            }
+        }
+        self.pending_cache_reaps.extend(retry);
+        // Yield to previously admitted work between bounded passes. Persistent
+        // failures wait for a later operation instead of spinning.
+        if progress
+            && !self.reap_scheduled
+            && (!self.pending_cache_reaps.is_empty() || self.database.has_abandoned())
+            && let Some(store) = self.owner.upgrade()
+        {
+            self.reap_scheduled = true;
+            store.submit_cache(
+                |cache| {
+                    cache.reap_scheduled = false;
+                    cache.retry_cache_reclamation();
+                    Ok(())
+                },
+                |_| {},
+            );
         }
     }
 
@@ -541,28 +654,14 @@ impl StorageBucketRegistry {
         &mut self,
         bodies: impl IntoIterator<Item = CacheBodyId>,
     ) {
-        for body in bodies {
-            self.reclaim_unleased_cache_storage(CacheLeaseKey::Body(body));
-        }
+        self.pending_cache_reaps
+            .extend(bodies.into_iter().map(CacheLeaseKey::Body));
+        self.retry_cache_reclamation();
     }
 
     fn reclaim_unleased_cache_storage(&mut self, key: CacheLeaseKey) {
-        if self.has_cache_lease(key) {
-            return;
-        }
-        self.cache_leases.remove(&key);
-        let result = match key {
-            CacheLeaseKey::Instance(id) => self
-                .database
-                .cache_delete_detached(id)
-                .map(|retired| self.reclaim_cache_bodies_after_commit(retired)),
-            CacheLeaseKey::Body(id) => self.database.reap_cache_body(id),
-        };
-        if result.is_err() {
-            self.pending_cache_reaps.insert(key);
-        } else {
-            self.pending_cache_reaps.remove(&key);
-        }
+        self.pending_cache_reaps.push_back(key);
+        self.retry_cache_reclamation();
     }
 }
 
@@ -679,7 +778,7 @@ impl Drop for CacheLease {
     fn drop(&mut self) {
         if let Some(store) = self.store.upgrade() {
             let key = self.key;
-            store.submit_sql(
+            store.submit_cache(
                 move |registry| {
                     registry.reclaim_unleased_cache_storage(key);
                     Ok(())
@@ -697,7 +796,7 @@ impl BlobSource for CacheLease {
             return;
         };
         let body = self.key.body();
-        store.submit_sql(
+        store.submit_cache(
             move |registry| registry.database.read_cache_body(body, range),
             move |result| complete(result.map_err(io::Error::other)),
         );
@@ -713,7 +812,7 @@ fn cache_quota_locator(bucket: &StorageBucketIdentity) -> StorageBucketLocator {
 }
 
 pub(super) fn select_entries(
-    registry: &StorageBucketRegistry,
+    registry: &CacheRegistry,
     id: StorageBucketCacheId,
     query: Option<&StorageBucketCacheQuery>,
     limit: usize,
@@ -785,6 +884,7 @@ fn cache_metadata_size(
 
 #[cfg(test)]
 mod tests {
+    use super::super::StorageBucketRegistry;
     use super::*;
     use std::{sync::mpsc, time::Duration};
 
@@ -794,7 +894,7 @@ mod tests {
         let bucket = registry
             .open_bucket("https://gc.test", "bucket")?
             .bucket_id();
-        let cache = registry.database.cache_open(bucket, "cache")?;
+        let cache = registry.cache.database.cache_open(bucket, "cache")?;
         let url = "https://gc.test/entry";
         let request = StorageBucketCachedRequest {
             method: "GET".into(),
@@ -807,7 +907,7 @@ mod tests {
             headers: Vec::new(),
         };
         let publish = |registry: &mut StorageBucketRegistry, body| {
-            registry.publish_cache_entry_with_quota(
+            registry.cache.publish_cache_entry_with_quota(
                 bucket,
                 u64::MAX,
                 0,
@@ -824,28 +924,30 @@ mod tests {
             )
         };
         let current = |registry: &StorageBucketRegistry| {
-            Ok::<_, anyhow::Error>(select_entries(registry, cache, None, 1)?[0].body)
+            Ok::<_, anyhow::Error>(select_entries(&registry.cache, cache, None, 1)?[0].body)
         };
-        let old = registry.database.begin_cache_body(bucket)?;
+        let old = registry.cache.database.begin_cache_body(bucket)?;
         registry
+            .cache
             .database
             .append_cache_body(old, std::iter::once(b"old"))?;
         assert_eq!(
             publish(&mut registry, old)?,
             StorageBucketCachePutOutcome::Stored
         );
-        let new = registry.database.begin_cache_body(bucket)?;
+        let new = registry.cache.database.begin_cache_body(bucket)?;
         registry
+            .cache
             .database
             .append_cache_body(new, std::iter::once(b"new"))?;
 
-        registry.database.execute_cache_fault_sql(
+        registry.cache.database.execute_cache_fault_sql(
             "CREATE TEMP TRIGGER fail_entry BEFORE INSERT ON cache_entries
              BEGIN SELECT RAISE(FAIL, 'injected entry transaction error'); END;",
         )?;
         assert!(publish(&mut registry, new).is_err());
         assert_eq!(current(&registry)?, old);
-        registry.database.execute_cache_fault_sql(
+        registry.cache.database.execute_cache_fault_sql(
             "DROP TRIGGER fail_entry;
              CREATE TEMP TRIGGER fail_reap BEFORE DELETE ON cache_bodies
              BEGIN SELECT RAISE(FAIL, 'injected retired body reclamation error'); END;",
@@ -856,19 +958,21 @@ mod tests {
             StorageBucketCachePutOutcome::Stored
         );
         assert_eq!(current(&registry)?, new);
-        assert_eq!(registry.database.read_cache_body(new, 0..3)?, b"new");
-        assert_eq!(registry.database.cache_body_length(old)?, 3);
+        assert_eq!(registry.cache.database.read_cache_body(new, 0..3)?, b"new");
+        assert_eq!(registry.cache.database.cache_body_length(old)?, 3);
         assert!(
             registry
+                .cache
                 .pending_cache_reaps
                 .contains(&CacheLeaseKey::Body(old))
         );
         registry
+            .cache
             .database
             .execute_cache_fault_sql("DROP TRIGGER fail_reap;")?;
-        registry.retry_cache_reclamation();
-        assert!(registry.database.cache_body_length(old).is_err());
-        assert!(registry.pending_cache_reaps.is_empty());
+        registry.cache.retry_cache_reclamation();
+        assert!(registry.cache.database.cache_body_length(old).is_err());
+        assert!(registry.cache.pending_cache_reaps.is_empty());
         assert_eq!(current(&registry)?, new);
         Ok(())
     }
@@ -899,11 +1003,12 @@ mod tests {
             StorageBucketCachePutOutcome::Stored
         );
         let cache = registry
+            .cache
             .database
             .cache_named(bucket, "cache")?
             .expect("stored cache");
-        let body = select_entries(&registry, cache, None, 1)?[0].body;
-        registry.database.execute_cache_fault_sql(
+        let body = select_entries(&registry.cache, cache, None, 1)?[0].body;
+        registry.cache.database.execute_cache_fault_sql(
             "CREATE TEMP TRIGGER fail_bucket_reap BEFORE DELETE ON cache_bodies
              BEGIN SELECT RAISE(FAIL, 'injected bucket body reclamation error'); END;",
         )?;
@@ -912,22 +1017,30 @@ mod tests {
             registry.delete_bucket(origin, "bucket")?,
             Some(identity.clone())
         );
-        assert!(registry.database.cache_named(bucket, "cache")?.is_none());
-        assert!(registry.finish_bucket_deletion(&identity)?);
-        assert_eq!(registry.database.read_cache_body(body, 0..3)?, b"old");
         assert!(
             registry
+                .cache
+                .database
+                .cache_named(bucket, "cache")?
+                .is_none()
+        );
+        assert!(registry.finish_bucket_deletion(&identity)?);
+        assert_eq!(registry.cache.database.read_cache_body(body, 0..3)?, b"old");
+        assert!(
+            registry
+                .cache
                 .pending_cache_reaps
                 .contains(&CacheLeaseKey::Body(body))
         );
 
         registry
+            .cache
             .database
             .execute_cache_fault_sql("DROP TRIGGER fail_bucket_reap;")?;
-        assert_eq!(registry.delete_bucket(origin, "bucket")?, None);
-        assert!(registry.database.cache_body_length(body).is_err());
-        assert!(registry.database.read_cache_body(body, 0..3).is_err());
-        assert!(registry.pending_cache_reaps.is_empty());
+        registry.cache.retry_cache_reclamation();
+        assert!(registry.cache.database.cache_body_length(body).is_err());
+        assert!(registry.cache.database.read_cache_body(body, 0..3).is_err());
+        assert!(registry.cache.pending_cache_reaps.is_empty());
         Ok(())
     }
 

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{BrowserProfilePaths, DEFAULT_PROFILE_PARTITION_ID, write_profile_file_durable};
 
-pub const PROFILE_MANIFEST_VERSION: u32 = 13;
+pub const PROFILE_MANIFEST_VERSION: u32 = 14;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +61,10 @@ impl BrowserProfileManifest {
                     &paths.root,
                     &paths.service_worker_resources_path,
                 ),
-                cache_storage: sqlite_backend(&paths.root, &paths.storage_buckets_path),
+                cache_storage: sqlite_backend(
+                    &paths.root,
+                    &paths.storage_buckets_path.with_extension("cache.sqlite"),
+                ),
                 opfs: disk_backend(&paths.root, &paths.opfs_root),
                 indexed_db: sqlite_backend(&paths.root, &paths.indexeddb_root),
                 http_cache: disk_backend(&paths.root, &paths.http_cache_root),
@@ -688,76 +691,36 @@ mod tests {
     }
 
     #[test]
-    fn published_and_preview_storage_layouts_upgrade_without_downgrading() -> Result<()> {
-        use super::{disk_backend, json_backend, sqlite_backend};
+    fn published_storage_layout_upgrades_to_distinct_databases() -> Result<()> {
+        use super::{disk_backend, json_backend};
 
         let profile = TempProfileDir::new("storage-layout-upgrade");
         let paths = BrowserProfilePaths::new(&profile.path);
         fs::create_dir_all(&paths.root)?;
         let current = BrowserProfileManifest::default_for_paths(&paths);
-        let backends = &current.partitions[0];
-        let buckets = sqlite_backend(
+        let mut manifest = current.clone();
+        manifest.version = 7;
+        let partition = &mut manifest.partitions[0];
+        partition.storage_buckets = json_backend(
             &paths.root,
-            &paths.storage_buckets_path.with_extension("sqlite"),
+            &paths.storage_buckets_path.with_extension("json"),
         );
-        let worker = sqlite_backend(
+        partition.cache_storage = disk_backend(&paths.root, &paths.cache_storage_root);
+        partition.service_worker_resources = json_backend(
             &paths.root,
-            &paths.service_worker_resources_path.with_extension("sqlite"),
+            &paths.service_worker_resources_path.with_extension("json"),
         );
-
-        for version in [7, 8, 9, 10, 11, 12, PROFILE_MANIFEST_VERSION] {
-            let mut manifest = current.clone();
-            manifest.version = version;
-            let partition = &mut manifest.partitions[0];
-            partition.storage_buckets = json_backend(
-                &paths.root,
-                &paths.storage_buckets_path.with_extension("json"),
-            );
-            partition.cache_storage = disk_backend(&paths.root, &paths.cache_storage_root);
-            partition.service_worker_resources = json_backend(
-                &paths.root,
-                &paths.service_worker_resources_path.with_extension("json"),
-            );
-
-            let compatible = match version {
-                8 => {
-                    partition.storage_buckets = buckets.clone();
-                    backends.storage_buckets == buckets
-                }
-                9 => {
-                    partition.storage_buckets = buckets.clone();
-                    partition.cache_storage = buckets.clone();
-                    backends.storage_buckets == buckets && backends.cache_storage == buckets
-                }
-                11 => {
-                    partition.service_worker_resources = worker.clone();
-                    backends.service_worker_resources == worker
-                }
-                _ => true,
-            };
-
-            let mut legacy = serde_json::to_value(&manifest)?;
-            if version < PROFILE_MANIFEST_VERSION {
-                let backend = if version == 10 { "sqlite" } else { "memory" };
-                legacy["partitions"][0]["sessionStorage"] = json!({ "backend": backend });
-            }
-            let bytes = serde_json::to_vec(&legacy)?;
-            fs::write(&paths.manifest_path, &bytes)?;
-            let result = ensure_profile_manifest(&paths);
-            if compatible {
-                assert_eq!(result?, current, "converge version {version}");
-                let persisted = fs::read_to_string(&paths.manifest_path)?;
-                assert!(!persisted.contains("\"sessionStorage\""));
-                assert_eq!(ensure_profile_manifest(&paths)?, current);
-                assert_eq!(fs::read_to_string(&paths.manifest_path)?, persisted);
-            } else {
-                assert!(
-                    result.is_err(),
-                    "unsupported storage layout in version {version}"
-                );
-                assert_eq!(fs::read(&paths.manifest_path)?, bytes);
-            }
-        }
+        let mut legacy = serde_json::to_value(&manifest)?;
+        legacy["partitions"][0]["sessionStorage"] = json!({ "backend": "memory" });
+        fs::write(&paths.manifest_path, serde_json::to_vec(&legacy)?)?;
+        let upgraded = ensure_profile_manifest(&paths)?;
+        assert_eq!(upgraded, current);
+        let partition = &upgraded.partitions[0];
+        assert_ne!(partition.cache_storage, partition.storage_buckets);
+        let persisted = fs::read_to_string(&paths.manifest_path)?;
+        assert!(!persisted.contains("sessionStorage"));
+        assert_eq!(ensure_profile_manifest(&paths)?, current);
+        assert_eq!(fs::read_to_string(&paths.manifest_path)?, persisted);
         Ok(())
     }
 

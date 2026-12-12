@@ -221,15 +221,18 @@ pub enum StorageBucketCachePutOutcome {
 #[derive(Debug)]
 pub struct StorageBucketRegistry {
     database: BucketDatabase,
-    cache_leases: cache::CacheLeases,
-    pending_cache_reaps: std::collections::HashSet<cache::CacheLeaseKey>,
+    #[cfg(any(test, feature = "test-support"))]
+    cache: testing::FixtureCache,
     storage_service: SharedStorageService,
 }
 
 pub type SharedStorageBucketRegistry = Arc<StorageBucketRegistryHandle>;
 
+type StoreDatabase<S> = moli_sqlite::Database<anyhow::Error, S>;
+
 pub struct StorageBucketRegistryHandle {
-    database: moli_sqlite::Database<anyhow::Error, StorageBucketRegistry>,
+    database: StoreDatabase<StorageBucketRegistry>,
+    cache: StoreDatabase<cache::CacheRegistry>,
     indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
     service: SharedStorageService,
     cache_write_gate: Arc<cache::CacheWriteGate>,
@@ -249,21 +252,34 @@ impl std::fmt::Debug for StorageBucketRegistryHandle {
 impl StorageBucketRegistryHandle {
     #[cfg(any(test, feature = "test-support"))]
     pub fn lock(&self) -> impl std::ops::DerefMut<Target = StorageBucketRegistry> + use<> {
-        self.database
-            .borrow_for_test()
-            .expect("test storage bucket registry")
+        testing::borrow(self)
     }
 
-    // Metadata operations and Blob ranges use the registry FIFO directly.
-    // Even a writer admitted later must get one reply if shutdown won the race.
     fn submit_sql<T: Send + 'static>(
-        self: &Arc<Self>,
+        &self,
         operation: impl FnOnce(&mut StorageBucketRegistry) -> Result<T> + Send + 'static,
+        finish: impl FnOnce(Result<T>) + Send + 'static,
+    ) {
+        self.forward_sql(&self.database, operation, finish);
+    }
+
+    fn submit_cache<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut cache::CacheRegistry) -> Result<T> + Send + 'static,
+        finish: impl FnOnce(Result<T>) + Send + 'static,
+    ) {
+        self.forward_sql(&self.cache, operation, finish);
+    }
+
+    fn forward_sql<S: Send + 'static, T: Send + 'static>(
+        &self,
+        database: &StoreDatabase<S>,
+        operation: impl FnOnce(&mut S) -> Result<T> + Send + 'static,
         finish: impl FnOnce(Result<T>) + Send + 'static,
     ) {
         let reply = Arc::new(Mutex::new(Some(finish)));
         let submitted = reply.clone();
-        let db = self.database.clone();
+        let db = database.clone();
         let scheduled = self.service.maintenance_queue.forward(move |ticket| {
             let accepted = submitted.clone();
             let result = db.submit(None, operation, move |result| {
@@ -306,7 +322,7 @@ impl StorageBucketRegistryHandle {
         }
         let locator = locator.clone();
         if self
-            .execute(move |registry| Ok(registry.activate_opfs_bucket(&locator)))
+            .execute(move |registry| registry.activate_opfs_bucket(&locator))
             .map_err(|_| crate::OpfsError::InvalidState)?
         {
             Ok(())
@@ -319,12 +335,24 @@ impl StorageBucketRegistryHandle {
 
     pub fn usage_for_origin(&self, storage_key: &str) -> Result<(Vec<StorageBucketIdentity>, u64)> {
         let key = storage_key.to_owned();
-        self.execute(move |registry| {
-            Ok((
-                registry.bucket_identities_checked(&key)?,
-                registry.database.cache_origin_usage(&key)?,
-            ))
-        })
+        let (identities, ids) = self.execute(move |registry| {
+            let mut identities = registry
+                .database
+                .identities("storage_key = ?1 AND deleted = 0", [&key])?;
+            let ids = identities
+                .iter()
+                .map(StorageBucketIdentity::bucket_id)
+                .collect::<Vec<_>>();
+            identities.retain(|id| id.name() != IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME);
+            Ok((identities, ids))
+        })?;
+        let usage = if ids.is_empty() {
+            0
+        } else {
+            self.cache
+                .execute_blocking(Some(0), move |registry| registry.database.total_usage(&ids))?
+        };
+        Ok((identities, usage))
     }
 
     pub fn clear_origin(&self, storage_key: &str) -> Result<Vec<StorageBucketIdentity>> {
@@ -338,7 +366,8 @@ impl StorageBucketRegistryHandle {
     }
 
     pub fn close(&self) -> Result<()> {
-        self.database.close_state(StorageBucketRegistry::close)
+        let cache = self.cache.close_state(|registry| registry.database.close());
+        cache.and(self.database.close_state(StorageBucketRegistry::close))
     }
 }
 
@@ -383,7 +412,7 @@ impl StorageBucketQuotaOwner {
     }
 
     pub fn quota_and_non_cache_usage(&self) -> Result<(u64, u64)> {
-        let (quota, _) = self.quota_and_cache_usage()?;
+        let (quota, _) = self.bucket_quota()?;
         let indexed_db = self.indexed_db_usage()?;
         let opfs = self
             .storage_service
@@ -422,13 +451,22 @@ impl StorageBucketQuotaOwner {
         })
     }
 
-    fn quota_and_cache_usage(&self) -> Result<(u64, u64)> {
+    fn bucket_quota(&self) -> Result<(u64, Option<StorageBucketId>)> {
         let locator = self.locator.clone();
-        self.store.execute(move |registry| {
-            registry
-                .bucket_quota_and_cache_usage(&locator)
-                .ok_or_else(|| anyhow!("StorageBucket quota owner is no longer live"))
-        })
+        self.store
+            .execute(move |registry| registry.quota_for_locator(&locator))
+    }
+
+    fn quota_and_cache_usage(&self) -> Result<(u64, u64)> {
+        let (quota, id) = self.bucket_quota()?;
+        let usage = match id {
+            None => 0,
+            Some(id) => self
+                .store
+                .cache
+                .execute_blocking(Some(0), move |registry| registry.database.cache_usage(id))?,
+        };
+        Ok((quota, usage))
     }
 
     fn indexed_db_usage(&self) -> Result<u64> {
@@ -483,11 +521,16 @@ fn test_bucket_store(
     service: SharedStorageService,
     indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
 ) -> SharedStorageBucketStore {
+    let database = moli_sqlite::Database::from_state(
+        test_runtime(),
+        StorageBucketRegistry::in_memory_for_test(service.clone()),
+    );
     Arc::new(StorageBucketRegistryHandle {
-        database: moli_sqlite::Database::from_state(
+        cache: moli_sqlite::Database::from_state(
             test_runtime(),
-            StorageBucketRegistry::in_memory_for_test(service.clone()),
+            cache::CacheRegistry::memory(service.clone()),
         ),
+        database,
         service,
         indexed_db_manager: indexed_db_manager.cloned(),
         cache_write_gate: Default::default(),
@@ -554,6 +597,21 @@ fn bucket_store(
     let path = path.with_extension("sqlite");
     let cache_root = cache_storage_root.map(Path::to_path_buf);
     Arc::new_cyclic(|weak: &std::sync::Weak<StorageBucketRegistryHandle>| {
+        let owner = weak.clone();
+        let cache = moli_sqlite::Database::deferred_with(
+            runtime.clone(),
+            path.with_extension("cache.sqlite"),
+            BucketDatabase::CONNECTION_OPTIONS,
+            fresh,
+            move |connection| {
+                let store = owner.upgrade().context("CacheStorage closed during open")?;
+                Ok(cache::CacheRegistry::new(
+                    database::CacheDatabase::open(connection)?,
+                    store.storage_service(),
+                    Arc::downgrade(&store),
+                ))
+            },
+        );
         let weak = weak.clone();
         let database = moli_sqlite::Database::deferred_with(
             runtime,
@@ -581,6 +639,8 @@ fn bucket_store(
         );
         StorageBucketRegistryHandle {
             database,
+            cache,
+
             service,
             indexed_db_manager,
             cache_write_gate: Default::default(),
@@ -673,6 +733,12 @@ fn finish_pending_bucket_deletion(
     if !store.execute(move |registry| registry.bucket_deletion_is_pending(&target))? {
         return Ok(false);
     }
+    // Never retire the durable tombstone until every backend confirms
+    // deletion. A retry addresses the same persistent bucket ID.
+    let retired = identity.clone();
+    store.cache.execute_blocking(Some(()), move |registry| {
+        registry.remove_retired_cache_storage(&retired)
+    })?;
     clear_indexed_db()?;
     service
         .clear_opfs_bucket(&locator)
@@ -730,7 +796,10 @@ impl StorageService {
 #[cfg(test)]
 impl Default for StorageBucketRegistry {
     fn default() -> Self {
-        Self::in_memory_for_test(StorageService::in_memory_for_test())
+        let service = StorageService::in_memory_for_test();
+        let mut registry = Self::in_memory_for_test(service.clone());
+        registry.cache.0 = Some(Box::new(Box::new(cache::CacheRegistry::memory(service))));
+        registry
     }
 }
 
@@ -746,14 +815,13 @@ impl StorageBucketRegistry {
     fn new(database: BucketDatabase, storage_service: SharedStorageService) -> Self {
         Self {
             database,
-            cache_leases: Default::default(),
-            pending_cache_reaps: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            cache: Default::default(),
             storage_service,
         }
     }
 
-    fn close(mut self) -> Result<()> {
-        self.retry_cache_reclamation();
+    fn close(self) -> Result<()> {
         self.storage_service.active_buckets.lock().clear();
         self.database.close()
     }
@@ -762,74 +830,74 @@ impl StorageBucketRegistry {
         &self,
         storage_key: &str,
         bucket_id: StorageBucketId,
-    ) -> Option<(StorageBucketIdentity, BucketRecord)> {
-        let (identity, record) = self.database.by_id(bucket_id).ok()??;
-        (identity.storage_key() == storage_key && record.is_live()).then_some((identity, record))
+    ) -> Result<Option<(StorageBucketIdentity, BucketRecord)>> {
+        Ok(self
+            .database
+            .by_id(bucket_id)?
+            .filter(|(identity, record)| identity.storage_key() == storage_key && record.is_live()))
     }
 
     fn live_named_record(
         &self,
         storage_key: &str,
         bucket_id: StorageBucketId,
-    ) -> Option<BucketRecord> {
+    ) -> Result<Option<BucketRecord>> {
         let active = self
             .storage_service
             .active_bucket_record(storage_key, bucket_id);
-        match active {
+        Ok(match active {
             Some(record) => record.is_live().then_some(record),
             None => self
-                .read_named_bucket(storage_key, bucket_id)
+                .read_named_bucket(storage_key, bucket_id)?
                 .map(|(_, record)| record),
-        }
+        })
     }
 
     /// Admit a restored handle by its exact persistent locator. Call this on
     /// the storage worker when the partition has no active record for it.
-    fn activate_opfs_bucket(&self, locator: &StorageBucketLocator) -> bool {
+    fn activate_opfs_bucket(&self, locator: &StorageBucketLocator) -> Result<bool> {
         let StorageBucketLocator::Named {
             storage_key,
             bucket_id,
         } = locator
         else {
-            return true;
+            return Ok(true);
         };
-        let Some((identity, record)) = self.read_named_bucket(storage_key, *bucket_id) else {
-            return false;
+        let Some((identity, record)) = self.read_named_bucket(storage_key, *bucket_id)? else {
+            return Ok(false);
         };
         self.storage_service
             .active_buckets
             .lock()
             .insert(*bucket_id, (identity, record));
-        true
+        Ok(true)
     }
 
-    fn bucket_quota_and_cache_usage(&self, locator: &StorageBucketLocator) -> Option<(u64, u64)> {
-        let (quota, id) = match locator {
+    fn quota_for_locator(
+        &self,
+        locator: &StorageBucketLocator,
+    ) -> Result<(u64, Option<StorageBucketId>)> {
+        match locator {
             StorageBucketLocator::Default { storage_key } => {
                 let id = self
                     .database
-                    .by_name(storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)
-                    .ok()?
+                    .by_name(storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)?
                     .map(|(id, _)| id);
-                (DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES, id)
+                Ok((DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES, id))
             }
             StorageBucketLocator::Named {
                 storage_key,
                 bucket_id,
             } => {
-                let record = self.live_named_record(storage_key, *bucket_id)?;
-                (
+                let record = self
+                    .live_named_record(storage_key, *bucket_id)?
+                    .context("StorageBucket quota owner is no longer live")?;
+                Ok((
                     record.quota.unwrap_or(DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES),
                     Some(*bucket_id),
-                )
+                ))
             }
-        };
-        let usage = id
-            .map(|id| self.database.cache_usage(id))
-            .transpose()
-            .ok()?
-            .unwrap_or_default();
-        Some((quota, usage))
+        }
     }
 
     pub fn open_bucket(&mut self, origin: &str, name: &str) -> Result<StorageBucketIdentity> {
@@ -978,8 +1046,7 @@ impl StorageBucketRegistry {
         filter: &'static str,
         values: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<StorageBucketIdentity>> {
-        self.retry_cache_reclamation();
-        let (identities, retired_bodies) = self.database.revoke(filter, values)?;
+        let identities = self.database.revoke(filter, values)?;
         // Publish revocation for every handle as soon as SQLite commits.
         {
             let mut active = self.storage_service.active_buckets.lock();
@@ -987,14 +1054,18 @@ impl StorageBucketRegistry {
                 active.remove(&identity.bucket_id());
             }
         }
-        self.reclaim_cache_bodies_after_commit(retired_bodies);
+        #[cfg(test)]
+        if self.cache.0.is_some() {
+            for identity in &identities {
+                self.cache.remove_retired_cache_storage(identity)?;
+            }
+        }
         Ok(identities)
     }
 
     pub fn finish_bucket_deletion(&mut self, identity: &StorageBucketIdentity) -> Result<bool> {
         #[cfg(test)]
         fault_injection::crash_if_armed(fault_injection::CrashPoint::BucketCleanupComplete);
-        self.remove_retired_cache_storage(identity)?;
         let removed = self.database.finish_deletion(identity)?;
         #[cfg(test)]
         if removed {
@@ -1003,12 +1074,6 @@ impl StorageBucketRegistry {
             );
         }
         Ok(removed)
-    }
-
-    fn remove_retired_cache_storage(&mut self, identity: &StorageBucketIdentity) -> Result<()> {
-        let retired = self.database.cache_delete_bucket(identity.bucket_id())?;
-        self.reclaim_cache_bodies_after_commit(retired);
-        Ok(())
     }
 
     pub fn pending_deletions(&self) -> Vec<StorageBucketIdentity> {
@@ -1074,7 +1139,9 @@ impl StorageBucketRegistry {
         if self.check_cache_bucket(identity).is_err() {
             return Ok(false);
         }
-        self.database.cache_open(identity.bucket_id(), cache_name)?;
+        self.cache
+            .database
+            .cache_open(identity.bucket_id(), cache_name)?;
         Ok(true)
     }
 
@@ -1084,7 +1151,7 @@ impl StorageBucketRegistry {
         identity: &StorageBucketIdentity,
     ) -> Option<Vec<String>> {
         self.check_cache_bucket(identity).ok()?;
-        self.database.cache_names(identity.bucket_id()).ok()
+        self.cache.database.cache_names(identity.bucket_id()).ok()
     }
 
     #[cfg(test)]
@@ -1097,13 +1164,14 @@ impl StorageBucketRegistry {
             return Ok(None);
         }
         let Some(id) = self
+            .cache
             .database
             .cache_named(identity.bucket_id(), cache_name)?
         else {
             return Ok(Some(false));
         };
-        let retired = self.database.cache_delete(id)?;
-        self.reclaim_cache_bodies_after_commit(retired);
+        let retired = self.cache.database.cache_delete(id)?;
+        self.cache.reclaim_cache_bodies_after_commit(retired);
         Ok(Some(true))
     }
 
@@ -1127,14 +1195,16 @@ impl StorageBucketRegistry {
     ) -> Option<Vec<StorageBucketCacheMatch>> {
         self.check_cache_bucket(identity).ok()?;
         let cache = self
+            .cache
             .database
             .cache_named(identity.bucket_id(), cache)
             .ok()??;
-        cache::select_entries(self, cache, Some(query), usize::MAX)
+        cache::select_entries(&self.cache, cache, Some(query), usize::MAX)
             .ok()?
             .into_iter()
             .map(|entry| {
                 let body = self
+                    .cache
                     .database
                     .read_cache_body(entry.body, 0..entry.body_length)
                     .ok()?;
@@ -1155,11 +1225,13 @@ impl StorageBucketRegistry {
     ) -> Option<Vec<String>> {
         self.check_cache_bucket(identity).ok()?;
         let cache = self
+            .cache
             .database
             .cache_named(identity.bucket_id(), cache)
             .ok()??;
         Some(
-            self.database
+            self.cache
+                .database
                 .cache_request_keys(cache)
                 .ok()?
                 .into_iter()
@@ -1178,30 +1250,36 @@ impl StorageBucketRegistry {
         if self.check_cache_bucket(identity).is_err() {
             return Ok(None);
         }
-        let Some(cache) = self.database.cache_named(identity.bucket_id(), cache)? else {
+        let Some(cache) = self
+            .cache
+            .database
+            .cache_named(identity.bucket_id(), cache)?
+        else {
             return Ok(None);
         };
         let entries = cache::select_entries(
-            self,
+            &self.cache,
             cache,
             Some(&test_cache_query(request_url)),
             usize::MAX,
         )?;
         let retired = self
+            .cache
             .database
             .delete_cache_entries(entries.into_iter().map(|entry| entry.id))?;
         let deleted = !retired.is_empty();
-        self.reclaim_cache_bodies_after_commit(retired);
+        self.cache.reclaim_cache_bodies_after_commit(retired);
         Ok(Some(deleted))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn cache_usage_for_identity(&self, identity: &StorageBucketIdentity) -> Option<u64> {
         // Estimates and quota reports include the committed entries of a live record.
         self.database
             .by_id(identity.bucket_id())
             .ok()?
             .filter(|(current, _)| current == identity)?;
-        self.database.cache_usage(identity.bucket_id()).ok()
+        self.cache.database.cache_usage(identity.bucket_id()).ok()
     }
 
     pub fn set_bucket_expires(&mut self, origin: &str, name: &str, expires: f64) -> Result<()> {
@@ -1284,7 +1362,7 @@ fn initialize_bucket_database(
     if fresh {
         return Ok(database);
     }
-    database.reap_abandoned_cache_storage()?;
+
     let legacy_path = path.with_extension("json");
     let mut layout = None;
     if database.needs_import()? {
@@ -1309,7 +1387,7 @@ fn initialize_bucket_database(
         layout = Some(legacy_layout);
     }
     if let Some(root) = root {
-        cache_migration::migrate(root, &mut database, || {
+        cache_migration::migrate(root, &mut database, path, || {
             layout.map_or_else(
                 || read_legacy_snapshot(&legacy_path).map(|(_, layout)| layout),
                 Ok,
@@ -2123,8 +2201,8 @@ mod tests {
         assert_eq!(matched.head.headers, response.head.headers);
         assert_eq!(matched.body, response.body);
         assert_eq!(store.cache_usage_for_identity(&identity), Some(42));
-        assert_eq!(store.database.cache_origin_usage("https://a.test")?, 42);
-        assert_eq!(store.database.cache_origin_usage("https://b.test")?, 0);
+        assert_eq!(store.cache_origin_usage("https://a.test")?, 42);
+        assert_eq!(store.cache_origin_usage("https://b.test")?, 0);
         assert_eq!(
             store.match_cache_entry_for_identity(&identity, "cache", "/missing"),
             Some(None)
@@ -2396,12 +2474,13 @@ mod tests {
         };
         let previous = store
             .lock()
+            .cache
             .database
             .cache_named(identity.bucket_id(), "cache")?
             .unwrap();
         let (leased_body, unleased_body) = {
             let registry = store.lock();
-            let entries = super::cache::select_entries(&registry, previous, None, 2)?;
+            let entries = super::cache::select_entries(&registry.cache, previous, None, 2)?;
             let body_for = |url: &str| {
                 entries
                     .iter()
@@ -2439,6 +2518,7 @@ mod tests {
         assert_ne!(
             store
                 .lock()
+                .cache
                 .database
                 .cache_named(identity.bucket_id(), "cache")?,
             Some(previous)
@@ -2454,7 +2534,7 @@ mod tests {
         assert!(reopened.is_empty());
 
         if fail_instance_delete {
-            store.lock().database.execute_cache_fault_sql(
+            store.lock().cache.database.execute_cache_fault_sql(
                 "CREATE TEMP TRIGGER fail_detached_cache_delete BEFORE DELETE ON cache_instances
                  WHEN OLD.name IS NULL
                  BEGIN SELECT RAISE(FAIL, 'injected instance deletion error'); END;",
@@ -2468,18 +2548,23 @@ mod tests {
                 let registry = store.lock();
                 assert!(
                     registry
+                        .cache
                         .database
                         .cache_exists(identity.bucket_id(), previous)?
                 );
                 assert_eq!(
-                    super::cache::select_entries(&registry, previous, None, 2)?.len(),
+                    super::cache::select_entries(&registry.cache, previous, None, 2)?.len(),
                     2
                 );
                 assert_eq!(
-                    registry.database.read_cache_body(unleased_body, 0..8)?,
+                    registry
+                        .cache
+                        .database
+                        .read_cache_body(unleased_body, 0..8)?,
                     b"unleased"
                 );
                 registry
+                    .cache
                     .database
                     .execute_cache_fault_sql("DROP TRIGGER fail_detached_cache_delete;")?;
             }
@@ -2492,11 +2577,18 @@ mod tests {
             let registry = store.lock();
             assert!(
                 !registry
+                    .cache
                     .database
                     .cache_exists(identity.bucket_id(), previous)?
             );
-            assert!(super::cache::select_entries(&registry, previous, None, 1)?.is_empty());
-            assert!(registry.database.cache_body_length(unleased_body).is_err());
+            assert!(super::cache::select_entries(&registry.cache, previous, None, 1)?.is_empty());
+            assert!(
+                registry
+                    .cache
+                    .database
+                    .cache_body_length(unleased_body)
+                    .is_err()
+            );
         }
         assert_eq!(body.read_blocking()?, b"before-delete");
         drop(body);
@@ -2504,6 +2596,7 @@ mod tests {
         assert!(
             store
                 .lock()
+                .cache
                 .database
                 .cache_body_length(leased_body)
                 .is_err()
@@ -2918,7 +3011,7 @@ mod tests {
                 .delete_bucket(storage_key, "bucket")?
                 .expect("delete should capture cleanup identity");
             assert_eq!(cleanup, identity);
-            assert!(!store.activate_opfs_bucket(&locator));
+            assert!(!store.activate_opfs_bucket(&locator)?);
             assert!(
                 store
                     .open_bucket(storage_key, "bucket")
@@ -3091,12 +3184,12 @@ mod tests {
                 0
             );
             assert_eq!(storage_service.opfs_usage(&old_identity.locator())?, 0);
-            assert!(!store.activate_opfs_bucket(&old_identity.locator()));
+            assert!(!store.activate_opfs_bucket(&old_identity.locator())?);
             let recreated = store.open_bucket(storage_key, "bucket")?;
             assert_ne!(recreated.bucket_id(), old_identity.bucket_id());
             assert_eq!(store.cache_names_for_identity(&recreated), Some(Vec::new()));
             assert_eq!(
-                store.database.cache_names(old_identity.bucket_id())?,
+                store.cache.database.cache_names(old_identity.bucket_id())?,
                 Vec::<String>::new()
             );
         }
@@ -3194,7 +3287,7 @@ mod tests {
                 )?,
                 StorageBucketCachePutOutcome::Stored
             );
-            store.database.execute_batch_for_test(
+            store.cache.database.execute_cache_fault_sql(
                 "CREATE TEMP TRIGGER fail_cache_publish BEFORE INSERT ON cache_entries
                  BEGIN SELECT RAISE(ABORT, 'injected cache publication failure'); END",
             )?;
@@ -3354,7 +3447,7 @@ mod tests {
         let store = store.lock();
         assert_eq!(store.keys("https://a.test"), vec!["live"]);
         assert_eq!(store.keys("https://b.test"), Vec::<String>::new());
-        assert_eq!(store.database.cache_origin_usage("https://a.test")?, 0);
+        assert_eq!(store.cache_origin_usage("https://a.test")?, 0);
         assert_eq!(
             indexed_db_usage(&indexed_db_manager, &expired_indexed_db_key)?,
             0
