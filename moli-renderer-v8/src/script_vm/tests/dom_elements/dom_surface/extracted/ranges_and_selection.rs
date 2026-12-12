@@ -3217,6 +3217,96 @@ fn exec_command_insert_paragraph_preserves_formatting_and_document_separator() {
 }
 
 #[test]
+fn exec_command_insert_paragraph_copies_formatting_to_an_empty_first_paragraph() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-start.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  function split(html, selector) {
+    host.innerHTML = html;
+    const original = host.querySelector(selector);
+    const text = original.firstChild;
+    selection.collapse(text, 0);
+    if (!document.execCommand("insertParagraph") || !selection.isCollapsed ||
+        selection.focusNode !== text || selection.focusOffset !== 0 ||
+        !host.lastChild.contains(original)) {
+      throw new Error("The caret and original formatting must stay with the text");
+    }
+    return host.firstChild.outerHTML;
+  }
+  return [
+    split('<p><b id="outer" class="bold"><i id="inner">foo</i></b></p>', "i"),
+    split('<p><a href="x"><b>foo</b></a></p>', "b"),
+    split('<p><b><a href="x">foo</a></b></p>', "a"),
+    split("<p>before<b>foo</b></p>", "b"),
+  ].join("|");
+})()
+"#,
+        )
+        .expect("a leading split should preserve formatting without duplicating IDs or links");
+    assert_eq!(
+        result,
+        r#"<p><b class="bold"><i><br></i></b></p>|<p><br></p>|<p><b><br></b></p>|<p>before</p>"#,
+    );
+}
+
+#[test]
+fn exec_command_insert_paragraph_keeps_a_trailing_break_inside_the_typing_style() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-end.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  function split(html) {
+    host.innerHTML = html;
+    const br = host.querySelector("br");
+    selection.collapse(host.querySelector("b").firstChild, 3);
+    if (!document.execCommand("insertParagraph") || !selection.isCollapsed ||
+        selection.focusNode !== br.parentNode || selection.focusOffset !== 0 ||
+        host.querySelector("br") !== br) {
+      throw new Error("The caret must precede the existing break");
+    }
+    return host.innerHTML;
+  }
+  const list = split('<ul><li><span style="color: red;"><b id="b">foo</b><br></span></li></ul>');
+  document.execCommand("insertText", false, "x");
+  return [
+    list, host.querySelector("li:last-child").innerHTML,
+    split("<p><b>foo</b><br></p>"),
+    split("<p><b>foo</b><br><br></p>"),
+    split('<p><b>foo</b><br contenteditable="false"></p>'),
+  ].join("|");
+})()
+"#,
+        )
+        .expect("only a single editable trailing break should inherit the typing style");
+    assert_eq!(
+        result,
+        concat!(
+            r#"<ul><li><span style="color: red;"><b id="b">foo</b></span></li>"#,
+            r#"<li><span style="color: red;"><b><br></b></span></li></ul>|"#,
+            r#"<span style="color: red;"><b>x</b></span>|"#,
+            "<p><b>foo</b></p><p><b><br></b></p>|",
+            "<p><b>foo</b></p><p><br><br></p>|",
+            r#"<p><b>foo</b></p><p><br contenteditable="false"></p>"#,
+        ),
+    );
+}
+
+#[test]
 fn insert_paragraph_discards_only_fully_selected_inline_formatting() {
     let mut vm = new_parsed_test_vm(
         "https://paragraph-selection.test/",

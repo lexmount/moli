@@ -301,7 +301,10 @@ fn split_paragraph<'s>(
         container: block,
         offset: dom.child_handles(block).count() as u32,
     };
-    let at_end = is_at_paragraph_end(dom, start, block)?;
+    let at_start =
+        !insertion.edit.deleted_selection && start.container == block && start.offset == 0;
+    let tail = paragraph_tail(dom, start, block, |child| is_editable(runtime, child))?;
+    let at_end = !matches!(tail, ParagraphTail::Content);
     let element = dom.node(block)?.as_element()?;
     let new_tag =
         if at_end && is_paragraph_or_heading(dom.node(block)?) && !element.is_html_element("p") {
@@ -321,16 +324,18 @@ fn split_paragraph<'s>(
             .map(|node| (node, dom.next_sibling(node)))
             .collect::<Vec<_>>();
     let mut formatting = Vec::new();
-    if at_end {
+    if at_start || at_end {
+        // Extraction already clones ancestors that straddle the split. Only
+        // formatting crossed while lifting the boundary needs to be recreated.
         for handle in std::iter::successors(Some(point.container), |&node| dom.parent_node(node))
-            .take_while(|&node| node != block)
+            .take_while(|&node| node != start.container)
         {
             let node = dom.node(handle)?;
             let Some(element) = node.as_element() else {
                 continue;
             };
             if element.is_html_element("a") && element.has_attribute("href") {
-                // The new paragraph starts outside this link and its formatting.
+                // The empty paragraph stays outside this link and its formatting.
                 formatting.clear();
             } else if is_inline_formatting(node)
                 && (!element.is_html_element("span") || !element.attributes().is_empty())
@@ -351,17 +356,17 @@ fn split_paragraph<'s>(
         runtime.clone_node(scope, runtime_ptr, block, false)?
     };
     runtime.dom_host_mut().remove_attribute(continuation, "id");
-    let tail = range_extract_contents(scope, trailing)?;
+    let fragment = range_extract_contents(scope, trailing)?;
     let runtime = unsafe { &mut *runtime_ptr };
     let dom = runtime.dom_host();
     if dom.parent_node(block) != Some(parent) || !is_editable(runtime, parent) {
         let offset = dom.child_handles(block).count() as u32;
         let block_node = node_wrapper_from_handle(scope, block)?;
-        range_insert_node_at_boundary(scope, trailing, block_node, offset, tail)?;
+        range_insert_node_at_boundary(scope, trailing, block_node, offset, fragment)?;
         return None;
     }
     let continuation_node = node_wrapper_from_handle(scope, continuation)?;
-    range_insert_node_at_boundary(scope, trailing, continuation_node, 0, tail)?;
+    range_insert_node_at_boundary(scope, trailing, continuation_node, 0, fragment)?;
     // Partially selected wrappers were cloned. Keep IDs on nodes that moved
     // with their original identities and remove IDs from just those clones.
     let mut node = continuation;
@@ -379,14 +384,13 @@ fn split_paragraph<'s>(
         };
         node = child;
     }
-    if at_end
-        && unsafe { &*runtime_ptr }
-            .dom_host()
-            .first_child(node)
-            .is_none()
-    {
+    if !formatting.is_empty() {
+        let mut target = if at_start { block } else { node };
         for original in formatting.into_iter().rev() {
-            node = clone_wrapper(scope, runtime_ptr, insertion.edit.range, node, original)?;
+            target = clone_wrapper(scope, runtime_ptr, insertion.edit.range, target, original)?;
+        }
+        if let ParagraphTail::Placeholder(br) = tail {
+            insert_node(scope, insertion.edit.range, target, 0, br)?;
         }
     }
     let runtime = unsafe { &*runtime_ptr };
@@ -438,34 +442,44 @@ fn split_paragraph<'s>(
     Some(caret)
 }
 
-fn is_at_paragraph_end(
+enum ParagraphTail {
+    Content,
+    Empty,
+    Placeholder(DomHandle),
+}
+
+fn paragraph_tail(
     dom: &DomHost,
     mut point: SelectionBoundarySnapshot,
     block: DomHandle,
-) -> Option<bool> {
+    is_editable: impl Fn(DomHandle) -> bool,
+) -> Option<ParagraphTail> {
     // A single trailing break is an end-of-line placeholder, including when
     // it is inside an inline wrapper that straddles the split. Deleting the
     // selection can also leave empty text nodes at the split.
-    let mut saw_break = false;
+    let mut tail = ParagraphTail::Empty;
     loop {
         let node = dom.node(point.container)?;
         if node.character_data_value().is_some()
             && point.offset as usize != editing_boundary_length(dom, node, point.container)
         {
-            return Some(false);
+            return Some(ParagraphTail::Content);
         }
         for child in dom
             .child_handles(point.container)
             .skip(point.offset as usize)
             .filter(|&child| !is_empty_node(dom, child))
         {
-            if saw_break || !dom.is_html_element_named(child, "br") {
-                return Some(false);
+            if !matches!(tail, ParagraphTail::Empty)
+                || !dom.is_html_element_named(child, "br")
+                || !is_editable(child)
+            {
+                return Some(ParagraphTail::Content);
             }
-            saw_break = true;
+            tail = ParagraphTail::Placeholder(child);
         }
         if point.container == block {
-            return Some(true);
+            return Some(tail);
         }
         let parent = node.parent_node_id()?;
         point = SelectionBoundarySnapshot {
