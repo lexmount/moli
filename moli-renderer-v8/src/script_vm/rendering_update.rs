@@ -3,7 +3,7 @@ use anyhow::{Result, anyhow, ensure};
 use super::ScriptVm;
 use crate::page_task_queue::{
     RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateTaskId,
-    RendererPageRenderingUpdateTaskKind,
+    RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget,
 };
 use crate::runtime::AuthorizedCurrentPageRenderingUpdate;
 use crate::v8_execution_watchdog::V8ExecutionWatchdog;
@@ -37,7 +37,10 @@ impl ScriptVm {
             .current_realtime_rendering_opportunity()?;
         Some(
             crate::page_task_queue::RendererPageRenderingUpdateTask::new(
-                RendererPageRenderingUpdateOwner::new(root_document, target),
+                RendererPageRenderingUpdateOwner::new(
+                    root_document,
+                    RenderingUpdateTarget::Generation(target),
+                ),
                 id,
                 RendererPageRenderingUpdateTaskKind::FrameLifecycle,
             ),
@@ -95,7 +98,11 @@ impl ScriptVm {
         let task = authorization.into_task();
         let owner = task.owner();
         if task.kind() == RendererPageRenderingUpdateTaskKind::FrameLifecycle {
-            return self.apply_realtime_rendering_opportunity(task.task_id(), owner.target());
+            let target = owner
+                .target()
+                .generation()
+                .ok_or_else(|| anyhow!("frame requires an exact owner"))?;
+            return self.apply_realtime_rendering_opportunity(task.task_id(), target);
         }
         self.with_default_context_scope(|scope, host_ptr| {
             unsafe { &mut *host_ptr }

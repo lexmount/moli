@@ -72,26 +72,11 @@ impl ScriptVm {
                         {
                             return Ok(invoked);
                         }
-                        // Only document.open can transfer the running list.
-                        // Navigation/detachment cannot authorize a new owner.
-                        let Some(target) = unsafe { &*host_ptr }.realtime_rendering_document(
-                            id,
-                            root,
-                            document_index,
-                        ) else {
-                            break;
-                        };
                         invoked |= unsafe { &mut *host_ptr }
-                            .dispatch_rendering_event(scope, host_ptr, target, event);
+                            .dispatch_rendering_event(scope, host_ptr, event);
                         if let Err(error) = Self::environment_checkpoint(scope) {
-                            if let Some(target) = unsafe { &*host_ptr }.realtime_rendering_document(
-                                id,
-                                root,
-                                document_index,
-                            ) {
-                                unsafe { &*host_ptr }
-                                    .restore_realtime_rendering_events(target, events.collect());
-                            }
+                            unsafe { &*host_ptr }
+                                .restore_realtime_rendering_events(events.collect());
                             return Err(error);
                         }
                     }

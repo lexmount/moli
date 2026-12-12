@@ -136,11 +136,11 @@ impl<I: Copy, K: Copy, T: Copy> RendererPageWindowDocumentTask<I, K, T> {
 
 /// Common settlement of one exact Window/Document event task.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PageWindowDocumentTaskTargetEffect {
+pub(crate) enum PageWindowDocumentTaskTargetEffect<T = WindowDocumentTaskTarget> {
     DispatchedToCurrentOwner,
     CurrentOwnerHadNoEventTarget,
     DiscardedStaleOwner {
-        current_owner: Option<RendererPageWindowDocumentTaskOwner>,
+        current_owner: Option<RendererPageWindowDocumentTaskOwner<T>>,
     },
 }
 
@@ -399,7 +399,7 @@ pub(crate) use self::rendering_update::{
     PageRenderingUpdateTargetEffect, PageRenderingUpdateTurnAction, PageRenderingUpdateTurnOutcome,
     RendererPageRenderingUpdateEventId, RendererPageRenderingUpdateOwner,
     RendererPageRenderingUpdateSender, RendererPageRenderingUpdateTask,
-    RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind,
+    RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget,
 };
 #[cfg(test)]
 pub(crate) use self::resource_completions::RendererResourceCompletionTestHarness;

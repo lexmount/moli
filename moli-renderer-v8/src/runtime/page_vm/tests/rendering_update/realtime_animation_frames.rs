@@ -451,10 +451,11 @@ fn realtime_raf_document_replacement_cannot_reenter_a_running_opportunity() {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let mut page = realtime_page(&loader);
         let task = page.current_realtime_rendering_opportunity().unwrap();
+        let target = task.owner().target().generation().unwrap();
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
         assert!(
             host.borrow()
-                .begin_realtime_rendering_opportunity(task.task_id(), task.owner().target())
+                .begin_realtime_rendering_opportunity(task.task_id(), target)
                 .unwrap()
         );
         page.vm_mut().eval("document.open();document.write('<!doctype html><body>new</body>');document.close();window.called=false;requestAnimationFrame(()=>called=true)").unwrap();
@@ -466,11 +467,8 @@ fn realtime_raf_document_replacement_cannot_reenter_a_running_opportunity() {
             page.next_rendering_opportunity_deadline_for_test()
                 .is_none()
         );
-        host.borrow().finish_realtime_rendering_opportunity(
-            task.task_id(),
-            task.owner().target(),
-            true,
-        );
+        host.borrow()
+            .finish_realtime_rendering_opportunity(task.task_id(), target, true);
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(page.vm_mut().eval("String(called)").unwrap(), "true");
         assert!(

@@ -196,7 +196,7 @@ scrollTo(0, 10);
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn scroll_handler_document_replacement_does_not_retarget_pending_scrollend() {
+async fn scroll_handler_document_open_delivers_pending_scrollend_to_new_listeners() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://scroll-handler-replacement.test/");
 
@@ -230,8 +230,8 @@ scrollTo(0, 10);
     assert_eq!(
         vm.eval("__scrollReplacementLog.join('|')")
             .expect("replacement scroll log should remain readable"),
-        "retired-scroll",
-        "the old pending scrollend entry must not target either retired or replacement Document"
+        "retired-scroll|replacement-scrollend",
+        "document.open replaces listeners but preserves the pending scrollend"
     );
     assert!(!vm.has_ready_timeout());
 }

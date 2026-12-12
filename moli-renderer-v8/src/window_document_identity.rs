@@ -49,8 +49,8 @@ impl LightweightPopupDocumentOwner {
     }
 }
 
-/// Exact identity of one live Window `Document`, independent of its dispatch
-/// address and of any numeric projection used by a transport.
+/// Exact task owner for one content generation in a Window. Frame tasks
+/// that follow the Web Document across document.open() use DocumentIdentity.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum WindowDocumentOwner {
     Frame(FrameDocumentTaskOwner),

@@ -627,14 +627,7 @@ mod tests {
             head: RendererPageRenderingUpdateHead::new(
                 RendererPageRenderingUpdateOwner::new(
                     RendererDocumentToken::new_for_testing(crate::PageId::new_for_testing(1), 1),
-                    WindowDocumentTaskTarget::new(
-                        WindowDocumentOwner::Frame(FrameDocumentTaskOwner::new(
-                            FrameSchedulerLaneId(order),
-                            LocalWindowId(order + 1),
-                            DocumentId(order + 2),
-                        )),
-                        OwnerDispatchScope::Top,
-                    ),
+                    crate::page_task_queue::RenderingUpdateTarget::document_for_test(order + 2),
                 ),
                 RendererPageRenderingUpdateTaskId::from_raw(order),
                 RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
