@@ -12,9 +12,11 @@ runs:
           /etc/apt/sources.list.d/debian.sources
         dpkg --add-architecture armhf
         apt-get update
+        # V8 runs 32-bit x86 host tools while cross-compiling ARMv7.
         apt-get install --yes --no-install-recommends \
-          binutils cmake g++-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-i386 \
-          libfontconfig-dev:armhf libclang1-22 libclang-common-22-dev lld-22 \
+          binutils cmake g++-arm-linux-gnueabihf libc6-dev-armhf-cross \
+          libc6-i386 lib32gcc-s1 libfontconfig-dev:armhf \
+          libclang1-22 libclang-common-22-dev lld-22 \
           pkg-config python3 qemu-user xz-utils zstd
         rustup target add armv7-unknown-linux-gnueabihf
         cat >> "$GITHUB_ENV" <<'ENV'
