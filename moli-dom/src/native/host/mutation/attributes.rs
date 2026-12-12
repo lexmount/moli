@@ -511,6 +511,9 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) {
+        if namespace.is_none() && local_name == "open" {
+            self.dom.update_open_dialog(handle, true);
+        }
         let changes_named_lookup =
             lookup_name.eq_ignore_ascii_case("id") || lookup_name.eq_ignore_ascii_case("name");
         if changes_named_lookup {

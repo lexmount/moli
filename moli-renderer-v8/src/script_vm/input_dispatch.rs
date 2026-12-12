@@ -44,8 +44,8 @@ use crate::native_bridge::element::{
     construct_mouse_event_with_related_target_for_target, construct_pointer_event,
     construct_simple_event, construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_public_event, input_surface_hit_test,
-    input_target_in_document, is_disabled_form_control, observable_input_hit_test,
-    perform_auxiliary_link_default_action, perform_drop_default_action,
+    input_target_in_document, is_disabled_form_control, light_dismiss_dialogs_for_pointer_event,
+    observable_input_hit_test, perform_auxiliary_link_default_action, perform_drop_default_action,
     perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action,
     perform_mouse_focus_default_action, perform_scrollbar_scroll_default_action,
     perform_text_input, perform_wheel_scroll_default_action, replace_contenteditable_selection,
@@ -1269,6 +1269,14 @@ impl ScriptVm {
                 cancel.coordinates = coordinates_for(target);
                 let event = cancel.construct(scope, "pointercancel");
                 if let (Some(target), Some(event)) = (target, event) {
+                    light_dismiss_dialogs_for_pointer_event(
+                        scope,
+                        runtime_ptr,
+                        "pointercancel",
+                        target,
+                        id,
+                        (0.0, 0.0),
+                    );
                     let _ = dispatch_public_event(scope, runtime_ptr, target, event);
                 }
                 // End every observed compatibility press at its owning Window.
@@ -1849,6 +1857,17 @@ impl ScriptVm {
                     unsafe { &mut *runtime_ptr }
                         .notify_input_user_activation(pointer_dispatch_handle);
                 }
+                if let Some(name) = pointer_event_name {
+                    let coordinates = coordinates_for(pointer_dispatch_handle);
+                    light_dismiss_dialogs_for_pointer_event(
+                        scope,
+                        runtime_ptr,
+                        name,
+                        pointer_dispatch_handle,
+                        pointer_id,
+                        (coordinates.client_x, coordinates.client_y),
+                    );
+                }
                 let dispatched =
                     dispatch_public_event(scope, runtime_ptr, pointer_dispatch_handle, event);
                 if event_name == "mousedown" && !dispatched.allows_default() {
@@ -2070,6 +2089,14 @@ impl ScriptVm {
                     };
                     unsafe { &mut *runtime_ptr }.set_pointer_buttons_active(pointer_id, false);
                     if let Some(event) = cancel.construct(scope, "pointercancel") {
+                        light_dismiss_dialogs_for_pointer_event(
+                            scope,
+                            runtime_ptr,
+                            "pointercancel",
+                            cancel_target,
+                            pointer_id,
+                            (0.0, 0.0),
+                        );
                         let _ = dispatch_public_event(scope, runtime_ptr, cancel_target, event);
                         cancel.release_capture(scope, runtime_ptr, Some(event));
                     }
@@ -2597,6 +2624,16 @@ impl ScriptVm {
                             unsafe { &mut *runtime_ptr }
                                 .notify_input_user_activation(pointer_handle);
                         }
+                        let coordinates =
+                            position.for_target(runtime(), pointer_handle, sampled.as_deref());
+                        light_dismiss_dialogs_for_pointer_event(
+                            scope,
+                            runtime_ptr,
+                            event_name_for_pointer,
+                            pointer_handle,
+                            pointer_id,
+                            (coordinates.client_x, coordinates.client_y),
+                        );
                         let dispatched =
                             dispatch_public_event(scope, runtime_ptr, pointer_handle, event);
                         if event_name == "touchstart"

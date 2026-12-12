@@ -911,3 +911,65 @@ fn dialog_closed_by_reflects_the_computed_state_and_keeps_raw_attribute_values()
         "none|ANY|any|none|closerequest|none|closerequest|none"
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn closedby_any_light_dismisses_only_on_matching_trusted_pointer_targets() {
+    let mut vm = new_storage_html_test_vm("https://dialog-pointer-dismiss.test/");
+    vm.eval(
+        r#"
+document.body.innerHTML = '<dialog id="dialog" closedby="any">Dismissible</dialog>';
+globalThis.probe = document.getElementById('dialog');
+probe.style.cssText = 'position:fixed;left:40px;top:40px;width:100px;height:80px;margin:0';
+globalThis.cancelCount = 0;
+probe.addEventListener('cancel', () => ++cancelCount);
+probe.showModal();
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    let pointer = |vm: &mut ScriptVm, event, x, y, buttons| {
+        vm.dispatch_mouse_input(
+            x,
+            y,
+            event,
+            0,
+            Some(buttons),
+            1,
+            0.0,
+            0.0,
+            crate::runtime::RendererPointerEventProperties::default(),
+            0,
+            false,
+            MouseDispatchCompletion::FinishTurn,
+        )
+        .unwrap();
+    };
+    pointer(&mut vm, "mousedown", 70.0, 70.0, 1);
+    pointer(&mut vm, "mouseup", 10.0, 10.0, 0);
+    assert_eq!(vm.eval("probe.open + ':' + cancelCount").unwrap(), "true:0");
+    vm.eval("probe.addEventListener('cancel', event => event.preventDefault(), { once: true });")
+        .unwrap();
+    pointer(&mut vm, "mousedown", 10.0, 10.0, 1);
+    pointer(&mut vm, "mouseup", 10.0, 10.0, 0);
+    assert_eq!(vm.eval("probe.open + ':' + cancelCount").unwrap(), "true:1");
+    pointer(&mut vm, "mousedown", 10.0, 10.0, 1);
+    pointer(&mut vm, "mouseup", 10.0, 10.0, 0);
+    assert_eq!(
+        vm.eval("probe.open + ':' + cancelCount").unwrap(),
+        "false:2"
+    );
+
+    vm.eval("probe.closedBy = 'closerequest'; probe.show();")
+        .unwrap();
+    pointer(&mut vm, "mousedown", 10.0, 10.0, 1);
+    pointer(&mut vm, "mouseup", 10.0, 10.0, 0);
+    assert_eq!(vm.eval("probe.open + ':' + cancelCount").unwrap(), "true:2");
+    vm.eval("probe.closedBy = 'any';").unwrap();
+    pointer(&mut vm, "mousedown", 10.0, 10.0, 1);
+    pointer(&mut vm, "mouseup", 10.0, 10.0, 0);
+    assert_eq!(
+        vm.eval("probe.open + ':' + cancelCount").unwrap(),
+        "false:3"
+    );
+}

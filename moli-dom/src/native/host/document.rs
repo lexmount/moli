@@ -482,6 +482,7 @@ impl DomHost {
             if let Some(node) = self.node_mut(handle) {
                 node.set_tree_scope(owner_document, true, true);
             }
+            self.dom.update_open_dialog(handle, true);
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
                     touched_documents.insert(document);
@@ -513,7 +514,7 @@ impl DomHost {
         let mut stack = vec![root];
         while let Some(handle) = stack.pop() {
             let owner_document = self.node(handle).and_then(Node::owner_document);
-            self.dom.set_dialog_modal(handle, false);
+            self.dom.disconnect_dialog(handle);
             if let Some(node) = self.node_mut(handle) {
                 node.set_tree_scope(owner_document, false, false);
             }

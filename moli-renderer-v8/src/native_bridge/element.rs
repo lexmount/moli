@@ -262,6 +262,8 @@ pub(super) use content::{
     title_text_setter_function,
 };
 pub(super) use dataset::{build_dom_string_map_wrapper_template, node_dataset_getter_function};
+#[cfg(feature = "devtools")]
+pub(crate) use details_dialog::light_dismiss_dialogs_for_pointer_event;
 use details_dialog::{
     close_dialog_element, closed_details_ancestors_to_reveal, details_open_getter_function,
     details_open_setter_function, dialog_close_callback, dialog_closed_by_getter_function,
