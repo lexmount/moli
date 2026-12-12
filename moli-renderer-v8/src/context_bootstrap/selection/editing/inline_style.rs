@@ -793,18 +793,28 @@ impl EditingInlineStyleOverrides {
         }
     }
 
-    pub(super) fn for_paragraph_split(
+    pub(super) fn for_replacement(
         runtime: &PageScriptHost,
+        document: DomHandle,
         host: DomHandle,
-        start: DomHandle,
+        bounds: [Boundary; 2],
     ) -> Option<Self> {
+        // Equivalent selections can start before a wrapper, at the end of
+        // the preceding text, or inside the wrapper. Use the first selected
+        // leaf, stopping at an image or break.
+        let selected = InlineStyleSelection::collect(runtime, document, host, bounds, true)?;
+        let &text = selected.leaves.first()?;
+        if !is_text(runtime, text) {
+            return None;
+        }
         let dom = runtime.dom_host();
+        let end = lift_editing_boundary(dom, host, bounds[1], true);
         let mut observation = StyleObservation::new(runtime);
         let mut styles = Self::new(host);
-        let mut node = inline_style_element(runtime, start)?;
-        // An outer wrapper may stay entirely in the first paragraph even
-        // when only its last child was selected. Follow the inline ancestry.
-        while node != host {
+        let mut node = dom.parent_node(text)?;
+        // A wrapper that still contains the end boundary has a surviving
+        // suffix. Let the new caret decide whether to inherit that wrapper.
+        while node != host && !dom.dom().contains(node, end.container) {
             let element = dom.node(node)?;
             let link = super::link::is_editing_link(element);
             if !link && !super::is_inline_formatting(element) {
@@ -1211,7 +1221,17 @@ impl InlineStyleSelection {
         runtime: &PageScriptHost,
         document: DomHandle,
         host: DomHandle,
+        bounds: [Boundary; 2],
+    ) -> Option<Self> {
+        Self::collect(runtime, document, host, bounds, false)
+    }
+
+    fn collect(
+        runtime: &PageScriptHost,
+        document: DomHandle,
+        host: DomHandle,
         [start, end]: [Boundary; 2],
+        first_leaf_only: bool,
     ) -> Option<Self> {
         let mut selected = Self::default();
         if start == end {
@@ -1224,6 +1244,9 @@ impl InlineStyleSelection {
         let mut whitespace_neighbors = InlineWhitespaceNeighbors::default();
         let mut pending = dom.child_handles_reversed(host).collect::<Vec<_>>();
         while let Some(handle) = pending.pop() {
+            if first_leaf_only && !selected.leaves.is_empty() {
+                break;
+            }
             let Some([first, last]) = selection_overlap(dom, handle, [start, end])? else {
                 continue;
             };
