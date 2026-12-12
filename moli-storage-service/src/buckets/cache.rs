@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME, SharedStorageBucketStore, SharedStorageService,
-    StorageBucketLocator, StorageServiceDispatchError, io_queue::StorageIoQueue,
+    StorageBucketLocator, StorageServiceDispatchError,
 };
 use anyhow::{Context, Result, ensure};
 use moli_fetch_types::FetchResponseHead;
@@ -176,37 +176,46 @@ impl CacheStorageClient {
         complete: impl FnOnce(Result<CacheStorageResult, String>) + Send + 'static,
     ) -> Result<(), StorageServiceDispatchError> {
         let client = self.clone();
-        let finish =
-            move |result: Result<Result<CacheStorageResult>, crate::StorageServiceTaskError>| {
-                complete(
-                    result
-                        .map_err(|error| error.to_string())
-                        .and_then(|result| result.map_err(|error| error.to_string())),
+        let finish = move |result: Result<CacheStorageResult>| {
+            complete(result.map_err(|error| error.to_string()));
+        };
+        match operation {
+            CacheStorageOperation::Commit(write, tail) => {
+                let locator = cache_quota_locator(&write.0.cache.bucket);
+                return self.service.dispatch_quota_commit(
+                    locator,
+                    move |_reservation| client.commit(write, tail),
+                    move |result| finish(result.unwrap_or_else(|error| Err(error.into()))),
                 );
-            };
-        if let CacheStorageOperation::Commit(write, tail) = operation {
-            let locator = cache_quota_locator(&write.0.cache.bucket);
-            return self.service.dispatch_quota_commit(
-                locator,
-                move |_reservation| client.commit(write, tail),
-                finish,
-            );
-        }
-        if let CacheStorageOperation::BeginWrite(cache, url, request, head) = operation {
-            let queue = self.service.maintenance_queue.clone();
-            let store = Arc::downgrade(&self.store);
-            queue.ensure_started()?;
-            self.store.cache_write_gate.admit(move |permit| {
-                queue.dispatch_or_complete(
+            }
+            CacheStorageOperation::Estimate(locator) => {
+                return self.service.maintenance_queue.dispatch(
                     move || {
-                        let store = store.upgrade().context("CacheStorage is closed")?;
-                        CacheStorageClient::new(store)
-                            .begin_write(cache, url, request, head, permit)
+                        let owner = storage_bucket_quota_owner(&client.store, &locator)
+                            .context("CacheStorage bucket no longer exists")?;
+                        owner.usage_snapshot().map(CacheStorageResult::Estimate)
                     },
-                    finish,
+                    move |result| finish(result.unwrap_or_else(|error| Err(error.into()))),
                 );
-            });
-            return Ok(());
+            }
+            CacheStorageOperation::BeginWrite(cache, url, request, head) => {
+                let store = Arc::downgrade(&self.store);
+                self.store.cache_write_gate.admit(move |permit| {
+                    let Some(store) = store.upgrade() else {
+                        finish(Err(anyhow::anyhow!("CacheStorage is closed")));
+                        return;
+                    };
+                    let client = CacheStorageClient::new(store.clone());
+                    store.submit_sql(
+                        move |registry| {
+                            client.begin_write(registry, cache, url, request, head, permit)
+                        },
+                        finish,
+                    );
+                });
+                return Ok(());
+            }
+            _ => {}
         }
         let permit = if let CacheStorageOperation::Append(_, bytes) = &operation {
             let size = bytes.len();
@@ -218,37 +227,36 @@ impl CacheStorageClient {
                 })
                 .is_err()
             {
-                finish(Ok(Err(anyhow::anyhow!(
+                finish(Err(anyhow::anyhow!(
                     "CacheStorage pending write limit reached"
-                ))));
+                )));
                 return Ok(());
             }
             Some(PendingBytes { pending, size })
         } else {
             None
         };
-        self.service.maintenance_queue.dispatch(
-            move || {
+        self.store.submit_sql(
+            move |registry| {
                 let _permit = permit;
-                client.execute(operation)
+                client.execute_sql(registry, operation)
             },
             finish,
-        )
+        );
+        Ok(())
     }
 
-    fn execute(&self, operation: CacheStorageOperation) -> Result<CacheStorageResult> {
-        if let CacheStorageOperation::Estimate(locator) = operation {
-            let owner = storage_bucket_quota_owner(&self.store, &locator)
-                .context("CacheStorage bucket no longer exists")?;
-            return owner.usage_snapshot().map(CacheStorageResult::Estimate);
-        }
-        let mut registry = self.store.registry()?;
+    fn execute_sql(
+        &self,
+        registry: &mut StorageBucketRegistry,
+        operation: CacheStorageOperation,
+    ) -> Result<CacheStorageResult> {
         registry.retry_cache_reclamation();
         match operation {
             CacheStorageOperation::Open(bucket, name) => {
-                let bucket = bucket.resolve(&mut registry)?;
+                let bucket = bucket.resolve(registry)?;
                 let id = registry.database.cache_open(bucket.bucket_id(), &name)?;
-                let lease = self.acquire_lease(&mut registry, CacheLeaseKey::Instance(id));
+                let lease = self.acquire_lease(registry, CacheLeaseKey::Instance(id));
                 Ok(CacheStorageResult::Opened(CacheStorageCache {
                     bucket,
                     id,
@@ -256,7 +264,7 @@ impl CacheStorageClient {
                 }))
             }
             CacheStorageOperation::Has(bucket, name) => {
-                let bucket = bucket.resolve(&mut registry)?;
+                let bucket = bucket.resolve(registry)?;
                 Ok(CacheStorageResult::Boolean(
                     registry
                         .database
@@ -265,13 +273,13 @@ impl CacheStorageClient {
                 ))
             }
             CacheStorageOperation::CacheNames(bucket) => {
-                let bucket = bucket.resolve(&mut registry)?;
+                let bucket = bucket.resolve(registry)?;
                 Ok(CacheStorageResult::CacheNames(
                     registry.database.cache_names(bucket.bucket_id())?,
                 ))
             }
             CacheStorageOperation::DeleteCache(bucket, name) => {
-                let bucket = bucket.resolve(&mut registry)?;
+                let bucket = bucket.resolve(registry)?;
                 let Some(id) = registry.database.cache_named(bucket.bucket_id(), &name)? else {
                     return Ok(CacheStorageResult::Boolean(false));
                 };
@@ -284,7 +292,7 @@ impl CacheStorageClient {
                 Ok(CacheStorageResult::Boolean(true))
             }
             CacheStorageOperation::StorageMatch(bucket, name, query) => {
-                let bucket = bucket.resolve(&mut registry)?;
+                let bucket = bucket.resolve(registry)?;
                 let names = match name {
                     Some(name) => vec![name],
                     None => registry.database.cache_names(bucket.bucket_id())?,
@@ -293,10 +301,10 @@ impl CacheStorageClient {
                     let Some(id) = registry.database.cache_named(bucket.bucket_id(), &name)? else {
                         continue;
                     };
-                    let entries = select_entries(&registry, id, Some(&query), 1)?;
+                    let entries = select_entries(registry, id, Some(&query), 1)?;
                     if !entries.is_empty() {
                         return Ok(CacheStorageResult::Responses(
-                            self.responses(&mut registry, entries),
+                            self.responses(registry, entries),
                         ));
                     }
                 }
@@ -305,9 +313,9 @@ impl CacheStorageClient {
             CacheStorageOperation::Match(cache, query, all) => {
                 registry.check_cache(&cache)?;
                 let limit = if all { usize::MAX } else { 1 };
-                let entries = select_entries(&registry, cache.id, query.as_ref(), limit)?;
+                let entries = select_entries(registry, cache.id, query.as_ref(), limit)?;
                 Ok(CacheStorageResult::Responses(
-                    self.responses(&mut registry, entries),
+                    self.responses(registry, entries),
                 ))
             }
             CacheStorageOperation::RequestKeys(cache, query) => {
@@ -317,7 +325,7 @@ impl CacheStorageClient {
                         registry.database.cache_request_keys(cache.id)?,
                     ));
                 }
-                let entries = select_entries(&registry, cache.id, query.as_ref(), usize::MAX)?;
+                let entries = select_entries(registry, cache.id, query.as_ref(), usize::MAX)?;
                 let keys = entries
                     .into_iter()
                     .map(|entry| CacheStorageRequest {
@@ -329,7 +337,7 @@ impl CacheStorageClient {
             }
             CacheStorageOperation::DeleteEntries(cache, query) => {
                 registry.check_cache(&cache)?;
-                let entries = select_entries(&registry, cache.id, Some(&query), usize::MAX)?;
+                let entries = select_entries(registry, cache.id, Some(&query), usize::MAX)?;
                 let ids = entries.into_iter().map(|entry| entry.id);
                 let retired = registry.database.delete_cache_entries(ids)?;
                 let deleted = !retired.is_empty();
@@ -367,19 +375,19 @@ impl CacheStorageClient {
 
     fn begin_write(
         &self,
+        registry: &mut StorageBucketRegistry,
         cache: CacheStorageCache,
         request_url: String,
         request: StorageBucketCachedRequest,
         head: FetchResponseHead,
         permit: CacheWritePermit,
     ) -> Result<CacheStorageResult> {
-        let mut registry = self.store.registry()?;
         registry.retry_cache_reclamation();
         registry.check_cache(&cache)?;
         let body = registry
             .database
             .begin_cache_body(cache.bucket.bucket_id())?;
-        let body = self.acquire_lease(&mut registry, CacheLeaseKey::Body(body));
+        let body = self.acquire_lease(registry, CacheLeaseKey::Body(body));
         Ok(CacheStorageResult::WriteStarted(CacheStorageWrite(
             Arc::new(CacheWrite {
                 cache,
@@ -398,36 +406,38 @@ impl CacheStorageClient {
         let owner = storage_bucket_quota_owner(&self.store, &locator)
             .context("StorageBucket quota owner is no longer live")?;
         let (quota, non_cache_usage) = owner.quota_and_non_cache_usage()?;
-        let mut registry = self.store.registry()?;
-        registry.check_cache(&state.cache)?;
-        let bucket = state.cache.bucket.bucket_id();
-        let body = state.body.key.body();
-        if !tail.is_empty() {
-            registry
-                .database
-                .append_cache_body(body, std::iter::once(tail))?;
-        }
-        let usage_bytes = cache_metadata_size(&state.request_url, &state.request, &state.head)
-            .saturating_add(registry.database.cache_body_length(body)?);
-        let url_without_fragment = cache_request_key_without_fragment(&state.request_url);
-        let outcome = registry.publish_cache_entry_with_quota(
-            bucket,
-            quota,
-            non_cache_usage,
-            StagedCacheEntry {
-                cache: state.cache.id,
-                body,
-                url: &state.request_url,
-                url_without_fragment,
-                url_without_search: cache_request_key_without_search_or_fragment(
-                    &state.request_url,
-                ),
-                request: &state.request,
-                response_head: &state.head,
-                usage_bytes,
-            },
-        )?;
-        Ok(CacheStorageResult::WriteFinished(outcome))
+        self.store.execute(move |registry| {
+            let state = write.0.as_ref();
+            registry.check_cache(&state.cache)?;
+            let bucket = state.cache.bucket.bucket_id();
+            let body = state.body.key.body();
+            if !tail.is_empty() {
+                registry
+                    .database
+                    .append_cache_body(body, std::iter::once(tail))?;
+            }
+            let usage_bytes = cache_metadata_size(&state.request_url, &state.request, &state.head)
+                .saturating_add(registry.database.cache_body_length(body)?);
+            let url_without_fragment = cache_request_key_without_fragment(&state.request_url);
+            let outcome = registry.publish_cache_entry_with_quota(
+                bucket,
+                quota,
+                non_cache_usage,
+                StagedCacheEntry {
+                    cache: state.cache.id,
+                    body,
+                    url: &state.request_url,
+                    url_without_fragment,
+                    url_without_search: cache_request_key_without_search_or_fragment(
+                        &state.request_url,
+                    ),
+                    request: &state.request,
+                    response_head: &state.head,
+                    usage_bytes,
+                },
+            )?;
+            Ok(CacheStorageResult::WriteFinished(outcome))
+        })
     }
 
     fn acquire_lease(
@@ -441,7 +451,6 @@ impl CacheStorageClient {
         let lease = Arc::new(CacheLease {
             key,
             store: Arc::downgrade(&self.store),
-            queue: self.service.maintenance_queue.clone(),
         });
         registry.cache_leases.insert(key, Arc::downgrade(&lease));
         lease
@@ -655,7 +664,6 @@ pub(super) type CacheLeases = HashMap<CacheLeaseKey, Weak<CacheLease>>;
 pub(super) struct CacheLease {
     key: CacheLeaseKey,
     store: Weak<super::StorageBucketRegistryHandle>,
-    queue: StorageIoQueue,
 }
 
 impl fmt::Debug for CacheLease {
@@ -669,38 +677,29 @@ impl fmt::Debug for CacheLease {
 
 impl Drop for CacheLease {
     fn drop(&mut self) {
-        let store = self.store.clone();
-        let key = self.key;
-        let _ = self.queue.dispatch(
-            move || {
-                if let Some(store) = store.upgrade()
-                    && let Ok(mut registry) = store.registry()
-                {
+        if let Some(store) = self.store.upgrade() {
+            let key = self.key;
+            store.submit_sql(
+                move |registry| {
                     registry.reclaim_unleased_cache_storage(key);
-                }
-            },
-            |_| {},
-        );
+                    Ok(())
+                },
+                |_| {},
+            );
+        }
     }
 }
 
 impl BlobSource for CacheLease {
     fn read(&self, range: Range<usize>, complete: BlobReadCompletion) {
-        let store = self.store.clone();
+        let Some(store) = self.store.upgrade() else {
+            complete(Err(io::Error::other("CacheStorage is closed")));
+            return;
+        };
         let body = self.key.body();
-        self.queue.dispatch_or_complete(
-            move || {
-                let store = store
-                    .upgrade()
-                    .ok_or_else(|| io::Error::other("CacheStorage is closed"))?;
-                store
-                    .registry()
-                    .map_err(io::Error::other)?
-                    .database
-                    .read_cache_body(body, range)
-                    .map_err(io::Error::other)
-            },
-            move |result| complete(result.map_err(io::Error::other).and_then(|result| result)),
+        store.submit_sql(
+            move |registry| registry.database.read_cache_body(body, range),
+            move |result| complete(result.map_err(io::Error::other)),
         );
     }
 }
