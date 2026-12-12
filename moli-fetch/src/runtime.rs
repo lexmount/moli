@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -26,7 +26,7 @@ use moli_curl::{
     CurlOriginKey,
 };
 use moli_url_policy::ensure_http_network_transport_url;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
@@ -60,7 +60,7 @@ use crate::{
 };
 
 const DEFAULT_RUNTIME_TRANSFERS: usize = 256;
-const MAX_COMMANDS_PER_BATCH: usize = 64;
+const MAX_EVENTS_PER_BATCH: usize = 64;
 const RUNTIME_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // curl-sys does not currently expose CURLINFO_HTTP_VERSION. This value is
 // CURLINFO_LONG + 46 in curl's public curl.h ABI.
@@ -90,10 +90,11 @@ pub(crate) struct FetchRuntimeHandle {
 struct FetchRuntimeInner {
     curl_waker: curl::multi::MultiWaker,
     websocket_connector: crate::CurlWebSocketConnector,
-    request_tx: Sender<RuntimeCommand>,
-    shutdown_requested: Arc<AtomicBool>,
+    // A read guard covers the send. Taking the only sender stops admission and
+    // wakes an idle owner, even while other request handles are still alive.
+    request_tx: RwLock<Option<Sender<RuntimeCommand>>>,
     #[cfg(test)]
-    owner_started: Arc<AtomicBool>,
+    owner_started: std::sync::atomic::AtomicBool,
 }
 
 /// Unique structured-concurrency owner of one fetch semantic thread.
@@ -162,7 +163,6 @@ enum RuntimeCommand {
     Request(RuntimeJob),
     StreamingHtmlRequest(StreamingRuntimeJob),
     StreamingRawRequest(StreamingRawRuntimeJob),
-    Shutdown,
 }
 
 type RuntimeTextResponseTx = oneshot::Sender<Result<Response>>;
@@ -303,9 +303,6 @@ impl FetchRuntimeOwner {
         client_hint_preferences: SharedClientHintPreferences,
     ) -> (RuntimeOwner, FetchRuntimeHandle) {
         let (request_tx, request_rx) = crossbeam_channel::unbounded();
-        let shutdown_requested = Arc::new(AtomicBool::new(false));
-        #[cfg(test)]
-        let owner_started = Arc::new(AtomicBool::new(false));
         let (curl_runtime, curl_completion_rx) = CurlMultiRuntime::new_with_write_resume(
             curl_runtime_config(config),
             Some(|handler: &mut FetchTransferHandler| {
@@ -319,29 +316,24 @@ impl FetchRuntimeOwner {
             .websocket_connector()
             .with_network_address_policy(config.network_address_policy())
             .with_host_resolve_config(config.host_resolve_config().clone());
-        let curl_http = curl_runtime.http_sender();
-        let curl_waker = curl_runtime.waker();
+        let handle = FetchRuntimeHandle {
+            inner: Arc::new(FetchRuntimeInner {
+                websocket_connector,
+                curl_waker: curl_runtime.waker(),
+                request_tx: RwLock::new(Some(request_tx)),
+                #[cfg(test)]
+                owner_started: Default::default(),
+            }),
+        };
         let owner = RuntimeOwner {
             config: config.clone(),
             cookie_store,
             client_hint_preferences,
             request_rx,
+            curl_http: curl_runtime.http_sender(),
             curl_runtime,
-            curl_http,
             curl_completion_rx,
-            shutdown_requested: Arc::clone(&shutdown_requested),
-            #[cfg(test)]
-            owner_started: Arc::clone(&owner_started),
-        };
-        let handle = FetchRuntimeHandle {
-            inner: Arc::new(FetchRuntimeInner {
-                websocket_connector,
-                curl_waker,
-                request_tx,
-                shutdown_requested,
-                #[cfg(test)]
-                owner_started,
-            }),
+            handle: handle.clone(),
         };
         (owner, handle)
     }
@@ -417,11 +409,11 @@ impl FetchRuntimeHandle {
             "buffered raw fetch is reserved for auth credential replay"
         );
         let (response_tx, response_rx) = oneshot::channel();
-        self.enqueue(RuntimeJob::new(
+        self.enqueue(RuntimeCommand::Request(RuntimeJob::new(
             request,
             RuntimeResponseTx::Raw(response_tx),
             cancel_handle,
-        ))?;
+        )))?;
         Ok(response_rx)
     }
 
@@ -431,11 +423,11 @@ impl FetchRuntimeHandle {
         cancel_handle: FetchCancelHandle,
     ) -> Result<oneshot::Receiver<Result<Response>>> {
         let (response_tx, response_rx) = oneshot::channel();
-        self.enqueue(RuntimeJob::new(
+        self.enqueue(RuntimeCommand::Request(RuntimeJob::new(
             request,
             RuntimeResponseTx::Text(response_tx),
             cancel_handle,
-        ))?;
+        )))?;
         Ok(response_rx)
     }
 
@@ -445,14 +437,20 @@ impl FetchRuntimeHandle {
         cancel_handle: FetchCancelHandle,
         callback: RuntimeTextResponseCallback,
     ) -> std::result::Result<(), (RuntimeTextResponseCallback, anyhow::Error)> {
-        self.try_enqueue(RuntimeJob::new(
+        self.try_enqueue(RuntimeCommand::Request(RuntimeJob::new(
             request,
             RuntimeResponseTx::TextCallback(callback),
             cancel_handle,
-        ))
-        .map_err(|(response, error)| match response {
-            RuntimeResponseTx::TextCallback(callback) => (callback, error),
-            _ => unreachable!("a callback submission uses a callback response"),
+        )))
+        .map_err(|(command, error)| {
+            let RuntimeCommand::Request(RuntimeJob {
+                response_tx: RuntimeResponseTx::TextCallback(callback),
+                ..
+            }) = *command
+            else {
+                unreachable!("only a callback request was submitted");
+            };
+            (callback, error)
         })
     }
 
@@ -479,7 +477,7 @@ impl FetchRuntimeHandle {
             completion_tx,
             cancel_handle.clone(),
         );
-        self.enqueue_streaming(job)?;
+        self.enqueue(RuntimeCommand::StreamingHtmlRequest(job))?;
         Ok(PendingStreamingHtmlResponse {
             started_rx,
             body_rx,
@@ -503,7 +501,7 @@ impl FetchRuntimeHandle {
             completion_tx,
             cancel_handle.clone(),
         );
-        self.enqueue_raw_streaming(job)?;
+        self.enqueue(RuntimeCommand::StreamingRawRequest(job))?;
         Ok(PendingStreamingRawResponse {
             started_rx,
             body_rx,
@@ -513,53 +511,29 @@ impl FetchRuntimeHandle {
         })
     }
 
-    fn enqueue(&self, job: RuntimeJob) -> Result<()> {
-        self.try_enqueue(job).map_err(|(_, error)| error)
+    fn enqueue(&self, command: RuntimeCommand) -> Result<()> {
+        self.try_enqueue(command).map_err(|(_, error)| error)
     }
 
     fn try_enqueue(
         &self,
-        job: RuntimeJob,
-    ) -> std::result::Result<(), (RuntimeResponseTx, anyhow::Error)> {
-        if let Err(error) = ensure_http_network_transport_url(&job.current_url) {
-            return Err((job.response_tx, error.into()));
+        command: RuntimeCommand,
+    ) -> std::result::Result<(), (Box<RuntimeCommand>, anyhow::Error)> {
+        let url = match &command {
+            RuntimeCommand::Request(job) => &job.current_url,
+            RuntimeCommand::StreamingHtmlRequest(job) => &job.current_url,
+            RuntimeCommand::StreamingRawRequest(job) => &job.current_url,
+        };
+        if let Err(error) = ensure_http_network_transport_url(url) {
+            return Err((Box::new(command), error.into()));
         }
-        if self.inner.shutdown_requested.load(Ordering::SeqCst) {
-            return Err((job.response_tx, anyhow!("fetch runtime is shutting down")));
-        }
-        self.inner
-            .request_tx
-            .send(RuntimeCommand::Request(job))
-            .map_err(|error| {
-                let RuntimeCommand::Request(job) = error.0 else {
-                    unreachable!("only a buffered request was submitted");
-                };
-                (job.response_tx, anyhow!("fetch runtime is shutting down"))
-            })
-    }
-
-    fn enqueue_streaming(&self, job: StreamingRuntimeJob) -> Result<()> {
-        ensure_http_network_transport_url(&job.current_url)?;
-        if self.inner.shutdown_requested.load(Ordering::SeqCst) {
-            return Err(anyhow!("fetch runtime is shutting down"));
-        }
-        self.inner
-            .request_tx
-            .send(RuntimeCommand::StreamingHtmlRequest(job))
-            .map_err(|_| anyhow!("fetch runtime is shutting down"))?;
-        Ok(())
-    }
-
-    fn enqueue_raw_streaming(&self, job: StreamingRawRuntimeJob) -> Result<()> {
-        ensure_http_network_transport_url(&job.current_url)?;
-        if self.inner.shutdown_requested.load(Ordering::SeqCst) {
-            return Err(anyhow!("fetch runtime is shutting down"));
-        }
-        self.inner
-            .request_tx
-            .send(RuntimeCommand::StreamingRawRequest(job))
-            .map_err(|_| anyhow!("fetch runtime is shutting down"))?;
-        Ok(())
+        let sender = self.inner.request_tx.read();
+        let Some(sender) = sender.as_ref() else {
+            return Err((Box::new(command), anyhow!("fetch runtime is shutting down")));
+        };
+        sender
+            .send(command)
+            .map_err(|error| (Box::new(error.0), anyhow!("fetch runtime is shutting down")))
     }
 
     #[cfg(test)]
@@ -568,10 +542,11 @@ impl FetchRuntimeHandle {
     }
 
     pub(crate) fn request_shutdown(&self) {
-        let first_shutdown = !self.inner.shutdown_requested.swap(true, Ordering::SeqCst);
-        if first_shutdown {
-            let _ = self.inner.request_tx.send(RuntimeCommand::Shutdown);
-        }
+        self.inner.request_tx.write().take();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.request_tx.read().is_none()
     }
 }
 
@@ -583,156 +558,97 @@ struct RuntimeOwner {
     curl_runtime: CurlMultiRuntime<FetchTransferHandler, ActiveTransferContext>,
     curl_http: CurlHttpSender<FetchTransferHandler, ActiveTransferContext>,
     curl_completion_rx: Receiver<RuntimeCurlCompletion>,
-    shutdown_requested: Arc<AtomicBool>,
-    #[cfg(test)]
-    owner_started: Arc<AtomicBool>,
+    handle: FetchRuntimeHandle,
+}
+
+// A full batch on either input must still give the other input a turn.
+// Return false on disconnect so a permanently ready channel cannot spin.
+fn dispatch_batch<T>(receiver: &Receiver<T>, mut dispatch: impl FnMut(T)) -> bool {
+    for _ in 0..MAX_EVENTS_PER_BATCH {
+        match receiver.try_recv() {
+            Ok(event) => dispatch(event),
+            Err(crossbeam_channel::TryRecvError::Empty) => break,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => return false,
+        }
+    }
+    true
 }
 
 impl RuntimeOwner {
     fn run(self) {
         #[cfg(test)]
-        self.owner_started.store(true, Ordering::SeqCst);
-        let mut state = OwnerState::default();
+        self.handle
+            .inner
+            .owner_started
+            .store(true, Ordering::SeqCst);
 
-        loop {
-            self.drain_commands(&mut state);
-            self.drain_curl_completions(&mut state);
-
-            if state.closed && state.active_transfers == 0 {
-                return;
-            }
-
-            if state.closed {
-                self.wait_for_curl_completion(&mut state);
-                continue;
-            }
-
-            crossbeam_channel::select! {
-                recv(self.request_rx) -> command => self.handle_command_result(&mut state, command),
-                recv(self.curl_completion_rx) -> completion => self.handle_completion_result(&mut state, completion),
-            }
-        }
-    }
-
-    /// Submissions arrive on an unbounded channel, so bound each batch: a
-    /// sustained stream of new requests must not starve the completed
-    /// transfers waiting on `curl_completion_rx`. Once closed, drain all
-    /// queued commands so each accepted request gets a terminal result
-    /// before the owner can exit with no active transfers.
-    fn drain_commands(&self, state: &mut OwnerState) {
-        let mut handled = 0;
-        loop {
-            if handled == MAX_COMMANDS_PER_BATCH && !state.closed {
+        let mut inputs = crossbeam_channel::Select::new();
+        inputs.recv(&self.request_rx);
+        inputs.recv(&self.curl_completion_rx);
+        while !self.handle.is_closed() {
+            // Wait without consuming an extra event outside the batch budgets.
+            inputs.ready();
+            if !dispatch_batch(&self.request_rx, |command| self.handle_command(command))
+                || !dispatch_batch(&self.curl_completion_rx, |done| {
+                    self.finish_active_transfer(done)
+                })
+            {
                 break;
             }
-            match self.request_rx.try_recv() {
-                Ok(command) => self.handle_command(state, command),
-                Err(crossbeam_channel::TryRecvError::Empty) => break,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    self.close(state);
-                    break;
-                }
+        }
+
+        // Closing admission waits for racing sends. Shutting down curl joins
+        // its only completion producer. Both queues are now finite.
+        self.handle.request_shutdown();
+        self.curl_runtime.shutdown();
+        for command in self.request_rx.try_iter() {
+            self.handle_command(command);
+        }
+        for completion in self.curl_completion_rx.try_iter() {
+            self.finish_active_transfer(completion);
+        }
+    }
+
+    fn handle_command(&self, command: RuntimeCommand) {
+        if self.handle.is_closed() {
+            let error = anyhow!("fetch runtime is shutting down");
+            match command {
+                RuntimeCommand::Request(job) => send_response(job.response_tx, Err(error)),
+                RuntimeCommand::StreamingHtmlRequest(job) => fail_streaming_job(job, error),
+                RuntimeCommand::StreamingRawRequest(job) => fail_raw_streaming_job(job, error),
             }
-            handled += 1;
+            return;
         }
-    }
-
-    fn drain_curl_completions(&self, state: &mut OwnerState) {
-        loop {
-            match self.curl_completion_rx.try_recv() {
-                Ok(completion) => self.finish_active_transfer(state, completion),
-                Err(crossbeam_channel::TryRecvError::Empty) => break,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    state.active_transfers = 0;
-                    break;
-                }
-            }
-        }
-    }
-
-    fn wait_for_curl_completion(&self, state: &mut OwnerState) {
-        match self.curl_completion_rx.recv() {
-            Ok(completion) => self.finish_active_transfer(state, completion),
-            Err(_) => state.active_transfers = 0,
-        }
-    }
-
-    fn handle_command_result(
-        &self,
-        state: &mut OwnerState,
-        command: std::result::Result<RuntimeCommand, crossbeam_channel::RecvError>,
-    ) {
         match command {
-            Ok(command) => self.handle_command(state, command),
-            Err(_) => self.close(state),
-        }
-    }
-
-    fn handle_completion_result(
-        &self,
-        state: &mut OwnerState,
-        completion: std::result::Result<RuntimeCurlCompletion, crossbeam_channel::RecvError>,
-    ) {
-        match completion {
-            Ok(completion) => self.finish_active_transfer(state, completion),
-            Err(_) => state.active_transfers = 0,
-        }
-    }
-
-    fn handle_command(&self, state: &mut OwnerState, command: RuntimeCommand) {
-        match command {
-            RuntimeCommand::Request(job) if state.closed => {
-                send_response(
-                    job.response_tx,
-                    Err(anyhow!("fetch runtime is shutting down")),
-                );
-            }
             RuntimeCommand::Request(job) => {
                 self.config.bind_additional_cookie_scope(&job.request);
-                self.start_job_or_reply(state, job)
-            }
-            RuntimeCommand::StreamingHtmlRequest(job) if state.closed => {
-                fail_streaming_job(job, anyhow!("fetch runtime is shutting down"));
+                self.handle_buffered_outcome(self.start_job_attempt(job))
             }
             RuntimeCommand::StreamingHtmlRequest(job) => {
                 self.config.bind_additional_cookie_scope(&job.request);
-                self.start_streaming_job_or_reply(state, job)
-            }
-            RuntimeCommand::StreamingRawRequest(job) if state.closed => {
-                fail_raw_streaming_job(job, anyhow!("fetch runtime is shutting down"));
+                self.start_streaming_job_or_reply(job)
             }
             RuntimeCommand::StreamingRawRequest(job) => {
                 self.config.bind_additional_cookie_scope(&job.request);
-                self.start_raw_streaming_job_or_reply(state, job)
+                self.start_raw_streaming_job_or_reply(job)
             }
-            RuntimeCommand::Shutdown => self.close(state),
         }
     }
 
-    fn close(&self, state: &mut OwnerState) {
-        if state.closed {
-            return;
-        }
-        state.closed = true;
-        self.shutdown_requested.store(true, Ordering::SeqCst);
-        self.curl_runtime.shutdown();
-    }
-
-    fn start_job_or_reply(&self, state: &mut OwnerState, job: RuntimeJob) {
-        match self.start_job_attempt(job) {
-            Ok(JobOutcome::Submitted) => state.active_transfers += 1,
-            Ok(JobOutcome::Complete(response_tx, response)) => {
-                send_response(response_tx, Ok(*response))
+    fn handle_buffered_outcome(&self, mut outcome: BufferedJobResult) {
+        loop {
+            match outcome {
+                Ok(JobOutcome::Submitted) => return,
+                Ok(JobOutcome::Complete(response_tx, response)) => {
+                    return send_response(response_tx, Ok(*response));
+                }
+                Ok(JobOutcome::Retry(job)) => outcome = self.start_job_attempt(*job),
+                Err((response_tx, error)) => return send_response(response_tx, Err(error)),
             }
-            Ok(JobOutcome::Retry(job)) => self.start_job_or_reply(state, *job),
-            Err((response_tx, error)) => send_response(response_tx, Err(error)),
         }
     }
 
-    fn start_job_attempt(
-        &self,
-        mut job: RuntimeJob,
-    ) -> std::result::Result<JobOutcome, (RuntimeResponseTx, anyhow::Error)> {
+    fn start_job_attempt(&self, mut job: RuntimeJob) -> BufferedJobResult {
         job.request.prepare_accept_header(&self.config);
         job.response_progress = job.cancel_handle.begin_response_progress();
         if job.cancel_handle.is_cancelled() {
@@ -889,20 +805,17 @@ impl RuntimeOwner {
         }
     }
 
-    fn start_streaming_job_or_reply(&self, state: &mut OwnerState, job: StreamingRuntimeJob) {
-        match self.start_streaming_job_attempt(state, job) {
-            Ok(StreamingJobOutcome::Submitted) => state.active_transfers += 1,
-            Ok(StreamingJobOutcome::Complete) => {}
-            Err((job, easy, error)) => fail_streaming_job_with_easy(*job, easy, error),
+    fn start_streaming_job_or_reply(&self, job: StreamingRuntimeJob) {
+        if let Err((job, easy, error)) = self.start_streaming_job_attempt(job) {
+            fail_streaming_job_with_easy(*job, easy, error);
         }
     }
 
     fn start_streaming_job_attempt(
         &self,
-        state: &mut OwnerState,
         mut job: StreamingRuntimeJob,
     ) -> std::result::Result<
-        StreamingJobOutcome,
+        (),
         (
             Box<StreamingRuntimeJob>,
             Option<Easy2<FetchTransferHandler>>,
@@ -958,8 +871,8 @@ impl RuntimeOwner {
                     .observe_response(&job.current_url, &cached_lookup.headers)
                     == ClientHintResponseAction::RestartNavigation
                 {
-                    self.start_streaming_job_or_reply(state, job);
-                    return Ok(StreamingJobOutcome::Complete);
+                    self.start_streaming_job_or_reply(job);
+                    return Ok(());
                 }
                 attach_cached_redirect_request(
                     &mut job.request.redirect_chain,
@@ -969,13 +882,12 @@ impl RuntimeOwner {
                     cookie_header.as_deref(),
                 );
                 self.complete_cached_streaming_html_redirect_or_response(
-                    state,
                     job,
                     cached_lookup,
                     request_cookie_report,
                 )
                 .map_err(|(job, error)| (job, None, error))?;
-                return Ok(StreamingJobOutcome::Complete);
+                return Ok(());
             }
             Ok(Some(_)) | Ok(None) => {}
             Err(error) => return Err((Box::new(job), None, error)),
@@ -1089,7 +1001,7 @@ impl RuntimeOwner {
             context: ActiveTransferContext::Streaming(Box::new(context)),
         };
         match self.curl_http.submit(curl_job) {
-            Ok(_) => Ok(StreamingJobOutcome::Submitted),
+            Ok(_) => Ok(()),
             Err(error) => {
                 let context = error
                     .job
@@ -1105,24 +1017,17 @@ impl RuntimeOwner {
         }
     }
 
-    fn start_raw_streaming_job_or_reply(
-        &self,
-        state: &mut OwnerState,
-        job: StreamingRawRuntimeJob,
-    ) {
-        match self.start_raw_streaming_job_attempt(state, job) {
-            Ok(StreamingJobOutcome::Submitted) => state.active_transfers += 1,
-            Ok(StreamingJobOutcome::Complete) => {}
-            Err((job, easy, error)) => fail_raw_streaming_job_with_easy(*job, easy, error),
+    fn start_raw_streaming_job_or_reply(&self, job: StreamingRawRuntimeJob) {
+        if let Err((job, easy, error)) = self.start_raw_streaming_job_attempt(job) {
+            fail_raw_streaming_job_with_easy(*job, easy, error);
         }
     }
 
     fn start_raw_streaming_job_attempt(
         &self,
-        state: &mut OwnerState,
         mut job: StreamingRawRuntimeJob,
     ) -> std::result::Result<
-        StreamingJobOutcome,
+        (),
         (
             Box<StreamingRawRuntimeJob>,
             Option<Easy2<FetchTransferHandler>>,
@@ -1179,8 +1084,8 @@ impl RuntimeOwner {
                     .observe_response(&job.current_url, &cached_lookup.headers)
                     == ClientHintResponseAction::RestartNavigation
                 {
-                    self.start_raw_streaming_job_or_reply(state, job);
-                    return Ok(StreamingJobOutcome::Complete);
+                    self.start_raw_streaming_job_or_reply(job);
+                    return Ok(());
                 }
                 attach_cached_redirect_request(
                     &mut job.request.redirect_chain,
@@ -1190,13 +1095,12 @@ impl RuntimeOwner {
                     cookie_header.as_deref(),
                 );
                 self.complete_cached_streaming_raw_redirect_or_response(
-                    state,
                     job,
                     cached_lookup,
                     request_cookie_report,
                 )
                 .map_err(|(job, error)| (job, None, error))?;
-                return Ok(StreamingJobOutcome::Complete);
+                return Ok(());
             }
             Ok(Some(cached_lookup)) => {
                 stale_cached_lookup = Some(cached_lookup);
@@ -1317,7 +1221,7 @@ impl RuntimeOwner {
             context: ActiveTransferContext::StreamingRaw(Box::new(context)),
         };
         match self.curl_http.submit(curl_job) {
-            Ok(_) => Ok(StreamingJobOutcome::Submitted),
+            Ok(_) => Ok(()),
             Err(error) => {
                 let context = error
                     .job
@@ -1333,32 +1237,21 @@ impl RuntimeOwner {
         }
     }
 
-    fn finish_active_transfer(&self, state: &mut OwnerState, completion: RuntimeCurlCompletion) {
-        state.active_transfers = state.active_transfers.saturating_sub(1);
+    fn finish_active_transfer(&self, completion: RuntimeCurlCompletion) {
         match completion.context {
             ActiveTransferContext::Buffered(context) => {
-                match self.finish_buffered_transfer_inner(
+                self.handle_buffered_outcome(self.finish_buffered_transfer_inner(
                     completion.easy,
                     completion.result,
                     *context,
-                ) {
-                    Ok(JobOutcome::Submitted) => state.active_transfers += 1,
-                    Ok(JobOutcome::Complete(response_tx, response)) => {
-                        send_response(response_tx, Ok(*response))
-                    }
-                    Ok(JobOutcome::Retry(job)) => self.start_job_or_reply(state, *job),
-                    Err((response_tx, error)) => send_response(response_tx, Err(error)),
-                }
+                ));
             }
             ActiveTransferContext::Streaming(context) => {
-                self.finish_streaming_transfer(state, completion.easy, completion.result, *context);
+                self.finish_streaming_transfer(completion.easy, completion.result, *context);
             }
-            ActiveTransferContext::StreamingRaw(context) => self.finish_raw_streaming_transfer(
-                state,
-                completion.easy,
-                completion.result,
-                *context,
-            ),
+            ActiveTransferContext::StreamingRaw(context) => {
+                self.finish_raw_streaming_transfer(completion.easy, completion.result, *context)
+            }
         }
     }
 
@@ -1367,14 +1260,14 @@ impl RuntimeOwner {
         mut easy: Option<Easy2<FetchTransferHandler>>,
         result: Result<()>,
         context: ActiveBufferedTransferContext,
-    ) -> std::result::Result<JobOutcome, (RuntimeResponseTx, anyhow::Error)> {
+    ) -> BufferedJobResult {
         let ActiveBufferedTransferContext {
             mut job,
             request_cookie_report,
             request_extra_info,
             response_policy,
         } = context;
-        if self.shutdown_requested.load(Ordering::SeqCst) {
+        if self.handle.is_closed() {
             return Err((
                 job.response_tx,
                 anyhow::Error::new(crate::FetchCancelled)
@@ -1493,7 +1386,7 @@ impl RuntimeOwner {
         mut job: RuntimeJob,
         mut response: RawResponse,
         request_extra_info: Option<NetworkRequestExtraInfo>,
-    ) -> std::result::Result<JobOutcome, (RuntimeResponseTx, anyhow::Error)> {
+    ) -> BufferedJobResult {
         let next_url = match next_followed_redirect_url_from_parts(
             &job.request,
             &response.final_url,
@@ -1556,7 +1449,6 @@ impl RuntimeOwner {
 
     fn finish_streaming_transfer(
         &self,
-        state: &mut OwnerState,
         easy: Option<Easy2<FetchTransferHandler>>,
         result: Result<()>,
         context: ActiveStreamingTransferContext,
@@ -1587,7 +1479,7 @@ impl RuntimeOwner {
             return;
         }
 
-        if self.shutdown_requested.load(Ordering::SeqCst) {
+        if self.handle.is_closed() {
             fail_streaming_job_with_easy(
                 job,
                 Some(easy),
@@ -1639,7 +1531,7 @@ impl RuntimeOwner {
                 ));
             job.http_version = RequestHttpVersion::PreferHttp2;
             job.easy = Some(easy);
-            self.start_streaming_job_or_reply(state, job);
+            self.start_streaming_job_or_reply(job);
             return;
         }
 
@@ -1694,7 +1586,7 @@ impl RuntimeOwner {
                 );
                 job.http_version = RequestHttpVersion::Http1Only;
                 job.easy = Some(easy);
-                self.start_streaming_job_or_reply(state, job);
+                self.start_streaming_job_or_reply(job);
                 return;
             }
             let header_terminated = easy
@@ -1809,7 +1701,7 @@ impl RuntimeOwner {
             );
             job.http_version = RequestHttpVersion::PreferHttp2;
             job.easy = Some(easy);
-            self.start_streaming_job_or_reply(state, job);
+            self.start_streaming_job_or_reply(job);
             return;
         }
 
@@ -1844,7 +1736,6 @@ impl RuntimeOwner {
 
     fn finish_raw_streaming_transfer(
         &self,
-        state: &mut OwnerState,
         easy: Option<Easy2<FetchTransferHandler>>,
         result: Result<()>,
         context: ActiveRawStreamingTransferContext,
@@ -1876,7 +1767,7 @@ impl RuntimeOwner {
             return;
         }
 
-        if self.shutdown_requested.load(Ordering::SeqCst) {
+        if self.handle.is_closed() {
             fail_raw_streaming_job_with_easy(
                 job,
                 Some(easy),
@@ -1928,7 +1819,7 @@ impl RuntimeOwner {
                 ));
             job.http_version = RequestHttpVersion::PreferHttp2;
             job.easy = Some(easy);
-            self.start_raw_streaming_job_or_reply(state, job);
+            self.start_raw_streaming_job_or_reply(job);
             return;
         }
 
@@ -1983,7 +1874,7 @@ impl RuntimeOwner {
                 );
                 job.http_version = RequestHttpVersion::Http1Only;
                 job.easy = Some(easy);
-                self.start_raw_streaming_job_or_reply(state, job);
+                self.start_raw_streaming_job_or_reply(job);
                 return;
             }
             let header_terminated = easy
@@ -2040,7 +1931,7 @@ impl RuntimeOwner {
                     tracing::debug!(url = %job.current_url, "failed to remove oversized revalidated disk cache entry: {error}");
                 }
                 job.easy = Some(easy);
-                self.start_raw_streaming_job_or_reply(state, job);
+                self.start_raw_streaming_job_or_reply(job);
                 return;
             }
             // A 304 can update cache-control metadata without a response body.
@@ -2067,7 +1958,7 @@ impl RuntimeOwner {
                         tracing::debug!(url = %job.current_url, "failed to remove unreadable revalidated disk cache entry: {error}");
                     }
                     job.easy = Some(easy);
-                    self.start_raw_streaming_job_or_reply(state, job);
+                    self.start_raw_streaming_job_or_reply(job);
                     return;
                 }
             };
@@ -2089,7 +1980,6 @@ impl RuntimeOwner {
             job.started_tx = started_tx;
             job.body_tx = body_tx;
             if let Err((job, error)) = self.complete_cached_streaming_raw_redirect_or_response(
-                state,
                 job,
                 cached_lookup,
                 request_cookie_report,
@@ -2169,7 +2059,7 @@ impl RuntimeOwner {
                 );
                 job.http_version = RequestHttpVersion::PreferHttp2;
                 job.easy = Some(easy);
-                self.start_raw_streaming_job_or_reply(state, job);
+                self.start_raw_streaming_job_or_reply(job);
                 return;
             }
 
@@ -2251,7 +2141,6 @@ impl RuntimeOwner {
 
     fn complete_cached_streaming_html_redirect_or_response(
         &self,
-        state: &mut OwnerState,
         mut job: StreamingRuntimeJob,
         cached: CachedStreamingResponseLookup,
         request_cookie_report: Option<StoredCookieQueryReport>,
@@ -2303,7 +2192,7 @@ impl RuntimeOwner {
                 },
             );
             job.http_version = RequestHttpVersion::PreferHttp2;
-            self.start_streaming_job_or_reply(state, job);
+            self.start_streaming_job_or_reply(job);
             return Ok(());
         }
 
@@ -2313,7 +2202,6 @@ impl RuntimeOwner {
 
     fn complete_cached_streaming_raw_redirect_or_response(
         &self,
-        state: &mut OwnerState,
         mut job: StreamingRawRuntimeJob,
         cached: CachedStreamingResponseLookup,
         request_cookie_report: Option<StoredCookieQueryReport>,
@@ -2365,19 +2253,13 @@ impl RuntimeOwner {
                 },
             );
             job.http_version = RequestHttpVersion::PreferHttp2;
-            self.start_raw_streaming_job_or_reply(state, job);
+            self.start_raw_streaming_job_or_reply(job);
             return Ok(());
         }
 
         complete_cached_streaming_raw_job(job, cached, request_cookie_report);
         Ok(())
     }
-}
-
-#[derive(Default)]
-struct OwnerState {
-    closed: bool,
-    active_transfers: usize,
 }
 
 /// Commit the shared HTTP-hop state while retaining Request.url as the initial URL.
@@ -2818,15 +2700,12 @@ fn configure_network_observation(
         .context("failed to configure curl network observation")
 }
 
+type BufferedJobResult = std::result::Result<JobOutcome, (RuntimeResponseTx, anyhow::Error)>;
+
 enum JobOutcome {
     Submitted,
     Complete(RuntimeResponseTx, Box<CompletedBufferedResponse>),
     Retry(Box<RuntimeJob>),
-}
-
-enum StreamingJobOutcome {
-    Submitted,
-    Complete,
 }
 
 enum CompletedBufferedResponse {
@@ -3750,6 +3629,33 @@ mod tests {
     use moli_cookie_jar::new_shared_browser_cookie_store;
     use moli_curl::CurlTransferId;
 
+    fn ready_completion(
+        owner: &RuntimeOwner,
+        callback: impl FnOnce(Result<Response>) + Send + 'static,
+    ) -> RuntimeCurlCompletion {
+        let request = Request::get("http://monitor.test/completion").unwrap();
+        let response_policy = ClientHintResponsePolicy::for_intercepted_response(
+            &owner.client_hint_preferences,
+            &request,
+        );
+        let job = RuntimeJob::new(
+            request,
+            RuntimeResponseTx::TextCallback(Box::new(callback)),
+            FetchCancelHandle::new(),
+        );
+        CurlMultiCompletion {
+            transfer_id: CurlTransferId::from_token(1).unwrap(),
+            easy: None,
+            context: ActiveTransferContext::Buffered(Box::new(ActiveBufferedTransferContext {
+                job,
+                request_cookie_report: None,
+                request_extra_info: None,
+                response_policy,
+            })),
+            result: Err(anyhow!("synthetic completion between command batches")),
+        }
+    }
+
     #[test]
     fn completions_are_processed_between_bounded_command_batches() {
         let (mut owner, handle) = FetchRuntimeOwner::prepare_runtime(
@@ -3757,61 +3663,123 @@ mod tests {
             new_shared_browser_cookie_store(),
             Default::default(),
         );
-        // All submissions are pre-cancelled, so only this ready completion
-        // enters the loop and no real transfer needs to finish on a timer.
         let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
         owner.curl_completion_rx = completion_rx;
         let commands = owner.request_rx.clone();
         let (monitor_tx, mut monitor_rx) = oneshot::channel();
-        let monitor_request = Request::get("http://monitor.test/completion").unwrap();
-        let monitor_job = RuntimeJob::new(
-            monitor_request.clone(),
-            RuntimeResponseTx::TextCallback(Box::new(move |result| {
-                monitor_tx.send((commands.len(), result)).unwrap();
-            })),
-            FetchCancelHandle::new(),
-        );
+        let stop = handle.clone();
         completion_tx
-            .send(CurlMultiCompletion {
-                transfer_id: CurlTransferId::from_token(1)
-                    .expect("a non-zero token builds a transfer id"),
-                easy: None,
-                context: ActiveTransferContext::Buffered(Box::new(ActiveBufferedTransferContext {
-                    job: monitor_job,
-                    request_cookie_report: None,
-                    request_extra_info: None,
-                    response_policy: ClientHintResponsePolicy::for_intercepted_response(
-                        &owner.client_hint_preferences,
-                        &monitor_request,
-                    ),
-                })),
-                result: Err(anyhow!("synthetic completion between command batches")),
-            })
-            .expect("the test completion channel stays connected");
+            .send(ready_completion(&owner, move |result| {
+                monitor_tx.send((commands.len(), result)).unwrap();
+                stop.request_shutdown();
+            }))
+            .unwrap();
 
-        // A fixed workload also catches a batch limit raised above it.
+        // Pre-cancel so no transfer needs to finish on a timer.
         let request = Request::get("http://queued.test/").unwrap();
         for _ in 0..200 {
             let cancel = FetchCancelHandle::new();
             cancel.cancel();
             drop(handle.submit_with_cancel(request.clone(), cancel).unwrap());
         }
-        handle
-            .inner
-            .request_tx
-            .send(RuntimeCommand::Shutdown)
-            .unwrap();
         owner.run();
 
         let (pending, result) = monitor_rx.try_recv().expect("ready completion delivered");
         assert!(
-            pending > 1,
-            "at least one request must remain ahead of Shutdown when the callback runs"
+            (1..200).contains(&pending),
+            "{pending} pending at completion"
         );
         assert_eq!(
             result.unwrap_err().to_string(),
             "synthetic completion between command batches"
         );
+    }
+
+    #[test]
+    fn commands_are_processed_between_bounded_completion_batches() {
+        let (mut owner, handle) = FetchRuntimeOwner::prepare_runtime(
+            &FetchConfig::default(),
+            new_shared_browser_cookie_store(),
+            Default::default(),
+        );
+        let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
+        owner.curl_completion_rx = completion_rx;
+        let completions = owner.curl_completion_rx.clone();
+        let (monitor_tx, mut monitor_rx) = oneshot::channel();
+        // Submit from the first completion. The request must run while other
+        // completions are still ready, even if the native producer exits.
+        completion_tx
+            .send(ready_completion(&owner, move |_| {
+                let cancel = FetchCancelHandle::new();
+                cancel.cancel();
+                handle
+                    .submit_with_cancel_callback(
+                        Request::get("http://queued.test/").unwrap(),
+                        cancel,
+                        Box::new(move |result| {
+                            monitor_tx.send((completions.len(), result)).unwrap();
+                        }),
+                    )
+                    .map_err(|(_, error)| error)
+                    .unwrap();
+            }))
+            .unwrap();
+        for _ in 1..200 {
+            completion_tx
+                .send(ready_completion(&owner, |_| {}))
+                .unwrap();
+        }
+        drop(completion_tx);
+        owner.run();
+
+        let (pending, result) = monitor_rx.try_recv().expect("queued request processed");
+        assert!(pending > 0, "completion backlog starved the request");
+        assert!(result.unwrap_err().is::<crate::FetchCancelled>());
+    }
+
+    #[test]
+    fn callbacks_racing_shutdown_receive_a_result_or_return_to_the_caller() {
+        let owner =
+            FetchRuntimeOwner::new(&FetchConfig::default(), new_shared_browser_cookie_store());
+        let start = std::sync::Barrier::new(5);
+        thread::scope(|scope| {
+            let submitters: Vec<_> = (0..4)
+                .map(|_| {
+                    let handle = owner.handle();
+                    let start = &start;
+                    scope.spawn(move || {
+                        let request = Request::get("http://queued.test/").unwrap();
+                        let cancel = FetchCancelHandle::new();
+                        cancel.cancel();
+                        let (tx, rx) = oneshot::channel();
+                        start.wait();
+                        if let Err((callback, error)) = handle.submit_with_cancel_callback(
+                            request,
+                            cancel,
+                            Box::new(move |result| tx.send(result).unwrap()),
+                        ) {
+                            // The caller retains the callback if admission lost the race.
+                            callback(Err(error));
+                        }
+                        rx
+                    })
+                })
+                .collect();
+            start.wait();
+            assert!(owner.shutdown().is_clean());
+            for submitter in submitters {
+                let mut rx = submitter.join().unwrap();
+                let error = rx
+                    .try_recv()
+                    .expect("callback must be delivered")
+                    .unwrap_err();
+                assert!(
+                    error.is::<crate::FetchCancelled>()
+                        || error.to_string().contains("shutting down"),
+                    "{error:#}"
+                );
+            }
+        });
     }
 
     #[test]
@@ -3821,17 +3789,23 @@ mod tests {
             new_shared_browser_cookie_store(),
             Default::default(),
         );
-        // Model submissions that passed admission just before shutdown but
-        // reached the channel after its shutdown command.
-        handle
-            .inner
-            .request_tx
-            .send(RuntimeCommand::Shutdown)
-            .unwrap();
         let request = Request::get("http://queued.test/").unwrap();
-        let pending: Vec<_> = (0..=MAX_COMMANDS_PER_BATCH)
+        let pending: Vec<_> = (0..200)
             .map(|_| handle.submit(request.clone()).unwrap())
             .collect();
+        let html = handle.submit_html_stream(request.clone()).unwrap();
+        let raw = handle
+            .submit_raw_stream(request.clone(), FetchCancelHandle::new())
+            .unwrap();
+
+        handle.request_shutdown();
+        assert!(handle.submit(request.clone()).is_err());
+        assert!(handle.submit_html_stream(request.clone()).is_err());
+        assert!(
+            handle
+                .submit_raw_stream(request, FetchCancelHandle::new())
+                .is_err()
+        );
         owner.run();
 
         for mut response in pending {
@@ -3840,6 +3814,16 @@ mod tests {
                 .expect("every admitted request gets a reply")
                 .unwrap_err();
             assert!(error.to_string().contains("shutting down"), "{error:#}");
+        }
+        for mut started in [html.started_rx, raw.started_rx] {
+            let error = started
+                .try_recv()
+                .expect("stream receives a terminal result")
+                .unwrap_err();
+            assert!(error.to_string().contains("shutting down"), "{error:#}");
+        }
+        for mut completion in [html.completion_rx, raw.completion_rx] {
+            assert!(completion.try_recv().expect("stream completed").is_err());
         }
     }
 
@@ -4660,21 +4644,13 @@ mod tests {
             .with_cache_mode(crate::RequestCacheMode::OnlyIfCached);
         let cancel = FetchCancelHandle::new();
         cancel.cancel();
-        let (started_tx, started_rx) = oneshot::channel();
-        let (body_tx, _body_rx) = mpsc::unbounded_channel();
-        let (completion_tx, completion_rx) = oneshot::channel();
-        owner.handle().enqueue_streaming(StreamingRuntimeJob::new(
-            request,
-            started_tx,
-            body_tx,
-            completion_tx,
-            cancel,
-        ))?;
-        let error = started_rx
+        let pending = owner.submit_html_stream_with_cancel(request, cancel)?;
+        let error = pending
+            .started_rx
             .await?
             .expect_err("cancelled HTML request must fail");
         assert!(error.is::<crate::FetchCancelled>(), "{error:#}");
-        assert!(completion_rx.await?.is_err());
+        assert!(pending.completion_rx.await?.is_err());
         assert!(owner.shutdown().is_clean());
         Ok(())
     }
