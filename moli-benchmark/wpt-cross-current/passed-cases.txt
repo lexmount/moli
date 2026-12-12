@@ -9919,6 +9919,7 @@ svg/struct/use-getComputedStyle.html
 svg/styling/attr-style-media.html
 svg/styling/attr-style-type.html
 svg/styling/css-selectors-case-sensitivity.html
+svg/styling/css-var-dom-interface.html
 svg/styling/cx-sibling-index-crash.html
 svg/styling/presentation-attributes-irrelevant.html
 svg/styling/presentation-attributes-relevant.html
