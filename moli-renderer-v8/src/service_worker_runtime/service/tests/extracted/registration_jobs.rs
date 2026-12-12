@@ -1102,6 +1102,7 @@ fn same_options_register_uses_waiting_newest_worker_for_fast_path() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,

@@ -605,7 +605,7 @@ impl ServiceWorkerResourceStore {
 
     pub(in super::super) fn enqueue_installed_source(
         &self,
-        locate: impl FnOnce() -> Result<Option<InstalledScriptLookup>> + Send + 'static,
+        locate: impl FnOnce() -> Result<Option<InstalledScriptSource>> + Send + 'static,
         complete: impl FnOnce(Result<Option<InstalledScript>>) + Send + 'static,
     ) -> Result<()> {
         // Looking up the live version takes the service state lock. Do that
@@ -614,8 +614,10 @@ impl ServiceWorkerResourceStore {
         let store = self.clone();
         self.runtime.spawn(async move {
             let result = async {
-                let Some(lookup) = store.runtime.blocking(locate).await?? else {
-                    return Ok(None);
+                let lookup = match store.runtime.blocking(locate).await?? {
+                    None => return Ok(None),
+                    Some(InstalledScriptSource::Staged(script)) => return Ok(Some(*script)),
+                    Some(InstalledScriptSource::Stored(lookup)) => lookup,
                 };
                 store
                     .database

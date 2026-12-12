@@ -223,7 +223,7 @@ impl ServiceWorkerRuntimeService {
             let registration = state.registrations.get(&version.registration_id)?;
             match kind {
                 ServiceWorkerLifecycleEventKind::Install => {
-                    if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Installing {
+                    if !version.collecting_scripts() {
                         return None;
                     }
                     if registration.installing_version_id != Some(version_id) {

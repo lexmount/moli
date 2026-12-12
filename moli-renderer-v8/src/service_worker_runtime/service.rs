@@ -107,7 +107,7 @@ use super::service_lane::ServiceWorkerServiceLane;
 use super::snapshots::{
     ServiceWorkerControlState, ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionSnapshot,
 };
-use super::start_completion::ServiceWorkerRuntimeCompletion;
+use super::start_completion::{LifecycleStep, ServiceWorkerRuntimeCompletion};
 #[cfg(feature = "devtools")]
 use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
@@ -879,6 +879,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1039,6 +1040,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1423,6 +1425,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1481,6 +1484,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1559,6 +1563,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,

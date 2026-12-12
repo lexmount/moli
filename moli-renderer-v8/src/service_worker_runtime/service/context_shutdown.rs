@@ -118,8 +118,10 @@ pub(super) fn stop_worker_version_locked(
     let version = state.versions.get_mut(&version_id)?;
     let host = version.running_state.take_host_for_shutdown()?;
     version.idle_timeout_token = None;
-    if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating {
-        // A stopped host can no longer settle its activation event.
+    if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating
+        && version.pending_commit.is_none()
+    {
+        // Once submitted, the promotion receipt settles these waiters even without a host.
         drop(state.take_page_load_waiters_for_version(version_id));
     }
     state.record_target_stopped(version_id, host.run_identity(), reason);
@@ -132,7 +134,10 @@ fn take_running_hosts_for_shutdown_locked(
     state
         .versions
         .values_mut()
-        .filter_map(|version| version.running_state.take_host_for_shutdown())
+        .filter_map(|version| {
+            version.cancel_pending_commit();
+            version.running_state.take_host_for_shutdown()
+        })
         .collect()
 }
 

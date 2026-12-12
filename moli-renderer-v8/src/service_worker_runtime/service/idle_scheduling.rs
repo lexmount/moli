@@ -21,10 +21,14 @@ impl ServiceWorkerRuntimeService {
 
     pub(super) fn schedule_activation_commit_retry(
         &self,
+        registration_id: ServiceWorkerRegistrationId,
         completion: ServiceWorkerLifecycleCompletion,
     ) {
         self.schedule_on_service_lane(Duration::from_secs(1), move |service| {
-            service.enqueue_lifecycle_completion(completion, false);
+            service.enqueue_lifecycle_completion(
+                completion,
+                LifecycleStep::RetryActivation(registration_id),
+            );
         });
     }
 

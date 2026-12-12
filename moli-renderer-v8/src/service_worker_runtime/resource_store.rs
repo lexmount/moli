@@ -58,6 +58,11 @@ pub(super) enum StoredRegistrationLookup<'a> {
 
 pub(crate) type InstalledScript = (WorkerScriptResource, bytes::Bytes);
 
+pub(super) enum InstalledScriptSource {
+    Staged(Box<InstalledScript>),
+    Stored(InstalledScriptLookup),
+}
+
 pub(super) struct InstalledScriptLookup {
     pub(super) version_id: ServiceWorkerVersionId,
     pub(super) request_url: Url,
