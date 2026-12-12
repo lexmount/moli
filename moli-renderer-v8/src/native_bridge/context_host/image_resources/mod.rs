@@ -439,8 +439,13 @@ impl super::PageScriptHost {
             })
     }
 
-    pub(crate) fn has_ready_image_request(&self, request_key: &ImageRequestKey) -> bool {
-        self.image_resources.has_ready_request(request_key)
+    pub(crate) fn has_ready_image_request(
+        &self,
+        document: DomHandle,
+        request_key: &ImageRequestKey,
+    ) -> bool {
+        self.image_resources
+            .has_ready_request(document, request_key)
     }
 
     pub(crate) fn image_resource_intrinsic_dimensions(

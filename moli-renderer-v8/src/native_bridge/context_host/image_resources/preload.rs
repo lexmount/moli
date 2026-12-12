@@ -413,9 +413,11 @@ impl SharedScannedImagePreloadLoad {
         }
         let outcome = state.outcome.insert(Arc::new(outcome));
         if let Some(resource) = &outcome.resource {
-            self.inner
-                .ready_by_request
-                .insert(self.inner.identity.request_key.clone(), resource);
+            self.inner.ready_by_request.insert(
+                self.inner.identity.document_handle,
+                self.inner.identity.request_key.clone(),
+                resource,
+            );
             // The shared decoded image can affect CSS paint before an
             // element claims this preload.
             self.inner.visual_generation.bump();
