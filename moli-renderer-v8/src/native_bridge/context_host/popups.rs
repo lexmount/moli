@@ -402,7 +402,8 @@ struct LightweightPopupOpenState {
 
 enum LightweightPopupLifecycle {
     Open(Box<LightweightPopupOpenState>),
-    Closed,
+    // A retained Window can still expose its last committed isolation capability.
+    Closed { cross_origin_isolated: bool },
 }
 
 pub(super) struct LightweightPopupBrowsingContextRecord {
@@ -567,7 +568,7 @@ impl PageScriptHost {
     ) -> Option<&LightweightPopupDocumentRecord> {
         match &self.lightweight_popup_record(popup_id)?.lifecycle {
             LightweightPopupLifecycle::Open(open) => Some(&open.document),
-            LightweightPopupLifecycle::Closed => None,
+            LightweightPopupLifecycle::Closed { .. } => None,
         }
     }
 
@@ -577,7 +578,7 @@ impl PageScriptHost {
     ) -> Option<&mut LightweightPopupDocumentRecord> {
         match &mut self.lightweight_popup_record_mut(popup_id)?.lifecycle {
             LightweightPopupLifecycle::Open(open) => Some(&mut open.document),
-            LightweightPopupLifecycle::Closed => None,
+            LightweightPopupLifecycle::Closed { .. } => None,
         }
     }
 
@@ -618,9 +619,16 @@ impl PageScriptHost {
         popup_id: u64,
     ) -> Option<LightweightPopupCloseTransition> {
         let record = self.lightweight_popup_record_mut(popup_id)?;
-        let lifecycle = std::mem::replace(&mut record.lifecycle, LightweightPopupLifecycle::Closed);
-        let LightweightPopupLifecycle::Open(open) = lifecycle else {
+        let LightweightPopupLifecycle::Open(open) = &record.lifecycle else {
             return None;
+        };
+        let transition = LightweightPopupCloseTransition {
+            retired_owner: open.document.owner,
+            retired_local_window_id: open.document.local_window_id,
+            retired_document_handle: open.document.handle,
+        };
+        record.lifecycle = LightweightPopupLifecycle::Closed {
+            cross_origin_isolated: open.document.state.policy_container.cross_origin_isolated,
         };
         record.navigation_id = LightweightPopupNavigationId::new(
             record
@@ -634,11 +642,7 @@ impl PageScriptHost {
             super::PendingWindowMessageEndpoint::LightweightPopup(popup_id),
             None,
         );
-        Some(LightweightPopupCloseTransition {
-            retired_owner: open.document.owner,
-            retired_local_window_id: open.document.local_window_id,
-            retired_document_handle: open.document.handle,
-        })
+        Some(transition)
     }
 
     fn set_lightweight_popup_same_document_url(&mut self, popup_id: u64, url: Url) -> bool {
@@ -1237,7 +1241,7 @@ impl PageScriptHost {
     ) -> Option<SharedWebStorageStore> {
         match &self.lightweight_popup_record(popup_id)?.lifecycle {
             LightweightPopupLifecycle::Open(open) => Some(open.session_storage_store.clone()),
-            LightweightPopupLifecycle::Closed => None,
+            LightweightPopupLifecycle::Closed { .. } => None,
         }
     }
 
@@ -1447,6 +1451,18 @@ impl PageScriptHost {
     pub(crate) fn lightweight_popup_cross_origin_isolated(&self, popup_id: u64) -> bool {
         self.lightweight_popup_document_record(popup_id)
             .is_some_and(|document| document.state.policy_container.cross_origin_isolated)
+    }
+
+    pub(crate) fn lightweight_popup_window_cross_origin_isolated(&self, popup_id: u64) -> bool {
+        self.lightweight_popup_record(popup_id)
+            .is_some_and(|record| match &record.lifecycle {
+                LightweightPopupLifecycle::Open(open) => {
+                    open.document.state.policy_container.cross_origin_isolated
+                }
+                LightweightPopupLifecycle::Closed {
+                    cross_origin_isolated,
+                } => *cross_origin_isolated,
+            })
     }
 
     pub(super) fn window_browsing_context_name(

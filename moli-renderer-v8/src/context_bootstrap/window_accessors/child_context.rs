@@ -95,12 +95,12 @@ pub(in crate::context_bootstrap) fn window_cross_origin_isolated_getter<'s>(
         rv.set_bool(clock.cross_origin_isolated());
         return;
     }
-    // Lightweight popups share the opener's V8 context and keep their own
-    // policy on the popup Document.
+    // Lightweight popups share the opener's V8 context. Their Window keeps
+    // its own isolation capability across close().
     if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, receiver)
         && let Some(host_ptr) = window_host_ptr(scope, receiver)
     {
-        rv.set_bool(unsafe { &*host_ptr }.lightweight_popup_cross_origin_isolated(popup_id));
+        rv.set_bool(unsafe { &*host_ptr }.lightweight_popup_window_cross_origin_isolated(popup_id));
     } else {
         rv.set_bool(false);
     }

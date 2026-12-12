@@ -97,6 +97,38 @@ async fn removed_iframe_keeps_its_realm_clock() {
     }
 }
 
+#[test]
+fn closed_lightweight_popup_keeps_its_isolation_capability() {
+    let url = Url::parse(CLOCK_TEST_URL).unwrap();
+    for isolated in [false, true] {
+        let mut vm = new_storage_test_vm(url.as_str());
+        configure_clock_test_window(&mut vm, &url, isolated);
+        let result = vm
+            .eval(
+                r#"
+                const popup = open('about:blank', '_blank');
+                const getter = Object.getOwnPropertyDescriptor(window, 'crossOriginIsolated').get;
+                const read = () => [popup.closed, popup.crossOriginIsolated, getter.call(popup)];
+                const before = read();
+                popup.close();
+                const after = read();
+                popup.close();
+                JSON.stringify([before, after, read()])
+                "#,
+            )
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!([
+                [false, isolated, isolated],
+                [true, isolated, isolated],
+                [true, isolated, isolated],
+            ])
+        );
+    }
+}
+
 #[tokio::test]
 async fn pending_iframe_srcdoc_keeps_the_committed_performance() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
