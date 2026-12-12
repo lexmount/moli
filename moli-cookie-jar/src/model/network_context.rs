@@ -358,6 +358,7 @@ pub struct NetworkCookieRequestContext {
     method: NetworkSameSiteHttpMethod,
     history: CookieSiteHistory,
     request_type: NetworkCookieRequestType,
+    #[cfg(feature = "molio")]
     compare_redirects_to_initial_site: bool,
     pub initiator_url: Option<Url>,
     pub browser_context: NetworkBrowserSiteContext,
@@ -370,6 +371,7 @@ impl NetworkCookieRequestContext {
             method: parse_network_same_site_http_method(method),
             history: CookieSiteHistory::initial(),
             request_type,
+            #[cfg(feature = "molio")]
             compare_redirects_to_initial_site: false,
             initiator_url: None,
             browser_context: NetworkBrowserSiteContext::default(),
@@ -387,6 +389,7 @@ impl NetworkCookieRequestContext {
     /// Builds the cookie context for a navigation started directly by the
     /// browser UI. The first target is the SameSite reference for redirects,
     /// while the cookie partition follows the current top-level URL.
+    #[cfg(feature = "molio")]
     pub fn browser_ui_navigation(method: &str) -> Self {
         let mut context = Self::top_level_navigation(method);
         context.compare_redirects_to_initial_site = true;
@@ -548,7 +551,9 @@ impl NetworkCookieRequestContext {
     }
 
     pub fn recompute_site_context_for_request(mut self, request_url: &Url) -> Self {
-        let site = self.site_context_for_request(request_url, None);
+        let site = self
+            .site_context_for_request(request_url)
+            .unwrap_or(self.site);
         self.replace_site(site);
         self
     }
@@ -582,11 +587,7 @@ impl NetworkCookieRequestContext {
         self.site = site;
     }
 
-    fn site_context_for_request(
-        &self,
-        request_url: &Url,
-        fallback_site: Option<&Url>,
-    ) -> NetworkSiteContext {
+    fn site_context_for_request(&self, request_url: &Url) -> Option<NetworkSiteContext> {
         let mut combined = self
             .browser_context
             .site_basis_url()
@@ -599,13 +600,9 @@ impl NetworkCookieRequestContext {
             });
         }
         combined
-            .or_else(|| {
-                fallback_site
-                    .map(|basis| approximate_site_context(request_url, basis, self.request_type))
-            })
-            .unwrap_or(self.site)
     }
 
+    #[cfg(feature = "molio")]
     fn redirect_site_fallback<'a>(&self, original_request_url: &'a Url) -> Option<&'a Url> {
         (self.compare_redirects_to_initial_site && self.is_top_level_navigation())
             .then_some(original_request_url)
@@ -861,12 +858,11 @@ fn redirect_types_for_request(
     }
 
     let initiator_url = context.initiator_url.as_ref();
-    let Some(site_basis_url) = context
-        .browser_context
-        .site_basis_url()
-        .or(initiator_url)
-        .or_else(|| context.redirect_site_fallback(original_request_url))
-    else {
+    let site_basis_url = context.browser_context.site_basis_url().or(initiator_url);
+    #[cfg(feature = "molio")]
+    let site_basis_url =
+        site_basis_url.or_else(|| context.redirect_site_fallback(original_request_url));
+    let Some(site_basis_url) = site_basis_url else {
         return NetworkSiteContextMetadata::new(
             NetworkSiteContextTrackMetadata::none()
                 .with_redirect_type(NetworkSameSiteRedirectType::Unset),
@@ -970,11 +966,14 @@ pub fn advance_cookie_request_context(
     context.set_request_method(current_request_method);
     let previous_site = context.site;
     context.history.site_is_limit = true;
-    let site = context.site_context_for_request(
-        current_request_url,
-        context.redirect_site_fallback(original_request_url),
-    );
-    context.replace_site(site);
+    let site = context.site_context_for_request(current_request_url);
+    #[cfg(feature = "molio")]
+    let site = site.or_else(|| {
+        context
+            .redirect_site_fallback(original_request_url)
+            .map(|basis| approximate_site_context(current_request_url, basis, context.request_type))
+    });
+    context.replace_site(site.unwrap_or(previous_site));
     let redirect_types =
         redirect_types_for_request(original_request_url, current_request_url, &context);
     context.history.context.advance(
@@ -1261,6 +1260,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "molio")]
     #[test]
     fn browser_ui_redirects_keep_lax_after_leaving_the_original_site() {
         use NetworkSameSiteContext::{SameSiteLax, SameSiteStrict};

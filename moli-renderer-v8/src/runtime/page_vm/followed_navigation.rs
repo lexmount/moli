@@ -630,14 +630,14 @@ fn build_followed_location_navigation_request(
                 .with_initiator_url(initiator_url)
                 .with_request_origin(moli_url::WebOrigin::from_url(initiator_url))
         } else {
-            request
+            let request = request
                 .with_request_origin(moli_url::WebOrigin::Opaque)
-                .without_inferred_referrer()
-                .with_cookie_context(
-                    moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(
-                        request_method,
-                    ),
-                )
+                .without_inferred_referrer();
+            #[cfg(feature = "molio")]
+            let request = request.with_cookie_context(
+                moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(request_method),
+            );
+            request
         }
     })
 }
