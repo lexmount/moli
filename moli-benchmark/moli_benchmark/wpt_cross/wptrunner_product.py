@@ -26,6 +26,8 @@ from wptrunner.executors.executorwebdriver import (
 )
 from wptrunner.products import Product
 
+from wptrunner_resume import resume_function
+
 
 class MoliServerOutput(OutputHandler):
     listen_address = re.compile(rb"\bprotocol server listening addr=127\.0\.0\.1:(\d+)\b")
@@ -149,12 +151,9 @@ class MoliTestDriverProtocolPart(WebDriverTestDriverProtocolPart):
         arguments = [
             {"type": "string", "value": strip_server(url)},
             {"type": "channel", "value": {"channel": channel, "serializationOptions": {"maxObjectDepth": 8}}},
+            {"type": "string", "value": channel},
         ]
-        ready_check = (
-            "if (typeof window.__wptrunner_process_next_event !== 'function') return;"
-            if is_testharness else ""
-        )
-        function = f"function(url, send) {{ {ready_check} (function() {{ {script_resume}\n }})(url, send); }}"
+        function = resume_function(script_resume, is_testharness)
         try:
             while not result.done():
                 loaded = document_ready.is_set()
