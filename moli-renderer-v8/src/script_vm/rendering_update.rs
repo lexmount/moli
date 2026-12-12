@@ -13,12 +13,9 @@ mod realtime_environment;
 mod realtime_resize;
 
 impl ScriptVm {
-    pub(crate) fn environment_checkpoint(scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
-        if !V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
-            && !scope.is_execution_terminating()
-        {
-            Self::perform_microtask_checkpoints(scope, None)?;
-        }
+    // Callback scopes perform cleanup. A timed-out listener or microtask must
+    // still stop the current batch before we enter any more author code.
+    pub(crate) fn ensure_rendering_dispatch_active(scope: &v8::PinScope<'_, '_>) -> Result<()> {
         ensure!(
             !V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
                 && !scope.is_execution_terminating(),
@@ -87,10 +84,8 @@ impl ScriptVm {
 
     /// Apply only one authorized rendering update's callback-visible body.
     ///
-    /// The selected Page-task dispatcher owns the task-end checkpoint, child
-    /// synchronization, and runtime follow-up. Rendering-update payload
-    /// settlement remains here so reentrant scroll or animation work receives
-    /// a distinct later source entry before any callback runs.
+    /// Listener cleanup runs inside the body. The selected Page-task dispatcher
+    /// retains the final checkpoint, child synchronization and runtime follow-up.
     pub(crate) fn apply_current_rendering_update_body(
         &mut self,
         authorization: AuthorizedCurrentPageRenderingUpdate,
@@ -104,16 +99,18 @@ impl ScriptVm {
                 .ok_or_else(|| anyhow!("frame requires an exact owner"))?;
             return self.apply_realtime_rendering_opportunity(task.task_id(), target);
         }
-        self.with_default_context_scope(|scope, host_ptr| {
-            unsafe { &mut *host_ptr }
-                .apply_authorized_rendering_update(
-                    scope,
-                    host_ptr,
-                    task.task_id(),
-                    owner.target(),
-                    task.kind(),
-                )?
-                .ok_or_else(|| anyhow!("authorized rendering update lost its exact payload"))
+        self.with_native_callback_scope(|scope, host_ptr| {
+            V8ExecutionWatchdog::with_lifecycle_budget(scope, "rendering event dispatch", |scope| {
+                unsafe { &mut *host_ptr }
+                    .apply_authorized_rendering_update(
+                        scope,
+                        host_ptr,
+                        task.task_id(),
+                        owner.target(),
+                        task.kind(),
+                    )?
+                    .ok_or_else(|| anyhow!("authorized rendering update lost its exact payload"))
+            })
         })
     }
 

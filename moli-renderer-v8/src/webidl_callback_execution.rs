@@ -236,21 +236,23 @@ impl PreparedWebIdlCallbackExecution {
     ) -> bool {
         // No registry borrow survives preparation. Author code may reenter
         // the API or register another callback synchronously.
-        match self.invoke_with_report(
-            scope,
-            "callback",
-            "Web IDL callback threw",
-            callback_name,
-            receiver,
-            arguments,
-        ) {
-            WebIdlCallbackExecutionOutcome::Returned(_) => true,
-            WebIdlCallbackExecutionOutcome::Failed(report) => {
-                self.report_exception(scope, event_type, report);
-                true
+        crate::script_execution::with_callback_scope(scope, |scope| {
+            match self.invoke_with_report(
+                scope,
+                "callback",
+                "Web IDL callback threw",
+                callback_name,
+                receiver,
+                arguments,
+            ) {
+                WebIdlCallbackExecutionOutcome::Returned(_) => true,
+                WebIdlCallbackExecutionOutcome::Failed(report) => {
+                    self.report_exception(scope, event_type, report);
+                    true
+                }
+                WebIdlCallbackExecutionOutcome::Unavailable => false,
             }
-            WebIdlCallbackExecutionOutcome::Unavailable => false,
-        }
+        })
     }
 
     /// Report an already-captured exception while its relevant Realm is

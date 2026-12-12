@@ -173,6 +173,12 @@ impl PageScriptHost {
     ) -> bool {
         let mut dispatched = false;
         for event in events.pending {
+            if crate::v8_execution_watchdog::V8ExecutionWatchdog::callback_dispatch_has_timed_out(
+                scope,
+            ) || scope.is_execution_terminating()
+            {
+                break;
+            }
             dispatched |= self.dispatch_rendering_event(scope, host_ptr, event);
         }
         dispatched

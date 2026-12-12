@@ -317,7 +317,7 @@ pub(crate) fn dispatch_media_query_events(
                     let list = v8::Local::new(scope, &prepared.list);
                     let event = v8::Local::new(scope, &prepared.event);
                     let _ = dispatch_media_query_list_event(scope, list, event);
-                    crate::script_vm::ScriptVm::environment_checkpoint(scope)?;
+                    crate::script_vm::ScriptVm::ensure_rendering_dispatch_active(scope)?;
                     Ok(true)
                 })
                 .unwrap_or(Ok(false));

@@ -37,6 +37,20 @@ pub(crate) fn construct<'s>(
     run(scope, |scope| constructor.new_instance(scope, arguments))
 }
 
+/// Keep a Web IDL callback and synchronous exception reporting inside one
+/// script entry. The relevant and incumbent scopes can unwind before the
+/// report, but a Scoped checkpoint must wait for the error handler too.
+pub(crate) fn with_callback_scope<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    invoke_and_report: impl FnOnce(&mut v8::PinScope<'s, '_>) -> R,
+) -> R {
+    if scope.get_microtasks_policy() == v8::MicrotasksPolicy::Scoped {
+        run(scope, invoke_and_report)
+    } else {
+        invoke_and_report(scope)
+    }
+}
+
 // Page and worker isolates use Explicit policy: this records native nesting,
 // while the script owner still chooses when to checkpoint. Inspector's Scoped
 // policy checkpoints on the outermost scope exit. Auto keeps V8's API behavior.

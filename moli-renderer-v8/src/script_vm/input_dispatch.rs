@@ -974,20 +974,6 @@ impl ScriptVm {
 }
 
 impl ScriptVm {
-    /// Native keyboard delivery has no outer JavaScript invocation. Checkpoint
-    /// when each outermost callback returns, including between listeners and
-    /// before defaults. Nested dispatchEvent() stays inside its calling script.
-    fn with_native_keyboard_event_scope<T>(
-        &mut self,
-        operation: impl FnOnce(&mut v8::PinScope<'_, '_>, *mut PageScriptHost) -> Result<T>,
-    ) -> Result<T> {
-        self.with_default_context_scope(|scope, host_ptr| {
-            moli_v8_util::with_microtasks_policy(scope, v8::MicrotasksPolicy::Scoped, |scope| {
-                operation(scope, host_ptr)
-            })
-        })
-    }
-
     /// Completes one JS-capable input protocol command.
     ///
     /// Entering a V8 realm only authorizes the command body; it is not a task
@@ -2955,7 +2941,7 @@ impl ScriptVm {
         let shift = modifiers & 8 == 8;
         let canceled_raw_keydown = Cell::new(false);
 
-        let result = self.with_native_keyboard_event_scope(|scope, runtime_ptr| {
+        let result = self.with_native_callback_scope(|scope, runtime_ptr| {
             let Some(event) = construct_keyboard_event(
                 scope,
                 event_name,
