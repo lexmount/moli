@@ -352,6 +352,7 @@ fn register_pending_window_fetch_for_test(
         moli_fetch::RequestMode::Cors,
         moli_fetch::RequestCacheMode::Default,
         (&url).into(),
+        moli_fetch::RequestRedirectMode::Follow,
         None,
         Default::default(),
         crate::types::PendingSubresourceFetchInfo {
@@ -531,6 +532,7 @@ fn register_pending_window_fetch_with_connect_policy_for_test(
         moli_fetch::RequestMode::Cors,
         moli_fetch::RequestCacheMode::Default,
         (&document_url).into(),
+        moli_fetch::RequestRedirectMode::Follow,
         None,
         Default::default(),
         crate::types::PendingSubresourceFetchInfo {
@@ -593,7 +595,7 @@ struct NullableRequiredDictionaryProbe {
     value: Option<String>,
 }
 
-fn new_storage_test_vm(url: &str) -> StandaloneScriptVmHarness {
+pub(super) fn new_storage_test_vm(url: &str) -> StandaloneScriptVmHarness {
     let resource_completion_queue = RendererResourceCompletionTestHarness::new();
     new_storage_test_vm_with_completion_sender(url, resource_completion_queue.sender())
 }
