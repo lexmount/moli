@@ -57,6 +57,35 @@ fn verify_record(client: &DatabaseClient) {
 }
 
 #[test]
+fn dropping_a_cold_usage_query_does_not_cancel_catalog_recovery() {
+    let directory = Directory::new();
+    let runtime = moli_sqlite::Runtime::new().unwrap();
+    let service =
+        Service::deferred_on_disk(directory.0.join("cold"), config(), runtime.handle(), false)
+            .unwrap();
+    let client = service.client();
+    runtime
+        .handle()
+        .wait(async move {
+            // Drop the reply on the single runtime thread before it can
+            // poll the newly admitted recovery task.
+            let mut query = std::pin::pin!(client.owner_usage_bytes_async(OWNER));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(query.as_mut().poll(&mut cx).is_pending());
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !service.catalog_recovered() {
+        assert!(
+            Instant::now() < deadline,
+            "accepted catalog recovery was lost"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), 0);
+}
+
+#[test]
 fn deferred_catalog_failure_is_shared_until_the_partition_reopens() {
     let directory = Directory::new();
     let unavailable = directory.0.join("unavailable");
