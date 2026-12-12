@@ -1,7 +1,6 @@
 use crate::cssom_selector::{
     dom_api_selector_list_contains_known_pseudo_element,
     selector_list_has_invalid_terminal_pseudo_element_chain,
-    webkit_compat_pseudo_element_validation_selector,
 };
 use cssparser::ToCss;
 use selectors::parser::ParseRelative;
@@ -78,14 +77,7 @@ pub(crate) fn validate_style_rule_selector_list(selector: &str) -> Result<(), Se
         ));
     }
     let url = Url::parse("about:blank").expect("about:blank is valid");
-    parse_style_rule_selector_list_for_url(selector, url.clone(), false)
-        .or_else(|error| {
-            let Some(selector) = webkit_compat_pseudo_element_validation_selector(selector) else {
-                return Err(error);
-            };
-            parse_style_rule_selector_list_for_url(&selector, url, false)
-        })
-        .map(|_| ())
+    parse_style_rule_selector_list_for_url(selector, url, false).map(|_| ())
 }
 
 pub(crate) fn validate_supports_selector_list(selector: &str) -> Result<(), SelectorError> {
@@ -132,24 +124,8 @@ pub(crate) fn validate_style_rule_selector_list_with_namespaces(
         ));
     }
     let url = Url::parse("about:blank").expect("about:blank is valid");
-    parse_style_rule_selector_list_for_url_and_namespaces(
-        selector,
-        url.clone(),
-        namespace_context,
-        false,
-    )
-    .or_else(|error| {
-        let Some(selector) = webkit_compat_pseudo_element_validation_selector(selector) else {
-            return Err(error);
-        };
-        parse_style_rule_selector_list_for_url_and_namespaces(
-            &selector,
-            url,
-            namespace_context,
-            false,
-        )
-    })
-    .map(|_| ())
+    parse_style_rule_selector_list_for_url_and_namespaces(selector, url, namespace_context, false)
+        .map(|_| ())
 }
 
 pub(crate) fn normalize_scope_selector_list(selector: &str) -> Result<String, SelectorError> {
