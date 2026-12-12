@@ -435,19 +435,17 @@ impl PageScriptHost {
             || environment_pending
             || events_pending;
         let pending = frame.scheduled().filter(|pending| pending.target == target);
-        // Non-visual pages can service queued events immediately. A loop
-        // sustained only by rAF is still paced, and idle pages have no timer.
-        let immediate = !realtime && (environment_pending || events_pending);
-        if sample_all_intersections
-            && pending.is_some_and(|pending| {
-                pending.sample_all_intersections
-                    && (!immediate || pending.deadline <= frame.sampled_now())
-            })
-        {
+        // A pending frame already has its budget. An event may start a
+        // non-visual burst immediately, but it cannot advance a scheduled
+        // frame or reset the cadence of a running scroll/rAF loop.
+        if sample_all_intersections && pending.is_some_and(|frame| frame.sample_all_intersections) {
             return;
         }
         let deadline = if sample_all_intersections {
-            let tick = if immediate {
+            let tick = if !realtime
+                && frame.last_deadline.is_none()
+                && (environment_pending || events_pending)
+            {
                 frame.sampled_now()
             } else {
                 frame.next_frame_deadline()

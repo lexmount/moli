@@ -1,4 +1,4 @@
-use super::document_events::run_rendering_update;
+use super::document_events::{drain_rendering_updates, run_rendering_update};
 use super::*;
 use moli_page_types::LayoutPolicy;
 
@@ -489,6 +489,68 @@ fn resize_and_media_use_the_same_checkpoint_order_before_raf_in_every_policy() {
                 "{policy:?}"
             );
             assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
+        }
+    });
+}
+
+#[test]
+fn parent_viewport_resize_notifies_only_children_whose_dimensions_change() {
+    run_page_vm_large_stack_async_test("child-viewport-resize", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = media_page(&loader, policy).await;
+            page.vm_mut().eval(r#"
+                document.body.style.margin = '0';
+                const make = width => {
+                    const frame = document.createElement('iframe');
+                    frame.style.cssText = 'display:block;height:80px;border:0;width:' + width;
+                    return document.body.appendChild(frame).contentWindow;
+                };
+                const child = make('100%');
+                const fixed = make('160px');
+                const media = child.matchMedia('(min-width:800px)');
+                const sizes = () => [child.innerWidth, child.visualViewport.width,
+                                     media.matches, fixed.innerWidth].join('|');
+                const rows = [];
+                child.addEventListener('resize', () => rows.push('window:' + child.innerWidth));
+                child.visualViewport.addEventListener('resize', () => rows.push('visual:' + child.visualViewport.width));
+                media.onchange = event => rows.push('media:' + event.matches);
+                fixed.addEventListener('resize', () => rows.push('fixed'));
+                fixed.visualViewport.addEventListener('resize', () => rows.push('fixed-visual'));
+            "#).unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut().eval("rows.length=0; sizes()").unwrap(),
+                "640|640|false|160",
+                "{policy:?}"
+            );
+            let passes = page.vm().layout_pass_observability_for_test().1;
+            page.vm_mut()
+                .set_viewport_surface(Some(viewport(900)))
+                .unwrap();
+            assert_eq!(
+                page.vm_mut().eval("rows.length").unwrap(),
+                "0",
+                "{policy:?}"
+            );
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut().eval("rows.join('|')").unwrap(),
+                "window:900|visual:900|media:true",
+                "{policy:?}"
+            );
+            assert_eq!(
+                page.vm_mut().eval("sizes()").unwrap(),
+                "900|900|true|160",
+                "{policy:?}"
+            );
+            if !policy.is_realtime() {
+                assert_eq!(
+                    page.vm().layout_pass_observability_for_test().1,
+                    passes,
+                    "{policy:?}"
+                );
+            }
         }
     });
 }
