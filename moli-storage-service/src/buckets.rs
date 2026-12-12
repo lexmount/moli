@@ -5,10 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{
-    SharedStorageService, StorageBucketId, StorageBucketLocator, StorageQuotaReservation,
-    StorageService,
-};
+use crate::{SharedStorageService, StorageBucketId, StorageBucketLocator, StorageService};
 use anyhow::{Context, Result, anyhow, bail};
 use moli_crypto::sha256_hex;
 use moli_indexeddb::IndexedDbManager;
@@ -16,6 +13,7 @@ mod database;
 mod deletion;
 pub(crate) mod indexed_db;
 mod maintenance;
+mod opfs;
 use database::{BucketDatabase, BucketOptions};
 pub use deletion::{SqlBucketDeletion, SqlBucketDeletionResult, prepare_sql_bucket_deletion};
 pub use maintenance::{
@@ -317,7 +315,6 @@ impl StorageBucketRegistryHandle {
         }
         let sql = self.database.drain().map_err(anyhow::Error::from);
         self.service.coordination.close();
-        self.service.quota_coordinator.wait_for_dispatch();
         let io = self.service.opfs.drain().map_err(anyhow::Error::from);
         sql.and(io).and(self.join_coordination())
     }
@@ -341,28 +338,6 @@ impl StorageBucketRegistryHandle {
 
     pub fn storage_service(&self) -> SharedStorageService {
         self.service.clone()
-    }
-
-    /// Authorize an OPFS operation on its storage worker. A restored locator
-    /// can need the persistent registry before its bucket becomes active.
-    pub fn authorize_opfs_bucket(
-        self: &Arc<Self>,
-        locator: &StorageBucketLocator,
-    ) -> crate::OpfsResult<()> {
-        if self.service.opfs_bucket_is_active(locator) {
-            return Ok(());
-        }
-        let locator = locator.clone();
-        if self
-            .execute(move |registry| registry.activate_opfs_bucket(&locator))
-            .map_err(|_| crate::OpfsError::InvalidState)?
-        {
-            Ok(())
-        } else {
-            Err(crate::OpfsError::NotFound(
-                "The storage bucket that owns this handle no longer exists.".to_owned(),
-            ))
-        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -457,7 +432,8 @@ impl StorageBucketUsageSnapshot {
 }
 
 impl StorageBucketQuotaOwner {
-    pub fn reserve_commit(&self) -> StorageQuotaReservation {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reserve_commit(&self) -> crate::StorageQuotaReservation {
         self.storage_service.reserve_quota_commit(&self.locator)
     }
 
@@ -480,15 +456,10 @@ impl StorageBucketQuotaOwner {
         Ok((quota, cache.saturating_add(opfs)))
     }
 
-    /// Called inside the ordered OPFS operation. Never enqueue OPFS behind
-    /// the current turn while sampling the other backends.
-    pub fn max_opfs_usage(&self) -> Result<u64> {
-        let owner = self.clone();
-        self.store.runtime.wait(async move {
-            let (quota, cache) = owner.quota_and_cache_usage().await?;
-            let indexed_db = owner.indexed_db_usage().await?;
-            Ok(quota.saturating_sub(cache.saturating_add(indexed_db)))
-        })?
+    async fn max_opfs_usage(&self) -> Result<u64> {
+        let (quota, cache) = self.quota_and_cache_usage().await?;
+        let indexed_db = self.indexed_db_usage().await?;
+        Ok(quota.saturating_sub(cache.saturating_add(indexed_db)))
     }
 
     async fn usage_snapshot(self) -> Result<StorageBucketUsageSnapshot> {
@@ -747,7 +718,7 @@ pub fn storage_bucket_quota_owner(
     store: &SharedStorageBucketStore,
     locator: &StorageBucketLocator,
 ) -> Option<StorageBucketQuotaOwner> {
-    // A named OPFS handle is activated on the storage worker before
+    // A named OPFS handle is activated on the catalog before
     // requesting quota. Creating the owner must never do a cold SQL lookup.
     store
         .service
@@ -1638,6 +1609,10 @@ fn storage_buckets_json_version(bytes: &[u8], path: &Path) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
+    fn opfs_limit(owner: &super::StorageBucketQuotaOwner) -> anyhow::Result<u64> {
+        let owner = owner.clone();
+        super::test_runtime().wait(async move { owner.max_opfs_usage().await })?
+    }
     use std::{
         collections::BTreeMap,
         fs,
@@ -1985,13 +1960,13 @@ mod tests {
             )
         );
         assert_eq!(
-            owner.max_opfs_usage()?,
+            opfs_limit(&owner)?,
             DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES
                 .saturating_sub(cache_usage.saturating_add(indexed_db_usage))
         );
 
         store.lock().delete_bucket(storage_key, "bucket")?;
-        assert!(owner.max_opfs_usage().is_err());
+        assert!(opfs_limit(&owner).is_err());
         Ok(())
     }
 
@@ -2060,7 +2035,7 @@ mod tests {
             }
         );
         assert_eq!(
-            owner.max_opfs_usage()?,
+            opfs_limit(&owner)?,
             DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES
                 .saturating_sub(cache_usage.saturating_add(indexed_db_usage))
         );
