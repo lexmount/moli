@@ -49,9 +49,13 @@ pub fn get_computed_style_pseudo_element(value: &str) -> GetComputedStylePseudoE
     if !trimmed.starts_with(':') {
         return GetComputedStylePseudoElement::OriginatingElement;
     }
+    // Stylo preserves unknown ::-webkit- names to keep selector lists valid.
+    // They have no computed style to expose through CSSOM.
     match parse_pseudo_element_selector(trimmed) {
-        Some(pseudo) => GetComputedStylePseudoElement::PseudoElement(pseudo),
-        None => GetComputedStylePseudoElement::EmptyStyle,
+        Some(pseudo) if !pseudo.is_unknown_webkit_pseudo_element() => {
+            GetComputedStylePseudoElement::PseudoElement(pseudo)
+        }
+        _ => GetComputedStylePseudoElement::EmptyStyle,
     }
 }
 
@@ -84,6 +88,30 @@ pub fn parse_pseudo_element_selector(value: &str) -> Option<PseudoElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_webkit_pseudos_parse_but_have_no_computed_style() {
+        for name in [
+            "::-webkit-file-upload-button",
+            "::-WeBkIt-unknown",
+            r"::-\77 ebkit-unknown",
+        ] {
+            assert!(
+                parse_pseudo_element_selector(name)
+                    .unwrap()
+                    .is_unknown_webkit_pseudo_element()
+            );
+            assert_eq!(
+                get_computed_style_pseudo_element(name),
+                GetComputedStylePseudoElement::EmptyStyle,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            get_computed_style_pseudo_element("::file-selector-button"),
+            GetComputedStylePseudoElement::PseudoElement(PseudoElement::FileSelectorButton)
+        );
+    }
 
     #[test]
     fn parses_get_computed_style_pseudo_element_argument() {
