@@ -970,7 +970,11 @@ impl RendererIsolateHolder {
         // Window agents must not block their event loop with Atomics.wait().
         // Blink configures its main-thread isolates the same way; dedicated
         // workers keep V8's default and may use the blocking operation.
-        let mut isolate = v8::Isolate::new(v8::CreateParams::default().allow_atomics_wait(false));
+        let mut isolate = v8::Isolate::new(
+            v8::CreateParams::default()
+                .array_buffer_allocator(crate::array_buffer_allocator::fallible_allocator())
+                .allow_atomics_wait(false),
+        );
         if timing_enabled {
             tracing::info!(
                 target: "moli_cdp_nav_timing",
