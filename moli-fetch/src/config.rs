@@ -369,7 +369,9 @@ impl FetchConfig {
         self.http_no_proxy = http_no_proxy;
     }
 
-    /// Validate the whole list before replacing the current HTTP and WebSocket overrides.
+    /// Replaces the host overrides shared by HTTP and WebSocket requests.
+    ///
+    /// Returns an error and keeps the previous overrides if any entry is invalid.
     pub fn set_http_host_resolve(&mut self, entries: Vec<String>) -> anyhow::Result<()> {
         self.host_resolve = entries.try_into()?;
         Ok(())
