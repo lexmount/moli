@@ -27,13 +27,13 @@ pub(in crate::context_bootstrap) fn current_storage_bucket_storage_key(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<String> {
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        let active_child_handle = crate::native_bridge::active_child_window_handle(scope);
         let host = unsafe { &mut *host_ptr };
-        return Some(
-            host.active_storage_context(scope, active_child_handle)
-                .storage_key()
-                .serialized_storage_key(),
-        );
+        // Inline iframe scripts can run in the child realm without an active
+        // child dispatch. Resolve the key from the executing Window itself.
+        let identity = host.current_runtime_window_execution_context_identity(scope)?;
+        return host
+            .storage_context_for_window_execution_context_identity(identity)
+            .map(|context| context.storage_key().serialized_storage_key());
     }
     crate::worker::worker_storage_key(scope).map(|storage_key| storage_key.serialized_storage_key())
 }

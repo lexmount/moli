@@ -2204,7 +2204,7 @@ fn retained_storage_bucket_object_uses_bound_owner_after_child_navigation() {
     );
 }
 #[tokio::test]
-async fn third_party_iframe_storage_bucket_manager_uses_partitioned_storage_key() {
+async fn third_party_iframe_storage_buckets_and_opfs_use_partitioned_storage_key() {
     let (child_url, server) = spawn_storage_bucket_partition_child_server().await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let top_url = format!(
@@ -2261,6 +2261,15 @@ async fn third_party_iframe_storage_bucket_manager_uses_partitioned_storage_key(
         vm.storage_bucket_keys_for_test(&partitioned_storage_key),
         vec!["partitioned-bucket"]
     );
+    let locator =
+        moli_storage_service::StorageBucketLocator::default_bucket(partitioned_storage_key);
+    let bucket_key = moli_storage_service::StorageService::opfs_bucket_key(&locator)
+        .expect("partitioned OPFS bucket key");
+    let root = moli_storage_service::OpfsPath::root();
+    vm.storage_bucket_store_for_test()
+        .storage_service()
+        .with_opfs(|opfs| opfs.get_directory(&bucket_key, &root, "child-only", false))
+        .expect("iframe directory should exist in the partitioned default bucket");
 
     let request = server
         .await
