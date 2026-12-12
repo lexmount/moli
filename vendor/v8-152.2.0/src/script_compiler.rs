@@ -20,6 +20,11 @@ unsafe extern "C" {
     origin: *const ScriptOrigin,
     cached_data: *mut CachedData,
   );
+  fn v8__ScriptCompiler__Source__GetCompilationDetails(
+    this: *const Source,
+    foreground_us: *mut i64,
+    background_us: *mut i64,
+  ) -> int;
   fn v8__ScriptCompiler__Source__DESTRUCT(this: *mut Source);
   fn v8__ScriptCompiler__Source__GetCachedData<'a>(
     this: *const Source,
@@ -142,7 +147,46 @@ pub(crate) enum BufferPolicy {
   BufferOwned,
 }
 
+/// Result of V8's isolate-local compilation cache lookup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InMemoryCacheResult {
+  NotAttempted,
+  Hit,
+  Miss,
+  Partial,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompilationDetails {
+  pub in_memory_cache_result: InMemoryCacheResult,
+  pub foreground_time_in_microseconds: Option<u64>,
+  pub background_time_in_microseconds: Option<u64>,
+}
+
 impl Source {
+  /// Details recorded by V8 during compilation. Unmeasured times are None.
+  pub fn get_compilation_details(&self) -> CompilationDetails {
+    let (mut foreground, mut background) = (-1, -1);
+    let result = unsafe {
+      v8__ScriptCompiler__Source__GetCompilationDetails(
+        self,
+        &mut foreground,
+        &mut background,
+      )
+    };
+    CompilationDetails {
+      in_memory_cache_result: match result {
+        0 => InMemoryCacheResult::NotAttempted,
+        1 => InMemoryCacheResult::Hit,
+        2 => InMemoryCacheResult::Miss,
+        3 => InMemoryCacheResult::Partial,
+        _ => unreachable!("unknown V8 compilation cache result"),
+      },
+      foreground_time_in_microseconds: foreground.try_into().ok(),
+      background_time_in_microseconds: background.try_into().ok(),
+    }
+  }
+
   #[inline(always)]
   pub fn new(
     source_string: Local<String>,
