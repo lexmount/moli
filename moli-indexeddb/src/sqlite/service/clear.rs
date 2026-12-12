@@ -216,18 +216,12 @@ impl OwnerClear {
                         // closed precedes catalog retirement inside a delete.
                         // Only the final receipt proves that no owner lifecycle
                         // work can still touch this generation directory.
-                        let mut receipt = client.owner.stop();
-                        receipt
-                            .wait_for(|result| result.is_some())
+                        client
+                            .owner
+                            .stop()
+                            .wait()
                             .await
-                            .map_err(|_| {
-                                IndexedDbError::Io(
-                                    "IndexedDB clear owner stopped without a receipt".into(),
-                                )
-                            })?
-                            .as_ref()
-                            .expect("completed owner")
-                            .clone()?;
+                            .map_err(|error| IndexedDbError::Io(error.to_string()))?;
                         worker
                             .blocking(move || finish_clear(&client))
                             .await

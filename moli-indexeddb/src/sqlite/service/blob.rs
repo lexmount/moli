@@ -34,10 +34,10 @@ impl super::super::blobs::BlobReader for DatabaseBlobReader {
             },
         );
         if let Err(error) = submitted {
-            // Sealing the mailbox precedes Blob preservation. Wait for the
+            // Sealing the database queue precedes Blob preservation. Wait for the
             // existing final receipt so StoredBlob's fallback sees either the
             // saved bytes or the preservation error, never a transient Closed.
-            let mut receipt = owner.stop();
+            let receipt = owner.stop();
             let pending = complete.clone();
             let failure = error.to_string();
             let rejected = failure.clone();
@@ -45,7 +45,7 @@ impl super::super::blobs::BlobReader for DatabaseBlobReader {
             if self
                 .runtime
                 .spawn(async move {
-                    let _ = receipt.wait_for(|result| result.is_some()).await;
+                    let _ = receipt.wait().await;
                     let _ = worker
                         .blocking(move || {
                             complete_read(&pending, Err(io::Error::other(failure)));
