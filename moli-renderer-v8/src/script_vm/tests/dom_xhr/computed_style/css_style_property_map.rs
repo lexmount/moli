@@ -49,6 +49,44 @@ fn paint_order_style_maps_retain_explicit_components() {
 }
 
 #[test]
+fn font_variant_caps_round_trips_through_typed_and_computed_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-variant-caps.test/",
+        "<!doctype html><div><span></span></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const element = document.querySelector('div');
+                const property = 'font-variant-caps';
+                for (const value of ['normal', 'small-caps', 'all-small-caps', 'petite-caps',
+                                     'all-petite-caps', 'unicase', 'titling-caps']) {
+                    element.attributeStyleMap.set(property, new CSSKeywordValue(value));
+                    for (const map of [element.attributeStyleMap, element.computedStyleMap()]) {
+                        const keyword = map.get(property);
+                        if (!(keyword instanceof CSSKeywordValue) || keyword.value !== value)
+                            return 'typed value: ' + value;
+                    }
+                    if (getComputedStyle(element.firstElementChild).fontVariantCaps !== value)
+                        return 'inherited value: ' + value;
+                    element.style.cssText = '';
+                    element.style.fontVariant = value;
+                    if (element.style.fontVariantCaps !== value) return 'font-variant: ' + value;
+                    const validInFont = value === 'normal' || value === 'small-caps';
+                    if (CSS.supports('font', value + ' 16px serif') !== validInFont)
+                        return 'font: ' + value;
+                }
+                element.style.fontVariantCaps = 'normal unicase';
+                return element.style.fontVariantCaps;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "titling-caps");
+}
+
+#[test]
 fn computed_vertical_align_preserves_zero_and_compound_values() {
     let mut vm = new_parsed_test_vm(
         "https://css-vertical-align.test/",
