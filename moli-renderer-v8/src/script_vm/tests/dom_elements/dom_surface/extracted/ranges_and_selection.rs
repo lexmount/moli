@@ -3809,6 +3809,55 @@ fn exec_command_breaks_preserve_grids_when_replacing_a_table_edge_selection() {
 }
 
 #[test]
+fn exec_command_breaks_keep_the_caret_at_selected_table_boundaries() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-table-breaks.test/");
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.createElement('div');
+  editor.contentEditable = 'true';
+  document.body.append(editor);
+  editor.focus();
+  const selection = getSelection();
+  const results = [];
+  for (const command of ['insertParagraph', 'insertLineBreak']) {
+    const replace = (selector, start, end, expected) => {
+      editor.innerHTML = '<table><tbody><tr><th>A</th><td>B</td></tr>' +
+        '<tr><td>C</td><td contenteditable="false">keep</td></tr><tr><td>D</td></tr></tbody></table>';
+      const node = editor.querySelector(selector);
+      const grid = [...editor.querySelectorAll('table, tbody, tr, td, th')];
+      const cells = [...editor.querySelectorAll('td, th')];
+      selection.setBaseAndExtent(node, start, node, end);
+      const changed = document.execCommand(command);
+      const after = [...editor.querySelectorAll('table, tbody, tr, td, th')];
+      return changed && grid.length === after.length && grid.every((part, i) => part === after[i])
+        && cells.map(cell => cell.innerHTML).join('|') === expected
+        && selection.isCollapsed && selection.anchorNode === node
+        && selection.anchorOffset === Math.min(start, end);
+    };
+    results.push(replace('tbody', 0, 1, '<br>|<br>|C|keep|D'));
+    results.push(replace('tbody', 3, 1, 'A|B|<br>|keep|<br>'));
+    results.push(replace('tr', 1, 2, 'A|<br>|C|keep|D'));
+    results.push(replace('table', 0, 1, '<br>|<br>|<br>|keep|<br>'));
+
+    // The same content selected from inside the cells still takes a break.
+    editor.innerHTML = '<table><tr><td>A</td><td>B</td></tr></table>';
+    const [first, last] = editor.querySelectorAll('td');
+    selection.setBaseAndExtent(first.firstChild, 0, last.firstChild, 1);
+    const changed = document.execCommand(command);
+    results.push(changed && first.contains(selection.anchorNode) && selection.isCollapsed
+      && first.innerHTML === (command === 'insertParagraph'
+        ? '<div><br></div><div><br></div>' : '<br><br>') && last.innerHTML === '<br>');
+  }
+  return JSON.stringify(results);
+})()
+"#).unwrap();
+    assert_eq!(
+        result,
+        "[true,true,true,true,true,true,true,true,true,true]"
+    );
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",
@@ -3876,8 +3925,8 @@ fn exec_command_insert_line_break_preserves_the_line_and_caret() {
             r#"[true,"<p>AB<br><br></p>","P",2],[true,"<p>AB<br><br></p><p>CD</p>","P",2],"#,
             r##"[true,"<b>A<br></b><i>B</i>","#text",0],[true,"<h1>A<br>B</h1>","#text",0],"##,
             r#"[true,"<table><tbody><tr><td>A<br><br></td><td></td></tr><tr><td></td><td>B</td></tr></tbody></table>","TD",2],"#,
-            r#"[true,"<table><tbody><tr><td><br><br></td><td><br></td></tr><tr><td>M</td><td>N</td></tr></tbody></table>","TD",1],"#,
-            r#"[true,"<table><tbody><tr><td>AX</td><td><br><br></td></tr><tr><td>M</td><td>N</td></tr></tbody></table>","TD",1],"#,
+            r#"[true,"<table><tbody><tr><td><br></td><td><br></td></tr><tr><td>M</td><td>N</td></tr></tbody></table>","TBODY",0],"#,
+            r#"[true,"<table><tbody><tr><td>AX</td><td><br></td></tr><tr><td>M</td><td>N</td></tr></tbody></table>","TR",1],"#,
             r##"[false,"<table><tbody><tr><td>AX</td><td>YB</td></tr><tr><td>M</td><td>N</td></tr></tbody></table><p>ZZ</p>","#text",1],"##,
             r##"[true,"<br><br>","DIV",1],[true,"A\nB","#text",0],[true,"AB\n<br>","DIV",2]],12,true,"##,
             r#"[[true,true,"A\nC",2,2],[true,true,"ABC",1,2]]]"#,
