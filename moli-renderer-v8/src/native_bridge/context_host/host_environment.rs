@@ -2222,6 +2222,39 @@ impl PageScriptHost {
         changed
     }
 
+    pub(crate) fn retained_custom_form_validity_states(
+        &self,
+        control: DomHandle,
+    ) -> Vec<(DomHandle, Option<StyloElementState>)> {
+        let dom = self.dom_host();
+        let mut handles = vec![control];
+        handles.extend(dom.custom_element_form_owner(control));
+        let mut current = dom.parent_node(control);
+        while let Some(ancestor) = current {
+            if dom.is_html_element_named(ancestor, "fieldset") {
+                handles.push(ancestor);
+            }
+            current = dom.parent_node(ancestor);
+        }
+        handles
+            .into_iter()
+            .map(|handle| (handle, self.retained_current_element_state(handle)))
+            .collect()
+    }
+
+    pub(crate) fn invalidate_custom_form_validity_states(
+        &mut self,
+        states: Vec<(DomHandle, Option<StyloElementState>)>,
+    ) {
+        for (handle, old) in states {
+            self.note_element_state_style_activity_with_old_state(
+                handle,
+                StyloElementState::VALIDITY_STATES,
+                old,
+            );
+        }
+    }
+
     pub(crate) fn retained_current_element_state(
         &self,
         element: DomHandle,

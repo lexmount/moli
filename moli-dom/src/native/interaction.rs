@@ -168,7 +168,8 @@ impl NativeDom {
         self.node(node_id)
             .and_then(Node::as_element)
             .is_some_and(|element| {
-                element.supports_disabled()
+                (element.supports_disabled()
+                    || element.form_associated_custom_element_invalid().is_some())
                     && (element.has_attribute_ns("", "disabled")
                         || (element.is_html_option() && self.option_is_disabled(node_id))
                         || self.disabled_fieldset_ancestor(node_id).is_some())

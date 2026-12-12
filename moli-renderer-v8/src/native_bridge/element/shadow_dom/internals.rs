@@ -18,7 +18,6 @@ use crate::{
         new_setlike_webidl_iterator,
     },
 };
-use dom::ElementState as StyloElementState;
 use moli_dom::forms::FormControlValidity;
 use moli_webapi::validity_state::{
     ValidityStateDeclaration, ValidityStateFlagsUpdateDeclaration,
@@ -1188,7 +1187,6 @@ fn element_internals_set_validity_callback<'s>(
         message
     };
 
-    let old_state = unsafe { &*runtime_ptr }.retained_current_element_state(handle);
     let validity = ensure_validity_object(scope, args.this());
     let _ = flags.initialize(scope, validity);
     let _ = ValidityStateValidUpdateDeclaration::new(valid).initialize(scope, validity);
@@ -1198,11 +1196,14 @@ fn element_internals_set_validity_callback<'s>(
         ELEMENT_INTERNALS_VALIDATION_MESSAGE_SLOT,
         message.into(),
     );
-    unsafe { &mut *runtime_ptr }.note_element_state_style_activity_with_old_state(
-        handle,
-        StyloElementState::VALIDITY_STATES,
-        old_state,
-    );
+    let runtime = unsafe { &mut *runtime_ptr };
+    let states = runtime.retained_custom_form_validity_states(handle);
+    if runtime
+        .dom_host_mut()
+        .set_internals_form_invalid(handle, !valid)
+    {
+        runtime.invalidate_custom_form_validity_states(states);
+    }
     rv.set_undefined();
 }
 

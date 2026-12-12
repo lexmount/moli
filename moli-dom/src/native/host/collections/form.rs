@@ -134,10 +134,24 @@ impl DomHost {
 
     pub fn form_control_owner(&self, handle: DomHandle) -> Option<DomHandle> {
         let element = self.node(handle).and_then(Node::as_element)?;
-        if !is_builtin_reassociateable_form_associated_element(element) {
+        let custom = element.form_associated_custom_element_invalid().is_some();
+        if !custom && !is_builtin_reassociateable_form_associated_element(element) {
             return None;
         }
+        self.reassociateable_form_owner(handle, element, custom)
+    }
 
+    pub fn custom_element_form_owner(&self, handle: DomHandle) -> Option<DomHandle> {
+        let element = self.node(handle).and_then(Node::as_element)?;
+        self.reassociateable_form_owner(handle, element, true)
+    }
+
+    fn reassociateable_form_owner(
+        &self,
+        handle: DomHandle,
+        element: &Element,
+        custom: bool,
+    ) -> Option<DomHandle> {
         if let Some(form_id) = element.attribute("form")
             && self.is_connected_to_document(handle)
         {
@@ -152,7 +166,11 @@ impl DomHost {
                 .then_some(candidate);
         }
 
-        self.parser_or_ancestor_form_owner(handle)
+        if custom {
+            self.ancestor_form_owner(handle)
+        } else {
+            self.parser_or_ancestor_form_owner(handle)
+        }
     }
 
     fn parser_or_ancestor_form_owner(&self, handle: DomHandle) -> Option<DomHandle> {
@@ -165,7 +183,10 @@ impl DomHost {
         {
             return Some(owner);
         }
+        self.ancestor_form_owner(handle)
+    }
 
+    fn ancestor_form_owner(&self, handle: DomHandle) -> Option<DomHandle> {
         let mut current = self.parent_node(handle);
         while let Some(parent) = current {
             if self.is_html_element_named(parent, "form") {
@@ -228,6 +249,9 @@ fn is_listed_form_control_element(element: &Element) -> bool {
         return false;
     }
 
+    if element.form_associated_custom_element_invalid().is_some() {
+        return true;
+    }
     match element.local_name() {
         "input" => element.input_type() != InputType::Image,
         "button" | "fieldset" | "object" | "output" | "select" | "textarea" => true,

@@ -29,30 +29,46 @@ pub(super) fn set_dom_custom_element_state(
     handle: DomHandle,
     state: CustomElementState,
 ) {
-    let old_style_state = unsafe { &*host_ptr }.retained_current_element_state(handle);
-    let was_defined = unsafe { &*host_ptr }
+    let host = unsafe { &mut *host_ptr };
+    let Some(element) = host.dom_host().node(handle).and_then(Node::as_element) else {
+        return;
+    };
+    let was_defined = custom_element_state_matches_defined_pseudo(element);
+    let was_form_associated = element.form_associated_custom_element_invalid().is_some();
+    let form_associated = state == CustomElementState::Custom
+        && is_form_associated_custom_element_handle(host, handle);
+    let invalid = element.internals_form_invalid().unwrap_or(false);
+    let form_association_changed = was_form_associated != form_associated;
+    let validity_states = if form_association_changed {
+        host.retained_custom_form_validity_states(handle)
+    } else {
+        Vec::new()
+    };
+    let old_style_state = host.retained_current_element_state(handle);
+    if form_associated {
+        host.dom_host_mut()
+            .set_internals_form_invalid(handle, invalid);
+    }
+    if !host.dom_host_mut().set_custom_element_state(handle, state) && !form_association_changed {
+        return;
+    }
+    host.note_style_subtree_context_change(handle);
+    let is_defined = host
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
         .is_some_and(custom_element_state_matches_defined_pseudo);
-    let changed = unsafe { &mut *host_ptr }
-        .dom_host_mut()
-        .set_custom_element_state(handle, state);
-    if changed {
-        unsafe { &mut *host_ptr }.note_style_subtree_context_change(handle);
-        let is_defined = unsafe { &*host_ptr }
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(custom_element_state_matches_defined_pseudo);
-        if was_defined != is_defined {
-            unsafe { &mut *host_ptr }.note_element_state_style_activity_with_old_state(
-                handle,
-                StyloElementState::DEFINED,
-                old_style_state,
-            );
-        }
+    let mut states = StyloElementState::empty();
+    if was_defined != is_defined {
+        states |= StyloElementState::DEFINED;
     }
+    if form_association_changed {
+        states |= StyloElementState::ENABLED | StyloElementState::DISABLED;
+    }
+    if !states.is_empty() {
+        host.note_element_state_style_activity_with_old_state(handle, states, old_style_state);
+    }
+    host.invalidate_custom_form_validity_states(validity_states);
 }
 
 fn custom_element_state_matches_defined_pseudo(element: &crate::dom::native::Element) -> bool {

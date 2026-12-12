@@ -203,6 +203,20 @@ impl DomHost {
         did_change
     }
 
+    pub fn set_internals_form_invalid(&mut self, handle: DomHandle, invalid: bool) -> bool {
+        let Some(element) = self
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+        else {
+            return false;
+        };
+        if !element.set_internals_form_invalid(invalid) {
+            return false;
+        }
+        self.record_mutation(MutationScope::LocalState, [handle]);
+        true
+    }
+
     pub fn custom_state_names(&self, handle: DomHandle) -> Vec<String> {
         self.node(handle)
             .and_then(Node::as_element)
