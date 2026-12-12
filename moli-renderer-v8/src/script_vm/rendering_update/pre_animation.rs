@@ -5,36 +5,37 @@ use crate::{
     context_bootstrap,
     document_runtime::EventTargetHandle,
     native_bridge::{
-        OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
+        OwnerDispatchScope, PageScriptHost, RenderingEventPhase, WindowDocumentTaskTarget,
+        WindowExecutionContextBinding,
     },
-    page_task_queue::{RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind},
+    page_task_queue::RendererPageRenderingUpdateTaskId,
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 
 enum PreAnimationPhase {
-    Queued(RendererPageRenderingUpdateTaskKind),
+    Queued(RenderingEventPhase),
     Resize,
     Media,
 }
 
 impl ScriptVm {
-    pub(super) fn run_realtime_pre_animation_phases(
+    pub(super) fn run_pre_animation_phases(
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
     ) -> Result<bool> {
-        if !unsafe { &*host_ptr }.has_realtime_environment_notifications()
-            && !unsafe { &*host_ptr }.has_realtime_rendering_events()
+        if !unsafe { &*host_ptr }.has_environment_notifications()
+            && !unsafe { &*host_ptr }.has_rendering_events()
         {
             return Ok(false);
         }
         V8ExecutionWatchdog::with_lifecycle_budget(scope, "pre-animation lifecycle", |scope| {
-            Self::dispatch_realtime_pre_animation_phases(scope, host_ptr, id, root)
+            Self::dispatch_pre_animation_phases(scope, host_ptr, id, root)
         })
     }
 
-    fn dispatch_realtime_pre_animation_phases(
+    fn dispatch_pre_animation_phases(
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
@@ -46,37 +47,32 @@ impl ScriptVm {
         // Take each Document's batch only when entering that phase: a parent
         // callback can publish a new child viewport before the child's turn.
         for phase in [
-            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::PostParseAutofocus),
+            PreAnimationPhase::Queued(RenderingEventPhase::Autofocus),
             PreAnimationPhase::Resize,
-            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::DocumentScrollEvents),
+            PreAnimationPhase::Queued(RenderingEventPhase::Scroll),
             PreAnimationPhase::Media,
-            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::AnimationStartScan),
-            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::FullscreenEvents),
+            PreAnimationPhase::Queued(RenderingEventPhase::Animation),
+            PreAnimationPhase::Queued(RenderingEventPhase::Fullscreen),
         ] {
             let mut index = 0;
-            while let Some(target) =
-                unsafe { &*host_ptr }.realtime_rendering_document(id, root, index)
-            {
+            while let Some(target) = unsafe { &*host_ptr }.rendering_document(id, root, index) {
                 let document_index = index;
                 index += 1;
-                if !unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+                if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                     return Ok(invoked);
                 }
                 if let PreAnimationPhase::Queued(kind) = phase {
                     let mut events = unsafe { &*host_ptr }
-                        .take_realtime_rendering_events(target, kind)
+                        .take_rendering_events(target, kind)
                         .into_iter();
                     while let Some(event) = events.next() {
-                        if !unsafe { &*host_ptr }
-                            .realtime_rendering_opportunity_is_current(id, root)
-                        {
+                        if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                             return Ok(invoked);
                         }
                         invoked |= unsafe { &mut *host_ptr }
                             .dispatch_rendering_event(scope, host_ptr, event);
                         if let Err(error) = Self::ensure_rendering_dispatch_active(scope) {
-                            unsafe { &*host_ptr }
-                                .restore_realtime_rendering_events(events.collect());
+                            unsafe { &*host_ptr }.restore_rendering_events(events.collect());
                             return Err(error);
                         }
                     }
@@ -86,12 +82,12 @@ impl ScriptVm {
                     invoked |=
                         context_bootstrap::dispatch_media_query_events(scope, host_ptr, || {
                             let host = unsafe { &*host_ptr };
-                            if !host.realtime_rendering_opportunity_is_current(id, root) {
+                            if !host.rendering_opportunity_is_current(id, root) {
                                 return None;
                             }
                             // Only document.open can transfer the running batch;
                             // navigation/detachment cannot select a new Document.
-                            host.realtime_rendering_document(id, root, document_index)
+                            host.rendering_document(id, root, document_index)
                         })?;
                     continue;
                 }
@@ -99,8 +95,7 @@ impl ScriptVm {
                     continue;
                 };
                 if matches!(phase, PreAnimationPhase::Resize) {
-                    let Some(mut pending) =
-                        unsafe { &*host_ptr }.take_realtime_resize_notification(target)
+                    let Some(mut pending) = unsafe { &*host_ptr }.take_resize_notification(target)
                     else {
                         continue;
                     };
@@ -131,15 +126,24 @@ impl ScriptVm {
                                             host_ptr,
                                             event_target,
                                             event,
-                                            "realtime window resize",
+                                            "window resize",
                                         );
                                     Self::ensure_rendering_dispatch_active(scope)?;
                                 }
                             }
-                            if !environment_target_is_current(host_ptr, target) {
-                                return Ok(false);
-                            }
                             if pending.visual_resize {
+                                // A window listener (or its microtasks) may have opened
+                                // the same Document. Only that transaction can update
+                                // this slot in the running opportunity.
+                                let Some(current) = unsafe { &*host_ptr }
+                                    .rendering_document(id, root, document_index)
+                                    .filter(|target| {
+                                        environment_target_is_current(host_ptr, *target)
+                                    })
+                                else {
+                                    return Ok(true);
+                                };
+                                pending.target = current;
                                 pending.visual_resize = false;
                                 context_bootstrap::dispatch_window_visual_viewport_resize(
                                     scope, global,
@@ -150,7 +154,7 @@ impl ScriptVm {
                         })
                         .unwrap_or(Ok(false));
                     if result.is_err() {
-                        unsafe { &*host_ptr }.restore_realtime_environment_notification(pending);
+                        unsafe { &*host_ptr }.restore_resize_notification(pending);
                     }
                     invoked |= result?;
                 }

@@ -353,6 +353,22 @@ impl PageVmTaskExecutorTestHarness {
             .await
     }
 
+    pub(crate) fn next_rendering_deadline(&self) -> Option<std::time::Instant> {
+        self.page_vm.next_rendering_opportunity_deadline_for_test()
+    }
+
+    pub(crate) async fn run_animation_frame_for_test(
+        &mut self,
+        loader: &ResourceRequestClient,
+    ) -> anyhow::Result<bool> {
+        let Some(deadline) = self.next_rendering_deadline() else {
+            return Ok(false);
+        };
+        self.page_vm
+            .admit_rendering_opportunity_at_for_test(deadline);
+        self.run_one_rendering_update_executor_turn(loader).await
+    }
+
     pub(crate) async fn run_one_rendering_update_executor_turn(
         &mut self,
         loader: &ResourceRequestClient,

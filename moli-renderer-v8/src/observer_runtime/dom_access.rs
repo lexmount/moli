@@ -288,7 +288,7 @@ pub(crate) fn retire_execution_context_owner(
         .set_mutation_observer_records_enabled(mutation_records_enabled);
     let retired =
         retired.saturating_add(host.common.callbacks.retire_execution_context_owner(owner));
-    host.refresh_realtime_rendering_opportunity();
+    host.refresh_rendering_opportunity();
     retired
 }
 
@@ -304,7 +304,7 @@ pub(crate) fn retire_context_token(
     host.dom_host()
         .set_mutation_observer_records_enabled(mutation_records_enabled);
     let retired = retired.saturating_add(host.common.callbacks.retire_context_token(context_token));
-    host.refresh_realtime_rendering_opportunity();
+    host.refresh_rendering_opportunity();
     retired
 }
 
@@ -347,7 +347,7 @@ pub(super) fn unobserve_intersection_target(
     let canceled =
         access.store(|store| store.intersection_unobserve_target(scope, observer, target));
     if canceled {
-        access.read(PageScriptHost::refresh_realtime_rendering_opportunity);
+        access.read(PageScriptHost::refresh_rendering_opportunity);
     }
     true
 }
@@ -360,7 +360,7 @@ pub(super) fn disconnect_intersection_observer(
     let mut access = ObserverHostAccess::new(host_ptr);
     let canceled = access.store(|store| store.disconnect_intersection_observer(scope, observer));
     if canceled {
-        access.read(PageScriptHost::refresh_realtime_rendering_opportunity);
+        access.read(PageScriptHost::refresh_rendering_opportunity);
     }
 }
 

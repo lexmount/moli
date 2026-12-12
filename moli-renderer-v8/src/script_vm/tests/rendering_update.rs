@@ -51,7 +51,7 @@ scrollTo(0, 20);
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn animation_and_scroll_share_rendering_fifo_but_consume_one_task_per_turn() {
+async fn scroll_precedes_animation_start_in_one_rendering_opportunity() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm =
         new_storage_page_task_executor_test_vm("https://animation-scroll-rendering-fifo.test/");
@@ -86,23 +86,11 @@ scrollTo(0, 12);
     assert!(
         vm.run_one_rendering_update_executor_turn(&loader)
             .await
-            .expect("animation rendering task should run first")
+            .expect("shared rendering opportunity")
     );
     assert_eq!(
-        vm.eval("__renderingLog.join('|')")
-            .expect("first-turn rendering log should be readable"),
-        "animation",
-        "one selected rendering task must not drain the following scroll task"
-    );
-    assert!(
-        vm.run_one_rendering_update_executor_turn(&loader)
-            .await
-            .expect("scroll rendering task should run second")
-    );
-    assert_eq!(
-        vm.eval("__renderingLog.join('|')")
-            .expect("second-turn rendering log should be readable"),
-        "animation|scroll|scrollend"
+        vm.eval("__renderingLog.join('|')").unwrap(),
+        "scroll|scrollend|animation"
     );
     assert!(
         !vm.run_one_rendering_update_executor_turn(&loader)
@@ -445,7 +433,7 @@ async fn environment_screen_changes_report_media_without_resizing_the_viewport()
             .unwrap()
     );
     assert_eq!(vm.eval("events.join('|')").unwrap(), "screen:true");
-    // Returning to the original preference before the turn produces no change.
+    // A change stays queued across a round trip and reports the final match once.
     vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
         color_scheme: Some("dark".to_owned()),
         ..Default::default()
@@ -456,7 +444,7 @@ async fn environment_screen_changes_report_media_without_resizing_the_viewport()
             .await
             .unwrap()
     );
-    assert_eq!(vm.eval("events.join('|')").unwrap(), "screen:true");
+    assert_eq!(vm.eval("events.join('|')").unwrap(), "screen:true|dark");
     vm.set_viewport_surface(Some(emulation_viewport(800)))
         .unwrap();
     assert!(
@@ -466,36 +454,40 @@ async fn environment_screen_changes_report_media_without_resizing_the_viewport()
     );
     assert_eq!(
         vm.eval("events.join('|')").unwrap(),
-        "screen:true|screen:false"
+        "screen:true|dark|screen:false"
     );
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn environment_resize_replacement_retires_the_remaining_document_events() {
+async fn environment_resize_preserves_window_notifications_across_open() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_storage_page_task_executor_test_vm("https://environment-replacement.test/");
     vm.set_viewport_surface_for_bootstrap(Some(emulation_viewport(640)));
-    vm.eval(r#"
+    vm.eval(
+        r#"
         globalThis.events = [];
         addEventListener('resize', () => {
             events.push('resize');
             document.open(); document.write('<!doctype html><p>replacement</p>'); document.close();
+            visualViewport.addEventListener('resize', () => events.push('visual-new'));
         });
-        visualViewport.addEventListener('resize', () => events.push('retired-visual'));
-        matchMedia('(min-width: 800px)').addEventListener('change', () => events.push('retired-media'));
-        document.addEventListener('visibilitychange', () => events.push('retired-visibility'));
+        visualViewport.addEventListener('resize', () => events.push('visual'));
+        matchMedia('(min-width: 800px)').addEventListener('change', () => events.push('media'));
         'ready'
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     vm.set_viewport_surface(Some(emulation_viewport(800)))
-        .unwrap();
-    vm.set_document_activity(moli_page_types::DocumentActivity::new(false, false))
         .unwrap();
     assert!(
         vm.run_one_rendering_update_executor_turn(&loader)
             .await
             .unwrap()
     );
-    assert_eq!(vm.eval("events.join('|')").unwrap(), "resize");
+    assert_eq!(
+        vm.eval("events.join('|')").unwrap(),
+        "resize|visual|visual-new|media"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -534,6 +526,10 @@ async fn environment_media_and_visibility_changes_reach_existing_child_documents
     });
     vm.set_document_activity(moli_page_types::DocumentActivity::new(false, false))
         .unwrap();
+    assert!(
+        vm.next_rendering_deadline().is_none(),
+        "hidden media changes must not drive frames"
+    );
     assert_eq!(
         vm.eval_in_child_default_context(child_id, "events.join('|')")
             .unwrap(),
@@ -552,7 +548,24 @@ async fn environment_media_and_visibility_changes_reach_existing_child_documents
     assert_eq!(
         vm.eval_in_child_default_context(child_id, "events.join('|')")
             .unwrap(),
-        "dark:true|hidden:true"
+        "hidden:true"
+    );
+    vm.set_document_activity(moli_page_types::DocumentActivity::new(true, true))
+        .unwrap();
+    // Window activity tasks run even while hidden. Media reports resume
+    // with the next visible rendering opportunity.
+    for _ in 0..2 {
+        assert!(
+            vm.run_one_rendering_update_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    assert_eq!(
+        vm.eval_in_child_default_context(child_id, "events.join('|')")
+            .unwrap(),
+        "hidden:true|hidden:false|dark:true"
     );
 }
 

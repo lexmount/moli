@@ -119,7 +119,7 @@ impl PageScriptHost {
         ));
         self.retire_embedded_document_fonts(document_handle);
         self.retire_document_layout_publication(document_handle, retired_owner);
-        self.retire_realtime_rendering_document(crate::native_bridge::WindowDocumentOwner::Frame(
+        self.retire_rendering_document(crate::native_bridge::WindowDocumentOwner::Frame(
             retired_owner,
         ));
         self.retire_web_mcp_document(crate::native_bridge::WindowDocumentOwner::Frame(

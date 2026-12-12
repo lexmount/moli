@@ -13,24 +13,24 @@ use crate::{
 };
 
 impl ScriptVm {
-    pub(super) fn apply_realtime_rendering_opportunity(
+    pub(super) fn apply_rendering_opportunity(
         &mut self,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
     ) -> Result<bool> {
         self.with_native_callback_scope(|scope, host_ptr| {
-            if !unsafe { &*host_ptr }.begin_realtime_rendering_opportunity(id, root)? {
+            if !unsafe { &*host_ptr }.begin_rendering_opportunity(id, root)? {
                 return Ok(false);
             }
             // Only the owning Rc/raw pointer crosses callbacks. In particular,
             // no registry, Host, style or layout RefCell guard survives JS.
-            let result = Self::run_realtime_rendering_phases(scope, host_ptr, id, root);
-            unsafe { &*host_ptr }.finish_realtime_rendering_opportunity(id, root, result.is_ok());
+            let result = Self::run_rendering_phases(scope, host_ptr, id, root);
+            unsafe { &*host_ptr }.finish_rendering_opportunity(id, root, result.is_ok());
             result
         })
     }
 
-    fn run_realtime_rendering_phases(
+    fn run_rendering_phases(
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
@@ -39,17 +39,17 @@ impl ScriptVm {
         // One monotonic sample per opportunity, then each target Window's
         // internal time origin. Neither performance nor Date is read from JS.
         let epoch_ms = moli_time::monotonic_timestamp_seconds() * 1000.0;
-        let mut invoked = Self::run_realtime_pre_animation_phases(scope, host_ptr, id, root)?;
+        let mut invoked = Self::run_pre_animation_phases(scope, host_ptr, id, root)?;
         let mut next_document_index = 0;
         while let Some(target) =
-            unsafe { &*host_ptr }.realtime_rendering_document(id, root, next_document_index)
+            unsafe { &*host_ptr }.rendering_document(id, root, next_document_index)
         {
             let document_index = next_document_index;
             next_document_index += 1;
-            if !unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+            if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                 break;
             }
-            let handles = unsafe { &*host_ptr }.realtime_animation_frame_handles(target);
+            let handles = unsafe { &*host_ptr }.animation_frame_handles(target);
             if handles.is_empty() {
                 continue;
             }
@@ -76,19 +76,18 @@ impl ScriptVm {
             let timestamp = moli_time::coarsened_dom_time_millis((epoch_ms - origin).max(0.0));
 
             for handle in handles {
-                if !unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+                if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                     break;
                 }
                 // document.open keeps the same callback map and current keys.
                 // Resolve only the target explicitly transferred by that
                 // transaction; navigation must not select a replacement map.
                 let Some(target) =
-                    unsafe { &*host_ptr }.realtime_rendering_document(id, root, document_index)
+                    unsafe { &*host_ptr }.rendering_document(id, root, document_index)
                 else {
                     break;
                 };
-                let Some(callback) =
-                    unsafe { &*host_ptr }.take_realtime_animation_frame(target, handle)
+                let Some(callback) = unsafe { &*host_ptr }.take_animation_frame(target, handle)
                 else {
                     continue;
                 };
@@ -109,6 +108,11 @@ impl ScriptVm {
                 invoke_animation_frame(scope, &callback, timestamp)?;
             }
         }
+        // Mock and Lazy share all callback phases but never force a visual
+        // layout, observers or resource preparation to deliver them.
+        if !unsafe { &*host_ptr }.layout_policy().is_realtime() {
+            return Ok(invoked);
+        }
         unsafe { &*host_ptr }.run_realtime_layout_phase(id, root)?;
         let resize_invoked = Self::run_realtime_resize_observer_phases(scope, host_ptr, id, root)?;
         if resize_invoked {
@@ -118,16 +122,16 @@ impl ScriptVm {
             unsafe { &*host_ptr }.run_realtime_layout_phase(id, root)?;
         }
         invoked |= resize_invoked;
-        if unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+        if unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
             crate::observer_runtime::sample_realtime_intersections(scope, host_ptr)?;
         }
         let host = unsafe { &*host_ptr };
-        if host.realtime_rendering_opportunity_is_current(id, root)
+        if host.rendering_opportunity_is_current(id, root)
             && host.realtime_opportunity_has_source_changes()
         {
             Self::admit_realtime_lazy_images(scope, host_ptr, id, root)?;
         }
-        if unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+        if unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
             let images = unsafe { &*host_ptr }.take_realtime_css_image_preparation();
             if let Some(images) = images {
                 crate::document_runtime::DocumentRuntime::prepare_css_images_in_current_scope(
@@ -160,7 +164,7 @@ impl ScriptVm {
             if watchdog
                 .as_ref()
                 .is_some_and(V8ExecutionWatchdog::has_timed_out)
-                || !host.realtime_rendering_opportunity_is_current(id, root)
+                || !host.rendering_opportunity_is_current(id, root)
             {
                 break;
             }
@@ -177,8 +181,7 @@ impl ScriptVm {
                 for handle in candidates {
                     if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
                         || scope.is_execution_terminating()
-                        || !unsafe { &*host_ptr }
-                            .realtime_rendering_opportunity_is_current(id, root)
+                        || !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root)
                     {
                         return false;
                     }

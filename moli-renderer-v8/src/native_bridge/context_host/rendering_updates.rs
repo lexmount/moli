@@ -1,4 +1,4 @@
-use super::rendering_events::{RenderingEvent, RenderingEvents};
+use super::rendering_events::RenderingEvent;
 use super::window_document_tasks::WindowTaskLedger;
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::{
@@ -10,17 +10,8 @@ use crate::{
     },
 };
 
-#[derive(Debug, PartialEq)]
-pub(super) enum PendingRenderingUpdatePayload {
-    Events(RenderingEvents),
-    EnvironmentChange(PendingEnvironmentChange),
-    NonLayoutEnvironmentChange(PendingEnvironmentChange),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PendingEnvironmentChange {
-    pub(super) previous_window_size: (Option<f64>, Option<f64>),
-    pub(super) previous_visual_viewport: Option<moli_page_types::MobileViewport>,
     pub(super) previous_activity: moli_page_types::DocumentActivity,
     pub(super) previous_orientation: moli_page_types::ScreenOrientation,
 }
@@ -40,7 +31,7 @@ pub(crate) enum PostParseAutofocusAdmission {
 pub(super) type RenderingUpdateState = WindowTaskLedger<
     RendererPageRenderingUpdateEventId,
     RendererPageRenderingUpdateTaskKind,
-    PendingRenderingUpdatePayload,
+    PendingEnvironmentChange,
     RenderingUpdateTarget,
 >;
 
@@ -123,57 +114,9 @@ impl PageScriptHost {
         self.queue_rendering_events(target, &[RenderingEvent::FullscreenError(element)]);
     }
 
-    /// Capture each current Document before changing the native environment.
-    /// Repeated updates keep the first viewport/activity baseline; media lists
-    /// already retain their own last reported match.
-    pub(crate) fn queue_environment_change(&mut self) {
-        if self.layout_policy().is_realtime() {
-            // Screen commits sample and queue Realtime notifications. They
-            // must not also enter the immediate rendering-update FIFO.
-            return;
-        }
-        self.queue_environment_task(false);
-    }
-
+    /// Focus, visibility and orientation are independent platform tasks.
+    /// They must run even when rendering opportunities are suspended.
     pub(crate) fn queue_non_layout_environment_change(&mut self) {
-        self.queue_environment_task(self.layout_policy().is_realtime());
-    }
-
-    pub(crate) fn queue_viewport_change(
-        &mut self,
-        viewport: Option<crate::protocol_types::ViewportSurface>,
-    ) {
-        if !self.layout_policy().is_realtime() {
-            self.queue_environment_change();
-        } else if self
-            .viewport_surface()
-            .unwrap_or_default()
-            .screen_orientation
-            != viewport.unwrap_or_default().screen_orientation
-        {
-            // Like Blink's MiscPlatformAPI orientation task, this is separate
-            // from resize/media frame phases. Keep the existing owner route.
-            self.queue_non_layout_environment_change();
-        }
-    }
-
-    fn environment_window_size(
-        &self,
-        dispatch_scope: OwnerDispatchScope,
-    ) -> (Option<f64>, Option<f64>) {
-        if let OwnerDispatchScope::Child(handle) = dispatch_scope
-            && let Some(viewport) = super::super::element::iframe_handle_viewport(self, handle)
-        {
-            return (viewport.width, viewport.height);
-        }
-        let surface = self.viewport_surface().unwrap_or_default();
-        (
-            Some(f64::from(surface.inner_width)),
-            Some(f64::from(surface.inner_height)),
-        )
-    }
-
-    fn queue_environment_task(&mut self, exclude_layout_events: bool) {
         let scopes = std::iter::once(OwnerDispatchScope::Top).chain(
             self.child_browsing_context_handles_in_document_order()
                 .into_iter()
@@ -188,7 +131,6 @@ impl PageScriptHost {
             if self
                 .current_registered_window_execution_context_identity(dispatch_scope)
                 .is_none()
-                && (exclude_layout_events || !self.has_media_queries_for_target(target))
             {
                 continue;
             }
@@ -201,39 +143,16 @@ impl PageScriptHost {
                 )
                 .is_some()
             {
-                if !exclude_layout_events {
-                    self.defer_media_query_samples(target);
-                }
                 continue;
             }
             let change = PendingEnvironmentChange {
-                previous_window_size: self.environment_window_size(dispatch_scope),
-                previous_visual_viewport: matches!(dispatch_scope, OwnerDispatchScope::Top).then(
-                    || {
-                        self.viewport_surface()
-                            .unwrap_or_default()
-                            .visual_viewport_geometry()
-                    },
-                ),
                 previous_activity: self.document_activity(),
                 previous_orientation: self
                     .viewport_surface()
                     .unwrap_or_default()
                     .screen_orientation,
             };
-            let payload = if exclude_layout_events {
-                PendingRenderingUpdatePayload::NonLayoutEnvironmentChange(change)
-            } else {
-                PendingRenderingUpdatePayload::EnvironmentChange(change)
-            };
-            if self.queue_rendering_update(
-                RenderingUpdateTarget::Generation(target),
-                RendererPageRenderingUpdateTaskKind::EnvironmentChange,
-                payload,
-            ) && !exclude_layout_events
-            {
-                self.defer_media_query_samples(target);
-            }
+            self.publish_environment_change(target, change);
         }
     }
 
@@ -257,22 +176,13 @@ impl PageScriptHost {
         );
     }
 
-    /// The binding depends on the work, independently of how it wakes up.
+    /// A frame and its Document-owned entries can survive document.open().
     /// Lightweight popups already have a single owner per Web Document.
-    pub(super) fn rendering_update_target(
+    pub(crate) fn rendering_document_target(
         &self,
         target: WindowDocumentTaskTarget,
-        kind: RendererPageRenderingUpdateTaskKind,
     ) -> Option<RenderingUpdateTarget> {
-        use RendererPageRenderingUpdateTaskKind as Kind;
-        let document_owned = match kind {
-            Kind::DocumentScrollEvents | Kind::FullscreenEvents => true,
-            Kind::PostParseAutofocus
-            | Kind::AnimationStartScan
-            | Kind::EnvironmentChange
-            | Kind::FrameLifecycle => false,
-        };
-        if document_owned && let WindowDocumentOwner::Frame(owner) = target.owner() {
+        if let WindowDocumentOwner::Frame(owner) = target.owner() {
             return Some(RenderingUpdateTarget::Document {
                 scope: target.dispatch_scope(),
                 identity: self.frame_owner_store.document_identity(owner)?,
@@ -281,48 +191,13 @@ impl PageScriptHost {
         Some(RenderingUpdateTarget::Generation(target))
     }
 
-    fn queue_rendering_events(
+    fn publish_environment_change(
         &mut self,
         target: WindowDocumentTaskTarget,
-        payloads: &[RenderingEvent],
-    ) -> bool {
-        let Some(&first) = payloads.first() else {
-            return false;
-        };
-        let kind = first.kind();
-        debug_assert!(payloads.iter().all(|event| event.kind() == kind));
-        let Some(target) = self.rendering_update_target(target, kind) else {
-            return false;
-        };
-        if self.layout_policy().is_realtime() {
-            return self.queue_realtime_events(target, payloads);
-        }
-
-        // Immediate scans have one task per animation target. Other events
-        // share a single source ticket for the Document and phase.
-        let key = self.rendering_updates.find_key(target, kind, |payload| {
-            matches!(payload, PendingRenderingUpdatePayload::Events(events)
-                if events.shares_task_with(first))
-        });
-        if let Some(key) = key
-            && let Some(PendingRenderingUpdatePayload::Events(events)) =
-                self.rendering_updates.payload_mut(key)
-        {
-            events.extend(target, payloads);
-            return true;
-        }
-
-        let mut events = RenderingEvents::default();
-        events.extend(target, payloads);
-        self.queue_rendering_update(target, kind, PendingRenderingUpdatePayload::Events(events))
-    }
-
-    fn queue_rendering_update(
-        &mut self,
-        target: RenderingUpdateTarget,
-        kind: RendererPageRenderingUpdateTaskKind,
-        payload: PendingRenderingUpdatePayload,
-    ) -> bool {
+        payload: PendingEnvironmentChange,
+    ) {
+        let target = RenderingUpdateTarget::Generation(target);
+        let kind = RendererPageRenderingUpdateTaskKind::EnvironmentChange;
         let key = self.rendering_updates.insert(target, kind, payload);
         let task_id = RendererPageRenderingUpdateTaskId::Event(key);
         if self
@@ -330,7 +205,7 @@ impl PageScriptHost {
             .send(target, task_id, kind)
             .is_ok()
         {
-            return true;
+            return;
         }
 
         let removed = self.rendering_updates.remove_exact(key, target, kind);
@@ -341,7 +216,6 @@ impl PageScriptHost {
             ?kind,
             "retired rendering update after stable route closure"
         );
-        false
     }
 
     pub(crate) fn current_pending_rendering_update_task(
@@ -349,25 +223,22 @@ impl PageScriptHost {
         task_id: RendererPageRenderingUpdateTaskId,
     ) -> Option<(RenderingUpdateTarget, RendererPageRenderingUpdateTaskKind)> {
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
-            let (id, target) = self.current_realtime_rendering_opportunity()?;
-            return (id == task_id).then_some((
-                RenderingUpdateTarget::Generation(target),
-                RendererPageRenderingUpdateTaskKind::FrameLifecycle,
-            ));
+            let (id, target) = self.current_rendering_opportunity()?;
+            let kind = RendererPageRenderingUpdateTaskKind::FrameLifecycle;
+            return (id == task_id).then_some((self.rendering_document_target(target)?, kind));
         };
         let pending = self.rendering_updates.pending(key)?;
         let current_target = self.current_window_document_task_target_for_dispatch_scope(
             pending.target().dispatch_scope(),
         )?;
         Some((
-            self.rendering_update_target(current_target, pending.kind())?,
+            RenderingUpdateTarget::Generation(current_target),
             pending.kind(),
         ))
     }
 
-    /// Consume and apply one update already authorized against its exact
-    /// Window/Document owner. Removal happens before dispatch so reentrant work
-    /// always receives a distinct subsequent rendering turn.
+    /// Remove the authorized platform task before entering script so a
+    /// reentrant activity change gets its own turn.
     pub(crate) fn apply_authorized_rendering_update(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -382,19 +253,11 @@ impl PageScriptHost {
         let Some(payload) = self.rendering_updates.remove_exact(key, target, kind) else {
             return Ok(None);
         };
-        let (change, layout_events) = match payload.into_payload() {
-            PendingRenderingUpdatePayload::Events(events) => {
-                return Ok(Some(
-                    self.dispatch_rendering_events(scope, host_ptr, events),
-                ));
-            }
-            PendingRenderingUpdatePayload::EnvironmentChange(change) => (change, true),
-            PendingRenderingUpdatePayload::NonLayoutEnvironmentChange(change) => (change, false),
-        };
+        let change = payload.into_payload();
         let target = target
             .generation()
             .expect("environment tasks are generation-bound");
-        self.dispatch_authorized_environment_change(scope, host_ptr, target, change, layout_events)
+        self.dispatch_authorized_environment_change(scope, host_ptr, target, change)
             .map(Some)
     }
 
@@ -403,7 +266,7 @@ impl PageScriptHost {
         task_id: RendererPageRenderingUpdateTaskId,
     ) -> bool {
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
-            return self.discard_realtime_rendering_opportunity(task_id);
+            return self.discard_rendering_opportunity(task_id);
         };
         self.rendering_updates.remove(key).is_some()
     }
@@ -414,7 +277,6 @@ impl PageScriptHost {
         host_ptr: *mut PageScriptHost,
         target: WindowDocumentTaskTarget,
         change: PendingEnvironmentChange,
-        include_layout_events: bool,
     ) -> anyhow::Result<bool> {
         let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)
         else {
@@ -423,10 +285,7 @@ impl PageScriptHost {
         let context_scope = &mut v8::ContextScope::new(scope, resolved.context);
         let previous_scope = target.dispatch_scope().enter(context_scope);
         let global = context_scope.get_current_context().global(context_scope);
-        let current_window_size = self.environment_window_size(target.dispatch_scope());
         let current_activity = self.document_activity();
-        // Resize precedes media reporting. Every listener can replace its
-        // Document, so abandon the remaining events as soon as the owner retires.
         let dispatched = (|| -> anyhow::Result<bool> {
             let mut dispatched = false;
             let window_target = match target.dispatch_scope() {
@@ -438,75 +297,6 @@ impl PageScriptHost {
                 }
                 _ => EventTargetHandle::Window,
             };
-
-            let resized = change.previous_window_size != current_window_size;
-            let visual_resized = change.previous_visual_viewport.map_or(resized, |previous| {
-                previous
-                    != self
-                        .viewport_surface()
-                        .unwrap_or_default()
-                        .visual_viewport_geometry()
-            });
-            if include_layout_events
-                && resized
-                && let Ok(event) = crate::host::create_host_event(
-                    context_scope,
-                    "resize",
-                    global.into(),
-                    global.into(),
-                    false,
-                    false,
-                )
-            {
-                dispatched |= self
-                    .dispatch_public_event_best_effort(
-                        context_scope,
-                        host_ptr,
-                        window_target,
-                        event,
-                        "window resize event",
-                    )
-                    .is_ok();
-            }
-
-            if include_layout_events && visual_resized {
-                if !self.window_document_owner_is_current_for_dispatch_scope(
-                    target.owner(),
-                    target.dispatch_scope(),
-                ) {
-                    return Ok(dispatched);
-                }
-                dispatched |= crate::context_bootstrap::dispatch_window_visual_viewport_resize(
-                    context_scope,
-                    global,
-                );
-            }
-
-            if !self.window_document_owner_is_current_for_dispatch_scope(
-                target.owner(),
-                target.dispatch_scope(),
-            ) {
-                return Ok(dispatched);
-            }
-            if include_layout_events {
-                self.sample_media_queries(Some(target));
-                dispatched |= crate::context_bootstrap::dispatch_media_query_events(
-                    context_scope,
-                    host_ptr,
-                    || {
-                        unsafe { &*host_ptr }
-                            .current_window_document_task_target_for_dispatch_scope(
-                                target.dispatch_scope(),
-                            )
-                    },
-                )?;
-            }
-            if !self.window_document_owner_is_current_for_dispatch_scope(
-                target.owner(),
-                target.dispatch_scope(),
-            ) {
-                return Ok(dispatched);
-            }
 
             if change.previous_orientation
                 != self
@@ -554,7 +344,10 @@ impl PageScriptHost {
                 ) {
                     return Ok(dispatched);
                 }
-                self.set_document_activity(activity);
+                // This is the state exposed during the callback. The Page
+                // already scheduled its final activity at commit. A temporary
+                // visible state while sending blur must not queue a frame.
+                self.document_activity = activity;
                 let (event_target, event) = if event_type == "visibilitychange" {
                     let Ok(document) = crate::host::event_target_value(
                         context_scope,
@@ -603,7 +396,8 @@ impl PageScriptHost {
         })();
         // A listener can retire its Document midway through the transition.
         // The browser's requested final activity still belongs to the Page.
-        self.set_document_activity(current_activity);
+        self.document_activity = current_activity;
+        self.refresh_rendering_opportunity();
         target
             .dispatch_scope()
             .restore(context_scope, previous_scope);

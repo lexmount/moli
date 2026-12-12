@@ -220,13 +220,6 @@ fn take_media_query_events(
     host_ptr: *mut PageScriptHost,
     target: WindowDocumentTaskTarget,
 ) -> Vec<PreparedMediaQueryEvent> {
-    // A deferred sample can find no change after the last listener left.
-    // Release those entries and roots without manufacturing an event.
-    for (id, list) in unsafe { &*host_ptr }.retire_idle_media_queries(target) {
-        if let Some(list) = list.to_local(scope) {
-            remove_media_query_root(scope, list, id);
-        }
-    }
     // Freeze the whole Document batch once, not separately per Realm. Queries
     // queued or registered during a callback belong to the next media phase.
     let candidates = unsafe { &*host_ptr }.take_media_query_notifications(target);

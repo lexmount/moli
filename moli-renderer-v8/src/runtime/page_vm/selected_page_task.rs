@@ -109,7 +109,7 @@ impl PageVm {
             }
             RendererPageSchedulerTask::RenderingUpdate(task) => {
                 #[cfg(feature = "molio")]
-                let viewport_frame = task.kind()
+                let viewport_frame = self.vm().layout_policy().is_realtime() && task.kind()
                     == crate::page_task_queue::RendererPageRenderingUpdateTaskKind::FrameLifecycle;
                 let outcome = self.apply_selected_page_rendering_update_turn(task)?;
                 self.finish_selected_page_task_completion(

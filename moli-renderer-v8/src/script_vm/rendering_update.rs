@@ -3,13 +3,13 @@ use anyhow::{Result, anyhow, ensure};
 use super::ScriptVm;
 use crate::page_task_queue::{
     RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateTaskId,
-    RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget,
+    RendererPageRenderingUpdateTaskKind,
 };
 use crate::runtime::AuthorizedCurrentPageRenderingUpdate;
 use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 
-mod realtime;
-mod realtime_environment;
+mod opportunity;
+mod pre_animation;
 mod realtime_resize;
 
 impl ScriptVm {
@@ -24,20 +24,16 @@ impl ScriptVm {
         Ok(())
     }
 
-    pub(crate) fn current_realtime_rendering_opportunity(
+    pub(crate) fn current_rendering_opportunity(
         &self,
         root_document: crate::runtime::RendererDocumentToken,
     ) -> Option<crate::page_task_queue::RendererPageRenderingUpdateTask> {
-        let (id, target) = self
-            ._context_host
-            .borrow()
-            .current_realtime_rendering_opportunity()?;
+        let host = self._context_host.borrow();
+        let (id, current) = host.current_rendering_opportunity()?;
+        let target = host.rendering_document_target(current)?;
         Some(
             crate::page_task_queue::RendererPageRenderingUpdateTask::new(
-                RendererPageRenderingUpdateOwner::new(
-                    root_document,
-                    RenderingUpdateTarget::Generation(target),
-                ),
+                RendererPageRenderingUpdateOwner::new(root_document, target),
                 id,
                 RendererPageRenderingUpdateTaskKind::FrameLifecycle,
             ),
@@ -93,11 +89,13 @@ impl ScriptVm {
         let task = authorization.into_task();
         let owner = task.owner();
         if task.kind() == RendererPageRenderingUpdateTaskKind::FrameLifecycle {
-            let target = owner
-                .target()
-                .generation()
-                .ok_or_else(|| anyhow!("frame requires an exact owner"))?;
-            return self.apply_realtime_rendering_opportunity(task.task_id(), target);
+            let (_, target) = self
+                ._context_host
+                .borrow()
+                .current_rendering_opportunity()
+                .filter(|(id, _)| *id == task.task_id())
+                .ok_or_else(|| anyhow!("frame lost its authorized Document"))?;
+            return self.apply_rendering_opportunity(task.task_id(), target);
         }
         self.with_native_callback_scope(|scope, host_ptr| {
             V8ExecutionWatchdog::with_lifecycle_budget(scope, "rendering event dispatch", |scope| {

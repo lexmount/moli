@@ -19,10 +19,6 @@ use moli_layout::{
 use super::PageScriptHost;
 #[cfg(feature = "devtools")]
 use super::layout_snapshot::LatestLayoutTreeCache;
-use super::realtime_animation_frames::RealtimeAnimationFrames;
-use super::realtime_environment::RealtimeEnvironmentState;
-use super::realtime_rendering::RealtimeFrameState;
-use super::rendering_events::RenderingEvents;
 #[cfg(feature = "devtools")]
 use super::screencast_paint::{RendererScreencastPaintSession, ScreenPaintConsumers};
 use crate::{
@@ -112,10 +108,6 @@ pub(super) struct RealtimeLayoutState {
     last_checked_documents: RefCell<Vec<DomHandle>>,
     #[cfg(test)]
     main_numeric_solves: Cell<usize>,
-    pub(super) frame: RefCell<RealtimeFrameState>,
-    pub(super) animation_frames: RefCell<RealtimeAnimationFrames>,
-    pub(super) environment: RefCell<RealtimeEnvironmentState>,
-    pub(super) rendering_events: RefCell<RenderingEvents>,
     pub(super) font_readiness: RefCell<super::font_loading::RealtimeFontReadiness>,
 }
 
@@ -137,10 +129,6 @@ impl Default for RealtimeLayoutState {
             last_checked_documents: RefCell::default(),
             #[cfg(test)]
             main_numeric_solves: Cell::new(0),
-            frame: RefCell::new(RealtimeFrameState::default()),
-            animation_frames: RefCell::new(RealtimeAnimationFrames::default()),
-            environment: RefCell::new(RealtimeEnvironmentState::default()),
-            rendering_events: RefCell::new(RenderingEvents::default()),
             font_readiness: RefCell::default(),
         }
     }
@@ -180,7 +168,6 @@ impl RealtimeLayoutState {
     pub(super) fn reset(&self) {
         self.clear_publication();
         self.non_dom_revision.set(Some(0));
-        self.frame.borrow_mut().retire_document();
     }
 }
 

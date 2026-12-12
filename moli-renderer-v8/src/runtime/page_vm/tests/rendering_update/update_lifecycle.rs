@@ -47,13 +47,14 @@ defaultFocus.addEventListener("focus", () => {
         let (selected_owner, selected_kind) = claimed
             .rendering_update_owner_and_kind()
             .expect("rendering selector must preserve the exact task identity");
-        assert_eq!(
-            selected_owner.target().generation().unwrap().owner(),
-            crate::native_bridge::WindowDocumentOwner::Frame(owner)
-        );
+        assert_eq!(page_vm.vm().current_main_document_task_owner(), Some(owner));
+        assert!(matches!(
+            selected_owner.target(),
+            crate::page_task_queue::RenderingUpdateTarget::Document { .. }
+        ));
         assert_eq!(
             selected_kind,
-            RendererPageRenderingUpdateTaskKind::PostParseAutofocus
+            RendererPageRenderingUpdateTaskKind::FrameLifecycle
         );
         page_vm
             .run_claimed_selected_page_task_for_test(claimed, &loader)
@@ -151,12 +152,16 @@ retiredFocus.addEventListener("focus", () => __retiredAutofocusEvents++);
             .rendering_update_owner_and_kind()
             .expect("rendering claim must retain its exact owner and kind");
         assert_eq!(
-            claimed_owner.target().generation().unwrap().owner(),
-            crate::native_bridge::WindowDocumentOwner::Frame(retired_owner)
+            page_vm.vm().current_main_document_task_owner(),
+            Some(retired_owner)
         );
+        assert!(matches!(
+            claimed_owner.target(),
+            crate::page_task_queue::RenderingUpdateTarget::Document { .. }
+        ));
         assert_eq!(
             claimed_kind,
-            RendererPageRenderingUpdateTaskKind::PostParseAutofocus
+            RendererPageRenderingUpdateTaskKind::FrameLifecycle
         );
 
         page_vm.vm_mut().eval(
@@ -292,7 +297,7 @@ removed.remove();
             .expect("the removed target's exact animation scan should remain queued");
         assert_eq!(
             task.kind(),
-            RendererPageRenderingUpdateTaskKind::AnimationStartScan
+            RendererPageRenderingUpdateTaskKind::FrameLifecycle
         );
         let body = page_vm.apply_selected_page_rendering_update_turn(task)?;
         assert_eq!(
@@ -339,10 +344,7 @@ async fn claimed_scroll_task_keeps_its_document_and_queue_position_across_open()
             .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)
             .expect("scroll should already have a source entry");
         let (owner, kind) = claimed.rendering_update_owner_and_kind().unwrap();
-        assert_eq!(
-            kind,
-            RendererPageRenderingUpdateTaskKind::DocumentScrollEvents
-        );
+        assert_eq!(kind, RendererPageRenderingUpdateTaskKind::FrameLifecycle);
         assert!(matches!(
             owner.target(),
             crate::page_task_queue::RenderingUpdateTarget::Document { .. }
@@ -421,13 +423,12 @@ document.close();
             .expect("rendering selector must retain the retired task identity");
         assert_eq!(
             stale_kind,
-            RendererPageRenderingUpdateTaskKind::AnimationStartScan
+            RendererPageRenderingUpdateTaskKind::FrameLifecycle
         );
-        assert_eq!(
-            stale_owner.target().generation().unwrap().owner(),
-            crate::native_bridge::WindowDocumentOwner::Frame(before_document),
-            "the claimed task must retain the retired exact Document"
-        );
+        assert!(matches!(
+            stale_owner.target(),
+            crate::page_task_queue::RenderingUpdateTarget::Document { .. }
+        ));
         page_vm
             .run_claimed_selected_page_task_for_test(stale, &loader)
             .await?;
@@ -460,12 +461,11 @@ document.getElementById("current-animation").addEventListener(
             .expect("rendering selector must retain its exact owner and kind");
         assert_eq!(
             selected_kind,
-            RendererPageRenderingUpdateTaskKind::AnimationStartScan
+            RendererPageRenderingUpdateTaskKind::FrameLifecycle
         );
-        assert_ne!(stale_owner, current_owner);
         assert_eq!(
-            current_owner.target().generation().unwrap().owner(),
-            crate::native_bridge::WindowDocumentOwner::Frame(after_document)
+            stale_owner, current_owner,
+            "the Web Document survives, but its old scan must not run"
         );
         page_vm
             .run_claimed_selected_page_task_for_test(current, &loader)
@@ -524,7 +524,7 @@ staleFrame.remove();
             .expect("rendering selector must retain the retired child task identity");
         assert_eq!(
             stale_kind,
-            RendererPageRenderingUpdateTaskKind::DocumentScrollEvents
+            RendererPageRenderingUpdateTaskKind::FrameLifecycle
         );
         assert_eq!(
             stale_owner.root_document(),
@@ -571,6 +571,24 @@ fn rendering_update_rejects_a_real_page_vm_replacement_id_collision() {
                     page_vm.vm_mut().eval("scrollTo(0, 10); 'queued-retired'")?;
                     let retired_root = page_vm.document_lifecycle.identity().document;
 
+                    let stale = page_vm
+                        .claim_exact_selected_page_task_for_test(
+                            PageSelectedTaskTestSelector::RenderingUpdate,
+                        )
+                        .expect("original PageVm should admit its scroll opportunity");
+                    let (stale_owner, stale_kind) = stale
+                        .rendering_update_owner_and_kind()
+                        .expect("rendering selector must retain the retired task identity");
+                    assert_eq!(
+                        stale_owner.root_document(),
+                        retired_root,
+                        "the first selected task must remain bound to the retired PageVm"
+                    );
+                    assert_eq!(
+                        stale_kind,
+                        RendererPageRenderingUpdateTaskKind::FrameLifecycle
+                    );
+
                     // Exercise a real PageVm replacement with all parser input
                     // resident for the standalone fixture's single turn. HTTP
                     // EOF can instead leave an owner-owned phase one pending.
@@ -606,23 +624,6 @@ scrollTo(0, 20);
 "#,
                     )?;
 
-                    let stale = page_vm
-                        .claim_exact_selected_page_task_for_test(
-                            PageSelectedTaskTestSelector::RenderingUpdate,
-                        )
-                        .expect("retired PageVm rendering task should consume one stale turn");
-                    let (stale_owner, stale_kind) = stale
-                        .rendering_update_owner_and_kind()
-                        .expect("rendering selector must retain the retired task identity");
-                    assert_eq!(
-                        stale_owner.root_document(),
-                        retired_root,
-                        "the first selected task must remain bound to the retired PageVm"
-                    );
-                    assert_eq!(
-                        stale_kind,
-                        RendererPageRenderingUpdateTaskKind::DocumentScrollEvents
-                    );
                     page_vm
                         .run_claimed_selected_page_task_for_test(stale, &loader)
                         .await?;

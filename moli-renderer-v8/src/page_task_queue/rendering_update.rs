@@ -37,17 +37,10 @@ impl RendererPageRenderingUpdateTaskId {
     }
 }
 
-/// Concrete operation in the HTML rendering task source.
-///
-/// Keep task kind separate from source class: later resize, animation-frame,
-/// or observer work may share this source without acquiring another fairness
-/// slot.
+/// Only platform changes use a separate task. All rendering phases share
+/// the frame admission, including on pages without a presentation clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageRenderingUpdateTaskKind {
-    DocumentScrollEvents,
-    AnimationStartScan,
-    FullscreenEvents,
-    PostParseAutofocus,
     EnvironmentChange,
     FrameLifecycle,
 }
@@ -152,16 +145,16 @@ mod tests {
             .send(
                 RenderingUpdateTarget::document_for_test(11),
                 RendererPageRenderingUpdateTaskId::from_raw(1),
-                RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
+                RendererPageRenderingUpdateTaskKind::EnvironmentChange,
             )
             .expect("first rendering task should enqueue");
         sender
             .send(
                 generation(12),
                 RendererPageRenderingUpdateTaskId::from_raw(2),
-                RendererPageRenderingUpdateTaskKind::AnimationStartScan,
+                RendererPageRenderingUpdateTaskKind::EnvironmentChange,
             )
-            .expect("cross-kind rendering task should enqueue second");
+            .expect("second environment task should enqueue");
 
         assert!(matches!(
             wake_rx.try_recv(),
@@ -189,7 +182,7 @@ mod tests {
         );
         assert_eq!(
             second.kind(),
-            RendererPageRenderingUpdateTaskKind::AnimationStartScan
+            RendererPageRenderingUpdateTaskKind::EnvironmentChange
         );
     }
 
@@ -212,7 +205,7 @@ mod tests {
                 .send(
                     RenderingUpdateTarget::document_for_test(13),
                     RendererPageRenderingUpdateTaskId::from_raw(3),
-                    RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
+                    RendererPageRenderingUpdateTaskKind::EnvironmentChange,
                 )
                 .is_err()
         );

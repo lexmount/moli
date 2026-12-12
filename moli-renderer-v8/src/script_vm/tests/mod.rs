@@ -1365,14 +1365,20 @@ async fn wait_for_one_selected_page_task_executor_test_turn_until(
             return Ok(());
         }
 
-        let timer_deadline = page
+        let wake_deadline = page
             .ms_to_next_timeout()
-            .map(|ms| tokio::time::Instant::now() + std::time::Duration::from_millis(ms));
+            .map(|ms| tokio::time::Instant::now() + std::time::Duration::from_millis(ms))
+            .into_iter()
+            .chain(
+                page.next_rendering_deadline()
+                    .map(tokio::time::Instant::from_std),
+            )
+            .min();
         let arrived = tokio::select! {
             arrived = page.wait_for_task_executor_work_arrival() => Some(arrived),
             _ = async {
-                match timer_deadline {
-                    Some(timer_deadline) => tokio::time::sleep_until(timer_deadline).await,
+                match wake_deadline {
+                    Some(wake) => tokio::time::sleep_until(wake).await,
                     None => std::future::pending::<()>().await,
                 }
             } => None,

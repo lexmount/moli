@@ -38,9 +38,7 @@ impl ScriptVm {
             "ResizeObserver lifecycle",
             |scope| Self::run_resize_observer_documents(scope, host_ptr, id, root),
         );
-        if result.is_err()
-            && unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root)
-        {
+        if result.is_err() && unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
             // Gather consumed check demand before broadcast. Retain unfinished
             // observations for a later explicitly requested opportunity, while
             // failed-frame completion suppresses automatic renewal. Do not
@@ -66,24 +64,22 @@ impl ScriptVm {
         let mut documents: Vec<ResizeObserverDocumentPhase> = Vec::new();
         'cycles: loop {
             ensure_resize_lifecycle_running(scope)?;
-            if !unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+            if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                 break;
             }
             let mut repeat = false;
             let mut index = 0;
-            while let Some(target) =
-                unsafe { &*host_ptr }.realtime_rendering_document(id, root, index)
-            {
+            while let Some(target) = unsafe { &*host_ptr }.rendering_document(id, root, index) {
                 let document_index = index;
                 index += 1;
-                if !unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+                if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                     break 'cycles;
                 }
                 if documents.len() <= document_index {
                     documents.push(ResizeObserverDocumentPhase::default());
                 }
                 let phase = &mut documents[document_index];
-                if !unsafe { &*host_ptr }.realtime_rendering_target_is_runnable(target) {
+                if !unsafe { &*host_ptr }.rendering_target_is_runnable(target) {
                     continue;
                 }
                 ensure_resize_lifecycle_running(scope)?;
@@ -114,15 +110,15 @@ impl ScriptVm {
                 )?;
                 for observer in batch.observers {
                     ensure_resize_lifecycle_running(scope)?;
-                    if !unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+                    if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                         break;
                     }
                     let Some(target) =
-                        unsafe { &*host_ptr }.realtime_rendering_document(id, root, document_index)
+                        unsafe { &*host_ptr }.rendering_document(id, root, document_index)
                     else {
                         break;
                     };
-                    if !unsafe { &*host_ptr }.realtime_rendering_target_is_runnable(target) {
+                    if !unsafe { &*host_ptr }.rendering_target_is_runnable(target) {
                         break;
                     }
                     if let Some(reported_depth) =
@@ -143,15 +139,14 @@ impl ScriptVm {
                 break;
             }
         }
-        if unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
+        if unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
             // Each gather consumes requested checks. Restore deferred demand
             // only after the last cycle, using a document.open-rebound target
             // when present, so another gather cannot consume the next frame.
             for (index, phase) in documents.iter().enumerate() {
                 if phase.skipped
-                    && let Some(target) =
-                        unsafe { &*host_ptr }.realtime_rendering_document(id, root, index)
-                    && unsafe { &*host_ptr }.realtime_rendering_target_is_runnable(target)
+                    && let Some(target) = unsafe { &*host_ptr }.rendering_document(id, root, index)
+                    && unsafe { &*host_ptr }.rendering_target_is_runnable(target)
                 {
                     observer_runtime::request_realtime_resize_observer_document(
                         unsafe { &*host_ptr },
@@ -169,14 +164,14 @@ fn finish_resize_observer_controllers(
     id: RendererPageRenderingUpdateTaskId,
     root: WindowDocumentTaskTarget,
 ) {
-    if !host.realtime_rendering_opportunity_is_current(id, root) {
+    if !host.rendering_opportunity_is_current(id, root) {
         return;
     }
     // Blink's ClearResizeObserverLimit creates an empty Window controller
     // after a successful RO phase, even if no constructor ran. Keep only its
     // owner metadata here; depth and loop-error state are pass-local above.
     let mut index = 0;
-    while let Some(target) = host.realtime_rendering_document(id, root, index) {
+    while let Some(target) = host.rendering_document(id, root, index) {
         observer_runtime::ensure_realtime_resize_observer_controller(host, target);
         index += 1;
     }

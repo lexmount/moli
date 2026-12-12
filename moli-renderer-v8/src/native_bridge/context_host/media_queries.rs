@@ -10,8 +10,6 @@ struct MediaQuery {
     media: String,
     matches: bool,
     listening: bool,
-    // A deferred environment task still owes this subscription a sample.
-    sampling_pending: bool,
     queued: bool,
     // A frozen batch owns this entry until all its callbacks have completed.
     notifying: bool,
@@ -36,38 +34,23 @@ pub(super) struct MediaQueryState {
 }
 
 impl MediaQueryState {
-    pub(super) fn rebind(
-        &mut self,
-        retired: WindowDocumentOwner,
-        current: WindowDocumentOwner,
-    ) -> bool {
-        let mut pending = false;
+    pub(super) fn rebind(&mut self, retired: WindowDocumentOwner, current: WindowDocumentOwner) {
         for query in self.queries.values_mut() {
             if query.target.owner() == retired {
                 query.target =
                     WindowDocumentTaskTarget::new(current, query.target.dispatch_scope());
-                pending |= query.sampling_pending || query.queued;
             }
         }
-        pending
     }
 }
 
 impl PageScriptHost {
-    pub(super) fn has_media_queries_for_target(&self, target: WindowDocumentTaskTarget) -> bool {
-        self.media_queries
-            .borrow()
-            .queries
-            .values()
-            .any(|query| query.target == target)
-    }
-
     pub(crate) fn has_media_query_notifications(&self) -> bool {
         self.media_queries
             .borrow()
             .queries
             .values()
-            .any(|query| query.queued || query.sampling_pending)
+            .any(|query| query.queued)
     }
 
     pub(crate) fn allocate_media_query_id(&self) -> anyhow::Result<u64> {
@@ -113,17 +96,13 @@ impl PageScriptHost {
             .entry(id)
             .and_modify(|query| {
                 query.listening = true;
-                // A deferred driver must compare against its pre-change match.
-                if !query.sampling_pending {
-                    query.matches = matches;
-                }
+                query.matches = matches;
             })
             .or_insert(MediaQuery {
                 target,
                 media,
                 matches,
                 listening: true,
-                sampling_pending: false,
                 queued: false,
                 notifying: false,
                 execution_context,
@@ -159,7 +138,7 @@ impl PageScriptHost {
         self.media_queries.borrow_mut().queries.remove(&id);
     }
 
-    /// Keep pending sampling, queued events, and frozen batches alive across
+    /// Keep queued events and frozen batches alive across
     /// zero-listener gaps. The return value controls the realm-local root.
     pub(crate) fn stop_media_query_listening(&self, id: u64) -> bool {
         let mut state = self.media_queries.borrow_mut();
@@ -167,7 +146,7 @@ impl PageScriptHost {
             return false;
         };
         query.listening = false;
-        let retained = query.sampling_pending || query.queued || query.notifying;
+        let retained = query.queued || query.notifying;
         if !retained {
             state.queries.remove(&id);
         }
@@ -180,7 +159,7 @@ impl PageScriptHost {
             return false;
         };
         query.notifying = false;
-        let retained = query.listening || query.sampling_pending || query.queued;
+        let retained = query.listening || query.queued;
         if !retained {
             state.queries.remove(&id);
         }
@@ -206,18 +185,7 @@ impl PageScriptHost {
         self.media_queries.borrow().queries.len()
     }
 
-    /// The driver has accepted a deferred environment task. Retain existing
-    /// subscriptions until it samples them, even if their listeners change.
-    pub(super) fn defer_media_query_samples(&self, target: WindowDocumentTaskTarget) {
-        for query in self.media_queries.borrow_mut().queries.values_mut() {
-            if query.target == target && query.listening {
-                query.sampling_pending = true;
-            }
-        }
-    }
-
-    /// Evaluate subscribed lists and pending work without invoking page JS.
-    /// Drivers decide whether to sample at an input commit or a deferred turn.
+    /// Capture changes at the environment commit. Delivery is frame-batched.
     pub(super) fn sample_media_queries(&self, target: Option<WindowDocumentTaskTarget>) {
         let samples = self
             .media_queries
@@ -225,8 +193,7 @@ impl PageScriptHost {
             .queries
             .iter()
             .filter(|(_, query)| {
-                (query.listening || query.sampling_pending)
-                    && target.is_none_or(|target| target == query.target)
+                query.listening && target.is_none_or(|target| target == query.target)
             })
             .filter(|(_, query)| {
                 self.window_document_owner_is_current_for_dispatch_scope(
@@ -246,37 +213,13 @@ impl PageScriptHost {
         let mut state = self.media_queries.borrow_mut();
         for (id, matches) in samples {
             let query = state.queries.get_mut(&id).expect("sampled query");
-            query.sampling_pending = false;
             if matches != query.matches {
                 query.matches = matches;
                 query.queued = true;
             }
         }
-    }
-
-    /// A deferred sample may settle without producing a change. Return weak
-    /// lists after removing their idle entries so the caller can unroot them.
-    pub(crate) fn retire_idle_media_queries(
-        &self,
-        target: WindowDocumentTaskTarget,
-    ) -> Vec<(u64, Rc<v8::Weak<v8::Object>>)> {
-        let mut state = self.media_queries.borrow_mut();
-        let retired = state
-            .queries
-            .iter()
-            .filter(|(_, query)| {
-                query.target == target
-                    && !query.listening
-                    && !query.sampling_pending
-                    && !query.queued
-                    && !query.notifying
-            })
-            .map(|(id, query)| (*id, Rc::clone(&query.list)))
-            .collect::<Vec<_>>();
-        for (id, _) in &retired {
-            state.queries.remove(id);
-        }
-        retired
+        drop(state);
+        self.refresh_rendering_opportunity();
     }
 
     pub(crate) fn restore_media_query_notifications(

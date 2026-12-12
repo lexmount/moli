@@ -860,8 +860,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn note_text_scale_meta_change(&mut self) {
-        self.queue_environment_change();
-        self.sample_realtime_media_queries(None);
+        self.sample_media_queries(None);
     }
 
     pub(crate) fn set_emulated_media(
@@ -874,7 +873,7 @@ impl PageScriptHost {
         }
         unsafe { &mut *self.document_runtime }.set_emulated_media(overrides);
         if changed {
-            self.sample_realtime_media_queries(None);
+            self.sample_media_queries(None);
         }
     }
 
@@ -882,16 +881,29 @@ impl PageScriptHost {
         unsafe { &*self.document_runtime }.emulated_media()
     }
 
+    /// Initial setup must not queue a resize for future listeners.
+    pub(crate) fn install_viewport_surface(
+        &mut self,
+        surface: Option<crate::protocol_types::ViewportSurface>,
+    ) {
+        self.invalidate_layout_inputs(LayoutInputChange::StyleEnvironment);
+        unsafe { &mut *self.document_runtime }.set_viewport_surface(surface);
+    }
+
     pub(crate) fn set_viewport_surface(
         &mut self,
-        viewport_surface: Option<crate::protocol_types::ViewportSurface>,
+        surface: Option<crate::protocol_types::ViewportSurface>,
     ) -> bool {
-        if self.configured_viewport_surface() == viewport_surface {
+        if self.configured_viewport_surface() == surface {
             return false;
         }
         let previous = self.viewport_surface();
-        self.invalidate_layout_inputs(LayoutInputChange::StyleEnvironment);
-        unsafe { &mut *self.document_runtime }.set_viewport_surface(viewport_surface);
+        if previous.unwrap_or_default().screen_orientation
+            != surface.unwrap_or_default().screen_orientation
+        {
+            self.queue_non_layout_environment_change();
+        }
+        self.install_viewport_surface(surface);
         self.sample_root_viewport_change(previous);
         true
     }
@@ -909,7 +921,6 @@ impl PageScriptHost {
         if previous == Some(surface) {
             return;
         }
-        self.queue_environment_change();
         self.invalidate_layout_inputs(LayoutInputChange::StyleEnvironment);
         unsafe { &*self.document_runtime }.set_resolved_viewport_surface(Some(surface));
         self.sample_root_viewport_change(previous);
@@ -919,9 +930,6 @@ impl PageScriptHost {
         &self,
         previous: Option<crate::protocol_types::ViewportSurface>,
     ) {
-        if !self.layout_policy().is_realtime() {
-            return;
-        }
         let previous = previous.unwrap_or_default();
         let current = self.viewport_surface().unwrap_or_default();
         let window_resize = (previous.inner_width, previous.inner_height)
@@ -933,9 +941,9 @@ impl PageScriptHost {
                 super::OwnerDispatchScope::Top,
             )
         {
-            self.queue_realtime_environment_notification(target, window_resize, visual_resize);
+            self.queue_resize_notification(target, window_resize, visual_resize);
         }
-        self.sample_realtime_media_queries(None);
+        self.sample_media_queries(None);
     }
 
     pub(crate) fn style_viewport(&self) -> StyleViewport {

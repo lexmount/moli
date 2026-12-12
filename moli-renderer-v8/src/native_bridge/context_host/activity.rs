@@ -9,8 +9,8 @@ impl PageScriptHost {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> bool {
-        // Future realtime frames live in the rendering source, not Window timers.
-        self.current_realtime_rendering_opportunity().is_some()
+        // The rendering source owns scheduled frames in every layout policy.
+        self.current_rendering_opportunity().is_some()
             || !self.websockets.is_empty()
             || self.workers.values().any(|worker| match &worker.execution {
                 WorkerExecutionState::Loading { terminated, .. } => !terminated,
@@ -87,7 +87,7 @@ impl PageScriptHost {
         let changed = self.document_activity != activity;
         self.document_activity = activity;
         if changed {
-            self.refresh_realtime_rendering_opportunity();
+            self.refresh_rendering_opportunity();
         }
         changed
     }

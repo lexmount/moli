@@ -424,27 +424,6 @@ impl HostTimeoutScheduler {
         )
     }
 
-    pub(crate) fn queue_window_animation_frame_callback<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        callback: moli_webidl_callback::WebIdlCallbackFunction,
-        target_receiver: v8::Local<'s, v8::Object>,
-        timestamp: f64,
-        delay_ms: u32,
-        owner: HostTimerOwner,
-    ) -> u32 {
-        self.queue_window_webidl(
-            scope,
-            callback,
-            target_receiver,
-            WindowWebIdlCallbackTaskKind::AnimationFrame { timestamp },
-            delay_ms,
-            owner,
-            false,
-            Vec::new(),
-        )
-    }
-
     pub(crate) fn queue_window_idle_callback<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,

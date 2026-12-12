@@ -551,7 +551,7 @@ async fn realtime_media_child_with_isolated_world(
     );
     {
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
-        assert!(host.borrow().has_realtime_environment_notifications());
+        assert!(host.borrow().has_environment_notifications());
     }
     run_opportunity(&mut page, loader).await.unwrap();
     assert!(

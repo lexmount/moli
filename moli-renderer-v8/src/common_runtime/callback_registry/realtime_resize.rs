@@ -71,7 +71,7 @@ impl CallbackRegistry {
         host: &PageScriptHost,
         target: WindowDocumentTaskTarget,
     ) {
-        if !host.realtime_rendering_target_is_runnable(target) {
+        if !host.rendering_target_is_runnable(target) {
             return;
         }
         let Some(owner) = host.current_window_execution_context_owner(target.dispatch_scope())
@@ -192,7 +192,7 @@ impl CallbackRegistry {
                 entry.requested
                     && entry.observer.is_some()
                     && target.is_none_or(|target| entry.target == target)
-                    && host.realtime_rendering_target_is_runnable(entry.target)
+                    && host.rendering_target_is_runnable(entry.target)
                     && state
                         .bindings
                         .get(id)
@@ -210,7 +210,7 @@ impl CallbackRegistry {
         bool,
         Vec<(CallbackRegistrationId, v8::Local<'s, v8::Object>)>,
     ) {
-        if !host.realtime_rendering_target_is_runnable(target) {
+        if !host.rendering_target_is_runnable(target) {
             return (false, Vec::new());
         }
         let (has_controller, observers) = {
