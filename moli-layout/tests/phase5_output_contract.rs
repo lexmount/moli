@@ -2877,6 +2877,157 @@ fn caret_query_uses_parley_cluster_sides_and_inline_direction() {
 }
 
 #[test]
+fn collapsed_whitespace_run_shares_the_geometry_of_its_single_space() {
+    fn layout(text: &'static str) -> LayoutPassResult<usize> {
+        let source = Source(vec![
+            Node::element("root", vec![1]),
+            Node::text("text", text),
+        ]);
+        let mut styles = Styles::default();
+        styles
+            .0
+            .insert(0, fixed_size(LayoutDisplay::Block, 200.0, 80.0));
+        styles
+            .0
+            .insert(1, resolved(LayoutDisplay::Inline, Style::default()));
+        build(&source, &mut styles)
+    }
+    fn collapsed_spaces(
+        output: &LayoutPassResult<usize>,
+    ) -> Vec<(std::ops::Range<usize>, LayoutRect)> {
+        output
+            .source_output(1)
+            .into_iter()
+            .flat_map(|source| source.fragments)
+            .filter_map(|id| output.fragment(id))
+            .filter_map(|fragment| match &fragment.kind {
+                LayoutFragmentKind::Text {
+                    source_utf16_range,
+                    collapsed_space: true,
+                    ..
+                } => Some((source_utf16_range.clone(), fragment.rect)),
+                _ => None,
+            })
+            .collect()
+    }
+    fn rects(
+        output: &LayoutPassResult<usize>,
+        utf16_range: std::ops::Range<usize>,
+    ) -> Vec<LayoutRect> {
+        let mut rects = output
+            .text_range_rects(1, utf16_range)
+            .into_iter()
+            .map(|quad| quad.bounding_rect())
+            .collect::<Vec<_>>();
+        rects.sort_by(|left, right| left.x.total_cmp(&right.x));
+        rects
+    }
+    fn assert_rects(actual: &[LayoutRect], expected: &[LayoutRect]) {
+        assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert_rect(*actual, *expected);
+        }
+    }
+
+    let single_render = layout("ab cd");
+    let single = collapsed_spaces(&single_render);
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].0, 2..3);
+    let single_rect = single[0].1;
+
+    let output = layout("ab     cd");
+    assert_eq!(collapsed_spaces(&output), vec![(2..7, single_rect)]);
+
+    let space = rects(&single_render, 2..3);
+    assert_eq!(space.len(), 1);
+    // Like Blink, the run's first character is the rendered space and the
+    // rest of the run is a zero-width region after it: a selection covering
+    // the first character includes the whole space, and a selection entirely
+    // past it is zero-width at the space's end edge.
+    assert_rects(&rects(&output, 2..7), &space);
+    assert_rects(&rects(&output, 3..5), &rects(&single_render, 3..3));
+    assert_rects(&rects(&output, 3..7), &rects(&single_render, 3..3));
+    // The tail's zero-width rect merges with the c rect, so a selection
+    // crossing both renders as c alone.
+    assert_rects(&rects(&output, 4..8), &rects(&single_render, 3..4));
+    // A caret sits before the first character of the run and after its last.
+    assert_rects(&rects(&output, 2..2), &rects(&single_render, 2..2));
+    for offset in [3, 4, 5, 6, 7] {
+        assert_rects(
+            &rects(&output, offset..offset),
+            &rects(&single_render, 3..3),
+        );
+    }
+
+    let caret = |ratio: f32| {
+        let point = LayoutPoint::new(
+            single_rect.x + single_rect.width * ratio,
+            single_rect.y + single_rect.height * 0.5,
+        );
+        output
+            .caret_position(point)
+            .expect("the space should resolve a caret")
+    };
+    let left = caret(0.25);
+    let right = caret(0.75);
+    assert_eq!((left.source, left.utf16_offset), (1, Some(2)));
+    assert_eq!((right.source, right.utf16_offset), (1, Some(7)));
+    assert_close(left.rect.bounding_rect().x, single_rect.x);
+    assert_close(right.rect.bounding_rect().x, single_rect.right());
+}
+
+#[test]
+fn collapsed_whitespace_has_one_rendered_character_across_text_nodes() {
+    for (first, second, rtl) in [
+        ("A   ", "  B", false),
+        ("A \r", "\n\tB", false),
+        ("א   ", "  ב", true),
+        ("א\r", "\n ב", true),
+    ] {
+        let source = Source(vec![
+            Node::element("root", vec![1, 2]),
+            Node::text("first", first),
+            Node::text("second", second),
+        ]);
+        let mut styles = Styles(HashMap::from([
+            (0, fixed_size(LayoutDisplay::Block, 200.0, 80.0)),
+            (1, resolved(LayoutDisplay::Inline, Style::default())),
+            (2, resolved(LayoutDisplay::Inline, Style::default())),
+        ]));
+        let output = build(&source, &mut styles);
+        let measure = |source, start, end| {
+            let rects = output.text_range_rects(source, start..end);
+            assert!(
+                !rects.is_empty(),
+                "expected geometry for {first:?} {second:?}"
+            );
+            rects
+                .into_iter()
+                .map(|quad| quad.bounding_rect())
+                .collect::<Vec<_>>()
+        };
+        let space = measure(1, 1, 2)[0];
+        assert!(space.width > 0.0, "{first:?} {second:?}: {space:?}");
+        let end = if rtl { space.x } else { space.right() };
+        for offset in 2..first.encode_utf16().count() {
+            for rect in measure(1, offset, offset + 1) {
+                assert_close(rect.width, 0.0);
+                assert_close(rect.x, end);
+            }
+        }
+        for offset in 0..2 {
+            for rect in measure(2, offset, offset + 1)
+                .into_iter()
+                .chain(measure(2, offset, offset))
+            {
+                assert_close(rect.width, 0.0);
+                assert_close(rect.x, end);
+            }
+        }
+    }
+}
+
+#[test]
 fn split_inline_continuations_remain_mapped_to_the_originating_element() {
     let source = Source(vec![
         Node::element("root", vec![1]),

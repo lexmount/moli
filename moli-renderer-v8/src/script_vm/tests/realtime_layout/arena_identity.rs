@@ -102,12 +102,25 @@ fn reordered_inline_text_preserves_collapsed_space_hit_and_caret_order() {
         )
         .unwrap()
         .unwrap();
-    let space = fresh.text_range_rects(a, 0..1);
-    assert_eq!(space, fresh.text_range_rects(b, 2..3));
+    let ranges = |tree: &FrozenLayoutTree<_>| {
+        (
+            tree.text_range_rects(b, 2..3),
+            tree.text_range_rects(a, 0..1),
+        )
+    };
+    let (space, tail) = ranges(&fresh);
+    assert_eq!(
+        host.with_latest_layout_tree_for_document(document, ranges)
+            .unwrap(),
+        (space.clone(), tail.clone()),
+    );
     assert_eq!(space.len(), 1);
+    assert_eq!(tail.len(), 1);
     let space = space[0].bounding_rect();
+    let tail = tail[0].bounding_rect();
     assert!(space.width > 0.0 && space.height > 0.0, "{space:?}");
-    for (fraction, offset) in [(0.25, 0), (0.75, 1)] {
+    assert_eq!((tail.x, tail.width), (space.right(), 0.0));
+    for (fraction, offset) in [(0.25, 2), (0.75, 3)] {
         let point = LayoutPoint::new(
             space.x + space.width * fraction,
             space.y + space.height * 0.5,
@@ -122,7 +135,7 @@ fn reordered_inline_text_preserves_collapsed_space_hit_and_caret_order() {
             .with_latest_layout_tree_for_document(document, query)
             .unwrap();
         let expected = query(&fresh);
-        assert_eq!(expected, (a, a, Some(offset)));
+        assert_eq!(expected, (b, b, Some(offset)));
         assert_eq!(retained, expected, "shared space at {fraction}");
     }
 }
