@@ -147,12 +147,6 @@ impl HostResolveOverrides {
     }
 }
 
-pub fn validate_http_host_resolve_entries(entries: &[String]) -> Result<()> {
-    entries
-        .iter()
-        .try_for_each(|entry| parse_entry(entry).map(drop))
-}
-
 fn parse_entry(entry: &str) -> Result<HostResolveEntry> {
     let entry = entry.trim();
     if entry.starts_with('+') || entry.starts_with('-') {
