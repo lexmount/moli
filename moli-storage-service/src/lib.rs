@@ -183,6 +183,26 @@ impl StorageService {
         self.quota_coordinator.reserve(locator)
     }
 
+    /// Join the bucket's quota order at submission, before polling the
+    /// receipt. Dropping either a waiting or granted receipt releases its
+    /// reservation through the same RAII path as a failed backend commit.
+    pub fn reserve_quota_commit_async(
+        &self,
+        locator: StorageBucketLocator,
+    ) -> impl Future<Output = Result<StorageQuotaReservation, StorageServiceDispatchError>> + use<>
+    {
+        let (grant, receipt) = tokio::sync::oneshot::channel();
+        self.quota_coordinator
+            .reserve_async(locator, move |reservation| {
+                let _ = grant.send(reservation);
+            });
+        async move {
+            receipt
+                .await
+                .map_err(|_| StorageServiceDispatchError::QueueClosed)
+        }
+    }
+
     /// Acquire quota before enqueueing work. A busy bucket retains only its
     /// callback; it never occupies the shared storage worker while waiting.
     pub(crate) fn dispatch_quota_commit<T, Operation, Completion>(
@@ -198,22 +218,8 @@ impl StorageService {
     {
         let queue = self.quota_queue.clone();
         queue.ensure_started()?;
-        let completion = Arc::new(Mutex::new(Some(completion)));
         self.quota_coordinator.reserve_async(locator, move |quota| {
-            let delivered = completion.clone();
-            let submitted = queue.dispatch(
-                move || operation(quota),
-                move |result| {
-                    if let Some(completion) = delivered.lock().take() {
-                        completion(result);
-                    }
-                },
-            );
-            if let Err(error) = submitted
-                && let Some(completion) = completion.lock().take()
-            {
-                completion(Err(StorageServiceTaskError::Dispatch(error.to_string())));
-            }
+            queue.dispatch_or_complete(move || operation(quota), completion);
         });
         Ok(())
     }
