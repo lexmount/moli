@@ -91,6 +91,29 @@ impl CurlTlsConfig {
         self.configure(easy, include_client_identity)
     }
 
+    /// Configure only the trust sources shared by origin TLS and DoH.
+    pub(crate) fn configure_ca_sources<H: Handler>(&self, easy: &mut Easy2<H>) -> Result<()> {
+        if let Some(ca_cert) = &self.ca_cert {
+            easy.cainfo(ca_cert).with_context(|| {
+                format!(
+                    "failed to configure curl CA certificate `{}`",
+                    ca_cert.display()
+                )
+            })?;
+            // An explicit file also overrides SSL_CERT_DIR on these platforms.
+            #[cfg(any(target_os = "macos", target_env = "ohos"))]
+            clear_ca_directory(easy, curl_sys::CURLOPT_CAPATH)?;
+            return Ok(());
+        }
+        #[cfg(target_env = "ohos")]
+        if std::env::var_os("SSL_CERT_FILE").is_none() && std::env::var_os("SSL_CERT_DIR").is_none()
+        {
+            easy.capath(OHOS_SYSTEM_CA_PATH)
+                .context("configure HarmonyOS system CA certificates")?;
+        }
+        Ok(())
+    }
+
     fn configure_origin<H: Handler>(
         &self,
         easy: &mut Easy2<H>,
@@ -101,27 +124,8 @@ impl CurlTlsConfig {
             .context("failed to configure curl TLS peer verification")?;
         easy.ssl_verify_host(verify)
             .context("failed to configure curl TLS host verification")?;
-        if verify && let Some(ca_cert) = &self.ca_cert {
-            easy.cainfo(ca_cert).with_context(|| {
-                format!(
-                    "failed to configure curl CA certificate `{}`",
-                    ca_cert.display()
-                )
-            })?;
-        }
-        #[cfg(target_env = "ohos")]
-        if self.ca_cert.is_none()
-            && std::env::var_os("SSL_CERT_FILE").is_none()
-            && std::env::var_os("SSL_CERT_DIR").is_none()
-        {
-            easy.capath(OHOS_SYSTEM_CA_PATH)
-                .context("configure HarmonyOS system CA certificates")?;
-        }
-        #[cfg(any(target_os = "macos", target_env = "ohos"))]
-        if self.ca_cert.is_some() {
-            // An explicit CA file overrides SSL_CERT_DIR as well as
-            // SSL_CERT_FILE, which curl-rust applies to a fresh handle.
-            clear_ca_directory(easy, curl_sys::CURLOPT_CAPATH)?;
+        if verify {
+            self.configure_ca_sources(easy)?;
         }
         if include_client_identity {
             if let Some(client_cert) = &self.client_cert {
