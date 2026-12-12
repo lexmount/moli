@@ -903,8 +903,9 @@ impl PageScriptHost {
         {
             self.queue_non_layout_environment_change();
         }
+        let children = self.snapshot_child_viewports();
         self.install_viewport_surface(surface);
-        self.sample_root_viewport_change(previous);
+        self.sample_root_viewport_change(previous, children);
         true
     }
 
@@ -921,29 +922,10 @@ impl PageScriptHost {
         if previous == Some(surface) {
             return;
         }
+        let children = self.snapshot_child_viewports();
         self.invalidate_layout_inputs(LayoutInputChange::StyleEnvironment);
         unsafe { &*self.document_runtime }.set_resolved_viewport_surface(Some(surface));
-        self.sample_root_viewport_change(previous);
-    }
-
-    fn sample_root_viewport_change(
-        &self,
-        previous: Option<crate::protocol_types::ViewportSurface>,
-    ) {
-        let previous = previous.unwrap_or_default();
-        let current = self.viewport_surface().unwrap_or_default();
-        let window_resize = (previous.inner_width, previous.inner_height)
-            != (current.inner_width, current.inner_height);
-        let visual_resize =
-            previous.visual_viewport_geometry() != current.visual_viewport_geometry();
-        if (window_resize || visual_resize)
-            && let Some(target) = self.current_window_document_task_target_for_dispatch_scope(
-                super::OwnerDispatchScope::Top,
-            )
-        {
-            self.queue_resize_notification(target, window_resize, visual_resize);
-        }
-        self.sample_media_queries(None);
+        self.sample_root_viewport_change(previous, children);
     }
 
     pub(crate) fn style_viewport(&self) -> StyleViewport {

@@ -18,20 +18,8 @@ fn window_inner_surface_dimension<'s>(
     };
     let host = unsafe { &*host_ptr };
     if let Some(frame_handle) = window_child_context_handle(scope, receiver) {
-        if host.layout_policy().is_realtime()
-            && !host.child_browsing_context_host_is_active(frame_handle)
-        {
-            return 0.0;
-        }
-        return crate::native_bridge::element::iframe_handle_viewport(host, frame_handle)
-            .and_then(|viewport| {
-                if width {
-                    viewport.width
-                } else {
-                    viewport.height
-                }
-            })
-            .unwrap_or(fallback);
+        let (inner_width, inner_height) = host.child_window_inner_size(frame_handle);
+        return if width { inner_width } else { inner_height };
     }
     host.viewport_surface()
         .map(|viewport| {

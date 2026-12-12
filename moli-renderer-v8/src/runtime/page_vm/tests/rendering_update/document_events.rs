@@ -22,7 +22,7 @@ pub(super) async fn run_rendering_update(
     Ok(true)
 }
 
-async fn drain_rendering_updates(
+pub(super) async fn drain_rendering_updates(
     page: &mut PageVm,
     loader: &crate::network::ResourceRequestClient,
 ) {
@@ -576,6 +576,74 @@ fn rendering_phases_checkpoint_each_callback_and_defer_reentrant_batches() {
                     "{policy:?}"
                 );
             }
+            assert!(
+                page.next_rendering_opportunity_deadline_for_test()
+                    .is_none(),
+                "{policy:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn scroll_does_not_advance_a_pending_or_reentrant_animation_frame() {
+    run_page_vm_large_stack_async_test("scroll-frame-budget", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+                .eval("document.body.style.height='3000px'")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+
+            let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+            let start = std::time::Instant::now();
+            let interval = std::time::Duration::from_nanos(16_666_667);
+            host.borrow().set_realtime_opportunity_clock_for_test(start);
+            page.vm_mut()
+                .eval(
+                    r#"
+                globalThis.log = [];
+                document.addEventListener('scroll', () => log.push('scroll'));
+                requestAnimationFrame(() => {
+                    log.push('first');
+                    scrollTo(0, 200);
+                    requestAnimationFrame(() => log.push('next'));
+                });
+                requestAnimationFrame(() => log.push('second'));
+            "#,
+                )
+                .unwrap();
+            let first = page.next_rendering_opportunity_deadline_for_test().unwrap();
+            assert_eq!(first, start + interval, "{policy:?}");
+            page.vm_mut().eval("scrollTo(0, 100)").unwrap();
+            assert_eq!(
+                page.next_rendering_opportunity_deadline_for_test(),
+                Some(first),
+                "{policy:?}"
+            );
+
+            host.borrow().set_realtime_opportunity_clock_for_test(first);
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("log.join('|')").unwrap(),
+                "scroll|first|second",
+                "{policy:?}"
+            );
+            assert_eq!(
+                page.next_rendering_opportunity_deadline_for_test(),
+                Some(first + interval),
+                "{policy:?}"
+            );
+
+            host.borrow()
+                .set_realtime_opportunity_clock_for_test(first + interval);
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("log.join('|')").unwrap(),
+                "scroll|first|second|scroll|next",
+                "{policy:?}"
+            );
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none(),

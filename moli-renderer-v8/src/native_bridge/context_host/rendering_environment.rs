@@ -1,4 +1,5 @@
-use super::{PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
+use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
+use crate::document_runtime::DomHandle;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ResizeNotification {
@@ -39,7 +40,74 @@ impl RenderingEnvironment {
     }
 }
 
+pub(super) struct ChildViewportSnapshot {
+    frame: DomHandle,
+    target: WindowDocumentTaskTarget,
+    size: (f64, f64),
+}
+
 impl PageScriptHost {
+    pub(crate) fn child_window_inner_size(&self, frame: DomHandle) -> (f64, f64) {
+        if self.layout_policy().is_realtime() && !self.child_browsing_context_host_is_active(frame)
+        {
+            return (0.0, 0.0);
+        }
+        let viewport =
+            super::super::element::iframe_handle_viewport(self, frame).unwrap_or_default();
+        let fallback = moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
+        (
+            viewport.width.unwrap_or(fallback.inner_width),
+            viewport.height.unwrap_or(fallback.inner_height),
+        )
+    }
+
+    /// Realtime publishes child content boxes after layout. In Mock and Lazy
+    /// compare the same sizes as the Window getters across the viewport commit
+    /// without materializing layout or new child realms.
+    pub(super) fn snapshot_child_viewports(&self) -> Vec<ChildViewportSnapshot> {
+        if self.layout_policy().is_realtime() {
+            return Vec::new();
+        }
+        self.child_browsing_context_handles_in_document_order()
+            .into_iter()
+            .filter_map(|frame| {
+                let scope = OwnerDispatchScope::Child(frame);
+                self.current_registered_window_execution_context_identity(scope)?;
+                Some(ChildViewportSnapshot {
+                    frame,
+                    target: self.current_window_document_task_target_for_dispatch_scope(scope)?,
+                    size: self.child_window_inner_size(frame),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn sample_root_viewport_change(
+        &self,
+        previous: Option<crate::protocol_types::ViewportSurface>,
+        children: Vec<ChildViewportSnapshot>,
+    ) {
+        let previous = previous.unwrap_or_default();
+        let current = self.viewport_surface().unwrap_or_default();
+        let window_resize = (previous.inner_width, previous.inner_height)
+            != (current.inner_width, current.inner_height);
+        let visual_resize =
+            previous.visual_viewport_geometry() != current.visual_viewport_geometry();
+        if (window_resize || visual_resize)
+            && let Some(target) =
+                self.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
+        {
+            self.queue_resize_notification(target, window_resize, visual_resize);
+        }
+        for child in children {
+            // A child has no independent visual viewport scale.
+            if self.child_window_inner_size(child.frame) != child.size {
+                self.queue_resize_notification(child.target, true, true);
+            }
+        }
+        self.sample_media_queries(None);
+    }
+
     pub(super) fn sample_realtime_frame_viewport(
         &self,
         target: WindowDocumentTaskTarget,

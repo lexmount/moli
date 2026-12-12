@@ -136,9 +136,9 @@ scrollTo(0, 10);
     );
 
     assert!(
-        vm.run_one_rendering_update_executor_turn(&loader)
+        vm.run_animation_frame_for_test(&loader)
             .await
-            .expect("reentrant rendering update should run"),
+            .expect("reentrant rendering update should run at the next deadline"),
         "scrolling from a handler must become a distinct subsequent turn"
     );
     assert_eq!(
