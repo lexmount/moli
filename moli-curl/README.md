@@ -64,7 +64,7 @@ not expose the full DNS answer for address checks before connecting.
 
 ## TLS trust
 
-On macOS, HTTPS, WSS, and HTTPS proxy connections use libcurl's Apple SecTrust
+On macOS, HTTPS, WSS, DoH and HTTPS proxy connections use libcurl's Apple SecTrust
 integration by default. AWS-LC still handles TLS; SecTrust evaluates certificate
 trust through the operating system. The pinned curl-rust build enables this
 integration and avoids automatically selecting a CA file or directory, which
@@ -72,7 +72,7 @@ would disable libcurl's default SecTrust selection.
 
 An explicit `CurlTlsConfig::ca_cert` (`--ca-cert` in the CLI) takes precedence
 over certificate environment variables. Otherwise, `SSL_CERT_FILE` and
-`SSL_CERT_DIR` select file-based verification for both origins and HTTPS proxies.
+`SSL_CERT_DIR` select file-based verification for origins, DoH and HTTPS proxies.
 These explicit sources use the existing TLS backend's verifier, without adding
 the system trust store. Certificate-chain and hostname verification remain
 enabled by default. Other platforms retain their existing trust configuration.

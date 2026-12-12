@@ -522,6 +522,74 @@ fn fixture_certificates_work_with_explicit_ca_files() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn plaintext_http_and_ws_use_the_explicit_ca_for_doh() -> anyhow::Result<()> {
+    use curl::easy::IpResolve;
+    use moli_curl::{DnsOverHttps, HostResolveOverrides, NetworkAddressPolicy, ProxyRoute};
+
+    let fixtures = tempfile::tempdir()?;
+    let dir = fixtures.path();
+    generate_certificates(dir, "trusted");
+    generate_certificates(dir, "untrusted");
+    #[cfg(any(target_os = "macos", target_env = "ohos"))]
+    create_ca_directory(dir, "trusted");
+
+    for scheme in ["http", "ws"] {
+        for ca in ["trusted", "untrusted"] {
+            let (port, resolver) = server(dir, "trusted", false);
+            let doh = DnsOverHttps::new(
+                format!("https://fixture.test:{port}/dns-query").parse()?,
+                None,
+            )?;
+            let pins = HostResolveOverrides::parse(&[format!("fixture.test:{port}:127.0.0.1")])?;
+            let url = url::Url::parse(&format!("{scheme}://target.invalid/"))?;
+            let route = ProxyRoute::Direct.resolve_connection_with_doh(
+                &url,
+                &pins,
+                NetworkAddressPolicy::default(),
+                Some(&doh),
+            )?;
+            let tls = CurlTlsConfig {
+                ca_cert: Some(dir.join(format!("{ca}.pem"))),
+                verify: false,
+                ..Default::default()
+            };
+            let mut easy = Easy2::new(Response::default());
+            easy.url(url.as_str())?;
+            easy.proxy("")?;
+            easy.timeout(DEADLINE)?;
+            easy.ip_resolve(IpResolve::V4)?;
+            if scheme == "ws" {
+                easy.ws_connect_only(true)?;
+            }
+            // Seed CAPATH as curl-rust does for SSL_CERT_DIR, without
+            // mutating the process environment. A leaked directory would
+            // let even the untrusted file case reach the resolver.
+            #[cfg(any(target_os = "macos", target_env = "ohos"))]
+            easy.capath(dir.join("trusted"))?;
+            route
+                .dns_resolution
+                .configure(&mut easy, &url, &tls, &route.resolve_entry)?;
+
+            // The TLS fixture returns "ok", not a DNS answer. Only a
+            // verified resolver can receive the HTTP request.
+            let result = easy.perform();
+            let received = resolver.join().expect("resolver fixture panicked");
+            assert_eq!(
+                received.is_ok(),
+                ca == "trusted",
+                "{scheme}/{ca}: {received:?}"
+            );
+            assert!(
+                result.unwrap_err().is_couldnt_resolve_host(),
+                "{scheme}/{ca}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn non_ascii_ca_path_works_for_origin_and_https_proxy() {
     #[cfg(windows)]

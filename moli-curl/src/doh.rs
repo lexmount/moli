@@ -95,12 +95,9 @@ impl DnsOverHttps {
         url: &Url,
         tls: &CurlTlsConfig,
     ) -> Result<()> {
-        // libcurl copies CAINFO to its internal DoH handles. Keep resolver
-        // verification enabled for HTTP origins and insecure origin TLS too.
-        if let Some(ca) = &tls.ca_cert {
-            easy.cainfo(ca)
-                .context("failed to configure the DoH CA bundle")?;
-        }
+        // DoH inherits CAINFO and CAPATH even on a plaintext transfer.
+        // Resolver verification and client identity stay independent.
+        tls.configure_ca_sources(easy)?;
         easy.doh_url(Some(self.url.as_str()))
             .context("failed to enable DNS over HTTPS")?;
         let mode = match self.ech_for_url(url) {
