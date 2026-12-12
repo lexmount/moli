@@ -1912,17 +1912,18 @@ fn computed_style_for_unstyled_pseudos_tracks_inherited_attribute_changes() {
   const before = read();
   target.setAttribute('data-size', '300%');
   const changed = read();
+  const originatingSize = getComputedStyle(target).fontSize;
   target.parentElement.style.fontSize = '20px';
   const inherited = read();
   target.parentElement.style.removeProperty('font-size');
   target.setAttribute('data-size', '150%');
-  return [before, changed, inherited, read()].join('|');
+  return [before, changed, originatingSize, inherited, read()].join('|');
 })()"#,
         )
         .expect("computed pseudo styles should follow their originating element");
     assert_eq!(
         result,
-        "15px 15px 15px 15px|30px 30px 30px 30px|60px 60px 60px 60px|15px 15px 15px 15px"
+        "15px 15px 15px 15px|30px 30px 30px 30px|30px|60px 60px 60px 60px|15px 15px 15px 15px"
     );
 }
 
