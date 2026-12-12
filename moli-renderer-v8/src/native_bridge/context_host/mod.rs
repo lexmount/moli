@@ -1388,7 +1388,8 @@ pub(crate) struct PageScriptHost {
     top_level_navigation_history: crate::runtime::RendererNavigationHistory,
     ordinary_page_turn_navigation_handoff_active: bool,
     pub(super) next_navigation_attempt_id: u64,
-    pub(super) active_navigation_attempts: HashMap<u64, &'static str>,
+    pub(super) active_navigation_attempts:
+        HashMap<u64, super::history_queue::ActiveNavigationAttempt>,
     pub(super) navigation_lifecycle_trace: VecDeque<(u64, &'static str, &'static str)>,
     command_turn_output: Option<crate::runtime::RendererCommandTurnOutputRecorder>,
     runtime_binding_execution_context_owners:
