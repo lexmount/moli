@@ -4007,6 +4007,82 @@ fn cdp_cookie_overwrite_report_matches_the_canonical_creation_time() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn storage_get_usage_and_quota_keeps_admitted_quota_during_concurrent_override() {
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    let mut ctx = TestContext::new();
+    let origin = "https://usage.example";
+    let session = "SID-usage";
+    let mut context = BrowserContext::new_with_page_for_test("BID-usage", "TID-usage");
+    context.attach_active_session(session);
+    let default_quota = context.storage_quota_for_origin(origin);
+    context.set_storage_quota_override(origin.to_owned(), 8192.0);
+    seed_indexed_db_usage(
+        context.indexed_db_manager_for_test(),
+        &first_party_storage_key_for_origin(origin),
+    );
+
+    // Pause between backend reads. An inline read would also block the
+    // connection's timer, so the worker needs its own timeout.
+    let (pause_tx, mut pause_rx) = tokio::sync::mpsc::unbounded_channel();
+    context.after_indexed_db_usage_for_test(move || {
+        let (release, resume) = std::sync::mpsc::channel();
+        pause_tx.send(release).unwrap();
+        resume
+            .recv_timeout(TIMEOUT)
+            .expect("connection stalled during usage read");
+    });
+    ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(context));
+    let raw = json!({
+        "id": 12_921, "sessionId": session, "method": "Storage.getUsageAndQuota",
+        "params": {"origin": origin}
+    })
+    .to_string();
+    let pending = ctx
+        .with_fixture(|conn| conn.try_start_pending_command_dispatch(&raw))
+        .expect("usage should be pending");
+
+    // Poll both commands on the same task so a synchronous read cannot pass.
+    let completed = tokio::time::timeout(TIMEOUT, async {
+        let mut usage = Box::pin(pending.wait());
+        let release = tokio::select! {
+            _ = &mut usage => panic!("usage completed before the scan paused"),
+            release = pause_rx.recv() => release.expect("usage scan should start"),
+        };
+        ctx.process_async(json!({
+            "id": 12_922, "sessionId": session, "method": "Storage.overrideQuotaForOrigin",
+            "params": {"origin": origin}
+        }))
+        .await;
+        ctx.expect_result(12_922, json!({}), Some(session));
+        assert!(ctx.sent.is_empty());
+        ctx.with_fixture(|conn| {
+            let context = conn.browser_context.as_ref().unwrap();
+            assert_eq!(context.storage_quota_for_origin(origin), default_quota);
+        });
+        assert!(futures_util::poll!(&mut usage).is_pending());
+        release
+            .send(())
+            .expect("usage read should still be waiting");
+        usage.await
+    })
+    .await
+    .expect("usage and override should both complete");
+
+    let (messages, _) = ctx.with_fixture(|conn| {
+        conn.complete_command_dispatch_with_context(completed, &mut Default::default())
+            .into_parts()
+    });
+    assert_eq!(messages.len(), 1);
+    let response = &messages[0];
+    assert_eq!(response["id"], 12_921);
+    assert_eq!(response["sessionId"], session);
+    let result = &response["result"];
+    assert!(usage_breakdown_value(result, "indexeddb") > 0);
+    assert_eq!(json_number_as_u64(&result["quota"]), 8192);
+    assert_eq!(result["overrideActive"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn storage_get_usage_and_quota_releases_connection_and_surfaces_read_failure() {
     let mut ctx = TestContext::new();
     let context = BrowserContext::new_with_page_for_test("BID-usage-failure", "TID-usage-failure");

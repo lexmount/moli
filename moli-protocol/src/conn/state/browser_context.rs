@@ -115,6 +115,8 @@ pub(crate) struct BrowserContextStoragePartitionHandles {
     web_storage_store: SharedWebStorageStore,
     indexed_db_manager: SharedIndexedDbManager,
     storage_bucket_store: SharedStorageBucketStore,
+    #[cfg(test)]
+    after_indexed_db_usage: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     // Keep an owned partition alive for as long as a context uses these stores.
     owner: std::sync::Arc<StoragePartitionState>,
 }
@@ -226,6 +228,10 @@ impl BrowserContextStoragePartitionHandles {
             &self.indexed_db_manager,
             &storage_key,
         )?;
+        #[cfg(test)]
+        if let Some(after_read) = &self.after_indexed_db_usage {
+            after_read();
+        }
         let store = &self.storage_bucket_store;
         let (bucket_identities, cache_storage_usage) = store
             .usage_for_origin(&storage_key)
@@ -285,6 +291,8 @@ impl BrowserContextStoragePartitionHandles {
             web_storage_store: shared.web_storage_store(),
             indexed_db_manager: shared.indexed_db_manager(),
             storage_bucket_store: shared.storage_bucket_store(),
+            #[cfg(test)]
+            after_indexed_db_usage: None,
             owner: storage_partition.clone(),
         }
     }
@@ -1445,6 +1453,14 @@ impl BrowserContext {
     #[cfg(test)]
     pub(crate) fn storage_bucket_store_for_test(&self) -> &SharedStorageBucketStore {
         self.storage_partition.storage_bucket_store()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn after_indexed_db_usage_for_test(
+        &mut self,
+        hook: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.storage_partition.handles.after_indexed_db_usage = Some(std::sync::Arc::new(hook));
     }
 
     #[cfg(test)]
