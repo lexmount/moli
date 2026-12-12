@@ -31,6 +31,7 @@ mod abort_signal_route;
 #[cfg(feature = "ace-protocol")]
 pub mod ace_page_task;
 mod app_manifest;
+mod array_buffer_allocator;
 mod blob;
 mod broadcast_channel_runtime;
 mod callback_invocation;
