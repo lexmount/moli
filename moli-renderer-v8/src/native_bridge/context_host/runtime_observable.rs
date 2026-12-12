@@ -552,7 +552,7 @@ impl PageScriptHost {
         self.web_storage_areas.remove(&owner);
         self.retire_font_face_loads_for_execution_context_owner(owner);
         self.retire_media_query_owner(owner);
-        self.retire_realtime_animation_frame_owner(owner);
+        self.retire_animation_frame_owner(owner);
         self.retire_event_callbacks_for_execution_context(owner);
         self.close_watcher_managers.remove(&owner);
         self.user_activations.remove(&owner);
@@ -587,7 +587,7 @@ impl PageScriptHost {
         self.retire_service_worker_realm(context_token);
         self.retire_font_face_loads_for_context_token(context_token);
         self.retire_media_query_realm(context_token);
-        self.retire_realtime_animation_frame_realm(context_token);
+        self.retire_animation_frame_realm(context_token);
         crate::observer_runtime::retire_context_token(self, context_token);
         let retired_indexed_db_connections = self.retire_indexed_db_context(context_token);
         let owners = self
@@ -600,7 +600,7 @@ impl PageScriptHost {
         let retired_count = owners.len();
         for owner in owners {
             self.web_storage_areas.remove(&owner);
-            self.retire_realtime_animation_frame_owner(owner);
+            self.retire_animation_frame_owner(owner);
             crate::observer_runtime::retire_realtime_resize_observer_controller(self, owner);
             self.close_watcher_managers.remove(&owner);
             self.user_activations.remove(&owner);
@@ -643,7 +643,7 @@ impl PageScriptHost {
         self.retire_service_worker_realm(context_token);
         self.retire_font_face_loads_for_context_token(context_token);
         self.retire_media_query_realm(context_token);
-        self.retire_realtime_animation_frame_realm(context_token);
+        self.retire_animation_frame_realm(context_token);
         self.retire_close_watcher_realm(context_token);
         crate::observer_runtime::retire_context_token(self, context_token);
         self.retire_indexed_db_context(context_token);

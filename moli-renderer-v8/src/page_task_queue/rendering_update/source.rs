@@ -11,7 +11,6 @@ use super::{
     RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget,
 };
 use crate::{
-    native_bridge::WindowDocumentTaskTarget,
     page_task_queue::{
         RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageTaskReadySignal,
         window_document_task_source::RendererPageWindowDocumentTaskRouteClosed,
@@ -107,7 +106,7 @@ impl RendererPageRenderingUpdateSender {
 
     pub(crate) fn schedule_frame(
         &self,
-        target: WindowDocumentTaskTarget,
+        target: RenderingUpdateTarget,
         id: RendererPageRenderingUpdateTaskId,
         deadline: Instant,
     ) -> Result<(), RendererPageWindowDocumentTaskRouteClosed> {
@@ -121,7 +120,7 @@ impl RendererPageRenderingUpdateSender {
             .send_and_signal_if_newly_ready(RenderingAdmission::Scheduled(
                 ReadyPageTask::scheduled_at(
                     self.task(
-                        RenderingUpdateTarget::Generation(target),
+                        target,
                         id,
                         RendererPageRenderingUpdateTaskKind::FrameLifecycle,
                     ),
@@ -307,20 +306,13 @@ fn frame_deadline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        PageId,
-        frame_owner_model::{
-            DocumentId, FrameDocumentTaskOwner, FrameSchedulerLaneId, LocalWindowId,
-        },
-        native_bridge::{OwnerDispatchScope, WindowDocumentOwner},
-        runtime::RendererPageToken,
-    };
+    use crate::{PageId, runtime::RendererPageToken};
     use std::time::Duration;
 
     fn fixture() -> (
         RendererPageRenderingUpdateSource,
         RendererPageRenderingUpdateSender,
-        WindowDocumentTaskTarget,
+        RenderingUpdateTarget,
     ) {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let page = PageId::new_for_testing(73);
@@ -332,14 +324,7 @@ mod tests {
             source.route(),
             RendererDocumentToken::new_for_testing(page, 1),
         );
-        let target = WindowDocumentTaskTarget::new(
-            WindowDocumentOwner::Frame(FrameDocumentTaskOwner::new(
-                FrameSchedulerLaneId(3),
-                LocalWindowId(4),
-                DocumentId(5),
-            )),
-            OwnerDispatchScope::Top,
-        );
+        let target = RenderingUpdateTarget::document_for_test(5);
         (source, sender, target)
     }
 
@@ -354,7 +339,7 @@ mod tests {
                 .send(
                     RenderingUpdateTarget::document_for_test(5),
                     RendererPageRenderingUpdateTaskId::from_raw(id),
-                    RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
+                    RendererPageRenderingUpdateTaskKind::EnvironmentChange,
                 )
                 .unwrap();
         }
@@ -365,7 +350,7 @@ mod tests {
             );
         }
         let frame = sender.task(
-            RenderingUpdateTarget::Generation(target),
+            target,
             frame_id,
             RendererPageRenderingUpdateTaskKind::FrameLifecycle,
         );
@@ -390,7 +375,7 @@ mod tests {
         let replacement = RendererPageRenderingUpdateTask::new(
             RendererPageRenderingUpdateOwner::new(
                 RendererDocumentToken::new_for_testing(PageId::new_for_testing(73), 2),
-                RenderingUpdateTarget::Generation(target),
+                target,
             ),
             frame_id,
             RendererPageRenderingUpdateTaskKind::FrameLifecycle,

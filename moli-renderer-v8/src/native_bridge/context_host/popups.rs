@@ -2139,9 +2139,7 @@ impl PageScriptHost {
     ) {
         #[cfg(feature = "devtools")]
         self.retire_wheel_scroll_targets(super::WindowDocumentOwner::LightweightPopup(owner));
-        self.retire_realtime_rendering_document(super::WindowDocumentOwner::LightweightPopup(
-            owner,
-        ));
+        self.retire_rendering_document(super::WindowDocumentOwner::LightweightPopup(owner));
         let _ = self
             .retire_document_resource_loader(super::WindowDocumentOwner::LightweightPopup(owner));
         self.finish_service_worker_clients_open_window_popup_with_null_for_owner(owner);

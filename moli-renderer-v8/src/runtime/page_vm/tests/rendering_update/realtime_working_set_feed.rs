@@ -26,7 +26,7 @@ fn main_metrics(page: &PageVm) -> NativeLayoutWorkingSetMetrics {
 
 fn evict_work(page: &PageVm) {
     let builds = page.vm().layout_pass_observability_for_test().1;
-    let opportunity = page.current_realtime_rendering_opportunity();
+    let opportunity = page.current_rendering_opportunity();
     let deadline = page.next_rendering_opportunity_deadline_for_test();
     {
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
@@ -37,7 +37,7 @@ fn evict_work(page: &PageVm) {
         assert_eq!(host.realtime_layout_input_snapshot_for_test(), inputs);
     }
     assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
-    assert_eq!(page.current_realtime_rendering_opportunity(), opportunity);
+    assert_eq!(page.current_rendering_opportunity(), opportunity);
     assert_eq!(
         page.next_rendering_opportunity_deadline_for_test(),
         deadline
@@ -137,7 +137,7 @@ async fn drain_scroll_events(page: &mut PageVm, loader: &crate::network::Resourc
         };
         assert_eq!(
             task.rendering_update_owner_and_kind().unwrap().1,
-            RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
+            RendererPageRenderingUpdateTaskKind::FrameLifecycle,
         );
         page.run_claimed_selected_page_task_for_test(task, loader)
             .await
@@ -147,7 +147,7 @@ async fn drain_scroll_events(page: &mut PageVm, loader: &crate::network::Resourc
 }
 
 fn checkpoint(page: &mut PageVm) -> serde_json::Value {
-    assert!(page.current_realtime_rendering_opportunity().is_none());
+    assert!(page.current_rendering_opportunity().is_none());
     assert!(
         page.next_rendering_opportunity_deadline_for_test()
             .is_none()

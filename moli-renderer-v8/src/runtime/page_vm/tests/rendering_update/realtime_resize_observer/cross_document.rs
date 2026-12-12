@@ -13,7 +13,7 @@ async fn run_initial_child_viewport_environment_opportunity(
     {
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
         let host = host.borrow();
-        assert!(host.has_realtime_environment_notifications());
+        assert!(host.has_environment_notifications());
         assert!(!crate::observer_runtime::has_pending_realtime_resize_observers(&host, None,));
     }
     let builds = page.vm().layout_pass_observability_for_test().1;
@@ -22,7 +22,7 @@ async fn run_initial_child_viewport_environment_opportunity(
     {
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
         let host = host.borrow();
-        assert!(!host.has_realtime_environment_notifications());
+        assert!(!host.has_environment_notifications());
         assert!(!crate::observer_runtime::has_pending_realtime_resize_observers(&host, None,));
     }
     assert!(

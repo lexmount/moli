@@ -236,7 +236,6 @@ impl ScriptVm {
             }
             let changed =
                 host.emulated_media().os_text_scale_percent != overrides.os_text_scale_percent;
-            host.queue_environment_change();
             host.set_emulated_media(overrides);
             changed
         };
@@ -300,11 +299,9 @@ impl ScriptVm {
     ) -> Result<()> {
         {
             let mut host = self._context_host.borrow_mut();
-            if host.configured_viewport_surface() == viewport_surface {
+            if !host.set_viewport_surface(viewport_surface) {
                 return Ok(());
             }
-            host.queue_viewport_change(viewport_surface);
-            host.set_viewport_surface(viewport_surface);
         }
         self.sync_document_fonts_for_environment(false);
         Ok(())
@@ -318,7 +315,7 @@ impl ScriptVm {
     ) {
         self._context_host
             .borrow_mut()
-            .set_viewport_surface(viewport_surface);
+            .install_viewport_surface(viewport_surface);
     }
 
     pub(crate) fn set_document_activity(

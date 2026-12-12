@@ -180,15 +180,16 @@ impl PageScriptHost {
         if self.layout_policy == policy && policy.is_realtime() {
             return;
         }
-        // Production configuration is sealed before Page creation. Internal
-        // test/initialization setters must not discard a live frame ticket and
-        // then reuse its local id on re-entry to the same Document.
+        // The scheduler and its ticket survive configuration. Leaving
+        // Realtime still requires its layout and font consumers to be idle.
         assert!(
-            self.realtime_layout_state
-                .as_ref()
-                .is_none_or(|state| state.frame.borrow().is_idle()
-                    && state.animation_frames.borrow().is_empty()
-                    && state.font_readiness.borrow().is_idle()),
+            self.realtime_layout_state.as_ref().is_none_or(|state| self
+                .rendering
+                .frame
+                .borrow()
+                .is_idle()
+                && self.rendering.animation_frames.borrow().is_empty()
+                && state.font_readiness.borrow().is_idle()),
             "layout policy can change only at an idle realtime boundary"
         );
         if !policy.uses_real_layout() {
@@ -1355,10 +1356,11 @@ impl PageScriptHost {
             self.dom_host().track_layout_changes(None);
             state.reset();
         }
-        self.prune_realtime_animation_frames();
+        self.reset_rendering_for_document();
+        self.prune_animation_frames();
         self.prune_media_queries();
-        self.prune_realtime_environment();
-        self.prune_realtime_rendering_events();
+        self.prune_rendering_environment();
+        self.prune_rendering_events();
         if self.layout_policy().is_realtime() {
             crate::observer_runtime::prune_realtime_resize_observers(self);
         }

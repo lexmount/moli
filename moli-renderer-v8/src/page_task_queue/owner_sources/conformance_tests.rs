@@ -1085,7 +1085,7 @@ impl RenderingUpdateLane {
             .send(
                 crate::page_task_queue::RenderingUpdateTarget::document_for_test(sequence + 1_600),
                 RendererPageRenderingUpdateTaskId::from_raw(sequence),
-                RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
+                RendererPageRenderingUpdateTaskKind::EnvironmentChange,
             )
             .is_ok()
     }
@@ -2523,7 +2523,7 @@ fn unified_ready_descriptors_expose_one_fifo_head_per_typed_source() {
         .send(
             crate::page_task_queue::RenderingUpdateTarget::document_for_test(93),
             RendererPageRenderingUpdateTaskId::from_raw(18),
-            RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
+            RendererPageRenderingUpdateTaskKind::EnvironmentChange,
         )
         .expect("rendering-update task should enter the unified source set");
     routes

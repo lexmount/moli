@@ -687,7 +687,7 @@ async fn window_timer_uses_webidl_callback_function_semantics() {
 
 #[tokio::test]
 async fn request_animation_frame_callbacks_share_one_timestamp_per_batch() {
-    let mut vm = new_storage_test_vm("https://example.com/");
+    let mut vm = new_storage_page_task_executor_test_vm("https://example.com/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     vm.eval(
         r#"
@@ -707,9 +707,13 @@ async fn request_animation_frame_callbacks_share_one_timestamp_per_batch() {
     )
     .expect("animation frame setup");
 
-    vm.advance_timers_until_deadline_for_test(&loader)
-        .await
-        .expect("animation frame callbacks");
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    assert_eq!(
+        vm.eval("String(__animationFrameTimestamps.length)")
+            .unwrap(),
+        "2"
+    );
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
 
     assert_eq!(
         vm.eval(
@@ -736,7 +740,7 @@ async fn request_animation_frame_callbacks_share_one_timestamp_per_batch() {
 
 #[tokio::test]
 async fn request_animation_frame_reports_exceptions_to_the_callback_realm() {
-    let mut vm = new_storage_test_vm("https://example.com/");
+    let mut vm = new_storage_page_task_executor_test_vm("https://example.com/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     vm.eval(
         r#"
@@ -758,9 +762,7 @@ async fn request_animation_frame_reports_exceptions_to_the_callback_realm() {
     )
     .expect("cross-realm animation frame setup");
 
-    vm.advance_timers_until_deadline_for_test(&loader)
-        .await
-        .expect("cross-realm animation frame callback");
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
 
     assert_eq!(
         vm.eval("JSON.stringify(globalThis.__animationFrameErrorWindows)")
@@ -771,19 +773,25 @@ async fn request_animation_frame_reports_exceptions_to_the_callback_realm() {
 
 #[tokio::test]
 async fn request_animation_frame_uses_webidl_callback_function_semantics() {
-    let mut vm = new_storage_test_vm("https://animation-frame-webidl-callback.test/");
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://animation-frame-webidl-callback.test/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     vm.eval(
         r#"
         const frame = document.createElement("iframe");
         (document.body || document.documentElement || document).appendChild(frame);
         globalThis.__animationFrameCallbackFrame = frame;
+        void frame.contentWindow;
         "#,
     )
     .expect("animation frame callback-realm setup");
-    materialize_single_child_default_realm_for_test(
-        &mut vm,
-        "animation frame callback-realm setup",
+    assert!(
+        vm.run_one_child_frame_task_executor_turn(
+            ChildFrameSemanticTurnKind::RealmMaterialization,
+            &loader,
+        )
+        .await
+        .unwrap()
     );
 
     vm.eval(
@@ -822,9 +830,7 @@ async fn request_animation_frame_uses_webidl_callback_function_semantics() {
     )
     .expect("animation frame Web IDL callback should schedule");
 
-    vm.advance_timers_until_deadline_for_test(&loader)
-        .await
-        .expect("animation frame Web IDL callback should drain");
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
     assert_eq!(
         vm.eval("JSON.stringify(__animationFrameCallbackFacts)")
             .expect("animation frame Web IDL callback facts"),
@@ -834,20 +840,26 @@ async fn request_animation_frame_uses_webidl_callback_function_semantics() {
 
 #[tokio::test]
 async fn request_animation_frame_retires_with_its_callback_realm() {
-    let mut vm = new_storage_test_vm("https://animation-frame-callback-retirement.test/");
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://animation-frame-callback-retirement.test/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     vm.eval(
         r#"
         const frame = document.createElement("iframe");
         (document.body || document.documentElement || document).appendChild(frame);
         globalThis.__retiredAnimationFrameCallbackFrame = frame;
+        void frame.contentWindow;
         globalThis.__retiredAnimationFrameCallbackRan = false;
         "#,
     )
     .expect("animation frame callback retirement setup");
-    materialize_single_child_default_realm_for_test(
-        &mut vm,
-        "animation frame callback retirement setup",
+    assert!(
+        vm.run_one_child_frame_task_executor_turn(
+            ChildFrameSemanticTurnKind::RealmMaterialization,
+            &loader,
+        )
+        .await
+        .unwrap()
     );
 
     vm.eval(
@@ -864,9 +876,7 @@ async fn request_animation_frame_retires_with_its_callback_realm() {
     )
     .expect("retired animation frame callback should schedule");
 
-    vm.advance_timers_until_deadline_for_test(&loader)
-        .await
-        .expect("retired animation frame callback should leave the timer source quiescent");
+    assert!(!vm.run_animation_frame_for_test(&loader).await.unwrap());
     assert_eq!(
         vm.eval("String(__retiredAnimationFrameCallbackRan)")
             .expect("retired animation frame callback result"),

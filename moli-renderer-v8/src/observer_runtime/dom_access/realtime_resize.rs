@@ -36,7 +36,7 @@ pub(crate) fn activate_realtime_resize_observer<'s>(
     observer: v8::Local<'s, v8::Object>,
 ) {
     if registry(host).activate_realtime_resize_observer(scope, host, id, observer) {
-        host.refresh_realtime_rendering_opportunity();
+        host.refresh_rendering_opportunity();
     }
 }
 
@@ -45,7 +45,7 @@ pub(crate) fn deactivate_realtime_resize_observer(
     id: CallbackRegistrationId,
 ) {
     registry(host).deactivate_realtime_resize_observer(id);
-    host.refresh_realtime_rendering_opportunity();
+    host.refresh_rendering_opportunity();
 }
 
 pub(crate) fn request_realtime_resize_observer_checks(host: &PageScriptHost) {
@@ -57,7 +57,7 @@ pub(crate) fn request_realtime_resize_observer_document(
     target: WindowDocumentTaskTarget,
 ) {
     registry(host).request_realtime_resize_observer_document(target);
-    host.refresh_realtime_rendering_opportunity();
+    host.refresh_rendering_opportunity();
 }
 
 pub(crate) fn has_pending_realtime_resize_observers(

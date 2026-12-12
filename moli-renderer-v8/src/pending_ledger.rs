@@ -72,13 +72,6 @@ impl<I: Key, K: Copy + Eq, P, T: Copy + Eq> PendingLedger<I, K, P, T> {
         self.pending.iter().flat_map(DenseSlotMap::iter)
     }
 
-    pub(crate) fn payload_mut(&mut self, key: I) -> Option<&mut P> {
-        self.pending
-            .as_mut()?
-            .get_mut(key)
-            .map(|pending| &mut pending.payload)
-    }
-
     pub(crate) fn targets(&self) -> impl Iterator<Item = T> + '_ {
         self.iter().map(PendingEntry::target)
     }

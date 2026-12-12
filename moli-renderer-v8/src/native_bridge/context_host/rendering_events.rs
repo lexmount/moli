@@ -1,8 +1,30 @@
 use super::{PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::{DomHandle, EventTargetHandle},
-    page_task_queue::{RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget},
+    page_task_queue::RenderingUpdateTarget,
 };
+
+/// Phase order is independent of task admission and layout policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RenderingEventPhase {
+    Autofocus,
+    Scroll,
+    Animation,
+    Fullscreen,
+}
+
+impl RenderingEventPhase {
+    fn target(
+        self,
+        host: &PageScriptHost,
+        target: WindowDocumentTaskTarget,
+    ) -> Option<RenderingUpdateTarget> {
+        match self {
+            Self::Scroll | Self::Fullscreen => host.rendering_document_target(target),
+            Self::Autofocus | Self::Animation => Some(RenderingUpdateTarget::Generation(target)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum RenderingEvent {
@@ -14,19 +36,17 @@ pub(super) enum RenderingEvent {
 }
 
 impl RenderingEvent {
-    pub(super) fn kind(self) -> RendererPageRenderingUpdateTaskKind {
-        use RendererPageRenderingUpdateTaskKind as Kind;
+    fn phase(self) -> RenderingEventPhase {
         match self {
-            Self::DocumentScroll { .. } | Self::ElementScroll { .. } => Kind::DocumentScrollEvents,
-            Self::PostParseAutofocus => Kind::PostParseAutofocus,
-            Self::AnimationStartScan(_) => Kind::AnimationStartScan,
-            Self::FullscreenError(_) => Kind::FullscreenEvents,
+            Self::DocumentScroll { .. } | Self::ElementScroll { .. } => RenderingEventPhase::Scroll,
+            Self::PostParseAutofocus => RenderingEventPhase::Autofocus,
+            Self::AnimationStartScan(_) => RenderingEventPhase::Animation,
+            Self::FullscreenError(_) => RenderingEventPhase::Fullscreen,
         }
     }
 }
 
-/// Ordered, deduplicated events. A frame stores all pending phases here.
-/// An immediate rendering task owns just its batch until dispatch.
+/// Ordered, deduplicated entries. Each phase freezes its own batch on entry.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct RenderingEvents {
     pending: Vec<PreparedRenderingEvent>,
@@ -43,8 +63,7 @@ impl PreparedRenderingEvent {
     fn resolve(&self, host: &PageScriptHost) -> Option<WindowDocumentTaskTarget> {
         let current = host
             .current_window_document_task_target_for_dispatch_scope(self.target.dispatch_scope())?;
-        (host.rendering_update_target(current, self.payload.kind())? == self.target)
-            .then_some(current)
+        (self.payload.phase().target(host, current)? == self.target).then_some(current)
     }
 }
 
@@ -53,11 +72,6 @@ impl RenderingEvents {
         if !self.pending.contains(&event) {
             self.pending.push(event);
         }
-    }
-
-    pub(super) fn shares_task_with(&self, event: RenderingEvent) -> bool {
-        !matches!(event, RenderingEvent::AnimationStartScan(_))
-            || self.pending.iter().any(|entry| entry.payload == event)
     }
 
     pub(super) fn extend(&mut self, target: RenderingUpdateTarget, payloads: &[RenderingEvent]) {
@@ -79,11 +93,11 @@ impl RenderingEvents {
     fn take(
         &mut self,
         target: RenderingUpdateTarget,
-        kind: RendererPageRenderingUpdateTaskKind,
+        phase: RenderingEventPhase,
     ) -> Vec<PreparedRenderingEvent> {
         self.pending
             .extract_if(.., |event| {
-                event.target == target && event.payload.kind() == kind
+                event.target == target && event.payload.phase() == phase
             })
             .collect()
     }
@@ -105,83 +119,59 @@ impl RenderingEvents {
 }
 
 impl PageScriptHost {
-    pub(super) fn queue_realtime_events(
+    pub(super) fn queue_rendering_events(
         &self,
-        target: RenderingUpdateTarget,
+        target: WindowDocumentTaskTarget,
         payloads: &[RenderingEvent],
     ) -> bool {
-        let Some(state) = &self.realtime_layout_state else {
+        let Some(first) = payloads.first() else {
             return false;
         };
+        let phase = first.phase();
+        debug_assert!(payloads.iter().all(|event| event.phase() == phase));
+        let Some(target) = phase.target(self, target) else {
+            return false;
+        };
+        let state = &self.rendering;
         if !self.page_rendering_update_sender().is_open() {
             state.rendering_events.borrow_mut().clear();
             return false;
         }
         state.rendering_events.borrow_mut().extend(target, payloads);
-        // The events are semantic demand. Only FrameLifecycle owns a Page
-        // source entry, so the old immediate FIFO cannot deliver them twice.
-        self.refresh_realtime_rendering_opportunity();
+        self.refresh_rendering_opportunity();
         true
     }
 
-    pub(crate) fn has_realtime_rendering_events(&self) -> bool {
-        self.realtime_layout_state.as_ref().is_some_and(|state| {
-            state
-                .rendering_events
-                .borrow()
-                .pending
-                .iter()
-                .any(|event| event.resolve(self).is_some())
-        })
+    pub(crate) fn has_rendering_events(&self) -> bool {
+        self.rendering
+            .rendering_events
+            .borrow()
+            .pending
+            .iter()
+            .any(|event| event.resolve(self).is_some())
     }
 
-    pub(crate) fn take_realtime_rendering_events(
+    pub(crate) fn take_rendering_events(
         &self,
         target: WindowDocumentTaskTarget,
-        kind: RendererPageRenderingUpdateTaskKind,
+        phase: RenderingEventPhase,
     ) -> Vec<PreparedRenderingEvent> {
-        let Some(state) = &self.realtime_layout_state else {
-            return Vec::new();
-        };
-        let Some(target) = self.rendering_update_target(target, kind) else {
+        let state = &self.rendering;
+        let Some(target) = phase.target(self, target) else {
             return Vec::new();
         };
         // Like Blink's ScriptedAnimationController::DispatchEvents, remove
         // the entire filtered batch before any callback can enqueue more.
-        state.rendering_events.borrow_mut().take(target, kind)
+        state.rendering_events.borrow_mut().take(target, phase)
     }
 
-    pub(crate) fn restore_realtime_rendering_events(
-        &self,
-        mut uncalled: Vec<PreparedRenderingEvent>,
-    ) {
-        let Some(state) = &self.realtime_layout_state else {
-            return;
-        };
+    pub(crate) fn restore_rendering_events(&self, mut uncalled: Vec<PreparedRenderingEvent>) {
+        let state = &self.rendering;
         if !self.page_rendering_update_sender().is_open() {
             return;
         }
         uncalled.retain(|event| event.resolve(self).is_some());
         state.rendering_events.borrow_mut().restore(uncalled);
-    }
-
-    pub(super) fn dispatch_rendering_events(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        events: RenderingEvents,
-    ) -> bool {
-        let mut dispatched = false;
-        for event in events.pending {
-            if crate::v8_execution_watchdog::V8ExecutionWatchdog::callback_dispatch_has_timed_out(
-                scope,
-            ) || scope.is_execution_terminating()
-            {
-                break;
-            }
-            dispatched |= self.dispatch_rendering_event(scope, host_ptr, event);
-        }
-        dispatched
     }
 
     pub(crate) fn dispatch_rendering_event(
@@ -276,10 +266,8 @@ impl PageScriptHost {
         dispatched
     }
 
-    pub(super) fn prune_realtime_rendering_events(&self) {
-        let Some(state) = &self.realtime_layout_state else {
-            return;
-        };
+    pub(super) fn prune_rendering_events(&self) {
+        let state = &self.rendering;
         state
             .rendering_events
             .borrow_mut()
@@ -293,10 +281,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn realtime_rendering_restores_uncalled_events_ahead_of_reentrant_work() {
+    fn rendering_restores_uncalled_events_ahead_of_reentrant_work() {
         let document = RenderingUpdateTarget::document_for_test(3);
         let other_document = RenderingUpdateTarget::document_for_test(4);
-        let kind = RendererPageRenderingUpdateTaskKind::DocumentScrollEvents;
+        let phase = RenderingEventPhase::Scroll;
         let event = |target, payload| PreparedRenderingEvent { target, payload };
         let first = RenderingEvent::DocumentScroll { end: false };
         let uncalled = RenderingEvent::DocumentScroll { end: true };
@@ -314,7 +302,7 @@ mod tests {
         events.queue(event(document, uncalled));
         events.queue(event(document, next_uncalled));
 
-        let batch = events.take(document, kind);
+        let batch = events.take(document, phase);
         let payloads = |entries: &[PreparedRenderingEvent]| {
             entries
                 .iter()
@@ -327,9 +315,9 @@ mod tests {
         events.restore(batch.into_iter().skip(1).collect());
 
         assert_eq!(
-            payloads(&events.take(document, kind)),
+            payloads(&events.take(document, phase)),
             [uncalled, next_uncalled, reentrant]
         );
-        assert_eq!(payloads(&events.take(other_document, kind)), [first]);
+        assert_eq!(payloads(&events.take(other_document, phase)), [first]);
     }
 }

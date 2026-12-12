@@ -48,8 +48,7 @@ pub(super) fn request<'s>(
     let Some(receiver) = receiver else {
         return;
     };
-    match unsafe { &*host_ptr }.register_realtime_animation_frame(scope, receiver, parsed.callback)
-    {
+    match unsafe { &*host_ptr }.register_animation_frame(scope, receiver, parsed.callback) {
         Ok(handle) => rv.set_uint32(handle),
         Err(message) => crate::util::throw_range_error(scope, message),
     }
@@ -71,6 +70,6 @@ pub(super) fn cancel<'s>(
         return;
     };
     if let Some(receiver) = receiver {
-        unsafe { &*host_ptr }.cancel_realtime_animation_frame(receiver, parsed.handle);
+        unsafe { &*host_ptr }.cancel_animation_frame(receiver, parsed.handle);
     }
 }

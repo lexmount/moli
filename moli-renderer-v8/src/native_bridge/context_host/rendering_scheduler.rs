@@ -1,12 +1,26 @@
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use moli_layout::LayoutFlushReason;
 
+use super::animation_frames::AnimationFrames;
+use super::rendering_environment::RenderingEnvironment;
+use super::rendering_events::RenderingEvents;
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::page_task_queue::RendererPageRenderingUpdateTaskId;
 use crate::{document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner};
 
-fn realtime_frame_interval(max_fps: u32) -> Option<Duration> {
+/// One Page opportunity drives the Web-facing phases in every layout mode.
+/// Only Realtime requests frames for layout and runs the presentation tail.
+#[derive(Default)]
+pub(super) struct RenderingScheduler {
+    pub(super) frame: RefCell<FrameState>,
+    pub(super) animation_frames: RefCell<AnimationFrames>,
+    pub(super) environment: RefCell<RenderingEnvironment>,
+    pub(super) rendering_events: RefCell<RenderingEvents>,
+}
+
+fn frame_interval(max_fps: u32) -> Option<Duration> {
     let fps = std::num::NonZeroU32::new(max_fps)?;
     Some(Duration::from_nanos(
         1_000_000_000u64.div_ceil(u64::from(fps.get())),
@@ -34,14 +48,14 @@ fn next_frame_deadline(
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ScheduledRealtimeFrame {
+struct ScheduledFrame {
     id: RendererPageRenderingUpdateTaskId,
     target: WindowDocumentTaskTarget,
     deadline: Instant,
     sample_all_intersections: bool,
 }
 
-struct RunningRealtimeFrame {
+struct RunningFrame {
     ticket: (RendererPageRenderingUpdateTaskId, WindowDocumentTaskTarget),
     // The root is first. Only an explicit document.open transaction may move
     // these exact targets: it preserves the Web Document and Window, while
@@ -55,8 +69,8 @@ struct RunningRealtimeFrame {
 enum FramePhase {
     #[default]
     Idle,
-    Scheduled(ScheduledRealtimeFrame),
-    Running(RunningRealtimeFrame),
+    Scheduled(ScheduledFrame),
+    Running(RunningFrame),
 }
 
 #[cfg(feature = "molio")]
@@ -92,10 +106,10 @@ impl Drop for ViewportDisplayClock {
 }
 
 #[derive(Default)]
-pub(super) struct RealtimeFrameState {
+pub(super) struct FrameState {
     next_id: u64,
     phase: FramePhase,
-    // Realtime-only metadata for an active burst. Idle/canceled/retired work
+    // Pacing for an active burst. Idle/canceled/retired work
     // drops the cadence without creating a persistent wake-up source.
     last_deadline: Option<Instant>,
     last_opportunity: Option<Instant>,
@@ -110,7 +124,7 @@ pub(super) struct RealtimeFrameState {
     completed_for_test: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
-impl RealtimeFrameState {
+impl FrameState {
     fn sampled_now(&self) -> Instant {
         #[cfg(test)]
         if let Some(now) = self.now_for_test {
@@ -138,7 +152,7 @@ impl RealtimeFrameState {
         let max_fps = self
             .max_fps
             .unwrap_or(moli_page_types::DEFAULT_REALTIME_MAX_FPS);
-        let interval = realtime_frame_interval(max_fps);
+        let interval = frame_interval(max_fps);
         if self.video_frame_requested && self.last_deadline.is_none() {
             // The media clock already paces decoded frames. At the start of
             // a burst, wait only for the remaining frame-rate budget.
@@ -154,14 +168,14 @@ impl RealtimeFrameState {
         matches!(self.phase, FramePhase::Idle)
     }
 
-    fn scheduled(&self) -> Option<ScheduledRealtimeFrame> {
+    fn scheduled(&self) -> Option<ScheduledFrame> {
         match self.phase {
             FramePhase::Scheduled(frame) => Some(frame),
             _ => None,
         }
     }
 
-    fn running(&self) -> Option<&RunningRealtimeFrame> {
+    fn running(&self) -> Option<&RunningFrame> {
         match &self.phase {
             FramePhase::Running(frame) => Some(frame),
             _ => None,
@@ -191,12 +205,12 @@ impl RealtimeFrameState {
         self.video_frame_requested = false;
     }
 
-    pub(super) fn retire_document(&mut self) {
+    fn reset_document(&mut self, keep_ticket: bool) {
         // Do not reuse ids across document.open(), or a stale claimed task
         // could retire the replacement's payload during discard.
         // The running body can outlive its Document through author callbacks.
         // Only that body's settlement may release the non-reentrancy guard.
-        if matches!(self.phase, FramePhase::Scheduled(_)) {
+        if !keep_ticket && matches!(self.phase, FramePhase::Scheduled(_)) {
             self.phase = FramePhase::Idle;
         }
         self.clear_cadence();
@@ -219,27 +233,20 @@ impl PageScriptHost {
         let retired = WindowDocumentOwner::Frame(retired);
         let current = WindowDocumentOwner::Frame(current);
         // Callback residence can follow document.open().
-        let pending_media = self.media_queries.borrow_mut().rebind(retired, current);
-        let Some(state) = &self.realtime_layout_state else {
-            // The old exact-owner environment task cannot carry sampling work
-            // into its successor. Re-admit it through the existing driver.
-            if pending_media {
-                self.queue_environment_change();
-            }
-            return;
-        };
+        self.media_queries.borrow_mut().rebind(retired, current);
+        let state = &self.rendering;
         state.environment.borrow_mut().rebind(retired, current);
         self.rebind_realtime_font_readiness(retired, current);
-        self.rebind_realtime_animation_frame_document(retired, current);
+        self.rebind_animation_frame_document(retired, current);
         crate::observer_runtime::rebind_realtime_resize_observer_document(self, retired, current);
         {
             let mut frame = state.frame.borrow_mut();
-            // Unstarted tasks still need a new exact-owner ticket. A running
-            // body keeps its original ticket and non-reentrancy guard, but
-            // follows the explicitly preserved Document in later phases.
+            // A frame ticket belongs to the Web Document. Individual phase
+            // entries still validate their own Document or generation.
             match &mut frame.phase {
                 FramePhase::Scheduled(scheduled) if scheduled.target.owner() == retired => {
-                    frame.phase = FramePhase::Idle;
+                    scheduled.target =
+                        WindowDocumentTaskTarget::new(current, scheduled.target.dispatch_scope());
                 }
                 FramePhase::Running(running) => {
                     for target in &mut running.documents {
@@ -254,13 +261,24 @@ impl PageScriptHost {
         }
     }
 
-    pub(super) fn retire_realtime_rendering_document(&self, retired: WindowDocumentOwner) {
-        if self.realtime_layout_state.is_none() {
-            return;
-        }
-        self.retire_realtime_animation_frame_document(retired);
+    pub(super) fn reset_rendering_for_document(&self) {
+        // The layout reset after document.open() must not invalidate an
+        // already claimed ticket for the same Web Document.
+        let keep_ticket = self.current_rendering_opportunity().is_some()
+            && (self.has_environment_notifications()
+                || self.has_rendering_events()
+                || self.has_runnable_animation_frames());
+        self.rendering
+            .frame
+            .borrow_mut()
+            .reset_document(keep_ticket);
+    }
+
+    pub(super) fn retire_rendering_document(&self, retired: WindowDocumentOwner) {
+        self.retire_animation_frame_document(retired);
         self.retire_realtime_font_readiness(retired);
-        if let Some(state) = &self.realtime_layout_state {
+        {
+            let state = &self.rendering;
             state
                 .environment
                 .borrow_mut()
@@ -268,17 +286,12 @@ impl PageScriptHost {
             state.rendering_events.borrow_mut().retire(self, retired);
         }
         crate::observer_runtime::retire_realtime_resize_observer_document(self, retired);
-        self.refresh_realtime_rendering_opportunity();
+        self.refresh_rendering_opportunity();
     }
 
     #[cfg(test)]
     pub(crate) fn set_realtime_opportunity_clock_for_test(&self, now: Instant) {
-        self.realtime_layout_state
-            .as_ref()
-            .expect("Realtime test clock")
-            .frame
-            .borrow_mut()
-            .now_for_test = Some(now);
+        self.rendering.frame.borrow_mut().now_for_test = Some(now);
     }
 
     #[cfg(test)]
@@ -286,12 +299,7 @@ impl PageScriptHost {
         &self,
         completed: tokio::sync::oneshot::Sender<()>,
     ) {
-        self.realtime_layout_state
-            .as_ref()
-            .expect("Realtime test observer")
-            .frame
-            .borrow_mut()
-            .completed_for_test = Some(completed);
+        self.rendering.frame.borrow_mut().completed_for_test = Some(completed);
     }
 
     /// Source commits register semantic demand; the stable Page source owns
@@ -310,9 +318,10 @@ impl PageScriptHost {
     }
 
     fn request_realtime_source_frame(&self, video_frame: bool) {
-        let Some(state) = &self.realtime_layout_state else {
+        if !self.layout_policy().is_realtime() {
             return;
-        };
+        }
+        let state = &self.rendering;
         let already_requested = {
             let mut frame = state.frame.borrow_mut();
             if let FramePhase::Running(running) = &mut frame.phase {
@@ -325,7 +334,7 @@ impl PageScriptHost {
         if !already_requested {
             crate::observer_runtime::request_realtime_resize_observer_checks(self);
         }
-        self.refresh_realtime_rendering_opportunity();
+        self.refresh_rendering_opportunity();
     }
 
     #[cfg(feature = "molio")]
@@ -333,7 +342,8 @@ impl PageScriptHost {
         &self,
         clock: Option<(u64, tokio::sync::watch::Sender<Option<u64>>)>,
     ) {
-        if let Some(state) = &self.realtime_layout_state {
+        if self.layout_policy().is_realtime() {
+            let state = &self.rendering;
             let mut frame = state.frame.borrow_mut();
             frame.display_clock = clock.map(|(revision, requests)| ViewportDisplayClock {
                 revision,
@@ -349,10 +359,7 @@ impl PageScriptHost {
     /// Returns whether the owner needs to reindex the frame deadline.
     #[cfg(feature = "molio")]
     pub(crate) fn accept_viewport_display_tick(&self, time: Instant) -> bool {
-        let Some(state) = &self.realtime_layout_state else {
-            return false;
-        };
-        let mut frame = state.frame.borrow_mut();
+        let mut frame = self.rendering.frame.borrow_mut();
         let Some(clock) = frame.display_clock.as_mut().filter(|clock| clock.requested) else {
             return false;
         };
@@ -370,12 +377,13 @@ impl PageScriptHost {
         // Replace a timer deadline with this display opportunity.
         frame.phase = FramePhase::Idle;
         drop(frame);
-        self.refresh_realtime_rendering_opportunity();
+        self.refresh_rendering_opportunity();
         true
     }
 
     pub(crate) fn set_realtime_max_fps(&self, max_fps: u32) {
-        if let Some(state) = &self.realtime_layout_state {
+        if self.layout_policy().is_realtime() {
+            let state = &self.rendering;
             let mut frame = state.frame.borrow_mut();
             if frame.max_fps != Some(max_fps) {
                 frame.max_fps = Some(max_fps);
@@ -385,16 +393,14 @@ impl PageScriptHost {
                 frame.clear_cadence();
             }
             drop(frame);
-            self.refresh_realtime_rendering_opportunity();
+            self.refresh_rendering_opportunity();
         }
     }
 
     /// Reconcile semantic demand with the single deadline residence. rAF
     /// registration/cancellation does not manufacture a layout source change.
-    pub(crate) fn refresh_realtime_rendering_opportunity(&self) {
-        let Some(state) = &self.realtime_layout_state else {
-            return;
-        };
+    pub(crate) fn refresh_rendering_opportunity(&self) {
+        let state = &self.rendering;
         // Policy is installed before Page task capabilities during bootstrap.
         // The capability installation requests the initial opportunity once
         // the stable owner route exists; source commits still update inputs.
@@ -411,11 +417,12 @@ impl PageScriptHost {
             // never be a second opportunity nested inside the running body.
             return;
         }
-        let callbacks_pending = self.has_runnable_realtime_animation_frames();
+        let callbacks_pending = self.has_runnable_animation_frames();
+        let realtime = self.layout_policy().is_realtime();
         let resize_pending =
-            crate::observer_runtime::has_pending_realtime_resize_observers(self, None);
-        let environment_pending = self.has_realtime_environment_notifications();
-        let events_pending = self.has_realtime_rendering_events();
+            realtime && crate::observer_runtime::has_pending_realtime_resize_observers(self, None);
+        let environment_pending = self.has_environment_notifications();
+        let events_pending = self.has_rendering_events();
         let mut frame = state.frame.borrow_mut();
         if !self.document_activity().visible {
             frame.phase = FramePhase::Idle;
@@ -428,16 +435,28 @@ impl PageScriptHost {
             || environment_pending
             || events_pending;
         let pending = frame.scheduled().filter(|pending| pending.target == target);
+        // Non-visual pages can service queued events immediately. A loop
+        // sustained only by rAF is still paced, and idle pages have no timer.
+        let immediate = !realtime && (environment_pending || events_pending);
         if sample_all_intersections
-            && pending.is_some_and(|pending| pending.sample_all_intersections)
+            && pending.is_some_and(|pending| {
+                pending.sample_all_intersections
+                    && (!immediate || pending.deadline <= frame.sampled_now())
+            })
         {
             return;
         }
         let deadline = if sample_all_intersections {
-            let tick = frame.next_frame_deadline();
+            let tick = if immediate {
+                frame.sampled_now()
+            } else {
+                frame.next_frame_deadline()
+            };
             Some(pending.map_or(tick, |pending| tick.min(pending.deadline)))
-        } else {
+        } else if realtime {
             crate::observer_runtime::next_realtime_intersection_deadline(self)
+        } else {
+            None
         };
         let Some(deadline) = deadline else {
             frame.phase = FramePhase::Idle;
@@ -455,12 +474,16 @@ impl PageScriptHost {
         frame.phase = FramePhase::Idle;
         let Some(next_id) = frame.next_id.checked_add(1) else {
             frame.clear_cadence();
-            tracing::error!("realtime rendering opportunity id exhausted");
+            tracing::error!("rendering opportunity id exhausted");
+            return;
+        };
+        let Some(binding) = self.rendering_document_target(target) else {
+            frame.clear_cadence();
             return;
         };
         frame.next_id = next_id;
         let id = RendererPageRenderingUpdateTaskId::Frame(next_id);
-        frame.phase = FramePhase::Scheduled(ScheduledRealtimeFrame {
+        frame.phase = FramePhase::Scheduled(ScheduledFrame {
             id,
             target,
             deadline,
@@ -468,7 +491,7 @@ impl PageScriptHost {
         });
         if self
             .page_rendering_update_sender()
-            .schedule_frame(target, id, deadline)
+            .schedule_frame(binding, id, deadline)
             .is_err()
         {
             frame.phase = FramePhase::Idle;
@@ -477,7 +500,7 @@ impl PageScriptHost {
             tracing::debug!(
                 ?target,
                 ?id,
-                "retired realtime opportunity after route closure"
+                "retired rendering opportunity after route closure"
             );
         } else {
             // Only a burst of ordinary work sets the cadence. An IO deadline
@@ -490,21 +513,14 @@ impl PageScriptHost {
 
     #[cfg(all(test, feature = "devtools"))]
     pub(crate) fn realtime_frame_is_idle_for_test(&self) -> bool {
-        self.realtime_layout_state.as_ref().is_some_and(|state| {
-            let frame = state.frame.borrow();
-            frame.is_idle() && !frame.source_requested
-        })
+        let frame = self.rendering.frame.borrow();
+        frame.is_idle() && !frame.source_requested
     }
 
-    pub(crate) fn current_realtime_rendering_opportunity(
+    pub(crate) fn current_rendering_opportunity(
         &self,
     ) -> Option<(RendererPageRenderingUpdateTaskId, WindowDocumentTaskTarget)> {
-        let pending = self
-            .realtime_layout_state
-            .as_ref()?
-            .frame
-            .borrow()
-            .scheduled()?;
+        let pending = self.rendering.frame.borrow().scheduled()?;
         self.window_document_owner_is_current_for_dispatch_scope(
             pending.target.owner(),
             pending.target.dispatch_scope(),
@@ -512,13 +528,11 @@ impl PageScriptHost {
         .then_some((pending.id, pending.target))
     }
 
-    pub(crate) fn discard_realtime_rendering_opportunity(
+    pub(crate) fn discard_rendering_opportunity(
         &self,
         id: RendererPageRenderingUpdateTaskId,
     ) -> bool {
-        let Some(state) = &self.realtime_layout_state else {
-            return false;
-        };
+        let state = &self.rendering;
         let mut frame = state.frame.borrow_mut();
         if frame.scheduled().is_some_and(|pending| pending.id == id) {
             frame.phase = FramePhase::Idle;
@@ -530,16 +544,16 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn begin_realtime_rendering_opportunity(
+    pub(crate) fn begin_rendering_opportunity(
         &self,
         id: RendererPageRenderingUpdateTaskId,
         target: WindowDocumentTaskTarget,
     ) -> anyhow::Result<bool> {
         anyhow::ensure!(
-            self.current_realtime_rendering_opportunity() == Some((id, target)),
-            "authorized realtime opportunity lost its exact payload"
+            self.current_rendering_opportunity() == Some((id, target)),
+            "authorized rendering opportunity lost its exact payload"
         );
-        let state = self.realtime_layout_state.as_ref().expect("Realtime frame");
+        let state = &self.rendering;
         let mut frame = state.frame.borrow_mut();
         let scheduled = frame.scheduled().expect("authorized rendering opportunity");
         frame.phase = FramePhase::Idle;
@@ -547,7 +561,7 @@ impl PageScriptHost {
             frame.clear_cadence();
             return Ok(false);
         }
-        let documents = self.realtime_animation_frame_documents();
+        let documents = self.rendering_documents_in_order();
         if documents.first() != Some(&target) {
             frame.clear_cadence();
             anyhow::bail!("rendering root changed before its batch");
@@ -561,7 +575,7 @@ impl PageScriptHost {
         {
             clock.consumed = clock.tick;
         }
-        frame.phase = FramePhase::Running(RunningRealtimeFrame {
+        frame.phase = FramePhase::Running(RunningFrame {
             ticket: (id, target),
             documents,
             sample_all_intersections: scheduled.sample_all_intersections,
@@ -571,20 +585,13 @@ impl PageScriptHost {
     }
 
     pub(crate) fn realtime_intersection_sample(&self) -> (Instant, bool) {
-        let frame = self
-            .realtime_layout_state
-            .as_ref()
-            .expect("Realtime frame")
-            .frame
-            .borrow();
+        let frame = self.rendering.frame.borrow();
         let running = frame.running().expect("running Realtime frame");
         (frame.sampled_now(), running.sample_all_intersections)
     }
 
     pub(crate) fn realtime_opportunity_has_source_changes(&self) -> bool {
-        self.realtime_layout_state
-            .as_ref()
-            .expect("Realtime frame state")
+        self.rendering
             .frame
             .borrow()
             .running()
@@ -592,12 +599,12 @@ impl PageScriptHost {
             .source_changed
     }
 
-    pub(crate) fn realtime_rendering_opportunity_is_current(
+    pub(crate) fn rendering_opportunity_is_current(
         &self,
         id: RendererPageRenderingUpdateTaskId,
         target: WindowDocumentTaskTarget,
     ) -> bool {
-        let Some(root) = self.realtime_rendering_document(id, target, 0) else {
+        let Some(root) = self.rendering_document(id, target, 0) else {
             return false;
         };
         self.window_document_owner_is_current_for_dispatch_scope(
@@ -606,13 +613,13 @@ impl PageScriptHost {
         )
     }
 
-    pub(crate) fn realtime_rendering_document(
+    pub(crate) fn rendering_document(
         &self,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
         index: usize,
     ) -> Option<WindowDocumentTaskTarget> {
-        let frame = self.realtime_layout_state.as_ref()?.frame.borrow();
+        let frame = self.rendering.frame.borrow();
         let running = frame.running()?;
         (running.ticket == (id, root))
             .then(|| running.documents.get(index).copied())
@@ -625,41 +632,30 @@ impl PageScriptHost {
         id: RendererPageRenderingUpdateTaskId,
         target: WindowDocumentTaskTarget,
     ) -> anyhow::Result<()> {
-        if !self.realtime_rendering_opportunity_is_current(id, target) {
+        if !self.rendering_opportunity_is_current(id, target) {
             return Ok(());
         }
         // This phase consumes all source changes preceding it, including
         // writes in rAF and its microtasks. Synchronous getters did not consume
         // lifecycle demand, but their geometry can satisfy this phase.
-        self.realtime_layout_state
-            .as_ref()
-            .expect("Realtime frame")
-            .frame
-            .borrow_mut()
-            .clear_source_requests();
+        self.rendering.frame.borrow_mut().clear_source_requests();
         // The shared freshness gate also publishes an empty result when the
         // root was removed, retiring the previous geometry and computation.
         self.ensure_current_screen_layout(LayoutFlushReason::RenderingOpportunity)?;
         #[cfg(test)]
-        if let Some(completed) = self
-            .realtime_layout_state
-            .as_ref()
-            .and_then(|state| state.frame.borrow_mut().completed_for_test.take())
-        {
+        if let Some(completed) = self.rendering.frame.borrow_mut().completed_for_test.take() {
             let _ = completed.send(());
         }
         Ok(())
     }
 
-    pub(crate) fn finish_realtime_rendering_opportunity(
+    pub(crate) fn finish_rendering_opportunity(
         &self,
         id: RendererPageRenderingUpdateTaskId,
         target: WindowDocumentTaskTarget,
         succeeded: bool,
     ) {
-        let Some(state) = &self.realtime_layout_state else {
-            return;
-        };
+        let state = &self.rendering;
         {
             let mut frame = state.frame.borrow_mut();
             let Some(running) = frame
@@ -685,12 +681,14 @@ impl PageScriptHost {
                 return;
             }
         }
-        self.prune_realtime_animation_frames();
+        self.prune_animation_frames();
         self.prune_media_queries();
-        self.prune_realtime_environment();
-        self.prune_realtime_rendering_events();
-        crate::observer_runtime::prune_realtime_resize_observers(self);
-        self.refresh_realtime_rendering_opportunity();
+        self.prune_rendering_environment();
+        self.prune_rendering_events();
+        if self.layout_policy().is_realtime() {
+            crate::observer_runtime::prune_realtime_resize_observers(self);
+        }
+        self.refresh_rendering_opportunity();
     }
 }
 
@@ -701,7 +699,7 @@ mod tests {
     #[test]
     fn next_frame_deadline_accepts_current_ticks_and_skips_elapsed_ticks() {
         let anchor = Instant::now();
-        let period = realtime_frame_interval(moli_page_types::DEFAULT_REALTIME_MAX_FPS).unwrap();
+        let period = frame_interval(moli_page_types::DEFAULT_REALTIME_MAX_FPS).unwrap();
         assert_eq!(period, Duration::from_nanos(16_666_667));
         assert_eq!(
             next_frame_deadline(None, anchor, Some(period)),
@@ -725,21 +723,18 @@ mod tests {
     #[test]
     fn configured_realtime_frame_interval_supports_high_refresh_and_unlimited() {
         let now = Instant::now();
-        let fast = realtime_frame_interval(120);
+        let fast = frame_interval(120);
         assert_eq!(fast, Some(Duration::from_nanos(8_333_334)));
         assert_eq!(next_frame_deadline(None, now, fast), now + fast.unwrap());
-        assert_eq!(
-            next_frame_deadline(Some(now), now, realtime_frame_interval(0)),
-            now
-        );
+        assert_eq!(next_frame_deadline(Some(now), now, frame_interval(0)), now);
     }
 
     #[test]
     fn ready_video_uses_only_the_remaining_frame_budget_after_idle() {
         let last = Instant::now();
         let now = last + Duration::from_millis(10);
-        let period = realtime_frame_interval(60).unwrap();
-        let mut frame = RealtimeFrameState {
+        let period = frame_interval(60).unwrap();
+        let mut frame = FrameState {
             last_opportunity: Some(last),
             max_fps: Some(60),
             now_for_test: Some(now),
@@ -761,7 +756,7 @@ mod tests {
     fn viewport_display_clock_consumes_each_tick_once_and_resumes_timer_pacing() {
         let tick = Instant::now();
         let (requests, needed) = tokio::sync::watch::channel(None);
-        let mut frame = RealtimeFrameState {
+        let mut frame = FrameState {
             now_for_test: Some(tick),
             display_clock: Some(ViewportDisplayClock {
                 revision: 1,

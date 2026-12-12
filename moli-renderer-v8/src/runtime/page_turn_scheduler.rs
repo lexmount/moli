@@ -630,7 +630,7 @@ mod tests {
                     crate::page_task_queue::RenderingUpdateTarget::document_for_test(order + 2),
                 ),
                 RendererPageRenderingUpdateTaskId::from_raw(order),
-                RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
+                RendererPageRenderingUpdateTaskKind::EnvironmentChange,
             ),
         }
     }

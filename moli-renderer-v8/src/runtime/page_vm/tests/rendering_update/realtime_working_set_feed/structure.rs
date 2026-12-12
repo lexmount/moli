@@ -71,7 +71,6 @@ async fn settle(
                 assert!(!frame_ran, "one mutation must not run two frames");
                 frame_ran = true;
             }
-            RendererPageRenderingUpdateTaskKind::DocumentScrollEvents => {}
             kind => panic!("unexpected rendering work in structural fixture: {kind:?}"),
         }
         page.run_claimed_selected_page_task_for_test(task, loader)
@@ -111,7 +110,7 @@ async fn settle(
     }
     assert_eq!(page.vm().layout_pass_observability_for_test().1, observed.1);
     assert_no_io_task(page);
-    assert!(page.current_realtime_rendering_opportunity().is_none());
+    assert!(page.current_rendering_opportunity().is_none());
     assert!(
         page.next_rendering_opportunity_deadline_for_test()
             .is_none()

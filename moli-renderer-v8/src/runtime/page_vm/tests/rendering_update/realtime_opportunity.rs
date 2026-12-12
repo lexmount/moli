@@ -471,12 +471,12 @@ fn realtime_opportunity_coalesces_changes_and_updates_layout_without_capture() {
             .eval("document.body.innerHTML='<div id=target style=width:100px;height:10px></div>'")
             .unwrap();
         page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
-        let first = page.current_realtime_rendering_opportunity().unwrap();
+        let first = page.current_rendering_opportunity().unwrap();
         let deadline = page.next_rendering_opportunity_deadline_for_test();
         page.vm_mut()
             .eval("for(let i=0;i<512;i++) target.style.width=(i+1)+'px'")
             .unwrap();
-        assert_eq!(page.current_realtime_rendering_opportunity(), Some(first));
+        assert_eq!(page.current_rendering_opportunity(), Some(first));
         assert_eq!(
             page.next_rendering_opportunity_deadline_for_test(),
             deadline,
@@ -504,7 +504,7 @@ fn realtime_opportunity_coalesces_changes_and_updates_layout_without_capture() {
             1,
             "getter reuses the frame result"
         );
-        assert!(page.current_realtime_rendering_opportunity().is_none());
+        assert!(page.current_rendering_opportunity().is_none());
         assert!(
             page.next_rendering_opportunity_deadline_for_test()
                 .is_none()
@@ -1210,13 +1210,13 @@ fn realtime_synchronous_geometry_keeps_the_opportunity_but_avoids_another_build(
         page.vm_mut()
             .eval("document.styleSheets[0].cssRules[0].style.width='240px'")
             .unwrap();
-        let pending = page.current_realtime_rendering_opportunity().unwrap();
+        let pending = page.current_rendering_opportunity().unwrap();
         assert_eq!(
             page.vm_mut().eval("String(target.offsetWidth)").unwrap(),
             "240"
         );
         let passes = page.vm().layout_pass_observability_for_test().1;
-        assert_eq!(page.current_realtime_rendering_opportunity(), Some(pending));
+        assert_eq!(page.current_rendering_opportunity(), Some(pending));
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
         assert!(
@@ -1263,14 +1263,11 @@ fn realtime_claimed_opportunity_cannot_consume_a_replacement_document_request() 
             .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)
             .unwrap();
         page.vm_mut().eval("document.open();document.write('<!doctype html><div id=target style=width:270px></div>');document.close()").unwrap();
-        let replacement = page.current_realtime_rendering_opportunity().unwrap();
+        let replacement = page.current_rendering_opportunity().unwrap();
         page.run_claimed_selected_page_task_for_test(old, &loader)
             .await
             .unwrap();
-        assert_eq!(
-            page.current_realtime_rendering_opportunity(),
-            Some(replacement)
-        );
+        assert_eq!(page.current_rendering_opportunity(), Some(replacement));
         assert_eq!(page.vm().layout_pass_observability_for_test().1, 0);
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(
@@ -1327,7 +1324,7 @@ fn legacy_layout_modes_do_not_schedule_rendering_opportunities() {
             );
             page.vm_mut().set_layout_policy(policy);
             page.vm_mut().eval("document.body.innerHTML='<style>div{width:100px}</style><div id=target></div>';target.style.width='200px';document.styleSheets[0].cssRules[0].style.height='20px'").unwrap();
-            assert!(page.current_realtime_rendering_opportunity().is_none());
+            assert!(page.current_rendering_opportunity().is_none());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()
@@ -1362,7 +1359,7 @@ fn realtime_failed_opportunity_reports_error_without_an_automatic_retry() {
             error.downcast_ref::<moli_layout::LayoutError>(),
             Some(&moli_layout::LayoutError::ReentrantLayoutPass)
         );
-        assert!(page.current_realtime_rendering_opportunity().is_none());
+        assert!(page.current_rendering_opportunity().is_none());
         assert!(
             page.next_rendering_opportunity_deadline_for_test()
                 .is_none()

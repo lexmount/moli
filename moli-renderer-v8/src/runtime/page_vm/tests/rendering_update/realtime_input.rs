@@ -266,7 +266,7 @@ fn realtime_synchronous_hits_refresh_scroll_transform_and_clip_without_callbacks
             )
             .unwrap();
         let pending = page
-            .current_realtime_rendering_opportunity()
+            .current_rendering_opportunity()
             .expect("pending lifecycle work");
         // Each dirty read must enter through hit testing itself. No separate
         // size getter, screenshot or rendering opportunity repairs the tree.
@@ -283,7 +283,7 @@ fn realtime_synchronous_hits_refresh_scroll_transform_and_clip_without_callbacks
             })()
         "#).unwrap(), "[true,false,true,false,false,[]]");
         assert_eq!(page.vm().layout_pass_observability_for_test().1, before + 2);
-        assert_eq!(page.current_realtime_rendering_opportunity(), Some(pending));
+        assert_eq!(page.current_rendering_opportunity(), Some(pending));
         assert_eq!(
             page.vm_mut().eval("JSON.stringify(lifecycle)").unwrap(),
             "[]"

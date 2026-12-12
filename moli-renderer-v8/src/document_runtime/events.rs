@@ -175,25 +175,6 @@ impl DocumentRuntime {
         )
     }
 
-    pub(crate) fn queue_window_animation_frame_callback<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        callback: moli_webidl_callback::WebIdlCallbackFunction,
-        target_receiver: v8::Local<'s, v8::Object>,
-        timestamp: f64,
-        delay_ms: u32,
-        owner: HostTimerOwner,
-    ) -> u32 {
-        self.timeouts.queue_window_animation_frame_callback(
-            scope,
-            callback,
-            target_receiver,
-            timestamp,
-            delay_ms,
-            owner,
-        )
-    }
-
     pub(crate) fn queue_window_idle_callback<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,

@@ -1,4 +1,4 @@
-use super::realtime_opportunity::run_opportunity;
+use super::document_events::run_rendering_update;
 use super::*;
 use moli_page_types::LayoutPolicy;
 
@@ -16,28 +16,6 @@ fn viewport(width: u32) -> crate::protocol_types::ViewportSurface {
     }
 }
 
-async fn run_media_update(
-    page: &mut PageVm,
-    loader: &crate::network::ResourceRequestClient,
-) -> anyhow::Result<bool> {
-    if page.vm().layout_policy().is_realtime() {
-        if page
-            .next_rendering_opportunity_deadline_for_test()
-            .is_none()
-        {
-            return Ok(false);
-        }
-        run_opportunity(page, loader).await?;
-        Ok(true)
-    } else {
-        page.run_exact_selected_page_task_for_test(
-            PageSelectedTaskTestSelector::RenderingUpdate,
-            loader,
-        )
-        .await
-    }
-}
-
 async fn media_page(
     loader: &crate::network::ResourceRequestClient,
     policy: LayoutPolicy,
@@ -51,7 +29,7 @@ async fn media_page(
     page.vm_mut().set_layout_policy(policy);
     page.vm_mut().eval("'ready'").unwrap();
     for _ in 0..4 {
-        if !run_media_update(&mut page, loader).await.unwrap() {
+        if !run_rendering_update(&mut page, loader).await.unwrap() {
             return page;
         }
     }
@@ -99,7 +77,7 @@ fn media_queries_resize_listener_replacement_preserves_pending_work_in_all_polic
             "#,
                 )
                 .unwrap();
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("events.join(',')").unwrap(),
                 "resize:true,first:true,second:true",
@@ -110,7 +88,7 @@ fn media_queries_resize_listener_replacement_preserves_pending_work_in_all_polic
             page.vm_mut()
                 .set_viewport_surface(Some(viewport(640)))
                 .unwrap();
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("events.join(',')").unwrap(),
                 "resize:true,first:true,second:true,first:false,second:false,late:false",
@@ -118,16 +96,16 @@ fn media_queries_resize_listener_replacement_preserves_pending_work_in_all_polic
             );
             page.vm_mut().eval("first.removeEventListener('change', replacement);second.onchange=null;late.onchange=null").unwrap();
             assert_eq!(host.borrow().media_query_count_for_test(), 0, "{policy:?}");
-            assert!(!run_media_update(&mut page, &loader).await.unwrap());
+            assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
         }
     });
 }
 
 #[test]
-fn media_queries_deferred_round_trip_reclaims_unsubscribed_lists_without_events() {
+fn media_queries_round_trip_reclaims_unsubscribed_lists_without_events() {
     run_page_vm_large_stack_async_test("media-query-deferred-retirement", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
-        for policy in [LayoutPolicy::Mock, LayoutPolicy::Lazy] {
+        for policy in POLICIES {
             let mut page = media_page(&loader, policy).await;
             page.vm_mut().eval("globalThis.events=[];let query=matchMedia('(min-width:800px)');globalThis.weak=new WeakRef(query);query.onchange=()=>events.push('change')").unwrap();
             page.vm_mut()
@@ -153,7 +131,7 @@ fn media_queries_deferred_round_trip_reclaims_unsubscribed_lists_without_events(
                     .unwrap(),
                 "true"
             );
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("events.join(',')").unwrap(),
                 "",
@@ -173,7 +151,7 @@ fn media_queries_deferred_round_trip_reclaims_unsubscribed_lists_without_events(
                 "true",
                 "{policy:?}"
             );
-            assert!(!run_media_update(&mut page, &loader).await.unwrap());
+            assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
         }
     });
 }
@@ -196,17 +174,13 @@ fn media_queries_preserve_sampling_boundaries_without_consuming_changes_on_read(
                 page.vm_mut().eval("String(query.matches)").unwrap(),
                 "false"
             );
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("JSON.stringify(events)").unwrap(),
-                if policy.is_realtime() {
-                    "[false]"
-                } else {
-                    "[]"
-                },
+                "[false]",
                 "{policy:?}"
             );
-            assert!(!run_media_update(&mut page, &loader).await.unwrap());
+            assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
         }
     });
 }
@@ -239,7 +213,7 @@ fn media_queries_share_live_events_and_checkpoint_between_notifications() {
             page.vm_mut()
                 .set_viewport_surface(Some(viewport(900)))
                 .unwrap();
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("events.join(',')").unwrap(),
                 "first,microtask",
@@ -257,7 +231,7 @@ fn media_queries_share_live_events_and_checkpoint_between_notifications() {
                 "[false,true]",
                 "{policy:?}"
             );
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("events.join(',')").unwrap(),
                 "first,microtask,first,microtask",
@@ -265,7 +239,7 @@ fn media_queries_share_live_events_and_checkpoint_between_notifications() {
             );
             page.vm_mut().eval("first.onchange=null").unwrap();
             assert_eq!(host.borrow().media_query_count_for_test(), 0);
-            assert!(!run_media_update(&mut page, &loader).await.unwrap());
+            assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
         }
     });
 }
@@ -283,7 +257,7 @@ fn media_queries_keep_creation_ids_after_the_registry_becomes_empty() {
             page.vm_mut()
                 .set_viewport_surface(Some(viewport(900)))
                 .unwrap();
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("events.join(',')").unwrap(),
                 "old,fresh",
@@ -323,7 +297,7 @@ fn media_queries_document_open_transfers_pending_work_and_reclaims_idle_entries(
                 )
                 .unwrap();
             for _ in 0..4 {
-                if !run_media_update(&mut page, &loader).await.unwrap() {
+                if !run_rendering_update(&mut page, &loader).await.unwrap() {
                     break;
                 }
             }
@@ -336,7 +310,7 @@ fn media_queries_document_open_transfers_pending_work_and_reclaims_idle_entries(
             assert_eq!(host.borrow().media_query_count_for_test(), 1, "{policy:?}");
             page.vm_mut().eval("first.onchange=null").unwrap();
             assert_eq!(host.borrow().media_query_count_for_test(), 0);
-            assert!(!run_media_update(&mut page, &loader).await.unwrap());
+            assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
         }
     });
 }
@@ -360,7 +334,7 @@ fn media_queries_document_open_in_callback_preserves_the_frozen_batch() {
             page.vm_mut()
                 .set_viewport_surface(Some(viewport(900)))
                 .unwrap();
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("events.join(',')").unwrap(),
                 "first,second:true:new",
@@ -400,7 +374,7 @@ fn media_queries_isolated_only_subscriptions_receive_environment_tasks() {
                     color_scheme: Some("dark".to_owned()),
                     ..Default::default()
                 });
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut()
                     .eval("document.body.dataset.isolated")
@@ -413,7 +387,7 @@ fn media_queries_isolated_only_subscriptions_receive_environment_tasks() {
                 .unwrap();
             let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
             assert_eq!(host.borrow().media_query_count_for_test(), 0);
-            assert!(!run_media_update(&mut page, &loader).await.unwrap());
+            assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
         }
     });
 }
@@ -463,7 +437,7 @@ fn media_queries_freeze_one_document_batch_across_realms_in_all_policies() {
             page.vm_mut()
                 .set_viewport_surface(Some(viewport(900)))
                 .unwrap();
-            assert!(run_media_update(&mut page, &loader).await.unwrap());
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("document.body.dataset.order").unwrap(),
                 "first:true|isolated:true:yes:true|third:true|",
@@ -479,7 +453,42 @@ fn media_queries_freeze_one_document_batch_across_realms_in_all_policies() {
                     .detach_runtime_inspector_session(Some("media-world"))
             );
             assert_eq!(host.borrow().media_query_count_for_test(), 0, "{policy:?}");
-            assert!(!run_media_update(&mut page, &loader).await.unwrap());
+            assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
+        }
+    });
+}
+
+#[test]
+fn resize_and_media_use_the_same_checkpoint_order_before_raf_in_every_policy() {
+    run_page_vm_large_stack_async_test("resize-checkpoints", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = media_page(&loader, policy).await;
+            page.vm_mut()
+                .eval(
+                    r#"
+                globalThis.log = [];
+                const mark = name => {
+                    log.push(name);
+                    Promise.resolve().then(() => log.push(name + '*'));
+                };
+                addEventListener('resize', () => mark('window'));
+                visualViewport.addEventListener('resize', () => mark('visual'));
+                matchMedia('(min-width:800px)').onchange = () => mark('media');
+                requestAnimationFrame(() => mark('raf'));
+            "#,
+                )
+                .unwrap();
+            page.vm_mut()
+                .set_viewport_surface(Some(viewport(900)))
+                .unwrap();
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
+            assert_eq!(
+                page.vm_mut().eval("log.join('|')").unwrap(),
+                "window|window*|visual|visual*|media|media*|raf|raf*",
+                "{policy:?}"
+            );
+            assert!(!run_rendering_update(&mut page, &loader).await.unwrap());
         }
     });
 }

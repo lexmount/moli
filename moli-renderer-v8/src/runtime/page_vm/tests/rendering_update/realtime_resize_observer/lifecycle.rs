@@ -339,7 +339,7 @@ fn realtime_ro_error_microtask_is_current_for_io_and_capture_without_restarting_
             frame_builds
         );
         let pending = page
-            .current_realtime_rendering_opportunity()
+            .current_rendering_opportunity()
             .expect("skipped RO remains due in the next batch");
         let deadline = page.next_rendering_opportunity_deadline_for_test();
         assert!(deadline.is_some());
@@ -366,7 +366,7 @@ fn realtime_ro_error_microtask_is_current_for_io_and_capture_without_restarting_
                 .unwrap(),
             r#"[[[320,320]],[100],1,1,["raf","ro:100","error","error-microtask","io:320"]]"#
         );
-        assert_eq!(page.current_realtime_rendering_opportunity(), Some(pending));
+        assert_eq!(page.current_rendering_opportunity(), Some(pending));
         assert_eq!(
             page.next_rendering_opportunity_deadline_for_test(),
             deadline
@@ -423,7 +423,7 @@ fn realtime_native_button_value_change_schedules_resize_without_pseudo_state_cha
                 .unwrap(),
             r#"["A",[40]]"#
         );
-        assert!(page.current_realtime_rendering_opportunity().is_none());
+        assert!(page.current_rendering_opportunity().is_none());
         assert!(
             page.next_rendering_opportunity_deadline_for_test()
                 .is_none()
@@ -480,7 +480,7 @@ fn realtime_native_button_value_change_schedules_resize_without_pseudo_state_cha
             "the setter must not synchronously lay out or deliver RO"
         );
         assert!(
-            page.current_realtime_rendering_opportunity().is_some(),
+            page.current_rendering_opportunity().is_some(),
             "a changed native button label must request a frame even when pseudo-state bits are unchanged"
         );
         assert!(
@@ -506,7 +506,7 @@ fn realtime_native_button_value_change_schedules_resize_without_pseudo_state_cha
                 .paint_operation_count,
             0
         );
-        assert!(page.current_realtime_rendering_opportunity().is_none());
+        assert!(page.current_rendering_opportunity().is_none());
         assert!(
             page.next_rendering_opportunity_deadline_for_test()
                 .is_none()
@@ -565,7 +565,7 @@ fn realtime_select_value_change_schedules_has_resize_like_selected_index() {
                 page.vm_mut().eval("JSON.stringify(sizes)").unwrap(),
                 "[100]"
             );
-            assert!(page.current_realtime_rendering_opportunity().is_none());
+            assert!(page.current_rendering_opportunity().is_none());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()
@@ -624,7 +624,7 @@ fn realtime_select_value_change_schedules_has_resize_like_selected_index() {
             assert_ne!(host.borrow().retained_current_element_state(b), Some(old_b));
             assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
             assert!(
-                page.current_realtime_rendering_opportunity().is_some(),
+                page.current_rendering_opportunity().is_some(),
                 "the public {case} setter must request its own frame after changing selected peers"
             );
             assert!(
@@ -648,7 +648,7 @@ fn realtime_select_value_change_schedules_has_resize_like_selected_index() {
                     .paint_operation_count,
                 0
             );
-            assert!(page.current_realtime_rendering_opportunity().is_none());
+            assert!(page.current_rendering_opportunity().is_none());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()
@@ -695,7 +695,7 @@ fn realtime_file_input_commits_schedule_validity_resize_without_capture() {
                 page.vm_mut().eval("JSON.stringify(sizes)").unwrap(),
                 "[100]"
             );
-            assert!(page.current_realtime_rendering_opportunity().is_none());
+            assert!(page.current_rendering_opportunity().is_none());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()
@@ -732,7 +732,7 @@ fn realtime_file_input_commits_schedule_validity_resize_without_capture() {
             }
             assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
             assert!(
-                page.current_realtime_rendering_opportunity().is_some(),
+                page.current_rendering_opportunity().is_some(),
                 "the file-state commit must create its own demand (native={native})"
             );
             assert!(
@@ -757,7 +757,7 @@ fn realtime_file_input_commits_schedule_validity_resize_without_capture() {
                     .paint_operation_count,
                 0
             );
-            assert!(page.current_realtime_rendering_opportunity().is_none());
+            assert!(page.current_rendering_opportunity().is_none());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()
@@ -774,7 +774,7 @@ fn realtime_file_input_commits_schedule_validity_resize_without_capture() {
             } else {
                 page.vm_mut().eval("upload.files=chosenFiles").unwrap();
             }
-            assert!(page.current_realtime_rendering_opportunity().is_none());
+            assert!(page.current_rendering_opportunity().is_none());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()
@@ -790,7 +790,7 @@ fn realtime_file_input_commits_schedule_validity_resize_without_capture() {
             } else {
                 page.vm_mut().eval("upload.files=emptyFiles").unwrap();
             }
-            assert!(page.current_realtime_rendering_opportunity().is_some());
+            assert!(page.current_rendering_opportunity().is_some());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_some()
@@ -811,7 +811,7 @@ fn realtime_file_input_commits_schedule_validity_resize_without_capture() {
                     .paint_operation_count,
                 0
             );
-            assert!(page.current_realtime_rendering_opportunity().is_none());
+            assert!(page.current_rendering_opportunity().is_none());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()

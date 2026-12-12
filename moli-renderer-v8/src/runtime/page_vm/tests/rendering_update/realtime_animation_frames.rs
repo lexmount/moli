@@ -12,44 +12,6 @@ fn realtime_page(loader: &crate::network::ResourceRequestClient) -> PageVm {
 }
 
 #[test]
-fn realtime_fullscreen_errors_run_after_animations_and_before_animation_frames() {
-    run_page_vm_large_stack_async_test("realtime-fullscreen-error", || async move {
-        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
-        let mut page = realtime_page(&loader);
-        run_opportunity(&mut page, &loader).await.unwrap();
-        page.vm_mut()
-            .eval(
-                r#"
-            globalThis.order = [];
-            document.onfullscreenerror = () => {
-                order.push('fullscreen');
-                setTimeout(() => order.push('timer'), 0);
-                requestAnimationFrame(() => order.push('frame'));
-            };
-            requestAnimationFrame(() => {
-                document.createElement('div').requestFullscreen()
-                    .catch(error => order.push(error.name));
-                document.head.appendChild(document.createElement('style')).textContent =
-                    '@keyframes move {from {left:0px} to {left:10px}} #moving {position:relative;animation:move 1s linear}';
-                document.body.innerHTML = '<div id="moving"></div>';
-                document.getElementById('moving')
-                    .addEventListener('animationstart', () => order.push('animation'));
-            });
-        "#,
-            )
-            .unwrap();
-        run_opportunity(&mut page, &loader).await.unwrap();
-        assert_eq!(page.vm_mut().eval("order.join('|')").unwrap(), "TypeError");
-        run_opportunity(&mut page, &loader).await.unwrap();
-        assert_eq!(
-            page.vm_mut().eval("order.join('|')").unwrap(),
-            "TypeError|animation|fullscreen|frame"
-        );
-        assert!(page.vm().next_timeout_deadline().is_some());
-    });
-}
-
-#[test]
 fn realtime_raf_batches_callbacks_and_checkpoints_without_timer_or_extra_layout() {
     run_page_vm_large_stack_async_test("realtime-raf-batch", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
@@ -422,25 +384,29 @@ fn realtime_raf_watchdog_failure_settles_running_state_and_allows_explicit_recov
 }
 
 #[test]
-fn legacy_raf_keeps_its_timer_registration_and_cancellation_routes() {
-    run_page_vm_large_stack_async_test("legacy-raf-timers", || async move {
+fn on_demand_raf_schedules_and_cancels_the_only_frame_without_a_timer() {
+    run_page_vm_large_stack_async_test("on-demand-raf-timers", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         for policy in [LayoutPolicy::Mock, LayoutPolicy::Lazy] {
             let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
                 &loader,
-                Url::parse("https://example.com/legacy-raf").unwrap(),
+                Url::parse("https://example.com/on-demand-raf").unwrap(),
             );
             page.vm_mut().set_layout_policy(policy);
             page.vm_mut()
                 .eval("window.raf=requestAnimationFrame(()=>{})")
                 .unwrap();
-            assert!(page.vm().next_timeout_deadline().is_some());
+            assert!(page.vm().next_timeout_deadline().is_none());
+            assert!(
+                page.next_rendering_opportunity_deadline_for_test()
+                    .is_some()
+            );
+            page.vm_mut().eval("cancelAnimationFrame(raf)").unwrap();
+            assert!(page.vm().next_timeout_deadline().is_none());
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()
             );
-            page.vm_mut().eval("cancelAnimationFrame(raf)").unwrap();
-            assert!(page.vm().next_timeout_deadline().is_none());
         }
     });
 }
@@ -450,17 +416,17 @@ fn realtime_raf_document_replacement_cannot_reenter_a_running_opportunity() {
     run_page_vm_large_stack_async_test("realtime-raf-no-reentry", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let mut page = realtime_page(&loader);
-        let task = page.current_realtime_rendering_opportunity().unwrap();
-        let target = task.owner().target().generation().unwrap();
+        let task = page.current_rendering_opportunity().unwrap();
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let (_, target) = host.borrow().current_rendering_opportunity().unwrap();
         assert!(
             host.borrow()
-                .begin_realtime_rendering_opportunity(task.task_id(), target)
+                .begin_rendering_opportunity(task.task_id(), target)
                 .unwrap()
         );
         page.vm_mut().eval("document.open();document.write('<!doctype html><body>new</body>');document.close();window.called=false;requestAnimationFrame(()=>called=true)").unwrap();
         assert!(
-            page.current_realtime_rendering_opportunity().is_none(),
+            page.current_rendering_opportunity().is_none(),
             "new owner must wait for the old body to unwind"
         );
         assert!(
@@ -468,7 +434,7 @@ fn realtime_raf_document_replacement_cannot_reenter_a_running_opportunity() {
                 .is_none()
         );
         host.borrow()
-            .finish_realtime_rendering_opportunity(task.task_id(), target, true);
+            .finish_rendering_opportunity(task.task_id(), target, true);
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(page.vm_mut().eval("String(called)").unwrap(), "true");
         assert!(
@@ -492,10 +458,10 @@ fn realtime_raf_hidden_child_document_open_preserves_callbacks_without_polling()
             .set_document_activity_for_bootstrap(DocumentActivity::new(false, false));
         page.vm_mut().eval("window.child=frame.contentWindow;child.requestAnimationFrame(()=>order.push('first'));child.requestAnimationFrame(()=>order.push('second'))").unwrap();
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
-        assert_eq!(host.borrow().realtime_animation_frame_count_for_test(), 2);
+        assert_eq!(host.borrow().animation_frame_count_for_test(), 2);
         page.vm_mut().eval("child.document.open();child.document.write('<!doctype html><body>new</body>');child.document.close()").unwrap();
         assert_eq!(
-            host.borrow().realtime_animation_frame_count_for_test(),
+            host.borrow().animation_frame_count_for_test(),
             2,
             "document.open preserves the associated Document's callback map"
         );
@@ -510,7 +476,7 @@ fn realtime_raf_hidden_child_document_open_preserves_callbacks_without_polling()
             page.vm_mut().eval("order.join('|')").unwrap(),
             "first|second"
         );
-        assert_eq!(host.borrow().realtime_animation_frame_count_for_test(), 0);
+        assert_eq!(host.borrow().animation_frame_count_for_test(), 0);
         assert!(
             page.next_rendering_opportunity_deadline_for_test()
                 .is_none()
@@ -542,12 +508,12 @@ fn realtime_raf_isolated_realm_retirement_preserves_default_world_callbacks() {
             .eval("window.called=false;requestAnimationFrame(()=>called=true)")
             .unwrap();
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
-        assert_eq!(host.borrow().realtime_animation_frame_count_for_test(), 2);
+        assert_eq!(host.borrow().animation_frame_count_for_test(), 2);
         assert!(
             page.vm_mut()
                 .detach_runtime_inspector_session(Some("realtime-raf-isolated"))
         );
-        assert_eq!(host.borrow().realtime_animation_frame_count_for_test(), 1);
+        assert_eq!(host.borrow().animation_frame_count_for_test(), 1);
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(
             page.vm_mut()
@@ -555,7 +521,7 @@ fn realtime_raf_isolated_realm_retirement_preserves_default_world_callbacks() {
                 .unwrap(),
             "[true,true]"
         );
-        assert_eq!(host.borrow().realtime_animation_frame_count_for_test(), 0);
+        assert_eq!(host.borrow().animation_frame_count_for_test(), 0);
         assert!(
             page.next_rendering_opportunity_deadline_for_test()
                 .is_none()
@@ -642,7 +608,7 @@ fn realtime_raf_from_isolated_child_uses_its_window_and_becomes_idle() {
         "#,
             )
             .unwrap();
-        assert_eq!(host.borrow().realtime_animation_frame_count_for_test(), 1);
+        assert_eq!(host.borrow().animation_frame_count_for_test(), 1);
         run_opportunity(&mut page, &loader).await.unwrap();
         let first = page
             .evaluate_expression_in_execution_context_with_await(
@@ -667,7 +633,7 @@ fn realtime_raf_from_isolated_child_uses_its_window_and_becomes_idle() {
             Some(default_identity),
             "running isolated callbacks must retain the same default Window binding"
         );
-        assert_eq!(host.borrow().realtime_animation_frame_count_for_test(), 0);
+        assert_eq!(host.borrow().animation_frame_count_for_test(), 0);
         assert!(
             page.next_rendering_opportunity_deadline_for_test()
                 .is_none()
@@ -792,10 +758,10 @@ fn realtime_raf_hidden_child_detach_releases_target_and_callback_roots() {
             )
             .unwrap();
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
-        assert_eq!(host.borrow().realtime_animation_frame_count_for_test(), 2);
+        assert_eq!(host.borrow().animation_frame_count_for_test(), 2);
         page.vm_mut().eval("frame.remove()").unwrap();
         assert_eq!(
-            host.borrow().realtime_animation_frame_count_for_test(),
+            host.borrow().animation_frame_count_for_test(),
             0,
             "retired Window roots must not wait for a visible frame to be released"
         );

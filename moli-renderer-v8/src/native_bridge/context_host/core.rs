@@ -538,6 +538,7 @@ impl PageScriptHost {
             pending_webcrypto_tasks: HashMap::new(),
             storage_task_state: None,
             history_queue: HistoryQueueState::default(),
+            rendering: Box::default(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
             scroll_observable_effect_batch:
                 super::interaction_batch::ScrollObservableEffectBatchState::default(),

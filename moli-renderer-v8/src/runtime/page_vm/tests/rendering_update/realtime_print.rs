@@ -297,11 +297,11 @@ fn realtime_print_success_and_failure_preserve_pending_animation_work() {
         page.vm_mut()
             .eval("requestAnimationFrame(()=>ticks++)")
             .unwrap();
-        let ticket = page.current_realtime_rendering_opportunity().unwrap();
+        let ticket = page.current_rendering_opportunity().unwrap();
         let deadline = page.next_rendering_opportunity_deadline_for_test();
         let builds = page.vm().layout_pass_observability_for_test().1;
         page.capture_screenshot(print_request()).unwrap();
-        assert_eq!(page.current_realtime_rendering_opportunity(), Some(ticket));
+        assert_eq!(page.current_rendering_opportunity(), Some(ticket));
         assert_eq!(
             page.next_rendering_opportunity_deadline_for_test(),
             deadline
@@ -316,7 +316,7 @@ fn realtime_print_success_and_failure_preserve_pending_animation_work() {
             error.downcast_ref::<moli_layout::LayoutError>(),
             Some(&moli_layout::LayoutError::ReentrantLayoutPass)
         );
-        assert_eq!(page.current_realtime_rendering_opportunity(), Some(ticket));
+        assert_eq!(page.current_rendering_opportunity(), Some(ticket));
         assert_eq!(
             page.next_rendering_opportunity_deadline_for_test(),
             deadline
@@ -341,7 +341,7 @@ fn realtime_native_pdf_preserves_screen_state_and_pending_animation_work() {
         page.vm_mut()
             .eval("requestAnimationFrame(()=>ticks++)")
             .unwrap();
-        let ticket = page.current_realtime_rendering_opportunity().unwrap();
+        let ticket = page.current_rendering_opportunity().unwrap();
         let deadline = page.next_rendering_opportunity_deadline_for_test();
         #[cfg(feature = "devtools")]
         let token = screen_token(&page);
@@ -367,7 +367,7 @@ fn realtime_native_pdf_preserves_screen_state_and_pending_animation_work() {
             RendererPrintToPdfReply::Failed(_)
         ));
 
-        assert_eq!(page.current_realtime_rendering_opportunity(), Some(ticket));
+        assert_eq!(page.current_rendering_opportunity(), Some(ticket));
         assert_eq!(
             page.next_rendering_opportunity_deadline_for_test(),
             deadline

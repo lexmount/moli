@@ -140,12 +140,13 @@ mod video_playback;
     target_pointer_width = "64"
 ))]
 pub(crate) use video_playback::start_video_if_playing;
+mod animation_frames;
 mod misc_platform_api_tasks;
-mod realtime_animation_frames;
-mod realtime_environment;
 mod realtime_layout;
-mod realtime_rendering;
+mod rendering_environment;
 mod rendering_events;
+mod rendering_scheduler;
+pub(crate) use rendering_events::RenderingEventPhase;
 #[cfg(feature = "devtools")]
 mod screencast_paint;
 pub(crate) use media_loads::PendingMediaLoadTerminalFollowup;
@@ -1092,6 +1093,7 @@ pub(crate) struct PageScriptHost {
     >,
     storage_task_state: Option<storage_tasks::WindowStorageTaskState>,
     pub(super) history_queue: HistoryQueueState,
+    rendering: Box<rendering_scheduler::RenderingScheduler>,
     rendering_updates: rendering_updates::RenderingUpdateState,
     scroll_observable_effect_batch: interaction_batch::ScrollObservableEffectBatchState,
     view_transition_updates: view_transition_updates::ViewTransitionUpdateState,

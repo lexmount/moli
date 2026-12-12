@@ -1,6 +1,6 @@
 use super::realtime_opportunity::run_opportunity;
 use super::*;
-use moli_page_types::LayoutPolicy;
+use moli_page_types::{DocumentActivity, LayoutPolicy};
 
 const POLICIES: [LayoutPolicy; 3] = [
     LayoutPolicy::Mock,
@@ -8,26 +8,18 @@ const POLICIES: [LayoutPolicy; 3] = [
     LayoutPolicy::Realtime,
 ];
 
-async fn run_rendering_update(
+pub(super) async fn run_rendering_update(
     page: &mut PageVm,
     loader: &crate::network::ResourceRequestClient,
 ) -> anyhow::Result<bool> {
-    if page.vm().layout_policy().is_realtime() {
-        if page
-            .next_rendering_opportunity_deadline_for_test()
-            .is_none()
-        {
-            return Ok(false);
-        }
-        run_opportunity(page, loader).await?;
-        Ok(true)
-    } else {
-        page.run_exact_selected_page_task_for_test(
-            PageSelectedTaskTestSelector::RenderingUpdate,
-            loader,
-        )
-        .await
+    if page
+        .next_rendering_opportunity_deadline_for_test()
+        .is_none()
+    {
+        return Ok(false);
     }
+    run_opportunity(page, loader).await?;
+    Ok(true)
 }
 
 async fn drain_rendering_updates(
@@ -268,6 +260,7 @@ fn scroll_checkpoint_can_rewrite_the_document_before_scrollend_in_every_policy()
                         document.addEventListener('scrollend', e => {
                             log.push(e.target === original ? 'replacement' : 'wrong target');
                         });
+                        requestAnimationFrame(() => log.push('raf'));
                     });
                 });
                 scrollTo(0, 100);
@@ -277,11 +270,11 @@ fn scroll_checkpoint_can_rewrite_the_document_before_scrollend_in_every_policy()
             assert!(run_rendering_update(&mut page, &loader).await.unwrap());
             assert_eq!(
                 page.vm_mut().eval("log.join('|')").unwrap(),
-                "scroll|microtask|replacement",
+                "scroll|microtask|replacement|raf",
                 "{policy:?}"
             );
             drain_rendering_updates(&mut page, &loader).await;
-            assert_eq!(page.vm_mut().eval("log.length").unwrap(), "3", "{policy:?}");
+            assert_eq!(page.vm_mut().eval("log.length").unwrap(), "4", "{policy:?}");
         }
     });
 }
@@ -466,6 +459,126 @@ fn pending_child_scroll_follows_only_its_own_document_across_open() {
             assert_eq!(
                 page.vm_mut().eval("events.join('|')").unwrap(),
                 "scroll|scrollend",
+                "{policy:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn fullscreen_errors_run_after_animations_and_before_animation_frames_in_every_policy() {
+    run_page_vm_large_stack_async_test("fullscreen-error-phases", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+            .eval(
+                r#"
+            globalThis.order = [];
+            document.onfullscreenerror = () => {
+                order.push('fullscreen');
+                setTimeout(() => order.push('timer'), 0);
+                requestAnimationFrame(() => order.push('frame'));
+            };
+            requestAnimationFrame(() => {
+                document.createElement('div').requestFullscreen()
+                    .catch(error => order.push(error.name));
+                document.head.appendChild(document.createElement('style')).textContent =
+                    '@keyframes move {from {left:0px} to {left:10px}} #moving {position:relative;animation:move 1s linear}';
+                document.body.innerHTML = '<div id="moving"></div>';
+                document.getElementById('moving')
+                    .addEventListener('animationstart', () => order.push('animation'));
+            });
+        "#,
+            )
+            .unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(page.vm_mut().eval("order.join('|')").unwrap(), "TypeError");
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("order.join('|')").unwrap(),
+                "TypeError|animation|fullscreen|frame"
+            );
+            assert!(page.vm().next_timeout_deadline().is_some());
+        }
+    });
+}
+
+#[test]
+fn rendering_phases_checkpoint_each_callback_and_defer_reentrant_batches() {
+    run_page_vm_large_stack_async_test("rendering-checkpoints", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+                .eval("document.body.style.height='3000px'")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            page.vm_mut()
+                .eval(
+                    r#"
+                globalThis.log = [];
+                const mark = name => {
+                    log.push(name);
+                    queueMicrotask(() => log.push(name + '*'));
+                };
+                let scrolls = 0;
+                document.addEventListener('scroll', () => {
+                    mark('scroll');
+                    if (++scrolls === 1) queueMicrotask(() => scrollTo(0, 200));
+                });
+                document.addEventListener('scrollend', () => mark('end'));
+                document.onfullscreenerror = e => mark(e.target.id);
+                const requests = [];
+                for (const id of ['first', 'second']) {
+                    const el = document.body.appendChild(document.createElement('div'));
+                    el.id = id;
+                    requests.push(el.requestFullscreen().catch(() => {}));
+                }
+                Promise.all(requests).then(() => {
+                    requestAnimationFrame(() => {
+                        mark('raf');
+                        requestAnimationFrame(() => mark('next'));
+                    });
+                    scrollTo(0, 100);
+                });
+            "#,
+                )
+                .unwrap();
+            let passes = page.vm().layout_pass_observability_for_test().1;
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("log.join('|')").unwrap(),
+                "scroll|scroll*|end|end*|first|first*|second|second*|raf|raf*",
+                "{policy:?}"
+            );
+            page.vm_mut().eval("log.length = 0").unwrap();
+            // The reentrant scroll and next rAF must survive suspension together.
+            page.vm_mut()
+                .set_document_activity_for_bootstrap(DocumentActivity::new(false, false));
+            assert!(
+                page.next_rendering_opportunity_deadline_for_test()
+                    .is_none(),
+                "{policy:?}"
+            );
+            page.vm_mut()
+                .set_document_activity_for_bootstrap(DocumentActivity::default());
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("log.join('|')").unwrap(),
+                "scroll|scroll*|end|end*|next|next*",
+                "{policy:?}"
+            );
+            if !policy.is_realtime() {
+                assert_eq!(
+                    page.vm().layout_pass_observability_for_test().1,
+                    passes,
+                    "{policy:?}"
+                );
+            }
+            assert!(
+                page.next_rendering_opportunity_deadline_for_test()
+                    .is_none(),
                 "{policy:?}"
             );
         }

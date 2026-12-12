@@ -12,7 +12,7 @@ impl PageVm {
         &self,
     ) -> Option<std::time::Instant> {
         self.page_task_executor_sources_for_test()
-            .next_rendering_opportunity_deadline(self.current_realtime_rendering_opportunity())
+            .next_rendering_opportunity_deadline(self.current_rendering_opportunity())
     }
 
     pub(crate) fn admit_rendering_opportunity_at_for_test(&self, now: std::time::Instant) {
