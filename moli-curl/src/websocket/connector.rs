@@ -104,7 +104,7 @@ impl CurlWebSocketConnector {
             let host_resolve = if let Some(config) = &self.host_resolve
                 && resolve_entries.is_empty()
             {
-                config.overrides()?
+                config.overrides()
             } else {
                 parsed = HostResolveOverrides::parse(resolve_entries)?;
                 &parsed

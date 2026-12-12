@@ -10,25 +10,24 @@ use anyhow::{Context, Result, bail};
 use crate::dns_adapter::curl_resolve_entry;
 
 /// Parsed once at configuration time and shared by HTTP and WebSocket requests.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostResolveConfig(Arc<HostResolveConfigInner>);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct HostResolveConfigInner {
     entries: Vec<String>,
-    overrides: Result<HostResolveOverrides, String>,
+    overrides: HostResolveOverrides,
 }
 
-impl From<Vec<String>> for HostResolveConfig {
-    fn from(entries: Vec<String>) -> Self {
-        let overrides = HostResolveOverrides::parse(&entries).map_err(|error| format!("{error:#}"));
-        Self(Arc::new(HostResolveConfigInner { entries, overrides }))
-    }
-}
+impl TryFrom<Vec<String>> for HostResolveConfig {
+    type Error = anyhow::Error;
 
-impl Default for HostResolveConfig {
-    fn default() -> Self {
-        Vec::new().into()
+    fn try_from(entries: Vec<String>) -> Result<Self> {
+        let overrides = HostResolveOverrides::parse(&entries)?;
+        Ok(Self(Arc::new(HostResolveConfigInner {
+            entries,
+            overrides,
+        })))
     }
 }
 
@@ -37,11 +36,8 @@ impl HostResolveConfig {
         &self.0.entries
     }
 
-    pub fn overrides(&self) -> Result<&HostResolveOverrides> {
-        self.0
-            .overrides
-            .as_ref()
-            .map_err(|error| anyhow::anyhow!("{error}"))
+    pub fn overrides(&self) -> &HostResolveOverrides {
+        &self.0.overrides
     }
 }
 

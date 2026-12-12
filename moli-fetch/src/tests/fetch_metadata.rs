@@ -460,7 +460,7 @@ async fn check_redirects(transport: Transport) -> Result<()> {
                 [&first_url, &middle_url, &last_url]
                     .map(|url| format!("untrusted.test:{}:127.0.0.1", url.port().unwrap()))
                     .to_vec(),
-            );
+            )?;
             let client = FetchClient::new(&config, new_shared_browser_cookie_store());
             let request = kind.request(&first_url)?;
             let result = match transport {

@@ -82,10 +82,13 @@ async fn assert_author_fetch_headers_are_guarded(trusted_headers: bool) {
     let server = HeaderProbeServer::spawn().await;
     let mut config = BrowserConfig::default();
     config.fetch_mut().set_http_no_proxy(Some("*".into()));
-    config.fetch_mut().set_http_host_resolve(vec![format!(
-        "header-guard.test:{}:127.0.0.1",
-        server.addr.port()
-    )]);
+    config
+        .fetch_mut()
+        .set_http_host_resolve(vec![format!(
+            "header-guard.test:{}:127.0.0.1",
+            server.addr.port()
+        )])
+        .unwrap();
     let browser = Browser::new(config).unwrap();
     let mut page = browser
         .fetch(&format!(

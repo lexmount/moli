@@ -369,8 +369,10 @@ impl FetchConfig {
         self.http_no_proxy = http_no_proxy;
     }
 
-    pub fn set_http_host_resolve(&mut self, entries: Vec<String>) {
-        self.host_resolve = entries.into();
+    /// Validate the whole list before replacing the current HTTP and WebSocket overrides.
+    pub fn set_http_host_resolve(&mut self, entries: Vec<String>) -> anyhow::Result<()> {
+        self.host_resolve = entries.try_into()?;
+        Ok(())
     }
 
     pub fn set_http_cache_dir(&mut self, http_cache_dir: Option<String>) {

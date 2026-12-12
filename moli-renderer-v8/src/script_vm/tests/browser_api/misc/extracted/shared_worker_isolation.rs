@@ -187,7 +187,9 @@ async fn https_workers_keep_an_insecure_middle_frame_ancestor() {
         .await;
         let middle_url = middle.url_for_host("insecure.example.test", "/middle.html");
         let mut config = moli_fetch::FetchConfig::default();
-        config.set_http_host_resolve(vec![middle.resolve_entry("insecure.example.test")]);
+        config
+            .set_http_host_resolve(vec![middle.resolve_entry("insecure.example.test")])
+            .unwrap();
         config.set_http_no_proxy(Some("*".to_owned()));
         config.set_tls_credentials(tls.tls_config().ca_cert, None, None, None);
         let loader = ResourceRequestClient::new(&config).unwrap();
@@ -267,10 +269,12 @@ async fn popup_workers_use_the_popup_security_instead_of_the_opener() {
         config.set_http_no_proxy(Some("*".to_owned()));
         if !popup_is_secure {
             popup_url.set_host(Some("insecure.example.test")).unwrap();
-            config.set_http_host_resolve(vec![format!(
-                "insecure.example.test:{}:127.0.0.1",
-                popup_url.port().unwrap()
-            )]);
+            config
+                .set_http_host_resolve(vec![format!(
+                    "insecure.example.test:{}:127.0.0.1",
+                    popup_url.port().unwrap()
+                )])
+                .unwrap();
         }
         let loader = ResourceRequestClient::new(&config).unwrap();
         let (mut vm, runtime) =

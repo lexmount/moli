@@ -160,7 +160,7 @@ async fn configured_cookie_scope_keeps_navigation_redirects_and_excludes_foreign
         config.set_http_host_resolve(vec![format!(
             "other.test:{}:127.0.0.1",
             foreign_url.port().unwrap()
-        )]);
+        )])?;
         let client = FetchClient::new(&config, new_shared_browser_cookie_store());
         // A separate runtime created from the same config must share the
         // eventual binding, including when it was cloned before navigation.

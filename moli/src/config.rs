@@ -215,8 +215,7 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
     config
         .browser
         .fetch_mut()
-        .set_http_host_resolve(common.http_host_resolve.clone());
-    config.browser.fetch().host_resolve_config().overrides()?;
+        .set_http_host_resolve(common.http_host_resolve.clone())?;
     config.browser.fetch_mut().set_connection_limits(
         common.http_max_concurrent,
         common.http_max_host_open,
