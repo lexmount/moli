@@ -1,7 +1,10 @@
 //! A file owns one FIFO; the partition owns the executor. Logical mutation
 //! acceptance never waits for SQLite. Pending data is moved, not copied, into
 //! an immutable commit, so its acknowledgement cannot clear newer changes.
-use crate::{ConnectionError, ConnectionOptions, Database, OpenMode, RuntimeError, RuntimeHandle};
+use crate::{
+    CloseReceipt, ConnectionError, ConnectionOptions, Database, OpenMode, RuntimeError,
+    RuntimeHandle,
+};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::{
@@ -113,14 +116,9 @@ impl<B> Clone for WritebackClient<B> {
         }
     }
 }
-#[derive(Default)]
-struct CloseReceipt {
-    receiver: Option<mpsc::Receiver<Result<()>>>,
-    result: Option<Result<()>>,
-}
 pub struct WritebackOwner<B: WriteBatch> {
     client: WritebackClient<B>,
-    finished: Mutex<CloseReceipt>,
+    finished: CloseReceipt,
 }
 impl<B: WriteBatch> WritebackOwner<B> {
     /// Open and validate immediately, for callers such as explicit imports.
@@ -144,7 +142,7 @@ impl<B: WriteBatch> WritebackOwner<B> {
         policy: WritebackPolicy,
         initialize: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
-        let (client, done_rx) = WritebackClient::start(runtime, policy, move || {
+        let (client, finished) = WritebackClient::start(runtime, policy, move || {
             let mut connection = crate::database::open_file::<WritebackError>(
                 &path,
                 mode,
@@ -153,13 +151,7 @@ impl<B: WriteBatch> WritebackOwner<B> {
             initialize(&mut connection)?;
             Ok(connection)
         })?;
-        Ok(Self {
-            client,
-            finished: Mutex::new(CloseReceipt {
-                receiver: Some(done_rx),
-                result: None,
-            }),
-        })
+        Ok(Self { client, finished })
     }
     pub fn client(&self) -> WritebackClient<B> {
         self.client.clone()
@@ -170,18 +162,8 @@ impl<B: WriteBatch> WritebackOwner<B> {
                 "cannot close a database from its SQL executor",
             ));
         }
-        let mut finished = self.finished.lock();
-        if let Some(result) = &finished.result {
-            return result.clone();
-        }
-        let receipt = finished.receiver.take().expect("unobserved close receipt");
         self.client.request_close();
-        let result = receipt
-            .recv()
-            .map_err(|_| WritebackError::new("database stopped before its close receipt"))
-            .and_then(|r| r);
-        finished.result = Some(result.clone());
-        result
+        Ok(self.finished.wait_blocking(&self.client.runtime)?)
     }
 }
 impl<B: WriteBatch> Drop for WritebackOwner<B> {
@@ -189,10 +171,8 @@ impl<B: WriteBatch> Drop for WritebackOwner<B> {
         // The native partition closes explicitly and observes the receipt.
         // Drop still seals admission if startup unwinds before that boundary.
         self.client.request_close();
-        if !self.client.runtime.is_current()
-            && let Some(receipt) = self.finished.get_mut().receiver.take()
-        {
-            let _ = receipt.recv();
+        if !self.client.runtime.is_current() {
+            let _ = self.finished.wait_blocking(&self.client.runtime);
         }
     }
 }
@@ -217,7 +197,7 @@ impl<B: WriteBatch> WritebackClient<B> {
         runtime: RuntimeHandle,
         policy: WritebackPolicy,
         open: impl FnOnce() -> Result<Connection> + Send + 'static,
-    ) -> Result<(Self, mpsc::Receiver<Result<()>>)> {
+    ) -> Result<(Self, CloseReceipt)> {
         if runtime.is_current() {
             return Err(WritebackError::new(
                 "cannot open a database from its SQL executor",
@@ -225,13 +205,12 @@ impl<B: WriteBatch> WritebackClient<B> {
         }
         let (client, receiver) = Self::pair(runtime.clone(), open);
         let shared = client.shared.clone();
-        let (done_tx, done_rx) = mpsc::channel();
-        runtime.spawn(async move {
+        let finished = CloseReceipt::spawn(&runtime, async move {
             let result = run_timer(&shared, receiver, policy).await;
             shared.pending.lock().closed = true;
-            let _ = done_tx.send(result);
+            result
         })?;
-        Ok((client, done_rx))
+        Ok((client, finished))
     }
 
     fn pair(
@@ -436,7 +415,9 @@ async fn run_timer<B: WriteBatch>(
             let closed = shared
                 .database
                 .retire(|writer| writer.connection.close().map_err(|(_, e)| e.into()))
-                .await;
+                .wait()
+                .await
+                .map_err(WritebackError::from);
             return committed.and(closed);
         }
     }

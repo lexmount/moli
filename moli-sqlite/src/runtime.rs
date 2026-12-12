@@ -18,6 +18,7 @@ pub enum RuntimeError {
     Closed,
     Start(std::io::Error),
     Task(JoinError),
+    Retirement(Arc<dyn std::error::Error + Send + Sync>),
     OwnRuntime,
     Stopped,
 }
@@ -27,6 +28,7 @@ impl fmt::Display for RuntimeError {
         match self {
             Self::Closed => f.write_str("SQLite runtime is closed"),
             Self::Start(error) => write!(f, "failed to start SQLite runtime: {error}"),
+            Self::Retirement(error) => error.fmt(f),
             Self::Task(error) => write!(f, "SQLite task failed: {error}"),
             Self::OwnRuntime => {
                 f.write_str("cannot synchronously wait for the SQLite runtime from itself")
@@ -41,6 +43,7 @@ impl std::error::Error for RuntimeError {
         match self {
             Self::Start(error) => Some(error),
             Self::Task(error) => Some(error),
+            Self::Retirement(error) => Some(error.as_ref()),
             _ => None,
         }
     }
