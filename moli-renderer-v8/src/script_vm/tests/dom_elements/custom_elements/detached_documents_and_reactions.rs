@@ -1048,6 +1048,41 @@ fn form_associated_callbacks_distinguish_detached_insertion_from_connected_upgra
 }
 
 #[test]
+fn moving_first_legend_updates_form_disabled_callbacks_in_both_fieldsets() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              customElements.define('legend-control', class extends HTMLElement {
+                static formAssociated = true;
+                changes = [];
+                formDisabledCallback(disabled) { this.changes.push(disabled); }
+              });
+              const container = document.createElement('div');
+              container.innerHTML = `
+                <fieldset disabled>
+                  <legend><legend-control></legend-control></legend>
+                  <legend><legend-control></legend-control></legend>
+                </fieldset>
+                <fieldset disabled>
+                  <legend><legend-control></legend-control></legend>
+                </fieldset>`;
+              document.body.append(container);
+              const [source, destination] = container.querySelectorAll('fieldset');
+              const [movedControl, sourceControl, destinationControl] =
+                container.querySelectorAll('legend-control');
+              destination.moveBefore(source.firstElementChild, destination.firstElementChild);
+              return JSON.stringify([movedControl.changes, sourceControl.changes, destinationControl.changes]);
+            })()
+            "#,
+        )
+        .expect("moving a legend should update form-disabled reactions");
+
+    assert_eq!(result, "[[],[true,false],[true]]");
+}
+
+#[test]
 fn document_adopt_node_defers_disconnected_reaction_until_owner_retarget() {
     let mut vm = new_storage_test_vm("https://face-adoption-order.test/");
 

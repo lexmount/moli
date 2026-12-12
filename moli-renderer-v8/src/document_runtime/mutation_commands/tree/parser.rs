@@ -255,6 +255,7 @@ impl DocumentRuntime {
             || !removed_from_lifecycle_roots.is_empty()
             || !form_state_roots.is_empty()
             || !form_owner_roots.is_empty()
+            || !insertion_plan.disabled_fieldset_legends.is_empty()
         {
             self.ensure_parser_custom_element_reaction_queue(host_ptr);
         }
@@ -283,6 +284,11 @@ impl DocumentRuntime {
             scope,
             host_ptr,
             &removed_from_lifecycle_roots,
+        );
+        self.enqueue_disabled_fieldset_legend_changes(
+            scope,
+            host_ptr,
+            insertion_plan.disabled_fieldset_legends.iter().copied(),
         );
         for root in removed_from_lifecycle_roots {
             self.pending_parser_post_step_runtime_work

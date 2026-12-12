@@ -209,6 +209,11 @@ impl DocumentRuntime {
                 insertion_plan.insertion_roots,
             );
         }
+        self.enqueue_disabled_fieldset_legend_changes(
+            scope,
+            host_ptr,
+            insertion_plan.disabled_fieldset_legends.iter().copied(),
+        );
     }
 
     pub(super) fn hide_inserted_nonce_content_attributes(
