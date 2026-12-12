@@ -13,9 +13,7 @@ impl ServiceWorkerRuntimeService {
     ) -> Option<ServiceWorkerIdleTimeout> {
         let version = state.versions.get_mut(&version_id)?;
         if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Activated
-            || version.in_flight_event_count != 0
-            || !version.pending_start_events.is_empty()
-            || !version.pending_activation_fetch_events.is_empty()
+            || version.has_pending_events()
         {
             return None;
         }
@@ -160,25 +158,28 @@ impl ServiceWorkerRuntimeService {
             .collect()
     }
 
-    pub(super) fn activation_progress_for_active_version_if_ready_locked(
+    /// Compute the transition under the state lock and run it after unlocking.
+    /// Redundant workers can release an unregister, but only the active worker
+    /// can unblock activation. An idle timer follows either transition.
+    pub(super) fn progress_after_event_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
-        active_version_id: ServiceWorkerVersionId,
-    ) -> Vec<LifecycleProgress> {
-        let Some(registration_id) = state
-            .versions
-            .get(&active_version_id)
-            .map(|version| version.registration_id)
-        else {
-            return Vec::new();
-        };
-        let Some(registration) = state.registrations.get(&registration_id) else {
-            return Vec::new();
-        };
-        if registration.active_version_id != Some(active_version_id) {
-            return Vec::new();
+        version_id: ServiceWorkerVersionId,
+    ) -> impl Iterator<Item = LifecycleProgress> + use<> {
+        let registration_id = state.versions[&version_id].registration_id;
+        let mut progress =
+            self.unregistration_progress_for_registration_if_ready_locked(state, registration_id);
+        if progress.is_empty()
+            && let Some(registration) = state.registrations.get(&registration_id)
+            && registration.active_version_id == Some(version_id)
+        {
+            progress =
+                self.activation_progress_for_registration_if_ready_locked(state, registration_id);
         }
-        self.activation_progress_for_registration_if_ready_locked(state, registration_id)
+        let idle = self.maybe_schedule_idle_timeout_locked(state, version_id);
+        progress
+            .into_iter()
+            .chain(idle.map(LifecycleProgress::ScheduleIdleTimeout))
     }
 
     pub(super) fn unregistration_progress_for_registration_if_ready_locked(
@@ -195,21 +196,6 @@ impl ServiceWorkerRuntimeService {
         let registration_key = registration.key();
         self.delete_registration_resources_for_key_locked(&registration_key);
         execute_pending_clear_locked(state, registration_id)
-    }
-
-    pub(super) fn unregistration_progress_for_version_if_ready_locked(
-        &self,
-        state: &mut ServiceWorkerRuntimeState,
-        version_id: ServiceWorkerVersionId,
-    ) -> Vec<LifecycleProgress> {
-        let Some(registration_id) = state
-            .versions
-            .get(&version_id)
-            .map(|version| version.registration_id)
-        else {
-            return Vec::new();
-        };
-        self.unregistration_progress_for_registration_if_ready_locked(state, registration_id)
     }
 
     pub(super) fn lifecycle_event_for_version_locked(

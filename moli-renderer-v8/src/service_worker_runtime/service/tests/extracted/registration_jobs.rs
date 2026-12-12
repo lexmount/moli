@@ -1083,31 +1083,13 @@ fn same_options_register_uses_waiting_newest_worker_for_fast_path() {
         registration.waiting_version_id = Some(waiting_version_id);
         state.versions.insert(
             waiting_version_id,
-            ServiceWorkerVersion {
-                id: waiting_version_id,
+            service.test_version(
                 registration_id,
-                script_url: waiting_script_url.clone(),
-                final_script_url: Some(waiting_script_url.clone()),
-                main_script_resource: None,
-                imported_script_resources: Default::default(),
-                allow_identical_script_update: true,
-                should_pause_on_start_for_devtools: false,
-                script_kind: WorkerScriptKind::Classic,
-                fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
-                fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                launch_config: test_launch_config(&service, &waiting_script_url, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Installed,
-                running_state: ServiceWorkerVersionRunningState::Stopped,
-                pending_start_events: VecDeque::new(),
-                pending_activation_fetch_events: VecDeque::new(),
-                in_flight_event_count: 0,
-                run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
-                pending_commit: None,
-                idle_timeout_token: None,
-                skip_waiting_requested: false,
-                clients_claim_requested: false,
-                last_start_error: None,
-            },
+                ServiceWorkerRunOwner::fresh(waiting_version_id),
+                &waiting_script_url,
+                &scope_url,
+                ServiceWorkerVersionLifecycleState::Installed,
+            ),
         );
     }
     let browser_context_runtime = service.browser_context_runtime();
@@ -1221,6 +1203,43 @@ fn queued_register_does_not_coalesce_different_update_via_cache() {
 
     service.terminate_all_for_context_shutdown();
 }
+#[test]
+fn cold_lookup_reuses_a_registration_loaded_before_delivery() {
+    let service = new_service_worker_runtime_service();
+    let scope = url("https://example.test/app/");
+    let key = ServiceWorkerRegistrationKey::for_scope_url(&scope);
+    let registration_id = ServiceWorkerRegistrationId(7);
+    let version_id = ServiceWorkerVersionId(3);
+    insert_registered_version(
+        &service,
+        registration_id,
+        version_id,
+        scope.join("active.js").unwrap(),
+        scope,
+        [],
+    );
+    make_version_persistable(&service, version_id);
+    let mut state = service.inner.state.lock();
+    let mut old = registration_store::stored_registration_from_state_locked(
+        &state,
+        registration_id,
+        version_id,
+    )
+    .unwrap();
+    old.version_id = ServiceWorkerVersionId(2);
+    for rows in [vec![old], Vec::new()] {
+        let id = service.resolve_registration_locked(&mut state, &key, rows, || {
+            panic!("a live registration already owns this key")
+        });
+        assert_eq!(id, Some(registration_id));
+        assert_eq!(
+            state.registrations[&registration_id].active_version_id,
+            Some(version_id)
+        );
+        assert_eq!(state.versions.len(), 1);
+    }
+}
+
 #[test]
 fn stored_registration_resources_use_serialized_storage_key() {
     let resource_store = ServiceWorkerResourceStore::new_for_test();

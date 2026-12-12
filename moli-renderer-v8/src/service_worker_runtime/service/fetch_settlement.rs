@@ -508,7 +508,7 @@ impl ServiceWorkerRuntimeService {
         started: ServiceWorkerFetchStreamStarted,
         message: String,
     ) {
-        let rejected = {
+        let (job, lifecycle_progress, stream_cancel) = {
             let mut state = self.inner.state.lock();
             {
                 let Some(version) = state.versions.get(&started.owner.version_id()) else {
@@ -543,26 +543,8 @@ impl ServiceWorkerRuntimeService {
             }
             job.cancel_handle.cancel();
             started.body.cancel();
-            let unregistration_progress = self.unregistration_progress_for_version_if_ready_locked(
-                &mut state,
-                started.owner.version_id(),
-            );
-            let activation_progress = if unregistration_progress.is_empty() {
-                self.activation_progress_for_active_version_if_ready_locked(
-                    &mut state,
-                    started.owner.version_id(),
-                )
-            } else {
-                Vec::new()
-            };
-            let idle_timeout =
-                self.maybe_schedule_idle_timeout_locked(&mut state, started.owner.version_id());
-            let mut lifecycle_progress = unregistration_progress;
-            lifecycle_progress.extend(activation_progress);
-            Some((job, idle_timeout, lifecycle_progress, stream_cancel))
-        };
-        let Some((job, idle_timeout, lifecycle_progress, stream_cancel)) = rejected else {
-            return;
+            let progress = self.progress_after_event_locked(&mut state, started.owner.version_id());
+            (job, progress, stream_cancel)
         };
         if let Some((host, event_id, body_source_id)) = stream_cancel {
             host.cancel_fetch_stream(event_id, body_source_id);
@@ -577,9 +559,6 @@ impl ServiceWorkerRuntimeService {
         );
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
-        }
-        if let Some(idle_timeout) = idle_timeout {
-            self.schedule_idle_timeout(idle_timeout);
         }
         self.complete_fetch_with_failure(job, message);
     }
@@ -959,7 +938,7 @@ fn service_worker_response_type_filter(
 mod tests {
     use super::*;
     use crate::page_task_queue::RendererResourceCompletionSender;
-    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::collections::{HashMap, HashSet};
     use url::Url;
 
     fn test_request_client(service: &ServiceWorkerRuntimeServiceOwner) -> ResourceRequestClient {
@@ -981,18 +960,6 @@ mod tests {
 
     fn url(value: &str) -> Url {
         Url::parse(value).unwrap()
-    }
-
-    fn test_launch_config(
-        service: &ServiceWorkerRuntimeServiceOwner,
-        scope_url: &Url,
-    ) -> ServiceWorkerVersionLaunchConfig {
-        let browser_context_runtime = service.browser_context_runtime();
-        ServiceWorkerVersionLaunchConfig::restored(
-            scope_url.clone(),
-            browser_context_runtime.worker_context_runtime(),
-            service.inner.browser_resource_runtime.clone(),
-        )
     }
 
     fn insert_active_fetch_job(
@@ -1172,29 +1139,14 @@ mod tests {
         state.versions.insert(
             version_id,
             ServiceWorkerVersion {
-                id: version_id,
-                registration_id,
-                script_url: script_url.clone(),
-                final_script_url: Some(script_url.clone()),
-                main_script_resource: None,
-                imported_script_resources: Default::default(),
-                allow_identical_script_update: true,
-                should_pause_on_start_for_devtools: false,
-                script_kind: WorkerScriptKind::Classic,
-                fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
-                fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                launch_config: test_launch_config(service, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Activated,
-                running_state: ServiceWorkerVersionRunningState::Stopped,
-                pending_start_events: VecDeque::new(),
-                pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
-                run: run.clone(),
-                pending_commit: None,
-                idle_timeout_token: None,
-                skip_waiting_requested: false,
-                clients_claim_requested: false,
-                last_start_error: None,
+                ..service.test_version(
+                    registration_id,
+                    ServiceWorkerRunOwner::new(version_id, run.clone()),
+                    &script_url,
+                    &scope_url,
+                    ServiceWorkerVersionLifecycleState::Activated,
+                )
             },
         );
         state.pending_fetch_jobs.insert(

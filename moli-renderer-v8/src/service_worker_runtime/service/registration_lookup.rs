@@ -26,7 +26,7 @@ fn navigation_preload_version_id(
 }
 
 #[derive(Clone)]
-pub(in crate::service_worker_runtime) enum RegistrationLookup {
+pub(super) enum RegistrationLookup {
     Register(ServiceWorkerRegistrationKey),
     Ready {
         document_url: Url,
@@ -188,14 +188,9 @@ impl ServiceWorkerRuntimeService {
         let removals = self.inner.state.lock().registration_removals;
         let weak = self.downgrade();
         let complete = move |lookup, result| {
-            if let Some(service) = weak.upgrade() {
-                service.enqueue_service_lane_completion(
-                    ServiceWorkerRuntimeCompletion::registrations_loaded(
-                        weak, lookup, removals, result,
-                    ),
-                );
-                service.signal_service_lane_wake();
-            }
+            weak.enqueue_service_lane_completion(move |service| {
+                service.finish_registration_lookup(lookup, removals, result);
+            });
         };
         let success = complete.clone();
         let pending = lookup.clone();
@@ -208,15 +203,16 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
-    pub(in crate::service_worker_runtime) fn finish_registration_lookup(
+    fn finish_registration_lookup(
         &self,
         lookup: RegistrationLookup,
         removals: u64,
         result: anyhow::Result<Vec<ServiceWorkerStoredRegistration>>,
     ) {
         let mut state = self.inner.state.lock();
-        if state.registration_removals != removals
-            && result.as_ref().is_ok_and(|rows| !rows.is_empty())
+        if result
+            .as_ref()
+            .is_ok_and(|rows| state.registration_rows_stale(removals, rows))
         {
             drop(state);
             self.enqueue_registration_lookup(lookup);

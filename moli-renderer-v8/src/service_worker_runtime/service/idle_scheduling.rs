@@ -15,33 +15,23 @@ impl ServiceWorkerRuntimeService {
 
     pub(super) fn schedule_idle_timeout(&self, timeout: ServiceWorkerIdleTimeout) {
         self.schedule_on_service_lane(self.idle_delay(), move |service| {
-            service.enqueue_worker_idle_timeout(timeout);
+            service.finish_worker_idle_timeout(timeout);
         });
     }
 
     pub(super) fn schedule_activation_commit_retry(&self, commit: LifecycleCommit) {
         self.schedule_on_service_lane(Duration::from_secs(1), move |service| {
-            service.enqueue_service_lane_completion(
-                ServiceWorkerRuntimeCompletion::retry_activation_commit(
-                    service.downgrade(),
-                    commit,
-                ),
-            );
-            service.signal_service_lane_wake();
+            service.retry_activation_commit(commit);
         });
     }
 
     fn schedule_on_service_lane(
         &self,
         delay: Duration,
-        enqueue: impl FnOnce(ServiceWorkerRuntimeService) + Send + 'static,
+        completion: impl FnOnce(&Self) + Send + 'static,
     ) {
         let service = self.downgrade();
-        let enqueue = move || {
-            if let Some(service) = service.upgrade() {
-                enqueue(service);
-            }
-        };
+        let enqueue = move || service.enqueue_service_lane_completion(completion);
         if delay.is_zero() {
             enqueue();
         } else if let Ok(handle) = tokio::runtime::Handle::try_current() {

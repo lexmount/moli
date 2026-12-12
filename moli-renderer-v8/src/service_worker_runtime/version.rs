@@ -75,6 +75,48 @@ pub(super) struct ServiceWorkerVersion {
 }
 
 impl ServiceWorkerVersion {
+    pub(super) fn new(
+        registration_id: ServiceWorkerRegistrationId,
+        owner: ServiceWorkerRunOwner,
+        script_url: Url,
+        script_kind: WorkerScriptKind,
+        launch_config: ServiceWorkerVersionLaunchConfig,
+        lifecycle_state: ServiceWorkerVersionLifecycleState,
+    ) -> Self {
+        let (id, run) = owner.into_parts();
+        Self {
+            id,
+            registration_id,
+            script_url,
+            final_script_url: None,
+            main_script_resource: None,
+            imported_script_resources: BTreeMap::new(),
+            allow_identical_script_update: true,
+            should_pause_on_start_for_devtools: false,
+            script_kind,
+            fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
+            fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
+            launch_config,
+            lifecycle_state,
+            running_state: ServiceWorkerVersionRunningState::Stopped,
+            pending_start_events: VecDeque::new(),
+            pending_activation_fetch_events: VecDeque::new(),
+            in_flight_event_count: 0,
+            pending_commit: None,
+            run,
+            idle_timeout_token: None,
+            skip_waiting_requested: false,
+            clients_claim_requested: false,
+            last_start_error: None,
+        }
+    }
+
+    pub(super) fn has_pending_events(&self) -> bool {
+        self.in_flight_event_count != 0
+            || !self.pending_start_events.is_empty()
+            || !self.pending_activation_fetch_events.is_empty()
+    }
+
     pub(super) fn collecting_scripts(&self) -> bool {
         self.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
             && self.pending_commit.is_none()

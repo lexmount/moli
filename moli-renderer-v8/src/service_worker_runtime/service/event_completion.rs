@@ -10,7 +10,7 @@ impl ServiceWorkerRuntimeService {
         internal_id: u64,
         reason: Option<crate::structured_clone::V8StructuredClonePayload>,
     ) -> bool {
-        let aborted = {
+        let (job, lifecycle_progress, request_signal_abort) = {
             let mut state = self.inner.state.lock();
             let Some(event_id) = state
                 .pending_fetch_jobs
@@ -46,22 +46,6 @@ impl ServiceWorkerRuntimeService {
                 }
                 should_update_lifecycle = true;
             }
-            let stream_cancel = job.body_transfer.as_ref().and_then(|transfer| {
-                let body_source_id = transfer.source_id;
-                let version = state.versions.get(&job.version_id())?;
-                if version.run_owner() != *job.owner() {
-                    return None;
-                }
-                let ServiceWorkerVersionRunningState::Running { host } = &version.running_state
-                else {
-                    return None;
-                };
-                (host.run_owner() == *job.owner()).then_some((
-                    host.clone(),
-                    event_id,
-                    body_source_id,
-                ))
-            });
             let request_signal_abort = state.versions.get(&job.version_id()).and_then(|version| {
                 if version.run_owner() != *job.owner() {
                     return None;
@@ -74,79 +58,33 @@ impl ServiceWorkerRuntimeService {
             });
             job.cancel_handle.cancel();
             job.cancel_pending_navigation_preload();
-            if should_update_lifecycle {
-                let unregistration_progress = self
-                    .unregistration_progress_for_version_if_ready_locked(
-                        &mut state,
-                        job.version_id(),
-                    );
-                let activation_progress = if unregistration_progress.is_empty() {
-                    self.activation_progress_for_active_version_if_ready_locked(
-                        &mut state,
-                        job.version_id(),
-                    )
-                } else {
-                    Vec::new()
-                };
-                let idle_timeout =
-                    self.maybe_schedule_idle_timeout_locked(&mut state, job.version_id());
-                let mut progress = unregistration_progress;
-                progress.extend(activation_progress);
-                Some((
-                    job.version_id(),
-                    job.run_identity().clone(),
-                    job,
-                    idle_timeout,
-                    progress,
-                    stream_cancel,
-                    request_signal_abort,
-                ))
-            } else {
-                Some((
-                    job.version_id(),
-                    job.run_identity().clone(),
-                    job,
-                    None,
-                    Vec::new(),
-                    stream_cancel,
-                    request_signal_abort,
-                ))
-            }
-        };
-        let Some((
-            version_id,
-            run,
-            job,
-            idle_timeout,
-            lifecycle_progress,
-            stream_cancel,
-            request_signal_abort,
-        )) = aborted
-        else {
-            return false;
+            let progress = should_update_lifecycle
+                .then(|| self.progress_after_event_locked(&mut state, job.version_id()));
+            (job, progress, request_signal_abort)
         };
         if let Some((host, event_id)) = request_signal_abort {
             host.abort_fetch_event_request_signal(event_id, reason);
-        }
-        if let Some((host, event_id, body_source_id)) = stream_cancel {
-            host.cancel_fetch_stream(event_id, body_source_id);
+            if let Some(transfer) = &job.body_transfer {
+                host.cancel_fetch_stream(event_id, transfer.source_id);
+            }
         }
         let abort_result =
             ServiceWorkerFetchResult::Failure(crate::network_host::ABORTED_ERROR_TEXT.to_owned());
         let diagnostic = service_worker_fetch_diagnostic_from_job_result(&job, &abort_result);
-        self.enqueue_target_fetch_diagnostic(version_id, run, diagnostic);
-        for progress in lifecycle_progress {
+        self.enqueue_target_fetch_diagnostic(
+            job.version_id(),
+            job.run_identity().clone(),
+            diagnostic,
+        );
+        for progress in lifecycle_progress.into_iter().flatten() {
             self.run_lifecycle_progress(progress);
-        }
-        if let Some(idle_timeout) = idle_timeout {
-            self.schedule_idle_timeout(idle_timeout);
         }
         true
     }
 
     pub(super) fn finish_fetch_event_completed(&self, completion: ServiceWorkerFetchCompletion) {
         let (version_id, run) = completion.owner.into_parts();
-        let (job, result, idle_timeout, lifecycle_progress) = {
+        let (job, result, lifecycle_progress) = {
             let mut state = self.inner.state.lock();
             {
                 let Some(version) = state.versions.get(&version_id) else {
@@ -163,25 +101,16 @@ impl ServiceWorkerRuntimeService {
             if let Some(version) = state.versions.get_mut(&version_id) {
                 version.in_flight_event_count = version.in_flight_event_count.saturating_sub(1);
             }
-            let unregistration_progress =
-                self.unregistration_progress_for_version_if_ready_locked(&mut state, version_id);
-            let activation_progress = if unregistration_progress.is_empty() {
-                self.activation_progress_for_active_version_if_ready_locked(&mut state, version_id)
-            } else {
-                Vec::new()
-            };
-            let idle_timeout = self.maybe_schedule_idle_timeout_locked(&mut state, version_id);
-            let mut progress = unregistration_progress;
-            progress.extend(activation_progress);
-            (job, completion.result, idle_timeout, progress)
+            (
+                job,
+                completion.result,
+                self.progress_after_event_locked(&mut state, version_id),
+            )
         };
         let diagnostic = service_worker_fetch_diagnostic_from_job_result(&job, &result);
         self.enqueue_target_fetch_diagnostic(version_id, run, diagnostic);
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
-        }
-        if let Some(idle_timeout) = idle_timeout {
-            self.schedule_idle_timeout(idle_timeout);
         }
         match result {
             ServiceWorkerFetchResult::Fallback => {
@@ -203,18 +132,30 @@ impl ServiceWorkerRuntimeService {
         &self,
         completion: ServiceWorkerMessageCompletion,
     ) {
-        self.finish_functional_event_completion(completion.owner, completion.result);
+        self.finish_functional_event_completion(
+            completion.event_id,
+            completion.owner,
+            completion.result,
+        );
     }
 
     pub(super) fn finish_notification_event_completed(
         &self,
         completion: ServiceWorkerNotificationCompletion,
     ) {
-        self.finish_functional_event_completion(completion.owner, completion.result);
+        self.finish_functional_event_completion(
+            completion.event_id,
+            completion.owner,
+            completion.result,
+        );
     }
 
     pub(super) fn finish_push_event_completed(&self, completion: ServiceWorkerPushCompletion) {
-        self.finish_functional_event_completion(completion.owner, completion.result);
+        self.finish_functional_event_completion(
+            completion.event_id,
+            completion.owner,
+            completion.result,
+        );
     }
 
     pub(super) fn finish_sync_event_completed(&self, completion: ServiceWorkerSyncCompletion) {
@@ -223,7 +164,7 @@ impl ServiceWorkerRuntimeService {
             Retry { scope_url: Url, tag: String },
         }
 
-        let (idle_timeout, lifecycle_progress, follow_up) = {
+        let (lifecycle_progress, follow_up) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&completion.owner.version_id()) else {
                 return;
@@ -296,29 +237,13 @@ impl ServiceWorkerRuntimeService {
                     }
                 }
             }
-            let unregistration_progress = self.unregistration_progress_for_version_if_ready_locked(
-                &mut state,
-                completion.owner.version_id(),
-            );
-            let activation_progress = if unregistration_progress.is_empty() {
-                self.activation_progress_for_active_version_if_ready_locked(
-                    &mut state,
-                    completion.owner.version_id(),
-                )
-            } else {
-                Vec::new()
-            };
-            let idle_timeout =
-                self.maybe_schedule_idle_timeout_locked(&mut state, completion.owner.version_id());
-            let mut progress = unregistration_progress;
-            progress.extend(activation_progress);
-            (idle_timeout, progress, follow_up)
+            (
+                self.progress_after_event_locked(&mut state, completion.owner.version_id()),
+                follow_up,
+            )
         };
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
-        }
-        if let Some(idle_timeout) = idle_timeout {
-            self.schedule_idle_timeout(idle_timeout);
         }
         if let Some(follow_up) = follow_up {
             match follow_up {
@@ -336,7 +261,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         completion: ServiceWorkerPeriodicSyncCompletion,
     ) {
-        let (idle_timeout, lifecycle_progress, refire) = {
+        let (lifecycle_progress, refire) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&completion.owner.version_id()) else {
                 return;
@@ -365,29 +290,13 @@ impl ServiceWorkerRuntimeService {
                         .get(&periodic_sync_key.0)
                         .map(|registration| (registration.scope_url.clone(), periodic_sync_key.1))
                 });
-            let unregistration_progress = self.unregistration_progress_for_version_if_ready_locked(
-                &mut state,
-                completion.owner.version_id(),
-            );
-            let activation_progress = if unregistration_progress.is_empty() {
-                self.activation_progress_for_active_version_if_ready_locked(
-                    &mut state,
-                    completion.owner.version_id(),
-                )
-            } else {
-                Vec::new()
-            };
-            let idle_timeout =
-                self.maybe_schedule_idle_timeout_locked(&mut state, completion.owner.version_id());
-            let mut progress = unregistration_progress;
-            progress.extend(activation_progress);
-            (idle_timeout, progress, refire)
+            (
+                self.progress_after_event_locked(&mut state, completion.owner.version_id()),
+                refire,
+            )
         };
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
-        }
-        if let Some(idle_timeout) = idle_timeout {
-            self.schedule_idle_timeout(idle_timeout);
         }
         if let Some((scope_url, tag)) = refire {
             let _ = self.dispatch_periodic_sync_for_scope(&scope_url, &tag);
@@ -448,10 +357,17 @@ fn service_worker_fetch_diagnostic_destination(
 impl ServiceWorkerRuntimeService {
     fn finish_functional_event_completion(
         &self,
-        owner: crate::service_worker_runtime::ServiceWorkerRunOwner,
-        result: std::result::Result<(), String>,
+        event_id: ServiceWorkerEventId,
+        owner: ServiceWorkerRunOwner,
+        result: Result<(), String>,
     ) {
-        let (idle_timeout, lifecycle_progress) = {
+        tracing::trace!(
+            ?event_id,
+            ?owner,
+            success = result.is_ok(),
+            "Service Worker functional event completed"
+        );
+        let lifecycle_progress = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&owner.version_id()) else {
                 return;
@@ -463,29 +379,10 @@ impl ServiceWorkerRuntimeService {
             if let Err(message) = result {
                 version.last_start_error = Some(message);
             }
-            let unregistration_progress = self.unregistration_progress_for_version_if_ready_locked(
-                &mut state,
-                owner.version_id(),
-            );
-            let activation_progress = if unregistration_progress.is_empty() {
-                self.activation_progress_for_active_version_if_ready_locked(
-                    &mut state,
-                    owner.version_id(),
-                )
-            } else {
-                Vec::new()
-            };
-            let idle_timeout =
-                self.maybe_schedule_idle_timeout_locked(&mut state, owner.version_id());
-            let mut progress = unregistration_progress;
-            progress.extend(activation_progress);
-            (idle_timeout, progress)
+            self.progress_after_event_locked(&mut state, owner.version_id())
         };
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
-        }
-        if let Some(idle_timeout) = idle_timeout {
-            self.schedule_idle_timeout(idle_timeout);
         }
     }
 }

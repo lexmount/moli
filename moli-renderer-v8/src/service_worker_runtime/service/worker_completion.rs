@@ -852,9 +852,7 @@ impl ServiceWorkerRuntimeService {
             if &version.run != timeout.owner.run_identity()
                 || version.idle_timeout_token.as_ref() != Some(&timeout.token)
                 || version.lifecycle_state != ServiceWorkerVersionLifecycleState::Activated
-                || version.in_flight_event_count != 0
-                || !version.pending_start_events.is_empty()
-                || !version.pending_activation_fetch_events.is_empty()
+                || version.has_pending_events()
             {
                 return;
             }
