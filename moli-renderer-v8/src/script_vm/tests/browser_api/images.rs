@@ -6,6 +6,7 @@ use tokio::{
 };
 
 mod fallback;
+mod resource_cache;
 
 const ONE_BY_ONE_GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
@@ -2004,7 +2005,7 @@ async fn decoded_scanned_image_publishes_its_original_resource_timing_before_loa
     load.finish_network_result(
         crate::network::RendererResourceTaskRunner::for_test(),
         std::sync::Arc::new(Ok(response)),
-        Some(encoded),
+        Some(crate::resource::EncodedImage::uncached(encoded)),
         true,
     );
     let _outcome = tokio::time::timeout(std::time::Duration::from_secs(2), load.wait_outcome())

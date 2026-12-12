@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-pub(super) const MAX_QUEUED_IMAGE_DECODE_JOBS: usize = 64;
-pub(super) const MAX_QUEUED_IMAGE_ENCODED_BYTES: usize = 256 * 1024 * 1024;
-pub(super) const MAX_RETAINED_IMAGE_DECODED_BYTES: usize = 256 * 1024 * 1024;
+const MAX_QUEUED_IMAGE_DECODE_JOBS: usize = 64;
+const MAX_QUEUED_IMAGE_ENCODED_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RETAINED_IMAGE_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Default)]
-pub(super) struct SharedImageResourceBudget {
+pub(crate) struct SharedImageResourceBudget {
     state: Arc<Mutex<ImageResourceBudgetState>>,
 }
 
@@ -19,14 +19,14 @@ struct ImageResourceBudgetState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ImageResourceBudgetError {
+pub(crate) enum ImageResourceBudgetError {
     JobLimit,
     EncodedByteLimit,
     DecodedByteLimit,
 }
 
 impl SharedImageResourceBudget {
-    pub(super) fn admit_job(
+    pub(crate) fn admit_job(
         &self,
         encoded_bytes: usize,
     ) -> Result<ImageDecodeJobPermit, ImageResourceBudgetError> {
@@ -49,7 +49,7 @@ impl SharedImageResourceBudget {
         })
     }
 
-    pub(super) fn reserve_decoded(
+    pub(crate) fn reserve_decoded(
         &self,
         decoded_bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
@@ -62,19 +62,19 @@ impl SharedImageResourceBudget {
     }
 
     #[cfg(test)]
-    pub(super) fn counters(&self) -> (usize, usize, usize) {
+    pub(crate) fn counters(&self) -> (usize, usize, usize) {
         let state = self.state.lock();
         (state.jobs, state.encoded_bytes, state.decoded_bytes)
     }
 }
 
-pub(super) struct ImageDecodeJobPermit {
+pub(crate) struct ImageDecodeJobPermit {
     budget: SharedImageResourceBudget,
     encoded_bytes: usize,
 }
 
 impl ImageDecodeJobPermit {
-    pub(super) fn release_encoded_bytes(&mut self) {
+    pub(crate) fn release_encoded_bytes(&mut self) {
         if self.encoded_bytes == 0 {
             return;
         }
@@ -92,13 +92,17 @@ impl Drop for ImageDecodeJobPermit {
     }
 }
 
-pub(super) struct ImageDecodedBytesPermit {
+pub(crate) struct ImageDecodedBytesPermit {
     budget: SharedImageResourceBudget,
     decoded_bytes: usize,
 }
 
 impl ImageDecodedBytesPermit {
-    pub(super) fn grow_to(&mut self, decoded_bytes: usize) -> Result<(), ImageResourceBudgetError> {
+    pub(crate) fn belongs_to(&self, budget: &SharedImageResourceBudget) -> bool {
+        Arc::ptr_eq(&self.budget.state, &budget.state)
+    }
+
+    pub(crate) fn grow_to(&mut self, decoded_bytes: usize) -> Result<(), ImageResourceBudgetError> {
         let extra = decoded_bytes.saturating_sub(self.decoded_bytes);
         if extra == 0 {
             return Ok(());

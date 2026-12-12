@@ -20,7 +20,7 @@ use moli_fetch::{
 pub(crate) enum ImageElementResourceFetchStart {
     Local {
         descriptor: Option<crate::native_bridge::ImageResponseDescriptor>,
-        encoded: moli_parkable_image::ParkableImage,
+        encoded: crate::resource::EncodedImage,
     },
     PolicySkipped,
     Pending,
@@ -116,7 +116,7 @@ pub(crate) fn start_scanned_image_preload(
     let cancel_handle = load.cancel_handle();
     task_runner.spawn(async move {
         let result = match loader
-            .fetch_raw_stream_with_cancel_and_network_metadata(request, cancel_handle)
+            .fetch_resource_with_network_metadata(request, cancel_handle)
             .await
         {
             Ok(observed) => {
@@ -134,7 +134,7 @@ pub(crate) fn start_scanned_image_preload(
             let Some(encoded) = encoded.as_ref() else {
                 return false;
             };
-            let Ok(snapshot) = encoded.snapshot() else {
+            let Ok(snapshot) = encoded.payload.snapshot() else {
                 return false;
             };
             response.redirect_chain.is_empty()
@@ -238,7 +238,7 @@ pub(crate) fn start_image_element_resource_fetch(
         );
         return result.map(|_| ImageElementResourceFetchStart::Local {
             descriptor,
-            encoded,
+            encoded: crate::resource::EncodedImage::uncached(encoded),
         });
     }
 

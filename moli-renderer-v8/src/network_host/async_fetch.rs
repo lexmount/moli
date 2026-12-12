@@ -3,7 +3,10 @@ use super::response_hop::{
     redirect_mode_error_message,
 };
 use super::*;
-use crate::types::NetworkBodySourceId;
+use crate::{
+    resource::{EncodedImage, Resource},
+    types::NetworkBodySourceId,
+};
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, NetworkFetchResult, NetworkResponseExtraInfo,
     RedirectInfo, RequestCredentialsMode, RequestMode, RequestRedirectMode, ResponseHead,
@@ -449,6 +452,7 @@ async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_network
         loader, request, cancel, headers, None,
     )
     .await
+    .map(|result| result.map_response(Resource::into_inner))
 }
 
 async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
@@ -457,7 +461,7 @@ async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_observe
     cancel_handle: Option<FetchCancelHandle>,
     preflight_request_headers: Vec<(String, String)>,
     preflight_observer: Option<&CorsPreflightNetworkObserver>,
-) -> Result<NetworkFetchResult<StreamingRawResponse>, String> {
+) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>, String> {
     // Borrow the loader so its fetch runtime stays alive until the caller drains
     // and finishes the returned StreamingRawResponse.
     run_cors_preflight_if_needed(
@@ -471,14 +475,11 @@ async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_observe
     let cancel_handle = cancel_handle.unwrap_or_default();
     let redirect_mode = request.redirect_mode();
     let result = loader
-        .fetch_raw_stream_with_cancel_and_network_metadata(
-            request,
-            cancel_handle.child_for_subrequest(),
-        )
+        .fetch_resource_with_network_metadata(request, cancel_handle.child_for_subrequest())
         .await
         .map_err(format_network_error)?;
-    validate_redirect_mode_response_head(&result.response().head(), redirect_mode)?;
-    cancel_handle.adopt_response_progress(&result.response().cancellation_handle());
+    validate_redirect_mode_response_head(&result.response().payload.head(), redirect_mode)?;
+    cancel_handle.adopt_response_progress(&result.response().payload.cancellation_handle());
     Ok(result)
 }
 
@@ -739,13 +740,7 @@ async fn fetch_browser_image_into_parkable(
     preflight_request_headers: Vec<(String, String)>,
     preflight_observer: Option<&CorsPreflightNetworkObserver>,
     manager: moli_parkable_image::ParkableImageManager,
-) -> Result<
-    (
-        crate::protocol_types::NavigationResponse,
-        moli_parkable_image::ParkableImage,
-    ),
-    String,
-> {
+) -> Result<(crate::protocol_types::NavigationResponse, EncodedImage), String> {
     let requires_manual_preflight_redirects =
         browser_request_needs_manual_preflight_redirects(&request, &preflight_request_headers);
     let observed = if requires_manual_preflight_redirects {
@@ -757,6 +752,7 @@ async fn fetch_browser_image_into_parkable(
             preflight_observer,
         )
         .await?
+        .map_response(Resource::uncached)
     } else {
         fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
             loader,
@@ -771,23 +767,27 @@ async fn fetch_browser_image_into_parkable(
 }
 
 pub(crate) async fn collect_image_response_into_parkable(
-    observed: NetworkFetchResult<StreamingRawResponse>,
+    observed: NetworkFetchResult<Resource<StreamingRawResponse>>,
     manager: moli_parkable_image::ParkableImageManager,
-) -> Result<
-    (
-        crate::protocol_types::NavigationResponse,
-        moli_parkable_image::ParkableImage,
-    ),
-    String,
-> {
-    let (mut response, request_observation) = observed.into_parts();
-    let head = response.head();
+) -> Result<(crate::protocol_types::NavigationResponse, EncodedImage), String> {
+    let (mut resource, request_observation) = observed.into_parts();
+    let head = resource.payload.head();
     let mut encoded = Vec::new();
-    while let Some(bytes) = response.next_chunk().await {
-        encoded.extend_from_slice(&bytes);
+    while let Some(bytes) = resource.payload.next_chunk().await {
+        // A materialized cache hit arrives as one chunk. Give it to the
+        // parkable image directly instead of copying the whole body again.
+        if encoded.is_empty() {
+            encoded = bytes;
+        } else {
+            encoded.extend_from_slice(&bytes);
+        }
     }
-    response.finish().await.map_err(format_network_error)?;
-    let encoded = manager.from_frozen_bytes(encoded);
+    resource
+        .payload
+        .finish()
+        .await
+        .map_err(format_network_error)?;
+    let encoded = resource.map(|_| manager.from_frozen_bytes(encoded));
     let response = crate::protocol_types::NavigationResponse::from_head_and_body(
         head,
         String::new(),
@@ -833,6 +833,7 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
             preflight_observer,
         )
         .await?
+        .map_response(Resource::into_inner)
     };
     let (response, request_observation) = observed.into_parts();
     let head = response.head();

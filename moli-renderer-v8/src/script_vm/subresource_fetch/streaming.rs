@@ -98,7 +98,9 @@ impl ScriptVm {
                         response_headers: response.headers.clone(),
                         response_body: encoded.as_ref().map_or_else(
                             || SubresourceResponseBody::from_navigation_response(&response),
-                            |image| SubresourceResponseBody::from_parkable_image(image.clone()),
+                            |image| {
+                                SubresourceResponseBody::from_parkable_image(image.payload.clone())
+                            },
                         ),
                         response_from_cache: response.from_cache,
                         response_cache_state: response.cache_state,
@@ -166,7 +168,9 @@ impl ScriptVm {
                         response_headers: response.headers.clone(),
                         response_body: encoded.as_ref().map_or_else(
                             || SubresourceResponseBody::from_navigation_response(&response),
-                            |image| SubresourceResponseBody::from_parkable_image(image.clone()),
+                            |image| {
+                                SubresourceResponseBody::from_parkable_image(image.payload.clone())
+                            },
                         ),
                         from_cache: response.from_cache,
                         cache_state: response.cache_state,

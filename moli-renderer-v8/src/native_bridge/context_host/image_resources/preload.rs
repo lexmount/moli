@@ -71,7 +71,7 @@ struct ScannedImagePreloadLoadState {
 
 pub(crate) struct ScannedImagePreloadOutcome {
     network_result: SharedNavigationResponseResult,
-    encoded: Option<moli_parkable_image::ParkableImage>,
+    encoded: Option<crate::resource::EncodedImage>,
     resource: Option<Arc<ReadyImageResource>>,
     _retained_body_permit: Option<ScannedImagePreloadBodyPermit>,
 }
@@ -81,7 +81,7 @@ impl ScannedImagePreloadOutcome {
         &self.network_result
     }
 
-    pub(crate) fn encoded(&self) -> Option<moli_parkable_image::ParkableImage> {
+    pub(crate) fn encoded(&self) -> Option<crate::resource::EncodedImage> {
         self.encoded.clone()
     }
 }
@@ -269,13 +269,13 @@ impl SharedScannedImagePreloadLoad {
         &self,
         runner: RendererResourceTaskRunner,
         network_result: SharedNavigationResponseResult,
-        encoded: Option<moli_parkable_image::ParkableImage>,
+        encoded: Option<crate::resource::EncodedImage>,
         response_is_decode_eligible: bool,
     ) {
         if self.try_outcome().is_some() {
             return;
         }
-        let encoded_bytes = encoded.as_ref().map_or(0, |encoded| encoded.len());
+        let encoded_bytes = encoded.as_ref().map_or(0, |encoded| encoded.payload.len());
         let retained_body_permit = if encoded_bytes == 0 {
             None
         } else {
@@ -301,7 +301,8 @@ impl SharedScannedImagePreloadLoad {
                     .and_then(|(response, encoded)| {
                         let request_url = url::Url::parse(self.request_key().url()).ok()?;
                         crate::network_host::image_response_descriptor_from_parkable(
-                            response, encoded,
+                            response,
+                            &encoded.payload,
                         )
                         .map(|descriptor| {
                             // Scanned preloads use the network directly.
@@ -339,17 +340,9 @@ impl SharedScannedImagePreloadLoad {
                 };
                 match decode_result {
                     ImageDecodeResult::Ready(ready) => {
-                        let (pixels, svg) = match ready.content {
-                            super::decode::DecodedImageContent::Raster(image) => {
-                                (Some(image), None)
-                            }
-                            super::decode::DecodedImageContent::Svg(image) => (None, Some(image)),
-                        };
                         let resource = Arc::new(ReadyImageResource {
                             descriptor,
-                            pixels,
-                            svg,
-                            _decoded_bytes_permit: Some(ready.decoded_bytes_permit),
+                            decoded: Some(ready),
                         });
                         load.finish(ScannedImagePreloadOutcome {
                             network_result,
@@ -599,7 +592,7 @@ mod tests {
         load.finish_network_result(
             RendererResourceTaskRunner::for_test(),
             Arc::new(Ok(response)),
-            Some(encoded),
+            Some(crate::resource::EncodedImage::uncached(encoded)),
             true,
         );
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), load.wait_outcome())
@@ -671,7 +664,7 @@ mod tests {
         load.finish_network_result(
             RendererResourceTaskRunner::for_test(),
             Arc::new(Ok(response)),
-            Some(encoded),
+            Some(crate::resource::EncodedImage::uncached(encoded)),
             false,
         );
         let outcome = load

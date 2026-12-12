@@ -249,7 +249,7 @@ fn apply_media_subresource_terminal(
 enum ImageSubresourceTerminal<'a> {
     Response {
         response: &'a crate::protocol_types::NavigationResponse,
-        encoded: &'a moli_parkable_image::ParkableImage,
+        encoded: &'a crate::resource::EncodedImage,
         readable: bool,
     },
     Failure,
@@ -270,7 +270,7 @@ impl ImageSubresourceTerminal<'_> {
                     initiator_type,
                     None,
                     response,
-                    encoded.len(),
+                    encoded.payload.len(),
                 )
             }
             Self::Failure => {
@@ -303,14 +303,15 @@ fn apply_image_subresource_terminal(
             response,
             encoded,
             readable,
-        } => crate::network_host::image_response_descriptor_from_parkable(response, encoded).map(
-            |descriptor| {
-                (
-                    descriptor.with_canvas_readback(request_url, response, *readable),
-                    (*encoded).clone(),
-                )
-            },
-        ),
+        } => {
+            crate::network_host::image_response_descriptor_from_parkable(response, &encoded.payload)
+                .map(|descriptor| {
+                    (
+                        descriptor.with_canvas_readback(request_url, response, *readable),
+                        (*encoded).clone(),
+                    )
+                })
+        }
         ImageSubresourceTerminal::Failure => None,
     };
     let completion = context_host

@@ -1,0 +1,113 @@
+//! Content that follows a specific response from the renderer memory cache to its consumers.
+//! A Document owns its request descriptor, canvas permissions and events.
+
+pub(crate) mod image_budget;
+
+use std::sync::{Arc, Weak};
+
+use moli_parkable_image::ParkableImage;
+
+use self::image_budget::{ImageDecodedBytesPermit, SharedImageResourceBudget};
+
+/// A response and the derived content specific to this version. Individual
+/// consumers still go through Fetch, including on a memory-cache hit.
+#[derive(Clone, Debug)]
+pub(crate) struct Resource<T> {
+    pub(crate) payload: T,
+    pub(crate) image_decode: Option<SharedImageDecode>,
+}
+
+impl<T> Resource<T> {
+    pub(crate) fn uncached(payload: T) -> Self {
+        Self {
+            payload,
+            image_decode: None,
+        }
+    }
+
+    /// Account for the per-response slot and the allocation its weak reference
+    /// can keep alive. The decoded payload has a separate, shared byte permit.
+    pub(crate) fn derived_storage_bytes(&self) -> usize {
+        self.image_decode.as_ref().map_or(0, |slot| {
+            std::mem::size_of_val(&*slot.0) + size_of::<DecodedImage>()
+        })
+    }
+
+    pub(crate) fn into_inner(self) -> T {
+        self.payload
+    }
+
+    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> Resource<U> {
+        Resource {
+            payload: f(self.payload),
+            image_decode: self.image_decode,
+        }
+    }
+}
+
+pub(crate) type EncodedImage = Resource<ParkableImage>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ImageDecodeMetadata {
+    Raster(moli_image::RasterImageMetadata),
+    Svg(moli_image::SvgImageMetadata),
+}
+
+impl ImageDecodeMetadata {
+    pub(crate) fn retained_byte_len(self, encoded_len: usize) -> Option<usize> {
+        match self {
+            Self::Raster(metadata) => Some(metadata.decoded_byte_len()),
+            // Reserve a conservative amount before the decoded tree can be measured.
+            Self::Svg(_) => encoded_len.checked_mul(8),
+        }
+    }
+}
+
+/// A fresh slot belongs to one response version. Only a hit on that exact
+/// memory-cache entry can obtain another handle. The last consumer releases
+/// the decoded bytes even if the encoded response stays cached.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<DecodedImage>>>);
+
+pub(crate) struct DecodedImage {
+    pub(crate) content: DecodedImageContent,
+    pub(crate) permit: ImageDecodedBytesPermit,
+}
+
+pub(crate) enum DecodedImageContent {
+    Raster(Arc<moli_image::RgbaImage>),
+    Svg {
+        document: Arc<moli_svg_dom::SvgImageDocument>,
+        base_url: Option<Arc<url::Url>>,
+    },
+}
+
+impl SharedImageDecode {
+    /// Serialize only work on this representation. Waiting consumers never
+    /// take a decoder permit or hold the renderer cache lock.
+    pub(crate) async fn get_or_decode(
+        &self,
+        budget: &SharedImageResourceBudget,
+        metadata: ImageDecodeMetadata,
+        svg_base_url: Option<&url::Url>,
+        decode: impl Future<Output = Result<Arc<DecodedImage>, String>>,
+    ) -> Result<Arc<DecodedImage>, String> {
+        let mut slot = self.0.lock().await;
+        if let Some(decoded) = slot.upgrade()
+            && decoded.permit.belongs_to(budget)
+            && match (&decoded.content, metadata) {
+                (DecodedImageContent::Raster(_), ImageDecodeMetadata::Raster(_)) => true,
+                (DecodedImageContent::Svg { base_url, .. }, ImageDecodeMetadata::Svg(_)) => {
+                    base_url.as_deref() == svg_base_url
+                }
+                _ => false,
+            }
+        {
+            return Ok(decoded);
+        }
+
+        let decoded = decode.await?;
+        *slot = Arc::downgrade(&decoded);
+        Ok(decoded)
+    }
+}

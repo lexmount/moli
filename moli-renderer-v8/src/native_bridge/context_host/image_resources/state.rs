@@ -8,14 +8,16 @@ use parking_lot::Mutex;
 
 use super::{
     ImageResourceRequestIdentity, ImageResponseDescriptor,
-    budget::ImageDecodedBytesPermit,
     css::CssImageResourceStore,
-    decode::{DecodedImageContent, ImageDecodeCoordinator, ReadyDecodedImage},
+    decode::ImageDecodeCoordinator,
     preload::{ScannedImagePreloadStore, SharedScannedImagePreloadLoad},
 };
-use crate::document_runtime::DomHandle;
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
 use crate::types::ImageRequestKey;
+use crate::{
+    document_runtime::DomHandle,
+    resource::{DecodedImage, DecodedImageContent},
+};
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
@@ -41,17 +43,16 @@ enum ImageResourceState {
 
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
-    pub(super) pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub(super) svg: Option<Arc<moli_svg_dom::SvgImageDocument>>,
-    pub(super) _decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
+    pub(super) decoded: Option<Arc<DecodedImage>>,
 }
 
 impl ReadyImageResource {
     pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
-        let content = match (&self.pixels, &self.svg) {
-            (Some(pixels), _) => LayoutImageContent::Raster(pixels.clone()),
-            (None, Some(svg)) => LayoutImageContent::SvgSource(svg.clone()),
-            (None, None) => return None,
+        let content = match &self.decoded.as_ref()?.content {
+            DecodedImageContent::Raster(pixels) => LayoutImageContent::Raster(pixels.clone()),
+            DecodedImageContent::Svg { document, .. } => {
+                LayoutImageContent::SvgSource(document.clone())
+            }
         };
         let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(self, density);
         Some(LayoutImageResource {
@@ -74,8 +75,9 @@ impl ReadyImageResource {
 /// higher-layer caching" unset, so a copy must still honour HTTP caching
 /// (`Cache-Control: no-store`, revalidation). This index does not track
 /// cacheability, so it never crosses a Document boundary. Another Document,
-/// for example a frame asking for the same URL, issues its own request and
-/// leaves caching decisions to the HTTP cache.
+/// for example a frame asking for the same URL, issues its own request.
+/// A renderer cache hit can still share decoded content after that request
+/// has passed its own policy checks.
 #[derive(Clone, Default)]
 pub(super) struct ReadyImageResourceIndex {
     inner: Arc<Mutex<ReadyImageResourceSnapshot>>,
@@ -111,7 +113,7 @@ impl ReadyImageResourceSnapshot {
         request: &ImageRequestKey,
     ) -> Option<Arc<ReadyImageResource>> {
         self.get(document, request)
-            .filter(|resource| resource.pixels.is_some() || resource.svg.is_some())
+            .filter(|resource| resource.decoded.is_some())
     }
 }
 
@@ -247,13 +249,13 @@ impl ImageResourceStore {
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
     ) -> bool {
-        self.complete_ready(identity, descriptor, None, None, None)
+        self.complete_ready(identity, descriptor, None)
     }
 
     pub(super) fn complete_decode(
         &mut self,
         identity: &ImageResourceRequestIdentity,
-        ready: ReadyDecodedImage,
+        ready: Arc<DecodedImage>,
     ) -> bool {
         let descriptor = match self.slots.get(&identity.element) {
             Some(ImageResourceSlot {
@@ -263,17 +265,7 @@ impl ImageResourceStore {
             }) if current == identity => descriptor.clone(),
             _ => return false,
         };
-        let (pixels, svg) = match ready.content {
-            DecodedImageContent::Raster(image) => (Some(image), None),
-            DecodedImageContent::Svg(image) => (None, Some(image)),
-        };
-        self.complete_ready(
-            identity,
-            descriptor,
-            pixels,
-            svg,
-            Some(ready.decoded_bytes_permit),
-        )
+        self.complete_ready(identity, descriptor, Some(ready))
     }
 
     pub(super) fn complete_shared_ready(
@@ -311,9 +303,7 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
-        pixels: Option<Arc<moli_image::RgbaImage>>,
-        svg: Option<Arc<moli_svg_dom::SvgImageDocument>>,
-        decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
+        decoded: Option<Arc<DecodedImage>>,
     ) -> bool {
         let Some(slot) = self.slots.get_mut(&identity.element) else {
             return false;
@@ -323,9 +313,7 @@ impl ImageResourceStore {
         }
         let resource = Arc::new(ReadyImageResource {
             descriptor,
-            pixels,
-            svg,
-            _decoded_bytes_permit: decoded_bytes_permit,
+            decoded,
         });
         self.ready_by_request.insert(
             identity.document_handle,
@@ -377,23 +365,27 @@ impl ImageResourceStore {
         }
         let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
-        let (pixels, presentation_size) = match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(metadata) => {
+        let (pixels, presentation_size) = match (
+            &resource.decoded.as_ref()?.content,
+            resource.descriptor.decode_metadata,
+        ) {
+            (DecodedImageContent::Raster(pixels), super::ImageDecodeMetadata::Raster(metadata)) => {
                 let (width, height) = metadata.presentation_dimensions();
                 (
-                    resource.pixels.clone()?,
+                    pixels.clone(),
                     (f64::from(width) / density, f64::from(height) / density),
                 )
             }
-            super::ImageDecodeMetadata::Svg(metadata) => {
+            (
+                DecodedImageContent::Svg { document, .. },
+                super::ImageDecodeMetadata::Svg(metadata),
+            ) => {
                 let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
                 let raster =
                     moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
                         .ok()?;
-                let scene = resource
-                    .svg
-                    .as_ref()?
-                    .layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))?;
+                let scene =
+                    document.layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))?;
                 let image =
                     moli_paint::raster_svg_scene(&scene, raster.width, raster.height).ok()?;
                 let pixels = Arc::new(
@@ -401,6 +393,7 @@ impl ImageResourceStore {
                 );
                 (pixels, (f64::from(bitmap.0), f64::from(bitmap.1)))
             }
+            _ => return None,
         };
         Some((pixels, presentation_size, readable))
     }
@@ -675,9 +668,7 @@ mod tests {
 
         let resource = ReadyImageResource {
             descriptor,
-            pixels: None,
-            svg: None,
-            _decoded_bytes_permit: None,
+            decoded: None,
         };
         assert_eq!(intrinsic_dimensions(&resource, 1.0), (300.0, 37.5));
         assert_eq!(intrinsic_dimensions(&resource, 2.0), (150.0, 18.75));

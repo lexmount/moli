@@ -1,15 +1,13 @@
-mod budget;
 mod css;
 mod decode;
 mod preload;
 mod state;
 
-use moli_parkable_image::ParkableImage;
-
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
     frame_owner_model::FrameDocumentTaskOwner,
     page_task_queue::{RendererPageImageLoadEventKind, RendererPageImageLoadEventTaskId},
+    resource::{EncodedImage, ImageDecodeMetadata},
     types::ImageRequestKey,
 };
 
@@ -47,22 +45,6 @@ pub(crate) struct ImageResponseDescriptor {
     pub(super) decode_metadata: ImageDecodeMetadata,
     pub(super) readable_from_request_origin: bool,
     pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum ImageDecodeMetadata {
-    Raster(moli_image::RasterImageMetadata),
-    Svg(moli_image::SvgImageMetadata),
-}
-
-impl ImageDecodeMetadata {
-    pub(super) fn retained_byte_len(self, encoded_len: usize) -> Option<usize> {
-        match self {
-            Self::Raster(metadata) => Some(metadata.decoded_byte_len()),
-            // Reserve a conservative amount before the decoded tree can be measured.
-            Self::Svg(_) => encoded_len.checked_mul(8),
-        }
-    }
 }
 
 impl ImageResponseDescriptor {
@@ -364,7 +346,7 @@ impl super::PageScriptHost {
         &mut self,
         identity: &CssImageResourceRequestIdentity,
         descriptor: Option<ImageResponseDescriptor>,
-        encoded: ParkableImage,
+        encoded: EncodedImage,
     ) -> bool {
         let Some(descriptor) = descriptor else {
             return self.image_resources.css.fail(identity);
@@ -376,7 +358,7 @@ impl super::PageScriptHost {
         {
             return false;
         }
-        let encoded_len = encoded.len();
+        let encoded_len = encoded.payload.len();
         let submission = self
             .document_resource_loader_for_owner(identity.document_owner)
             .map(|loader| loader.task_runner())
@@ -463,7 +445,7 @@ impl super::PageScriptHost {
         &mut self,
         element: DomHandle,
         sequence: super::ImageLoadEventId,
-        response: Option<(ImageResponseDescriptor, ParkableImage)>,
+        response: Option<(ImageResponseDescriptor, EncodedImage)>,
     ) -> ImageResponseCompletion {
         self.complete_pending_image_result_if_matches(
             element,
@@ -479,7 +461,7 @@ impl super::PageScriptHost {
         element: DomHandle,
         sequence: super::ImageLoadEventId,
         internal_id: u64,
-        response: Option<(ImageResponseDescriptor, ParkableImage)>,
+        response: Option<(ImageResponseDescriptor, EncodedImage)>,
     ) -> ImageResponseCompletion {
         self.complete_pending_image_result_if_matches(
             element,
@@ -496,7 +478,7 @@ impl super::PageScriptHost {
         sequence: super::ImageLoadEventId,
         internal_id: Option<u64>,
         source: super::PendingImageLoadTerminalSource,
-        response: Option<(ImageResponseDescriptor, ParkableImage)>,
+        response: Option<(ImageResponseDescriptor, EncodedImage)>,
     ) -> ImageResponseCompletion {
         self.with_image_layout_input_change(element, |host| {
             host.apply_pending_image_result_if_matches(
@@ -515,7 +497,7 @@ impl super::PageScriptHost {
         sequence: super::ImageLoadEventId,
         internal_id: Option<u64>,
         source: super::PendingImageLoadTerminalSource,
-        response: Option<(ImageResponseDescriptor, ParkableImage)>,
+        response: Option<(ImageResponseDescriptor, EncodedImage)>,
     ) -> ImageResponseCompletion {
         let Some(pending) = self.pending_image_load_event(element) else {
             return ImageResponseCompletion::Ignored;
@@ -580,7 +562,7 @@ impl super::PageScriptHost {
             {
                 return ImageResponseCompletion::Ignored;
             }
-            let encoded_len = encoded.len();
+            let encoded_len = encoded.payload.len();
             let submission = loader
                 .map(|loader| loader.task_runner())
                 .ok_or(decode::ImageDecodeQueueError::JobLimit)

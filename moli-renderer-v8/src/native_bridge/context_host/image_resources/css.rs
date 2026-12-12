@@ -5,13 +5,13 @@ use parking_lot::Mutex;
 
 use super::{
     ImageResponseDescriptor,
-    decode::{DecodedImageContent, ReadyDecodedImage},
     state::{ReadyImageResource, ReadyImageResourceIndex, ReadyImageResourceSnapshot},
 };
 use crate::{
     document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
     native_bridge::context_host::visual_resource_generation::VisualResourceGeneration,
+    resource::DecodedImage,
     types::{ImageRequestCorsMode, ImageRequestKey},
 };
 
@@ -219,7 +219,7 @@ impl CssImageResourceStore {
     pub(super) fn complete_decode(
         &self,
         identity: &CssImageResourceRequestIdentity,
-        ready: ReadyDecodedImage,
+        ready: Arc<DecodedImage>,
     ) -> bool {
         let mut inner = self.inner.lock();
         let Some(slot) = current_slot_mut(&mut inner, identity) else {
@@ -229,15 +229,9 @@ impl CssImageResourceStore {
             CssImageResourceState::DecodeQueued(descriptor) => descriptor.clone(),
             _ => return false,
         };
-        let (pixels, svg) = match ready.content {
-            DecodedImageContent::Raster(image) => (Some(image), None),
-            DecodedImageContent::Svg(image) => (None, Some(image)),
-        };
         let resource = Arc::new(ReadyImageResource {
             descriptor,
-            pixels,
-            svg,
-            _decoded_bytes_permit: Some(ready.decoded_bytes_permit),
+            decoded: Some(ready),
         });
         self.ready_by_request.insert(
             identity.document_handle,
@@ -370,14 +364,15 @@ mod tests {
         )
     }
 
-    fn ready_red_pixel() -> ReadyDecodedImage {
-        let budget = super::super::budget::SharedImageResourceBudget::default();
-        ReadyDecodedImage {
+    fn ready_red_pixel() -> Arc<DecodedImage> {
+        use crate::resource::{DecodedImageContent, image_budget::SharedImageResourceBudget};
+        let budget = SharedImageResourceBudget::default();
+        Arc::new(DecodedImage {
             content: DecodedImageContent::Raster(Arc::new(
                 moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap(),
             )),
-            decoded_bytes_permit: budget.reserve_decoded(4).unwrap(),
-        }
+            permit: budget.reserve_decoded(4).unwrap(),
+        })
     }
 
     #[test]
@@ -524,9 +519,7 @@ mod tests {
         );
         let metadata_only = Arc::new(ReadyImageResource {
             descriptor,
-            pixels: None,
-            svg: None,
-            _decoded_bytes_permit: None,
+            decoded: None,
         });
         ready_index.insert(DomHandle::new(40), metadata_only_key, &metadata_only);
         assert!(matches!(

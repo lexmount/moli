@@ -1,11 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
-use moli_parkable_image::ParkableImage;
 use parking_lot::Mutex;
 
 use super::{
     ImageDecodeMetadata, ImageResourceRequestIdentity, ImageResponseDescriptor,
-    budget::*,
     css::{CssImageResourceRequestIdentity, CssImageResourceStore},
 };
 use crate::{
@@ -14,6 +12,10 @@ use crate::{
     page_task_queue::{
         RendererPageImageLoadEventKind, RendererPageImageLoadEventSender,
         RendererPageImageLoadEventTaskId,
+    },
+    resource::{
+        DecodedImage, DecodedImageContent, EncodedImage,
+        image_budget::{ImageDecodeJobPermit, ImageResourceBudgetError, SharedImageResourceBudget},
     },
 };
 
@@ -49,18 +51,8 @@ pub(super) enum ImageDecodeQueueError {
     EncodedSource,
 }
 
-pub(super) struct ReadyDecodedImage {
-    pub(super) content: DecodedImageContent,
-    pub(super) decoded_bytes_permit: ImageDecodedBytesPermit,
-}
-
-pub(super) enum DecodedImageContent {
-    Raster(Arc<moli_image::RgbaImage>),
-    Svg(Arc<moli_svg_dom::SvgImageDocument>),
-}
-
 pub(super) enum ImageDecodeResult {
-    Ready(ReadyDecodedImage),
+    Ready(Arc<DecodedImage>),
     Failed(String),
 }
 
@@ -88,7 +80,7 @@ impl ImageDecodeCoordinator {
         identity: ImageResourceRequestIdentity,
         target: WindowDocumentTaskTarget,
         descriptor: ImageResponseDescriptor,
-        encoded: ParkableImage,
+        encoded: EncodedImage,
     ) -> Result<(), ImageDecodeQueueError> {
         let coordinator = self.clone();
         let task_id = RendererPageImageLoadEventTaskId::new(identity.element, identity.sequence);
@@ -121,7 +113,7 @@ impl ImageDecodeCoordinator {
         store: CssImageResourceStore,
         identity: CssImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
-        encoded: ParkableImage,
+        encoded: EncodedImage,
     ) -> Result<(), ImageDecodeQueueError> {
         self.submit_job(
             runner,
@@ -154,7 +146,7 @@ impl ImageDecodeCoordinator {
         &self,
         runner: RendererResourceTaskRunner,
         descriptor: ImageResponseDescriptor,
-        encoded: ParkableImage,
+        encoded: EncodedImage,
         complete: impl FnOnce(ImageDecodeResult) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
         self.submit_job(runner, descriptor, encoded, move |result, _job_permit| {
@@ -166,10 +158,10 @@ impl ImageDecodeCoordinator {
         &self,
         runner: RendererResourceTaskRunner,
         descriptor: ImageResponseDescriptor,
-        encoded: ParkableImage,
+        encoded: EncodedImage,
         complete: impl FnOnce(ImageDecodeResult, ImageDecodeJobPermit) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
-        let encoded_len = encoded.len();
+        let encoded_len = encoded.payload.len();
         let job_permit = self
             .inner
             .budget
@@ -182,74 +174,87 @@ impl ImageDecodeCoordinator {
                 }
             })?;
         let snapshot = encoded
+            .payload
             .snapshot()
             .map_err(|_| ImageDecodeQueueError::EncodedSource)?;
         let coordinator = self.clone();
         runner.spawn(async move {
-            let Ok(_concurrency) = coordinator.inner.concurrency.clone().acquire_owned().await
-            else {
-                return;
+            let decode = coordinator.decode(&descriptor, snapshot);
+            let result = match encoded.image_decode {
+                Some(shared) => {
+                    shared
+                        .get_or_decode(
+                            &coordinator.inner.budget,
+                            descriptor.decode_metadata,
+                            descriptor.svg_base_url.as_deref(),
+                            decode,
+                        )
+                        .await
+                }
+                None => decode.await,
             };
-            let budget = coordinator.inner.budget.clone();
-            let decoded = tokio::task::spawn_blocking(move || {
-                let metadata = descriptor.decode_metadata;
-                let result = (|| {
-                    let retained_bytes = metadata
-                        .retained_byte_len(encoded_len)
-                        .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
-                    let mut decoded_bytes_permit =
-                        budget.reserve_decoded(retained_bytes).map_err(|error| {
-                            format!("decoded image budget rejected the resource: {error:?}")
-                        })?;
-                    let content = match metadata {
-                        ImageDecodeMetadata::Raster(metadata) => {
-                            let decoded =
-                                moli_image::decode_raster_image_with_metadata(&snapshot, metadata)
-                                    .map_err(|error| error.to_string())?;
-                            DecodedImageContent::Raster(Arc::new(decoded.image))
-                        }
-                        ImageDecodeMetadata::Svg(_) => {
-                            let base =
-                                descriptor
-                                    .svg_base_url
-                                    .as_deref()
-                                    .cloned()
-                                    .unwrap_or_else(|| {
-                                        url::Url::parse("about:blank")
-                                            .expect("valid inert SVG base URL")
-                                    });
-                            let decoded = moli_svg_dom::SvgImageDocument::parse(&snapshot, base)
-                                .map_err(|error| error.to_string())?;
-                            decoded_bytes_permit
-                                .grow_to(decoded.retained_byte_estimate(encoded_len))
-                                .map_err(|error| {
-                                    format!(
-                                        "decoded SVG image budget rejected the resource: {error:?}"
-                                    )
-                                })?;
-                            DecodedImageContent::Svg(Arc::new(decoded))
-                        }
-                    };
-                    Ok::<_, String>((content, decoded_bytes_permit))
-                })();
-                result.map(|(content, decoded_bytes_permit)| ReadyDecodedImage {
-                    content,
-                    decoded_bytes_permit,
-                })
-            })
-            .await;
             let mut job_permit = job_permit;
             job_permit.release_encoded_bytes();
-            let result = match decoded {
-                Ok(Ok(ready)) => ImageDecodeResult::Ready(ready),
-                Ok(Err(error)) => ImageDecodeResult::Failed(error),
-                Err(error) => {
-                    ImageDecodeResult::Failed(format!("image decode worker failed: {error}"))
-                }
+            let result = match result {
+                Ok(ready) => ImageDecodeResult::Ready(ready),
+                Err(error) => ImageDecodeResult::Failed(error),
             };
             complete(result, job_permit);
         });
         Ok(())
+    }
+
+    async fn decode(
+        &self,
+        descriptor: &ImageResponseDescriptor,
+        snapshot: moli_parkable_image::ParkableImageSnapshot,
+    ) -> Result<Arc<DecodedImage>, String> {
+        let concurrency = self
+            .inner
+            .concurrency
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the image decoder never closes its semaphore");
+        let budget = self.inner.budget.clone();
+        let metadata = descriptor.decode_metadata;
+        let base_url = descriptor.svg_base_url.clone();
+        tokio::task::spawn_blocking(move || {
+            let _concurrency = concurrency;
+            let retained_bytes = metadata
+                .retained_byte_len(snapshot.len())
+                .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
+            let mut permit = budget.reserve_decoded(retained_bytes).map_err(|error| {
+                format!("decoded image budget rejected the resource: {error:?}")
+            })?;
+            let content = match metadata {
+                ImageDecodeMetadata::Raster(metadata) => {
+                    let decoded =
+                        moli_image::decode_raster_image_with_metadata(&snapshot, metadata)
+                            .map_err(|error| error.to_string())?;
+                    DecodedImageContent::Raster(Arc::new(decoded.image))
+                }
+                ImageDecodeMetadata::Svg(_) => {
+                    let base = base_url.as_deref().cloned().unwrap_or_else(|| {
+                        url::Url::parse("about:blank").expect("valid inert SVG base URL")
+                    });
+                    let decoded = moli_svg_dom::SvgImageDocument::parse(&snapshot, base)
+                        .map_err(|error| error.to_string())?;
+                    permit
+                        .grow_to(decoded.retained_byte_estimate(snapshot.len()))
+                        .map_err(|error| {
+                            format!("decoded SVG image budget rejected the resource: {error:?}")
+                        })?;
+                    DecodedImageContent::Svg {
+                        document: Arc::new(decoded),
+                        base_url,
+                    }
+                }
+            };
+            Ok(Arc::new(DecodedImage { content, permit }))
+        })
+        .await
+        .map_err(|error| format!("image decode worker failed: {error}"))?
     }
 
     pub(super) fn completion_kind(
@@ -298,6 +303,82 @@ mod tests {
 
     use super::*;
 
+    async fn decoded(
+        coordinator: &ImageDecodeCoordinator,
+        descriptor: ImageResponseDescriptor,
+        encoded: EncodedImage,
+    ) -> Arc<DecodedImage> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        coordinator
+            .submit_preload(
+                RendererResourceTaskRunner::from_current_tokio().unwrap(),
+                descriptor,
+                encoded,
+                move |result| {
+                    let _ = tx.send(result);
+                },
+            )
+            .unwrap();
+        match rx.await.unwrap() {
+            ImageDecodeResult::Ready(decoded) => decoded,
+            ImageDecodeResult::Failed(message) => panic!("decode failed: {message}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_consumers_share_one_decode_and_release_the_charge_together() {
+        let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let bytes = moli_image::encode_png(&pixels).unwrap().bytes;
+        let descriptor =
+            ImageResponseDescriptor::raster(moli_image::probe_raster_image(&bytes).unwrap());
+        let manager = ParkableImageManager::default();
+        let encoded = EncodedImage {
+            payload: manager.from_frozen_bytes(bytes),
+            image_decode: Some(Default::default()),
+        };
+        let coordinator = ImageDecodeCoordinator::default();
+        let (a, b) = tokio::join!(
+            decoded(&coordinator, descriptor.clone(), encoded.clone()),
+            decoded(&coordinator, descriptor.clone(), encoded.clone())
+        );
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(coordinator.inner.budget.counters().2, 4);
+        drop(a);
+        assert_eq!(coordinator.inner.budget.counters().2, 4);
+        let weak = Arc::downgrade(&b);
+        drop(b);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(coordinator.inner.budget.counters().2, 0);
+        let fresh = decoded(&coordinator, descriptor.clone(), encoded.clone()).await;
+        assert_eq!(coordinator.inner.budget.counters().2, 4);
+        let other = ImageDecodeCoordinator::default();
+        let separate = decoded(&other, descriptor, encoded).await;
+        assert!(!Arc::ptr_eq(&fresh, &separate));
+        assert_eq!(other.inner.budget.counters().2, 4);
+    }
+
+    #[tokio::test]
+    async fn svg_decode_reuse_requires_the_same_document_base() {
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+        let descriptor =
+            ImageResponseDescriptor::svg(moli_image::probe_svg_image(bytes).unwrap()).unwrap();
+        let encoded = EncodedImage {
+            payload: ParkableImageManager::default().from_frozen_bytes(bytes.to_vec()),
+            image_decode: Some(Default::default()),
+        };
+        let coordinator = ImageDecodeCoordinator::default();
+        let first = descriptor
+            .clone()
+            .with_response_url(&url::Url::parse("https://image.test/img.svg#a").unwrap());
+        let second =
+            descriptor.with_response_url(&url::Url::parse("https://image.test/img.svg#b").unwrap());
+        let a = decoded(&coordinator, first.clone(), encoded.clone()).await;
+        let same = decoded(&coordinator, first, encoded.clone()).await;
+        assert!(Arc::ptr_eq(&a, &same));
+        let b = decoded(&coordinator, second, encoded).await;
+        assert!(!Arc::ptr_eq(&a, &b));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn decode_releases_its_snapshot_for_manager_parking() {
         let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
@@ -321,7 +402,7 @@ mod tests {
             .submit_preload(
                 runner,
                 ImageResponseDescriptor::raster(metadata),
-                encoded.clone(),
+                EncodedImage::uncached(encoded.clone()),
                 move |result| {
                     let _ = complete_tx.send(result);
                 },

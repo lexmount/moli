@@ -63,7 +63,7 @@ pub(crate) fn start_stylesheet_subresource_fetch(
                     let _ = host.complete_stylesheet_css_image_response(
                         &identity,
                         descriptor,
-                        encoded.clone(),
+                        crate::resource::EncodedImage::uncached(encoded.clone()),
                     );
                 }
                 host.record_get_subresource_network_result_with_body_and_initiator(
