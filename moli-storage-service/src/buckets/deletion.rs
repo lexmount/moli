@@ -1,5 +1,4 @@
-//! SQLite bucket cleanup uses the existing storage queue and shared quota lock.
-//! Ownership travels with queued work and results; no V8 values cross it.
+//! Cleanup holds the exact owner request accepted before dispatch.
 
 use super::*;
 use moli_indexeddb::sqlite::service::OwnerClearRequest;
@@ -9,7 +8,6 @@ mod tests;
 
 pub struct SqlBucketDeletion {
     store: SharedStorageBucketStore,
-    service: SharedStorageService,
     identity: StorageBucketIdentity,
     clear: OwnerClearRequest,
 }
@@ -31,7 +29,6 @@ pub fn prepare_sql_bucket_deletion(
     let clear = sql.request_clear_owner(identity.indexed_db_storage_key().into_bytes())?;
     Ok(Some(SqlBucketDeletion {
         store: store.clone(),
-        service: store.storage_service(),
         identity: identity.clone(),
         clear,
     }))
@@ -48,25 +45,15 @@ impl SqlBucketDeletion {
     ) -> std::result::Result<(), crate::StorageServiceDispatchError> {
         let Self {
             store,
-            service,
             identity,
             clear,
         } = self;
-        let worker_service = service.clone();
-        service.maintenance_queue.dispatch(
-            move || {
-                finish_pending_bucket_deletion(&store, &worker_service, &identity, || {
-                    clear.execute()?;
-                    Ok(())
-                })
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-            },
-            move |result| {
-                completion(SqlBucketDeletionResult {
-                    result: result.unwrap_or_else(|error| Err(error.to_string())),
-                });
-            },
-        )
+        let token = store.service.admit()?;
+        let cleanup = store.complete_deletion(identity, Some(clear));
+        store.spawn(async move {
+            let _token = token;
+            let result = cleanup.await.map(|_| ()).map_err(|error| error.to_string());
+            completion(SqlBucketDeletionResult { result });
+        })
     }
 }

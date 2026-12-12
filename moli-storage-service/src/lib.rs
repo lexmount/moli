@@ -59,11 +59,9 @@ struct OpfsUniqueIdKey {
 #[derive(Clone, Debug)]
 pub struct StorageService {
     opfs: opfs_executor::OpfsExecutor,
-    maintenance_queue: io_queue::StorageIoQueue,
-    quota_queue: io_queue::StorageIoQueue,
+    coordination: tokio_util::task::TaskTracker,
     cache_pending_write_bytes: Arc<std::sync::atomic::AtomicUsize>,
     quota_coordinator: quota::StorageQuotaCoordinator,
-    indexed_db_submissions: Arc<buckets::indexed_db::IndexedDbSubmissions>,
     active_buckets:
         Arc<Mutex<HashMap<StorageBucketId, (StorageBucketIdentity, buckets::BucketRecord)>>>,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
@@ -73,54 +71,31 @@ pub struct StorageService {
 pub type SharedStorageService = Arc<StorageService>;
 
 impl StorageService {
-    /// Call after renderer and network producers have joined, with IndexedDB
-    /// still available for quota sampling and recovered bucket deletions.
-    fn drain_before_indexed_db_shutdown(&self) -> Result<(), StorageServiceDispatchError> {
-        self.check_draining_thread()?;
-        let pending = self.drain_maintenance_queues();
-        // An admitted Blob write may still be preparing bytes before it
-        // submits quota work. Both it and an OPFS read can open cold buckets
-        // and enqueue recovery on the maintenance queue.
-        self.indexed_db_submissions.close_and_wait();
-        let io = self.opfs.drain();
-        let recovery = self.drain_maintenance_queues();
-        pending.and(io).and(recovery)
+    /// Only operations spanning backends need a lifetime beyond one database
+    /// or filesystem turn. Take the token before checking the seal so that
+    /// shutdown cannot miss an accepted request.
+    fn admit(
+        &self,
+    ) -> Result<tokio_util::task::task_tracker::TaskTrackerToken, StorageServiceDispatchError> {
+        let token = self.coordination.token();
+        if self.coordination.is_closed() {
+            return Err(StorageServiceDispatchError::QueueClosed);
+        }
+        Ok(token)
     }
 
-    /// Finish work published by IndexedDB retirement before profile unlock.
+    /// Finish OPFS work published by IndexedDB retirement before profile unlock.
     pub fn drain_after_indexed_db_shutdown(&self) -> Result<(), StorageServiceDispatchError> {
-        self.check_draining_thread()?;
-        self.drain_maintenance_queues().and(self.opfs.drain())
-    }
-
-    fn drain_maintenance_queues(&self) -> Result<(), StorageServiceDispatchError> {
-        // Maintenance may wait for a quota holder, whose ready work runs on
-        // the independent quota queue while SQL is still alive.
-        let maintenance = self.maintenance_queue.drain();
+        if self.opfs.is_worker_thread() {
+            return Err(StorageServiceDispatchError::ReentrantDrain);
+        }
         self.quota_coordinator.wait_for_dispatch();
-        maintenance.and(self.quota_queue.drain())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn drain_maintenance(&self) -> Result<(), StorageServiceDispatchError> {
-        self.check_draining_thread()?;
-        self.drain_maintenance_queues()
+        self.opfs.drain()
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn indexed_db_submissions_closed_for_test(&self) -> bool {
-        self.indexed_db_submissions.is_closed_for_test()
-    }
-
-    fn check_draining_thread(&self) -> Result<(), StorageServiceDispatchError> {
-        if self.opfs.is_worker_thread()
-            || [&self.maintenance_queue, &self.quota_queue]
-                .into_iter()
-                .any(|queue| queue.is_worker_thread())
-        {
-            return Err(StorageServiceDispatchError::ReentrantDrain);
-        }
-        Ok(())
+        self.coordination.is_closed()
     }
 
     /// Create a storage fixture with an in-memory OPFS backend.
@@ -137,11 +112,9 @@ impl StorageService {
     fn new(opfs: Opfs) -> SharedStorageService {
         Arc::new(Self {
             opfs: opfs_executor::OpfsExecutor::new(opfs),
-            maintenance_queue: io_queue::StorageIoQueue::default(),
-            quota_queue: io_queue::StorageIoQueue::default(),
+            coordination: Default::default(),
             cache_pending_write_bytes: Default::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
-            indexed_db_submissions: Default::default(),
             active_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -201,27 +174,6 @@ impl StorageService {
                 .await
                 .map_err(|_| StorageServiceDispatchError::QueueClosed)
         }
-    }
-
-    /// Acquire quota before enqueueing work. A busy bucket retains only its
-    /// callback; it never occupies the shared storage worker while waiting.
-    pub(crate) fn dispatch_quota_commit<T, Operation, Completion>(
-        &self,
-        locator: StorageBucketLocator,
-        operation: Operation,
-        completion: Completion,
-    ) -> Result<(), StorageServiceDispatchError>
-    where
-        T: Send + 'static,
-        Operation: FnOnce(StorageQuotaReservation) -> T + Send + 'static,
-        Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
-    {
-        let queue = self.quota_queue.clone();
-        queue.ensure_started()?;
-        self.quota_coordinator.reserve_async(locator, move |quota| {
-            queue.dispatch_or_complete(move || operation(quota), completion);
-        });
-        Ok(())
     }
 
     /// Run one synchronous OPFS commit under the bucket quota reservation and
@@ -336,8 +288,8 @@ impl StorageService {
         Ok(result?)
     }
 
-    // Existing native callers can wait on their own thread. Never queue a
-    // synchronous request behind the OPFS operation currently running.
+    // Native fixtures wait on the same executor without requiring Tokio.
+    #[cfg(any(test, feature = "test-support"))]
     fn wait_for_opfs<T: Send + 'static>(
         &self,
         locator: &StorageBucketLocator,
@@ -369,6 +321,7 @@ impl StorageService {
         self.opfs_request(locator, Opfs::ensure_root).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn ensure_opfs_root(&self, locator: &StorageBucketLocator) -> OpfsResult<OpfsPath> {
         self.wait_for_opfs(locator, Opfs::ensure_root)
     }
@@ -378,6 +331,7 @@ impl StorageService {
         self.opfs_request(locator, Opfs::usage).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn opfs_usage(&self, locator: &StorageBucketLocator) -> OpfsResult<u64> {
         self.wait_for_opfs(locator, Opfs::usage)
     }
@@ -390,6 +344,7 @@ impl StorageService {
         self.opfs_request(locator, Opfs::quota_usage).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn opfs_quota_usage(&self, locator: &StorageBucketLocator) -> OpfsResult<u64> {
         self.wait_for_opfs(locator, Opfs::quota_usage)
     }
@@ -402,6 +357,7 @@ impl StorageService {
         self.opfs_request(locator, Opfs::clear_bucket).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn clear_opfs_bucket(&self, locator: &StorageBucketLocator) -> OpfsResult<()> {
         self.wait_for_opfs(locator, Opfs::clear_bucket)
     }

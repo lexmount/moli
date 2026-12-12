@@ -116,31 +116,10 @@ impl Fixture {
         receiver
     }
 
-    fn block_worker(&self) -> Gate {
-        let (entered, waiting) = mpsc::channel();
-        let (release, resume) = mpsc::channel();
+    fn hold_quota(&self) -> StorageQuotaReservation {
         self.store
-            .storage_service()
-            .maintenance_queue
-            .dispatch(
-                move || {
-                    entered.send(()).unwrap();
-                    receive(&resume);
-                },
-                |result| result.unwrap(),
-            )
-            .unwrap();
-        receive(&waiting);
-        Gate(Some(release))
-    }
-}
-
-struct Gate(Option<mpsc::Sender<()>>);
-impl Drop for Gate {
-    fn drop(&mut self) {
-        if let Some(release) = self.0.take() {
-            let _ = release.send(());
-        }
+            .service
+            .reserve_quota_commit(&self.identity.locator())
     }
 }
 
@@ -177,7 +156,7 @@ fn deletion_waits_for_quota_without_blocking_sql_and_releases_results_after_deli
     let quota = storage.reserve_quota_commit(&locator);
     fixture.revoke();
     let reply = fixture.dispatch();
-    // The maintenance worker can wait for quota while the SQL lane still runs.
+    // Quota contention leaves the SQL scheduler free.
     let sql_store_id =
         client.committed().unwrap().stores[&moli_indexeddb::IndexedDbName::from("records")].id;
     let admission = client
@@ -233,17 +212,12 @@ fn queued_duplicate_deletion_cannot_erase_a_same_name_replacement() {
     let fixture = Fixture::new();
     let old = fixture.database(&fixture.identity);
     fixture.revoke();
-    let gate = fixture.block_worker();
-    let (first, first_reply) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    let callback_gate = Gate(Some(release));
-    fixture
-        .prepare()
-        .dispatch(move |reply| {
-            let _ = first.send(reply);
-            receive(&resume);
-        })
-        .unwrap();
+    let gate = fixture.hold_quota();
+    let first_reply = fixture.dispatch();
+    let between = fixture
+        .store
+        .service
+        .reserve_quota_commit_async(fixture.identity.locator());
     let duplicate = fixture.dispatch();
 
     assert!(!old.is_closed());
@@ -256,7 +230,7 @@ fn queued_duplicate_deletion_cannot_erase_a_same_name_replacement() {
         .unwrap();
     assert_ne!(replacement.bucket_id(), fixture.identity.bucket_id());
     let fresh = fixture.database(&replacement);
-    drop(callback_gate);
+    drop(fixture.store.runtime.wait(between).unwrap().unwrap());
     assert!(receive(&duplicate).result.is_ok());
     assert!(old.is_retired());
     assert!(!fresh.is_closed());
@@ -322,7 +296,7 @@ fn closed_service_deletion_keeps_retryable_tombstone() {
         .unwrap();
     let foreign = fixture.database(&other);
     fixture.revoke();
-    let gate = fixture.block_worker();
+    let gate = fixture.hold_quota();
     let reply = fixture.dispatch();
     let stopped = std::mem::replace(
         &mut *fixture._manager.lock(),
