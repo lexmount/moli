@@ -35,17 +35,17 @@ use crate::dom::{
     native::{Node, SelectedFile},
 };
 use crate::native_bridge::element::{
-    InputEventCoordinates, InputHitTestMode, InputHitTestPolicy, TextEditInputType,
-    TextInputSource, TouchEventPoint, WheelScrollTarget, activate_handle_after_pointer_release,
-    activate_handle_after_touch_release, activate_handle_via_keyboard,
-    cache_input_files_from_selected_files, construct_drag_event_with_related_target,
-    construct_keyboard_event, construct_mouse_event_for_target,
-    construct_mouse_event_with_detail_for_target,
+    ClickEventSource, InputEventCoordinates, InputHitTestMode, InputHitTestPolicy,
+    TextEditInputType, TextInputSource, TouchEventPoint, WheelScrollTarget,
+    activate_handle_after_pointer_release, activate_handle_after_touch_release,
+    activate_handle_via_keyboard, cache_input_files_from_selected_files,
+    construct_drag_event_with_related_target, construct_keyboard_event,
+    construct_mouse_event_for_target, construct_mouse_event_with_detail_for_target,
     construct_mouse_event_with_related_target_for_target, construct_pointer_event,
     construct_simple_event, construct_touch_event_with_points, construct_wheel_event_for_target,
-    contenteditable_editing_host, dispatch_public_event, input_surface_hit_test,
-    input_target_in_document, is_disabled_form_control, observable_input_hit_test,
-    perform_auxiliary_link_default_action, perform_drop_default_action,
+    contenteditable_editing_host, dispatch_click_event, dispatch_public_event,
+    input_surface_hit_test, input_target_in_document, is_disabled_form_control,
+    observable_input_hit_test, perform_auxiliary_link_default_action, perform_drop_default_action,
     perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action,
     perform_mouse_focus_default_action, perform_scrollbar_scroll_default_action,
     perform_text_input, perform_wheel_scroll_default_action, replace_contenteditable_selection,
@@ -2117,6 +2117,7 @@ impl ScriptVm {
             } else {
                 None
             };
+            let click_source = ClickEventSource::from(&pointer);
             match follow_up {
                 Some(MouseReleaseFollowUp::ActivateViaClick(click_target)) => {
                     let coordinates = coordinates_for(click_target);
@@ -2129,6 +2130,7 @@ impl ScriptVm {
                         buttons,
                         click_count.max(1),
                         modifiers,
+                        click_source,
                     );
                     if click_count >= 2
                         && let Some(event) = construct_mouse_event_with_detail_for_target(
@@ -2155,30 +2157,32 @@ impl ScriptVm {
                         unsafe { &*runtime_ptr }.has_pending_location_navigation();
                     let pending_child_navigations_before_event = unsafe { &*runtime_ptr }
                         .pending_live_child_browsing_context_navigation_snapshot();
-                    let mut pending_download = None;
-                    if let Some(event) = construct_mouse_event_for_target(
+                    let dispatched = dispatch_click_event(
                         scope,
                         runtime_ptr,
                         target,
                         follow_up_event_name,
                         coordinates_for(target),
+                        click_count.max(1),
                         button,
                         buttons,
                         modifiers,
-                    ) {
-                        let dispatched = dispatch_public_event(scope, runtime_ptr, target, event);
-                        if follow_up_event_name == "auxclick" && dispatched.allows_default() {
-                            pending_download = perform_auxiliary_link_default_action(
-                                scope,
-                                runtime_ptr,
-                                target,
-                                button,
-                                modifiers,
-                                &pending_child_navigations_before_event,
-                            );
-                        }
-                    }
+                        click_source,
+                    );
                     if follow_up_event_name == "auxclick" {
+                        let pending_download =
+                            if dispatched.is_some_and(|event| event.allows_default()) {
+                                perform_auxiliary_link_default_action(
+                                    scope,
+                                    runtime_ptr,
+                                    target,
+                                    button,
+                                    modifiers,
+                                    &pending_child_navigations_before_event,
+                                )
+                            } else {
+                                None
+                            };
                         return Ok(RendererInputDispatchOutcome {
                             handled: true,
                             wheel: None,

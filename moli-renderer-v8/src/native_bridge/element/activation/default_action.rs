@@ -522,16 +522,17 @@ fn radio_group_checked_snapshot(
         .collect()
 }
 
-pub(in crate::native_bridge::element) fn dispatch_click_event(
+pub(crate) fn dispatch_click_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    event_type: &str,
     coordinates: InputEventCoordinates,
     detail: i32,
     button: i32,
     buttons: i32,
     modifiers: u8,
-    source: ClickEventSource,
+    source: ClickEventSource<'_>,
 ) -> Option<NodePublicEventDispatchOutcome> {
     let event = {
         let document = unsafe { &*runtime_ptr }
@@ -551,6 +552,7 @@ pub(in crate::native_bridge::element) fn dispatch_click_event(
         let scope = &mut v8::ContextScope::new(scope, context);
         construct_click_event(
             scope,
+            event_type,
             coordinates,
             detail,
             button,
@@ -580,7 +582,7 @@ fn click_handle_internal(
     buttons: i32,
     click_detail: i32,
     modifiers: u8,
-    source: ClickEventSource,
+    source: ClickEventSource<'_>,
     focus_behavior: ClickFocusBehavior,
 ) -> RendererInputDispatchOutcome {
     let user_initiated = source.is_trusted();
@@ -647,6 +649,7 @@ fn click_handle_internal(
             scope,
             runtime_ptr,
             handle,
+            "click",
             coordinates,
             click_detail,
             button,
@@ -705,6 +708,7 @@ fn click_handle_internal(
             scope,
             runtime_ptr,
             handle,
+            "click",
             coordinates,
             click_detail,
             button,
@@ -756,6 +760,7 @@ fn click_handle_internal(
         scope,
         runtime_ptr,
         handle,
+        "click",
         coordinates,
         click_detail,
         button,
@@ -977,7 +982,7 @@ pub(crate) fn activate_handle_via_click_with_detail_and_modifiers(
         buttons,
         click_detail,
         modifiers,
-        ClickEventSource::Pointer,
+        ClickEventSource::from(&crate::runtime::RendererPointerEventProperties::default()),
         ClickFocusBehavior::Apply,
     )
 }
@@ -1022,7 +1027,10 @@ pub(crate) fn activate_handle_after_touch_release(
         0,
         1,
         0,
-        ClickEventSource::Touch { pointer_id },
+        ClickEventSource::Pointer {
+            pointer_id,
+            pointer_type: "touch",
+        },
         ClickFocusBehavior::Preserve,
     )
 }
