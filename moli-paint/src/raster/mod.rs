@@ -9,6 +9,7 @@
 
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
+mod bounds;
 mod filters;
 mod shadows;
 mod svg_filter;
@@ -479,6 +480,8 @@ pub(crate) struct RasterPaintResources {
     svg_images: Option<SvgImageRasterCache>,
     pub(crate) fill_rounded_borders: bool,
     remaining_bytes: usize,
+    #[cfg(test)]
+    use_color_filter_source_bounds: bool,
 }
 
 impl RasterPaintResources {
@@ -487,6 +490,8 @@ impl RasterPaintResources {
             svg_images: None,
             fill_rounded_borders: false,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
+            #[cfg(test)]
+            use_color_filter_source_bounds: true,
         }
     }
 
@@ -632,18 +637,47 @@ pub(crate) fn paint_fragment_stream(
                 crate::geometry::to_backend_rect(graph.region()).map(|rect| (rect, transform));
             let source = plan
                 .source
-                .map(|area| raster_filter_source(snapshot, subtree, scale, area, clip, resources))
+                .map(|area| {
+                    raster_filter_source(snapshot, subtree, scale, area, area, clip, resources)
+                })
                 .transpose()?;
             svg_filter::evaluate(graph, plan, source, transform)
         } else {
             // Pointwise color filters only need the layer's visible region.
-            let bounds = transform
+            let requested = transform
                 .transform_rect_bbox(clip.bounding_box())
                 .intersect(input);
-            let Some(area) = FilterArea::new(bounds)? else {
+            let Some(requested) = FilterArea::new(requested)? else {
                 continue;
             };
-            let mut image = raster_filter_source(snapshot, subtree, scale, area, None, resources)?;
+            let fit_source = filter_inputs.is_empty();
+            #[cfg(test)]
+            let fit_source = fit_source && resources.use_color_filter_source_bounds;
+            let image_area = if fit_source {
+                let ink =
+                    bounds::color_filter_source_bounds(snapshot, subtree, scale, requested.bounds);
+                FilterArea::new(ink)?.unwrap_or(requested)
+            } else {
+                requested
+            };
+            // Preserve the original raster origin. Rebasing path and glyph coordinates
+            // before antialiasing can change pixels even at an integer offset.
+            let raster_area = FilterArea::new(Rect::new(
+                requested.bounds.x0,
+                requested.bounds.y0,
+                image_area.bounds.x1,
+                image_area.bounds.y1,
+            ))?
+            .expect("the raster area contains the nonempty image area");
+            let mut image = raster_filter_source(
+                snapshot,
+                subtree,
+                scale,
+                raster_area,
+                image_area,
+                None,
+                resources,
+            )?;
             apply_software_color_filter(Arc::make_mut(&mut image.rgba).as_mut_slice(), filter);
             Some(image)
         };
@@ -683,6 +717,7 @@ fn raster_filter_source(
     fragments: &[PaintFragment],
     scale: f64,
     area: FilterArea,
+    image_area: FilterArea,
     clip: Option<(Rect, Affine)>,
     resources: &mut RasterPaintResources,
 ) -> Result<FilterImage, PaintError> {
@@ -730,9 +765,10 @@ fn raster_filter_source(
     // and recording the filter result in the parent scene.
     resources.remaining_bytes = remaining_bytes;
     result?;
+    area.compact_pixels(&mut rgba, image_area);
     unpremultiply::<false>(&mut rgba);
     Ok(FilterImage {
-        area,
+        area: image_area,
         rgba: Arc::new(rgba),
     })
 }
