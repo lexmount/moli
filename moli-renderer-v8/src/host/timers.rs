@@ -1115,17 +1115,17 @@ fn prepare_window_timer_target(
         return WindowTimerTargetPreparation::ContextUnavailable;
     };
     let host = unsafe { &*host_ptr };
+    if let Some(binding) = target.binding.as_ref() {
+        // A task can target any registered realm of the Window. Looking up
+        // the Window's default binding would discard isolated-world tasks.
+        return if binding.is_current(host) {
+            WindowTimerTargetPreparation::Ready
+        } else {
+            WindowTimerTargetPreparation::Retired
+        };
+    }
     if !host.window_execution_context_owner_is_current(target.owner, target.dispatch_scope) {
         return WindowTimerTargetPreparation::Retired;
-    }
-    if let Some(binding) = target.binding.as_ref() {
-        return match host.window_execution_context(scope, target.owner, target.dispatch_scope) {
-            Some((realm_token, _)) if realm_token == binding.realm_token() => {
-                WindowTimerTargetPreparation::Ready
-            }
-            Some(_) => WindowTimerTargetPreparation::Retired,
-            None => WindowTimerTargetPreparation::ContextUnavailable,
-        };
     }
     target.binding =
         host.clone_window_execution_context_binding(scope, target.owner, target.dispatch_scope);
@@ -1140,15 +1140,8 @@ fn window_timer_target_is_current(
     scope: &mut v8::PinScope<'_, '_>,
     binding: &WindowExecutionContextBinding,
 ) -> bool {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return false;
-    };
-    let host = unsafe { &*host_ptr };
-    if !host.window_execution_context_owner_is_current(binding.owner(), binding.dispatch_scope()) {
-        return false;
-    }
-    host.window_execution_context(scope, binding.owner(), binding.dispatch_scope())
-        .is_some_and(|(realm_token, _)| realm_token == binding.realm_token())
+    context_host_ptr_from_global_bridge(scope)
+        .is_some_and(|host_ptr| binding.is_current(unsafe { &*host_ptr }))
 }
 
 fn timer_callback_relevant_context_is_current(

@@ -696,6 +696,53 @@ async fn websocket_bidi_call_function_user_activation_controls_navigator_and_cop
     protocol_server.abort();
 }
 #[tokio::test]
+async fn websocket_bidi_sandbox_awaits_fetched_response_body() {
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Html("<!doctype html><title>sandbox</title>") }),
+        )
+        .route("/asset", get(|| async { "asset from sandbox" }));
+    let (fixture_addr, _fixture_server) = spawn_dedicated_fixture_server(app, "sandbox-body");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut socket, context) = bidi_session_with_context(addr).await;
+    let navigation = send_bidi_command(
+        &mut socket,
+        3,
+        "browsingContext.navigate",
+        json!({"context": context, "url": format!("http://{fixture_addr}/"), "wait": "complete"}),
+    )
+    .await;
+    assert_eq!(navigation["type"], "success", "{navigation}");
+    let result = timeout(
+        Duration::from_secs(30),
+        send_bidi_command(
+            &mut socket,
+            4,
+            "script.evaluate",
+            json!({
+                "expression": r#"(async () => {
+                    const response = await fetch('/asset');
+                    return new TextDecoder().decode(await response.arrayBuffer());
+                })()"#,
+                "awaitPromise": true,
+                "target": {"context": context, "sandbox": "resource-capture"}
+            }),
+        ),
+    )
+    .await
+    .expect("sandbox must settle the fetched response body");
+    assert_eq!(
+        result["result"]["result"],
+        json!({"type": "string", "value": "asset from sandbox"}),
+        "{result}"
+    );
+
+    socket.close(None).await.unwrap();
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test]
 async fn websocket_bidi_script_context_sandbox_uses_isolated_world_and_get_realms() {
     let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
     let (mut socket, _) = connect_async(format!("ws://{cdp_addr}/session"))
