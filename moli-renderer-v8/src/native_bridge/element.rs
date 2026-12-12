@@ -305,8 +305,8 @@ pub(crate) use events::{TouchEventPoint, construct_touch_event_with_points};
 pub(crate) use events::{
     construct_drag_event_with_related_target, construct_drop_input_event,
     construct_mouse_event_for_target, construct_mouse_event_with_detail_for_target,
-    construct_mouse_event_with_related_target_for_target, construct_pointer_event,
-    construct_wheel_event_for_target,
+    construct_mouse_event_with_related_target_for_target, construct_mouse_pointer_click_for_target,
+    construct_pointer_event, construct_wheel_event_for_target,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use focus::focus_live_element_for_inspector;

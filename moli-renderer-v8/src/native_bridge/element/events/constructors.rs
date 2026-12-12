@@ -15,15 +15,15 @@ mod devtools;
 pub(crate) use devtools::{
     construct_drag_event_with_related_target, construct_drop_input_event,
     construct_mouse_event_for_target, construct_mouse_event_with_detail_for_target,
-    construct_mouse_event_with_related_target_for_target, construct_pointer_event,
-    construct_wheel_event_for_target,
+    construct_mouse_event_with_related_target_for_target, construct_mouse_pointer_click_for_target,
+    construct_pointer_event, construct_wheel_event_for_target,
 };
 
 use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
 pub(crate) use moli_webapi::events::subclasses::InputEventCoordinates;
-#[cfg(any(test, feature = "devtools"))]
-use moli_webapi::events::subclasses::construct_native_mouse_event;
-use moli_webapi::events::subclasses::{MouseEventInit, construct_native_pointer_click};
+use moli_webapi::events::subclasses::{
+    MouseEventInit, PointerEventProperties, construct_native_pointer_click,
+};
 use moli_webapi::events::{construct_native_event, init::EventInit, state::mark_event_trusted};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -510,14 +510,53 @@ pub(in crate::native_bridge::element) fn construct_click_event<'s>(
     )?;
     match source {
         #[cfg(any(test, feature = "devtools"))]
-        ClickEventSource::Pointer => construct_native_mouse_event(scope, "click", init),
+        // Chromium reports the click that follows mouse input as a
+        // PointerEvent carrying the mouse pointer's properties.
+        ClickEventSource::Pointer => construct_native_pointer_click(
+            scope,
+            "click",
+            init,
+            PointerEventProperties::default().pointer_id,
+            "mouse",
+        ),
         #[cfg(feature = "devtools")]
         ClickEventSource::Touch { pointer_id } => {
-            construct_native_pointer_click(scope, init, pointer_id, "touch")
+            construct_native_pointer_click(scope, "click", init, pointer_id, "touch")
         }
         ClickEventSource::UserAgent | ClickEventSource::Script => {
             // Blink reserves -1 for clicks with no pointing device.
-            construct_native_pointer_click(scope, init, -1, "")
+            construct_native_pointer_click(scope, "click", init, -1, "")
         }
     }
+}
+
+/// The `click` or `auxclick` that follows mouse input.
+#[cfg(feature = "devtools")]
+fn construct_mouse_pointer_click<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_type: &str,
+    coordinates: InputEventCoordinates,
+    detail: i32,
+    button: i32,
+    buttons: i32,
+    modifiers: u8,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let init = mouse_event_init(
+        scope,
+        event_type,
+        coordinates,
+        detail,
+        button,
+        buttons,
+        modifiers,
+        None,
+        Some(scope.get_current_context().global(scope)),
+    )?;
+    construct_native_pointer_click(
+        scope,
+        event_type,
+        init,
+        PointerEventProperties::default().pointer_id,
+        "mouse",
+    )
 }
