@@ -995,6 +995,15 @@ fn navigate_location_object_with_options<'s>(
         return;
     }
 
+    // Child frames and popups skip navigate event dispatch for javascript:
+    // URLs, but the new navigation still supersedes the old one before evaluation.
+    if resolved.scheme() == "javascript"
+        && !runtime_window_is_global(scope, owner)
+        && !super::navigation_interception::prepare_javascript_url_navigation(scope, owner)
+    {
+        return;
+    }
+
     if let Some(popup_id) = popup_id
         && resolved.scheme() == "javascript"
     {

@@ -470,6 +470,77 @@ __stopFrame.src = '/one.html';
 }
 
 #[tokio::test]
+async fn javascript_url_aborts_pending_precommit_in_the_target_window() {
+    for popup in [false, true] {
+        let server = StaticHttpServer::spawn(1).await;
+        let parent = server.base_url().join("parent").unwrap();
+        let loader = static_http_loader([]);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(parent.as_str(), &loader);
+        let setup = if popup {
+            "globalThis.child = open('/child');"
+        } else {
+            r#"
+const frame = document.createElement('iframe');
+frame.onload = () => { globalThis.childLoaded = true; };
+frame.src = '/child';
+document.body.append(frame);
+globalThis.child = frame.contentWindow;
+"#
+        };
+        vm.exec(setup, None).unwrap();
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            if popup {
+                "String(child.location.pathname === '/child' && child.document.readyState === 'complete')"
+            } else {
+                "String(globalThis.childLoaded)"
+            },
+            "true",
+            "child document load",
+        )
+        .await;
+        let log = vm
+            .eval(
+                r#"
+const events = [];
+let signal;
+child.navigation.addEventListener('navigate', e => {
+  events.push('navigate');
+  signal = e.signal;
+  e.signal.addEventListener('abort', () => events.push('abort:' + e.signal.reason.name));
+  e.intercept({precommitHandler() {
+    events.push('pending');
+    return new Promise(() => {});
+  }});
+});
+child.navigation.onnavigateerror = e => events.push('error:' + e.error.name);
+child.addEventListener('pagehide', () => events.push('pagehide:' + signal.aborted));
+child.location.hash = 'pending';
+child.location.href = "javascript:'replacement'";
+events.join(',')
+"#,
+            )
+            .unwrap();
+        assert_eq!(
+            log, "navigate,pending,abort:AbortError,error:AbortError",
+            "popup={popup}"
+        );
+        if !popup {
+            advance_page_task_executor_until_eval_equals(
+                &mut vm,
+                &loader,
+                "events.join(',')",
+                "navigate,pending,abort:AbortError,error:AbortError,pagehide:true",
+                "the old document observes its navigation aborted at pagehide",
+            )
+            .await;
+        }
+        assert_eq!(server.finish_targets().await, ["/child"]);
+    }
+}
+
+#[tokio::test]
 async fn window_stop_cancels_pending_precommit_before_commit() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_test_vm_with_loader("https://example.com/base", &loader);
