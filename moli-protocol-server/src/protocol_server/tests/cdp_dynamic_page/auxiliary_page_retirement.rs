@@ -215,6 +215,88 @@ async fn sequential_form_popups_preserve_post_body_and_source_referrer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parser_navigation_cancels_loading_but_dispatches_pagehide_at_commit() {
+    let requested = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new()
+            .route(
+                "/opener",
+                get(|| async { axum::response::Html("<p>opener</p>") }),
+            )
+            .route(
+                "/source",
+                get(|| async {
+                    axum::response::Html(
+                        r#"<!doctype html><script src="/observe.js"></script>
+                    <script>navigation.navigate('/target')</script>
+                    <script>opener.events.push('parsed')</script>"#,
+                    )
+                }),
+            )
+            .route(
+                "/observe.js",
+                get(|| async {
+                    (
+                        [("content-type", "text/javascript")],
+                        r#"
+                    document.addEventListener('readystatechange', () =>
+                        opener.events.push(document.readyState));
+                    for (const type of ['DOMContentLoaded', 'load', 'pageshow', 'pagehide']) {
+                        addEventListener(type, () => opener.events.push(type));
+                    }
+                "#,
+                    )
+                }),
+            )
+            .route(
+                "/target",
+                get({
+                    let requested = requested.clone();
+                    let release = release.clone();
+                    move || async move {
+                        requested.notify_one();
+                        release.notified().await;
+                        axum::response::Html("<script>opener.events.push('target')</script>")
+                    }
+                }),
+            ),
+        "parser-navigation-source-lifecycle",
+    );
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(
+        &mut opener,
+        2,
+        &format!("http://{fixture_addr}/opener"),
+    )
+    .await;
+    evaluate_window_name_probe(
+        &mut opener,
+        3,
+        "window.events=[]; window.p=open('/source'); true",
+    )
+    .await;
+    timeout(Duration::from_secs(5), requested.notified())
+        .await
+        .expect("destination requested");
+    wait_for_value(&mut opener, "events.join(',')", json!("complete")).await;
+    release.notify_one();
+    wait_for_value(
+        &mut opener,
+        "events.join(',')",
+        json!("complete,pagehide,target"),
+    )
+    .await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn popup_fetch_cleanup_is_delivered_while_navigation_is_pending() {
     let main_requested = Arc::new(tokio::sync::Notify::new());
     let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(

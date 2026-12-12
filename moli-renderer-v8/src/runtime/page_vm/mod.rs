@@ -3904,6 +3904,16 @@ impl PageVm {
                 } else {
                     navigation_triggered
                 };
+                // A cross-document navigation cancels parsing, but the outgoing
+                // Document stays current until commit. Complete its readiness
+                // without dispatching DOMContentLoaded or load.
+                if navigation_triggered
+                    && !page_vm.vm().has_pending_javascript_location_navigation()
+                    && page_vm.vm().pending_location_navigation_source_document()
+                        == Some(page_vm.document_lifecycle.identity())
+                {
+                    page_vm.vm_mut().stop_current_main_document_loading()?;
+                }
                 if let Some(run) = run {
                     page_vm.report.runs.push(run);
                 }
