@@ -320,6 +320,42 @@ impl super::ScriptVm {
     }
 }
 
+/// V8 drains the queue on exit from the outermost Scoped callback. Nested
+/// dispatches, including a dispatch made by a Promise reaction, must leave
+/// cleanup to the entry which actually completes the checkpoint.
+pub(crate) fn finish_scoped_window_callback(scope: &mut v8::PinScope<'_, '_>) {
+    if !scope.is_execution_terminating()
+        && scope
+            .get_current_context()
+            .get_microtask_queue()
+            .is_some_and(|queue| {
+                queue.get_microtasks_scope_depth() == 0 && !queue.is_running_microtasks()
+            })
+        && context_host_ptr_from_global_bridge(scope).is_some()
+    {
+        finish_window_microtask_checkpoint(scope);
+    }
+}
+
+fn finish_window_microtask_checkpoint(scope: &mut v8::PinScope<'_, '_>) -> usize {
+    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+        let host = unsafe { &mut *host_ptr };
+        crate::native_bridge::restore_deferred_active_child_window_scope_if_present(scope, host);
+        crate::native_bridge::restore_deferred_active_lightweight_popup_scope_if_present(
+            scope, host,
+        );
+        host.finish_deferred_child_subresource_request_scope_pop();
+    }
+    let pending_rejections = queue_agent_pending_promise_rejection_tasks(scope);
+    crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
+    if let Some(host) = context_host_ptr_from_global_bridge(scope)
+        && let Some(environment) = unsafe { &*host }.page_script_environment()
+    {
+        environment.finish_related_page_turn_completions();
+    }
+    pending_rejections
+}
+
 pub(crate) fn perform_window_microtask_checkpoint(scope: &mut v8::PinScope<'_, '_>) {
     let trace_enabled = moli_trace::cdp_runtime_trace_enabled();
     let dom_binding_trace_enabled = trace_enabled && moli_trace::dom_binding_timing_enabled();
@@ -336,14 +372,6 @@ pub(crate) fn perform_window_microtask_checkpoint(scope: &mut v8::PinScope<'_, '
     }
     let checkpoint_started = trace_enabled.then(Instant::now);
     scope.perform_microtask_checkpoint();
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        let host = unsafe { &mut *host_ptr };
-        crate::native_bridge::restore_deferred_active_child_window_scope_if_present(scope, host);
-        crate::native_bridge::restore_deferred_active_lightweight_popup_scope_if_present(
-            scope, host,
-        );
-        host.finish_deferred_child_subresource_request_scope_pop();
-    }
     let promise_stats = if trace_enabled {
         moli_trace::take_promise_hook_stats()
     } else {
@@ -387,13 +415,7 @@ pub(crate) fn perform_window_microtask_checkpoint(scope: &mut v8::PinScope<'_, '
             elapsed_us = %started.elapsed().as_micros(),
         );
     }
-    let pending_rejections = queue_agent_pending_promise_rejection_tasks(scope);
-    crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
-    if let Some(host) = context_host_ptr_from_global_bridge(scope)
-        && let Some(environment) = unsafe { &*host }.page_script_environment()
-    {
-        environment.finish_related_page_turn_completions();
-    }
+    let pending_rejections = finish_window_microtask_checkpoint(scope);
     if let Some(started) = trace_started {
         tracing::info!(
             target: "moli_cdp_runtime",

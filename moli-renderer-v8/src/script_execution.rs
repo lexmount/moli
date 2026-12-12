@@ -45,7 +45,9 @@ pub(crate) fn with_callback_scope<'s, R>(
     invoke_and_report: impl FnOnce(&mut v8::PinScope<'s, '_>) -> R,
 ) -> R {
     if scope.get_microtasks_policy() == v8::MicrotasksPolicy::Scoped {
-        run(scope, invoke_and_report)
+        let result = run(scope, invoke_and_report);
+        crate::script_vm::finish_scoped_window_callback(scope);
+        result
     } else {
         invoke_and_report(scope)
     }
