@@ -3763,6 +3763,7 @@ css/css-typed-om/the-stylepropertymap/properties/font-stretch.html
 css/css-typed-om/the-stylepropertymap/properties/font-style.html
 css/css-typed-om/the-stylepropertymap/properties/font-synthesis.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-alternates.html
+css/css-typed-om/the-stylepropertymap/properties/font-variant-caps.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-east-asian.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-emoji.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-ligatures.html
