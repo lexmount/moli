@@ -47,7 +47,6 @@ pub(super) enum LifecycleWrite {
 
 pub(super) enum StoredRegistrationLookup<'a> {
     Key(&'a ServiceWorkerRegistrationKey),
-    Scope(&'a Url),
     StorageKey {
         storage_key: &'a str,
         document_url: Option<&'a Url>,
@@ -548,6 +547,20 @@ mod tests {
         store.delete_registration(&key)?;
         drop(store);
         assert_eq!(temp.open()?.registration_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn retiring_the_only_waiter_cleans_up_its_registration_on_retry() -> anyhow::Result<()> {
+        let store = ServiceWorkerResourceStore::new_for_test();
+        let mut waiting = stored_registration();
+        waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        store.store_installed_version(waiting.clone())?;
+        store.fail_next_persist_for_test();
+        let (send, receive) = std::sync::mpsc::channel();
+        store.enqueue_retirement(waiting.version_id, move |result| send.send(result).unwrap())?;
+        assert!(receive.recv()?.is_err());
+        assert_eq!(store.registration_count(), 0);
         Ok(())
     }
 

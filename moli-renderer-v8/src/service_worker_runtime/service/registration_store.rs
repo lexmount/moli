@@ -29,6 +29,21 @@ pub(super) fn bump_registration_last_update_check_time_locked(
     }
 }
 
+impl ServiceWorkerRuntimeState {
+    pub(super) fn registration_id_for_key(
+        &self,
+        key: &ServiceWorkerRegistrationKey,
+    ) -> Option<ServiceWorkerRegistrationId> {
+        self.registrations
+            .values()
+            .find(|registration| {
+                registration.storage_key == key.storage_key
+                    && registration.scope_url == key.scope_url
+            })
+            .map(|registration| registration.id)
+    }
+}
+
 impl ServiceWorkerRuntimeService {
     /// The first lookup can precede construction of the runtime itself. In
     /// that case no registration had been removed when the query started.
@@ -115,24 +130,43 @@ impl ServiceWorkerRuntimeService {
         )
     }
 
-    /// Scope commands can also target a cold registration. Never hold the
-    /// runtime lock while waiting for the storage FIFO. A removal racing the
-    /// read invalidates its rows just like it does for window lookups.
-    pub(super) fn restore_stored_registration_scope(&self, scope_url: &Url) -> Result<(), String> {
+    /// DevTools scope commands target one storage partition. Only a cold key
+    /// waits for SQLite, and a concurrent removal invalidates any returned rows.
+    #[cfg(feature = "devtools")]
+    pub(super) fn ensure_registration_loaded(
+        &self,
+        key: &ServiceWorkerRegistrationKey,
+    ) -> Result<Option<ServiceWorkerRegistrationId>, String> {
         loop {
-            let removals = self.inner.state.lock().registration_removals;
-            let stored = self
+            let removals = {
+                let state = self.inner.state.lock();
+                if let Some(id) = state.registration_id_for_key(key) {
+                    return Ok(Some(id));
+                }
+                state.registration_removals
+            };
+            let rows = self
                 .inner
                 .resource_store
-                .query_registrations(StoredRegistrationLookup::Scope(scope_url))
+                .query_registrations(StoredRegistrationLookup::Key(key))
                 .map_err(|error| {
                     format!("Failed to read Service Worker registration: {error:#}")
                 })?;
             let mut state = self.inner.state.lock();
-            if stored.is_empty() || state.registration_removals == removals {
-                self.restore_registration_rows_locked(&mut state, scope_url, stored);
-                return Ok(());
+            if rows.is_empty() {
+                return Ok(state.registration_id_for_key(key));
             }
+            if state.registration_removals != removals {
+                continue;
+            }
+            let config = ServiceWorkerVersionLaunchConfig::restored(
+                key.scope_url.clone(),
+                self.inner.restored_worker_context_runtime.clone(),
+                self.inner.browser_resource_runtime.clone(),
+            );
+            let id = self.restore_stored_registration_locked(&mut state, rows, config);
+            state.publish_ready_registrations();
+            return Ok(id);
         }
     }
 
@@ -269,12 +303,8 @@ impl ServiceWorkerRuntimeService {
             scope_url: stored.scope_url.clone(),
             storage_key: stored.storage_key.clone(),
         };
-        if let Some(registration) = state
-            .registrations
-            .values()
-            .find(|registration| registration.key() == registration_key)
-        {
-            return Some(registration.id);
+        if let Some(id) = state.registration_id_for_key(&registration_key) {
+            return Some(id);
         }
         if !matches!(
             stored.lifecycle_state,

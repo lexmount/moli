@@ -59,6 +59,27 @@ impl ServiceWorkerRuntimeService {
         );
     }
 
+    pub(super) fn claim_clients_locked(
+        &self,
+        state: &mut ServiceWorkerRuntimeState,
+        registration_id: ServiceWorkerRegistrationId,
+    ) -> Vec<LifecycleProgress> {
+        claim_live_scope_clients_locked(state, registration_id)
+            .into_iter()
+            .flat_map(|id| {
+                if state
+                    .registrations
+                    .get(&id)
+                    .is_some_and(|registration| registration.pending_unregistration)
+                {
+                    self.unregistration_progress_for_registration_if_ready_locked(state, id)
+                } else {
+                    self.activation_progress_for_registration_if_ready_locked(state, id)
+                }
+            })
+            .collect()
+    }
+
     fn claim_clients_for_version(
         &self,
         registration_id: ServiceWorkerRegistrationId,
@@ -79,26 +100,7 @@ impl ServiceWorkerRuntimeService {
                 return;
             };
             if registration.active_version_id == Some(version_id) {
-                claim_live_scope_clients_locked(&mut state, registration_id)
-                    .into_iter()
-                    .flat_map(|changed_registration_id| {
-                        if state
-                            .registrations
-                            .get(&changed_registration_id)
-                            .is_some_and(|registration| registration.pending_unregistration)
-                        {
-                            self.unregistration_progress_for_registration_if_ready_locked(
-                                &mut state,
-                                changed_registration_id,
-                            )
-                        } else {
-                            self.activation_progress_for_registration_if_ready_locked(
-                                &mut state,
-                                changed_registration_id,
-                            )
-                        }
-                    })
-                    .collect()
+                self.claim_clients_locked(&mut state, registration_id)
             } else {
                 let should_defer_claim = registration.waiting_version_id == Some(version_id)
                     && version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating;

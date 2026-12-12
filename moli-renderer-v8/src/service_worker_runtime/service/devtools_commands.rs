@@ -255,12 +255,10 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(crate) fn devtools_unregister_scope(&self, scope_url: &Url) -> Result<bool, String> {
-        self.restore_stored_registration_scope(scope_url)?;
-        let start = self.start_unregistration_job(
-            scope_url,
-            ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
-            None,
-        );
+        let key = ServiceWorkerRegistrationKey::for_scope_url(scope_url);
+        self.ensure_registration_loaded(&key)?;
+        // An unregister may queue behind a register job still reading the store.
+        let start = self.start_unregistration_job(scope_url, key.storage_key, None);
         Ok(match start {
             ServiceWorkerUnregisterStart::Completed(result) => {
                 result.map_err(|error| error.message)?
@@ -271,35 +269,18 @@ impl ServiceWorkerRuntimeService {
 
     pub(crate) fn devtools_start_worker_for_scope(&self, scope_url: &Url) -> Result<bool, String> {
         let launch = {
-            self.restore_stored_registration_scope(scope_url)?;
-            let mut state = self.inner.state.lock();
-            let registration_key = ServiceWorkerRegistrationKey::for_scope_and_storage_key(
-                scope_url,
-                ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
-            );
-            let Some(registration_id) = state
-                .registrations
-                .values()
-                .find(|registration| registration.key() == registration_key)
-                .map(|registration| registration.id)
-            else {
+            let key = ServiceWorkerRegistrationKey::for_scope_url(scope_url);
+            let Some(registration_id) = self.ensure_registration_loaded(&key)? else {
                 return Ok(false);
             };
-            let (version_id, registration_scope_url, registration_storage_key) = {
-                let Some(registration) = state.registrations.get(&registration_id) else {
-                    return Ok(false);
-                };
-                if registration.pending_unregistration {
-                    return Ok(false);
-                }
-                let Some(version_id) = registration.active_version_id else {
-                    return Ok(false);
-                };
-                (
-                    version_id,
-                    registration.scope_url.clone(),
-                    registration.storage_key.clone(),
-                )
+            let mut state = self.inner.state.lock();
+            let Some(version_id) = state
+                .registrations
+                .get(&registration_id)
+                .filter(|registration| !registration.pending_unregistration)
+                .and_then(|registration| registration.active_version_id)
+            else {
+                return Ok(false);
             };
             let Some(version) = state.versions.get_mut(&version_id) else {
                 return Ok(false);
@@ -327,8 +308,8 @@ impl ServiceWorkerRuntimeService {
                         registration_id,
                         &owner,
                         version.script_url.clone(),
-                        registration_scope_url,
-                        registration_storage_key,
+                        key.scope_url,
+                        key.storage_key,
                         version.script_kind,
                     );
                     version.running_state =
@@ -369,20 +350,11 @@ impl ServiceWorkerRuntimeService {
 
     pub(crate) fn devtools_skip_waiting_for_scope(&self, scope_url: &Url) -> Result<bool, String> {
         let progress = {
-            self.restore_stored_registration_scope(scope_url)?;
-            let mut state = self.inner.state.lock();
-            let registration_key = ServiceWorkerRegistrationKey::for_scope_and_storage_key(
-                scope_url,
-                ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
-            );
-            let Some(registration_id) = state
-                .registrations
-                .values()
-                .find(|registration| registration.key() == registration_key)
-                .map(|registration| registration.id)
-            else {
+            let key = ServiceWorkerRegistrationKey::for_scope_url(scope_url);
+            let Some(registration_id) = self.ensure_registration_loaded(&key)? else {
                 return Ok(false);
             };
+            let mut state = self.inner.state.lock();
             let Some(waiting_version_id) = state
                 .registrations
                 .get(&registration_id)
@@ -430,17 +402,12 @@ impl ServiceWorkerRuntimeService {
         force_update_page_load_waiter_ids: Vec<u64>,
     ) -> Result<bool, String> {
         let progress = {
-            self.restore_stored_registration_scope(scope_url)?;
+            let key = ServiceWorkerRegistrationKey::for_scope_url(scope_url);
+            let Some(registration_id) = self.ensure_registration_loaded(&key)? else {
+                return Ok(false);
+            };
             let mut state = self.inner.state.lock();
-            let registration_key = ServiceWorkerRegistrationKey::for_scope_and_storage_key(
-                scope_url,
-                ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
-            );
-            let Some(registration) = state
-                .registrations
-                .values()
-                .find(|registration| registration.key() == registration_key)
-            else {
+            let Some(registration) = state.registrations.get(&registration_id) else {
                 return Ok(false);
             };
             if registration.pending_unregistration {

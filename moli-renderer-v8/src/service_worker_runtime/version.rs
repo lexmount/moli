@@ -80,9 +80,14 @@ impl ServiceWorkerVersion {
             && self.pending_commit.is_none()
     }
 
+    pub(super) fn finish_lifecycle_event(&mut self) {
+        self.pending_commit = None;
+        self.in_flight_event_count = self.in_flight_event_count.saturating_sub(1);
+    }
+
     pub(super) fn cancel_pending_commit(&mut self) {
-        if self.pending_commit.take().is_some() {
-            self.in_flight_event_count = self.in_flight_event_count.saturating_sub(1);
+        if self.pending_commit.is_some() {
+            self.finish_lifecycle_event();
         }
     }
 

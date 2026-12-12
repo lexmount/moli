@@ -107,7 +107,7 @@ use super::service_lane::ServiceWorkerServiceLane;
 use super::snapshots::{
     ServiceWorkerControlState, ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionSnapshot,
 };
-use super::start_completion::{LifecycleStep, ServiceWorkerRuntimeCompletion};
+use super::start_completion::ServiceWorkerRuntimeCompletion;
 #[cfg(feature = "devtools")]
 use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
@@ -166,6 +166,7 @@ use super::functional_events::ServiceWorkerTagDispatchState;
 use super::resource_store::{ServiceWorkerStoredRegistration, StoredRegistrationLookup};
 #[cfg(test)]
 use crate::types::AsyncSubresourceNetworkContext;
+pub(super) use lifecycle_completion::LifecycleCommit;
 pub(super) use registration_lookup::RegistrationLookup;
 
 const SERVICE_WORKER_DEFAULT_IDLE_DELAY_MS: u64 = 30_000;

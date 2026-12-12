@@ -443,8 +443,7 @@ impl ServiceWorkerRuntimeService {
                     snapshot,
                 );
             }
-            state.record_target_destroyed(version_id);
-            state.versions.remove(&version_id);
+            state.remove_version(version_id);
             let queue_progress =
                 self.advance_registration_job_queue_locked(&mut state, registration_id);
             (queue_progress, force_update_page_load_waiters)
@@ -810,8 +809,7 @@ impl ServiceWorkerRuntimeService {
                             version,
                             ServiceWorkerVersionLifecycleState::Redundant,
                         );
-                        state.record_target_destroyed(version_id);
-                        state.versions.remove(&version_id);
+                        state.remove_version(version_id);
                         state.take_page_load_waiters_for_version(version_id)
                     } else {
                         if let Some(run) = target_run {

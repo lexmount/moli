@@ -86,13 +86,28 @@ struct StoreState {
 }
 
 impl StoreState {
-    fn reap_retired_versions(&self, connection: &Connection) -> Result<()> {
+    fn reap_retired_versions(&self, connection: &mut Connection) -> Result<()> {
         let mut pending = self.pending_retirements.lock();
         while let Some(&version_id) = pending.first() {
-            connection.execute(
-                "DELETE FROM versions WHERE version_id=?1 AND slot IS NOT 'active'",
-                [version_id],
-            )?;
+            let tx = connection.transaction()?;
+            let key = tx
+                .query_row(
+                    "DELETE FROM versions WHERE version_id=?1 AND slot IS NOT 'active'
+                 RETURNING storage_key, scope_url",
+                    [version_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            // Failed first activation can leave an empty registration. A retry
+            // must never remove a newer installation under the same key.
+            if let Some((storage_key, scope)) = key {
+                tx.execute(
+                    "DELETE FROM registrations WHERE storage_key=?1 AND scope_url=?2
+                     AND NOT EXISTS (SELECT 1 FROM versions WHERE storage_key=?1 AND scope_url=?2)",
+                    params![storage_key, scope],
+                )?;
+            }
+            tx.commit()?;
             pending.remove(&version_id);
         }
         Ok(())
@@ -471,6 +486,7 @@ impl ServiceWorkerResourceStore {
             .unwrap()
     }
 
+    #[cfg(any(test, feature = "devtools"))]
     pub(in super::super) fn query_registrations(
         &self,
         lookup: StoredRegistrationLookup<'_>,
@@ -541,9 +557,6 @@ impl ServiceWorkerResourceStore {
                 "AND registrations.storage_key=?1",
                 vec![storage_key.to_owned()],
             ),
-            StoredRegistrationLookup::Scope(url) => {
-                ("AND registrations.scope_url=?1", vec![url.to_string()])
-            }
             #[cfg(test)]
             StoredRegistrationLookup::All => ("", Vec::new()),
         };
