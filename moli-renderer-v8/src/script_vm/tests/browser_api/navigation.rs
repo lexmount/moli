@@ -1,5 +1,7 @@
 use super::*;
 
+mod defer_page_swap;
+
 #[path = "navigation/element_navigation.rs"]
 mod element_navigation;
 #[path = "navigation/history_api.rs"]
