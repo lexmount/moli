@@ -95,6 +95,7 @@ class Browser:
         self.buf = bytearray()
         self.events = []
         self.pid = None
+        self.log = root / "browser.log"
         self.sender, a = socket.socketpair()
         self.receiver, b = socket.socketpair()
         self.sender.settimeout(150)
@@ -106,7 +107,7 @@ class Browser:
             (
                 os.POSIX_SPAWN_OPEN,
                 2,
-                str(root / "browser.log"),
+                str(self.log),
                 os.O_WRONLY | os.O_CREAT | os.O_APPEND,
                 0o600,
             )
@@ -248,7 +249,12 @@ class Browser:
                 self.pid = None
                 end = clock()
                 if status:
-                    raise RuntimeError(("exit", status))
+                    with self.log.open("rb") as diagnostic:
+                        diagnostic.seek(max(0, self.log.stat().st_size - 2048))
+                        reason = diagnostic.read().decode(errors="replace")
+                    raise RuntimeError(
+                        ("exit", os.waitstatus_to_exitcode(status), reason)
+                    )
                 self.out.update(
                     exit_ms=end - t,
                     wall_ms=end - self.t0,
