@@ -730,7 +730,9 @@ fn append_svg_style_presentation_declarations(
             Origin::Author,
             url_data,
             None,
-            ParsingMode::ALLOW_UNITLESS_LENGTH | ParsingMode::ALLOW_ALL_NUMERIC_VALUES,
+            ParsingMode::ALLOW_UNITLESS_LENGTH
+                | ParsingMode::ALLOW_ALL_NUMERIC_VALUES
+                | ParsingMode::SVG_PRESENTATION_ATTRIBUTE,
             quirks_mode,
             CssRuleType::Style,
         )

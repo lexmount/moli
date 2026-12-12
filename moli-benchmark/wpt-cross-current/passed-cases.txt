@@ -9920,7 +9920,10 @@ svg/styling/attr-style-media.html
 svg/styling/attr-style-type.html
 svg/styling/css-selectors-case-sensitivity.html
 svg/styling/cx-sibling-index-crash.html
+svg/styling/presentation-attributes-irrelevant.html
+svg/styling/presentation-attributes-relevant.html
 svg/styling/presentation-attributes-special-cases.html
+svg/styling/presentation-attributes-unknown.html
 svg/styling/symbol-g-graphics-element.html
 svg/styling/vector-effect-invalid.html
 svg/svg-in-svg/svg-in-svg-circular-filter-reference-crash.html

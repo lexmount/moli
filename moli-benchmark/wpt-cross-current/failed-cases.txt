@@ -2830,9 +2830,6 @@ svg/interact/scripted/text-hittest-002.html
 svg/interact/scripted/text-hittest-003.html
 svg/path/property/test_style_flush_on_dom_api_with_d_property.html
 svg/styling/css-var-dom-interface.html
-svg/styling/presentation-attributes-irrelevant.html
-svg/styling/presentation-attributes-relevant.html
-svg/styling/presentation-attributes-unknown.html
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html
 svg/types/scripted/SVGGraphicsElement.getBBox-09.html
 svg/types/scripted/SVGGraphicsElement.getCTM-empty-viewBox.html
