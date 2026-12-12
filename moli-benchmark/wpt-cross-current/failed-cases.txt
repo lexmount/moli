@@ -2027,10 +2027,7 @@ css/cssom-view/table-with-border-client-width-height.html
 css/cssom-view/window-scroll-arguments.html
 css/cssom-view/window-scroll-promise-interruption.html
 css/cssom-view/window-scroll-promises.html
-css/cssom/cssom-getPropertyValue-common-checks.html
-css/cssom/cssstyledeclaration-properties.html
 css/cssom/flex-serialization.html
-css/cssom/getComputedStyle-detached-subtree.html
 css/cssom/getComputedStyle-insets-absolute.html
 css/cssom/getComputedStyle-insets-relative.html
 css/cssom/getComputedStyle-insets-sticky-container-for-abspos.html

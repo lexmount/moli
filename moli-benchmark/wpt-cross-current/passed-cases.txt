@@ -4121,6 +4121,7 @@ css/cssom/cssom-cssText-serialize.html
 css/cssom/cssom-cssstyledeclaration-set.html
 css/cssom/cssom-fontfacerule-constructors.html
 css/cssom/cssom-fontfacerule.html
+css/cssom/cssom-getPropertyValue-common-checks.html
 css/cssom/cssom-pagerule.html
 css/cssom/cssom-ruleTypeAndOrder.html
 css/cssom/cssom-setProperty-shorthand.html
@@ -4137,6 +4138,7 @@ css/cssom/cssstyledeclaration-mutationrecord-003.html
 css/cssom/cssstyledeclaration-mutationrecord-004.html
 css/cssom/cssstyledeclaration-mutationrecord-005.html
 css/cssom/cssstyledeclaration-nested.html
+css/cssom/cssstyledeclaration-properties.html
 css/cssom/cssstyledeclaration-registered-custom-properties.html
 css/cssom/cssstyledeclaration-removeProperty-all.html
 css/cssom/cssstyledeclaration-setter-attr.html
@@ -4150,6 +4152,7 @@ css/cssom/font-family-serialization-001.html
 css/cssom/font-shorthand-serialization.html
 css/cssom/font-variant-shorthand-serialization.html
 css/cssom/getComputedStyle-animations-replaced-into-ib-split.html
+css/cssom/getComputedStyle-detached-subtree.html
 css/cssom/getComputedStyle-display-none-001.html
 css/cssom/getComputedStyle-display-none-002.html
 css/cssom/getComputedStyle-display-none-003.html
