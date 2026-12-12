@@ -89,25 +89,19 @@ pub(in crate::context_bootstrap) fn window_cross_origin_isolated_getter<'s>(
     let Some(receiver) = window_receiver(scope, &args) else {
         return;
     };
-    rv.set_bool(window_cross_origin_isolated(scope, receiver).unwrap_or_default());
-}
-
-/// Whether the realm owned by this window is cross-origin isolated.
-pub(in crate::context_bootstrap) fn window_cross_origin_isolated<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<bool> {
-    let host_ptr = window_host_ptr(scope, receiver)?;
-    let host = unsafe { &*host_ptr };
-    match window_child_context_handle(scope, receiver) {
-        Some(handle) => host
-            .frame_owner_current_child_snapshot(handle)
-            .map(|owner| {
-                owner
-                    .settings
-                    .document_policy_container
-                    .cross_origin_isolated
-            }),
-        None => Some(host.cross_origin_isolated()),
+    // The Window can outlive its frame owner. Its clock retains the realm's
+    // capability even if the same iframe later hosts a different Window.
+    if let Some(clock) = moli_webapi::performance::clock::get(scope, receiver) {
+        rv.set_bool(clock.cross_origin_isolated());
+        return;
+    }
+    // Lightweight popups share the opener's V8 context and keep their own
+    // policy on the popup Document.
+    if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, receiver)
+        && let Some(host_ptr) = window_host_ptr(scope, receiver)
+    {
+        rv.set_bool(unsafe { &*host_ptr }.lightweight_popup_cross_origin_isolated(popup_id));
+    } else {
+        rv.set_bool(false);
     }
 }

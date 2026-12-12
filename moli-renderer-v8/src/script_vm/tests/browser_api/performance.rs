@@ -2,10 +2,23 @@ use super::*;
 
 const CLOCK_TEST_URL: &str = "https://realm-clock.test/";
 
-fn clock_test_vm(loader: &ResourceRequestClient, isolated: bool) -> StandaloneScriptVmHarness {
+fn clock_vm_with_iframe(
+    loader: &ResourceRequestClient,
+    isolated: bool,
+) -> StandaloneScriptVmHarness {
     let url = Url::parse(CLOCK_TEST_URL).unwrap();
     let mut vm = new_storage_test_vm_with_loader(url.as_str(), loader);
     configure_clock_test_window(&mut vm, &url, isolated);
+    vm.exec(
+        r#"
+        globalThis.frame = document.createElement('iframe');
+        (document.body || document.documentElement || document).appendChild(frame);
+        "#,
+        None,
+    )
+    .unwrap();
+    // The initial about:blank Document inherits the creator's policy.
+    materialize_single_child_default_realm_for_test(&mut vm, "Clock iframe");
     vm
 }
 
@@ -32,48 +45,62 @@ fn configure_clock_test_window(vm: &mut ScriptVm, url: &Url, isolated: bool) {
     }
 }
 
+fn assert_realm_clock(vm: &mut ScriptVm, realm: &str, isolated: bool) {
+    let probe = include_str!("../../../../tests/fixtures/realm-clock.js");
+    let result = vm
+        .eval(&format!("JSON.stringify(({probe})({realm}))"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    let expected = serde_json::json!({
+        "isolated": isolated, "now": true, "events": true, "eventTimeline": true, "origin": true,
+    });
+    assert_eq!(result, expected, "{realm}, isolated: {isolated}");
+}
+
 #[tokio::test]
 async fn realm_clock_precision_reaches_window_and_iframe_events() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
-    let probe = include_str!("../../../../tests/fixtures/realm-clock.js");
     for isolated in [false, true] {
-        let mut vm = clock_test_vm(&loader, isolated);
+        let mut vm = clock_vm_with_iframe(&loader, isolated);
+        assert_realm_clock(&mut vm, "window", isolated);
+        assert_realm_clock(&mut vm, "frame.contentWindow", isolated);
+    }
+}
+
+#[tokio::test]
+async fn removed_iframe_keeps_its_realm_clock() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    for isolated in [false, true] {
+        let mut vm = clock_vm_with_iframe(&loader, isolated);
         vm.exec(
             r#"
-            globalThis.frame = document.createElement("iframe");
-            (document.body || document.documentElement || document).appendChild(frame);
+            const child = frame.contentWindow;
+            const initial = child.performance;
+            const mark = initial.mark('before-removal');
+            frame.remove();
             "#,
             None,
         )
         .unwrap();
-        // The initial about:blank Document inherits the creator's policy.
-        materialize_single_child_default_realm_for_test(&mut vm, "Clock iframe");
-        let expected = serde_json::json!({
-            "isolated": isolated, "now": true, "events": true, "eventTimeline": true, "origin": true,
-        });
-        for realm in ["window", "frame.contentWindow"] {
-            let result = vm
-                .eval(&format!("JSON.stringify(({probe})({realm}))"))
-                .unwrap();
-            let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-            assert_eq!(result, expected, "{realm}, isolated: {isolated}");
-        }
+        assert!(vm.live_child_default_runtime_realm_inventory().is_empty());
+        assert_eq!(
+            vm.eval(
+                r#"child.closed && child.performance === initial &&
+                   child.performance.getEntriesByName('before-removal')[0] === mark &&
+                   Object.getOwnPropertyDescriptor(window, 'crossOriginIsolated').get.call(child)
+                       === child.crossOriginIsolated"#,
+            )
+            .unwrap(),
+            "true"
+        );
+        assert_realm_clock(&mut vm, "child", isolated);
     }
 }
 
 #[tokio::test]
 async fn pending_iframe_srcdoc_keeps_the_committed_performance() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
-    let mut vm = clock_test_vm(&loader, true);
-    vm.exec(
-        r#"
-        const frame = document.createElement('iframe');
-        (document.body || document.documentElement || document).appendChild(frame);
-        "#,
-        None,
-    )
-    .unwrap();
-    materialize_single_child_default_realm_for_test(&mut vm, "isolated clock iframe");
+    let mut vm = clock_vm_with_iframe(&loader, true);
 
     let pending = vm
         .eval(
