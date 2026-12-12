@@ -79,7 +79,6 @@ globalThis.policyResult=null;
   const value=await response;
   if(value.error!==null)throw Error(value.error);
   for(const row of value.rows)rows.push({header,...row});
-  frame.remove();
  }
  policyResult={rows};
 })().catch(error=>policyResult={error:String(error)});
@@ -95,12 +94,31 @@ void 0;
             assert_eq!(result["error"], serde_json::Value::Null, "{result}");
             let rows = result["rows"].as_array().unwrap();
             assert_eq!(rows.len(), 64);
-            for row in rows {
+            // Read the committed policy from each live Document. The public
+            // fullscreenEnabled getter also depends on platform support.
+            let policies = page.vm_mut().with_default_context_scope_for_test(|_, host| {
+                let host = unsafe { &*host };
+                let parents = host.top_level_child_browsing_context_handles_in_document_order();
+                assert_eq!(parents.len(), 4);
+                let mut policies = Vec::with_capacity(rows.len());
+                for parent in parents {
+                    let children = host.child_browsing_context_direct_host_handles(parent);
+                    assert_eq!(children.len(), 16);
+                    for child in children {
+                        let document = host.child_browsing_context_document_handle(child).unwrap();
+                        let policy = host.document_permissions_policy_for_document_handle(document).unwrap();
+                        policies.push(policy.fullscreen_enabled());
+                    }
+                }
+                Ok(policies)
+            })?;
+            for (row, enabled) in rows.iter().zip(policies) {
                 let allow = row["allow"].as_str();
                 let parent_allows = matches!(row["header"].as_str().unwrap(), "" | "fullscreen=*");
                 let container_allows = row["fullscreenAttribute"] == true
                     || matches!(allow, Some("fullscreen" | "fullscreen 'src'" | "fullscreen *" | "payment;fullscreen"));
-                assert_eq!(row["observed"]["enabled"], parent_allows && container_allows, "{row}");
+                assert_eq!(enabled, parent_allows && container_allows, "{row}");
+                assert_eq!(row["observed"]["enabled"], false, "{row}");
                 assert_eq!(row["sourceMatches"], true);
                 assert_eq!(row["observed"]["origin"], if row["source"] == "data" { "null".to_owned() } else { origin.replace("127.0.0.1", "localhost") });
             }

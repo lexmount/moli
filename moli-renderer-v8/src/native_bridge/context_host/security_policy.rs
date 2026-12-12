@@ -325,7 +325,7 @@ impl PageScriptHost {
         // A frame can move focus within its traversable while it or one of
         // its descendants already has focus.
         policy_allows_focus
-            || source.window_has_transient_user_activation(owner)
+            || source.scope_has_transient_user_activation(owner)
             || (std::ptr::eq(self, source)
                 && self
                     .top_level_document_for_document(target_document)
@@ -345,7 +345,7 @@ impl PageScriptHost {
                 && (policy
                     .permissions_policy
                     .focus_without_user_activation_enabled()
-                    || self.window_has_transient_user_activation(dispatch_scope))
+                    || self.scope_has_transient_user_activation(dispatch_scope))
         };
         match dispatch_scope {
             OwnerDispatchScope::Top => allows(self.document_policy_container()),
@@ -1144,22 +1144,6 @@ impl PageScriptHost {
         )
     }
 
-    pub(crate) fn allows_inline_style_attribute_by_csp<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        owner: OwnerDispatchScope,
-        element: DomHandle,
-        source: &str,
-    ) -> bool {
-        self.allows_inline_source_by_csp(
-            scope,
-            owner,
-            Some(element),
-            ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
-            source,
-        )
-    }
-
     pub(crate) fn allows_streamed_external_script_by_csp(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -1168,10 +1152,10 @@ impl PageScriptHost {
         url: &Url,
         redirect: ContentSecurityPolicyRedirectStatus,
     ) -> bool {
-        let Some(snapshot) = self.owner_document_policy_snapshot(owner) else {
+        let Some(snapshot) = self.owner_document_policy(owner) else {
             return false;
         };
-        let policy = &snapshot.policy_container;
+        let policy = snapshot.policy_container;
         let document_url = policy
             .content_security_policy_self_url
             .as_ref()
@@ -1234,28 +1218,6 @@ impl PageScriptHost {
                 )
             });
         self.report_inline_csp_check(scope, owner, Some(script), check, parser_position)
-    }
-
-    pub(crate) fn allows_inline_style_element_by_csp<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        owner: OwnerDispatchScope,
-        element: DomHandle,
-        source: &str,
-        request: ContentSecurityPolicyStyleElementRequest<'_>,
-    ) -> bool {
-        let Some(snapshot) = self.owner_document_policy(owner) else {
-            return true;
-        };
-        // SAFETY: the Host and its DocumentRuntime share one ScriptVm.
-        let check = unsafe { &*self.document_runtime }.inline_style_element_csp_check_for_document(
-            snapshot.document_handle,
-            &snapshot.document_url,
-            snapshot.policy_container,
-            source,
-            request,
-        );
-        self.report_inline_csp_check(scope, owner, Some(element), check, None)
     }
 
     pub(crate) fn allows_inline_javascript_navigation_by_csp<'s>(

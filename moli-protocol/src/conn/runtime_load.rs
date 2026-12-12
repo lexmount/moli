@@ -1202,6 +1202,7 @@ impl BackgroundNavigationLoadJob {
                         url,
                         self.method.clone(),
                         self.request_headers.clone(),
+                        None,
                         head,
                         body,
                         self.body_progress_source.clone(),
