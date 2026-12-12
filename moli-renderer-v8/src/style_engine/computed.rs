@@ -1113,10 +1113,7 @@ fn with_resolved_style_in_current_world<R>(
                 .cloned()
                 .or_else(|| {
                     with_cached_pseudo_style(world, handle, pseudo_element, || {
-                        pass.eager_pseudo_styles_for_read(element, pseudo_element)
-                            .pseudos
-                            .get(pseudo_element)
-                            .cloned()
+                        pass.eager_pseudo_style_for_read(element, pseudo_element)
                     })
                 })?
         } else {

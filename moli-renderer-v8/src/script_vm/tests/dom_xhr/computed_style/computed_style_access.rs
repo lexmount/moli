@@ -1198,6 +1198,33 @@ fn detached_nested_iframe_window_get_computed_style_uses_iframe_width() {
 }
 
 #[test]
+fn computed_style_for_unstyled_pseudos_tracks_inherited_attribute_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-pseudo-inheritance.test/",
+        r#"<!doctype html>
+        <style>
+          section { font-size: 10px; }
+          section > div { font-size: attr(data-size type(<percentage>)); }
+        </style>
+        <section><div id="target" data-size="150%"></div></section>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+  const target = document.getElementById('target');
+  const styles = ['::first-letter', '::first-line', '::selection', '::before']
+      .map(pseudo => getComputedStyle(target, pseudo));
+  const read = () => styles.map(style => style.fontSize).join(' ');
+  const before = read();
+  target.setAttribute('data-size', '300%');
+  return [before, read(), getComputedStyle(target).fontSize].join('|');
+})()"#,
+        )
+        .expect("computed pseudo styles should follow their originating element");
+    assert_eq!(result, "15px 15px 15px 15px|30px 30px 30px 30px|30px");
+}
+
+#[test]
 fn live_iframe_computed_style_keeps_pseudo_and_target_identity() {
     let mut vm = new_storage_test_vm("https://detached-iframe-computed-pseudo.test/");
 

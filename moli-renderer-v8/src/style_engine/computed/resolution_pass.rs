@@ -9,7 +9,7 @@ use style::{
     context::{
         QuirksMode, SharedStyleContext, StyleContext, ThreadLocalStyleContext, TreeCountingCaches,
     },
-    data::{ElementDataFlags, ElementStyles},
+    data::ElementDataFlags,
     dom::{TElement, TNode},
     invalidation::element::restyle_hints::RestyleHint,
     properties::{
@@ -25,7 +25,7 @@ use style::{
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::{RuleInclusion, Stylist},
-    traversal::{resolve_style, restyle_element},
+    traversal::restyle_element,
     values::specified::{Margin, NoCalcLength},
 };
 
@@ -599,15 +599,28 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         Some(element)
     }
 
-    pub(super) fn eager_pseudo_styles_for_read(
+    pub(super) fn eager_pseudo_style_for_read(
         &mut self,
         element: StyloElement<'dom>,
         pseudo: &PseudoElement,
-    ) -> ElementStyles {
-        // CSSOM can query a pseudo that didn't generate a box. Keep its
-        // forced resolution separate from the canonical element styles.
+    ) -> Option<ServoArc<ComputedValues>> {
+        debug_assert!(pseudo.is_eager());
+        // prepare() has already styled the ancestor chain. Force missing
+        // pseudo styles for this read without replacing the element's styles.
         self.context.with_stylo(|context| {
-            resolve_style(context, element, RuleInclusion::All, Some(pseudo), None)
+            let local = &mut context.thread_local;
+            local.bloom_filter.rebuild(element);
+            local.current_dom_depth = local.bloom_filter.matching_depth();
+            StyleResolverForElement::new(
+                element,
+                context,
+                RuleInclusion::All,
+                PseudoElementResolution::Force,
+            )
+            .resolve_style_with_default_parents()
+            .pseudos
+            .get(pseudo)
+            .cloned()
         })
     }
 }
