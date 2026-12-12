@@ -222,7 +222,10 @@ impl CacheStorageClient {
                         return;
                     };
                     let client = CacheStorageClient::new(store.clone());
-                    store.submit_cache(
+                    let pending = client.pending_bucket(&cache.bucket);
+                    Self::submit(
+                        &store,
+                        pending,
                         move |registry| {
                             client.begin_write(registry, cache, url, request, head, permit)
                         },
@@ -252,41 +255,70 @@ impl CacheStorageClient {
         } else {
             None
         };
-        // A newly exposed namespace needs an authoritative bucket identity.
-        // Existing handles, body reads and writer acknowledgements stay on
-        // the cache FIFO and consult only the active identity snapshot.
         let unresolved = match &operation {
             CacheStorageOperation::Open(bucket, _)
             | CacheStorageOperation::Has(bucket, _)
             | CacheStorageOperation::CacheNames(bucket)
             | CacheStorageOperation::DeleteCache(bucket, _)
-            | CacheStorageOperation::StorageMatch(bucket, ..)
-                if !bucket
-                    .identity
-                    .get()
-                    .is_some_and(|id| self.service.bucket_identity_is_live(id)) =>
-            {
-                Some(bucket.clone())
-            }
-            _ => None,
+            | CacheStorageOperation::StorageMatch(bucket, ..) => match bucket.identity.get() {
+                Some(id) if self.service.bucket_identity_is_live(id) => self.pending_bucket(id),
+                _ => Some(bucket.clone()),
+            },
+            CacheStorageOperation::Match(cache, ..)
+            | CacheStorageOperation::RequestKeys(cache, ..)
+            | CacheStorageOperation::DeleteEntries(cache, ..) => self.pending_bucket(&cache.bucket),
+            CacheStorageOperation::Append(write, _) => self.pending_bucket(&write.0.cache.bucket),
+            _ => unreachable!("dedicated admission"),
         };
-        let run = move |registry: &mut CacheRegistry| {
-            let _permit = permit;
-            client.execute_sql(registry, operation)
-        };
-        if let Some(bucket) = unresolved {
-            let store = self.store.clone();
-            self.store.submit_sql(
-                move |registry| bucket.prepare(registry),
-                move |result| match result {
-                    Ok(()) => store.submit_cache(run, finish),
-                    Err(error) => finish(Err(error)),
-                },
-            );
-        } else {
-            self.store.submit_cache(run, finish);
-        }
+        Self::submit(
+            &self.store,
+            unresolved,
+            move |registry| {
+                let _permit = permit;
+                client.execute_sql(registry, operation)
+            },
+            finish,
+        );
         Ok(())
+    }
+
+    fn pending_bucket(&self, id: &StorageBucketIdentity) -> Option<CacheStorageBucket> {
+        self.store
+            .changes
+            .affects(id)
+            .then(|| CacheStorageBucket::named(id.clone()))
+    }
+
+    fn submit(
+        store: &SharedStorageBucketStore,
+        unresolved: Option<CacheStorageBucket>,
+        run: impl FnOnce(&mut CacheRegistry) -> Result<CacheStorageResult> + Send + 'static,
+        finish: impl FnOnce(Result<CacheStorageResult>) + Send + 'static,
+    ) {
+        let Some(bucket) = unresolved else {
+            return store.submit_cache(run, finish);
+        };
+        // Transfer to the cache FIFO before returning the metadata turn.
+        // On shutdown the catalog barrier must cover this handoff as well.
+        let cache = store.cache.clone();
+        let reply = Arc::new(Mutex::new(Some(finish)));
+        let accepted = reply.clone();
+        store.submit_sql(
+            move |registry| {
+                bucket.prepare(registry)?;
+                cache.submit(None, run, move |result| {
+                    let finish = accepted.lock().take().expect("cache reply");
+                    finish(result);
+                })?;
+                Ok(())
+            },
+            move |result| {
+                if let Err(error) = result {
+                    let finish = reply.lock().take().expect("bucket resolution failed");
+                    finish(Err(error));
+                }
+            },
+        );
     }
 
     fn execute_sql(

@@ -93,6 +93,7 @@ fn missing_reads_and_close_stay_cold_and_failed_initialization_retries() {
         false,
         |_| panic!("unexpected open"),
     );
+    cold.drain().unwrap();
     assert_eq!(
         cold.execute_blocking(Some(7), |_| unreachable!()).unwrap(),
         7

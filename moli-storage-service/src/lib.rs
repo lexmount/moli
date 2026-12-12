@@ -75,7 +75,7 @@ pub type SharedStorageService = Arc<StorageService>;
 impl StorageService {
     /// Call after renderer and network producers have joined, with IndexedDB
     /// still available for quota sampling and recovered bucket deletions.
-    pub fn drain_before_indexed_db_shutdown(&self) -> Result<(), StorageServiceDispatchError> {
+    fn drain_before_indexed_db_shutdown(&self) -> Result<(), StorageServiceDispatchError> {
         self.check_draining_thread()?;
         let pending = self.drain_maintenance_queues();
         // An admitted Blob write may still be preparing bytes before it

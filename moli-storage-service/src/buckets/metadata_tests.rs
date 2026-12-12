@@ -157,37 +157,31 @@ fn cache_sql_uses_the_database_fifo_without_occupying_maintenance() -> Result<()
         received.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    let (drained, barrier) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        drained.send(service.drain_maintenance()).unwrap();
-    });
-    assert!(matches!(
-        barrier.recv_timeout(Duration::from_millis(50)),
-        Err(mpsc::RecvTimeoutError::Timeout)
-    ));
+    // A maintenance barrier is independent of the SQL FIFO.
+    service.drain_maintenance()?;
     drop(sql);
-    barrier.recv_timeout(Duration::from_secs(5))??;
-    worker.join().unwrap();
     assert!(matches!(
-        received.try_recv()?,
+        received.recv_timeout(Duration::from_secs(5))?,
         Ok(CacheStorageResult::Opened(_))
     ));
     assert!(
-        matches!(names.try_recv()?, Ok(CacheStorageResult::CacheNames(names)) if names == ["assets"])
+        matches!(names.recv_timeout(Duration::from_secs(5))?, Ok(CacheStorageResult::CacheNames(names)) if names == ["assets"])
     );
     Ok(())
 }
 
 #[test]
-fn cache_request_does_not_overtake_a_queued_bucket_deletion() -> Result<()> {
+fn bucket_revocation_orders_cache_access_before_physical_cleanup() -> Result<()> {
     use std::{sync::mpsc, time::Duration};
     let store = new_test_storage_bucket_store(None);
     let bucket = store.lock().open_bucket("owner", "old")?;
+    let other = store.lock().open_bucket("owner", "other")?;
     let (release, gate) = mpsc::channel();
     store.storage_service().maintenance_queue.dispatch(
-        move || gate.recv_timeout(Duration::from_secs(5)).unwrap(),
+        move || gate.recv_timeout(Duration::from_secs(10)).unwrap(),
         |r| r.unwrap(),
     )?;
+    let sql = store.database.borrow_for_test()?;
     let (deleted, result) = mpsc::channel();
     prepare_sql_bucket_maintenance(
         &store,
@@ -197,19 +191,70 @@ fn cache_request_does_not_overtake_a_queued_bucket_deletion() -> Result<()> {
         },
     )?
     .dispatch(move |r| deleted.send(r.result).unwrap())?;
-    let (reply, cache) = mpsc::channel();
-    CacheStorageClient::new(store.clone()).dispatch(
-        CacheStorageOperation::CacheNames(CacheStorageBucket::named(bucket)),
-        move |r| reply.send(r).unwrap(),
-    )?;
-    // Let any incorrectly forwarded query finish while deletion is still gated.
-    store.execute(|_| Ok(()))?;
-    assert!(matches!(cache.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let client = CacheStorageClient::new(store.clone());
+    let names = |identity| -> Result<_> {
+        let (send, receive) = mpsc::channel();
+        client.dispatch(
+            CacheStorageOperation::CacheNames(CacheStorageBucket::named(identity)),
+            move |r| send.send(r).unwrap(),
+        )?;
+        Ok(receive)
+    };
+    let old = names(bucket.clone())?;
+    let other = names(other)?;
+    // With both maintenance and metadata paused this also fences earlier
+    // cache turns. Only requests for the changing name should still wait.
+    assert!(other.recv_timeout(Duration::from_secs(5))?.is_ok());
+    assert!(store.service.bucket_identity_is_live(&bucket));
+    assert!(matches!(old.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    drop(sql);
+    // The old handle is stale and unrelated work can finish while the
+    // maintenance worker has not even started physical deletion.
+    assert!(old.recv_timeout(Duration::from_secs(5))?.is_err());
+    assert_eq!(store.lock().pending_deletions(), [bucket]);
+    assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
     release.send(())?;
     result
         .recv_timeout(Duration::from_secs(5))?
         .map_err(anyhow::Error::msg)?;
-    assert!(cache.recv_timeout(Duration::from_secs(5))?.is_err());
+    assert!(store.lock().pending_deletions().is_empty());
+    Ok(())
+}
+
+#[test]
+fn cache_access_after_failed_revocation_keeps_the_original_identity() -> Result<()> {
+    use std::{sync::mpsc, time::Duration};
+    let store = new_test_storage_bucket_store(None);
+    let mut registry = store.lock();
+    let identity = registry.open_bucket("owner", "kept")?;
+    registry.database.execute_batch_for_test(
+        "CREATE TEMP TRIGGER fail_delete BEFORE UPDATE OF deleted ON buckets
+         BEGIN SELECT RAISE(ABORT, 'revocation failed'); END",
+    )?;
+    let (deleted, result) = mpsc::channel();
+    prepare_sql_bucket_maintenance(
+        &store,
+        SqlBucketOperation::Delete {
+            storage_key: "owner".into(),
+            name: "kept".into(),
+        },
+    )?
+    .dispatch(move |r| deleted.send(r.result).unwrap())?;
+    let (send, receive) = mpsc::channel();
+    CacheStorageClient::new(store.clone()).dispatch(
+        CacheStorageOperation::CacheNames(CacheStorageBucket::named(identity.clone())),
+        move |r| send.send(r).unwrap(),
+    )?;
+    drop(registry);
+    assert!(
+        result
+            .recv_timeout(Duration::from_secs(5))?
+            .unwrap_err()
+            .contains("revocation failed")
+    );
+    assert!(receive.recv_timeout(Duration::from_secs(5))?.is_ok());
+    assert!(store.service.bucket_identity_is_live(&identity));
+    assert!(store.lock().pending_deletions().is_empty());
     Ok(())
 }
 

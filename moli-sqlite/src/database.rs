@@ -229,6 +229,30 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         }
     }
 
+    /// Wait for previously accepted SQL turns without opening an unused
+    /// database or preventing later cleanup from using the connection.
+    /// Follow-up work must be enqueued in the turn, not in its reply.
+    pub fn drain(&self) -> Result<(), RuntimeError> {
+        let (send, receive) = oneshot::channel();
+        let _ = send.send(self.take_turn(receive)?);
+        Ok(())
+    }
+
+    fn take_turn(&self, next: oneshot::Receiver<Slot<E, S>>) -> Result<Slot<E, S>, RuntimeError> {
+        if self.runtime.is_current() {
+            return Err(RuntimeError::OwnRuntime);
+        }
+        let previous = {
+            let mut tail = self.queue.tail.lock();
+            let previous = tail.take().ok_or(RuntimeError::Closed)?;
+            *tail = Some(next);
+            previous
+        };
+        self.runtime
+            .wait(previous)?
+            .map_err(|_| RuntimeError::Stopped)
+    }
+
     /// Accept an operation now. A supplied fallback lets reads of a missing
     /// file complete without opening it. The check is ordered behind writes.
     /// Normally completion posts a reply on the scheduler after passing the
@@ -445,17 +469,7 @@ mod fixture {
         pub fn borrow_for_test(&self) -> Result<impl DerefMut<Target = S> + use<E, S>, E> {
             self.execute_blocking(None, |_| Ok(()))?;
             let (send, receive) = oneshot::channel();
-            let previous = {
-                let mut tail = self.queue.tail.lock();
-                let previous = tail.take().ok_or(RuntimeError::Closed)?;
-                *tail = Some(receive);
-                previous
-            };
-            let Slot::Open(state) = self
-                .runtime
-                .wait(previous)?
-                .map_err(|_| RuntimeError::Stopped)?
-            else {
+            let Slot::Open(state) = self.take_turn(receive)? else {
                 unreachable!()
             };
             Ok(Guard {
