@@ -362,8 +362,8 @@ pub unsafe fn make_garbage_collected<T: GarbageCollected + 'static>(
   obj: T,
 ) -> UnsafePtr<T> {
   const {
-    // max alignment in cppgc is 16
-    assert!(std::mem::align_of::<T>() <= 16);
+    // cppgc supports at most twice the target's pointer size.
+    assert!(std::mem::align_of::<T>() <= 2 * std::mem::size_of::<usize>());
     assert!(
       std::mem::offset_of!(RustObjConcrete<T>, dynamic)
         == std::mem::offset_of!(RustObjConcrete<()>, dynamic)

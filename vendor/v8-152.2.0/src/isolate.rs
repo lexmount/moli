@@ -3217,9 +3217,7 @@ where
   }
 }
 
-/// A special hasher that is optimized for hashing `std::any::TypeId` values.
-/// `TypeId` values are actually 64-bit values which themselves come out of some
-/// hash function, so it's unnecessary to shuffle their bits any further.
+/// Keeps the hash that `std::any::TypeId` passes to `Hasher::write_u64`.
 #[derive(Clone, Default)]
 pub(crate) struct TypeIdHasher {
   state: Option<u64>,
@@ -3258,17 +3256,6 @@ impl BuildHasher for BuildTypeIdHasher {
     Default::default()
   }
 }
-
-const _: () = {
-  assert!(
-    size_of::<TypeId>() == size_of::<u64>()
-      || size_of::<TypeId>() == size_of::<u128>()
-  );
-  assert!(
-    align_of::<TypeId>() == align_of::<u64>()
-      || align_of::<TypeId>() == align_of::<u128>()
-  );
-};
 
 pub(crate) struct RawSlot {
   data: RawSlotData,

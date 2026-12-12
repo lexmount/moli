@@ -4717,16 +4717,17 @@ void cppgc__heap__collect_garbage_for_testing(
   heap->CollectGarbageForTesting(stack_state);
 }
 
-class alignas(16) RustObjButAlign16 : public RustObj {};
+class alignas(cppgc::internal::api_constants::kMaxSupportedAlignment)
+    RustObjWithMaxAlignment : public RustObj {};
 
 RustObj* cppgc__make_garbage_collectable(v8::CppHeap* heap, size_t size,
                                          size_t alignment) {
-  if (alignment <= 8) {
-    return cppgc::MakeGarbageCollected<RustObj>(heap->GetAllocationHandle(),
-                                                cppgc::AdditionalBytes(size));
+  if (alignment <= alignof(RustObj)) {
+    return cppgc::MakeGarbageCollected<RustObj>(
+        heap->GetAllocationHandle(), cppgc::AdditionalBytes(size));
   }
-  if (alignment <= 16) {
-    return cppgc::MakeGarbageCollected<RustObjButAlign16>(
+  if (alignment <= alignof(RustObjWithMaxAlignment)) {
+    return cppgc::MakeGarbageCollected<RustObjWithMaxAlignment>(
         heap->GetAllocationHandle(), cppgc::AdditionalBytes(size));
   }
   return nullptr;

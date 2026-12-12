@@ -1,0 +1,55 @@
+name: Set up Linux ARMv7
+description: Install the Bookworm armhf toolchain and provide matching V8 artifacts.
+runs:
+  using: composite
+  steps:
+    - name: Install the ARMv7 toolchain and emulator
+      shell: bash
+      run: |
+        set -euo pipefail
+        sed -i -E \
+          's#https?://(deb|security)\.debian\.org/#https://mirrors.tuna.tsinghua.edu.cn/#g' \
+          /etc/apt/sources.list.d/debian.sources
+        dpkg --add-architecture armhf
+        apt-get update
+        # V8 runs 32-bit x86 host tools while cross-compiling ARMv7.
+        apt-get install --yes --no-install-recommends \
+          binutils cmake g++-arm-linux-gnueabihf libc6-dev-armhf-cross \
+          libc6-i386 lib32gcc-s1 libfontconfig-dev:armhf \
+          libclang1-22 libclang-common-22-dev lld-22 \
+          pkg-config python3 qemu-user xz-utils zstd
+        rustup target add armv7-unknown-linux-gnueabihf
+        cat >> "$GITHUB_ENV" <<'ENV'
+        CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+        CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS=-Clink-arg=-fuse-ld=lld -Clink-arg=-B/usr/lib/llvm-22/bin/
+        CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER=qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf
+        BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf=-isystem /usr/arm-linux-gnueabihf/include
+        PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf=/
+        PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf=/usr/lib/arm-linux-gnueabihf/pkgconfig
+        LIBCLANG_PATH=/usr/lib/llvm-22/lib
+        RUSTY_V8_BINDGEN_RESOURCE_DIR=/usr/lib/llvm-22/lib/clang/22
+        ENV
+
+    - name: Cache ARMv7 V8
+      id: v8-cache
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: target/linux-armv7-v8/artifacts
+        key: linux-armv7-v8-bookworm-${{ hashFiles('rust-toolchain', 'scripts/build-linux-armv7-v8.sh', 'vendor/v8-*/src/**', '.github/actions/setup-linux-armv7/action.yml') }}
+
+    - name: Build ARMv7 V8
+      if: steps.v8-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/build-linux-armv7-v8.sh
+
+    - name: Use ARMv7 V8
+      shell: bash
+      run: |
+        set -euo pipefail
+        v8_artifacts="$PWD/target/linux-armv7-v8/artifacts"
+        (cd "$v8_artifacts" && sha256sum --check SHA256SUMS)
+        {
+          printf 'RUSTY_V8_ARCHIVE=%s\n' "$v8_artifacts/librusty_v8.a"
+          printf 'RUSTY_V8_ARCHIVE_SHA256=%s\n' "$(awk '$2 == "librusty_v8.a" { print $1 }' "$v8_artifacts/SHA256SUMS")"
+          printf 'RUSTY_V8_SRC_BINDING_PATH=%s\n' "$v8_artifacts/src_binding.rs"
+        } >> "$GITHUB_ENV"
