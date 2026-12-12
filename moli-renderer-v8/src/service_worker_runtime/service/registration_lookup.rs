@@ -308,59 +308,50 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
-    pub(crate) fn navigation_preload_state_for_scope(
+    // A runtime assigns a fresh id for every registration. Its live record
+    // owns both the storage key and scope, even when either is shared.
+    pub(crate) fn navigation_preload_state_for_registration(
         &self,
-        scope_url: &Url,
+        registration_id: ServiceWorkerRegistrationId,
     ) -> Option<ServiceWorkerNavigationPreloadState> {
         let state = self.inner.state.lock();
         state
             .registrations
-            .values()
-            .find(|registration| {
-                registration.scope_url == *scope_url && !registration.pending_unregistration
-            })
+            .get(&registration_id)
+            .filter(|registration| !registration.pending_unregistration)
             .map(|registration| registration.navigation_preload_state.clone())
     }
 
-    pub(crate) fn set_navigation_preload_enabled_for_scope(
+    pub(crate) fn set_navigation_preload_enabled_for_registration(
         &self,
-        scope_url: &Url,
+        registration_id: ServiceWorkerRegistrationId,
         enabled: bool,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
-        self.update_navigation_preload_state_for_scope(scope_url, |state| {
+        self.update_navigation_preload_state_for_registration(registration_id, |state| {
             state.enabled = enabled;
         })
     }
 
-    pub(crate) fn set_navigation_preload_header_value_for_scope(
+    pub(crate) fn set_navigation_preload_header_value_for_registration(
         &self,
-        scope_url: &Url,
+        registration_id: ServiceWorkerRegistrationId,
         header_value: String,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
-        self.update_navigation_preload_state_for_scope(scope_url, |state| {
+        self.update_navigation_preload_state_for_registration(registration_id, |state| {
             state.header_value = header_value;
         })
     }
 
-    fn update_navigation_preload_state_for_scope(
+    fn update_navigation_preload_state_for_registration(
         &self,
-        scope_url: &Url,
+        registration_id: ServiceWorkerRegistrationId,
         update: impl FnOnce(&mut ServiceWorkerNavigationPreloadState),
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
         let mut state = self.inner.state.lock();
-        let Some(registration_id) = state
-            .registrations
-            .values()
-            .find(|registration| {
-                registration.scope_url == *scope_url && !registration.pending_unregistration
-            })
-            .map(|registration| registration.id)
-        else {
-            return Err(ServiceWorkerNavigationPreloadStateError::InvalidState);
-        };
         if state
             .registrations
             .get(&registration_id)
+            .filter(|registration| !registration.pending_unregistration)
             .and_then(|registration| navigation_preload_version_id(&state, registration))
             .is_none()
         {

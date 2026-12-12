@@ -54,7 +54,9 @@ async fn navigation_preload_inactive_registration_reads_state_in_window_and_work
             await manager.enable();
             const afterActivation = await manager.getState();
             await registration.unregister();
-            return JSON.stringify({window: {activeIsNull, state, mutations}, worker, afterActivation});
+            const stale = await Promise.all([manager.getState(),manager.disable()].map(
+                p => p.then(() => "resolved", e => e.name)));
+            return JSON.stringify({window: {activeIsNull, state, mutations}, worker, afterActivation, stale});
         })().then(value => navigationPreloadInactiveResult = value,
                   error => navigationPreloadInactiveResult = JSON.stringify({error: String(error)}));
         "#,
@@ -80,7 +82,8 @@ async fn navigation_preload_inactive_registration_reads_state_in_window_and_work
         serde_json::json!({
             "window": before_activation,
             "worker": before_activation,
-            "afterActivation": {"enabled": true, "headerValue": "true"}
+            "afterActivation": {"enabled": true, "headerValue": "true"},
+            "stale": ["InvalidStateError","InvalidStateError"]
         })
     );
     server.await.unwrap();

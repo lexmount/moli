@@ -933,28 +933,28 @@ impl PageScriptHost {
 
     pub(crate) fn service_worker_navigation_preload_state(
         &self,
-        scope_url: &Url,
+        registration_id: crate::runtime::ServiceWorkerRegistrationId,
     ) -> Option<ServiceWorkerNavigationPreloadState> {
         self.browser_context_runtime
-            .service_worker_navigation_preload_state(scope_url)
+            .service_worker_navigation_preload_state(registration_id)
     }
 
     pub(crate) fn set_service_worker_navigation_preload_enabled(
         &self,
-        scope_url: &Url,
+        registration_id: crate::runtime::ServiceWorkerRegistrationId,
         enabled: bool,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
         self.browser_context_runtime
-            .set_service_worker_navigation_preload_enabled(scope_url, enabled)
+            .set_service_worker_navigation_preload_enabled(registration_id, enabled)
     }
 
     pub(crate) fn set_service_worker_navigation_preload_header_value(
         &self,
-        scope_url: &Url,
+        registration_id: crate::runtime::ServiceWorkerRegistrationId,
         header_value: String,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
         self.browser_context_runtime
-            .set_service_worker_navigation_preload_header_value(scope_url, header_value)
+            .set_service_worker_navigation_preload_header_value(registration_id, header_value)
     }
 
     pub(crate) fn subscribe_service_worker_push(

@@ -473,20 +473,22 @@ fn navigation_preload_state_defaults_and_mutation_requires_active_worker() {
     );
 
     assert_eq!(
-        service.navigation_preload_state_for_scope(&scope_url),
+        service.navigation_preload_state_for_registration(registration_id),
         Some(ServiceWorkerNavigationPreloadState::default())
     );
     assert_eq!(
-        service.navigation_preload_state_for_scope(&url("https://example.test/other/")),
+        service.navigation_preload_state_for_registration(ServiceWorkerRegistrationId(99)),
         None
     );
     assert_eq!(
-        service.set_navigation_preload_enabled_for_scope(&scope_url, true),
+        service.set_navigation_preload_enabled_for_registration(registration_id, true),
         Err(ServiceWorkerNavigationPreloadStateError::InvalidState)
     );
     assert_eq!(
-        service
-            .set_navigation_preload_header_value_for_scope(&scope_url, "custom-preload".to_owned()),
+        service.set_navigation_preload_header_value_for_registration(
+            registration_id,
+            "custom-preload".to_owned()
+        ),
         Err(ServiceWorkerNavigationPreloadStateError::InvalidState)
     );
     assert_eq!(
@@ -517,7 +519,7 @@ fn navigation_preload_state_survives_initial_activation() {
             ServiceWorkerVersionLifecycleState::Installed;
     }
     assert_eq!(
-        service.set_navigation_preload_enabled_for_scope(&scope_url, true),
+        service.set_navigation_preload_enabled_for_registration(registration_id, true),
         Err(ServiceWorkerNavigationPreloadStateError::InvalidState),
         "an installed worker that has not started activation is still inactive"
     );
@@ -533,21 +535,24 @@ fn navigation_preload_state_survives_initial_activation() {
         version.in_flight_event_count = 1;
     }
     assert_eq!(
-        service.navigation_preload_state_for_scope(&scope_url),
+        service.navigation_preload_state_for_registration(registration_id),
         Some(ServiceWorkerNavigationPreloadState::default())
     );
     service
-        .set_navigation_preload_enabled_for_scope(&scope_url, true)
+        .set_navigation_preload_enabled_for_registration(registration_id, true)
         .expect("enable must work during the initial activate event");
     service
-        .set_navigation_preload_header_value_for_scope(&scope_url, "activate-preload".to_owned())
+        .set_navigation_preload_header_value_for_registration(
+            registration_id,
+            "activate-preload".to_owned(),
+        )
         .expect("setHeaderValue must work during the initial activate event");
     let expected = ServiceWorkerNavigationPreloadState {
         enabled: true,
         header_value: "activate-preload".to_owned(),
     };
     assert_eq!(
-        service.navigation_preload_state_for_scope(&scope_url),
+        service.navigation_preload_state_for_registration(registration_id),
         Some(expected.clone())
     );
     let run = exact_version_run(&service, version_id);
@@ -558,7 +563,7 @@ fn navigation_preload_state_survives_initial_activation() {
         result: Ok(()),
     });
     assert_eq!(
-        service.navigation_preload_state_for_scope(&scope_url),
+        service.navigation_preload_state_for_registration(registration_id),
         Some(expected.clone())
     );
     let stored = service
@@ -597,10 +602,13 @@ fn navigation_preload_state_updates_active_registration_and_store() {
     );
 
     service
-        .set_navigation_preload_enabled_for_scope(&scope_url, true)
+        .set_navigation_preload_enabled_for_registration(registration_id, true)
         .expect("active navigation preload enable should resolve");
     service
-        .set_navigation_preload_header_value_for_scope(&scope_url, "custom-preload".to_owned())
+        .set_navigation_preload_header_value_for_registration(
+            registration_id,
+            "custom-preload".to_owned(),
+        )
         .expect("active navigation preload header update should resolve");
 
     let expected = ServiceWorkerNavigationPreloadState {
@@ -608,7 +616,7 @@ fn navigation_preload_state_updates_active_registration_and_store() {
         header_value: "custom-preload".to_owned(),
     };
     assert_eq!(
-        service.navigation_preload_state_for_scope(&scope_url),
+        service.navigation_preload_state_for_registration(registration_id),
         Some(expected.clone())
     );
     assert_eq!(
@@ -653,11 +661,11 @@ fn navigation_preload_state_rolls_back_when_store_fails() {
     resource_store.fail_next_persist_for_test();
 
     assert_eq!(
-        service.set_navigation_preload_enabled_for_scope(&scope_url, true),
+        service.set_navigation_preload_enabled_for_registration(registration_id, true),
         Err(ServiceWorkerNavigationPreloadStateError::StorageFailure)
     );
     assert_eq!(
-        service.navigation_preload_state_for_scope(&scope_url),
+        service.navigation_preload_state_for_registration(registration_id),
         Some(ServiceWorkerNavigationPreloadState::default())
     );
     assert_eq!(
@@ -666,11 +674,11 @@ fn navigation_preload_state_rolls_back_when_store_fails() {
     );
 
     service
-        .set_navigation_preload_enabled_for_scope(&scope_url, true)
+        .set_navigation_preload_enabled_for_registration(registration_id, true)
         .expect("navigation preload update should succeed after transient store failure");
     assert!(
         service
-            .navigation_preload_state_for_scope(&scope_url)
+            .navigation_preload_state_for_registration(registration_id)
             .expect("registration should remain visible")
             .enabled
     );
@@ -2984,4 +2992,89 @@ fn activating_new_worker_fails_replaced_active_fetch_and_pending_start_events() 
         ]
     );
     assert!(!completion_queue.has_ready_completion());
+}
+
+#[test]
+fn preload_belongs_to_one_registration_even_with_the_same_scope_and_replacement() {
+    let service = new_service_worker_runtime_service();
+    let scope = url("https://example.test/app/");
+    let insert = |id, key: &str| {
+        let registration_id = ServiceWorkerRegistrationId(id);
+        let version = ServiceWorkerVersionId(id);
+        insert_registered_version(
+            &service,
+            registration_id,
+            version,
+            url("https://example.test/app/worker.js"),
+            scope.clone(),
+            [],
+        );
+        service
+            .inner
+            .state
+            .lock()
+            .registrations
+            .get_mut(&registration_id)
+            .unwrap()
+            .storage_key = key.into();
+        make_version_persistable(&service, version);
+        assert!(
+            service
+                .store_registration_resources_for_test(registration_id, version)
+                .unwrap()
+        );
+        registration_id
+    };
+    let a = insert(1, "partition-a");
+    let b = insert(2, "partition-b");
+    service
+        .set_navigation_preload_enabled_for_registration(a, true)
+        .unwrap();
+    service
+        .set_navigation_preload_header_value_for_registration(b, "other".into())
+        .unwrap();
+    for (id, key, enabled, header) in [
+        (a, "partition-a", true, "true"),
+        (b, "partition-b", false, "other"),
+    ] {
+        let stored = service
+            .inner
+            .resource_store
+            .registration_for_key(&ServiceWorkerRegistrationKey {
+                scope_url: scope.clone(),
+                storage_key: key.into(),
+            })
+            .unwrap();
+        let state = service
+            .navigation_preload_state_for_registration(id)
+            .unwrap();
+        assert_eq!(state, stored.navigation_preload_state);
+        assert_eq!(
+            (state.enabled, state.header_value.as_str()),
+            (enabled, header)
+        );
+    }
+    service
+        .inner
+        .state
+        .lock()
+        .registrations
+        .get_mut(&a)
+        .unwrap()
+        .pending_unregistration = true;
+    let replacement = insert(3, "partition-a");
+    assert_eq!(service.navigation_preload_state_for_registration(a), None);
+    assert_eq!(
+        service.set_navigation_preload_enabled_for_registration(a, true),
+        Err(ServiceWorkerNavigationPreloadStateError::InvalidState)
+    );
+    service.inner.state.lock().registrations.remove(&a);
+    assert_eq!(
+        service.set_navigation_preload_header_value_for_registration(a, "stale".into()),
+        Err(ServiceWorkerNavigationPreloadStateError::InvalidState)
+    );
+    assert_eq!(
+        service.navigation_preload_state_for_registration(replacement),
+        Some(ServiceWorkerNavigationPreloadState::default())
+    );
 }

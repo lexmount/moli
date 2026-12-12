@@ -552,28 +552,28 @@ impl RendererBrowserContextRuntime {
 
     pub(crate) fn service_worker_navigation_preload_state(
         &self,
-        scope_url: &Url,
+        registration_id: crate::runtime::ServiceWorkerRegistrationId,
     ) -> Option<ServiceWorkerNavigationPreloadState> {
         self.service_worker_runtime()
-            .navigation_preload_state_for_scope(scope_url)
+            .navigation_preload_state_for_registration(registration_id)
     }
 
     pub(crate) fn set_service_worker_navigation_preload_enabled(
         &self,
-        scope_url: &Url,
+        registration_id: crate::runtime::ServiceWorkerRegistrationId,
         enabled: bool,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
         self.service_worker_runtime()
-            .set_navigation_preload_enabled_for_scope(scope_url, enabled)
+            .set_navigation_preload_enabled_for_registration(registration_id, enabled)
     }
 
     pub(crate) fn set_service_worker_navigation_preload_header_value(
         &self,
-        scope_url: &Url,
+        registration_id: crate::runtime::ServiceWorkerRegistrationId,
         header_value: String,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
         self.service_worker_runtime()
-            .set_navigation_preload_header_value_for_scope(scope_url, header_value)
+            .set_navigation_preload_header_value_for_registration(registration_id, header_value)
     }
 
     pub(crate) fn watch_service_worker_ready_registration(
