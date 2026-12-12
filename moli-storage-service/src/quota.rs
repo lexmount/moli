@@ -1,205 +1,133 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    fmt,
+    collections::{BTreeMap, VecDeque, btree_map::Entry},
     sync::Arc,
 };
 
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
+use tokio::sync::oneshot;
 
-use crate::StorageBucketLocator;
+use crate::{StorageBucketLocator, StorageServiceDispatchError};
 
-type QuotaReady = Box<dyn FnOnce(StorageQuotaReservation) + Send>;
+type Grant = Box<dyn FnOnce(BucketTurn) -> Result<(), BucketTurn> + Send>;
 
-/// Serialize aggregate quota publication for each persistent bucket. Async
-/// callers wait here without occupying a storage or SQLite worker.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct StorageQuotaCoordinator {
-    inner: Arc<StorageQuotaCoordinatorInner>,
+/// A per-bucket turn is booked at submission, before polling its receipt.
+/// Only contended turns allocate a channel.
+#[derive(Clone, Default)]
+pub(crate) struct BucketOrder {
+    active: Arc<Mutex<BTreeMap<StorageBucketLocator, VecDeque<Grant>>>>,
 }
 
-#[derive(Debug, Default)]
-struct StorageQuotaCoordinatorInner {
-    state: Mutex<QuotaState>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct QuotaState {
-    active: BTreeSet<StorageBucketLocator>,
-    waiting: BTreeMap<StorageBucketLocator, VecDeque<QuotaReady>>,
-    ready: VecDeque<(StorageBucketLocator, QuotaReady)>,
-    draining: bool,
-}
-
-impl fmt::Debug for QuotaState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("QuotaState")
-            .field("active", &self.active)
-            .field("waiting_buckets", &self.waiting.len())
-            .field("ready", &self.ready.len())
-            .field("draining", &self.draining)
-            .finish()
+impl std::fmt::Debug for BucketOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BucketOrder").finish_non_exhaustive()
     }
 }
 
-impl StorageQuotaCoordinator {
-    pub(crate) fn try_reserve(
+pub(crate) enum Admission<T = ()> {
+    Granted(BucketTurn, T),
+    Waiting(oneshot::Receiver<(BucketTurn, T)>),
+}
+
+impl<T> Admission<T> {
+    pub(crate) async fn acquire(self) -> Result<(BucketTurn, T), StorageServiceDispatchError> {
+        match self {
+            Self::Granted(turn, extra) => Ok((turn, extra)),
+            Self::Waiting(receipt) => receipt
+                .await
+                .map_err(|_| StorageServiceDispatchError::QueueClosed),
+        }
+    }
+}
+
+impl BucketOrder {
+    pub(crate) fn enter(&self, locator: &StorageBucketLocator) -> Admission {
+        self.enter_with(locator, |_| ())
+    }
+
+    /// Book a dependent turn at handoff, before waking the waiting task.
+    /// No user code or IO runs here. Always release the first order's lock
+    /// before touching the second order.
+    pub(crate) fn enter_with<T: Send + 'static>(
         &self,
         locator: &StorageBucketLocator,
-    ) -> Option<StorageQuotaReservation> {
-        let mut state = self.inner.state.lock();
-        if !state.active.insert(locator.clone()) {
-            return None;
-        }
-        Some(StorageQuotaReservation {
-            coordinator: self.clone(),
-            locator: Some(locator.clone()),
-        })
-    }
-
-    pub(crate) fn reserve(&self, locator: &StorageBucketLocator) -> StorageQuotaReservation {
-        let mut state = self.inner.state.lock();
-        while state.active.contains(locator) {
-            self.inner.changed.wait(&mut state);
-        }
-        state.active.insert(locator.clone());
-        StorageQuotaReservation {
-            coordinator: self.clone(),
-            locator: Some(locator.clone()),
-        }
-    }
-
-    /// The callback only enqueues work; it never performs storage I/O itself.
-    pub(crate) fn reserve_async(
-        &self,
-        locator: StorageBucketLocator,
-        ready: impl FnOnce(StorageQuotaReservation) + Send + 'static,
-    ) {
-        let ready: QuotaReady = Box::new(ready);
-        let drain = {
-            let mut state = self.inner.state.lock();
-            if !state.active.insert(locator.clone()) {
-                state.waiting.entry(locator).or_default().push_back(ready);
-                return;
+        book: impl FnOnce(&StorageBucketLocator) -> T + Send + 'static,
+    ) -> Admission<T> {
+        let mut active = self.active.lock();
+        match active.entry(locator.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(VecDeque::new());
+                drop(active);
+                let turn = BucketTurn {
+                    order: self.clone(),
+                    locator: Some(locator.clone()),
+                };
+                Admission::Granted(turn, book(locator))
             }
-            state.enqueue_ready(locator, ready)
-        };
-        if drain {
-            self.drain_ready();
-        }
-    }
-
-    fn drain_ready(&self) {
-        loop {
-            let next = {
-                let mut state = self.inner.state.lock();
-                let next = state.ready.pop_front();
-                if next.is_none() {
-                    state.draining = false;
-                }
-                next
-            };
-            let Some((locator, ready)) = next else {
-                self.inner.changed.notify_all();
-                return;
-            };
-            // A failed enqueue may immediately drop its reservation. Drain
-            // handoffs iteratively.
-            ready(StorageQuotaReservation {
-                coordinator: self.clone(),
-                locator: Some(locator),
-            });
-        }
-    }
-
-    /// Shutdown waits for accepted waiters to enqueue their work, rather than
-    /// shutting down SQL while a quota callback still needs to submit to it.
-    /// Synchronous reservations without pending async work do not delay this.
-    pub(crate) fn wait_for_dispatch(&self) {
-        let mut state = self.inner.state.lock();
-        while !state.waiting.is_empty() || state.draining {
-            self.inner.changed.wait(&mut state);
-        }
-    }
-
-    fn release(&self, locator: StorageBucketLocator) {
-        let drain = {
-            let mut state = self.inner.state.lock();
-            let next = state
-                .waiting
-                .get_mut(&locator)
-                .and_then(VecDeque::pop_front);
-            if state.waiting.get(&locator).is_some_and(VecDeque::is_empty) {
-                state.waiting.remove(&locator);
+            Entry::Occupied(mut slot) => {
+                let (send, receipt) = oneshot::channel();
+                slot.get_mut().push_back(Box::new(move |turn| {
+                    let extra = book(turn.locator());
+                    send.send((turn, extra)).map_err(|(turn, _)| turn)
+                }));
+                Admission::Waiting(receipt)
             }
-            match next {
-                Some(ready) => state.enqueue_ready(locator, ready),
-                None => {
-                    let removed = state.active.remove(&locator);
-                    debug_assert!(removed, "released bucket quota reservation must be active");
-                    false
-                }
-            }
-        };
-        self.inner.changed.notify_all();
-        if drain {
-            self.drain_ready();
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn try_reserve(&self, locator: &StorageBucketLocator) -> Option<BucketTurn> {
+        match self.enter(locator) {
+            Admission::Granted(turn, ()) => Some(turn),
+            Admission::Waiting(_) => None,
         }
     }
 }
 
-impl QuotaState {
-    fn enqueue_ready(&mut self, locator: StorageBucketLocator, ready: QuotaReady) -> bool {
-        self.ready.push_back((locator, ready));
-        if self.draining {
-            false
-        } else {
-            self.draining = true;
-            true
-        }
-    }
-}
-
-/// Owned guard for one bucket's aggregate publication window. Release before
-/// delivering the result; dropping on error also advances the next waiter.
+/// Exclusive access to one bucket until the guard is dropped.
 #[derive(Debug)]
-pub struct StorageQuotaReservation {
-    coordinator: StorageQuotaCoordinator,
+pub struct BucketTurn {
+    order: BucketOrder,
     locator: Option<StorageBucketLocator>,
 }
 
-impl StorageQuotaReservation {
+impl BucketTurn {
     pub fn locator(&self) -> &StorageBucketLocator {
-        self.locator
-            .as_ref()
-            .expect("live quota reservation must retain its locator")
+        self.locator.as_ref().expect("live bucket turn")
     }
 }
 
-impl Drop for StorageQuotaReservation {
+impl Drop for BucketTurn {
     fn drop(&mut self) {
-        if let Some(locator) = self.locator.take() {
-            self.coordinator.release(locator);
+        let Some(mut locator) = self.locator.take() else {
+            return;
+        };
+        loop {
+            let next = {
+                let mut active = self.order.active.lock();
+                let waiters = active.get_mut(&locator).expect("active bucket turn");
+                let Some(next) = waiters.pop_front() else {
+                    active.remove(&locator);
+                    return;
+                };
+                next
+            };
+            // Wake outside the lock. Take the turn back from a cancelled
+            // receiver to skip arbitrarily long runs of abandoned requests.
+            let Err(mut abandoned) = next(BucketTurn {
+                order: self.order.clone(),
+                locator: Some(locator),
+            }) else {
+                return;
+            };
+            locator = abandoned.locator.take().expect("undelivered bucket turn");
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::{
-            Arc, Barrier,
-            atomic::{AtomicUsize, Ordering},
-            mpsc,
-        },
-        thread,
-        time::Duration,
-    };
-
+    use super::{Admission, BucketOrder};
     use crate::{StorageBucketId, StorageBucketLocator};
-
-    use super::StorageQuotaCoordinator;
-
     fn named_bucket(id: u64) -> StorageBucketLocator {
         StorageBucketLocator::named(
             "storage-key:v1;origin=https://quota.example",
@@ -231,117 +159,27 @@ mod tests {
         assert!(service.quota_coordinator.try_reserve(&bucket).is_none());
         drop(last);
         assert!(service.quota_coordinator.try_reserve(&bucket).is_some());
-        service.quota_coordinator.wait_for_dispatch();
     }
 
     #[test]
-    fn same_bucket_quota_reservations_are_exclusive_and_drop_releases() {
-        let coordinator = StorageQuotaCoordinator::default();
-        let locator = named_bucket(1);
-        let first = coordinator.reserve(&locator);
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let waiting_coordinator = coordinator.clone();
-        let waiting_locator = locator.clone();
-        let waiter = thread::spawn(move || {
-            let _second = waiting_coordinator.reserve(&waiting_locator);
-            entered_tx
-                .send(())
-                .expect("test receiver should remain live");
-        });
-
-        assert!(entered_rx.recv_timeout(Duration::from_millis(50)).is_err());
+    fn only_a_predecessor_in_the_same_bucket_can_delay_a_turn() {
+        let order = BucketOrder::default();
+        let bucket = named_bucket(1);
+        let first = order.try_reserve(&bucket).unwrap();
+        let Admission::Waiting(mut second) = order.enter(&bucket) else {
+            panic!("second turn passed first")
+        };
+        let Admission::Waiting(mut third) = order.enter(&bucket) else {
+            panic!("third turn passed first")
+        };
+        let other = order.try_reserve(&named_bucket(2)).unwrap();
+        assert_eq!(other.locator(), &named_bucket(2));
+        assert!(second.try_recv().is_err());
         drop(first);
-        entered_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("dropping the first reservation should release the waiter");
-        waiter.join().expect("quota waiter should not panic");
-    }
-
-    #[test]
-    fn different_bucket_quota_reservations_can_overlap() {
-        let coordinator = StorageQuotaCoordinator::default();
-        let active = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let overlap = Arc::new(Barrier::new(3));
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let mut workers = Vec::new();
-        for id in [1, 2] {
-            let coordinator = coordinator.clone();
-            let active = active.clone();
-            let peak = peak.clone();
-            let overlap = overlap.clone();
-            let entered_tx = entered_tx.clone();
-            workers.push(thread::spawn(move || {
-                let _reservation = coordinator.reserve(&named_bucket(id));
-                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-                peak.fetch_max(now, Ordering::SeqCst);
-                entered_tx
-                    .send(())
-                    .expect("test receiver should remain live");
-                overlap.wait();
-                active.fetch_sub(1, Ordering::SeqCst);
-            }));
-        }
-        drop(entered_tx);
-
-        entered_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("first bucket should enter");
-        entered_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("second bucket should enter independently");
-        overlap.wait();
-        for worker in workers {
-            worker.join().expect("quota worker should not panic");
-        }
-        assert_eq!(peak.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn async_waiters_preserve_bucket_fifo_without_blocking_other_buckets() {
-        let coordinator = StorageQuotaCoordinator::default();
-        let first = coordinator.reserve(&named_bucket(1));
-        let (sender, receiver) = mpsc::channel();
-        for index in [1, 2] {
-            let sender = sender.clone();
-            coordinator.reserve_async(named_bucket(1), move |guard| {
-                sender.send((index, guard)).unwrap();
-            });
-        }
-        coordinator.reserve_async(named_bucket(2), move |guard| {
-            sender.send((3, guard)).unwrap();
-        });
-        let (index, unrelated) = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert_eq!(index, 3);
-        drop(unrelated);
-        assert!(receiver.try_recv().is_err());
-        drop(first);
-        let (index, second) = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert_eq!(index, 1);
-        assert!(receiver.try_recv().is_err());
+        let second = second.try_recv().unwrap();
+        assert!(third.try_recv().is_err());
         drop(second);
-        let (index, third) = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert_eq!(index, 2);
-        coordinator.wait_for_dispatch();
-        assert!(coordinator.try_reserve(&named_bucket(1)).is_none());
-        drop(third);
-        assert!(coordinator.try_reserve(&named_bucket(1)).is_some());
-    }
-
-    #[test]
-    fn immediately_released_async_waiters_do_not_recurse_or_stall() {
-        let coordinator = StorageQuotaCoordinator::default();
-        let first = coordinator.reserve(&named_bucket(1));
-        let completed = Arc::new(AtomicUsize::new(0));
-        for _ in 0..10_000 {
-            let completed = completed.clone();
-            coordinator.reserve_async(named_bucket(1), move |_guard| {
-                completed.fetch_add(1, Ordering::Relaxed);
-            });
-        }
-        drop(first);
-        coordinator.wait_for_dispatch();
-        assert_eq!(completed.load(Ordering::Relaxed), 10_000);
-        assert!(coordinator.try_reserve(&named_bucket(1)).is_some());
+        drop(third.try_recv().unwrap());
+        assert!(order.active.lock().get(&bucket).is_none());
     }
 }

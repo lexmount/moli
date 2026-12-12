@@ -265,32 +265,20 @@ fn dispatch_opfs_task<'s, T, Operation, Wrap>(
     Operation: FnOnce(&Opfs) -> OpfsResult<T> + Send + 'static,
     Wrap: FnOnce(Result<OpfsResult<T>, StorageServiceTaskError>) -> OpfsTaskResult + Send + 'static,
 {
-    let Some(store) = current_storage_bucket_store(scope) else {
+    let Some(store) = opfs_store(scope, &service) else {
         reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
         return;
     };
-    let operation = bucket_opfs_operation(store, locator.clone(), operation);
-    let Some(registered) = register_storage_promise(
-        scope,
-        resolver,
-        locator.clone(),
-        handle_access.clone(),
-        None,
-    ) else {
-        let result = wait_for_opfs(|finish| service.dispatch_opfs(operation, finish));
-        settle_opfs_task_result(
-            scope,
-            resolver,
-            &locator,
-            handle_access.as_ref(),
-            wrap(result),
-        );
+    let Some(registered) =
+        register_storage_promise(scope, resolver, locator.clone(), handle_access, None)
+    else {
+        reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
         return;
     };
 
     if registered
         .dispatch(scope, |sink| {
-            service.dispatch_opfs(operation, move |result| sink.send(wrap(result)))
+            store.dispatch_opfs(locator, operation, move |result| sink.send(wrap(result)))
         })
         .is_err()
     {
@@ -303,37 +291,20 @@ fn dispatch_opfs_task<'s, T, Operation, Wrap>(
     }
 }
 
-fn bucket_opfs_operation<T>(
-    store: SharedStorageBucketStore,
-    locator: StorageBucketLocator,
-    operation: impl FnOnce(&Opfs) -> OpfsResult<T> + Send + 'static,
-) -> impl FnOnce(&Opfs) -> OpfsResult<T> + Send + 'static {
-    move |opfs| {
-        store.authorize_opfs_bucket(&locator)?;
-        operation(opfs)
-    }
-}
-
-fn bucket_opfs_quota_operation<T>(
-    store: SharedStorageBucketStore,
-    locator: StorageBucketLocator,
-    operation: impl FnOnce(&Opfs, u64) -> OpfsResult<T> + Send + 'static,
-) -> impl FnOnce(&Opfs) -> OpfsResult<T> + Send + 'static {
-    let quota_locator = locator.clone();
-    bucket_opfs_operation(store.clone(), locator, move |opfs| {
-        let owner = moli_storage_service::storage_bucket_quota_owner(&store, &quota_locator)
-            .ok_or(OpfsError::InvalidState)?;
-        let max_usage = owner
-            .max_opfs_usage()
-            .map_err(|_| OpfsError::InvalidState)?;
-        operation(opfs, max_usage)
-    })
+fn opfs_store(
+    scope: &mut v8::PinScope<'_, '_>,
+    service: &SharedStorageService,
+) -> Option<SharedStorageBucketStore> {
+    current_storage_bucket_store(scope)
+        .filter(|store| std::sync::Arc::ptr_eq(&store.storage_service(), service))
 }
 
 type OpfsOperationCompletion<T> =
     Box<dyn FnOnce(Result<OpfsResult<T>, StorageServiceTaskError>) + Send>;
 
-fn wait_for_opfs<T: Send + 'static>(
+/// Only SyncAccessHandle waits at the Web API boundary. Promise callbacks
+/// require a live task owner, including while a frame is being detached.
+fn wait_for_sync_access<T: Send + 'static>(
     dispatch: impl FnOnce(OpfsOperationCompletion<T>) -> Result<(), StorageServiceDispatchError>,
 ) -> Result<OpfsResult<T>, StorageServiceTaskError> {
     let (send, receive) = std::sync::mpsc::channel();
@@ -346,16 +317,28 @@ fn wait_for_opfs<T: Send + 'static>(
         .map_err(|_| StorageServiceTaskError::Dispatch("OPFS completion was dropped".to_owned()))?
 }
 
+fn with_sync_access<T: Send + 'static>(
+    scope: &mut v8::PinScope<'_, '_>,
+    service: &SharedStorageService,
+    locator: &StorageBucketLocator,
+    operation: impl FnOnce(&Opfs) -> OpfsResult<T> + Send + 'static,
+) -> OpfsResult<T> {
+    let store = opfs_store(scope, service).ok_or(OpfsError::InvalidState)?;
+    wait_for_sync_access(|finish| store.dispatch_opfs(locator.clone(), operation, finish))
+        .map_err(|_| OpfsError::InvalidState)?
+}
+
 fn with_opfs_quota_mutation<T: Send + 'static>(
     scope: &mut v8::PinScope<'_, '_>,
     service: &SharedStorageService,
     locator: &StorageBucketLocator,
     operation: impl FnOnce(&Opfs, u64) -> OpfsResult<T> + Send + 'static,
 ) -> OpfsResult<T> {
-    let store = current_storage_bucket_store(scope).ok_or(OpfsError::InvalidState)?;
-    let operation = bucket_opfs_quota_operation(store, locator.clone(), operation);
-    wait_for_opfs(|finish| service.dispatch_opfs_quota_commit(locator.clone(), operation, finish))
-        .map_err(|_| OpfsError::InvalidState)?
+    let store = opfs_store(scope, service).ok_or(OpfsError::InvalidState)?;
+    wait_for_sync_access(|finish| {
+        store.dispatch_opfs_quota_commit(locator.clone(), operation, finish)
+    })
+    .map_err(|_| OpfsError::InvalidState)?
 }
 
 fn dispatch_opfs_quota_mutation_task<'s, T, Operation, Wrap>(
@@ -372,44 +355,24 @@ fn dispatch_opfs_quota_mutation_task<'s, T, Operation, Wrap>(
     Operation: FnOnce(&Opfs, u64) -> OpfsResult<T> + Send + 'static,
     Wrap: FnOnce(Result<OpfsResult<T>, StorageServiceTaskError>) -> OpfsTaskResult + Send + 'static,
 {
-    let Some(store) = current_storage_bucket_store(scope) else {
+    let Some(store) = opfs_store(scope, &service) else {
         reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
         return;
     };
-    let operation = bucket_opfs_quota_operation(store, locator.clone(), operation);
-    let requires_owner = writable_cleanup.is_some();
     let Some(registered) = register_storage_promise(
         scope,
         resolver,
         locator.clone(),
-        handle_access.clone(),
+        handle_access,
         writable_cleanup,
     ) else {
-        if requires_owner {
-            reject_dom_exception(
-                scope,
-                resolver,
-                "InvalidStateError",
-                "The OPFS writer has no live task owner.",
-            );
-            return;
-        }
-        let result = wait_for_opfs(|finish| {
-            service.dispatch_opfs_quota_commit(locator.clone(), operation, finish)
-        });
-        settle_opfs_task_result(
-            scope,
-            resolver,
-            &locator,
-            handle_access.as_ref(),
-            wrap(result),
-        );
+        reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
         return;
     };
 
     if registered
         .dispatch(scope, |sink| {
-            service.dispatch_opfs_quota_commit(locator, operation, move |result| {
+            store.dispatch_opfs_quota_commit(locator, operation, move |result| {
                 sink.send(wrap(result))
             })
         })
@@ -1350,7 +1313,11 @@ fn file_system_handle_remove_callback<'s>(
             return;
         }
     };
-    let mutation_lease_service = service.clone();
+    let Some(lease_store) = opfs_store(scope, &service) else {
+        reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
+        return;
+    };
+    let lease_locator = state.locator.clone();
     dispatch_opfs_task(
         scope,
         resolver,
@@ -1364,7 +1331,13 @@ fn file_system_handle_remove_callback<'s>(
                 Ok(None)
             } else {
                 opfs.remove_entry_with_mutation_lease(&key, &path, recursive)
-                    .map(|lease| Some(StorageOpfsMutationLease::new(mutation_lease_service, lease)))
+                    .map(|lease| {
+                        Some(StorageOpfsMutationLease::new(
+                            lease_store,
+                            lease_locator,
+                            lease,
+                        ))
+                    })
             }
         },
         OpfsTaskResult::Remove,
@@ -1502,8 +1475,13 @@ fn file_system_handle_move_callback<'s>(
         );
         return;
     };
+    let Some(store) = opfs_store(scope, &service) else {
+        reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
+        return;
+    };
     let operation_source = source.clone();
-    let mutation_lease_service = service.clone();
+    let lease_store = store.clone();
+    let lease_locator = locator.clone();
     let operation = move |opfs: &Opfs, max_usage: u64| {
         let source_path = operation_source.current();
         let (destination_parent, new_name) = match target {
@@ -1537,17 +1515,12 @@ fn file_system_handle_move_callback<'s>(
         operation_source.replace(destination.clone());
         Ok((
             destination,
-            StorageOpfsMutationLease::new(mutation_lease_service, mutation_lease),
+            StorageOpfsMutationLease::new(lease_store, lease_locator, mutation_lease),
         ))
     };
-    let Some(store) = current_storage_bucket_store(scope) else {
-        reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
-        return;
-    };
-    let operation = bucket_opfs_quota_operation(store, locator.clone(), operation);
     let pending = PendingStorageTask {
         locator: locator.clone(),
-        handle_access: handle_access.clone(),
+        handle_access,
         settlement: StorageTaskSettlement::Move {
             resolver: v8::Global::new(scope, resolver),
             handle: v8::Global::new(scope, args.this()),
@@ -1555,21 +1528,11 @@ fn file_system_handle_move_callback<'s>(
         },
     };
     let Some(registered) = register_storage_task(scope, pending) else {
-        let result = wait_for_opfs(|finish| {
-            service.dispatch_opfs_quota_commit(locator.clone(), operation, finish)
-        });
-        settle_opfs_move_task_result(
-            scope,
-            resolver,
-            args.this(),
-            &locator,
-            handle_access.as_ref(),
-            OpfsTaskResult::Move(result),
-        );
+        reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
         return;
     };
     let dispatch = registered.dispatch(scope, |sink| {
-        service.dispatch_opfs_quota_commit(locator, operation, move |result| {
+        store.dispatch_opfs_quota_commit(locator, operation, move |result| {
             sink.send(OpfsTaskResult::Move(result));
         })
     });
@@ -1669,7 +1632,11 @@ fn file_system_directory_remove_entry_callback<'s>(
             return;
         }
     };
-    let mutation_lease_service = service.clone();
+    let Some(lease_store) = opfs_store(scope, &service) else {
+        reject_handle_access_error(scope, resolver, HandleAccessError::InvalidState);
+        return;
+    };
+    let lease_locator = state.locator.clone();
     dispatch_opfs_task(
         scope,
         resolver,
@@ -1679,7 +1646,13 @@ fn file_system_directory_remove_entry_callback<'s>(
         move |opfs| {
             let child = parent.current().child(&name)?;
             opfs.remove_entry_with_mutation_lease(&key, &child, recursive)
-                .map(|lease| Some(StorageOpfsMutationLease::new(mutation_lease_service, lease)))
+                .map(|lease| {
+                    Some(StorageOpfsMutationLease::new(
+                        lease_store,
+                        lease_locator,
+                        lease,
+                    ))
+                })
         },
         OpfsTaskResult::Remove,
     );
@@ -1920,14 +1893,12 @@ fn file_system_directory_iterator_next_callback<'s>(
     }
 
     let locator = state.locator;
-    let Some(store) = current_storage_bucket_store(scope) else {
+    let Some(store) = opfs_store(scope, &service) else {
         let exception = handle_access_error_value(scope, HandleAccessError::InvalidState);
         reject_directory_iterator_load(scope, &registry, iterator_id, exception);
         return;
     };
-    let operation = bucket_opfs_operation(store, locator.clone(), move |opfs| {
-        opfs.read_directory(&key, &directory)
-    });
+    let operation = move |opfs: &Opfs| opfs.read_directory(&key, &directory);
     let pending = PendingStorageTask {
         locator: locator.clone(),
         handle_access: descriptor.handle_access.clone(),
@@ -1938,20 +1909,13 @@ fn file_system_directory_iterator_next_callback<'s>(
         },
     };
     let Some(registered) = register_storage_task(scope, pending) else {
-        let result = wait_for_opfs(|finish| service.dispatch_opfs(operation, finish));
-        settle_opfs_directory_iterator_task_result(
-            scope,
-            &registry,
-            iterator_id,
-            &locator,
-            descriptor.handle_access.as_ref(),
-            OpfsTaskResult::ReadDirectory(result),
-        );
+        let exception = handle_access_error_value(scope, HandleAccessError::InvalidState);
+        reject_directory_iterator_load(scope, &registry, iterator_id, exception);
         return;
     };
 
     let dispatch = registered.dispatch(scope, |sink| {
-        service.dispatch_opfs(operation, move |result| {
+        store.dispatch_opfs(locator, operation, move |result| {
             sink.send(OpfsTaskResult::ReadDirectory(result));
         })
     });
@@ -2321,7 +2285,9 @@ fn file_system_sync_access_close_callback<'s>(
             }
             Err(_) => {
                 if let Some(service) = current_storage_bucket_service(scope) {
-                    let _ = service.with_opfs(|opfs| opfs.close_sync(handle_id, None));
+                    let _ = wait_for_sync_access(|finish| {
+                        service.dispatch_opfs(move |opfs| opfs.close_sync(handle_id, None), finish)
+                    });
                 }
             }
         }
@@ -2369,7 +2335,9 @@ fn file_system_sync_access_get_size_callback<'s>(
                 return;
             }
         };
-    match service.with_opfs(|opfs| opfs.sync_size(handle_id)) {
+    match with_sync_access(scope, &service, &state.locator, move |opfs| {
+        opfs.sync_size(handle_id)
+    }) {
         Ok(size) => rv.set(v8::Number::new(scope, size as f64).into()),
         Err(error) => throw_opfs_error(scope, error),
     }
@@ -2436,9 +2404,10 @@ fn file_system_sync_access_read_callback<'s>(
                 return;
             }
         };
-    let bytes = match service
-        .with_opfs(|opfs| opfs.sync_read(handle_id, buffer.byte_length(), options.at))
-    {
+    let length = buffer.byte_length();
+    let bytes = match with_sync_access(scope, &service, &state.locator, move |opfs| {
+        opfs.sync_read(handle_id, length, options.at)
+    }) {
         Ok(bytes) => bytes,
         Err(error) => {
             throw_opfs_error(scope, error);
