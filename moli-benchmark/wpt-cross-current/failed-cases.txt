@@ -1922,10 +1922,7 @@ css/cssom/idlharness.html
 css/cssom/serialize-values.html
 css/mediaqueries/display-mode.html
 css/selectors/focus-visible-020.html
-css/selectors/is-where-error-recovery.html
 css/selectors/media/sound-state.html
-css/selectors/parsing/parse-part.html
-css/selectors/parsing/parse-slotted.html
 css/selectors/selectors-4/lang-singleton-subtag-matching.html
 css/selectors/webkit-pseudo-element.html
 density-size-correction/density-corrected-image-in-canvas.html
