@@ -138,7 +138,7 @@ url = "2.5.7"
 urlpattern = { git = "https://github.com/lexmount/rust-urlpattern", rev = "0cb2793ad3e6bc809fb3a2ff16075d6393dca056" }
 idna = "1.0"
 uuid = { version = "1.23.1", default-features = false }
-v_xmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d498ffae80e836bc046501f6dfde47a", default-features = false, features = ["std", "string"] }
+v_xmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d498ffae80e836bc046501f6dfde47a", default-features = false, features = ["std", "fmt"] }
 widestring = "1.2.1"
 style_traits = { package = "stylo_traits", version = "0.22" }
 xmlparser = "0.13.6"

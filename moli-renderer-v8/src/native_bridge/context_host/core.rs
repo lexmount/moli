@@ -1490,10 +1490,15 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
+    pub(crate) fn character_data_utf16_override(&self, handle: DomHandle) -> Option<&[u16]> {
         self.character_data_utf16_overrides
             .get(&handle)
-            .map(|value| value.as_slice().to_vec())
+            .map(|value| value.as_slice())
+    }
+
+    pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
+        self.character_data_utf16_override(handle)
+            .map(<[u16]>::to_vec)
             .or_else(|| {
                 self.dom_host()
                     .node(handle)
