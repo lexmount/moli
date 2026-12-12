@@ -56,14 +56,26 @@ impl Resolver {
     }
 }
 
-// libcurl issues one RFC 8484 POST per question. Only ech.invalid has an
-// HTTPS record. Both names are deliberately unresolvable via system DNS.
+// libcurl issues one RFC 8484 POST per question. The resolver also serves
+// a regular page to exercise cold transfers to its own host and port.
 async fn answer(
     acceptor: TlsAcceptor,
     socket: TcpStream,
     observed: &Mutex<Vec<(String, u16)>>,
 ) -> Result<()> {
     let mut stream = acceptor.accept(socket).await?;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await?);
+    }
+    let head = String::from_utf8(head)?.to_ascii_lowercase();
+    if head.starts_with("get /page http/1.1\r\n") {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await?;
+        stream.flush().await?;
+        return Ok(());
+    }
     ensure!(
         stream
             .get_ref()
@@ -72,11 +84,6 @@ async fn answer(
             .unwrap_or_default()
             .is_empty()
     );
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        head.push(stream.read_u8().await?);
-    }
-    let head = String::from_utf8(head)?.to_ascii_lowercase();
     ensure!(head.starts_with("post /dns-query http/1.1\r\n"));
     ensure!(head.contains("content-type: application/dns-message"));
     let len = head
@@ -120,6 +127,30 @@ async fn answer(
     stream.write_all(head.as_bytes()).await?;
     stream.write_all(&packet).await?;
     stream.flush().await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cold_connection_to_the_resolver_does_not_block_its_own_https_query() -> Result<()> {
+    for limited in [false, true] {
+        let credentials = TlsCredentials::new()?;
+        let resolver = Resolver::spawn(&credentials).await?;
+        let mut config = credentials.fetch_config();
+        resolver.configure(&mut config, None)?;
+        if limited {
+            config.set_transport_connection_limits(Some(1), Some(1), None);
+        }
+        let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+        let url = format!("https://resolver.invalid:{}/page", resolver.port);
+        Transport::Raw.fetch(&client, Request::get(&url)?).await?;
+        assert!(client.shutdown().is_clean());
+        // The address is pinned, but opportunistic ECH still needs HTTPS RR.
+        assert_eq!(
+            *resolver.queries.lock(),
+            [(format!("_{}._https.resolver.invalid", resolver.port), 65)]
+        );
+    }
     Ok(())
 }
 
