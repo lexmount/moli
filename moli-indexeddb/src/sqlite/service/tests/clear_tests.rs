@@ -590,3 +590,32 @@ fn prefix_disk_clear_reopens_without_retired_generations_or_a_foreign_owner_loss
         .unwrap();
     assert!(service.databases(b"origins\0first").unwrap().is_empty());
 }
+
+#[test]
+fn async_owner_clear_recovers_a_cold_catalog_on_its_own_runtime() {
+    let directory = Directory::new();
+    let root = directory.0.join("cold");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    seed(&resolve(&service, OWNER, "drop-me"));
+    seed(&resolve(&service, b"foreign", "keep-me"));
+    service.shutdown().unwrap();
+
+    let runtime = moli_sqlite::Runtime::new().unwrap();
+    let mut service =
+        Service::deferred_on_disk(root.clone(), config(), runtime.handle(), false).unwrap();
+    assert!(!service.catalog_recovered());
+    let client = service.client();
+    runtime
+        .handle()
+        .wait(async move {
+            let request = client.request_clear_owner(OWNER.to_vec()).unwrap();
+            request.execute_async().await.unwrap();
+            assert_eq!(client.owner_usage_bytes_async(OWNER).await.unwrap(), 0);
+            assert!(client.owner_usage_bytes_async(b"foreign").await.unwrap() > 0);
+        })
+        .unwrap();
+    service.shutdown().unwrap();
+    let reopened = Service::on_disk(root, config()).unwrap();
+    assert!(reopened.databases(OWNER).unwrap().is_empty());
+    assert_eq!(reopened.databases(b"foreign").unwrap().len(), 1);
+}

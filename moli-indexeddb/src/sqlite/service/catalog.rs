@@ -128,7 +128,7 @@ impl ServiceClient {
             .map_err(|error| IndexedDbError::Io(error.to_string()))?
     }
 
-    async fn recover_catalog(&self) -> Result<(), IndexedDbError> {
+    pub(super) async fn recover_catalog(&self) -> Result<(), IndexedDbError> {
         let Some(recovery) = &self.catalog else {
             return Ok(());
         };
@@ -353,6 +353,12 @@ impl ServiceClient {
             return Ok(None);
         };
         Ok(client.catalog_metadata()?.map(|metadata| metadata.version))
+    }
+
+    /// Recover off the caller's thread, then sample the committed in-memory view.
+    pub async fn owner_usage_bytes_async(&self, owner_key: &[u8]) -> Result<u64, IndexedDbError> {
+        self.recover_catalog().await?;
+        self.owner_usage_bytes(owner_key)
     }
 
     /// The shared committed view used by bucket quota coordination. Creating
