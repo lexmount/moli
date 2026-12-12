@@ -1393,7 +1393,6 @@ css/css-shadow/part/pseudo-elements-after-part.html
 css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
 css/css-shadow/stylesheet-title-002.html
-css/css-size-adjust/parsing/text-size-adjust-computed.html
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio-automatic-minimum.html
 css/css-sizing/aspect-ratio/abspos-012.html
