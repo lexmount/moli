@@ -380,6 +380,12 @@ fn initial_main_document_commit_prepares_owners_before_replacement_without_turn_
             .is_empty()
     );
 
+    let identity = store.document_identity(transition.current_owner()).unwrap();
+    assert_ne!(
+        store.document_identity(transition.retired_owner()).unwrap(),
+        identity
+    );
+
     let stale = store
         .prepare_initial_main_document_owner_transition()
         .unwrap();
@@ -393,6 +399,10 @@ fn initial_main_document_commit_prepares_owners_before_replacement_without_turn_
     assert_eq!(
         opened.context_transition().inspector_binding(),
         DocumentInspectorBindingTransition::Preserved,
+    );
+    assert_eq!(
+        store.document_identity(opened.current_owner()),
+        Some(identity)
     );
     let opened_snapshot = store.current_main_owner_snapshot().unwrap();
     assert_eq!(
@@ -2408,6 +2418,10 @@ fn child_import_map_settings_survive_document_open_without_reviving_old_document
         .current_owner()
         .unwrap();
     assert_eq!(opened.local_window_id, first_owner.local_window_id);
+    assert_eq!(
+        store.document_identity(opened).unwrap(),
+        store.document_identity(first_owner).unwrap()
+    );
     assert_ne!(opened.document_id, first_owner.document_id);
     assert_eq!(
         store.resolve_current_child_document_module_integrity(

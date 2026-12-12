@@ -1,4 +1,8 @@
-use crate::runtime::PageOwnerTurnOutcome;
+use crate::{
+    frame_owner_model::DocumentIdentity,
+    native_bridge::{OwnerDispatchScope, WindowDocumentTaskTarget},
+    runtime::PageOwnerTurnOutcome,
+};
 
 use super::{
     PageWindowDocumentTaskTargetEffect, PageWindowDocumentTaskTurnAction,
@@ -6,7 +10,7 @@ use super::{
 };
 mod source;
 #[cfg(test)]
-use super::{RendererOwnerWakeSender, RendererOwnerWakeSource, WindowDocumentTaskTarget};
+use super::{RendererOwnerWakeSender, RendererOwnerWakeSource};
 pub(crate) use source::RendererPageRenderingUpdateSender;
 pub(super) use source::{RendererPageRenderingUpdateRoute, RendererPageRenderingUpdateSource};
 
@@ -48,17 +52,57 @@ pub(crate) enum RendererPageRenderingUpdateTaskKind {
     FrameLifecycle,
 }
 
-pub(crate) type RendererPageRenderingUpdateOwner = RendererPageWindowDocumentTaskOwner;
+/// Keep the same binding from admission through dispatch. Document events
+/// can outlive a parser generation, including after a task has been claimed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RenderingUpdateTarget {
+    Document {
+        identity: DocumentIdentity,
+        scope: OwnerDispatchScope,
+    },
+    Generation(WindowDocumentTaskTarget),
+}
+
+impl RenderingUpdateTarget {
+    #[cfg(test)]
+    pub(crate) fn document_for_test(id: u64) -> Self {
+        Self::Document {
+            identity: DocumentIdentity::for_test(id),
+            scope: OwnerDispatchScope::Top,
+        }
+    }
+
+    pub(crate) fn dispatch_scope(self) -> OwnerDispatchScope {
+        match self {
+            Self::Document { scope, .. } => scope,
+            Self::Generation(target) => target.dispatch_scope(),
+        }
+    }
+
+    pub(crate) fn generation(self) -> Option<WindowDocumentTaskTarget> {
+        match self {
+            Self::Generation(target) => Some(target),
+            Self::Document { .. } => None,
+        }
+    }
+}
+
+pub(crate) type RendererPageRenderingUpdateOwner =
+    RendererPageWindowDocumentTaskOwner<RenderingUpdateTarget>;
 pub(crate) type RendererPageRenderingUpdateTask = RendererPageWindowDocumentTask<
     RendererPageRenderingUpdateTaskId,
     RendererPageRenderingUpdateTaskKind,
+    RenderingUpdateTarget,
 >;
 pub(crate) type RendererPageRenderingUpdateHead = RendererPageRenderingUpdateTask;
 
-pub(crate) type PageRenderingUpdateTargetEffect = PageWindowDocumentTaskTargetEffect;
+pub(crate) type PageRenderingUpdateTargetEffect =
+    PageWindowDocumentTaskTargetEffect<RenderingUpdateTarget>;
 pub(crate) type PageRenderingUpdateTurnAction = PageWindowDocumentTaskTurnAction<
     RendererPageRenderingUpdateTaskId,
     RendererPageRenderingUpdateTaskKind,
+    PageRenderingUpdateTargetEffect,
+    RenderingUpdateTarget,
 >;
 
 pub(crate) type PageRenderingUpdateTurnOutcome =
@@ -80,15 +124,15 @@ mod tests {
         RendererDocumentToken::new_for_testing(PageId::new_for_testing(71), 3)
     }
 
-    fn target(document_id: u64) -> WindowDocumentTaskTarget {
-        WindowDocumentTaskTarget::new(
+    fn generation(document_id: u64) -> RenderingUpdateTarget {
+        RenderingUpdateTarget::Generation(WindowDocumentTaskTarget::new(
             WindowDocumentOwner::Frame(FrameDocumentTaskOwner::new(
                 FrameSchedulerLaneId(9),
                 LocalWindowId(10),
                 DocumentId(document_id),
             )),
             OwnerDispatchScope::Top,
-        )
+        ))
     }
 
     #[test]
@@ -106,14 +150,14 @@ mod tests {
 
         sender
             .send(
-                target(11),
+                RenderingUpdateTarget::document_for_test(11),
                 RendererPageRenderingUpdateTaskId::from_raw(1),
                 RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
             )
             .expect("first rendering task should enqueue");
         sender
             .send(
-                target(12),
+                generation(12),
                 RendererPageRenderingUpdateTaskId::from_raw(2),
                 RendererPageRenderingUpdateTaskKind::AnimationStartScan,
             )
@@ -166,7 +210,7 @@ mod tests {
         assert!(
             sender
                 .send(
-                    target(13),
+                    RenderingUpdateTarget::document_for_test(13),
                     RendererPageRenderingUpdateTaskId::from_raw(3),
                     RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
                 )

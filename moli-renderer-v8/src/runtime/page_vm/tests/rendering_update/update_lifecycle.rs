@@ -48,7 +48,7 @@ defaultFocus.addEventListener("focus", () => {
             .rendering_update_owner_and_kind()
             .expect("rendering selector must preserve the exact task identity");
         assert_eq!(
-            selected_owner.target().owner(),
+            selected_owner.target().generation().unwrap().owner(),
             crate::native_bridge::WindowDocumentOwner::Frame(owner)
         );
         assert_eq!(
@@ -151,7 +151,7 @@ retiredFocus.addEventListener("focus", () => __retiredAutofocusEvents++);
             .rendering_update_owner_and_kind()
             .expect("rendering claim must retain its exact owner and kind");
         assert_eq!(
-            claimed_owner.target().owner(),
+            claimed_owner.target().generation().unwrap().owner(),
             crate::native_bridge::WindowDocumentOwner::Frame(retired_owner)
         );
         assert_eq!(
@@ -319,95 +319,61 @@ removed.remove();
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn scroll_rendering_update_is_document_exact_across_document_open() {
+async fn claimed_scroll_task_keeps_its_document_and_queue_position_across_open() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let document_url = Url::parse("https://example.com/scroll-document-open").unwrap();
-        let (mut page_vm, _resource_source, _owner_wake_rx) =
-            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
-        let before_document = page_vm
-            .vm()
-            .current_main_document_task_owner()
-            .expect("initial main Document owner should exist");
-
-        page_vm.vm_mut().eval(
-            r#"
-globalThis.__retiredScrollEvents = 0;
-document.addEventListener("scroll", () => __retiredScrollEvents++);
-document.addEventListener("scrollend", () => __retiredScrollEvents++);
-scrollTo(0, 10);
-document.open();
-document.write("<!doctype html><title>replacement</title>");
-document.close();
-"replaced"
-"#,
-        )?;
-        let after_document = page_vm
-            .vm()
-            .current_main_document_task_owner()
-            .expect("replacement main Document owner should exist");
-        assert_ne!(before_document, after_document);
-        assert_eq!(
-            before_document.local_window_id,
-            after_document.local_window_id
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/scroll-document-open").unwrap(),
         );
-
-        let stale = page_vm
+        let before = page.vm().current_main_document_task_owner().unwrap();
+        page.vm_mut().eval(
+            r#"
+            globalThis.events = [];
+            document.addEventListener("scroll", () => events.push("old handler"));
+            scrollTo(0, 10);
+        "#,
+        )?;
+        let claimed = page
             .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)
-            .expect("retired Document rendering work should remain an exact source entry");
-        let (stale_owner, stale_kind) = stale
-            .rendering_update_owner_and_kind()
-            .expect("rendering selector must retain the retired task identity");
+            .expect("scroll should already have a source entry");
+        let (owner, kind) = claimed.rendering_update_owner_and_kind().unwrap();
         assert_eq!(
-            stale_kind,
+            kind,
             RendererPageRenderingUpdateTaskKind::DocumentScrollEvents
         );
-        assert_eq!(
-            stale_owner.target().owner(),
-            crate::native_bridge::WindowDocumentOwner::Frame(before_document),
-            "the claimed task must retain the retired exact Document"
-        );
-        page_vm
-            .run_claimed_selected_page_task_for_test(stale, &loader)
-            .await?;
-        assert_eq!(page_vm.vm_mut().eval("String(__retiredScrollEvents)")?, "0");
-
-        page_vm.vm_mut().eval(
+        assert!(matches!(
+            owner.target(),
+            crate::page_task_queue::RenderingUpdateTarget::Document { .. }
+        ));
+        page.vm_mut().eval(
             r#"
-globalThis.__currentScrollEvents = [];
-document.addEventListener("scroll", () => __currentScrollEvents.push("scroll"));
-document.addEventListener("scrollend", () => __currentScrollEvents.push("scrollend"));
-scrollTo(0, 20);
-"queued-current"
-"#,
+            document.open();
+            document.write("<!doctype html><body>replacement</body>");
+            document.close();
+            document.addEventListener("scroll", () => events.push("scroll"));
+            document.addEventListener("scrollend", () => events.push("scrollend"));
+            scrollTo(0, 20);
+        "#,
         )?;
-        let current = page_vm
-            .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)
-            .expect("replacement Document rendering work should remain runnable");
-        let (current_owner, selected_kind) = current
-            .rendering_update_owner_and_kind()
-            .expect("rendering selector must retain its exact owner and kind");
-        assert_ne!(stale_owner, current_owner);
-        assert_eq!(
-            current_owner.target().owner(),
-            crate::native_bridge::WindowDocumentOwner::Frame(after_document)
-        );
-        assert_eq!(
-            selected_kind,
-            RendererPageRenderingUpdateTaskKind::DocumentScrollEvents
-        );
-        page_vm
-            .run_claimed_selected_page_task_for_test(current, &loader)
+        let after = page.vm().current_main_document_task_owner().unwrap();
+        assert_eq!(before.local_window_id, after.local_window_id);
+        assert_ne!(before.document_id, after.document_id);
+        page.run_claimed_selected_page_task_for_test(claimed, &loader)
             .await?;
-        assert_eq!(
-            page_vm.vm_mut().eval("__currentScrollEvents.join('|')")?,
-            "scroll|scrollend"
+        assert_eq!(page.vm_mut().eval("events.join('|')")?, "scroll|scrollend");
+        assert!(
+            page.claim_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::RenderingUpdate
+            )
+            .is_none(),
+            "a second scroll must coalesce into the original task across document.open()"
         );
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .expect("Document-exact rendering update test should run");
+    .expect("claimed Document scroll task should run");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -458,7 +424,7 @@ document.close();
             RendererPageRenderingUpdateTaskKind::AnimationStartScan
         );
         assert_eq!(
-            stale_owner.target().owner(),
+            stale_owner.target().generation().unwrap().owner(),
             crate::native_bridge::WindowDocumentOwner::Frame(before_document),
             "the claimed task must retain the retired exact Document"
         );
@@ -498,7 +464,7 @@ document.getElementById("current-animation").addEventListener(
         );
         assert_ne!(stale_owner, current_owner);
         assert_eq!(
-            current_owner.target().owner(),
+            current_owner.target().generation().unwrap().owner(),
             crate::native_bridge::WindowDocumentOwner::Frame(after_document)
         );
         page_vm

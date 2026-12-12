@@ -8,7 +8,7 @@ use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource, OwnerTaskReady
 
 use super::{
     RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateTask,
-    RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind,
+    RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget,
 };
 use crate::{
     native_bridge::WindowDocumentTaskTarget,
@@ -79,7 +79,7 @@ impl RendererPageRenderingUpdateSender {
 
     fn task(
         &self,
-        target: WindowDocumentTaskTarget,
+        target: RenderingUpdateTarget,
         id: RendererPageRenderingUpdateTaskId,
         kind: RendererPageRenderingUpdateTaskKind,
     ) -> RendererPageRenderingUpdateTask {
@@ -92,7 +92,7 @@ impl RendererPageRenderingUpdateSender {
 
     pub(crate) fn send(
         &self,
-        target: WindowDocumentTaskTarget,
+        target: RenderingUpdateTarget,
         id: RendererPageRenderingUpdateTaskId,
         kind: RendererPageRenderingUpdateTaskKind,
     ) -> Result<(), RendererPageWindowDocumentTaskRouteClosed> {
@@ -121,7 +121,7 @@ impl RendererPageRenderingUpdateSender {
             .send_and_signal_if_newly_ready(RenderingAdmission::Scheduled(
                 ReadyPageTask::scheduled_at(
                     self.task(
-                        target,
+                        RenderingUpdateTarget::Generation(target),
                         id,
                         RendererPageRenderingUpdateTaskKind::FrameLifecycle,
                     ),
@@ -352,7 +352,7 @@ mod tests {
         for id in [1, 2] {
             sender
                 .send(
-                    target,
+                    RenderingUpdateTarget::document_for_test(5),
                     RendererPageRenderingUpdateTaskId::from_raw(id),
                     RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
                 )
@@ -365,7 +365,7 @@ mod tests {
             );
         }
         let frame = sender.task(
-            target,
+            RenderingUpdateTarget::Generation(target),
             frame_id,
             RendererPageRenderingUpdateTaskKind::FrameLifecycle,
         );
@@ -390,7 +390,7 @@ mod tests {
         let replacement = RendererPageRenderingUpdateTask::new(
             RendererPageRenderingUpdateOwner::new(
                 RendererDocumentToken::new_for_testing(PageId::new_for_testing(73), 2),
-                target,
+                RenderingUpdateTarget::Generation(target),
             ),
             frame_id,
             RendererPageRenderingUpdateTaskKind::FrameLifecycle,

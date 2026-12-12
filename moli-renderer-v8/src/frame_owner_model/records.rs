@@ -23,8 +23,22 @@ pub(crate) struct WindowProxyId(pub(crate) u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct LocalWindowId(pub(crate) u64);
 
+/// One content generation. Parsing, load gates and resource tasks are
+/// invalidated when document.open() allocates a new generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct DocumentId(pub(crate) u64);
+
+/// Identity of the Web Document in this FrameOwnerStore. Its first generation
+/// supplies a unique key even when navigation reuses the same LocalWindow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DocumentIdentity(pub(super) DocumentId);
+
+#[cfg(test)]
+impl DocumentIdentity {
+    pub(crate) fn for_test(value: u64) -> Self {
+        Self(DocumentId(value))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct DocumentLoadDelayTokenId(pub(crate) u64);
@@ -605,6 +619,7 @@ pub(crate) enum LocalWindowLifecycleState {
 #[derive(Debug)]
 pub(crate) struct DocumentRecord {
     pub(crate) id: DocumentId,
+    pub(crate) identity: DocumentIdentity,
     pub(crate) local_window_id: LocalWindowId,
     pub(crate) document_handle: DomHandle,
     pub(crate) url: Url,

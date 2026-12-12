@@ -60,9 +60,8 @@ pub(super) fn set_node_scroll_position(
         unsafe { &*runtime_ptr }.note_realtime_scroll_change(Some(handle));
     }
     if changed && queue_observable_effects {
-        // Admission only: ActionBatch still owns its checkpoints and the
-        // Page arbiter decides when the asynchronous frame may execute.
-        unsafe { &*runtime_ptr }.queue_realtime_element_scroll_events(scope, handle);
+        // ActionBatch still owns its checkpoints. Dispatch is asynchronous.
+        unsafe { &mut *runtime_ptr }.queue_element_scroll_events(scope, handle);
         queue_scroll_observable_effects(scope, runtime_ptr, document, false);
     }
     changed

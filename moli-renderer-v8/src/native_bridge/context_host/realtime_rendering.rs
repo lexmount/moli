@@ -220,7 +220,6 @@ impl PageScriptHost {
         let current = WindowDocumentOwner::Frame(current);
         // Callback residence can follow document.open().
         let pending_media = self.media_queries.borrow_mut().rebind(retired, current);
-        self.rebind_rendering_events_after_open(retired, current);
         let Some(state) = &self.realtime_layout_state else {
             // The old exact-owner environment task cannot carry sampling work
             // into its successor. Re-admit it through the existing driver.
@@ -266,10 +265,7 @@ impl PageScriptHost {
                 .environment
                 .borrow_mut()
                 .retain(|target| target.owner() != retired);
-            state
-                .rendering_events
-                .borrow_mut()
-                .retain(|pending| pending.target().owner() != retired);
+            state.rendering_events.borrow_mut().retire(self, retired);
         }
         crate::observer_runtime::retire_realtime_resize_observer_document(self, retired);
         self.refresh_realtime_rendering_opportunity();

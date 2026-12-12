@@ -1,12 +1,12 @@
 use super::rendering_events::{RenderingEvent, RenderingEvents};
-use super::window_document_tasks::ExactWindowDocumentTaskLedger;
+use super::window_document_tasks::WindowTaskLedger;
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::{DomHandle, EventTargetHandle},
     frame_owner_model::FrameDocumentTaskOwner,
     page_task_queue::{
         RendererPageRenderingUpdateEventId, RendererPageRenderingUpdateTaskId,
-        RendererPageRenderingUpdateTaskKind,
+        RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget,
     },
 };
 
@@ -37,10 +37,11 @@ pub(crate) enum PostParseAutofocusAdmission {
     RouteClosed,
 }
 
-pub(super) type RenderingUpdateState = ExactWindowDocumentTaskLedger<
+pub(super) type RenderingUpdateState = WindowTaskLedger<
     RendererPageRenderingUpdateEventId,
     RendererPageRenderingUpdateTaskKind,
     PendingRenderingUpdatePayload,
+    RenderingUpdateTarget,
 >;
 
 impl PageScriptHost {
@@ -194,7 +195,7 @@ impl PageScriptHost {
             if self
                 .rendering_updates
                 .find_key(
-                    target,
+                    RenderingUpdateTarget::Generation(target),
                     RendererPageRenderingUpdateTaskKind::EnvironmentChange,
                     |_| true,
                 )
@@ -226,7 +227,7 @@ impl PageScriptHost {
                 PendingRenderingUpdatePayload::EnvironmentChange(change)
             };
             if self.queue_rendering_update(
-                target,
+                RenderingUpdateTarget::Generation(target),
                 RendererPageRenderingUpdateTaskKind::EnvironmentChange,
                 payload,
             ) && !exclude_layout_events
@@ -234,6 +235,50 @@ impl PageScriptHost {
                 self.defer_media_query_samples(target);
             }
         }
+    }
+
+    pub(crate) fn queue_element_scroll_events(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        element: DomHandle,
+    ) {
+        let Some(target) = self.window_document_task_target_for_node(scope, element) else {
+            return;
+        };
+        self.queue_rendering_events(
+            target,
+            &[
+                RenderingEvent::ElementScroll {
+                    element,
+                    end: false,
+                },
+                RenderingEvent::ElementScroll { element, end: true },
+            ],
+        );
+    }
+
+    /// The binding depends on the work, independently of how it wakes up.
+    /// Lightweight popups already have a single owner per Web Document.
+    pub(super) fn rendering_update_target(
+        &self,
+        target: WindowDocumentTaskTarget,
+        kind: RendererPageRenderingUpdateTaskKind,
+    ) -> Option<RenderingUpdateTarget> {
+        use RendererPageRenderingUpdateTaskKind as Kind;
+        let document_owned = match kind {
+            Kind::DocumentScrollEvents | Kind::FullscreenEvents => true,
+            Kind::PostParseAutofocus
+            | Kind::AnimationStartScan
+            | Kind::EnvironmentChange
+            | Kind::FrameLifecycle => false,
+        };
+        if document_owned && let WindowDocumentOwner::Frame(owner) = target.owner() {
+            return Some(RenderingUpdateTarget::Document {
+                scope: target.dispatch_scope(),
+                identity: self.frame_owner_store.document_identity(owner)?,
+            });
+        }
+        Some(RenderingUpdateTarget::Generation(target))
     }
 
     fn queue_rendering_events(
@@ -246,6 +291,9 @@ impl PageScriptHost {
         };
         let kind = first.kind();
         debug_assert!(payloads.iter().all(|event| event.kind() == kind));
+        let Some(target) = self.rendering_update_target(target, kind) else {
+            return false;
+        };
         if self.layout_policy().is_realtime() {
             return self.queue_realtime_events(target, payloads);
         }
@@ -269,53 +317,9 @@ impl PageScriptHost {
         self.queue_rendering_update(target, kind, PendingRenderingUpdatePayload::Events(events))
     }
 
-    pub(super) fn rebind_rendering_events_after_open(
-        &mut self,
-        retired: WindowDocumentOwner,
-        current: WindowDocumentOwner,
-    ) {
-        let policy = self.layout_policy();
-        if let Some(state) = &self.realtime_layout_state {
-            state
-                .rendering_events
-                .borrow_mut()
-                .rebind_after_open(retired, current, policy);
-            return;
-        }
-
-        // Immediate source tickets name the exact owner and slot-map key.
-        // Reissue surviving batches under fresh keys so a stale ticket can
-        // never discard work admitted for the successor.
-        let keys: Vec<_> = self
-            .rendering_updates
-            .entries()
-            .filter_map(|(key, entry)| {
-                (entry.target().owner() == retired
-                    && matches!(entry.payload(), PendingRenderingUpdatePayload::Events(_)))
-                .then_some(key)
-            })
-            .collect();
-        for key in keys {
-            let Some(entry) = self.rendering_updates.remove(key) else {
-                continue;
-            };
-            let target = WindowDocumentTaskTarget::new(current, entry.target().dispatch_scope());
-            let kind = entry.kind();
-            if let PendingRenderingUpdatePayload::Events(mut events) = entry.into_payload()
-                && events.rebind_after_open(retired, current, policy)
-            {
-                self.queue_rendering_update(
-                    target,
-                    kind,
-                    PendingRenderingUpdatePayload::Events(events),
-                );
-            }
-        }
-    }
-
     fn queue_rendering_update(
         &mut self,
-        target: WindowDocumentTaskTarget,
+        target: RenderingUpdateTarget,
         kind: RendererPageRenderingUpdateTaskKind,
         payload: PendingRenderingUpdatePayload,
     ) -> bool {
@@ -343,20 +347,22 @@ impl PageScriptHost {
     pub(crate) fn current_pending_rendering_update_task(
         &self,
         task_id: RendererPageRenderingUpdateTaskId,
-    ) -> Option<(
-        WindowDocumentTaskTarget,
-        RendererPageRenderingUpdateTaskKind,
-    )> {
+    ) -> Option<(RenderingUpdateTarget, RendererPageRenderingUpdateTaskKind)> {
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
             let (id, target) = self.current_realtime_rendering_opportunity()?;
-            return (id == task_id)
-                .then_some((target, RendererPageRenderingUpdateTaskKind::FrameLifecycle));
+            return (id == task_id).then_some((
+                RenderingUpdateTarget::Generation(target),
+                RendererPageRenderingUpdateTaskKind::FrameLifecycle,
+            ));
         };
         let pending = self.rendering_updates.pending(key)?;
         let current_target = self.current_window_document_task_target_for_dispatch_scope(
             pending.target().dispatch_scope(),
         )?;
-        Some((current_target, pending.kind()))
+        Some((
+            self.rendering_update_target(current_target, pending.kind())?,
+            pending.kind(),
+        ))
     }
 
     /// Consume and apply one update already authorized against its exact
@@ -367,7 +373,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         task_id: RendererPageRenderingUpdateTaskId,
-        target: WindowDocumentTaskTarget,
+        target: RenderingUpdateTarget,
         kind: RendererPageRenderingUpdateTaskKind,
     ) -> anyhow::Result<Option<bool>> {
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
@@ -376,17 +382,20 @@ impl PageScriptHost {
         let Some(payload) = self.rendering_updates.remove_exact(key, target, kind) else {
             return Ok(None);
         };
-        Ok(Some(match payload.into_payload() {
+        let (change, layout_events) = match payload.into_payload() {
             PendingRenderingUpdatePayload::Events(events) => {
-                self.dispatch_rendering_events(scope, host_ptr, target, events)
+                return Ok(Some(
+                    self.dispatch_rendering_events(scope, host_ptr, events),
+                ));
             }
-            PendingRenderingUpdatePayload::EnvironmentChange(change) => {
-                self.dispatch_authorized_environment_change(scope, host_ptr, target, change, true)?
-            }
-            PendingRenderingUpdatePayload::NonLayoutEnvironmentChange(change) => {
-                self.dispatch_authorized_environment_change(scope, host_ptr, target, change, false)?
-            }
-        }))
+            PendingRenderingUpdatePayload::EnvironmentChange(change) => (change, true),
+            PendingRenderingUpdatePayload::NonLayoutEnvironmentChange(change) => (change, false),
+        };
+        let target = target
+            .generation()
+            .expect("environment tasks are generation-bound");
+        self.dispatch_authorized_environment_change(scope, host_ptr, target, change, layout_events)
+            .map(Some)
     }
 
     pub(crate) fn discard_pending_rendering_update_task(

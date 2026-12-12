@@ -237,6 +237,7 @@ impl FrameOwnerStore {
             document_id,
             DocumentRecord {
                 id: document_id,
+                identity: DocumentIdentity(document_id),
                 local_window_id,
                 document_handle,
                 url,
@@ -473,6 +474,7 @@ impl FrameOwnerStore {
             .documents
             .get_mut(&snapshot.document_id)
             .expect("validated main owner snapshot must retain its document record");
+        let previous_identity = retired_document.identity;
         let load_continuation = retired_document
             .lifecycle_progress
             .document_open_load_continuation();
@@ -481,18 +483,26 @@ impl FrameOwnerStore {
         retired_document.active_requests.clear();
 
         let document_id = transition.current_owner().document_id;
-        let lifecycle_progress = if creation_kind == DocumentCreationKind::DocumentOpen {
-            self.new_loading_document_lifecycle_for_document_open(
-                DocumentLoadDeliveryKind::Main,
-                load_continuation,
+        let (identity, lifecycle_progress) = if creation_kind == DocumentCreationKind::DocumentOpen
+        {
+            (
+                previous_identity,
+                self.new_loading_document_lifecycle_for_document_open(
+                    DocumentLoadDeliveryKind::Main,
+                    load_continuation,
+                ),
             )
         } else {
-            self.new_loading_document_lifecycle(DocumentLoadDeliveryKind::Main)
+            (
+                DocumentIdentity(document_id),
+                self.new_loading_document_lifecycle(DocumentLoadDeliveryKind::Main),
+            )
         };
         self.documents.insert(
             document_id,
             DocumentRecord {
                 id: document_id,
+                identity,
                 local_window_id: snapshot.local_window_id,
                 document_handle,
                 url,
@@ -650,6 +660,7 @@ impl FrameOwnerStore {
             document_id,
             DocumentRecord {
                 id: document_id,
+                identity: DocumentIdentity(document_id),
                 local_window_id,
                 document_handle,
                 url,
@@ -910,6 +921,7 @@ impl FrameOwnerStore {
             self.new_loading_document_lifecycle(DocumentLoadDeliveryKind::Child);
         let new_document = DocumentRecord {
             id: document_id,
+            identity: DocumentIdentity(document_id),
             local_window_id: snapshot.local_window_id,
             document_handle,
             url,
@@ -1037,6 +1049,7 @@ impl FrameOwnerStore {
             .documents
             .get_mut(&snapshot.document_id)
             .expect("validated child owner snapshot must retain its document record");
+        let identity = retired_document.identity;
         let load_continuation = retired_document
             .lifecycle_progress
             .document_open_load_continuation();
@@ -1053,6 +1066,7 @@ impl FrameOwnerStore {
             document_id,
             DocumentRecord {
                 id: document_id,
+                identity,
                 local_window_id: snapshot.local_window_id,
                 document_handle,
                 url,
@@ -1499,6 +1513,18 @@ impl FrameOwnerStore {
     pub(crate) fn current_main_owner_snapshot(&self) -> Option<FrameOwnerSnapshot> {
         self.current_frame_owner_snapshot(&main_frame_id())
             .filter(|snapshot| snapshot.kind == FrameKind::Main)
+    }
+
+    /// Retired generations keep their original identity for cleanup. Only a
+    /// current task owner may supply the Window used for dispatch.
+    pub(crate) fn document_identity(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<DocumentIdentity> {
+        self.documents
+            .get(&owner.document_id)
+            .filter(|record| record.local_window_id == owner.local_window_id)
+            .map(|record| record.identity)
     }
 
     pub(crate) fn current_main_document_task_owner(&self) -> Option<FrameDocumentTaskOwner> {

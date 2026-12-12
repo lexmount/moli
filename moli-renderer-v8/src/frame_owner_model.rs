@@ -174,12 +174,12 @@ pub(crate) use navigation_tasks::{
 pub(crate) use records::FrameFunctionConstructorSource;
 pub(crate) use records::{
     ChildFrameOwnerSnapshot, DocumentContextTransition, DocumentCreationKind, DocumentId,
-    DocumentInspectorBindingTransition, DocumentIsolatedWorldTransition, DocumentLoadDelayTokenId,
-    FrameDocumentDescendantLoadCompletion, FrameDocumentDescendantLoadParent,
-    FrameDocumentLoadDispatchFinish, FrameDocumentLocalWindowTransition,
-    FrameDocumentNavigationLoadBinding, FrameDocumentOwner, FrameDocumentOwnerTransition,
-    FrameDocumentTaskOwner, FrameDocumentTaskRealmCurrentness, FrameId,
-    FrameLocalWindowOwnerTransition, FrameOwnerDocumentTarget, FrameRealmId,
+    DocumentIdentity, DocumentInspectorBindingTransition, DocumentIsolatedWorldTransition,
+    DocumentLoadDelayTokenId, FrameDocumentDescendantLoadCompletion,
+    FrameDocumentDescendantLoadParent, FrameDocumentLoadDispatchFinish,
+    FrameDocumentLocalWindowTransition, FrameDocumentNavigationLoadBinding, FrameDocumentOwner,
+    FrameDocumentOwnerTransition, FrameDocumentTaskOwner, FrameDocumentTaskRealmCurrentness,
+    FrameId, FrameLocalWindowOwnerTransition, FrameOwnerDocumentTarget, FrameRealmId,
     FrameRealmMaterializationRequest, FrameRequestId, FrameRequestKind, FrameSchedulerLaneId,
     FrameScriptJob, FrameScriptJobKind, FrameScriptSource, LocalWindowId,
     MainDocumentCompletionCheck, MainDocumentLoadCompletionState, MainDocumentOwnerTransition,

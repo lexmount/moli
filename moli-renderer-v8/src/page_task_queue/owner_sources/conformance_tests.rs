@@ -1083,10 +1083,7 @@ impl RenderingUpdateLane {
     fn enqueue_with(sender: &RendererPageRenderingUpdateSender, sequence: u64) -> bool {
         sender
             .send(
-                WindowDocumentTaskTarget::new(
-                    WindowDocumentOwner::Frame(task_owner(sequence + 1_600)),
-                    OwnerDispatchScope::Top,
-                ),
+                crate::page_task_queue::RenderingUpdateTarget::document_for_test(sequence + 1_600),
                 RendererPageRenderingUpdateTaskId::from_raw(sequence),
                 RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
             )
@@ -2524,10 +2521,7 @@ fn unified_ready_descriptors_expose_one_fifo_head_per_typed_source() {
     routes
         .rendering_update_sender(document_token(1))
         .send(
-            WindowDocumentTaskTarget::new(
-                WindowDocumentOwner::Frame(task_owner(93)),
-                OwnerDispatchScope::Top,
-            ),
+            crate::page_task_queue::RenderingUpdateTarget::document_for_test(93),
             RendererPageRenderingUpdateTaskId::from_raw(18),
             RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
         )
