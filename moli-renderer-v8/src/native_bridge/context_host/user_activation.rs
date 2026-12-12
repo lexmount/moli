@@ -206,7 +206,6 @@ impl PageScriptHost {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

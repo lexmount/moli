@@ -140,10 +140,9 @@ pub(crate) fn navigate_location_object<'s>(
         && location_document_is_before_load_complete(scope, owner)
         && !context_host_ptr_for_navigation_owner(scope, owner).is_some_and(|host| {
             let host = unsafe { &*host };
-            host.protocol_user_gesture_activation()
-                || host.scope_has_transient_user_activation(location_navigation_initiator_scope(
-                    scope, host,
-                ))
+            host.scope_has_transient_user_activation(location_navigation_initiator_scope(
+                scope, host,
+            ))
         });
     let kind = if replaces_unloaded_document {
         LocationNavigationKind::Replace
