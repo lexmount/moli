@@ -1611,10 +1611,6 @@ css/css-typed-om/stylevalue-subclasses/cssHWB.html
 css/css-typed-om/stylevalue-subclasses/cssLCH.html
 css/css-typed-om/stylevalue-subclasses/cssOKLCH.html
 css/css-typed-om/the-stylepropertymap/computed/get-auto-min-size.html
-css/css-typed-om/the-stylepropertymap/computed/get-shorthand.html
-css/css-typed-om/the-stylepropertymap/computed/get.html
-css/css-typed-om/the-stylepropertymap/computed/getAll-shorthand.html
-css/css-typed-om/the-stylepropertymap/invalidation.html
 css/css-typed-om/the-stylepropertymap/properties/accent-color.html
 css/css-typed-om/the-stylepropertymap/properties/alignment-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/all.html

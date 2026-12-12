@@ -3722,7 +3722,10 @@ css/css-typed-om/the-stylepropertymap/computed/get-border-shorthand-crash.html
 css/css-typed-om/the-stylepropertymap/computed/get-disconnected-element.html
 css/css-typed-om/the-stylepropertymap/computed/get-invalid.html
 css/css-typed-om/the-stylepropertymap/computed/get-position.html
+css/css-typed-om/the-stylepropertymap/computed/get-shorthand.html
+css/css-typed-om/the-stylepropertymap/computed/get.html
 css/css-typed-om/the-stylepropertymap/computed/getAll-disconnected-element-crash.html
+css/css-typed-om/the-stylepropertymap/computed/getAll-shorthand.html
 css/css-typed-om/the-stylepropertymap/declared/clear.html
 css/css-typed-om/the-stylepropertymap/declared/delete-invalid.html
 css/css-typed-om/the-stylepropertymap/declared/delete-shorthand.html
@@ -3742,6 +3745,7 @@ css/css-typed-om/the-stylepropertymap/inline/get-shorthand.html
 css/css-typed-om/the-stylepropertymap/inline/get.html
 css/css-typed-om/the-stylepropertymap/inline/getAll-shorthand.html
 css/css-typed-om/the-stylepropertymap/inline/set-shorthand.html
+css/css-typed-om/the-stylepropertymap/invalidation.html
 css/css-typed-om/the-stylepropertymap/properties/paint-order.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-line.html
 css/css-typed-om/the-stylepropertymap/properties/transform-interpolated.html
