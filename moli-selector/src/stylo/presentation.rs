@@ -711,7 +711,7 @@ fn append_svg_style_presentation_declarations(
             (element.local_name(), property_name),
             ("circle", "r") | ("rect", "rx" | "ry") | ("image", "width" | "height")
         );
-        let mut mode = ParsingMode::ALLOW_UNITLESS_LENGTH;
+        let mut mode = ParsingMode::ALLOW_UNITLESS_LENGTH | ParsingMode::SVG_PRESENTATION_ATTRIBUTE;
         if !enforce_range {
             mode |= ParsingMode::ALLOW_ALL_NUMERIC_VALUES;
         }
