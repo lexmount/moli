@@ -1572,6 +1572,16 @@ impl PageScriptHost {
         self.set_character_data_utf16_units_with_options(scope, host_ptr, handle, units, false)
     }
 
+    pub(crate) fn character_data_utf16_overrides_equal(
+        &self,
+        handle: DomHandle,
+        other: &Self,
+        other_handle: DomHandle,
+    ) -> bool {
+        self.character_data_utf16_overrides.get(&handle)
+            == other.character_data_utf16_overrides.get(&other_handle)
+    }
+
     pub(crate) fn set_character_data_utf16_units_for_edit(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

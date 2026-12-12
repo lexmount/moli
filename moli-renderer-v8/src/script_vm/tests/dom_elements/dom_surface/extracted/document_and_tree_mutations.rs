@@ -436,6 +436,44 @@ fn adopt_node_updates_detached_subtree_owner_document() {
     );
 }
 #[test]
+fn is_equal_node_compares_character_data_utf16_units() {
+    let mut vm = new_storage_html_test_vm("https://equal-node-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const factories = [
+    () => document.createTextNode(''),
+    () => document.createComment(''),
+    () => xml.createCDATASection(''),
+    () => xml.createProcessingInstruction('demo', ''),
+  ];
+  return JSON.stringify(factories.map(make => {
+    const a = make(), b = make();
+    a.data = '\uD800';
+    b.data = '\uD801';
+    const different = !a.isEqualNode(b) && !b.isEqualNode(a);
+    b.data = '\uFFFD';
+    const scalar = !a.isEqualNode(b) && !b.isEqualNode(a);
+    b.data = a.data;
+    const same = a.isEqualNode(b) && b.isEqualNode(a);
+    const left = xml.createElement('container');
+    const right = xml.createElement('container');
+    left.appendChild(a);
+    right.appendChild(b);
+    const sameTree = left.isEqualNode(right);
+    b.data = '\uD802';
+    return different && scalar && same && sameTree && !left.isEqualNode(right);
+  }));
+})()
+"#,
+        )
+        .expect("isEqualNode should distinguish DOMStrings with the same lossy UTF-8 view");
+    assert_eq!(result, "[true,true,true,true]");
+}
+
+#[test]
 fn document_import_and_adopt_reject_shadow_roots() {
     let mut vm = new_storage_test_vm("https://shadow-root-import-adopt.test/");
 
