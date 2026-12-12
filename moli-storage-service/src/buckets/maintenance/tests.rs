@@ -209,14 +209,10 @@ fn delete_after_a_blocked_reopen_targets_the_replacement() {
     let fixture = Fixture::new();
     let old = fixture.open("images");
     fixture.expire(&old);
-    let (release, resume) = mpsc::channel();
-    let gate = Gate(Some(release));
-    fixture
-        .store
-        .service
-        .maintenance_queue
-        .dispatch(move || receive(&resume), |reply| reply.unwrap())
-        .unwrap();
+    let slow = fixture.open("slow");
+    let other = fixture.open("other");
+    let first = fixture.store.service.reserve_quota_commit(&old.locator());
+    let second = fixture.store.service.reserve_quota_commit(&slow.locator());
     let reopened = fixture.dispatch(SqlBucketOperation::Open {
         storage_key: OWNER.into(),
         name: "images".into(),
@@ -225,23 +221,110 @@ fn delete_after_a_blocked_reopen_targets_the_replacement() {
         quota: None,
         persisted: None,
     });
-    let delete = fixture.dispatch(SqlBucketOperation::Delete {
-        storage_key: OWNER.into(),
-        name: "images".into(),
-    });
-    fixture.open("unrelated");
-    assert_eq!(
-        fixture.store.lock().pending_deletions(),
-        std::slice::from_ref(&old)
-    );
-    drop(gate);
+    let delete = |name: &str| {
+        fixture.dispatch(SqlBucketOperation::Delete {
+            storage_key: OWNER.into(),
+            name: name.into(),
+        })
+    };
+    let slow_delete = delete("slow");
+    let deleted = delete("images");
+    // Make the catalog process all three admissions before the reopen can
+    // publish a replacement. The slow bucket holds up physical cleanup only.
+    fixture.store.database.drain().unwrap();
+    drop(first);
     let SqlBucketOperationValue::Opened(new) = receive(&reopened).result.unwrap() else {
         panic!("expected replacement")
     };
     assert_ne!(new.bucket_id(), old.bucket_id());
-    receive(&delete).result.unwrap();
+    assert!(matches!(deleted.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+    let client = CacheStorageClient::new(fixture.store.clone());
+    let names = |identity| {
+        let (send, reply) = mpsc::channel();
+        client
+            .dispatch(
+                CacheStorageOperation::CacheNames(CacheStorageBucket::named(identity)),
+                move |result| {
+                    let _ = send.send(result);
+                },
+            )
+            .unwrap();
+        reply
+    };
+    let replacement = names(new.clone());
+    let expires = fixture.dispatch(SqlBucketOperation::SetExpires {
+        identity: new.clone(),
+        expires: None,
+    });
+    fixture.store.database.drain().unwrap();
+    assert!(matches!(
+        receive(&names(other)),
+        Ok(CacheStorageResult::CacheNames(_))
+    ));
+    assert!(matches!(
+        replacement.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    assert!(matches!(expires.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    drop(second);
+    receive(&slow_delete).result.unwrap();
+    receive(&deleted).result.unwrap();
+    assert!(
+        receive(&replacement)
+            .unwrap_err()
+            .contains("no longer exists")
+    );
+    assert!(matches!(
+        receive(&expires).result.unwrap(),
+        SqlBucketOperationValue::Stale
+    ));
     assert!(!fixture.store.service.bucket_identity_is_live(&new));
-    assert_eq!(fixture.store.lock().keys(OWNER), ["unrelated"]);
+    assert_eq!(fixture.store.lock().keys(OWNER), ["other"]);
+    assert!(fixture.store.changes.0.lock().is_empty());
+}
+
+#[test]
+fn cache_handoffs_follow_only_earlier_changes_for_the_same_storage_key_and_name() {
+    let changes = PendingBucketChanges::default();
+    let id = StorageBucketId::new(1).unwrap();
+    let bucket = StorageBucketIdentity::new(OWNER, "images", id);
+    let change = || {
+        changes
+            .begin(&SqlBucketOperation::Delete {
+                storage_key: OWNER.into(),
+                name: "images".into(),
+            })
+            .unwrap()
+    };
+    let (send, receive) = mpsc::channel();
+    let queue = |value| {
+        let send = send.clone();
+        changes
+            .pending(&bucket)
+            .unwrap()
+            .defer(move || send.send(value).unwrap());
+    };
+
+    let first = change();
+    assert!(
+        changes
+            .pending(&StorageBucketIdentity::new("other", "images", id))
+            .is_none()
+    );
+    queue(1);
+    let rejected = change();
+    queue(2);
+    let last = change();
+    queue(3);
+    // Rejection drops the second guard before the first SQL turn runs.
+    drop(rejected);
+    assert!(matches!(receive.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    drop(first);
+    assert_eq!(receive.try_iter().collect::<Vec<_>>(), [1, 2]);
+    drop(last);
+    assert_eq!(receive.try_iter().collect::<Vec<_>>(), [3]);
+    assert!(changes.0.lock().is_empty());
 }
 
 #[test]
