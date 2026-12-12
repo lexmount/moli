@@ -3663,6 +3663,7 @@ css/css-transitions/parsing/transition-timing-function-computed.html
 css/css-transitions/parsing/transition-timing-function-invalid.html
 css/css-transitions/parsing/transition-timing-function-valid.html
 css/css-transitions/parsing/transition-valid.html
+css/css-typed-om/CSSMatrixComponent-DOMMatrix-mutable.html
 css/css-typed-om/cycle-in-unparsed-value-crash.html
 css/css-typed-om/factory-absolute-length.html
 css/css-typed-om/factory-duration.html
@@ -3689,6 +3690,10 @@ css/css-typed-om/stylevalue-subclasses/cssKeywordValue.html
 css/css-typed-om/stylevalue-subclasses/cssLab.html
 css/css-typed-om/stylevalue-subclasses/cssOKLab.html
 css/css-typed-om/stylevalue-subclasses/cssRGB.html
+css/css-typed-om/stylevalue-subclasses/cssTransformComponent-2d-flattening.html
+css/css-typed-om/stylevalue-subclasses/cssTransformComponent-toMatrix-relative-units.html
+css/css-typed-om/stylevalue-subclasses/cssTransformComponent-toMatrix.html
+css/css-typed-om/stylevalue-subclasses/cssTransformValue-toMatrix.html
 css/css-typed-om/stylevalue-subclasses/cssUnparsedValue-empty.html
 css/css-typed-om/stylevalue-subclasses/cssUnparsedValue-indexed-getter-setter.html
 css/css-typed-om/stylevalue-subclasses/cssUnparsedValue-iterable.html

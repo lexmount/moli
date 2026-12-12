@@ -1612,7 +1612,6 @@ css/css-syntax/non-ascii-codepoints.html
 css/css-text-decor/animations/discrete-no-interpolation.html
 css/css-text-decor/animations/text-decoration-thickness-interpolation.html
 css/css-text-decor/animations/text-underline-offset-interpolation.html
-css/css-typed-om/CSSMatrixComponent-DOMMatrix-mutable.html
 css/css-typed-om/declared-styleMap-accepts-inherit.html
 css/css-typed-om/historical.html
 css/css-typed-om/idlharness.html
@@ -1623,10 +1622,6 @@ css/css-typed-om/stylevalue-subclasses/cssHSL.html
 css/css-typed-om/stylevalue-subclasses/cssHWB.html
 css/css-typed-om/stylevalue-subclasses/cssLCH.html
 css/css-typed-om/stylevalue-subclasses/cssOKLCH.html
-css/css-typed-om/stylevalue-subclasses/cssTransformComponent-2d-flattening.html
-css/css-typed-om/stylevalue-subclasses/cssTransformComponent-toMatrix-relative-units.html
-css/css-typed-om/stylevalue-subclasses/cssTransformComponent-toMatrix.html
-css/css-typed-om/stylevalue-subclasses/cssTransformValue-toMatrix.html
 css/css-typed-om/the-stylepropertymap/computed/get-auto-min-size.html
 css/css-typed-om/the-stylepropertymap/computed/get-shorthand.html
 css/css-typed-om/the-stylepropertymap/computed/get.html
