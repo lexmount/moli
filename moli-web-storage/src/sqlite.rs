@@ -92,9 +92,6 @@ impl WriteBatch for Batch {
         self.areas.is_empty() && self.retired_namespaces.is_empty()
     }
 
-    fn retain_on_failure(&self) -> bool {
-        self.areas.keys().all(|key| key.namespace_id.is_some())
-    }
     fn merge(&mut self, newer: Self) {
         // A retired namespace has no later writers. Snapshots seal prior
         // batches, so dropping its edits here cannot change a queued snapshot.

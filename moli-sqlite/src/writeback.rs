@@ -53,10 +53,6 @@ pub trait WriteBatch: Default + Send + 'static {
     fn merge(&mut self, newer: Self);
     /// Commit atomically.
     fn write(&self, connection: &mut Connection) -> Result<()>;
-    /// Retain accepted logical edits through a transient persistence failure.
-    fn retain_on_failure(&self) -> bool {
-        false
-    }
 }
 #[derive(Clone, Copy)]
 pub struct WritebackPolicy {
@@ -75,7 +71,6 @@ struct Pending<B> {
 struct Writer<B> {
     connection: Connection,
     retained: Option<B>,
-    failure: Option<WritebackError>,
 }
 impl<B: WriteBatch> Writer<B> {
     fn commit(&mut self, newer: B) -> Result<()> {
@@ -87,14 +82,14 @@ impl<B: WriteBatch> Writer<B> {
             None => newer,
         };
         if batch.is_empty() {
-            return self.failure.clone().map_or(Ok(()), Err);
+            return Ok(());
         }
         let result = batch.write(&mut self.connection);
-        self.failure = result.as_ref().err().cloned();
         if let Err(error) = &result {
-            let retained = batch.retain_on_failure();
-            tracing::warn!(%error, batch = std::any::type_name::<B>(), retained, "SQLite persistence batch failed");
-            self.retained = retained.then_some(batch);
+            // Keep the accepted edits ahead of newer ones. The next batch,
+            // ordered query, flush or close retries them without an idle loop.
+            tracing::warn!(%error, batch = std::any::type_name::<B>(), "SQLite persistence batch retained");
+            self.retained = Some(batch);
         }
         result
     }
@@ -248,7 +243,6 @@ impl<B: WriteBatch> WritebackClient<B> {
             Ok(Writer {
                 connection: open()?,
                 retained: None,
-                failure: None,
             })
         });
         let shared = Arc::new(Shared {

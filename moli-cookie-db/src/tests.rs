@@ -269,7 +269,7 @@ fn document_expiry_and_quota_eviction_remove_persisted_rows() {
     owner.close().unwrap();
 }
 #[test]
-fn persistence_failure_discards_the_batch_but_keeps_the_jar_and_accepts_new_changes() {
+fn failed_cookie_edits_merge_with_new_changes_and_survive_reopen() {
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::new().unwrap();
     let (store, owner) = open(root.path(), &runtime);
@@ -278,10 +278,7 @@ fn persistence_failure_discards_the_batch_but_keeps_the_jar_and_accepts_new_chan
     put(&store, cookie("lost"));
     assert!(owner.flush().is_err());
     assert_eq!(store.lock().unwrap().cookies().len(), 2);
-    assert!(
-        owner.flush().is_err(),
-        "flush does not replay a discarded batch"
-    );
+    assert!(owner.flush().is_err(), "flush reports the continuing fault");
     assert!(owner.owner.client().query(codec::read).unwrap().is_empty());
     let mut changed = cookie("changed");
     changed.value = "newer".into();
@@ -297,13 +294,16 @@ fn persistence_failure_discards_the_batch_but_keeps_the_jar_and_accepts_new_chan
         .unwrap();
     owner.flush().unwrap();
     let rows = owner.owner.client().query(codec::read).unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|cookie| cookie.name != "lost"));
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().any(|cookie| cookie.name == "lost"));
     assert_eq!(store.lock().unwrap().cookies().len(), 3);
     assert_eq!(
         rows.iter().find(|c| c.name == "changed").unwrap().value,
         "newer"
     );
+    owner.close().unwrap();
+    let (reopened, owner) = open(root.path(), &runtime);
+    assert_eq!(reopened.lock().unwrap().cookies().len(), 3);
     owner.close().unwrap();
 }
 #[test]
