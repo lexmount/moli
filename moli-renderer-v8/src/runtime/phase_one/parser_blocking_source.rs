@@ -7,8 +7,10 @@ use super::parser_blocking_pending::{
 };
 use super::*;
 use crate::content_security_policy::ContentSecurityPolicyScriptElementRequest;
+use crate::network::interception_output::ResourceInterceptionContext;
 use crate::parser_script::projection::ParserClassicScriptSourceResultApplication;
 use crate::planning::{PreparedScript, ScriptFetchMetadata};
+use crate::types::SubresourceNetworkRequestHandle;
 
 pub(super) struct MainParserBlockingSourceLoadDecision {
     pub(super) disposition: MainParserBlockingSourceDisposition,
@@ -98,14 +100,29 @@ pub(super) fn record_main_parser_blocking_applied_preload_network_result(
     script: &PreparedScript,
     applied_preload: Option<&AppliedPreloadedScriptSource>,
 ) {
-    if let Some(applied) = applied_preload
-        && let Some(network_result) = applied.network_result.as_deref()
-    {
+    let Some(applied) = applied_preload else {
+        return;
+    };
+    append_main_parser_script_request_observations(page_vm, applied.network_request_handle);
+    if let Some(network_result) = applied.network_result.as_deref() {
         page_vm.vm_mut().record_script_resource_timing(
             script.initiator_url.clone(),
             script.url.clone(),
             network_result,
         );
+    }
+}
+
+pub(super) fn append_main_parser_script_request_observations(
+    page_vm: &PageVm,
+    handle: Option<SubresourceNetworkRequestHandle>,
+) {
+    if let Some(handle) = handle
+        && let (Some(ResourceInterceptionContext::Document { output, .. }), _) = page_vm
+            .main_document_resource_loader()
+            .interception_context()
+    {
+        output.append_request_observations(handle);
     }
 }
 
