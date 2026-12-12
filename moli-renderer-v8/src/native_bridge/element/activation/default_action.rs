@@ -9,8 +9,9 @@ pub(crate) use devtools::{
 use crate::context_bootstrap::selection_value_for_window;
 use crate::dom::{
     forms::{ButtonTypeState, InputType},
-    native::{Element, Node},
+    native::{Element, Node, NodeType},
 };
+use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::{
     call_object_method, node_wrapper_from_handle, object_number_property,
     object_property_as_object, utf16_len, utf16_replace_units_range_lossy, utf16_units, v8_string,
@@ -27,10 +28,11 @@ use crate::{
 };
 use moli_page_types::NavigationHistoryMutation;
 
-use super::super::super::PageScriptHost;
+use super::super::super::{PageScriptHost, node::node_or_existing_detached_arg_handle};
 use super::super::forms::{
     FormAssociatedResetCallbackTiming, dispatch_form_reset_event, reset_form_default_action,
 };
+use super::super::styles::ComputedStyleRead;
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
     ClickEventSource, InputEventCoordinates, NodePublicEventDispatchOutcome, TextEditInputType,
@@ -120,6 +122,65 @@ fn selected_text_node_range<'s>(
     let start = anchor_offset.min(focus_offset) as usize;
     let end = anchor_offset.max(focus_offset) as usize;
     Some((node, start, end))
+}
+
+fn lone_preformatted_line_placeholder(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    text: DomHandle,
+) -> Option<usize> {
+    let dom = runtime.dom_host();
+    let value = dom.node(text)?.as_text()?.data();
+    if !matches!(value, "\n" | "\r" | "\r\n") {
+        return None;
+    }
+    let parent = dom.parent_node(text)?;
+    let parent_style = ComputedStyleRead::new(runtime, parent).rendered_style_facts()?;
+    if !matches!(
+        parent_style.white_space_collapse,
+        ComputedWhiteSpaceCollapseKind::Preserve
+            | ComputedWhiteSpaceCollapseKind::PreserveBreaks
+            | ComputedWhiteSpaceCollapseKind::BreakSpaces
+    ) {
+        return None;
+    }
+
+    let mut child = text;
+    let mut parent = parent;
+    loop {
+        if dom.child_handles(parent).any(|sibling| {
+            sibling != child
+                && dom.node(sibling).is_none_or(|node| match node.node_type() {
+                    NodeType::Comment => false,
+                    NodeType::Text => node.data_value().is_none_or(|value| !value.is_empty()),
+                    _ => true,
+                })
+        }) {
+            return None;
+        }
+        let style = ComputedStyleRead::new(runtime, parent).rendered_style_facts()?;
+        if style.hides_contents || style.display == ComputedDisplayKind::None {
+            return None;
+        }
+        if parent == host
+            || matches!(
+                style.display,
+                ComputedDisplayKind::Block
+                    | ComputedDisplayKind::ListItem
+                    | ComputedDisplayKind::TableCell
+            )
+        {
+            return Some(value.len());
+        }
+        if !matches!(
+            style.display,
+            ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
+        ) {
+            return None;
+        }
+        child = parent;
+        parent = dom.parent_node(parent)?;
+    }
 }
 
 fn replace_text_node_range(
@@ -379,6 +440,19 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     };
     let inserted = if let Some(selection) = window_selection(scope) {
         if let Some((node, start, end)) = selected_text_node_range(scope, target, selection) {
+            let placeholder_length = if start == end
+                && !replacement_text.is_empty()
+                && !replacement_text.contains(['\n', '\r'])
+            {
+                node_or_existing_detached_arg_handle(scope, runtime_ptr, node.into()).and_then(
+                    |text| {
+                        lone_preformatted_line_placeholder(unsafe { &*runtime_ptr }, handle, text)
+                    },
+                )
+            } else {
+                None
+            };
+            let (start, end) = placeholder_length.map_or((start, end), |length| (0, length));
             if !replace_text_node_range(scope, node, start, end, replacement_text) {
                 return false;
             }
