@@ -388,7 +388,13 @@ impl PreparedScript {
 pub enum ScriptSource {
     Inline(String),
     Loaded(String),
-    LoadedBinary { source: String, bytes: Vec<u8> },
+    /// Loaded external classic source whose response permits retaining
+    /// compilation metadata. Carries no cached code or execution state.
+    CacheableClassic(String),
+    LoadedBinary {
+        source: String,
+        bytes: Vec<u8>,
+    },
     External,
 }
 

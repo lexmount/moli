@@ -673,6 +673,7 @@ impl BufferedDocumentPreloadState {
                     script.clone(),
                     source,
                     outcome.source_bytes,
+                    outcome.network_result.as_ref(),
                 );
                 ParserBlockingPreloadDisposition::Ready(AppliedPreloadedScriptSource {
                     network_result: script_preload_network_result(outcome.network_result),
@@ -750,6 +751,7 @@ impl BufferedDocumentPreloadState {
                         script.clone(),
                         source,
                         outcome.source_bytes,
+                        outcome.network_result.as_ref(),
                     );
                     Some(AppliedPreloadedScriptSource {
                         network_result: script_preload_network_result(outcome.network_result),

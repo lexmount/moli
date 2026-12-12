@@ -149,6 +149,7 @@ struct BrowserResourceRuntimeInner {
     client: FetchClientHandle,
     task_runner: crate::network::RendererResourceTaskRunner,
     memory_cache: Mutex<SharedMemoryResourceCache>,
+    classic_script_cache: std::sync::OnceLock<Arc<crate::classic_script_cache::ClassicScriptCache>>,
     disk_pool: Option<DiskPool>,
     parkable_images: ParkableImageManager,
     parkable_image_schedule_notify: Arc<tokio::sync::Notify>,
@@ -196,6 +197,7 @@ impl BrowserResourceRuntimeOwner {
                 client: fetch_owner.handle(),
                 task_runner,
                 memory_cache: Mutex::new(SharedMemoryResourceCache::default()),
+                classic_script_cache: Default::default(),
                 parkable_images,
                 disk_pool,
                 parkable_image_schedule_notify,
@@ -343,6 +345,15 @@ impl BrowserResourceRuntime {
 
     pub(in crate::network) fn client(&self) -> &FetchClientHandle {
         &self.inner.client
+    }
+
+    pub(crate) fn classic_script_cache(
+        &self,
+    ) -> Arc<crate::classic_script_cache::ClassicScriptCache> {
+        self.inner
+            .classic_script_cache
+            .get_or_init(Default::default)
+            .clone()
     }
 
     pub(in crate::network) fn memory_cache(&self) -> &Mutex<SharedMemoryResourceCache> {

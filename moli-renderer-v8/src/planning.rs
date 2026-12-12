@@ -219,11 +219,41 @@ impl SharedScriptSourceLoad {
     }
 }
 
+pub(crate) fn cacheable_classic_source(
+    script: &PreparedScript,
+    source: &str,
+    network_result: Option<&SharedNavigationResponseResult>,
+) -> bool {
+    if script.kind != ScriptKind::Classic
+        || script.source_kind != crate::types::ScriptSourceKind::External
+        || !crate::classic_script_cache::eligible_size(source.len())
+        || !matches!(script.url.scheme(), "http" | "https")
+    {
+        return false;
+    }
+    let Some(Ok(response)) = network_result.map(AsRef::as_ref) else {
+        return false;
+    };
+    moli_http_cache::cacheable_response_parts_policy(
+        &script.url,
+        &response.final_url,
+        response.status,
+        &response.headers,
+        response.redirected,
+    )
+    .is_some()
+}
+
 pub(crate) fn prepared_script_with_loaded_source(
-    script: PreparedScript,
+    mut script: PreparedScript,
     source: String,
     source_bytes: Option<Vec<u8>>,
+    network_result: Option<&SharedNavigationResponseResult>,
 ) -> PreparedScript {
+    if cacheable_classic_source(&script, &source, network_result) {
+        script.source = ScriptSource::CacheableClassic(source);
+        return script;
+    }
     if script.kind == ScriptKind::Module
         && is_webassembly_module_script_url(&script.url)
         && let Some(bytes) = source_bytes
@@ -277,13 +307,13 @@ async fn load_prepared_script_source_outcome_with_optional_load(
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
 ) -> PreparedScriptSourceLoadOutcome {
     match &script.source {
-        ScriptSource::Inline(source) | ScriptSource::Loaded(source) => {
-            PreparedScriptSourceLoadOutcome {
-                source_result: Ok(source.clone()),
-                source_bytes: None,
-                network_result: None,
-            }
-        }
+        ScriptSource::Inline(source)
+        | ScriptSource::Loaded(source)
+        | ScriptSource::CacheableClassic(source) => PreparedScriptSourceLoadOutcome {
+            source_result: Ok(source.clone()),
+            source_bytes: None,
+            network_result: None,
+        },
         ScriptSource::LoadedBinary { source, bytes } => PreparedScriptSourceLoadOutcome {
             source_result: Ok(source.clone()),
             source_bytes: Some(bytes.clone()),
@@ -876,6 +906,50 @@ mod tests {
             initiator_url,
             host_script_handle: None,
         }
+    }
+
+    #[test]
+    fn classic_code_cache_admission_requires_a_storable_response() {
+        let mut script =
+            prepared_external_script("https://example.test/script.js", ScriptKind::Classic);
+        let source = " ".repeat(128 * 1024);
+        let response = |policy| {
+            std::sync::Arc::new(Ok(script_response(
+                &script.url,
+                vec![("cache-control", policy)],
+            )))
+        };
+        let allowed = response("max-age=300");
+        for excluded in [None, Some(response("no-store")), Some(response("private"))] {
+            assert!(!super::cacheable_classic_source(
+                &script,
+                &source,
+                excluded.as_ref()
+            ));
+        }
+        assert!(!super::cacheable_classic_source(
+            &script,
+            "42",
+            Some(&allowed)
+        ));
+        assert!(super::cacheable_classic_source(
+            &script,
+            &source,
+            Some(&allowed)
+        ));
+        script.kind = ScriptKind::Module;
+        assert!(!super::cacheable_classic_source(
+            &script,
+            &source,
+            Some(&allowed)
+        ));
+        script.kind = ScriptKind::Classic;
+        script.source_kind = crate::types::ScriptSourceKind::Inline;
+        assert!(!super::cacheable_classic_source(
+            &script,
+            &source,
+            Some(&allowed)
+        ));
     }
 
     #[test]

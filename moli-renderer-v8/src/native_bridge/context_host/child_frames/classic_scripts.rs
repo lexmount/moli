@@ -1718,7 +1718,9 @@ impl PageScriptHost {
             ..
         } = script;
         let source = match source {
-            ScriptSource::Inline(source) | ScriptSource::Loaded(source) => source,
+            ScriptSource::Inline(source)
+            | ScriptSource::Loaded(source)
+            | ScriptSource::CacheableClassic(source) => source,
             ScriptSource::LoadedBinary { source, .. } => source,
             ScriptSource::External => {
                 unreachable!("frame classic execution action must have materialized source")

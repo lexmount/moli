@@ -112,7 +112,9 @@ impl ChildParserClassicScriptPreparation {
                     load_delay_token,
                 ),
             ),
-            ScriptSource::Loaded(_) | ScriptSource::LoadedBinary { .. } => None,
+            ScriptSource::Loaded(_)
+            | ScriptSource::CacheableClassic(_)
+            | ScriptSource::LoadedBinary { .. } => None,
         }
     }
 }

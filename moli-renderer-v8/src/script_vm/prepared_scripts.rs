@@ -117,10 +117,11 @@ impl ScriptVm {
                 body: PreparedScriptRunBody::ExternalModuleGraph,
             }));
         }
-        let (source, source_bytes) = match &script.source {
-            crate::planning::ScriptSource::Loaded(source) => (source.clone(), None),
+        let (source, source_bytes, cacheable_classic) = match &script.source {
+            crate::planning::ScriptSource::Loaded(source) => (source.clone(), None, false),
+            crate::planning::ScriptSource::CacheableClassic(source) => (source.clone(), None, true),
             crate::planning::ScriptSource::LoadedBinary { source, bytes } => {
-                (source.clone(), Some(bytes.clone()))
+                (source.clone(), Some(bytes.clone()), false)
             }
             _ => {
                 let document_character_set =
@@ -150,7 +151,12 @@ impl ScriptVm {
                         PreparedScriptExecutionError::from_message(message)
                     }
                 })?;
-                (source, outcome.source_bytes)
+                let cacheable = crate::planning::cacheable_classic_source(
+                    script,
+                    &source,
+                    outcome.network_result.as_ref(),
+                );
+                (source, outcome.source_bytes, cacheable)
             }
         };
         debug!(
@@ -178,6 +184,7 @@ impl ScriptVm {
             body: PreparedScriptRunBody::LoadedSource {
                 source,
                 source_bytes,
+                cacheable_classic,
             },
         }))
     }
@@ -433,9 +440,15 @@ impl ScriptVm {
             PreparedScriptRunBody::LoadedSource {
                 source,
                 source_bytes,
+                cacheable_classic,
             } => {
-                self.execute_loaded_prepared_script_source(script, &source, source_bytes.as_deref())
-                    .await
+                self.execute_loaded_prepared_script_source(
+                    script,
+                    &source,
+                    source_bytes.as_deref(),
+                    cacheable_classic,
+                )
+                .await
             }
             PreparedScriptRunBody::ExternalModuleGraph => {
                 self.execute_external_prepared_module_script_graph(script)
@@ -475,6 +488,7 @@ impl ScriptVm {
         script: &PreparedScript,
         source: &str,
         source_bytes: Option<&[u8]>,
+        cacheable_classic: bool,
     ) -> std::result::Result<LoadedScriptExecutionOutcome, PreparedScriptExecutionError> {
         let inline_source = if script.source_kind == ScriptSourceKind::Inline {
             let request = self.content_security_policy_script_element_request(script);
@@ -501,15 +515,10 @@ impl ScriptVm {
         let completion_owner = self.completion_owner_for_prepared_module_script(script);
         let result = self
             .execute_loaded_script(
-                script.kind,
-                script.source_kind,
+                script,
                 source,
                 source_bytes,
-                &script.url,
-                &script.base_url,
-                &script.initiator_url,
-                script.node_id,
-                &script.fetch_metadata,
+                cacheable_classic,
                 completion_owner,
             )
             .await;
@@ -560,41 +569,72 @@ impl ScriptVm {
         result
     }
 
-    pub(super) async fn execute_loaded_script(
+    fn classic_cache_request(
         &mut self,
-        kind: ScriptKind,
-        source_kind: ScriptSourceKind,
+        provenance: &CompiledStringProvenance,
+        nonce: Option<&str>,
+        line_offset: i32,
+    ) -> Option<crate::classic_script_cache::CacheRequest> {
+        let loader = self.current_main_document_resource_loader()?;
+        let client = loader.request_client();
+        // Keep the first implementation to same-origin main-document scripts.
+        // The serialized storage key includes the top-level site and nonce.
+        if client.page_network_policy().cache_disabled()
+            || loader.fetch_context().origin()
+                != provenance.source_url().origin().ascii_serialization()
+        {
+            return None;
+        }
+        let context = self._context_host.borrow().browser_context_runtime().id();
+        let storage = self.top_document_storage_key_snapshot();
+        Some(crate::classic_script_cache::CacheRequest::new(
+            client.browser_resource_runtime().classic_script_cache(),
+            context,
+            &storage,
+            provenance,
+            nonce,
+            line_offset,
+        ))
+    }
+
+    async fn execute_loaded_script(
+        &mut self,
+        script: &PreparedScript,
         source: &str,
         source_bytes: Option<&[u8]>,
-        script_url: &Url,
-        script_base_url: &Url,
-        initiator_url: &Url,
-        script_node_id: NodeId,
-        fetch_metadata: &crate::planning::ScriptFetchMetadata,
+        cacheable_classic: bool,
         completion_owner: ModuleScriptCompletionOwner,
     ) -> std::result::Result<LoadedScriptExecutionOutcome, PreparedScriptExecutionError> {
-        match kind {
+        match script.kind {
             ScriptKind::Classic => {
                 let provenance =
-                    CompiledStringProvenance::new(script_url.clone(), script_base_url.clone());
+                    CompiledStringProvenance::new(script.url.clone(), script.base_url.clone());
+                let line_offset = if self
+                    .document_runtime
+                    .parser_script_start_line(script.node_id)
+                    .is_some_and(|line| line > 1)
+                    && script.url.as_str() == self.document_runtime.document_url().as_str()
+                {
+                    self.document_runtime
+                        .parser_script_start_line(script.node_id)
+                        .map(|line| line.saturating_sub(1).min(i32::MAX as u64) as i32)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let nonce = script.fetch_metadata.nonce.as_deref();
+                let cache = if cacheable_classic && script.source_kind == ScriptSourceKind::External
+                {
+                    self.classic_cache_request(&provenance, nonce, line_offset)
+                } else {
+                    None
+                };
                 let result = self.exec_in_enclosing_script_turn_with_provenance(
                     source,
                     &provenance,
-                    if self
-                        .document_runtime
-                        .parser_script_start_line(script_node_id)
-                        .is_some_and(|line| line > 1)
-                        && script_url.as_str() == self.document_runtime.document_url().as_str()
-                    {
-                        self.document_runtime
-                            .parser_script_start_line(script_node_id)
-                            .map(|line| line.saturating_sub(1).min(i32::MAX as u64) as i32)
-                            .unwrap_or(0)
-                    } else {
-                        0
-                    },
-                    fetch_metadata.nonce.as_deref(),
-                    true,
+                    line_offset,
+                    nonce,
+                    cache,
                 );
                 match result {
                     Ok(()) => Ok(LoadedScriptExecutionOutcome::Completed(
@@ -614,7 +654,6 @@ impl ScriptVm {
                 }
             }
             ScriptKind::ImportMap => {
-                let _ = script_node_id;
                 register_import_map_source(self, source)
                     .map_err(PreparedScriptExecutionError::from_message)?;
                 Ok(LoadedScriptExecutionOutcome::Completed(
@@ -623,20 +662,20 @@ impl ScriptVm {
             }
             ScriptKind::Module => {
                 let module_source =
-                    module_script_source_for_execution(script_url, source, source_bytes)
+                    module_script_source_for_execution(&script.url, source, source_bytes)
                         .map_err(PreparedScriptExecutionError::from_message)?;
                 match execute_module_script_source(
                     self,
                     module_source,
-                    script_base_url,
-                    initiator_url,
-                    fetch_metadata,
-                    source_kind == ScriptSourceKind::External,
+                    &script.base_url,
+                    &script.initiator_url,
+                    &script.fetch_metadata,
+                    script.source_kind == ScriptSourceKind::External,
                     completion_owner,
                 )
                 .await
                 .map_err(|error| {
-                    self.emit_module_script_load_failure(script_url, &error);
+                    self.emit_module_script_load_failure(&script.url, &error);
                     PreparedScriptExecutionError::from_module_load_error(error)
                 })? {
                     ModuleScriptExecutionOutcome::CompletedModuleGraph(graph) => {

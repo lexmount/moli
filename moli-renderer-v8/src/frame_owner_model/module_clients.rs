@@ -293,6 +293,7 @@ impl FrameDocumentParserModuleRootStartTask {
                 }
             }
             crate::planning::ScriptSource::Loaded(source)
+            | crate::planning::ScriptSource::CacheableClassic(source)
             | crate::planning::ScriptSource::Inline(source) => {
                 FrameDocumentParserModuleRootStartKind::LoadedSource(
                     crate::module_runtime::ModuleSource::text(source.clone()),

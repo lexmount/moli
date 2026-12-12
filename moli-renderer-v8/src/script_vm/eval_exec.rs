@@ -8,6 +8,7 @@ use super::ScriptVm;
 use super::native_module::RuntimeModuleScriptGraphStart;
 use super::post_parse::dynamic_script_execute_is_runnable_before_dom_content_loaded;
 use super::runtime_bindings::perform_window_microtask_checkpoint;
+use crate::classic_script_cache::CacheRequest;
 use crate::context_bootstrap::dispatch_window_error_event_with_details;
 use crate::dynamic_script_owner::{DynamicScriptOwnerPoll, DynamicScriptRunnable};
 use crate::exception_reporting::{
@@ -68,6 +69,7 @@ impl From<anyhow::Error> for RawScriptExecutionError {
 }
 
 struct MainFrameScriptJob<'a> {
+    cache: Option<CacheRequest>,
     source: &'a str,
     provenance: Option<CompiledStringProvenance>,
     line_offset: i32,
@@ -182,6 +184,7 @@ pub(crate) fn execute_source_text_on_current_stack(
         drain_microtasks,
         UncaughtScriptReportTarget::CurrentWindow,
         SourceTextScriptCompletionMode::Ignore,
+        None,
     )
     .map(|_| ())
     .map_err(RawScriptExecutionError::into_anyhow)
@@ -197,6 +200,7 @@ fn execute_source_text_on_current_stack_with_completion(
     drain_microtasks: bool,
     report_target: UncaughtScriptReportTarget,
     completion_mode: SourceTextScriptCompletionMode,
+    cache: Option<CacheRequest>,
 ) -> RawScriptExecutionResult<SourceTextScriptCompletion> {
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
@@ -205,6 +209,7 @@ fn execute_source_text_on_current_stack_with_completion(
     {
         unsafe { &mut *host_ptr }.register_compiled_string_provenance(provenance);
     }
+    let cache = cache.and_then(|request| request.admit(&mut scope, source));
     let source =
         v8_string(&scope, source).ok_or_else(|| anyhow!("failed to allocate v8 source string"))?;
     let origin = provenance.map(|provenance| {
@@ -216,14 +221,20 @@ fn execute_source_text_on_current_stack_with_completion(
             script_nonce,
         )
     });
-    let script = v8::Script::compile(&scope, source, origin.as_ref()).ok_or_else(|| {
-        let exception = scope.exception();
-        let message = scope.message();
-        let stack_trace = scope.stack_trace();
-        let report =
-            build_event_handler_exception_report(&mut scope, exception, message, stack_trace);
-        script_exception_error(&mut scope, report, "compile", report_target)
-    })?;
+    let (script, producer) =
+        crate::classic_script_cache::compile(&mut scope, source, origin.as_ref(), cache)
+            .ok_or_else(|| {
+                let exception = scope.exception();
+                let message = scope.message();
+                let stack_trace = scope.stack_trace();
+                let report = build_event_handler_exception_report(
+                    &mut scope,
+                    exception,
+                    message,
+                    stack_trace,
+                );
+                script_exception_error(&mut scope, report, "compile", report_target)
+            })?;
     let previous_continuation_data = scope.get_continuation_preserved_embedder_data();
     if let Some(provenance) = provenance
         && let Some(value) =
@@ -261,6 +272,9 @@ fn execute_source_text_on_current_stack_with_completion(
             build_event_handler_exception_report(&mut scope, exception, message, stack_trace);
         script_exception_error(&mut scope, report, "execute", report_target)
     })?;
+    if let Some(producer) = producer {
+        producer.produce(&scope, script);
+    }
     let completion = match completion_mode {
         SourceTextScriptCompletionMode::Ignore => SourceTextScriptCompletion::Ignored,
         SourceTextScriptCompletionMode::ValueTypeAware if value.is_string() => {
@@ -358,6 +372,7 @@ impl ScriptVm {
     /// stay fatal.
     pub(crate) fn exec_document_start_script_turn(&mut self, source: &str) -> Result<()> {
         let job = MainFrameScriptJob {
+            cache: None,
             source,
             provenance: None,
             line_offset: 0,
@@ -391,6 +406,7 @@ impl ScriptVm {
         drain_microtasks: bool,
     ) -> PendingScriptTurn<Result<()>> {
         let job = MainFrameScriptJob {
+            cache: None,
             source,
             provenance: script_url.cloned().map(CompiledStringProvenance::at_url),
             line_offset,
@@ -423,6 +439,7 @@ impl ScriptVm {
             job.script_nonce,
             job.drain_microtasks,
             UncaughtScriptReportTarget::LogOnly,
+            job.cache,
         )
     }
 
@@ -432,14 +449,15 @@ impl ScriptVm {
         provenance: &CompiledStringProvenance,
         line_offset: i32,
         script_nonce: Option<&str>,
-        drain_microtasks: bool,
+        cache: Option<CacheRequest>,
     ) -> std::result::Result<(), RawScriptExecutionError> {
         self.execute_main_frame_script_job_without_turn_drain(MainFrameScriptJob {
             source,
             provenance: Some(provenance.clone()),
             line_offset,
             script_nonce,
-            drain_microtasks,
+            drain_microtasks: true,
+            cache,
         })
         .into_inner_for_enclosing_script_turn()
     }
@@ -463,6 +481,7 @@ impl ScriptVm {
                 None,
                 drain_microtasks,
                 UncaughtScriptReportTarget::LogOnly,
+                None,
             )
             .map(|result| result.map_err(RawScriptExecutionError::into_anyhow));
         if sync_child_records {
@@ -483,6 +502,7 @@ impl ScriptVm {
         script_nonce: Option<&str>,
         drain_microtasks: bool,
         report_target: UncaughtScriptReportTarget,
+        cache: Option<CacheRequest>,
     ) -> PendingScriptTurn<RawScriptExecutionResult<()>> {
         self.execute_source_text_in_context_ptr_without_turn_drain(
             context_ptr,
@@ -493,6 +513,7 @@ impl ScriptVm {
             drain_microtasks,
             report_target,
             SourceTextScriptCompletionMode::Ignore,
+            cache,
         )
         .map(|result| result.map(|_completion| ()))
     }
@@ -525,6 +546,7 @@ impl ScriptVm {
                 drain_microtasks,
                 UncaughtScriptReportTarget::CurrentWindow,
                 completion_mode,
+                None,
             )
             .map(|result| result.map_err(RawScriptExecutionError::into_anyhow));
         if sync_child_records {
@@ -567,6 +589,7 @@ impl ScriptVm {
             false,
             UncaughtScriptReportTarget::CurrentWindow,
             completion_mode,
+            None,
         )
         .map(|result| result.map_err(RawScriptExecutionError::into_anyhow))
         .into_inner_for_enclosing_script_turn()
@@ -582,6 +605,7 @@ impl ScriptVm {
         drain_microtasks: bool,
         report_target: UncaughtScriptReportTarget,
         completion_mode: SourceTextScriptCompletionMode,
+        cache: Option<CacheRequest>,
     ) -> PendingScriptTurn<RawScriptExecutionResult<SourceTextScriptCompletion>> {
         let source = source.to_owned();
         let script_nonce = script_nonce.map(str::to_owned);
@@ -603,6 +627,7 @@ impl ScriptVm {
                         drain_microtasks,
                         report_target,
                         completion_mode,
+                        cache,
                     )
                 }),
         )
@@ -766,6 +791,7 @@ impl ScriptVm {
                         true,
                         UncaughtScriptReportTarget::CurrentWindow,
                         SourceTextScriptCompletionMode::ValueTypeAware,
+                        None,
                     )
                     .map(Some)
                 }),

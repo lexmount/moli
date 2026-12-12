@@ -535,7 +535,8 @@ fn module_script_source_for_runtime_graph_start(
 ) -> std::result::Result<(ModuleSource, bool), ModuleLoadError> {
     match &script.source {
         crate::planning::ScriptSource::External => Ok((ModuleSource::text(String::new()), true)),
-        crate::planning::ScriptSource::Loaded(source) => {
+        crate::planning::ScriptSource::Loaded(source)
+        | crate::planning::ScriptSource::CacheableClassic(source) => {
             Ok((ModuleSource::text(source.clone()), true))
         }
         crate::planning::ScriptSource::LoadedBinary { bytes, .. } => {
@@ -562,6 +563,7 @@ fn runtime_owned_module_script_graph_job_for_prepared_script(
             ),
         ),
         crate::planning::ScriptSource::Loaded(_)
+        | crate::planning::ScriptSource::CacheableClassic(_)
         | crate::planning::ScriptSource::LoadedBinary { .. }
         | crate::planning::ScriptSource::Inline(_) => {
             let (source, source_is_external) =
