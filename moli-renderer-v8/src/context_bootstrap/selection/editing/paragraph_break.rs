@@ -1,6 +1,6 @@
 use super::deletion::prune_empty_editor;
 use super::line_break::{
-    BreakInsertion, InsertionKind, allows_inline_editing_content, collapsed_prefix,
+    BreakInsertion, InsertionKind, PreparedBreak, allows_inline_editing_content, collapsed_prefix,
     collapsed_suffix, create_break, insert_line_break_at_range, is_inline_container, prepare_break,
 };
 use super::{
@@ -45,14 +45,17 @@ pub(crate) fn replace_editable_selection_paragraph(
                 || (!is_prohibited_paragraph_child(node)
                     && !node.as_element().is_some_and(is_replaced_element))
         });
-    let edit = prepare_break(
+    let PreparedBreak::Insert(edit) = prepare_break(
         scope,
         runtime_ptr,
         document,
         host,
         InsertionKind::Paragraph,
         &is_editable,
-    )?;
+    )?
+    else {
+        return Some(true);
+    };
     if edit.deleted_selection {
         prune_empty_editor(scope, runtime_ptr, host, edit.range, &is_editable)?;
     }
