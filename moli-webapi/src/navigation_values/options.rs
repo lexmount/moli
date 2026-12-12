@@ -58,3 +58,10 @@ pub struct NavigationInterceptOptionsMembers {
     #[webidl(converter = "enum")]
     pub scroll: Option<NavigationScrollBehavior>,
 }
+
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "NavigateEvent.deferPageSwap")]
+pub struct NavigationDeferPageSwapOptionsMembers {
+    #[webidl(required, converter = "callback_function")]
+    pub handler: webidl::WebIdlCallbackFunction,
+}

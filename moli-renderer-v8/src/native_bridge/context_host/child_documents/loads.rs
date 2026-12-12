@@ -462,6 +462,19 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         completion: ChildDocumentLoadCompletion,
     ) -> ChildDocumentLoadApplication {
+        if completion.redirected_fetch().is_none()
+            && let Some(swap) = self.deferred_page_swap(OwnerDispatchScope::Child(
+                completion.target().child_handle(),
+            ))
+        {
+            swap.commit = Some(super::super::page_swap::DeferredCommit::Child(Box::new(
+                completion,
+            )));
+            return ChildDocumentLoadApplication::Applied {
+                followup: None,
+                body_activity: ChildDocumentLoadBodyActivity::NoPageCodeOrEventDispatch,
+            };
+        }
         if completion.network_failure().is_some() {
             self.record_historical_child_document_load_network(&completion);
         }
