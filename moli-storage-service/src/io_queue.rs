@@ -105,7 +105,6 @@ impl StorageIoQueue {
             .map_err(|_| StorageServiceDispatchError::QueueClosed)
     }
 
-    #[cfg(test)]
     pub(crate) fn dispatch<T, Operation, Completion>(
         &self,
         operation: Operation,
@@ -116,12 +115,14 @@ impl StorageIoQueue {
         Operation: FnOnce() -> T + Send + 'static,
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
-        self.dispatch_prepared(|| operation, completion)
+        self.sender()?
+            .send(storage_io_job(operation, completion))
+            .map_err(|_| StorageServiceDispatchError::QueueClosed)
     }
 
-    pub(super) fn dispatch_prepared_or_complete<T, Operation, Completion>(
+    pub(super) fn dispatch_or_complete<T, Operation, Completion>(
         &self,
-        prepare: impl FnOnce() -> Operation,
+        operation: Operation,
         completion: Completion,
     ) where
         T: Send + 'static,
@@ -130,7 +131,7 @@ impl StorageIoQueue {
     {
         let completion = Arc::new(Mutex::new(Some(completion)));
         let enqueued = completion.clone();
-        if let Err(error) = self.dispatch_prepared(prepare, move |result| {
+        if let Err(error) = self.dispatch(operation, move |result| {
             let complete = enqueued.lock().take().expect("storage completion");
             complete(result);
         }) {
@@ -140,26 +141,6 @@ impl StorageIoQueue {
                 .expect("rejected storage completion");
             complete(Err(StorageServiceTaskError::Dispatch(error.to_string())));
         }
-    }
-
-    /// Prepare a job and append it to the FIFO in one admission step.
-    /// Captured cleanup runs outside the admission lock if enqueueing fails.
-    pub(super) fn dispatch_prepared<T, Operation, Completion>(
-        &self,
-        prepare: impl FnOnce() -> Operation,
-        completion: Completion,
-    ) -> Result<(), StorageServiceDispatchError>
-    where
-        T: Send + 'static,
-        Operation: FnOnce() -> T + Send + 'static,
-        Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
-    {
-        let sender = self.sender()?;
-        let submission = self.state.lock();
-        let result = sender.send(storage_io_job(prepare(), completion));
-        // A rejected job can drop captures which submit cleanup to this queue.
-        drop(submission);
-        result.map_err(|_| StorageServiceDispatchError::QueueClosed)
     }
 
     #[cfg(test)]
