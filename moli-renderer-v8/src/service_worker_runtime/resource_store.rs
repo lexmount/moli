@@ -35,6 +35,16 @@ pub(crate) struct ServiceWorkerStoredRegistration {
     pub(super) imported_script_resources: BTreeMap<String, WorkerScriptResource>,
 }
 
+pub(super) enum LifecycleWrite {
+    Install(Box<ServiceWorkerStoredRegistration>),
+    Promote {
+        key: ServiceWorkerRegistrationKey,
+        version_id: ServiceWorkerVersionId,
+        fetch_handler_existence: ServiceWorkerFetchHandlerExistence,
+        fetch_handler_type: ServiceWorkerFetchHandlerType,
+    },
+}
+
 pub(super) enum StoredRegistrationLookup<'a> {
     Key(&'a ServiceWorkerRegistrationKey),
     Scope(&'a Url),
@@ -240,10 +250,17 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(
-            reopened
-                .load_registrations(StoredRegistrationLookup::Key(&key))
-                .is_empty()
+        let error = reopened
+            .query_registrations(StoredRegistrationLookup::Key(&key))
+            .unwrap_err();
+        assert_eq!(
+            moli_sqlite::classify_error(
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+                    .expect("SQLite open failure")
+            ),
+            moli_sqlite::ErrorClass::Busy
         );
         lock.execute_batch("ROLLBACK")?;
         drop(lock);

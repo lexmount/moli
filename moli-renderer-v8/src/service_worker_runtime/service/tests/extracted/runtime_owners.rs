@@ -734,12 +734,15 @@ fn activating_new_worker_destroys_replaced_active_target() {
         .get_mut(&waiting_version_id)
         .unwrap()
         .lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(2),
-        owner: test_run_owner(waiting_version_id, &waiting_run),
-        kind: ServiceWorkerLifecycleEventKind::Activate,
-        result: Ok(()),
-    });
+    finish_persisted_lifecycle(
+        &service,
+        ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(2),
+            owner: test_run_owner(waiting_version_id, &waiting_run),
+            kind: ServiceWorkerLifecycleEventKind::Activate,
+            result: Ok(()),
+        },
+    );
 
     let target_events = service.take_target_output_events_for_test();
     assert_eq!(target_events.len(), 2);

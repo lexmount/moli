@@ -560,12 +560,15 @@ fn resource_store_failure_starts_next_queued_register_job() {
     }
     let first_run = exact_version_run(&service, first_version_id);
 
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(1),
-        owner: test_run_owner(first_version_id, &first_run),
-        kind: ServiceWorkerLifecycleEventKind::Install,
-        result: Ok(()),
-    });
+    finish_persisted_lifecycle(
+        &service,
+        ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(1),
+            owner: test_run_owner(first_version_id, &first_run),
+            kind: ServiceWorkerLifecycleEventKind::Install,
+            result: Ok(()),
+        },
+    );
 
     let first_completion = pop_register_completion(&mut first_queue);
     assert_eq!(first_completion.request_id, request_id_for_test(11));
@@ -639,12 +642,15 @@ fn resource_store_failure_preserves_existing_active_registration() {
     }
     let installing_run = exact_version_run(&service, installing_version_id);
 
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(1),
-        owner: test_run_owner(installing_version_id, &installing_run),
-        kind: ServiceWorkerLifecycleEventKind::Install,
-        result: Ok(()),
-    });
+    finish_persisted_lifecycle(
+        &service,
+        ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(1),
+            owner: test_run_owner(installing_version_id, &installing_run),
+            kind: ServiceWorkerLifecycleEventKind::Install,
+            result: Ok(()),
+        },
+    );
 
     let completion = pop_register_completion(&mut completion_queue);
     assert_eq!(completion.request_id, request_id_for_test(42));

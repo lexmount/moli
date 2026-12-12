@@ -262,26 +262,83 @@ impl ServiceWorkerResourceStore {
         })
     }
 
+    pub(in super::super) fn enqueue_lifecycle_write(
+        &self,
+        write: LifecycleWrite,
+        complete: impl FnOnce(Result<()>) + Send + 'static,
+    ) -> Result<()> {
+        self.database.submit(
+            None,
+            self.with_reap(self.lifecycle_mutation(write)),
+            complete,
+        )?;
+        Ok(())
+    }
+
+    fn lifecycle_mutation(
+        &self,
+        write: LifecycleWrite,
+    ) -> impl FnOnce(&mut Connection) -> Result<()> + Send + use<> {
+        let state = self.state.clone();
+        move |connection| {
+            #[cfg(test)]
+            state.check_persist_failure()?;
+            match write {
+                LifecycleWrite::Install(registration) => {
+                    let tx = connection.transaction()?;
+                    write_registration(&tx, &registration)?;
+                    tx.commit()?;
+                    state
+                        .next_version_id
+                        .fetch_max(registration.version_id.as_u64() + 1, Ordering::Relaxed);
+                    registration.main_script_resource.release_staged_body();
+                    for resource in registration.imported_script_resources.values() {
+                        resource.release_staged_body();
+                    }
+                }
+                LifecycleWrite::Promote {
+                    key,
+                    version_id,
+                    fetch_handler_existence,
+                    fetch_handler_type,
+                } => {
+                    let tx = connection.transaction()?;
+                    let scope = key.scope_url.as_str();
+                    let id = i64::try_from(version_id.as_u64())?;
+                    let properties: String = tx.query_row(
+                        "SELECT properties FROM versions
+                 WHERE storage_key=?1 AND scope_url=?2 AND version_id=?3",
+                        params![key.storage_key, scope, id],
+                        |row| row.get(0),
+                    )?;
+                    let mut version: StoredVersion = serde_json::from_str(&properties)?;
+                    version.fetch_handler_existence = fetch_handler_existence;
+                    version.fetch_handler_type = fetch_handler_type;
+                    tx.execute(
+                        "DELETE FROM versions
+                 WHERE storage_key=?1 AND scope_url=?2 AND slot='active' AND version_id!=?3",
+                        params![key.storage_key, scope, id],
+                    )?;
+                    tx.execute(
+                        "UPDATE versions SET slot='active', properties=?2 WHERE version_id=?1",
+                        params![id, serde_json::to_string(&version)?],
+                    )?;
+                    tx.commit()?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
     pub(in super::super) fn store_installed_version(
         &self,
         registration: ServiceWorkerStoredRegistration,
     ) -> Result<()> {
-        let state = self.state.clone();
-        self.mutate(move |connection| {
-            let tx = connection.transaction()?;
-            write_registration(&tx, &registration)?;
-            tx.commit()?;
-            state
-                .next_version_id
-                .fetch_max(registration.version_id.as_u64() + 1, Ordering::Relaxed);
-            registration.main_script_resource.release_staged_body();
-            for resource in registration.imported_script_resources.values() {
-                resource.release_staged_body();
-            }
-            Ok(())
-        })
+        self.query(self.lifecycle_mutation(LifecycleWrite::Install(Box::new(registration))))
     }
 
+    #[cfg(test)]
     pub(in super::super) fn promote_version(
         &self,
         key: ServiceWorkerRegistrationKey,
@@ -289,31 +346,12 @@ impl ServiceWorkerResourceStore {
         fetch_handler_existence: ServiceWorkerFetchHandlerExistence,
         fetch_handler_type: ServiceWorkerFetchHandlerType,
     ) -> Result<()> {
-        self.mutate(move |connection| {
-            let tx = connection.transaction()?;
-            let scope = key.scope_url.as_str();
-            let id = i64::try_from(version_id.as_u64())?;
-            let properties: String = tx.query_row(
-                "SELECT properties FROM versions
-                 WHERE storage_key=?1 AND scope_url=?2 AND version_id=?3",
-                params![key.storage_key, scope, id],
-                |row| row.get(0),
-            )?;
-            let mut version: StoredVersion = serde_json::from_str(&properties)?;
-            version.fetch_handler_existence = fetch_handler_existence;
-            version.fetch_handler_type = fetch_handler_type;
-            tx.execute(
-                "DELETE FROM versions
-                 WHERE storage_key=?1 AND scope_url=?2 AND slot='active' AND version_id!=?3",
-                params![key.storage_key, scope, id],
-            )?;
-            tx.execute(
-                "UPDATE versions SET slot='active', properties=?2 WHERE version_id=?1",
-                params![id, serde_json::to_string(&version)?],
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
+        self.query(self.lifecycle_mutation(LifecycleWrite::Promote {
+            key,
+            version_id,
+            fetch_handler_existence,
+            fetch_handler_type,
+        }))
     }
 
     pub(in super::super) fn update_registration_options(
@@ -392,14 +430,20 @@ impl ServiceWorkerResourceStore {
             .store(count, Ordering::Relaxed);
     }
 
-    pub(in super::super) fn load_registrations(
-        &self,
-        lookup: StoredRegistrationLookup<'_>,
-    ) -> Vec<ServiceWorkerStoredRegistration> {
-        self.query_registrations(lookup).unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not restore Service Worker registrations");
-            Vec::new()
-        })
+    #[cfg(test)]
+    pub(in super::super) fn pause_writes_for_test(&self) -> std::sync::mpsc::Sender<()> {
+        let (resume, wait) = std::sync::mpsc::channel();
+        self.database
+            .submit(
+                None,
+                move |_| {
+                    let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
+                    Ok(())
+                },
+                |result| result.unwrap(),
+            )
+            .unwrap();
+        resume
     }
 
     #[cfg(test)]
@@ -425,14 +469,7 @@ impl ServiceWorkerResourceStore {
             .unwrap()
     }
 
-    #[cfg(feature = "devtools")]
-    pub(crate) fn is_empty_for_inspection(&self) -> bool {
-        self.database
-            .execute_blocking(Some(true), self.with_reap(no_live_registrations))
-            .unwrap_or(false)
-    }
-
-    fn query_registrations(
+    pub(in super::super) fn query_registrations(
         &self,
         lookup: StoredRegistrationLookup<'_>,
     ) -> Result<Vec<ServiceWorkerStoredRegistration>> {
@@ -594,15 +631,6 @@ impl ServiceWorkerResourceStore {
         })?;
         Ok(())
     }
-}
-
-#[cfg(feature = "devtools")]
-fn no_live_registrations(connection: &mut Connection) -> Result<bool> {
-    Ok(connection.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM registrations WHERE unregistered = 0)",
-        [],
-        |row| row.get(0),
-    )?)
 }
 
 fn read_installed_source(

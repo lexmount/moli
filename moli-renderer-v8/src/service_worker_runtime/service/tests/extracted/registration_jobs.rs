@@ -1857,12 +1857,15 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
             .expect("second version should exist");
         version.main_script_resource = Some(test_script_resource(&script_url));
     }
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(2),
-        owner: test_run_owner(second_version_id, &second_run),
-        kind: ServiceWorkerLifecycleEventKind::Install,
-        result: Ok(()),
-    });
+    finish_persisted_lifecycle(
+        &service,
+        ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(2),
+            owner: test_run_owner(second_version_id, &second_run),
+            kind: ServiceWorkerLifecycleEventKind::Install,
+            result: Ok(()),
+        },
+    );
     assert!(pop_register_completion(&mut second_queue).result.is_ok());
 
     let diagnostics = service.diagnostics_snapshot();

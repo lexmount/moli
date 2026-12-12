@@ -897,12 +897,15 @@ fn resource_store_failure_deletes_initial_install_registration() {
     }
     let run = exact_version_run(&service, version_id);
 
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(1),
-        owner: test_run_owner(version_id, &run),
-        kind: ServiceWorkerLifecycleEventKind::Install,
-        result: Ok(()),
-    });
+    finish_persisted_lifecycle(
+        &service,
+        ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(1),
+            owner: test_run_owner(version_id, &run),
+            kind: ServiceWorkerLifecycleEventKind::Install,
+            result: Ok(()),
+        },
+    );
 
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.registration_count, 0);
@@ -1373,7 +1376,23 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
     let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
     service.add_owner_wake_sender(wake_tx);
     store.fail_next_persist_for_test();
+    let resume = store.pause_writes_for_test();
     service.finish_lifecycle_event_completed(completion);
+    // The SQL queue is stopped. The same owner can inspect runtime state
+    // and still observes the original controller until persistence succeeds.
+    assert_eq!(
+        service.inner.state.lock().registrations[&registration_id].active_version_id,
+        Some(previous_active_version_id)
+    );
+    assert_eq!(service.pending_service_lane_event_count(), 0);
+    resume.send(()).expect("activation waited on the database");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(service.drain_service_lane(), 1);
+
     {
         let state = service.inner.state.lock();
         assert_eq!(
@@ -1402,6 +1421,11 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
         .await
         .expect("the activation retry must wake the service lane")
         .expect("the owner wake sender must still be live");
+    assert_eq!(service.drain_service_lane(), 1);
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(service.drain_service_lane(), 1);
     if retry_also_fails {
         let state = service.inner.state.lock();
@@ -1571,12 +1595,17 @@ fn check_activation_with_newer_waiter(missing_activating_record: bool) {
         "the newer version must wait while activation is in progress"
     );
 
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
+    let event = ServiceWorkerLifecycleCompletion {
         event_id: ServiceWorkerEventId(2),
         owner: test_run_owner(activating_version_id, &activating_run),
         kind: ServiceWorkerLifecycleEventKind::Activate,
         result: Ok(()),
-    });
+    };
+    if missing_activating_record {
+        finish_persisted_lifecycle(&service, event);
+    } else {
+        service.finish_lifecycle_event_completed(event);
+    }
 
     let state = service.inner.state.lock();
     let registration = state.registrations.get(&registration_id).unwrap();
