@@ -420,12 +420,27 @@ mod tests {
             waiting.fetch_handler_existence,
             waiting.fetch_handler_type,
         )?;
-        assert_eq!(store.versions_for_key(&key), vec![waiting.clone(), newer]);
-        assert!(read(&active, active_import).is_err());
+        let visible = vec![waiting.clone(), newer];
+        assert_eq!(store.versions_for_key(&key), visible);
+        assert_eq!(read(&active, active_import)?.1, b"active".as_slice());
         assert_eq!(
             read(&waiting, &waiting.main_script_resource)?.1,
             b"waiting".as_slice()
         );
+
+        // If the process exits before publication, no live worker needs the
+        // detached version on the next open.
+        store.close()?;
+        let reopened = temp.open()?;
+        assert_eq!(reopened.versions_for_key(&key), visible);
+        let error = reopened
+            .read_installed_source(InstalledScriptLookup {
+                version_id: active.version_id,
+                request_url: active_import.metadata.request_url.clone(),
+                digest: active_import.metadata.body_sha256.clone(),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("is missing"));
         Ok(())
     }
 
@@ -549,7 +564,10 @@ mod tests {
         database.store_installed_version(waiting.clone())?;
 
         database.fail_next_persist_for_test();
-        assert!(database.retire_version(waiting.version_id).is_err());
+        let (send, receive) = std::sync::mpsc::channel();
+        database
+            .enqueue_retirement(waiting.version_id, move |result| send.send(result).unwrap())?;
+        assert!(receive.recv()?.is_err());
         assert_eq!(database.versions_for_key(&key), vec![active.clone()]);
         drop(database);
         assert_eq!(store.open()?.versions_for_key(&key), vec![active]);

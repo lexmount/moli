@@ -449,12 +449,14 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
-    pub(super) fn retire_waiting_version_resources_locked(
-        &self,
-        version_id: ServiceWorkerVersionId,
-    ) {
-        if let Err(error) = self.inner.resource_store.retire_version(version_id) {
-            tracing::warn!(%error, "could not reap retired Service Worker scripts");
+    pub(super) fn retire_version_resources(&self, version_id: ServiceWorkerVersionId) {
+        let result = self.inner.resource_store.enqueue_retirement(version_id, move |result| {
+            if let Err(error) = result {
+                tracing::warn!(%error, ?version_id, "could not reap retired Service Worker scripts");
+            }
+        });
+        if let Err(error) = result {
+            tracing::warn!(%error, ?version_id, "could not queue Service Worker script retirement");
         }
     }
 }
