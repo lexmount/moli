@@ -16,6 +16,21 @@ fn mouse(
     )
 }
 
+fn click_at(vm: &mut StandaloneScriptVmHarness, x: f64) {
+    for event in ["mousedown", "mouseup"] {
+        vm.dispatch_mouse_event_at_point(
+            x,
+            60.0,
+            event,
+            0,
+            Some(i32::from(event == "mousedown")),
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn realtime_mouse_places_the_caret_in_a_revealed_editing_host() {
     let mut vm = new_parsed_test_vm(
@@ -46,18 +61,7 @@ fn realtime_mouse_places_the_caret_in_a_revealed_editing_host() {
     }
     assert_eq!(vm.eval(selection).unwrap(), "[true,true,2]");
     assert_eq!(vm.eval("reads").unwrap(), "0");
-    for event in ["mousedown", "mouseup"] {
-        vm.dispatch_mouse_event_at_point(
-            21.0,
-            60.0,
-            event,
-            0,
-            Some(i32::from(event == "mousedown")),
-            0.0,
-            0.0,
-        )
-        .unwrap();
-    }
+    click_at(&mut vm, 21.0);
     assert_eq!(vm.eval(selection).unwrap(), "[true,true,0]");
     vm.eval("editor.onmousedown = e => e.preventDefault()")
         .unwrap();
@@ -67,7 +71,7 @@ fn realtime_mouse_places_the_caret_in_a_revealed_editing_host() {
     assert_eq!(vm.eval(selection).unwrap(), "[true,true,0]");
 }
 
-fn focused_mouse_editor() -> StandaloneScriptVmHarness {
+fn unfocused_mouse_editor() -> StandaloneScriptVmHarness {
     let mut vm = new_parsed_test_vm(
         "https://mouse-editing.test/",
         r#"<!doctype html><div id=editor contenteditable style="position:absolute;left:20px;top:40px;width:300px;font:16px/40px monospace">ab</div>
@@ -80,12 +84,108 @@ fn focused_mouse_editor() -> StandaloneScriptVmHarness {
         document.addEventListener('selectstart', e => {
             starts.push([e.target === editor, e.bubbles, e.cancelable, e.composed, e.isTrusted]);
         });
-        editor.focus();
-        getSelection().collapse(editor.firstChild, 0);
         "#,
     )
     .unwrap();
     vm
+}
+
+fn focused_mouse_editor() -> StandaloneScriptVmHarness {
+    let mut vm = unfocused_mouse_editor();
+    vm.eval("editor.focus(); getSelection().collapse(editor.firstChild, 0)")
+        .unwrap();
+    vm
+}
+
+#[test]
+fn realtime_mouse_preserves_only_ranges_created_during_focus() {
+    for (event, x, starts, selected, typed) in [
+        ("focus", 160.0, "1", "a", "Xbcdef"),
+        ("focusin", 160.0, "1", "a", "Xbcdef"),
+        // A press on the new selection must not schedule collapse on release.
+        ("focus", 23.0, "0", "a", "Xbcdef"),
+        // A mousedown listener runs before the focus phase.
+        ("mousedown", 160.0, "1", "", "abcdefX"),
+    ] {
+        let mut vm = unfocused_mouse_editor();
+        vm.eval(&format!(
+            r#"
+            const text = editor.firstChild;
+            text.data = 'abcdef';
+            editor.addEventListener('{event}', () => getSelection().setBaseAndExtent(text, 0, text, 1));
+            "#
+        )).unwrap();
+        click_at(&mut vm, x);
+        assert_eq!(vm.eval("starts.length").unwrap(), starts, "{event} at {x}");
+        assert_eq!(
+            vm.eval("String(getSelection())").unwrap(),
+            selected,
+            "{event} at {x}"
+        );
+        assert!(vm.insert_text_into_active_control("X").unwrap());
+        assert_eq!(
+            vm.eval("editor.textContent").unwrap(),
+            typed,
+            "{event} at {x}"
+        );
+    }
+}
+
+#[test]
+fn realtime_mouse_selectstart_scrolling_keeps_the_original_text_boundary() {
+    let mut vm = focused_mouse_editor();
+    vm.eval(
+        r#"
+        Object.assign(editor.style, { width: '120px', height: '60px', whiteSpace: 'nowrap', overflow: 'auto' });
+        editor.innerHTML = '<div>abcdefghijklmnopqrstuvwxyz0123456789</div>';
+        const text = editor.firstChild.firstChild;
+        const original = text.data;
+        getSelection().collapse(text, 0);
+        const before = document.caretPositionFromPoint(60, 60).offset;
+        editor.addEventListener('selectstart', () => {
+            editor.scrollLeft = 80;
+            window.afterScroll = document.caretPositionFromPoint(60, 60).offset;
+        });
+        "#,
+    ).unwrap();
+    click_at(&mut vm, 60.0);
+    assert_eq!(vm.eval("afterScroll > before").unwrap(), "true");
+    assert_eq!(
+        vm.eval("getSelection().anchorOffset === before").unwrap(),
+        "true"
+    );
+    assert!(vm.insert_text_into_active_control("X").unwrap());
+    assert_eq!(
+        vm.eval("editor.textContent").unwrap(),
+        vm.eval("original.slice(0, before) + 'X' + original.slice(before)")
+            .unwrap()
+    );
+}
+
+#[test]
+fn realtime_mouse_selectstart_does_not_split_replacement_graphemes() {
+    for replacement in ["😀", "e\u{301}", "👩‍👩‍👧‍👦", "🇨🇳"] {
+        let mut vm = focused_mouse_editor();
+        assert_eq!(
+            vm.eval("document.caretPositionFromPoint(30, 60).offset")
+                .unwrap(),
+            "1"
+        );
+        vm.eval(&format!(
+            "editor.addEventListener('selectstart', () => editor.firstChild.data = '{replacement}')"
+        ))
+        .unwrap();
+        click_at(&mut vm, 30.0);
+        assert_eq!(
+            vm.eval("getSelection().anchorOffset").unwrap(),
+            replacement.encode_utf16().count().to_string()
+        );
+        assert!(vm.insert_text_into_active_control("X").unwrap());
+        assert_eq!(
+            vm.eval("editor.textContent").unwrap(),
+            format!("{replacement}X")
+        );
+    }
 }
 
 #[test]
@@ -163,18 +263,7 @@ fn realtime_mouse_selectstart_cannot_place_the_caret_in_hidden_text() {
             "editor.addEventListener('selectstart', () => leaf.setAttribute('style', '{style}'))"
         ))
         .unwrap();
-        for event in ["mousedown", "mouseup"] {
-            vm.dispatch_mouse_event_at_point(
-                160.0,
-                60.0,
-                event,
-                0,
-                Some(i32::from(event == "mousedown")),
-                0.0,
-                0.0,
-            )
-            .unwrap();
-        }
+        click_at(&mut vm, 160.0);
         assert_eq!(vm.eval("starts.length").unwrap(), "1");
         assert_eq!(
             vm.eval(

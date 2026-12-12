@@ -1982,13 +1982,22 @@ impl ScriptVm {
                         // actual hit target rather than a pointer-capture
                         // target retained from an earlier event.
                         let hit = routed_target.unwrap_or(initial_target);
-                        perform_mouse_focus_default_action(scope, runtime_ptr, hit);
-                        if button == 0
+                        let place_caret = button == 0
                             && click_count <= 1
                             && modifiers == 0
                             && mouse_dispatch_handle == hit
-                            && runtime().layout_policy().is_realtime()
-                        {
+                            && runtime().layout_policy().is_realtime();
+                        // Sample after mousedown handlers, immediately before focus callbacks.
+                        let selection_before_focus =
+                            if place_caret {
+                                runtime().dom_host().owner_document_handle(hit).and_then(
+                                    |document| runtime().document_selection_snapshot(document),
+                                )
+                            } else {
+                                None
+                            };
+                        perform_mouse_focus_default_action(scope, runtime_ptr, hit);
+                        if place_caret {
                             deferred_caret =
                                 crate::context_bootstrap::place_mouse_caret_in_editing_host(
                                     scope,
@@ -1996,6 +2005,7 @@ impl ScriptVm {
                                     hit,
                                     surface_hit.hover_source(),
                                     client_point,
+                                    selection_before_focus,
                                 )?;
                         }
                     } else if let Some(caret) = released_caret

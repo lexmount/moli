@@ -1,6 +1,7 @@
 //! Streaming hit-test candidates and caret projections derived per query.
 
 use std::{collections::HashSet, fmt::Debug, hash::Hash};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     model::{
@@ -70,6 +71,22 @@ pub struct LayoutCaretPosition<N> {
     /// This lets tree-scope retargeting use the same pass without retaining
     /// output-local box identifiers or forcing a follow-up layout.
     pub ancestor_boxes: Vec<(N, LayoutBoxModel)>,
+}
+
+/// Resolve a DOM UTF-16 offset to a mouse insertion boundary. A text edit can
+/// put a previously valid offset inside a surrogate pair or a larger grapheme.
+pub fn text_caret_offset(text: &str, utf16_offset: usize) -> Option<usize> {
+    if utf16_offset == 0 {
+        return Some(0);
+    }
+    let mut end = 0;
+    for grapheme in text.graphemes(true) {
+        end += grapheme.encode_utf16().count();
+        if end >= utf16_offset {
+            return Some(end);
+        }
+    }
+    None
 }
 
 impl<N> FrozenLayoutTree<N>
@@ -339,19 +356,20 @@ where
         })
     }
 
-    /// A selectstart listener can reflow the text without invalidating the
-    /// original DOM position. Check that boundary against the current visible
-    /// fragments without requiring it to still be the nearest one.
-    pub fn is_caret_candidate(&self, point: LayoutPoint, source: N, utf16_offset: usize) -> bool {
-        self.hit_test_entries().any(|entry| {
-            entry.source == source
-                && entry.visible
-                && matches!(
-                    self.fragment(entry.fragment).map(|fragment| &fragment.kind),
-                    Some(LayoutFragmentKind::Text { source_utf16_range, .. })
-                        if (source_utf16_range.start..=source_utf16_range.end).contains(&utf16_offset)
-                )
-                && self.hit_entry_distance_to_point(&entry, point).is_some()
+    /// Revalidate a grapheme boundary after selectstart. Scrolling can clip
+    /// a rendered fragment without invalidating its DOM insertion positions.
+    pub fn is_caret_candidate(&self, source: N, utf16_offset: usize) -> bool {
+        self.boxes.iter().any(|layout_box| {
+            layout_box.visible
+                && layout_box.hit_source == Some(source)
+                && layout_box.fragments.iter().any(|id| {
+                    matches!(
+                        self.fragment(*id).map(|fragment| &fragment.kind),
+                        Some(LayoutFragmentKind::Text { source_utf16_range, .. })
+                            if utf16_offset == source_utf16_range.start
+                                || utf16_offset == source_utf16_range.end
+                    )
+                })
         })
     }
 
@@ -648,6 +666,27 @@ impl<'a, N: Copy + Debug + Eq + Hash> PointClipQuery<'a, N> {
 mod tests {
     use super::*;
     use crate::{FrozenCoordinateSpace, LayoutClipKind, LayoutSize, LayoutViewport};
+
+    #[test]
+    fn text_caret_offsets_advance_to_the_next_grapheme_boundary() {
+        let text = "a😀e\u{301}z";
+        let offsets = (0..=7)
+            .map(|offset| text_caret_offset(text, offset))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            offsets,
+            [
+                Some(0),
+                Some(1),
+                Some(3),
+                Some(3),
+                Some(5),
+                Some(5),
+                Some(6),
+                None
+            ]
+        );
+    }
 
     #[test]
     fn shared_clip_results_are_scoped_to_one_point() {
