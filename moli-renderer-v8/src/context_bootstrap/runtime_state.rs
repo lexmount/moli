@@ -1684,6 +1684,7 @@ pub(crate) fn finish_context_bootstrap(
         ),
         ("IdleDeadline", "IdleDeadline"),
         ("AbstractRange", "AbstractRange"),
+        ("OpaqueRange", "OpaqueRange"),
         ("Range", "Range"),
         ("Selection", "Selection"),
         ("History", "History"),

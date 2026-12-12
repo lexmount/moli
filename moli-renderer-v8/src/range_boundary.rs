@@ -4,6 +4,24 @@ use crate::dom::native::{DomHost, Node, NodeType};
 #[cfg(test)]
 use crate::dom::native::NativeDom;
 
+/// Text-node and form-control boundaries have the same insertion affinity.
+pub(crate) fn offset_after_text_edit(
+    current: u32,
+    edit_offset: u32,
+    removed_count: u32,
+    inserted_count: u32,
+) -> u32 {
+    if current <= edit_offset {
+        current
+    } else if current <= edit_offset.saturating_add(removed_count) {
+        edit_offset
+    } else {
+        current
+            .saturating_sub(removed_count)
+            .saturating_add(inserted_count)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RangeBoundaryOffset {
     Valid(u32),
@@ -92,15 +110,7 @@ impl RangeBoundaryPoint {
         let Some(current) = self.offset(dom_host) else {
             return;
         };
-        let next = if current <= edit_offset {
-            current
-        } else if current <= edit_offset.saturating_add(removed_count) {
-            edit_offset
-        } else {
-            current
-                .saturating_sub(removed_count)
-                .saturating_add(inserted_count)
-        };
+        let next = offset_after_text_edit(current, edit_offset, removed_count, inserted_count);
         if let Some(point) = Self::new(dom_host, target, next) {
             *self = point;
         }

@@ -2725,12 +2725,22 @@ impl PageScriptHost {
         handle: DomHandle,
         value: impl Into<moli_dom::native::DomStringValue>,
     ) -> bool {
+        self.set_input_value_replacing(handle, value, None)
+    }
+
+    pub(crate) fn set_input_value_replacing(
+        &mut self,
+        handle: DomHandle,
+        value: impl Into<moli_dom::native::DomStringValue>,
+        replaced: Option<std::ops::Range<u32>>,
+    ) -> bool {
         self.clear_text_control_change_pending(handle);
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
         let changed =
             unsafe { DocumentRuntime::set_input_value(&mut *self.document_runtime, handle, value) };
         if changed {
+            self.reconcile_value_ranges(handle, replaced);
             self.reconcile_text_control_selection_value(handle);
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }
@@ -2755,6 +2765,7 @@ impl PageScriptHost {
             )
         };
         if changed {
+            self.reconcile_value_ranges(handle, None);
             self.reconcile_text_control_selection_value(handle);
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }
@@ -2765,6 +2776,7 @@ impl PageScriptHost {
         &mut self,
         handle: DomHandle,
         value: impl Into<moli_dom::native::DomStringValue>,
+        replaced: std::ops::Range<u32>,
     ) -> bool {
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
@@ -2776,6 +2788,7 @@ impl PageScriptHost {
             )
         };
         if changed {
+            self.reconcile_value_ranges(handle, Some(replaced));
             self.reconcile_text_control_selection_value(handle);
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }

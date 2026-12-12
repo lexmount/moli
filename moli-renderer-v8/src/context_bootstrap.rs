@@ -198,6 +198,7 @@ pub(crate) use range_algorithms::{
     selection_contains_point,
 };
 mod range_live;
+pub(crate) use range_surface::create_value_range_callback;
 mod range_surface;
 mod resize_observer_runtime;
 #[cfg(test)]

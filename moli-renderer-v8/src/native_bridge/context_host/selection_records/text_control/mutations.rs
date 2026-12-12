@@ -8,11 +8,15 @@ impl PageScriptHost {
         effects: &DomMutationEffects,
     ) -> Vec<(DomHandle, bool)> {
         for mutation in effects.style().attribute_mutations() {
+            if mutation.namespace().is_none() && matches!(mutation.local_name(), "type" | "value") {
+                self.reconcile_value_ranges(mutation.target(), None);
+            }
             self.reconcile_text_control_selection_value(mutation.target());
         }
         let mut changed = Vec::new();
         for change in effects.textarea_values() {
             let control = change.target();
+            self.reconcile_value_ranges(control, None);
             let Some(selection) = self.text_control_selection(control) else {
                 continue;
             };
