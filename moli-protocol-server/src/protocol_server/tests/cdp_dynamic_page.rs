@@ -432,6 +432,61 @@ async fn native_snapshot_reply_precedes_later_inspector_context_replay() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn isolated_world_response_body_methods_settle() {
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let context = cdp_create_browser_context(&mut browser, 1).await;
+    let target = cdp_create_attached_target(&mut browser, 2, &context).await;
+    let session = Some(target.session_id.as_str());
+    let world = send_cdp_command(
+        &mut browser,
+        4,
+        "Page.createIsolatedWorld",
+        session,
+        json!({"frameId": target.target_id, "worldName": "response-body"}),
+    )
+    .await;
+    let execution_context = response_by_id(&world, 4)["result"]["executionContextId"]
+        .as_i64()
+        .expect("isolated execution context");
+    let expression = r#"
+        (async () => {
+            const [text, buffer, bytes, blob] = await Promise.all([
+                new Response('abc').text(),
+                new Response('abc').arrayBuffer(),
+                new Response('abc').bytes(),
+                new Response('abc').blob()
+            ]);
+            return {
+                text, buffer: Array.from(new Uint8Array(buffer)), bytes: Array.from(bytes),
+                blob: await blob.text(),
+                ownRealm: buffer instanceof ArrayBuffer && bytes instanceof Uint8Array && blob instanceof Blob
+            };
+        })()
+    "#;
+    for (id, context) in [(5, None), (6, Some(execution_context))] {
+        let mut params =
+            json!({"expression": expression, "awaitPromise": true, "returnByValue": true});
+        if let Some(context) = context {
+            params["contextId"] = json!(context);
+        }
+        let evaluated =
+            send_cdp_command(&mut browser, id, "Runtime.evaluate", session, params).await;
+        let response = response_by_id(&evaluated, id);
+        assert_eq!(
+            response["result"]["result"]["value"],
+            json!({"text": "abc", "buffer": [97, 98, 99], "bytes": [97, 98, 99], "blob": "abc", "ownRealm": true}),
+            "response bodies should settle in context {context:?}: {response}"
+        );
+    }
+
+    browser.close(None).await.unwrap();
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn native_attr_resolve_node_uses_the_requested_world() {
     let (addr, server) = spawn_test_protocol_server().await;
     let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
