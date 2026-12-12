@@ -1450,11 +1450,9 @@ impl ScriptVm {
             #[cfg(feature = "molio")]
             runtime.set_compat_mouse_press_owner(button, None);
         }
-        let primary_press = event_name == "mousedown" && button == 0;
-        if primary_press || buttons & 1 == 0 {
+        let primary_release = event_name == "mouseup" && button == 0;
+        if (event_name == "mousedown" && button == 0) || (buttons & 1 == 0 && !primary_release) {
             self.pending_drag_gesture = None;
-        }
-        if primary_press || (event_name == "mousemove" && buttons & 1 == 0) {
             self.text_control_mouse_selection = None;
         }
         PreparedMouseInputDispatch {
@@ -1490,6 +1488,16 @@ impl ScriptVm {
             button, buttons, ..
         } = prepared;
         let position = InputPosition::headless(x, y);
+        // Crossing the drag threshold consumes the gesture, even when script
+        // cancels dragstart. Only a stationary primary release can collapse it.
+        let released_caret = if event_name == "mouseup" && button == 0 {
+            self.pending_drag_gesture
+                .take()
+                .filter(|press| press.position.root == position.root)
+                .and_then(|press| press.deferred_caret)
+        } else {
+            None
+        };
         let sampled = self._context_host.borrow().published_frame_geometry();
         let drag_input = DragInput {
             position,
@@ -1684,6 +1692,7 @@ impl ScriptVm {
             let coordinates = position.coordinates(Some(root_to_frame));
             self.pending_drag_gesture = Some(PendingDragGesture {
                 handle: initial_target,
+                deferred_caret: None,
                 position,
                 x: coordinates.client_x,
                 y: coordinates.client_y,
@@ -1695,6 +1704,7 @@ impl ScriptVm {
         let intercepted_drag = Cell::new(None);
         let mouse_down_allows_drag = Cell::new(true);
         let mut text_control_selection = self.text_control_mouse_selection;
+        let mut deferred_caret = None;
 
         let mut suppress_compat_mouse_events = self.suppress_compat_mouse_events;
 
@@ -1861,6 +1871,10 @@ impl ScriptVm {
                     runtime().ensure_observable_layout()?;
                 }
                 let mouse_coordinates = coordinates_for(mouse_dispatch_handle);
+                let client_point = LayoutPoint::new(
+                    mouse_coordinates.client_x as f32,
+                    mouse_coordinates.client_y as f32,
+                );
                 let event = if event_name == "wheel" {
                     construct_wheel_event_for_target(
                         scope,
@@ -1947,42 +1961,67 @@ impl ScriptVm {
                             ..input_dispatch_outcome(true)
                         });
                     }
-                    if event_name == "mousedown" && !dispatched.allows_default() {
-                        mouse_down_allows_drag.set(false);
-                    }
-                    if event_name == "mousedown" && dispatched.allows_default() {
+                    if !dispatched.allows_default() {
+                        if event_name == "mousedown" {
+                            mouse_down_allows_drag.set(false);
+                        }
+                    } else if event_name == "mousedown" {
                         // Chromium transfers mouse focus only after the
                         // pointer/mouse down events have run and only when
                         // their default action was not canceled. Focus the
                         // actual hit target rather than a pointer-capture
                         // target retained from an earlier event.
-                        let target = routed_target.unwrap_or(initial_target);
-                        perform_mouse_focus_default_action(scope, runtime_ptr, target);
+                        let hit = routed_target.unwrap_or(initial_target);
+                        let place_dom_caret = button == 0
+                            && click_count <= 1
+                            && modifiers == 0
+                            && mouse_dispatch_handle == hit
+                            && runtime().layout_policy().is_realtime();
+                        // Sample after mousedown handlers, immediately before focus callbacks.
+                        let selection_before_focus =
+                            if place_dom_caret {
+                                runtime().dom_host().owner_document_handle(hit).and_then(
+                                    |document| runtime().document_selection_snapshot(document),
+                                )
+                            } else {
+                                None
+                            };
+                        perform_mouse_focus_default_action(scope, runtime_ptr, hit);
                         if button == 0 {
                             text_control_selection = TextControlMouseSelection::begin(
                                 scope,
                                 runtime_ptr,
-                                target,
+                                hit,
                                 position,
                                 click_count,
                                 moli_input::InputModifiers::from_bits(modifiers),
                             )?;
                         }
-                    }
-                    if dispatched.allows_default() {
-                        if event_name == "mousemove"
-                            && buttons & 1 != 0
-                            && let Some(selection) = &mut text_control_selection
-                            && !selection.extend(scope, runtime_ptr, position)?
-                        {
-                            text_control_selection = None;
+                        if place_dom_caret && text_control_selection.is_none() {
+                            deferred_caret =
+                                crate::context_bootstrap::place_mouse_caret_in_editing_host(
+                                    scope,
+                                    runtime_ptr,
+                                    hit,
+                                    surface_hit.hover_source(),
+                                    client_point,
+                                    selection_before_focus,
+                                )?;
                         }
-                        if event_name == "mouseup"
-                            && button == 0
-                            && let Some(selection) = text_control_selection.take()
+                    } else if event_name == "mouseup" && button == 0 {
+                        if let Some(selection) = text_control_selection.take() {
+                            selection.release(scope, runtime_ptr, position)?;
+                        } else if let Some(caret) = released_caret
+                            && runtime().mouse_press_handle() == Some(mouse_dispatch_handle)
                         {
-                            selection.release(scope, runtime_ptr, position);
+                            caret.release(scope, runtime_ptr, client_point)?;
                         }
+                    } else if event_name == "mousemove"
+                        && buttons & 1 != 0
+                        && let Some(selection) = &mut text_control_selection
+                        && !selection.extend(scope, runtime_ptr, position)?
+                    {
+                        text_control_selection = None;
                     }
                 }
             }
@@ -2213,6 +2252,10 @@ impl ScriptVm {
         self.suppress_compat_mouse_events = suppress_compat_mouse_events;
         if text_control_selection.is_some() || !mouse_down_allows_drag.get() {
             self.pending_drag_gesture = None;
+        } else if let Some(caret) = deferred_caret
+            && let Some(press) = &mut self.pending_drag_gesture
+        {
+            press.deferred_caret = Some(caret);
         }
         self.text_control_mouse_selection = text_control_selection;
         result.map(|mut outcome| {
