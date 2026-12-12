@@ -15,7 +15,7 @@ use curl::{
 };
 use moli_dns_resolver::{DnsCachePartition, DnsLookupResult, DnsResolverService, DnsTarget};
 
-use crate::NetworkAddressPolicy;
+use crate::{CurlTlsConfig, DnsOverHttps, HostResolveOverrides, NetworkAddressPolicy};
 
 /// Format the selected endpoint and its admitted addresses for CURLOPT_RESOLVE.
 pub(crate) fn curl_resolve_entry(host: &str, port: u16, addresses: &[IpAddr]) -> String {
@@ -59,15 +59,19 @@ fn curl_ipv6_host(host: &str) -> Cow<'_, str> {
 
 /// Curl-side policy for DNS ownership before a transfer enters the multi set.
 ///
-/// `endpoint == None` means no shared endpoint lookup is required. The configured
-/// curl handle may already have a fixed address, use an IP literal or proxy, or
-/// deliberately retain libcurl's resolver behavior. `Some` means the transfer
-/// must first wait in [`CurlDnsOwnerResidence`]. After that residence installs
-/// the exact address list with `CURLOPT_RESOLVE`, the shared lookup is consumed
-/// so a requeued transfer cannot resolve twice.
+/// Only shared resolution waits in [`CurlDnsOwnerResidence`]. Once its
+/// checked answer is installed, a requeued transfer cannot resolve twice.
 #[derive(Debug)]
-pub struct CurlDnsResolution {
-    endpoint: Option<Box<CurlDnsEndpointResolution>>,
+pub struct CurlDnsResolution(Resolution);
+
+#[derive(Debug)]
+enum Resolution {
+    Ready,
+    Shared(Box<CurlDnsEndpointResolution>),
+    Https {
+        resolver: DnsOverHttps,
+        bootstrap: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -87,7 +91,47 @@ impl CurlDnsResolution {
     /// preconfigure `CURLOPT_RESOLVE`, delegate the target to a proxy, or retain
     /// libcurl's resolver behavior.
     pub fn no_shared_resolution() -> Self {
-        Self { endpoint: None }
+        Self(Resolution::Ready)
+    }
+
+    pub(crate) fn over_https(resolver: &DnsOverHttps, overrides: &HostResolveOverrides) -> Self {
+        Self(Resolution::Https {
+            resolver: resolver.clone(),
+            bootstrap: resolver.bootstrap(overrides),
+        })
+    }
+
+    /// Configure only the selected endpoint and any explicit resolver bootstrap.
+    /// Loading unrelated overrides would change the entire multi's DNS cache.
+    pub fn configure<'a, H: Handler>(
+        &'a self,
+        easy: &mut Easy2<H>,
+        url: &url::Url,
+        tls: &CurlTlsConfig,
+        entries: impl IntoIterator<Item = &'a String>,
+    ) -> Result<()> {
+        let bootstrap = if let Resolution::Https {
+            resolver,
+            bootstrap,
+        } = &self.0
+        {
+            resolver.configure(easy, url, tls)?;
+            bootstrap.as_ref()
+        } else {
+            None
+        };
+        let mut entries = entries.into_iter().chain(bootstrap).peekable();
+        if entries.peek().is_some() {
+            let mut list = List::new();
+            for entry in entries {
+                list.append(entry).with_context(|| {
+                    anyhow!("failed to build curl host resolve entry `{entry}`")
+                })?;
+            }
+            easy.resolve(list)
+                .context("failed to configure curl host resolve overrides")?;
+        }
+        Ok(())
     }
 
     #[deprecated(
@@ -99,14 +143,12 @@ impl CurlDnsResolution {
 
     pub fn resolve_endpoint(target: DnsTarget, static_entries: Vec<String>) -> Self {
         let policy_target = format!("{}:{}", target.host(), target.port());
-        Self {
-            endpoint: Some(Box::new(CurlDnsEndpointResolution {
-                target,
-                static_entries,
-                address_policy: NetworkAddressPolicy::default(),
-                policy_target,
-            })),
-        }
+        Self(Resolution::Shared(Box::new(CurlDnsEndpointResolution {
+            target,
+            static_entries,
+            address_policy: NetworkAddressPolicy::default(),
+            policy_target,
+        })))
     }
 
     #[deprecated(note = "use `resolve_endpoint`; shared DNS may resolve a proxy endpoint")]
@@ -130,14 +172,17 @@ impl CurlDnsResolution {
         address_policy: NetworkAddressPolicy,
         policy_target: impl Into<String>,
     ) {
-        if let Some(resolution) = self.endpoint.as_mut() {
+        if let Resolution::Shared(resolution) = &mut self.0 {
             resolution.address_policy = address_policy;
             resolution.policy_target = policy_target.into();
         }
     }
 
     pub fn target(&self) -> Option<&DnsTarget> {
-        self.endpoint.as_ref().map(|resolution| &resolution.target)
+        match &self.0 {
+            Resolution::Shared(resolution) => Some(&resolution.target),
+            Resolution::Ready | Resolution::Https { .. } => None,
+        }
     }
 
     /// Installs a successful shared-resolver answer and consumes that policy.
@@ -146,7 +191,7 @@ impl CurlDnsResolution {
         easy: &mut Easy2<H>,
         addresses: &[IpAddr],
     ) -> Result<()> {
-        let Some(resolution) = self.endpoint.as_ref() else {
+        let Resolution::Shared(resolution) = &self.0 else {
             return Ok(());
         };
         resolution
@@ -174,7 +219,7 @@ impl CurlDnsResolution {
         // CURLOPT_RESOLVE entries without `+` are permanent for this easy
         // handle. Consuming the endpoint also prevents a requeued job from
         // issuing a second lookup before it enters curl.
-        self.endpoint = None;
+        self.0 = Resolution::Ready;
         Ok(())
     }
 }

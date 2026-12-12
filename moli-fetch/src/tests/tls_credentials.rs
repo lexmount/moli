@@ -31,6 +31,8 @@ use crate::{
 
 use super::support::unique_test_cache_dir;
 
+mod doh;
+
 struct TlsCredentials {
     dir: PathBuf,
     acceptor: TlsAcceptor,
@@ -49,8 +51,12 @@ impl TlsCredentials {
         let ca = ca_params.self_signed(&ca_key)?;
 
         let server_key = KeyPair::generate()?;
-        let mut server_params =
-            CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?;
+        let mut server_params = CertificateParams::new(vec![
+            "localhost".to_owned(),
+            "127.0.0.1".to_owned(),
+            "resolver.invalid".to_owned(),
+            "origin.invalid".to_owned(),
+        ])?;
         server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let server_cert = server_params.signed_by(&server_key, &ca, &ca_key)?;
 

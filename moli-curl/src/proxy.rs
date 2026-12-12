@@ -6,7 +6,8 @@ use moli_dns_resolver::DnsTarget;
 use url::{Host, Position, Url};
 
 use crate::{
-    CurlDnsResolution, HostResolveOverrides, NetworkAddressPolicy, dns_adapter::curl_resolve_entry,
+    CurlDnsResolution, DnsOverHttps, EchMode, HostResolveOverrides, NetworkAddressPolicy,
+    dns_adapter::curl_resolve_entry,
 };
 
 /// How an accepted proxy resolves the request target hostname.
@@ -253,6 +254,16 @@ impl ProxyRoute {
         host_resolve: &HostResolveOverrides,
         address_policy: NetworkAddressPolicy,
     ) -> Result<ConnectionResolution> {
+        self.resolve_connection_with_doh(request_url, host_resolve, address_policy, None)
+    }
+
+    pub fn resolve_connection_with_doh(
+        &self,
+        request_url: &Url,
+        host_resolve: &HostResolveOverrides,
+        address_policy: NetworkAddressPolicy,
+        doh: Option<&DnsOverHttps>,
+    ) -> Result<ConnectionResolution> {
         let request_host = request_url
             .host_str()
             .with_context(|| format!("request URL `{request_url}` is missing a host"))?;
@@ -309,14 +320,33 @@ impl ProxyRoute {
             }
         }
 
-        let mut dns_resolution = CurlDnsResolution::no_shared_resolution();
-        if addresses.is_none() && literal_ip.is_none() {
-            dns_resolution =
+        let ech = doh.map_or(EchMode::Disabled, |d| d.ech_for_url(request_url));
+        if ech == EchMode::Required && (literal_ip.is_some() || self.is_proxy()) {
+            bail!("--ech hard requires a direct TLS connection to a hostname");
+        }
+        // An address pin supplies A/AAAA but leaves HTTPS record discovery
+        // to the configured resolver when ECH is enabled.
+        let dns_resolution = if let Some(resolver) = doh
+            && !self.is_proxy()
+            && literal_ip.is_none()
+            && (addresses.is_none() || ech != EchMode::Disabled)
+        {
+            // Native DoH does not expose the complete answer for admission
+            // before connecting. Never silently bypass an address policy.
+            if address_policy.is_enforced() {
+                bail!("--doh-url cannot be used with --block-private-networks or --block-cidrs");
+            }
+            CurlDnsResolution::over_https(resolver, host_resolve)
+        } else if addresses.is_none() && literal_ip.is_none() {
+            let mut shared =
                 CurlDnsResolution::resolve_endpoint(DnsTarget::new(host, port), Vec::new());
             if !self.is_proxy() && address_policy.is_enforced() {
-                dns_resolution.set_network_address_policy(address_policy, request_url.as_str());
+                shared.set_network_address_policy(address_policy, request_url.as_str());
             }
-        }
+            shared
+        } else {
+            CurlDnsResolution::no_shared_resolution()
+        };
         Ok(ConnectionResolution {
             dns_resolution,
             resolve_entry: addresses.map(|addresses| curl_resolve_entry(host, port, addresses)),

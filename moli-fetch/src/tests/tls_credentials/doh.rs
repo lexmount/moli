@@ -1,0 +1,282 @@
+use std::sync::Arc;
+
+use anyhow::{Result, ensure};
+use moli_cookie_jar::new_shared_browser_cookie_store;
+use parking_lot::Mutex;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::{JoinHandle, JoinSet},
+};
+use tokio_rustls::TlsAcceptor;
+use url::Url;
+
+use super::{TlsCredentials, TlsServer, Transport};
+use crate::{DnsOverHttps, EchMode, FetchClient, FetchConfig, Request};
+
+struct Resolver {
+    port: u16,
+    queries: Arc<Mutex<Vec<(String, u16)>>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Resolver {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Resolver {
+    async fn spawn(credentials: &TlsCredentials) -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let acceptor = credentials.acceptor.clone();
+        let queries = Arc::new(Mutex::new(Vec::new()));
+        let observed = queries.clone();
+        let task = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let observed = observed.clone();
+                connections.spawn(async move { answer(acceptor, socket, &observed).await });
+            }
+        });
+        Ok(Self {
+            port,
+            queries,
+            task,
+        })
+    }
+
+    fn configure(&self, config: &mut FetchConfig, mode: Option<EchMode>) -> Result<()> {
+        let url = Url::parse(&format!("https://resolver.invalid:{}/dns-query", self.port))?;
+        config.set_http_host_resolve(vec![format!("resolver.invalid:{}:127.0.0.1", self.port)])?;
+        config.set_dns_over_https(Some(DnsOverHttps::new(url, mode)?));
+        Ok(())
+    }
+}
+
+// libcurl issues one RFC 8484 POST per question. Only ech.invalid has an
+// HTTPS record. Both names are deliberately unresolvable via system DNS.
+async fn answer(
+    acceptor: TlsAcceptor,
+    socket: TcpStream,
+    observed: &Mutex<Vec<(String, u16)>>,
+) -> Result<()> {
+    let mut stream = acceptor.accept(socket).await?;
+    ensure!(
+        stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await?);
+    }
+    let head = String::from_utf8(head)?.to_ascii_lowercase();
+    ensure!(head.starts_with("post /dns-query http/1.1\r\n"));
+    ensure!(head.contains("content-type: application/dns-message"));
+    let len = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap();
+    let mut packet = vec![0; len.parse()?];
+    stream.read_exact(&mut packet).await?;
+    let mut labels = Vec::new();
+    let mut cursor = 12;
+    while packet[cursor] != 0 {
+        let end = cursor + 1 + usize::from(packet[cursor]);
+        labels.push(std::str::from_utf8(&packet[cursor + 1..end])?);
+        cursor = end;
+    }
+    let name = labels.join(".");
+    let qtype = u16::from_be_bytes([packet[cursor + 1], packet[cursor + 2]]);
+    packet.truncate(cursor + 5);
+    packet[2..4].copy_from_slice(&[0x81, 0x80]);
+    packet[6..12].fill(0);
+    if qtype == 1 && matches!(name.as_str(), "origin.invalid" | "ech.invalid") {
+        packet[7] = 1;
+        packet.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1]);
+    } else if qtype == 65 && name.ends_with("._https.ech.invalid") {
+        packet[7] = 1;
+        // HTTPS 1 . ech=... with a single X25519/HKDF-SHA256/AES-128-GCM
+        // config. We inspect the public ClientHello without decrypting it.
+        packet.extend_from_slice(&[0xc0, 12, 0, 65, 0, 1, 0, 0, 0, 30, 0, 70]);
+        packet.extend_from_slice(&[0, 1, 0, 0, 5, 0, 63, 0, 61, 0xfe, 0x0d, 0, 57]);
+        packet.extend_from_slice(&[1, 0, 32, 0, 32]);
+        packet.extend_from_slice(&[0x42; 32]);
+        packet.extend_from_slice(&[0, 4, 0, 1, 0, 1, 0, 10]);
+        packet.extend_from_slice(b"outer.test");
+        packet.extend_from_slice(&[0, 0]);
+    }
+    observed.lock().push((name, qtype));
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        packet.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&packet).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doh_https_record_changes_the_outer_name_for_https_and_wss() -> Result<()> {
+    use moli_curl::{
+        ProxyRoute,
+        websocket::{CurlWebSocketEvent, CurlWebSocketRequest},
+    };
+    use tokio::time::{Duration, timeout};
+    use tokio_rustls::{LazyConfigAcceptor, rustls::server::Acceptor};
+
+    let credentials = TlsCredentials::new()?;
+    let resolver = Resolver::spawn(&credentials).await?;
+    let mut config = credentials.fetch_config();
+    resolver.configure(&mut config, Some(EchMode::Required))?;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    for scheme in ["https", "wss"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let url = format!("{scheme}://ech.invalid:{port}/");
+        let capture = async {
+            let (socket, _) = listener.accept().await?;
+            let hello = LazyConfigAcceptor::new(Acceptor::default(), socket)
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!("{scheme}: {error}, questions {:?}", resolver.queries.lock())
+                })?;
+            assert_eq!(hello.client_hello().server_name(), Some("outer.test"));
+            // End the handshake here. The client must report a failed transfer.
+            Ok::<_, anyhow::Error>(())
+        };
+        let connect = async {
+            if scheme == "https" {
+                let error = client.fetch(Request::get(&url)?).await.unwrap_err();
+                assert!(
+                    error
+                        .downcast_ref::<curl::Error>()
+                        .is_some_and(curl::Error::is_ssl_connect_error),
+                    "{error:#}"
+                );
+            } else {
+                let mut request = CurlWebSocketRequest::new(url);
+                request.tls = config.tls_config().clone();
+                let mut connection = client.handle().websocket_connector().connect_on_route(
+                    request,
+                    &ProxyRoute::Direct,
+                    &[],
+                )?;
+                assert!(matches!(
+                    connection.recv().await,
+                    Some(CurlWebSocketEvent::Handshake { result: Err(_), .. })
+                ));
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(8), async {
+            let (received, connected) = tokio::join!(capture, connect);
+            connected.and(received)
+        })
+        .await??;
+        let name = format!("_{port}._https.ech.invalid");
+        assert!(resolver.queries.lock().contains(&(name, 65)));
+    }
+    assert!(client.shutdown().is_clean());
+    Ok(())
+}
+
+#[tokio::test]
+async fn doh_bootstraps_only_the_resolver_and_connects_to_the_named_origin() -> Result<()> {
+    let credentials = TlsCredentials::new()?;
+    let resolver = Resolver::spawn(&credentials).await?;
+    let server = TlsServer::spawn(&credentials).await?;
+    let mut url = server.url.clone();
+    url.set_host(Some("origin.invalid"))?;
+    let mut config = credentials.fetch_config();
+    resolver.configure(&mut config, None)?;
+    for transport in Transport::ALL {
+        let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+        transport
+            .fetch(&client, Request::get(url.as_str())?)
+            .await?;
+        assert!(client.shutdown().is_clean());
+    }
+    assert_eq!(server.requests.lock().len(), Transport::ALL.len());
+    assert!(
+        resolver
+            .queries
+            .lock()
+            .contains(&("origin.invalid".to_owned(), 1))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn doh_requires_trusted_resolver_tls_even_for_an_http_origin() -> Result<()> {
+    use crate::tests::support::{ScriptedHttpServer, ScriptedResponse};
+
+    let credentials = TlsCredentials::new()?;
+    let resolver = Resolver::spawn(&credentials).await?;
+    let server = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("ok")]);
+    let mut url = Url::parse(&server.url())?;
+    url.set_host(Some("origin.invalid"))?;
+    let mut config = FetchConfig::default();
+    config.set_http_proxy(Some(String::new()));
+    config.set_request_timeout_ms(5_000);
+    config.set_tls_verify_host(false);
+    resolver.configure(&mut config, None)?;
+
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let error = client.fetch(Request::get(url.as_str())?).await.unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<curl::Error>()
+            .is_some_and(curl::Error::is_couldnt_resolve_host),
+        "{error:#}"
+    );
+    assert!(client.shutdown().is_clean());
+    assert!(resolver.queries.lock().is_empty());
+    assert_eq!(server.hits(), 0);
+
+    config.set_tls_credentials(Some(credentials.dir.join("ca.pem")), None, None, None);
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    Transport::Raw
+        .fetch(&client, Request::get(url.as_str())?)
+        .await?;
+    assert!(client.shutdown().is_clean());
+    assert_eq!(server.hits(), 1);
+    server.shutdown();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hard_ech_queries_the_https_record_and_fails_without_a_config() -> Result<()> {
+    let credentials = TlsCredentials::new()?;
+    let resolver = Resolver::spawn(&credentials).await?;
+    let server = TlsServer::spawn(&credentials).await?;
+    let mut url = server.url.clone();
+    url.set_host(Some("origin.invalid"))?;
+    let mut config = credentials.fetch_config();
+    resolver.configure(&mut config, Some(EchMode::Required))?;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let error = Transport::Buffered
+        .fetch(&client, Request::get(url.as_str())?)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<curl::Error>()
+            .is_some_and(curl::Error::is_ssl_connect_error),
+        "{error:#}"
+    );
+    assert!(client.shutdown().is_clean());
+    assert!(server.requests.lock().is_empty());
+    let name = format!("_{}._https.origin.invalid", url.port().unwrap());
+    assert!(resolver.queries.lock().contains(&(name, 65)));
+    Ok(())
+}

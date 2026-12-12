@@ -315,6 +315,7 @@ impl FetchRuntimeOwner {
         let websocket_connector = curl_runtime
             .websocket_connector()
             .with_network_address_policy(config.network_address_policy())
+            .with_dns_over_https(config.dns_over_https().cloned())
             .with_host_resolve_config(config.host_resolve_config().clone());
         let handle = FetchRuntimeHandle {
             inner: Arc::new(FetchRuntimeInner {

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use curl::easy::{Easy2, Handler, HttpVersion, InfoType, List, WsOptions};
 
 use super::CurlWebSocketRequest;
@@ -91,16 +91,9 @@ pub(super) fn configure(request: &CurlWebSocketRequest) -> Result<Easy2<Handshak
     easy.noproxy("")?;
     easy.http_proxy_tunnel(request.proxy.as_deref().is_some_and(proxy_uses_http_tunnel))?;
     easy.separate_proxy_headers(true)?;
-    if !request.resolve_entries.is_empty() {
-        let mut resolve = List::new();
-        for entry in &request.resolve_entries {
-            resolve
-                .append(entry)
-                .with_context(|| anyhow!("failed to build curl host resolve entry `{entry}`"))?;
-        }
-        easy.resolve(resolve)
-            .context("failed to configure curl host resolve overrides")?;
-    }
+    request
+        .dns_resolution
+        .configure(&mut easy, &url, &request.tls, &request.resolve_entries)?;
     easy.http_headers(headers(&request.headers)?)
         .context("failed to attach WebSocket request headers")?;
     let proxy_headers = headers(&moli_header_field::HeaderFields::from_utf8(

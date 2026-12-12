@@ -10,7 +10,7 @@
 | `websocket/registry.rs`, `websocket/session.rs` | Resident native connections, handshake and frame I/O |
 | `websocket/readiness.rs` | I/O admission, extra socket interests and applying the shared poll's readiness results |
 | `websocket/standalone.rs` | Convenience owner using the same runtime for standalone callers |
-| `dns_adapter.rs`, `tls.rs` | Shared DNS and TLS configuration |
+| `dns_adapter.rs`, `doh.rs`, `tls.rs` | Shared DNS and TLS configuration |
 
 The owner dispatches to concrete HTTP and WebSocket registries. HTTP completion
 removes a transfer; WebSocket handshake completion keeps its handle resident.
@@ -28,6 +28,35 @@ UTF-8 checks, command admission and the close handshake live in `moli-websocket`
 The native owner keeps reads and writes independent and parks I/O after AGAIN
 until the corresponding socket is signalled. It shares one spare receive Vec;
 successful reads transfer that Vec to the event consumer.
+
+## Direct DNS over HTTPS
+
+The default route uses Moli's shared resolver. With `--doh-url`, libcurl
+resolves names for direct HTTP(S) and WebSocket requests over HTTPS. For
+example, a resolver on the local machine can be configured like this.
+
+```sh
+moli fetch --doh-url https://resolver.example/dns-query \
+  --http-host-resolve resolver.example:443:127.0.0.1 \
+  --ech hard https://www.example.org/
+```
+
+The resolver's hostname uses system DNS unless pinned. Its certificate is
+verified even when verification of the origin is disabled. A custom
+`--ca-cert` bundle also applies to the resolver. A pinned origin keeps its
+address. libcurl can still query its HTTPS record for TLS Encrypted Client
+Hello (ECH).
+
+On Unix, `--doh-url` defaults to `--ech true`, which allows a regular TLS
+handshake when no usable ECH configuration is available. Use `--ech hard`
+to require ECH on TLS connections or `--ech false` for DoH alone. Windows
+uses Schannel and supports DoH alone. The ECH setting does not upgrade
+plaintext HTTP or WebSocket URLs to TLS.
+
+Proxy routes keep proxy-side target resolution. Hard mode rejects proxied
+TLS connections and IP-literal TLS targets. The CLI rejects combining DoH
+with `--block-private-networks` or `--block-cidrs` because native DoH does
+not expose the full DNS answer for address checks before connecting.
 
 ## TLS trust
 

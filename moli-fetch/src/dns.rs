@@ -28,10 +28,11 @@ fn connection_resolution(
     url: &Url,
     proxy_route: &HttpProxyRoute,
 ) -> Result<ConnectionResolution> {
-    proxy_route.resolve_connection(
+    proxy_route.resolve_connection_with_doh(
         url,
         config.host_resolve_config().overrides(),
         config.network_address_policy(),
+        config.dns_over_https(),
     )
 }
 
@@ -146,6 +147,68 @@ mod tests {
             ),
             direct_target("example.test", 8443)
         );
+    }
+
+    #[test]
+    fn doh_preserves_proxy_dns_static_addresses_and_address_admission() -> Result<()> {
+        let mut config = FetchConfig::default();
+        config.set_dns_over_https(Some(crate::DnsOverHttps::new(
+            Url::parse("https://resolver.test/dns-query")?,
+            None,
+        )?));
+        let direct = HttpProxyRoute::Direct;
+        let url = "https://origin.test/path";
+        assert_eq!(
+            admission(&config, url, &direct),
+            FetchCurlDnsAdmission::NoSharedResolution
+        );
+        let proxy = proxy_route("http://proxy.test:8080");
+        assert_eq!(
+            admission(&config, url, &proxy),
+            proxy_endpoint("proxy.test", 8080)
+        );
+        config.set_network_blocking(true, Vec::new());
+        assert!(admission_result(&config, url, &direct).is_err());
+        assert!(admission_result(&config, "https://127.0.0.1/", &direct).is_err());
+        config.set_http_host_resolve(vec!["origin.test:443:127.0.0.1".into()])?;
+        assert!(
+            admission_result(&config, url, &direct)
+                .unwrap_err()
+                .to_string()
+                .contains("blocked private")
+        );
+        config.set_network_blocking(false, Vec::new());
+        let pinned = connection_resolution(&config, &Url::parse(url)?, &direct)?;
+        assert_eq!(
+            pinned.resolve_entry.as_deref(),
+            Some("origin.test:443:127.0.0.1")
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_ech_must_not_silently_use_a_proxy_or_ip_literal() -> Result<()> {
+        let mut config = FetchConfig::default();
+        config.set_dns_over_https(Some(crate::DnsOverHttps::new(
+            Url::parse("https://resolver.test/dns-query")?,
+            Some(crate::EchMode::Required),
+        )?));
+        for (url, route) in [
+            (
+                "https://origin.test/",
+                proxy_route("http://proxy.test:8080"),
+            ),
+            ("https://127.0.0.1/", HttpProxyRoute::Direct),
+        ] {
+            assert!(
+                admission_result(&config, url, &route)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("--ech hard")
+            );
+        }
+        Ok(())
     }
 
     #[test]

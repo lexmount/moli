@@ -6,7 +6,7 @@ use std::{
 
 use cidr::AnyIpCidr;
 use moli_browser_profile::{BrowserIdentityProfile, DEFAULT_ACCEPT_LANGUAGE};
-use moli_curl::{CurlTlsConfig, HostResolveConfig, NetworkAddressPolicy};
+use moli_curl::{CurlTlsConfig, DnsOverHttps, HostResolveConfig, NetworkAddressPolicy};
 use moli_http_cache::HttpCacheStore;
 use moli_url_policy::LocalFilePolicy;
 
@@ -46,6 +46,7 @@ pub struct FetchConfig {
     temporary_http_cache: bool,
     http_cache_max_bytes: Option<u64>,
     host_resolve: HostResolveConfig,
+    dns_over_https: Option<DnsOverHttps>,
     proxy_bearer_token: Option<String>,
     http_max_concurrent: Option<NonZeroU32>,
     // Scheduler cap for simultaneously active transfers to one origin. This is
@@ -377,6 +378,14 @@ impl FetchConfig {
         Ok(())
     }
 
+    pub fn set_dns_over_https(&mut self, resolver: Option<DnsOverHttps>) {
+        self.dns_over_https = resolver;
+    }
+
+    pub fn dns_over_https(&self) -> Option<&DnsOverHttps> {
+        self.dns_over_https.as_ref()
+    }
+
     pub fn set_http_cache_dir(&mut self, http_cache_dir: Option<String>) {
         self.temporary_http_cache = false;
         if self.http_cache_dir() != http_cache_dir.as_deref() {
@@ -544,6 +553,7 @@ impl Default for FetchConfig {
             temporary_http_cache: false,
             http_cache_max_bytes: Some(100 * 1024 * 1024),
             host_resolve: HostResolveConfig::default(),
+            dns_over_https: None,
             proxy_bearer_token: None,
             http_max_concurrent: None,
             http_max_host_open: None,
