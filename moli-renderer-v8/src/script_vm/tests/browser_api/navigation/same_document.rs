@@ -44,6 +44,120 @@ fn history_api_url_updates_preserve_scroll_and_focus() {
     }
 }
 
+#[tokio::test]
+async fn history_back_aborts_an_uncommitted_push_state() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://example.com/base", &loader);
+    let pending = vm
+        .eval(
+            r##"
+const initial = navigation.currentEntry;
+history.pushState('first', '', '#a');
+let signal, release;
+navigation.addEventListener('navigate', e => {
+  signal = e.signal;
+  e.intercept({precommitHandler: () => new Promise(resolve => release = resolve)});
+}, {once: true});
+history.pushState('pending', '', '#b');
+const before = [location.hash, history.state, history.length, signal.aborted];
+navigation.back();
+JSON.stringify(before)
+"##,
+        )
+        .unwrap();
+    assert_eq!(pending, r##"["#a","first",2,false]"##);
+    assert!(
+        vm.run_one_history_traversal_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    vm.eval("release()").unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([signal.reason.name, navigation.currentEntry === initial, location.hash, history.length, navigation.canGoForward])").unwrap(),
+        r#"["AbortError",true,"",2,true]"#
+    );
+}
+
+#[test]
+fn history_precommit_preserves_classic_state_and_waits_for_fulfillment() {
+    for (method, count) in [("pushState", 2), ("replaceState", 1)] {
+        let mut vm = new_storage_test_vm("https://example.com/base");
+        vm.eval(&format!("globalThis.method = '{method}'")).unwrap();
+        let pending = vm
+            .eval(
+                r##"
+const events = [];
+const data = {value: 'original'};
+data.self = data;
+let release;
+navigation.oncurrententrychange = () => events.push('commit');
+navigation.addEventListener('navigate', e => {
+  e.intercept({
+    precommitHandler: () => new Promise(resolve => release = resolve),
+    handler: () => events.push('handler')
+  });
+}, {once: true});
+history[method](data, '', '#next');
+data.value = 'changed';
+JSON.stringify([location.hash, history.state, history.length, events])
+"##,
+            )
+            .unwrap();
+        assert_eq!(pending, r#"["",null,1,[]]"#, "{method}");
+        vm.eval("release()").unwrap();
+        assert_eq!(
+            vm.eval(
+                r#"JSON.stringify([location.hash, history.state.value,
+                history.state.self === history.state, history.length, events,
+                navigation.currentEntry.getState() === undefined])"#
+            )
+            .unwrap(),
+            format!(r##"["#next","original",true,{count},["commit","handler"],true]"##),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn rejected_or_superseded_history_precommit_never_replaces_the_current_entry() {
+    let mut vm = new_storage_test_vm("https://example.com/base");
+    vm.eval(
+        r##"
+const initial = navigation.currentEntry;
+const errors = [];
+let release;
+navigation.onnavigateerror = e => errors.push(e.error.name);
+navigation.addEventListener('navigate', e => {
+  e.intercept({precommitHandler: () => Promise.reject(new Error('no'))});
+}, {once: true});
+history.replaceState(1, '', '#reject');
+"##,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([navigation.currentEntry === initial, history.state, errors])")
+            .unwrap(),
+        r#"[true,null,["Error"]]"#
+    );
+    vm.eval(
+        r##"
+navigation.addEventListener('navigate', e => {
+  e.intercept({precommitHandler: () => new Promise(resolve => release = resolve)});
+}, {once: true});
+history.replaceState(2, '', '#late');
+history.pushState(3, '', '#winner');
+release();
+"##,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([location.hash, history.state, history.length, errors])")
+            .unwrap(),
+        r##"["#winner",3,2,["Error","AbortError"]]"##
+    );
+}
+
 #[test]
 fn same_document_navigation_dispatches_navigatesuccess() {
     let mut vm = new_storage_test_vm("https://example.com/base");

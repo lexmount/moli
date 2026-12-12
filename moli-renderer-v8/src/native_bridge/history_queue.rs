@@ -20,6 +20,12 @@ const NAVIGATION_LIFECYCLE_TRACE_LIMIT: usize = 128;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct NavigationAttemptId(u64);
 
+pub(super) struct ActiveNavigationAttempt {
+    kind: &'static str,
+    // Preserve the original storage serialization until commit or cancellation.
+    classic_history_state: Option<moli_history::SerializedScriptValue>,
+}
+
 impl NavigationAttemptId {
     pub(crate) fn from_raw(raw: u64) -> Option<Self> {
         (raw != 0).then_some(Self(raw))
@@ -353,11 +359,25 @@ impl PageScriptHost {
         &mut self,
         kind: &'static str,
     ) -> NavigationAttemptId {
+        self.begin_navigation_attempt_with_state(kind, None)
+    }
+
+    pub(crate) fn begin_navigation_attempt_with_state(
+        &mut self,
+        kind: &'static str,
+        classic_history_state: Option<moli_history::SerializedScriptValue>,
+    ) -> NavigationAttemptId {
         let raw = self.next_navigation_attempt_id.max(1);
         self.next_navigation_attempt_id = raw
             .checked_add(1)
             .expect("history navigation-attempt id space exhausted");
-        self.active_navigation_attempts.insert(raw, kind);
+        self.active_navigation_attempts.insert(
+            raw,
+            ActiveNavigationAttempt {
+                kind,
+                classic_history_state,
+            },
+        );
         let attempt_id = NavigationAttemptId(raw);
         self.trace_navigation_lifecycle_attempt(attempt_id, kind, "begin");
         attempt_id
@@ -374,19 +394,18 @@ impl PageScriptHost {
     pub(crate) fn complete_navigation_lifecycle_attempt(
         &mut self,
         attempt_id: NavigationAttemptId,
-    ) {
-        let kind = self
-            .active_navigation_attempts
-            .remove(&attempt_id.raw())
-            .unwrap_or("unknown");
+    ) -> Option<moli_history::SerializedScriptValue> {
+        let attempt = self.active_navigation_attempts.remove(&attempt_id.raw());
+        let kind = attempt.as_ref().map_or("unknown", |attempt| attempt.kind);
         self.trace_navigation_lifecycle_attempt(attempt_id, kind, "complete");
+        attempt.and_then(|attempt| attempt.classic_history_state)
     }
 
     pub(crate) fn cancel_navigation_lifecycle_attempt(&mut self, attempt_id: NavigationAttemptId) {
         let kind = self
             .active_navigation_attempts
             .remove(&attempt_id.raw())
-            .unwrap_or("unknown");
+            .map_or("unknown", |attempt| attempt.kind);
         self.trace_navigation_lifecycle_attempt(attempt_id, kind, "cancel");
     }
 
