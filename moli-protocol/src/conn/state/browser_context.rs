@@ -115,8 +115,6 @@ pub(crate) struct BrowserContextStoragePartitionHandles {
     web_storage_store: SharedWebStorageStore,
     indexed_db_manager: SharedIndexedDbManager,
     storage_bucket_store: SharedStorageBucketStore,
-    #[cfg(test)]
-    after_indexed_db_usage: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     // Keep an owned partition alive for as long as a context uses these stores.
     owner: std::sync::Arc<StoragePartitionState>,
 }
@@ -215,7 +213,7 @@ impl BrowserContextStoragePartitionIdentity {
 }
 
 impl BrowserContextStoragePartitionHandles {
-    pub(crate) fn storage_usage_for_origin(
+    pub(crate) async fn storage_usage_for_origin(
         &self,
         serialized_origin: &str,
     ) -> Result<BrowserContextOriginStorageUsage, String> {
@@ -224,35 +222,35 @@ impl BrowserContextStoragePartitionHandles {
         let storage_key = moli_storage_key::MoliStorageKey::first_party_from_url(&url, None)
             .serialized_storage_key();
         // Web Storage has its own per-area limit and is not a QuotaManager client.
-        let mut indexed_db_usage = moli_core::storage::indexed_db_origin_usage_bytes(
-            &self.indexed_db_manager,
-            &storage_key,
-        )?;
-        #[cfg(test)]
-        if let Some(after_read) = &self.after_indexed_db_usage {
-            after_read();
-        }
+        let indexed_db = self.indexed_db_manager.lock().sqlite_service();
+        let mut indexed_db_usage = indexed_db
+            .owner_usage_bytes_async(storage_key.as_bytes())
+            .await
+            .map_err(|error| error.to_string())?;
         let store = &self.storage_bucket_store;
         let (bucket_identities, cache_storage_usage) = store
-            .usage_for_origin(&storage_key)
+            .usage_for_origin_async(&storage_key)
+            .await
             .map_err(|error| error.to_string())?;
         let storage_service = store.storage_service();
-        // OPFS can use the implicit default bucket before any CacheStorage or
-        // named-bucket metadata exists. Do not make its usage depend on that registry.
-        let locator = moli_core::storage::StorageBucketLocator::default_bucket(storage_key);
+        // The default bucket may have OPFS or IndexedDB data before its
+        // first catalog entry. Include it exactly once.
+        let default = moli_core::storage::StorageBucketLocator::default_bucket(storage_key);
         let mut file_system_usage = storage_service
-            .opfs_usage(&locator)
+            .opfs_usage_async(&default)
+            .await
             .map_err(|error| format!("FailedToReadStorageBucketOpfsUsage: {error}"))?;
         for identity in bucket_identities {
-            let bucket_indexed_db_usage = moli_core::storage::indexed_db_origin_usage_bytes(
-                &self.indexed_db_manager,
-                &identity.indexed_db_storage_key(),
-            )?;
-            let opfs_usage = storage_service
-                .opfs_usage(&identity.locator())
+            let committed = indexed_db
+                .owner_usage_bytes_async(identity.indexed_db_storage_key().as_bytes())
+                .await
+                .map_err(|error| error.to_string())?;
+            let files = storage_service
+                .opfs_usage_async(&identity.locator())
+                .await
                 .map_err(|error| format!("FailedToReadStorageBucketOpfsUsage: {error}"))?;
-            indexed_db_usage = indexed_db_usage.saturating_add(bucket_indexed_db_usage);
-            file_system_usage = file_system_usage.saturating_add(opfs_usage);
+            indexed_db_usage = indexed_db_usage.saturating_add(committed);
+            file_system_usage = file_system_usage.saturating_add(files);
         }
         Ok(BrowserContextOriginStorageUsage {
             indexed_db_usage,
@@ -291,8 +289,6 @@ impl BrowserContextStoragePartitionHandles {
             web_storage_store: shared.web_storage_store(),
             indexed_db_manager: shared.indexed_db_manager(),
             storage_bucket_store: shared.storage_bucket_store(),
-            #[cfg(test)]
-            after_indexed_db_usage: None,
             owner: storage_partition.clone(),
         }
     }
@@ -1453,14 +1449,6 @@ impl BrowserContext {
     #[cfg(test)]
     pub(crate) fn storage_bucket_store_for_test(&self) -> &SharedStorageBucketStore {
         self.storage_partition.storage_bucket_store()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn after_indexed_db_usage_for_test(
-        &mut self,
-        hook: impl Fn() + Send + Sync + 'static,
-    ) {
-        self.storage_partition.handles.after_indexed_db_usage = Some(std::sync::Arc::new(hook));
     }
 
     #[cfg(test)]

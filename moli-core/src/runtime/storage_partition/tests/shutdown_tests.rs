@@ -219,16 +219,22 @@ fn partition_shutdown_finishes_accepted_bucket_cleanup_before_closing_sql() {
         .unwrap();
     let (sender, receiver) = mpsc::channel();
     let cleanup_store = store.clone();
+    let closing_service = service.clone();
     moli_storage_service::prepare_sql_bucket_deletion(&store, &identity)
         .unwrap()
         .unwrap()
         .dispatch(move |result| {
-            let pending = cleanup_store.lock().pending_deletions();
-            let _ = sender.send((result, pending));
+            let _ = sender.send(result);
         })
         .unwrap();
     let (done, finished) = mpsc::channel();
     let owner = thread::spawn(move || {
+        partition
+            .shutdown_with_indexed_db_check(|| {
+                assert!(cleanup_store.lock().pending_deletions().is_empty());
+                assert!(!closing_service.is_closed());
+            })
+            .unwrap();
         drop(partition);
         let _ = done.send(());
     });
@@ -238,12 +244,11 @@ fn partition_shutdown_finishes_accepted_bucket_cleanup_before_closing_sql() {
         Err(mpsc::TryRecvError::Empty)
     ));
     drop(quota);
-    let (result, pending) = receive(&receiver);
+    let result = receive(&receiver);
     assert!(
         result.result.is_ok(),
         "accepted cleanup must run while SQL is still available"
     );
-    assert!(pending.is_empty());
     receive(&finished);
     owner.join().unwrap();
     assert!(store.usage_for_origin("shutdown-owner").is_err());

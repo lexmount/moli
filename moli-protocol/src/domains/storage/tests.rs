@@ -4021,15 +4021,15 @@ async fn storage_get_usage_and_quota_keeps_admitted_quota_during_concurrent_over
         &first_party_storage_key_for_origin(origin),
     );
 
-    // Pause between backend reads. An inline read would also block the
-    // connection's timer, so the worker needs its own timeout.
-    let (pause_tx, mut pause_rx) = tokio::sync::mpsc::unbounded_channel();
-    context.after_indexed_db_usage_for_test(move || {
-        let (release, resume) = std::sync::mpsc::channel();
-        pause_tx.send(release).unwrap();
-        resume
-            .recv_timeout(TIMEOUT)
-            .expect("connection stalled during usage read");
+    // Hold the real catalog turn. The first poll can sample the seeded
+    // IndexedDB owner but must yield at the Bucket database. A separate
+    // deadline releases the turn even if the protocol task blocks.
+    let catalog = context.storage_bucket_store_for_test().lock();
+    let (release, resume) = std::sync::mpsc::channel::<()>();
+    let held = std::thread::spawn(move || {
+        let signal = resume.recv_timeout(TIMEOUT);
+        drop(catalog);
+        signal.expect("connection stalled during usage read");
     });
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(context));
     let raw = json!({
@@ -4044,10 +4044,7 @@ async fn storage_get_usage_and_quota_keeps_admitted_quota_during_concurrent_over
     // Poll both commands on the same task so a synchronous read cannot pass.
     let completed = tokio::time::timeout(TIMEOUT, async {
         let mut usage = Box::pin(pending.wait());
-        let release = tokio::select! {
-            _ = &mut usage => panic!("usage completed before the scan paused"),
-            release = pause_rx.recv() => release.expect("usage scan should start"),
-        };
+        assert!(futures_util::poll!(&mut usage).is_pending());
         ctx.process_async(json!({
             "id": 12_922, "sessionId": session, "method": "Storage.overrideQuotaForOrigin",
             "params": {"origin": origin}
@@ -4067,6 +4064,7 @@ async fn storage_get_usage_and_quota_keeps_admitted_quota_during_concurrent_over
     })
     .await
     .expect("usage and override should both complete");
+    held.join().unwrap();
 
     let (messages, _) = ctx.with_fixture(|conn| {
         conn.complete_command_dispatch_with_context(completed, &mut Default::default())
@@ -4109,4 +4107,45 @@ async fn storage_get_usage_and_quota_releases_connection_and_surfaces_read_failu
     assert_eq!(messages[0]["id"], 12919);
     assert_eq!(messages[0]["error"]["code"], -32000);
     assert!(messages[0].get("result").is_none());
+}
+
+#[test]
+fn usage_query_does_not_need_a_protocol_blocking_thread() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut ctx = TestContext::new();
+        let context = BrowserContext::new_with_page_for_test("BID-usage-pool", "TID-usage-pool");
+        ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(context));
+        let raw = json!({
+            "id": 12_923, "method": "Storage.getUsageAndQuota",
+            "params": {"origin":"https://usage.example"}
+        })
+        .to_string();
+        let pending = ctx.with_fixture(|conn| conn.start_command_dispatch(&raw));
+        assert!(matches!(&pending, CdpCommandTaskStep::Pending(_)));
+
+        // Occupy the host's only blocking thread before the cold query runs.
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let blocked = tokio::task::spawn_blocking(move || {
+            let _ = entered.send(());
+            let _ = gate.recv();
+        });
+        waiting.await.unwrap();
+        let query = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ctx.complete_command_task_step_for_test(pending),
+        )
+        .await;
+        drop(release);
+        blocked.await.unwrap();
+        let (messages, _) = query.expect("usage must progress on the partition executors");
+        assert_eq!(messages[0]["id"], 12_923);
+        assert_eq!(messages[0]["result"]["usage"].as_f64(), Some(0.0));
+    });
 }

@@ -77,10 +77,6 @@ impl fmt::Debug for StorageIoQueue {
 }
 
 impl StorageIoQueue {
-    pub(crate) fn ensure_started(&self) -> Result<(), StorageServiceDispatchError> {
-        self.sender().map(|_| ())
-    }
-
     pub(crate) fn is_worker_thread(&self) -> bool {
         self.state.lock().worker == Some(thread::current().id())
     }
@@ -109,6 +105,7 @@ impl StorageIoQueue {
             .map_err(|_| StorageServiceDispatchError::QueueClosed)
     }
 
+    #[cfg(test)]
     pub(crate) fn dispatch<T, Operation, Completion>(
         &self,
         operation: Operation,
@@ -120,19 +117,6 @@ impl StorageIoQueue {
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
         self.dispatch_prepared(|| operation, completion)
-    }
-
-    /// Settle deferred work through completion even if enqueueing fails.
-    pub(crate) fn dispatch_or_complete<T, Operation, Completion>(
-        &self,
-        operation: Operation,
-        completion: Completion,
-    ) where
-        T: Send + 'static,
-        Operation: FnOnce() -> T + Send + 'static,
-        Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
-    {
-        self.dispatch_prepared_or_complete(|| operation, completion);
     }
 
     pub(super) fn dispatch_prepared_or_complete<T, Operation, Completion>(
