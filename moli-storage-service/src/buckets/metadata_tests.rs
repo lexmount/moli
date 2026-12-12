@@ -71,9 +71,25 @@ fn bucket_operations_retry_failed_open_and_never_reopen_after_close() -> Result<
     fs::create_dir_all(&path)?;
     assert!(owner.usage_snapshot().is_err());
     fs::remove_dir(&path)?;
+    // A CacheStorage request must be able to retry the same failed open.
+    let cache = CacheStorageClient::new(store.clone());
+    let keys = || {
+        let (send, receive) = std::sync::mpsc::channel();
+        cache
+            .dispatch(
+                CacheStorageOperation::CacheNames(CacheStorageBucket::default_for("owner".into())),
+                move |result| send.send(result).unwrap(),
+            )
+            .unwrap();
+        receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    assert!(matches!(keys(), Ok(CacheStorageResult::CacheNames(names)) if names.is_empty()));
     assert_eq!(owner.usage_snapshot()?.total(), 0);
     assert!(path.is_file());
     store.close()?;
+    assert!(keys().is_err());
     assert!(owner.usage_snapshot().is_err());
     assert!(store.clear_origin("owner").is_err());
     Ok(())
@@ -82,8 +98,19 @@ fn bucket_operations_retry_failed_open_and_never_reopen_after_close() -> Result<
 #[test]
 fn active_bucket_access_and_job_preparation_do_not_wait_for_sql() -> Result<()> {
     let store = new_test_storage_bucket_store(None);
-    let mut registry = store.registry()?;
-    let identity = registry.open_bucket("owner", "active")?;
+    let identity = store.execute(|registry| registry.open_bucket("owner", "active"))?;
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    store.database.submit(
+        None,
+        move |_| {
+            entered.send(()).unwrap();
+            resume.recv()?;
+            Ok(())
+        },
+        |result| result.unwrap(),
+    )?;
+    waiting.recv_timeout(std::time::Duration::from_secs(10))?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         let store = &store;
@@ -96,9 +123,93 @@ fn active_bucket_access_and_job_preparation_do_not_wait_for_sql() -> Result<()> 
             send.send(()).unwrap();
         });
         let result = receive.recv_timeout(std::time::Duration::from_secs(10));
-        drop(registry);
-        result.expect("metadata reads and admission must not acquire the database lock");
+        release.send(()).unwrap();
+        result.expect("metadata reads and admission must not wait for the SQL queue");
     });
+    Ok(())
+}
+
+#[test]
+fn cache_sql_uses_the_database_fifo_without_occupying_maintenance() -> Result<()> {
+    use std::{sync::mpsc, time::Duration};
+    let store = new_test_storage_bucket_store(None);
+    let client = CacheStorageClient::new(store.clone());
+    let service = store.storage_service();
+    let bucket = CacheStorageBucket::default_for("owner".into());
+    let (send, received) = mpsc::channel();
+    let sql = store.lock();
+    client.dispatch(
+        CacheStorageOperation::Open(bucket.clone(), "assets".into()),
+        move |r| {
+            send.send(r).unwrap();
+        },
+    )?;
+    let (list, names) = mpsc::channel();
+    client.dispatch(CacheStorageOperation::CacheNames(bucket), move |r| {
+        list.send(r).unwrap();
+    })?;
+    let (sent, done) = mpsc::channel();
+    service
+        .maintenance_queue
+        .dispatch(|| (), move |r| sent.send(r).unwrap())?;
+    done.recv_timeout(Duration::from_secs(5))??;
+    assert!(matches!(
+        received.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    let (drained, barrier) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        drained.send(service.drain_maintenance()).unwrap();
+    });
+    assert!(matches!(
+        barrier.recv_timeout(Duration::from_millis(50)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    drop(sql);
+    barrier.recv_timeout(Duration::from_secs(5))??;
+    worker.join().unwrap();
+    assert!(matches!(
+        received.try_recv()?,
+        Ok(CacheStorageResult::Opened(_))
+    ));
+    assert!(
+        matches!(names.try_recv()?, Ok(CacheStorageResult::CacheNames(names)) if names == ["assets"])
+    );
+    Ok(())
+}
+
+#[test]
+fn cache_request_does_not_overtake_a_queued_bucket_deletion() -> Result<()> {
+    use std::{sync::mpsc, time::Duration};
+    let store = new_test_storage_bucket_store(None);
+    let bucket = store.lock().open_bucket("owner", "old")?;
+    let (release, gate) = mpsc::channel();
+    store.storage_service().maintenance_queue.dispatch(
+        move || gate.recv_timeout(Duration::from_secs(5)).unwrap(),
+        |r| r.unwrap(),
+    )?;
+    let (deleted, result) = mpsc::channel();
+    prepare_sql_bucket_maintenance(
+        &store,
+        SqlBucketOperation::Delete {
+            storage_key: "owner".into(),
+            name: "old".into(),
+        },
+    )?
+    .dispatch(move |r| deleted.send(r.result).unwrap())?;
+    let (reply, cache) = mpsc::channel();
+    CacheStorageClient::new(store.clone()).dispatch(
+        CacheStorageOperation::CacheNames(CacheStorageBucket::named(bucket)),
+        move |r| reply.send(r).unwrap(),
+    )?;
+    // Let any incorrectly forwarded query finish while deletion is still gated.
+    store.execute(|_| Ok(()))?;
+    assert!(matches!(cache.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    release.send(())?;
+    result
+        .recv_timeout(Duration::from_secs(5))?
+        .map_err(anyhow::Error::msg)?;
+    assert!(cache.recv_timeout(Duration::from_secs(5))?.is_err());
     Ok(())
 }
 

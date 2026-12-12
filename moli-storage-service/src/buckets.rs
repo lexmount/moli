@@ -226,17 +226,10 @@ pub struct StorageBucketRegistry {
     storage_service: SharedStorageService,
 }
 
-#[derive(Debug)]
-enum RegistryState {
-    Deferred(BucketInitialization),
-    Open(StorageBucketRegistry),
-    Closed,
-}
-
 pub type SharedStorageBucketRegistry = Arc<StorageBucketRegistryHandle>;
 
 pub struct StorageBucketRegistryHandle {
-    state: Mutex<RegistryState>,
+    database: moli_sqlite::Database<anyhow::Error, StorageBucketRegistry>,
     indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
     service: SharedStorageService,
     cache_write_gate: Arc<cache::CacheWriteGate>,
@@ -245,7 +238,6 @@ pub struct StorageBucketRegistryHandle {
 impl std::fmt::Debug for StorageBucketRegistryHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StorageBucketRegistryHandle")
-            .field("state", &self.state)
             .field(
                 "indexed_db_manager_attached",
                 &self.indexed_db_manager.is_some(),
@@ -254,39 +246,49 @@ impl std::fmt::Debug for StorageBucketRegistryHandle {
     }
 }
 
-struct BucketInitialization {
-    path: PathBuf,
-    cache_storage_root: Option<PathBuf>,
-    runtime: moli_sqlite::RuntimeHandle,
-    fresh: bool,
-}
-
-impl std::fmt::Debug for BucketInitialization {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BucketInitialization")
-            .field("path", &self.path)
-            .field("fresh", &self.fresh)
-            .finish_non_exhaustive()
-    }
-}
-
 impl StorageBucketRegistryHandle {
-    fn shared(
-        state: RegistryState,
-        service: SharedStorageService,
-        indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
-    ) -> SharedStorageBucketRegistry {
-        Arc::new(Self {
-            state: Mutex::new(state),
-            service,
-            indexed_db_manager,
-            cache_write_gate: Default::default(),
-        })
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lock(&self) -> impl std::ops::DerefMut<Target = StorageBucketRegistry> + use<> {
+        self.database
+            .borrow_for_test()
+            .expect("test storage bucket registry")
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn lock(self: &Arc<Self>) -> parking_lot::MappedMutexGuard<'_, StorageBucketRegistry> {
-        self.registry().expect("test storage bucket registry")
+    // Metadata operations and Blob ranges use the registry FIFO directly.
+    // Even a writer admitted later must get one reply if shutdown won the race.
+    fn submit_sql<T: Send + 'static>(
+        self: &Arc<Self>,
+        operation: impl FnOnce(&mut StorageBucketRegistry) -> Result<T> + Send + 'static,
+        finish: impl FnOnce(Result<T>) + Send + 'static,
+    ) {
+        let reply = Arc::new(Mutex::new(Some(finish)));
+        let submitted = reply.clone();
+        let db = self.database.clone();
+        let scheduled = self.service.maintenance_queue.forward(move |ticket| {
+            let accepted = submitted.clone();
+            let result = db.submit(None, operation, move |result| {
+                let finish = accepted.lock().take().expect("SQL reply");
+                finish(result);
+                drop(ticket);
+            });
+            if let Err(error) = result {
+                let finish = submitted.lock().take().expect("SQL admission failed");
+                finish(Err(error.into()));
+            }
+        });
+        if let Err(error) = scheduled {
+            let finish = reply.lock().take().expect("maintenance admission failed");
+            finish(Err(error.into()));
+        }
+    }
+
+    /// Synchronous bridge for native storage workers and profile management.
+    /// The caller never holds a registry lock while waiting for the SQL turn.
+    fn execute<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut StorageBucketRegistry) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.database.execute_blocking(None, operation)
     }
 
     pub fn storage_service(&self) -> SharedStorageService {
@@ -302,10 +304,11 @@ impl StorageBucketRegistryHandle {
         if self.service.opfs_bucket_is_active(locator) {
             return Ok(());
         }
-        let registry = self
-            .registry()
-            .map_err(|_| crate::OpfsError::InvalidState)?;
-        if registry.activate_opfs_bucket(locator) {
+        let locator = locator.clone();
+        if self
+            .execute(move |registry| Ok(registry.activate_opfs_bucket(&locator)))
+            .map_err(|_| crate::OpfsError::InvalidState)?
+        {
             Ok(())
         } else {
             Err(crate::OpfsError::NotFound(
@@ -314,102 +317,28 @@ impl StorageBucketRegistryHandle {
         }
     }
 
-    /// Only native storage work enters this gate. Renderer-side handle
-    /// preparation and active metadata lookups never wait behind SQLite.
-    fn registry(
-        self: &Arc<Self>,
-    ) -> Result<parking_lot::MappedMutexGuard<'_, StorageBucketRegistry>> {
-        let mut state = self.state.lock();
-        if let RegistryState::Deferred(config) = &*state {
-            // Publish only after opening and scheduling recovery both succeed.
-            // A failed attempt leaves the configuration available for retry.
-            *state = RegistryState::Open(self.open_registry(config)?);
-        }
-        parking_lot::MutexGuard::try_map(state, |state| match state {
-            RegistryState::Open(registry) => Some(registry),
-            _ => None,
+    pub fn usage_for_origin(&self, storage_key: &str) -> Result<(Vec<StorageBucketIdentity>, u64)> {
+        let key = storage_key.to_owned();
+        self.execute(move |registry| {
+            Ok((
+                registry.bucket_identities_checked(&key)?,
+                registry.database.cache_origin_usage(&key)?,
+            ))
         })
-        .map_err(|_| anyhow!("storage bucket database is closed"))
     }
 
-    fn open_registry(
-        self: &Arc<Self>,
-        config: &BucketInitialization,
-    ) -> Result<StorageBucketRegistry> {
-        let path = config.path.clone();
-        let cache_root = config.cache_storage_root.clone();
-        let fresh = config.fresh;
-        let worker = config.runtime.clone();
-        let (database, pending) = config.runtime.wait(async move {
-            worker
-                .blocking(move || {
-                    let mut database = open_bucket_database(&path, cache_root.as_deref(), fresh)
-                        .with_context(|| format!("open storage buckets at {}", path.display()))?;
-                    let pending = if fresh {
-                        Vec::new()
-                    } else {
-                        let (_, retired) = database.revoke(
-                            "expires IS NOT NULL AND expires <= ?1",
-                            params![storage_bucket_current_unix_ms()],
-                        )?;
-                        if !retired.is_empty() {
-                            database.reap_abandoned_cache_storage()?;
-                        }
-                        database.identities("deleted = 1", [])?
-                    };
-                    Ok::<_, anyhow::Error>((database, pending))
-                })
-                .await
-        })???;
-        // The metadata already hides tombstones. Physical retirement must
-        // enter the maintenance queue, outside a caller's OPFS or quota turn.
-        if !pending.is_empty() {
-            let store = Arc::downgrade(self);
-            self.service.maintenance_queue.dispatch(
-                move || {
-                    if let Some(store) = store.upgrade() {
-                        for identity in pending {
-                            if let Err(error) = complete_storage_bucket_deletion(&store, &identity) {
-                                tracing::warn!(%error, "could not finish a recovered storage bucket deletion");
-                            }
-                        }
-                    }
-                },
-                |_| {},
-            )?;
-        }
-        Ok(StorageBucketRegistry::new(database, self.storage_service()))
+    pub fn clear_origin(&self, storage_key: &str) -> Result<Vec<StorageBucketIdentity>> {
+        let key = storage_key.to_owned();
+        self.execute(move |registry| registry.clear_origin(&key))
     }
 
-    pub fn usage_for_origin(
-        self: &Arc<Self>,
-        storage_key: &str,
-    ) -> Result<(Vec<StorageBucketIdentity>, u64)> {
-        let registry = self.registry()?;
-        Ok((
-            registry.bucket_identities_checked(storage_key)?,
-            registry.database.cache_origin_usage(storage_key)?,
-        ))
-    }
-
-    pub fn clear_origin(self: &Arc<Self>, storage_key: &str) -> Result<Vec<StorageBucketIdentity>> {
-        self.registry()?.clear_origin(storage_key)
-    }
-
-    pub fn clear_origin_areas(
-        self: &Arc<Self>,
-        origin: &str,
-    ) -> Result<Vec<StorageBucketIdentity>> {
-        self.registry()?.clear_origin_areas(origin)
+    pub fn clear_origin_areas(&self, origin: &str) -> Result<Vec<StorageBucketIdentity>> {
+        let origin = origin.to_owned();
+        self.execute(move |registry| registry.clear_origin_areas(&origin))
     }
 
     pub fn close(&self) -> Result<()> {
-        let mut state = self.state.lock();
-        if let RegistryState::Open(registry) = std::mem::replace(&mut *state, RegistryState::Closed)
-        {
-            registry.close()?;
-        }
-        Ok(())
+        self.database.close_state(StorageBucketRegistry::close)
     }
 }
 
@@ -494,10 +423,12 @@ impl StorageBucketQuotaOwner {
     }
 
     fn quota_and_cache_usage(&self) -> Result<(u64, u64)> {
-        self.store
-            .registry()?
-            .bucket_quota_and_cache_usage(&self.locator)
-            .ok_or_else(|| anyhow!("StorageBucket quota owner is no longer live"))
+        let locator = self.locator.clone();
+        self.store.execute(move |registry| {
+            registry
+                .bucket_quota_and_cache_usage(&locator)
+                .ok_or_else(|| anyhow!("StorageBucket quota owner is no longer live"))
+        })
     }
 
     fn indexed_db_usage(&self) -> Result<u64> {
@@ -552,11 +483,23 @@ fn test_bucket_store(
     service: SharedStorageService,
     indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
 ) -> SharedStorageBucketStore {
-    StorageBucketRegistryHandle::shared(
-        RegistryState::Open(StorageBucketRegistry::in_memory_for_test(service.clone())),
+    Arc::new(StorageBucketRegistryHandle {
+        database: moli_sqlite::Database::from_state(
+            test_runtime(),
+            StorageBucketRegistry::in_memory_for_test(service.clone()),
+        ),
         service,
-        indexed_db_manager.cloned(),
-    )
+        indexed_db_manager: indexed_db_manager.cloned(),
+        cache_write_gate: Default::default(),
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_runtime() -> moli_sqlite::RuntimeHandle {
+    static RUNTIME: std::sync::OnceLock<moli_sqlite::Runtime> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| moli_sqlite::Runtime::new().expect("bucket fixture runtime"))
+        .handle()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -566,12 +509,19 @@ pub fn new_test_sqlite_storage_bucket_store(
     indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
     storage_service: SharedStorageService,
 ) -> Result<SharedStorageBucketStore> {
-    open_bucket_registry(
+    let store = bucket_store(
         path.as_ref(),
         cache_storage_root,
         indexed_db_manager.cloned(),
         storage_service,
-    )
+        test_runtime(),
+        false,
+    );
+    // Disk fixtures inspect completed startup cleanup immediately. Cross-store
+    // deletion runs on maintenance and may need an initialized registry.
+    store.execute(|_| Ok(()))?;
+    store.service.drain_maintenance()?;
+    Ok(store)
 }
 
 /// Construct the partition's metadata handle without opening its database.
@@ -583,48 +533,80 @@ pub fn new_partition_storage_bucket_store(
     runtime: moli_sqlite::RuntimeHandle,
     fresh_partition: bool,
 ) -> SharedStorageBucketStore {
-    StorageBucketRegistryHandle::shared(
-        RegistryState::Deferred(BucketInitialization {
-            path: path.with_extension("sqlite"),
-            cache_storage_root: cache_storage_root.map(Path::to_path_buf),
-            runtime,
-            fresh: fresh_partition,
-        }),
-        storage_service,
+    bucket_store(
+        path,
+        cache_storage_root,
         Some(indexed_db_manager.clone()),
+        storage_service,
+        runtime,
+        fresh_partition,
     )
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn open_bucket_registry(
+fn bucket_store(
     path: &Path,
     cache_storage_root: Option<&Path>,
     indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
-    storage_service: SharedStorageService,
-) -> Result<SharedStorageBucketStore> {
+    service: SharedStorageService,
+    runtime: moli_sqlite::RuntimeHandle,
+    fresh: bool,
+) -> SharedStorageBucketStore {
     let path = path.with_extension("sqlite");
-    let mut registry = StorageBucketRegistry::new(
-        open_bucket_database(&path, cache_storage_root, false)?,
-        storage_service.clone(),
-    );
-    registry.revoke(
-        "expires IS NOT NULL AND expires <= ?1",
-        params![storage_bucket_current_unix_ms()],
-    )?;
-    let pending = if indexed_db_manager.is_some() {
-        registry.pending_deletions_checked()?
-    } else {
-        Vec::new()
-    };
-    let store = StorageBucketRegistryHandle::shared(
-        RegistryState::Open(registry),
-        storage_service,
-        indexed_db_manager,
-    );
-    for identity in pending {
-        complete_storage_bucket_deletion(&store, &identity)?;
+    let cache_root = cache_storage_root.map(Path::to_path_buf);
+    Arc::new_cyclic(|weak: &std::sync::Weak<StorageBucketRegistryHandle>| {
+        let weak = weak.clone();
+        let database = moli_sqlite::Database::deferred_with(
+            runtime,
+            path.clone(),
+            BucketDatabase::CONNECTION_OPTIONS,
+            fresh,
+            move |connection| {
+                let store = weak
+                    .upgrade()
+                    .context("storage bucket store closed during open")?;
+                let database =
+                    initialize_bucket_database(connection, &path, cache_root.as_deref(), fresh)?;
+                let mut registry = StorageBucketRegistry::new(database, store.storage_service());
+                if !fresh {
+                    registry.revoke(
+                        "expires IS NOT NULL AND expires <= ?1",
+                        params![storage_bucket_current_unix_ms()],
+                    )?;
+                    if store.indexed_db_manager.is_some() {
+                        store.schedule_recovery(registry.pending_deletions_checked()?)?;
+                    }
+                }
+                Ok(registry)
+            },
+        );
+        StorageBucketRegistryHandle {
+            database,
+            service,
+            indexed_db_manager,
+            cache_write_gate: Default::default(),
+        }
+    })
+}
+
+impl StorageBucketRegistryHandle {
+    // Cleanup can require quota, OPFS and IndexedDB. Never wait for those
+    // services while the SQL initializer owns the connection.
+    fn schedule_recovery(self: &Arc<Self>, pending: Vec<StorageBucketIdentity>) -> Result<()> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let store = Arc::downgrade(self);
+        self.service.maintenance_queue.dispatch(move || {
+            if let Some(store) = store.upgrade() {
+                for identity in pending {
+                    if let Err(error) = complete_storage_bucket_deletion(&store, &identity) {
+                        tracing::warn!(%error, "could not finish a recovered storage bucket deletion");
+                    }
+                }
+            }
+        }, |_| {})?;
+        Ok(())
     }
-    Ok(store)
 }
 
 pub fn storage_bucket_indexed_db_storage_key(
@@ -687,14 +669,16 @@ fn finish_pending_bucket_deletion(
 ) -> Result<bool> {
     let locator = identity.locator();
     let _quota = service.reserve_quota_commit(&locator);
-    if !store.registry()?.bucket_deletion_is_pending(identity)? {
+    let target = identity.clone();
+    if !store.execute(move |registry| registry.bucket_deletion_is_pending(&target))? {
         return Ok(false);
     }
     clear_indexed_db()?;
     service
         .clear_opfs_bucket(&locator)
         .map_err(|error| anyhow!(error))?;
-    store.registry()?.finish_bucket_deletion(identity)
+    let identity = identity.clone();
+    store.execute(move |registry| registry.finish_bucket_deletion(&identity))
 }
 
 // Handle checks use the active identity and metadata only. An expired
@@ -1290,14 +1274,13 @@ pub(super) fn storage_bucket_current_unix_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn open_bucket_database(path: &Path, root: Option<&Path>, fresh: bool) -> Result<BucketDatabase> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let mut database = BucketDatabase::open(path, fresh)?;
+fn initialize_bucket_database(
+    connection: rusqlite::Connection,
+    path: &Path,
+    root: Option<&Path>,
+    fresh: bool,
+) -> Result<BucketDatabase> {
+    let mut database = BucketDatabase::on_disk(connection, fresh)?;
     if fresh {
         return Ok(database);
     }

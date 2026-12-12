@@ -1,8 +1,7 @@
 use super::{BucketRecord, StorageBucketDurability, StorageBucketId, StorageBucketIdentity};
 use anyhow::{Context, Result, bail};
-use moli_sqlite::{ConnectionOptions, OpenMode};
+use moli_sqlite::ConnectionOptions;
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
-use std::path::Path;
 
 mod cache;
 pub(super) use cache::{CacheBodyId, StagedCacheEntry, StoredCacheEntry};
@@ -69,13 +68,12 @@ impl BucketDatabase {
         Ok(self.connection.execute_batch(sql)?)
     }
 
-    const CONNECTION_OPTIONS: ConnectionOptions = ConnectionOptions {
+    pub(super) const CONNECTION_OPTIONS: ConnectionOptions = ConnectionOptions {
         cache_kib: 256,
         statement_cache_capacity: 16,
     };
 
-    pub(super) fn open(path: &Path, fresh: bool) -> Result<Self> {
-        let connection = moli_sqlite::open_disk(path, OpenMode::Create, Self::CONNECTION_OPTIONS)?;
+    pub(super) fn on_disk(connection: Connection, fresh: bool) -> Result<Self> {
         // Other stores reference an ID or remove its files only after
         // this commit. The ID allocation or tombstone must survive it.
         connection.pragma_update(None, "synchronous", "FULL")?;

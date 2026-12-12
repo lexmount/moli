@@ -299,5 +299,57 @@ pub(crate) fn open_file<E: From<std::io::Error> + From<ConnectionError>>(
     Ok(open_disk(path, mode, options)?)
 }
 
+// Direct SQL assertions in storage fixtures take the same FIFO position as
+// an ordinary operation. Dropping the guard publishes the state to its successor.
+#[cfg(feature = "test-support")]
+mod fixture {
+    use super::*;
+    use std::ops::{Deref, DerefMut};
+
+    struct Guard<E, S> {
+        lease: Option<(S, oneshot::Sender<Slot<E, S>>)>,
+    }
+    impl<E, S> Deref for Guard<E, S> {
+        type Target = S;
+        fn deref(&self) -> &S {
+            &self.lease.as_ref().unwrap().0
+        }
+    }
+    impl<E, S> DerefMut for Guard<E, S> {
+        fn deref_mut(&mut self) -> &mut S {
+            &mut self.lease.as_mut().unwrap().0
+        }
+    }
+    impl<E, S> Drop for Guard<E, S> {
+        fn drop(&mut self) {
+            let (state, send) = self.lease.take().unwrap();
+            let _ = send.send(Slot::Open(state));
+        }
+    }
+
+    impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
+        pub fn borrow_for_test(&self) -> Result<impl DerefMut<Target = S> + use<E, S>, E> {
+            self.execute_blocking(None, |_| Ok(()))?;
+            let (send, receive) = oneshot::channel();
+            let previous = {
+                let mut tail = self.queue.tail.lock();
+                let previous = tail.take().ok_or(RuntimeError::Closed)?;
+                *tail = Some(receive);
+                previous
+            };
+            let Slot::Open(state) = self
+                .runtime
+                .wait(previous)?
+                .map_err(|_| RuntimeError::Stopped)?
+            else {
+                unreachable!()
+            };
+            Ok(Guard {
+                lease: Some((state, send)),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
