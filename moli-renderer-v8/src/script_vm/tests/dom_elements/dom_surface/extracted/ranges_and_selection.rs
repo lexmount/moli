@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn range_stringification_keeps_character_data_code_units() {
+    let mut vm = new_storage_html_test_vm("https://range-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.createElement('div');
+  const first = root.appendChild(document.createTextNode('a\u{1F600}b'));
+  const range = document.createRange();
+  range.setStart(first, 1);
+  range.setEnd(first, 2);
+  const slicedPair = range.toString() === '\uD83D';
+
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const left = xml.createTextNode('');
+  const right = xml.createCDATASection('');
+  left.data = 'a\uD83D';
+  right.data = '\uDE00b\uDFFF';
+  xml.documentElement.appendChild(left);
+  xml.documentElement.appendChild(xml.createComment('skip'));
+  xml.documentElement.appendChild(right);
+  const xmlRange = xml.createRange();
+  xmlRange.selectNodeContents(xml.documentElement);
+  const joined = xmlRange.toString() === 'a\u{1F600}b\uDFFF';
+  xmlRange.setStart(left, 1);
+  xmlRange.setEnd(right, 1);
+  return JSON.stringify([slicedPair, joined, xmlRange.toString() === '\u{1F600}']);
+})()
+"#,
+        )
+        .expect("Range.toString preserves UTF-16 boundaries");
+    assert_eq!(result, "[true,true,true]");
+}
+
+#[test]
 fn stable_both_edges_preserve_numeric_layout_and_scroll_ranges() {
     let mut vm = new_storage_test_vm("https://both-edges-numeric-layout.test/");
     vm.eval(
