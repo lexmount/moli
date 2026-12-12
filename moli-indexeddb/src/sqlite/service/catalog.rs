@@ -357,7 +357,19 @@ impl ServiceClient {
 
     /// Recover off the caller's thread, then sample the committed in-memory view.
     pub async fn owner_usage_bytes_async(&self, owner_key: &[u8]) -> Result<u64, IndexedDbError> {
-        self.recover_catalog().await?;
+        // A protocol query can be dropped mid-scan. Let the partition own
+        // recovery through publication so cancellation cannot restart it.
+        if !self.catalog_recovered() {
+            let (send, ready) = tokio::sync::oneshot::channel();
+            self.request_catalog_recovery(move || {
+                let _ = send.send(());
+            })
+            .map_err(|error| IndexedDbError::Io(error.to_string()))?;
+            // A racing publication skips the callback. Check the same
+            // catalog result in either case before sampling.
+            let _ = ready.await;
+            self.ready_catalog()?;
+        }
         self.owner_usage_bytes(owner_key)
     }
 
