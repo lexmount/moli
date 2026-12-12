@@ -3217,6 +3217,114 @@ fn exec_command_insert_paragraph_preserves_formatting_and_document_separator() {
 }
 
 #[test]
+fn insert_paragraph_discards_only_fully_selected_inline_formatting() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-selection.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  const replace = (html, select, command = "insertParagraph") => {
+    host.innerHTML = html;
+    const span = host.querySelector("span");
+    select(span, span.firstChild);
+    if (!document.execCommand(command) || !selection.isCollapsed)
+      throw new Error(command + " failed to collapse the selection");
+    return [host.innerHTML, span.isConnected, selection.anchorNode.nodeName, selection.anchorOffset];
+  };
+  const styled = '<p>foo<b><span class="red">bar</span></b>baz</p>';
+  return JSON.stringify([
+    replace(styled, (_, text) => selection.setBaseAndExtent(text, 3, text, 0)),
+    replace('<p>foo<a href="x"><span>bar</span></a>baz</p>',
+            span => selection.setBaseAndExtent(span, 0, span, 1)),
+    replace(styled, (_, text) => selection.setBaseAndExtent(text, 0, text, 2)),
+    replace('<p>foo<span>bar</span>baz</p>',
+            (_, text) => selection.setBaseAndExtent(text, 0, host.firstChild.lastChild, 3)),
+    replace('<p>foo<span>bar</span>baz</p>',
+            (_, text) => selection.setBaseAndExtent(text, 0, text, 3), "insertLineBreak"),
+  ]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!([
+            ["<p>foo</p><p>baz</p>", false, "#text", 0],
+            ["<p>foo</p><p>baz</p>", false, "#text", 0],
+            [
+                r#"<p>foo</p><p><b><span class="red">r</span></b>baz</p>"#,
+                true,
+                "#text",
+                0
+            ],
+            ["<p>foo</p><p><br></p>", false, "P", 0],
+            ["<p>foo<span><br></span>baz</p>", true, "#text", 0],
+        ])
+    );
+}
+
+#[test]
+fn insert_paragraph_keeps_typing_style_after_removing_the_selected_wrapper() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-typing.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const split = (markup, selector) => {
+    host.innerHTML = "<div>foo" + markup + "baz</div>";
+    host.focus();
+    const text = host.querySelector(selector).firstChild;
+    selection.setBaseAndExtent(text, 0, text, text.length);
+    return document.execCommand("insertParagraph")
+        && host.innerHTML === "<div>foo</div><div>baz</div>";
+  };
+  const type = value => document.execCommand("insertText", false, value);
+  document.execCommand("styleWithCSS", false, "false");
+  if (!split("<b><i>abc</i></b>", "i")
+      || !document.queryCommandState("bold") || !document.queryCommandState("italic")
+      || !type("d") || !type("e")
+      || host.innerHTML !== "<div>foo</div><div><b><i>de</i></b>baz</div>")
+    return "nested formatting: " + host.innerHTML;
+
+  if (!split('<a href="x"><strong>abc</strong></a>', "strong")
+      || document.queryCommandState("underline") || !type("x")
+      || host.innerHTML !== "<div>foo</div><div><b>x</b>baz</div>")
+    return "anchor: " + host.innerHTML;
+
+  host.innerHTML = "<div>foo<b>pre<i>abc</i></b>baz</div>";
+  const inner = host.querySelector("i").firstChild;
+  selection.setBaseAndExtent(inner, 3, inner, 0);
+  if (!document.execCommand("insertParagraph") || !type("x")
+      || host.innerHTML !== "<div>foo<b>pre</b></div><div><b><i>x</i></b>baz</div>")
+    return "outer style: " + host.innerHTML;
+
+  document.execCommand("styleWithCSS", false, "true");
+  if (!split('<span style="font-size:15px;color:red">abc</span>', "span")
+      || document.queryCommandValue("foreColor") !== "rgb(255, 0, 0)" || !type("x"))
+    return "color: " + host.innerHTML;
+  const style = getComputedStyle(selection.anchorNode.parentElement);
+  if (style.fontSize !== "15px" || style.color !== "rgb(255, 0, 0)") return host.innerHTML;
+  selection.collapse(host.firstChild.firstChild, 0);
+  return document.queryCommandValue("foreColor");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "rgb(0, 0, 0)");
+}
+
+#[test]
 fn exec_command_insert_paragraph_uses_document_separator_at_heading_end() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-heading-split.test/",
