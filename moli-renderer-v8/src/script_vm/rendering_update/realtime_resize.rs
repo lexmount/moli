@@ -104,8 +104,6 @@ impl ScriptVm {
                         invoked = true;
                         repeat = true;
                         ensure_resize_lifecycle_running(scope)?;
-                        Self::perform_microtask_checkpoints(scope, None)?;
-                        ensure_resize_lifecycle_running(scope)?;
                     }
                     continue;
                 }
@@ -133,8 +131,6 @@ impl ScriptVm {
                         invoked = true;
                         repeat = true;
                         shallowest = shallowest.min(reported_depth);
-                        ensure_resize_lifecycle_running(scope)?;
-                        Self::perform_microtask_checkpoints(scope, None)?;
                     }
                     ensure_resize_lifecycle_running(scope)?;
                 }

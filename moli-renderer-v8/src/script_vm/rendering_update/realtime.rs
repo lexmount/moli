@@ -9,7 +9,7 @@ use crate::{
     },
     page_task_queue::RendererPageRenderingUpdateTaskId,
     v8_execution_watchdog::V8ExecutionWatchdog,
-    webidl_callback_execution::{PreparedWebIdlCallbackExecution, WebIdlCallbackExecutionOutcome},
+    webidl_callback_execution::PreparedWebIdlCallbackExecution,
 };
 
 impl ScriptVm {
@@ -18,7 +18,7 @@ impl ScriptVm {
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
     ) -> Result<bool> {
-        self.with_default_context_scope(|scope, host_ptr| {
+        self.with_native_callback_scope(|scope, host_ptr| {
             if !unsafe { &*host_ptr }.begin_realtime_rendering_opportunity(id, root)? {
                 return Ok(false);
             }
@@ -107,10 +107,6 @@ impl ScriptVm {
                 }
                 invoked = true;
                 invoke_animation_frame(scope, &callback, timestamp)?;
-                // Explicit microtask policy requires embedder cleanup after
-                // each callback, including a reported exception. This is not
-                // the Page task completion and does not pump other tasks.
-                Self::perform_microtask_checkpoints(scope, None)?;
             }
         }
         unsafe { &*host_ptr }.run_realtime_layout_phase(id, root)?;
@@ -209,16 +205,13 @@ fn invoke_animation_frame(
     V8ExecutionWatchdog::with_lifecycle_budget(scope, "animation frame callback", |scope| {
         let arguments = [v8::Number::new(scope, timestamp).into()];
         let receiver = v8::undefined(scope).into();
-        if let WebIdlCallbackExecutionOutcome::Failed(report) = callback.invoke_with_report(
+        callback.invoke_and_report(
             scope,
             "animation frame",
-            "animation frame callback threw",
             "requestAnimationFrame",
             receiver,
             &arguments,
-        ) {
-            callback.report_exception(scope, "animation frame", report);
-        }
+        );
         Ok(())
     })
 }

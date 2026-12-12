@@ -243,6 +243,149 @@ fn document_scroll_batch_survives_open_before_and_during_dispatch() {
 }
 
 #[test]
+fn scroll_checkpoint_can_rewrite_the_document_before_scrollend_in_every_policy() {
+    run_page_vm_large_stack_async_test("scroll-checkpoint-open", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+                .eval("document.body.style.height='3000px'")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            page.vm_mut()
+                .eval(
+                    r#"
+                globalThis.log = [];
+                const original = document;
+                document.addEventListener('scrollend', () => log.push('stale'));
+                document.addEventListener('scroll', () => {
+                    log.push('scroll');
+                    Promise.resolve().then(() => {
+                        log.push('microtask');
+                        document.open();
+                        document.write('<!doctype html><body style="height:3000px"></body>');
+                        document.close();
+                        document.addEventListener('scrollend', e => {
+                            log.push(e.target === original ? 'replacement' : 'wrong target');
+                        });
+                    });
+                });
+                scrollTo(0, 100);
+            "#,
+                )
+                .unwrap();
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
+            assert_eq!(
+                page.vm_mut().eval("log.join('|')").unwrap(),
+                "scroll|microtask|replacement",
+                "{policy:?}"
+            );
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(page.vm_mut().eval("log.length").unwrap(), "3", "{policy:?}");
+        }
+    });
+}
+
+#[test]
+fn native_rendering_listeners_checkpoint_only_when_the_js_stack_empties() {
+    run_page_vm_large_stack_async_test("rendering-listener-checkpoints", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+                .eval("document.body.style.height='3000px'")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            page.vm_mut()
+                .eval(
+                    r#"
+                globalThis.log = [];
+                window.onerror = () => { log.push('error'); return true; };
+                document.addEventListener('nested', () => {
+                    log.push('nested-1');
+                    Promise.resolve().then(() => log.push('nested-promise'));
+                });
+                document.addEventListener('nested', () => log.push('nested-2'));
+                document.addEventListener('scroll', () => {
+                    log.push('first');
+                    queueMicrotask(() => log.push('first-job'));
+                    document.dispatchEvent(new Event('nested'));
+                    log.push('returned');
+                });
+                document.addEventListener('scroll', {
+                    handleEvent() {
+                        log.push('second');
+                        Promise.resolve().then(() => log.push('second-job'));
+                        throw new Error('test listener exception');
+                    }
+                });
+                document.addEventListener('scroll', () => log.push('third'));
+                document.addEventListener('scrollend', () => log.push('end'));
+                scrollTo(0, 100);
+            "#,
+                )
+                .unwrap();
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
+            assert_eq!(
+                page.vm_mut().eval("log.join('|')").unwrap(),
+                "first|nested-1|nested-2|returned|first-job|nested-promise|second|error|second-job|third|end",
+                "{policy:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn rendering_listener_microtasks_obey_the_dispatch_watchdog() {
+    use crate::v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind};
+    run_page_vm_large_stack_async_test("rendering-listener-timeout", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+                .eval("document.body.style.height='3000px'")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            page.vm_mut()
+                .eval(
+                    r#"
+                globalThis.calls = 0;
+                document.addEventListener('scroll', () => {
+                    queueMicrotask(() => { while (true) {} });
+                }, {once: true});
+                document.addEventListener('scroll', () => calls++);
+                document.addEventListener('scrollend', () => calls++);
+                scrollTo(0, 100);
+            "#,
+                )
+                .unwrap();
+            let budget = V8ExecutionWatchdog::override_timeout_for_test(
+                V8ExecutionWatchdogKind::LifecycleEvent,
+                std::time::Duration::from_millis(100),
+            );
+            let error = run_rendering_update(&mut page, &loader).await.unwrap_err();
+            drop(budget);
+            assert!(
+                error.to_string().contains("exceeded 100ms"),
+                "{policy:?}: {error}"
+            );
+            assert_eq!(
+                page.vm_mut().eval("String(calls)").unwrap(),
+                "0",
+                "{policy:?}"
+            );
+            page.vm_mut().eval("scrollTo(0, 200)").unwrap();
+            assert!(run_rendering_update(&mut page, &loader).await.unwrap());
+            assert_eq!(
+                page.vm_mut().eval("String(calls)").unwrap(),
+                "2",
+                "{policy:?}"
+            );
+        }
+    });
+}
+
+#[test]
 fn element_scroll_keeps_the_detached_target_after_document_open() {
     run_page_vm_large_stack_async_test("element-scroll-open", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

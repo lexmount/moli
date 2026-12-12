@@ -106,6 +106,21 @@ impl ScriptVm {
         self.with_context_scope_by_ptr(context_ptr, op)
     }
 
+    /// Native dispatch starts with an empty JS stack. Web IDL enters a V8
+    /// microtasks scope for each callback, so only returning from the outermost
+    /// callback drains the queue. A nested dispatchEvent() stays synchronous.
+    /// The caller still owns its watchdog and final task checkpoint.
+    pub(super) fn with_native_callback_scope<T>(
+        &mut self,
+        operation: impl FnOnce(&mut v8::PinScope<'_, '_>, *mut PageScriptHost) -> Result<T>,
+    ) -> Result<T> {
+        self.with_default_context_scope(|scope, host_ptr| {
+            moli_v8_util::with_microtasks_policy(scope, v8::MicrotasksPolicy::Scoped, |scope| {
+                operation(scope, host_ptr)
+            })
+        })
+    }
+
     /// Update an already-materialized JavaScript surface without creating one.
     pub(super) fn with_current_main_world_scope<T>(
         &mut self,

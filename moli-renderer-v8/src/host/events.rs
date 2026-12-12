@@ -247,28 +247,30 @@ fn invoke_prepared_event_callback_with_receiver<'s>(
     } else {
         invocation
     };
-    match CallbackInvoker::invoke(
-        scope,
-        "event listener",
-        "host event listener threw",
-        crate::exception_reporting::CallbackExceptionLogLevel::Debug,
-        callback_name,
-        invocation,
-    ) {
-        CallbackInvocationOutcome::Returned(value) => Some(value),
-        CallbackInvocationOutcome::Threw(report) => {
-            report_event_callback_exception(
-                scope,
-                host_ptr,
-                event_type,
-                relevant_identity,
-                None,
-                &report,
-            );
-            None
+    crate::script_execution::with_callback_scope(scope, |scope| {
+        match CallbackInvoker::invoke(
+            scope,
+            "event listener",
+            "host event listener threw",
+            crate::exception_reporting::CallbackExceptionLogLevel::Debug,
+            callback_name,
+            invocation,
+        ) {
+            CallbackInvocationOutcome::Returned(value) => Some(value),
+            CallbackInvocationOutcome::Threw(report) => {
+                report_event_callback_exception(
+                    scope,
+                    host_ptr,
+                    event_type,
+                    relevant_identity,
+                    None,
+                    &report,
+                );
+                None
+            }
+            CallbackInvocationOutcome::Retired => None,
         }
-        CallbackInvocationOutcome::Retired => None,
-    }
+    })
 }
 
 fn invoke_event_handler_property<'s>(

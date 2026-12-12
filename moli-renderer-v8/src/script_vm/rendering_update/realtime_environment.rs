@@ -74,7 +74,7 @@ impl ScriptVm {
                         }
                         invoked |= unsafe { &mut *host_ptr }
                             .dispatch_rendering_event(scope, host_ptr, event);
-                        if let Err(error) = Self::environment_checkpoint(scope) {
+                        if let Err(error) = Self::ensure_rendering_dispatch_active(scope) {
                             unsafe { &*host_ptr }
                                 .restore_realtime_rendering_events(events.collect());
                             return Err(error);
@@ -133,7 +133,7 @@ impl ScriptVm {
                                             event,
                                             "realtime window resize",
                                         );
-                                    Self::environment_checkpoint(scope)?;
+                                    Self::ensure_rendering_dispatch_active(scope)?;
                                 }
                             }
                             if !environment_target_is_current(host_ptr, target) {
@@ -144,7 +144,7 @@ impl ScriptVm {
                                 context_bootstrap::dispatch_window_visual_viewport_resize(
                                     scope, global,
                                 );
-                                Self::environment_checkpoint(scope)?;
+                                Self::ensure_rendering_dispatch_active(scope)?;
                             }
                             Ok(true)
                         })
