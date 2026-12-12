@@ -2029,7 +2029,6 @@ css/selectors/focus-display-none-001.html
 css/selectors/focus-visible-020.html
 css/selectors/focus-within-display-none-001.html
 css/selectors/selectors-4/lang-singleton-subtag-matching.html
-css/selectors/webkit-pseudo-element.html
 density-size-correction/density-corrected-image-in-canvas.html
 density-size-correction/density-corrected-natural-size.html
 document-policy/reporting/sync-xhr-reporting.html

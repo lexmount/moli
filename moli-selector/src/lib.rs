@@ -1404,7 +1404,7 @@ mod tests {
         );
         assert_eq!(
             engine
-                .query_selector_host(&host, "span::-webkit-something-invalid")
+                .query_selector_host(&host, "#target::-WeBkIt-something-invalid")
                 .unwrap(),
             None
         );
@@ -1414,6 +1414,14 @@ mod tests {
                 .unwrap(),
             None
         );
+        let mixed_selector = "#target::-webkit-something-invalid, #target";
+        assert_eq!(
+            engine
+                .query_selector_all_host(&host, mixed_selector)
+                .unwrap(),
+            vec![target]
+        );
+        assert!(engine.matches_host(&host, target, mixed_selector).unwrap());
         assert!(
             engine
                 .query_selector_host(&host, "span::-webkit-something-invalid::before")

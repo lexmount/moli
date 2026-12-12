@@ -4499,6 +4499,7 @@ css/selectors/selectors-attr-many-2.html
 css/selectors/selectors-case-sensitive-001.html
 css/selectors/spurious-brace-crash.html
 css/selectors/visited-part-crash.html
+css/selectors/webkit-pseudo-element.html
 css/selectors/x-pseudo-element.html
 custom-elements/CustomElementRegistry-constructor-and-callbacks-are-held-strongly.html
 custom-elements/CustomElementRegistry-getName.html
