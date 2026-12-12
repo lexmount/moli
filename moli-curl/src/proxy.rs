@@ -936,7 +936,8 @@ mod tests {
 
     #[test]
     fn resolve_entries_cover_only_the_dialed_endpoint() {
-        let overrides = HostResolveOverrides::parse(&[
+        let mut rules = vec![
+            "A.TEST:80:192.0.2.9".to_owned(),
             "a.test:80:127.0.0.1,[2001:db8::1]".to_owned(),
             "a.test:8080:127.0.0.2".to_owned(),
             "b.test:80:127.0.0.3".to_owned(),
@@ -946,8 +947,11 @@ mod tests {
             "[0:0:0:0:0:0:0:1]:8321:127.0.0.6".to_owned(),
             "[::ffff:1.1.1.1]:80:127.0.0.7".to_owned(),
             "*:80:192.0.2.1".to_owned(),
-        ])
-        .unwrap();
+        ];
+        let small = crate::HostResolveConfig::try_from(rules.clone()).unwrap();
+        rules.extend((rules.len()..806).map(|i| format!("extra{i}.test:80:127.0.0.1")));
+        let once = HostResolveOverrides::parse_for_request(&rules).unwrap();
+        let large = crate::HostResolveConfig::try_from(rules).unwrap();
         let direct = ProxyRoute::Direct;
         let proxy = ProxyRoute::from_proxy_url("http://proxy.test:3128").unwrap();
         let ipv6_proxy = ProxyRoute::from_proxy_url("http://[::1]:8321").unwrap();
@@ -984,16 +988,18 @@ mod tests {
             (&proxy, "https://a.test/", Some("proxy.test:3128:127.0.0.4")),
             (&ipv6_proxy, "https://a.test/", Some("[::1]:8321:127.0.0.6")),
         ] {
-            let resolution = route
-                .resolve_connection(
-                    &Url::parse(url).unwrap(),
-                    &overrides,
-                    NetworkAddressPolicy::default(),
-                )
-                .unwrap();
-            assert_eq!(resolution.resolve_entry.as_deref(), expected, "{url}");
-            if expected.is_some() {
-                assert!(resolution.dns_resolution.target().is_none(), "{url}");
+            let url = Url::parse(url).unwrap();
+            for overrides in [small.overrides(), large.overrides(), &once] {
+                let resolution = route
+                    .resolve_connection(&url, overrides, NetworkAddressPolicy::default())
+                    .unwrap();
+                assert_eq!(resolution.resolve_entry.as_deref(), expected, "{url}");
+                let expected_dns = expected.is_none() && url.domain().is_some();
+                assert_eq!(
+                    resolution.dns_resolution.target().is_some(),
+                    expected_dns,
+                    "{url}"
+                );
             }
         }
     }

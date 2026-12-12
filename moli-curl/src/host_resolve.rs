@@ -1,11 +1,12 @@
 use std::{
-    borrow::Cow,
-    collections::HashMap,
+    hash::{BuildHasher, RandomState},
     net::{IpAddr, Ipv6Addr},
     sync::Arc,
 };
 
 use anyhow::{Context, Result, bail};
+use hashbrown::HashTable;
+use smallvec::SmallVec;
 
 use crate::dns_adapter::curl_resolve_entry;
 
@@ -41,25 +42,42 @@ impl HostResolveConfig {
     }
 }
 
-// Small lists are faster to scan. The benchmark includes both a single port
-// and WPT's many ports per host.
+// In the host_resolve benchmark, a scan is competitive for 64 rules on
+// eight ports, but already much slower for 64 rules sharing a single port.
 const INDEX_THRESHOLD: usize = 64;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct HostResolveOverrides {
+    // Keep every rule in input order for normalized_entries.
     entries: Vec<HostResolveEntry>,
-    // Keep entries in input order for normalized_entries. A borrowed key
-    // avoids allocating on lookups of already lowercase URL hosts.
-    index: HashMap<(u16, Cow<'static, str>), usize>,
+    index: Option<HostIndex>,
 }
+
+impl PartialEq for HostResolveOverrides {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Eq for HostResolveOverrides {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HostResolveEntry {
     // Keep the configured spelling for normalized_entries, but match IPv6 by value.
-    host: String,
+    host: Box<str>,
     ipv6: Option<Ipv6Addr>,
     port: u16,
-    addresses: Vec<IpAddr>,
+    addresses: SmallVec<[IpAddr; 1]>,
+}
+
+impl HostResolveEntry {
+    fn matches(&self, host: &str, ipv6: Option<Ipv6Addr>, port: u16) -> bool {
+        self.port == port
+            && match ipv6 {
+                Some(ip) => self.ipv6 == Some(ip),
+                None => self.host.eq_ignore_ascii_case(host),
+            }
+    }
 }
 
 fn ipv6_literal(host: &str) -> Option<Ipv6Addr> {
@@ -70,13 +88,43 @@ fn ipv6_literal(host: &str) -> Option<Ipv6Addr> {
     }
 }
 
-fn lookup_key(host: &str, ipv6: Option<Ipv6Addr>) -> Cow<'_, str> {
+// The ordered entries own the keys. Store only positions here and compare
+// the corresponding entry on every hash match, including during insertion.
+#[derive(Debug, Clone)]
+struct HostIndex {
+    hashes: RandomState,
+    positions: HashTable<usize>,
+}
+
+impl HostIndex {
+    fn new(entries: &[HostResolveEntry]) -> Self {
+        let hashes = RandomState::new();
+        let mut positions = HashTable::with_capacity(entries.len());
+        let hash_at = |&i: &usize| {
+            let entry = &entries[i];
+            endpoint_hash(&hashes, &entry.host, entry.ipv6, entry.port)
+        };
+        for (i, entry) in entries.iter().enumerate() {
+            // Replace the position of an earlier rule for the same endpoint.
+            positions
+                .entry(
+                    hash_at(&i),
+                    |&j| entries[j].matches(&entry.host, entry.ipv6, entry.port),
+                    hash_at,
+                )
+                .insert(i);
+        }
+        Self { hashes, positions }
+    }
+}
+
+fn endpoint_hash(hashes: &RandomState, host: &str, ipv6: Option<Ipv6Addr>, port: u16) -> u64 {
     if let Some(ip) = ipv6 {
-        Cow::Owned(ip.to_string())
+        hashes.hash_one((port, ip))
     } else if host.bytes().any(|b| b.is_ascii_uppercase()) {
-        Cow::Owned(host.to_ascii_lowercase())
+        hashes.hash_one((port, host.to_ascii_lowercase()))
     } else {
-        Cow::Borrowed(host)
+        hashes.hash_one((port, host))
     }
 }
 
@@ -88,20 +136,23 @@ impl HostResolveOverrides {
     /// request hostname to libcurl's resolver after the routing and address
     /// admission decision was made.
     pub fn parse(entries: &[String]) -> Result<Self> {
-        let entries = entries
-            .iter()
-            .map(|entry| parse_entry(entry))
-            .collect::<Result<Vec<_>>>()?;
-        let mut index = HashMap::new();
+        let mut overrides = Self::parse_for_request(entries)?;
         if entries.len() >= INDEX_THRESHOLD {
-            index.reserve(entries.len());
-            for (i, entry) in entries.iter().enumerate() {
-                let key = lookup_key(&entry.host, entry.ipv6);
-                // Later rules replace earlier ones for the same endpoint.
-                index.insert((entry.port, Cow::Owned(key.into_owned())), i);
-            }
+            overrides.index = Some(HostIndex::new(&overrides.entries));
         }
-        Ok(Self { entries, index })
+        Ok(overrides)
+    }
+
+    // Explicit WebSocket overrides are used for at most two lookups.
+    pub(crate) fn parse_for_request(rules: &[String]) -> Result<Self> {
+        let mut entries = Vec::with_capacity(rules.len());
+        for rule in rules {
+            entries.push(parse_entry(rule)?);
+        }
+        Ok(Self {
+            entries,
+            index: None,
+        })
     }
 
     pub fn normalized_entries(&self) -> Vec<String> {
@@ -117,33 +168,26 @@ impl HostResolveOverrides {
         }
         let host = host.trim_matches(['[', ']']);
         let ipv6 = ipv6_literal(host);
-        if !self.index.is_empty() {
-            let key = lookup_key(host, ipv6);
-            let i = self
-                .index
-                .get(&(port, key))
-                .or_else(|| self.index.get(&(port, Cow::Borrowed("*"))))?;
-            return Some(&self.entries[*i].addresses);
-        }
-        let mut exact_match = None;
-        let mut wildcard_match = None;
-        for entry in &self.entries {
-            if entry.port != port {
-                continue;
-            }
-            if entry.host == "*" {
-                wildcard_match = Some(entry.addresses.as_slice());
-                continue;
-            }
-            let matches = match ipv6 {
-                Some(ip) => entry.ipv6 == Some(ip),
-                None => entry.host.eq_ignore_ascii_case(host),
+        if let Some(index) = &self.index {
+            let find = |host: &str, ipv6| {
+                let hash = endpoint_hash(&index.hashes, host, ipv6, port);
+                index
+                    .positions
+                    .find(hash, |&i| self.entries[i].matches(host, ipv6, port))
             };
-            if matches {
-                exact_match = Some(entry.addresses.as_slice());
+            let &i = find(host, ipv6).or_else(|| find("*", None))?;
+            return Some(&self.entries[i].addresses);
+        }
+        let mut wildcard_match = None;
+        for entry in self.entries.iter().rev() {
+            if entry.matches(host, ipv6, port) {
+                return Some(&entry.addresses);
+            }
+            if entry.port == port && entry.host.as_ref() == "*" && wildcard_match.is_none() {
+                wildcard_match = Some(entry.addresses.as_slice());
             }
         }
-        exact_match.or(wildcard_match)
+        wildcard_match
     }
 }
 
@@ -157,7 +201,7 @@ fn parse_entry(entry: &str) -> Result<HostResolveEntry> {
     let port = port
         .parse::<u16>()
         .with_context(|| format!("invalid --http-host-resolve port in `{entry}`"))?;
-    let mut addresses = Vec::new();
+    let mut addresses = SmallVec::new();
     for address in address.split(',').map(str::trim) {
         if address.is_empty() {
             bail!("--http-host-resolve entries must not contain empty addresses");
@@ -173,7 +217,7 @@ fn parse_entry(entry: &str) -> Result<HostResolveEntry> {
 
     let host = host.trim_matches(['[', ']']);
     Ok(HostResolveEntry {
-        host: host.to_owned(),
+        host: host.into(),
         ipv6: ipv6_literal(host),
         port,
         addresses,
@@ -214,7 +258,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn indexed_and_small_lists_select_the_same_addresses() {
+    fn indexed_and_single_request_lists_select_the_same_addresses() {
         let mut rules = Vec::from(
             [
                 "*:80:192.0.2.1",
@@ -228,15 +272,32 @@ mod tests {
             ]
             .map(str::to_owned),
         );
-        let small = HostResolveOverrides::parse(&rules).unwrap();
-        rules.extend((0..INDEX_THRESHOLD).map(|i| format!("extra{i}.test:80:127.0.0.1")));
-        let large = HostResolveOverrides::parse(&rules).unwrap();
-        assert!(small.index.is_empty());
-        assert!(!large.index.is_empty());
-        assert!(
-            large
-                .normalized_entries()
-                .starts_with(&small.normalized_entries())
+        rules.extend((rules.len()..INDEX_THRESHOLD).map(|i| format!("extra{i}.test:80:127.0.0.1")));
+        let small = HostResolveOverrides::parse(&rules[..INDEX_THRESHOLD - 1]).unwrap();
+        let once = HostResolveOverrides::parse_for_request(&rules).unwrap();
+        let indexed = HostResolveOverrides::parse(&rules).unwrap();
+        assert!(small.index.is_none());
+        assert!(once.index.is_none());
+        assert!(indexed.index.is_some());
+        assert_eq!(indexed, once);
+        let normalized = indexed.normalized_entries();
+        assert_eq!(normalized.len(), rules.len());
+        assert_eq!(normalized[..4], rules[..4]);
+        assert_eq!(normalized, once.normalized_entries());
+        assert_eq!(
+            indexed.addresses_for("example.test", 80).unwrap(),
+            [
+                "192.0.2.3".parse::<IpAddr>().unwrap(),
+                "2001:db8::1".parse().unwrap()
+            ]
+        );
+        assert_eq!(
+            indexed.addresses_for("absent.test", 80).unwrap(),
+            ["192.0.2.8".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            indexed.addresses_for("[::ffff:192.0.2.1]", 80).unwrap(),
+            ["192.0.2.6".parse::<IpAddr>().unwrap()]
         );
         for host in [
             "ExAmPle.test",
@@ -249,8 +310,8 @@ mod tests {
         ] {
             for port in [80, 443, 8080] {
                 assert_eq!(
-                    large.addresses_for(host, port),
-                    small.addresses_for(host, port),
+                    indexed.addresses_for(host, port),
+                    once.addresses_for(host, port),
                     "{host}:{port}"
                 );
             }

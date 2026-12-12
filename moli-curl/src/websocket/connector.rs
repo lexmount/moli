@@ -106,7 +106,7 @@ impl CurlWebSocketConnector {
             {
                 config.overrides()
             } else {
-                parsed = HostResolveOverrides::parse(resolve_entries)?;
+                parsed = HostResolveOverrides::parse_for_request(resolve_entries)?;
                 &parsed
             };
             let resolution = route.resolve_connection(
@@ -176,7 +176,8 @@ impl CurlWebSocketConnector {
                 let port = url
                     .port_or_known_default()
                     .ok_or_else(|| anyhow::anyhow!("WebSocket URL `{url}` has no port"))?;
-                let host_resolve = HostResolveOverrides::parse(&request.resolve_entries)?;
+                let host_resolve =
+                    HostResolveOverrides::parse_for_request(&request.resolve_entries)?;
                 if let Some(addresses) = host_resolve.addresses_for(host, port) {
                     return self
                         .network_address_policy
