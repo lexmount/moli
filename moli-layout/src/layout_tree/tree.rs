@@ -271,6 +271,8 @@ pub struct FrozenLayoutTree<N> {
     /// use these indices, while tree relationships and fragment order are explicit.
     pub boxes: Vec<FrozenLayoutBox<N>>,
     pub fragments: Vec<LayoutFragment>,
+    pub(crate) text_offsets:
+        HashMap<LayoutOutputBoxId, crate::inline_offsets::PublishedTextOffsets>,
     inline_box_models: Vec<LayoutFragmentBoxModel>,
     /// Control records are in box order and only present for boxes with geometry.
     pub(crate) scrollbar_controls: Vec<LayoutScrollbarControls>,
@@ -636,9 +638,27 @@ where
                 .saturating_add(fragment_bytes)
                 .saturating_add(grid_bytes)
         });
+        let text_offset_bytes = self
+            .text_offsets
+            .values()
+            .filter(|offsets| offsets.unit_indices.start == 0)
+            .fold(
+                allocation::<(
+                    LayoutOutputBoxId,
+                    crate::inline_offsets::PublishedTextOffsets,
+                )>(self.text_offsets.capacity()),
+                |bytes, offsets| {
+                    bytes
+                        .saturating_add(size_of::<crate::inline_offsets::InlineOffsetMapping>())
+                        .saturating_add(allocation::<crate::inline_offsets::InlineMappingUnit>(
+                            offsets.mapping.units.capacity(),
+                        ))
+                },
+            );
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
             .saturating_add(allocation::<LayoutFragment>(self.fragments.capacity()))
+            .saturating_add(text_offset_bytes)
             .saturating_add(allocation::<LayoutScrollbarControls>(
                 self.scrollbar_controls.capacity(),
             ))
@@ -828,6 +848,7 @@ where
             root_box,
             boxes,
             fragments,
+            text_offsets: HashMap::new(),
             inline_box_models,
             scrollbar_controls: Vec::new(),
             split_inline_boxes: HashMap::new(),

@@ -611,6 +611,14 @@ where
         output: &LayoutNodeOutput,
         utf16_range: Range<usize>,
     ) -> Vec<LayoutQuad> {
+        let Some(range) = output
+            .principal_box
+            .and_then(|id| self.text_offsets.get(&id))
+            .and_then(|offsets| offsets.output_for_range(&utf16_range))
+        else {
+            return Vec::new();
+        };
+
         #[derive(Clone, Copy)]
         struct SelectedTextRect {
             box_id: LayoutOutputBoxId,
@@ -628,48 +636,30 @@ where
                 let LayoutFragmentKind::Text {
                     box_id,
                     line_index,
-                    source_utf16_range,
+                    output_range,
                     rtl,
                     ..
                 } = &fragment.kind
                 else {
                     return None;
                 };
-                let source_len = source_utf16_range
-                    .end
-                    .saturating_sub(source_utf16_range.start);
-                let (selected_start, selected_end) = if utf16_range.is_empty() {
-                    if utf16_range.start < source_utf16_range.start
-                        || utf16_range.start > source_utf16_range.end
-                    {
+                let rect = if range.is_empty() {
+                    if range.start < output_range.start || range.start > output_range.end {
                         return None;
                     }
-                    let point = utf16_range
-                        .start
-                        .saturating_sub(source_utf16_range.start)
-                        .min(source_len);
-                    (point, point)
+                    let at_end = range.start == output_range.end;
+                    let x = if at_end != *rtl {
+                        fragment.rect.right()
+                    } else {
+                        fragment.rect.x
+                    };
+                    LayoutRect::new(x, fragment.rect.y, 0.0, fragment.rect.height)
                 } else {
-                    let start = source_utf16_range.start.max(utf16_range.start);
-                    let end = source_utf16_range.end.min(utf16_range.end);
-                    if start >= end {
+                    if range.start >= output_range.end || output_range.start >= range.end {
                         return None;
                     }
-                    (
-                        start.saturating_sub(source_utf16_range.start),
-                        end.saturating_sub(source_utf16_range.start),
-                    )
+                    fragment.rect
                 };
-                let denominator = source_len.max(1) as f32;
-                let start_ratio = selected_start as f32 / denominator;
-                let end_ratio = selected_end as f32 / denominator;
-                let visual_start_ratio = if *rtl { 1.0 - end_ratio } else { start_ratio };
-                let rect = LayoutRect::new(
-                    fragment.rect.x + fragment.rect.width * visual_start_ratio,
-                    fragment.rect.y,
-                    fragment.rect.width * (end_ratio - start_ratio),
-                    fragment.rect.height,
-                );
                 Some(SelectedTextRect {
                     box_id: *box_id,
                     line_index: *line_index,

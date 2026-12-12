@@ -12,8 +12,8 @@ use std::{
     collections::{BTreeMap, HashMap},
     fmt::Debug,
     hash::Hash,
-    num::NonZeroUsize,
     ops::Range,
+    sync::Arc,
 };
 
 use parley::{
@@ -21,6 +21,9 @@ use parley::{
 };
 use taffy::{CoreStyle, MaybeResolve as _, Point, ResolveOrZero, Size};
 
+use crate::inline_offsets::{
+    InlineMappingUnit, InlineOffsetMapping, caret_output, selected_output,
+};
 use crate::text_normalization::{TextCharacter, TextTransformState, classify_text_character};
 
 use crate::{
@@ -90,14 +93,6 @@ pub(crate) fn relative_atomic_inset_offset(
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct InlineSourceMapEntry {
-    pub(crate) output_range: Range<usize>,
-    pub(crate) box_id: LayoutBoxId,
-    pub(crate) source_byte_range: Range<usize>,
-    pub(crate) source_utf16_range: Range<usize>,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct InlineTextSpan {
     pub(crate) output_range: Range<usize>,
@@ -132,13 +127,8 @@ pub(crate) struct SourceOrigin {
 }
 
 impl SourceOrigin {
-    fn with_output_range(self, output_range: Range<usize>) -> InlineSourceMapEntry {
-        InlineSourceMapEntry {
-            output_range,
-            box_id: self.box_id,
-            source_byte_range: self.byte_range,
-            source_utf16_range: self.utf16_range,
-        }
+    fn with_output_range(self, output_range: Range<usize>) -> InlineMappingUnit {
+        InlineMappingUnit::new(self.box_id, self.byte_range, self.utf16_range, output_range)
     }
 }
 
@@ -222,7 +212,7 @@ pub(crate) struct InlineFormattingContext {
     /// world more than it saves allocator traffic.
     pub(crate) content_widths: InlineContentWidthsMemo,
     pub(crate) text_spans: Vec<InlineTextSpan>,
-    pub(crate) source_map: Vec<InlineSourceMapEntry>,
+    pub(crate) offset_mapping: Arc<InlineOffsetMapping>,
     pub(crate) selection: Option<InlineSelection>,
     pub(crate) objects: Vec<InlineObject>,
     /// Primary-font metrics indexed by Parley's style index. Glyph runs may
@@ -546,7 +536,11 @@ impl InlineFormattingContext {
             && self.text_spans.iter().all(|unit| {
                 contains(unit.style_box) && unit.ancestors.iter().copied().all(&mut contains)
             })
-            && self.source_map.iter().all(|source| contains(source.box_id))
+            && self
+                .offset_mapping
+                .units
+                .iter()
+                .all(|source| contains(source.box_id))
             && self.objects.iter().all(|object| {
                 contains(object.box_id) && object.ancestors.iter().copied().all(&mut contains)
             })
@@ -701,7 +695,6 @@ impl InlinePaintBounds {
 pub(crate) struct InlineTextFragments {
     runs: Vec<InlineGeometryRun>,
     clusters: Vec<InlineClusterGeometry>,
-    output_range_overrides: Vec<Range<usize>>,
 }
 
 #[derive(Clone, Debug)]
@@ -717,7 +710,7 @@ struct InlineGeometryRun {
 #[derive(Clone, Debug)]
 struct InlineClusterGeometry {
     source_index: usize,
-    output_override: Option<NonZeroUsize>,
+    output_range: Range<usize>,
     x: f32,
     width: f32,
 }
@@ -730,21 +723,21 @@ impl InlineTextFragments {
     fn push(
         &mut self,
         source_index: usize,
-        source: &InlineSourceMapEntry,
+        source: LayoutBoxId,
         line_index: usize,
         rtl: bool,
         output_range: Range<usize>,
         rect: PaintRect,
     ) {
         if self.runs.last().is_none_or(|run| {
-            run.source != source.box_id
+            run.source != source
                 || run.line_index != line_index
                 || run.rtl != rtl
                 || run.y.to_bits() != rect.y.to_bits()
                 || run.height.to_bits() != rect.height.to_bits()
         }) {
             self.runs.push(InlineGeometryRun {
-                source: source.box_id,
+                source,
                 line_index,
                 first_cluster: self.clusters.len(),
                 y: rect.y,
@@ -752,15 +745,9 @@ impl InlineTextFragments {
                 rtl,
             });
         }
-        let output_override = if output_range == source.output_range {
-            None
-        } else {
-            self.output_range_overrides.push(output_range);
-            NonZeroUsize::new(self.output_range_overrides.len())
-        };
         self.clusters.push(InlineClusterGeometry {
             source_index,
-            output_override,
+            output_range,
             x: rect.x,
             width: rect.width,
         });
@@ -768,7 +755,7 @@ impl InlineTextFragments {
 
     pub(crate) fn iter<'a>(
         &'a self,
-        source_map: &'a [InlineSourceMapEntry],
+        mapping: &'a InlineOffsetMapping,
     ) -> impl Iterator<Item = InlineSourceFragment> + 'a {
         self.runs.iter().enumerate().flat_map(move |(index, run)| {
             let end = self
@@ -778,19 +765,16 @@ impl InlineTextFragments {
             self.clusters[run.first_cluster..end]
                 .iter()
                 .map(move |cluster| {
-                    let source = &source_map[cluster.source_index];
-                    let output_range = cluster
-                        .output_override
-                        .map_or(&source.output_range, |index| {
-                            &self.output_range_overrides[index.get() - 1]
-                        });
+                    let source = &mapping.units[cluster.source_index];
+                    let output_range = &cluster.output_range;
                     InlineSourceFragment {
                         line_index: run.line_index,
                         box_id: run.source,
                         output_range: output_range.clone(),
                         #[cfg(test)]
-                        source_byte_range: source.source_byte_range.clone(),
-                        source_utf16_range: source.source_utf16_range.clone(),
+                        source_byte_range: source
+                            .source_for_output(&source.source_byte_range, output_range),
+                        source_utf16_range: source.source_utf16_for_output(output_range),
                         rtl: run.rtl,
                         rect: PaintRect::new(cluster.x, run.y, cluster.width, run.height),
                     }
@@ -897,10 +881,11 @@ pub(crate) fn build_inline_fragments(
     // each immutable normalization product once, rather than rescanning the
     // complete maps for every visual glyph cluster in debug and test builds.
     debug_assert!(output_ranges_are_monotonic(&context.text_spans));
-    debug_assert!(output_ranges_are_monotonic(&context.source_map));
+    let units = &context.offset_mapping.units;
+    debug_assert!(output_ranges_are_monotonic(units));
     let mut fragments = InlineFragments::default();
     let mut box_fragments = HashMap::<(LayoutBoxId, usize), FragmentAccumulator>::new();
-    let mut source_fragments = HashMap::<SourceFragmentKey, SourceFragmentAccumulator>::new();
+    let mut source_fragments = HashMap::<SourceFragmentKey, FragmentAccumulator>::new();
     let style_paint_outsets = layout
         .styles()
         .iter()
@@ -994,31 +979,22 @@ pub(crate) fn build_inline_fragments(
                         .include_inline_axis(rect.x, rect.width);
                 }
             }
-            for index in overlapping_output_indices(&context.source_map, &range) {
-                let source = &context.source_map[index];
-                let accumulator = source_fragments
+            for index in overlapping_output_indices(units, &range) {
+                let source = &units[index];
+                if source.output_range.is_empty() {
+                    continue;
+                }
+                let output = source.output_for_cluster(&range);
+                source_fragments
                     .entry(SourceFragmentKey {
-                        box_id: source.box_id,
-                        source_byte_start: source.source_byte_range.start,
-                        source_byte_end: source.source_byte_range.end,
-                        source_utf16_start: source.source_utf16_range.start,
-                        source_utf16_end: source.source_utf16_range.end,
+                        source_index: index,
+                        output_start: output.start,
+                        output_end: output.end,
                         line_index,
                         rtl: cluster.is_rtl(),
                     })
-                    .or_insert_with(|| SourceFragmentAccumulator {
-                        bounds: FragmentAccumulator::default(),
-                        output_range: source.output_range.clone(),
-                        first_source_index: index,
-                    });
-                accumulator.bounds.include(rect);
-                accumulator.output_range.start = accumulator
-                    .output_range
-                    .start
-                    .min(source.output_range.start);
-                accumulator.output_range.end =
-                    accumulator.output_range.end.max(source.output_range.end);
-                accumulator.first_source_index = accumulator.first_source_index.min(index);
+                    .or_default()
+                    .include(rect);
             }
         }
 
@@ -1107,13 +1083,13 @@ pub(crate) fn build_inline_fragments(
         })
         .collect();
     let mut source_fragments = source_fragments.into_iter().collect::<Vec<_>>();
-    // A collapsed space can cover several source nodes. Use normalization
-    // order to break ties so retained box identities cannot change the hit.
-    source_fragments.sort_unstable_by_key(|(key, value)| {
+    // Break shared output ties in normalization order, independently of
+    // retained box identities.
+    source_fragments.sort_unstable_by_key(|(key, _)| {
         (
-            value.output_range.start,
-            value.output_range.end,
-            value.first_source_index,
+            key.output_start,
+            key.output_end,
+            key.source_index,
             key.line_index,
             key.rtl,
         )
@@ -1129,16 +1105,15 @@ pub(crate) fn build_inline_fragments(
         let Some(line) = fragments.lines.get(key.line_index) else {
             continue;
         };
-        let Some(rect) = accumulator.bounds.rect(line.rect) else {
+        let Some(rect) = accumulator.rect(line.rect) else {
             continue;
         };
-        let source_index = accumulator.first_source_index;
         fragments.text.push(
-            source_index,
-            &context.source_map[source_index],
+            key.source_index,
+            units[key.source_index].box_id,
             key.line_index,
             key.rtl,
-            accumulator.output_range,
+            key.output_start..key.output_end,
             rect,
         );
     }
@@ -2360,19 +2335,11 @@ fn non_edge_vertical_offset(
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 struct SourceFragmentKey {
-    box_id: LayoutBoxId,
-    source_byte_start: usize,
-    source_byte_end: usize,
-    source_utf16_start: usize,
-    source_utf16_end: usize,
+    source_index: usize,
+    output_start: usize,
+    output_end: usize,
     line_index: usize,
     rtl: bool,
-}
-
-struct SourceFragmentAccumulator {
-    bounds: FragmentAccumulator,
-    output_range: Range<usize>,
-    first_source_index: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2419,10 +2386,6 @@ impl FragmentAccumulator {
     }
 }
 
-fn ranges_overlap(left: &Range<usize>, right: &Range<usize>) -> bool {
-    left.start < right.end && right.start < left.end
-}
-
 trait HasInlineOutputRange {
     fn output_range(&self) -> &Range<usize>;
 }
@@ -2433,7 +2396,7 @@ impl HasInlineOutputRange for InlineTextSpan {
     }
 }
 
-impl HasInlineOutputRange for InlineSourceMapEntry {
+impl HasInlineOutputRange for InlineMappingUnit {
     fn output_range(&self) -> &Range<usize> {
         &self.output_range
     }
@@ -2636,7 +2599,7 @@ struct InlineBuildInput {
     spans: Vec<InlineTextSpan>,
     objects: Vec<(usize, InlineObject, InlineBoxKind)>,
     items: Vec<InlineLogicalItem>,
-    source_map: Vec<InlineSourceMapEntry>,
+    offset_mapping: InlineOffsetMapping,
     root_style: LayoutBoxId,
 }
 
@@ -2731,7 +2694,7 @@ impl InlineBuildInput {
     where
         N: Copy + Debug + Eq + Hash,
     {
-        let selection = project_inline_selection(world, &self.source_map).or_else(|| {
+        let selection = project_inline_selection(world, &self.offset_mapping).or_else(|| {
             world.boxes[self.root_style]
                 .text_selection
                 .filter(|selection| selection.is_caret())
@@ -2745,7 +2708,7 @@ impl InlineBuildInput {
         let quantize = true;
         let mut style_table = InlineStyleTable::default();
         let mut resolved_runs = Vec::<(Range<usize>, usize)>::new();
-        // Source mapping and selection still use individual character offsets.
+        // Source mapping and selection retain precise character offsets.
         // Style conversion only needs a contiguous run with the same style,
         // direct structural parent and paint state. Avoid repeating it for
         // every character; unicode-range font selection remains per character.
@@ -2885,7 +2848,7 @@ impl InlineBuildInput {
             line_clamp,
             content_widths: InlineContentWidthsMemo::default(),
             text_spans: self.spans,
-            source_map: self.source_map,
+            offset_mapping: Arc::new(self.offset_mapping),
             selection,
             objects,
             font_metrics,
@@ -2935,66 +2898,38 @@ fn inline_strut_metrics(metrics: InlineFontMetrics, quantize: bool) -> InlineStr
 
 fn project_inline_selection<N>(
     world: &LayoutWorld<N>,
-    source_map: &[InlineSourceMapEntry],
+    mapping: &InlineOffsetMapping,
 ) -> Option<InlineSelection>
 where
     N: Copy + Debug + Eq + Hash,
 {
-    let mut selected_start = None::<usize>;
-    let mut selected_end = None::<usize>;
+    let mut selected = None::<Range<usize>>;
     let mut caret = None::<(usize, PaintColor)>;
 
-    for entry in source_map {
-        let Some(selection) = world.boxes[entry.box_id].text_selection else {
+    for units in mapping.units.chunk_by(|a, b| a.box_id == b.box_id) {
+        let layout_box = &world.boxes[units[0].box_id];
+        let Some(selection) = layout_box.text_selection else {
             continue;
         };
         if selection.is_caret() {
             if caret.is_none() {
-                caret = caret_output_offset(source_map, entry.box_id, selection.start)
-                    .map(|offset| (offset, world.boxes[entry.box_id].style.caret_color()));
+                caret = caret_output(units, selection.start)
+                    .map(|offset| (offset, layout_box.style.caret_color()));
             }
             continue;
         }
-        let selected = selection.start.min(selection.end)..selection.start.max(selection.end);
-        if !ranges_overlap(&entry.source_utf16_range, &selected) {
-            continue;
+        let range = selection.start.min(selection.end)..selection.start.max(selection.end);
+        if let Some(output) = selected_output(units, &range) {
+            selected = Some(selected.map_or_else(
+                || output.clone(),
+                |range| range.start.min(output.start)..range.end.max(output.end),
+            ));
         }
-        selected_start = Some(selected_start.map_or(entry.output_range.start, |start| {
-            start.min(entry.output_range.start)
-        }));
-        selected_end = Some(selected_end.map_or(entry.output_range.end, |end| {
-            end.max(entry.output_range.end)
-        }));
     }
 
-    match (selected_start, selected_end) {
-        (Some(start), Some(end)) if start < end => Some(InlineSelection::Range(start..end)),
-        _ => caret.map(|(offset, color)| InlineSelection::Caret { offset, color }),
-    }
-}
-
-fn caret_output_offset(
-    source_map: &[InlineSourceMapEntry],
-    box_id: LayoutBoxId,
-    utf16_offset: usize,
-) -> Option<usize> {
-    let entries = source_map
-        .iter()
-        .filter(|entry| entry.box_id == box_id)
-        .collect::<Vec<_>>();
-    let first = entries.first()?;
-    if utf16_offset <= first.source_utf16_range.start {
-        return Some(first.output_range.start);
-    }
-    for entry in &entries {
-        if utf16_offset < entry.source_utf16_range.end {
-            return Some(entry.output_range.start);
-        }
-        if utf16_offset == entry.source_utf16_range.end {
-            return Some(entry.output_range.end);
-        }
-    }
-    entries.last().map(|entry| entry.output_range.end)
+    selected
+        .map(InlineSelection::Range)
+        .or_else(|| caret.map(|(offset, color)| InlineSelection::Caret { offset, color }))
 }
 
 fn collect_inline_input<N>(world: &mut LayoutWorld<N>, owner: LayoutBoxId) -> InlineBuildInput
@@ -3140,7 +3075,6 @@ struct PendingWhitespace {
     style_box: LayoutBoxId,
     ancestors: Vec<LayoutBoxId>,
     sources: Vec<SourceOrigin>,
-    contains_segment_break: bool,
 }
 
 struct PendingCarriageReturn {
@@ -3148,6 +3082,25 @@ struct PendingCarriageReturn {
     mode: InlineWhiteSpaceCollapse,
     ancestors: Vec<LayoutBoxId>,
     origin: SourceOrigin,
+}
+
+/// End of the collapsible whitespace run continuing at `start`. A carriage
+/// return ending the text is left out: it may pair with a line feed in the
+/// next text node.
+fn collapsible_whitespace_run(text: &str, start: usize, mode: InlineWhiteSpaceCollapse) -> usize {
+    let bytes = text.as_bytes();
+    let collapse_segment_breaks = mode == InlineWhiteSpaceCollapse::Collapse;
+    let mut end = start;
+    while end < bytes.len() {
+        match bytes[end] {
+            b' ' | b'\t' => {}
+            b'\n' | 0x0C if collapse_segment_breaks => {}
+            b'\r' if collapse_segment_breaks && end + 1 < bytes.len() => {}
+            _ => break,
+        }
+        end += 1;
+    }
+    end
 }
 
 /// Keeps text/control/object order even when several objects share a byte
@@ -3169,7 +3122,7 @@ struct InlineNormalizer {
     root_style: LayoutBoxId,
     text: String,
     spans: Vec<InlineTextSpan>,
-    source_map: Vec<InlineSourceMapEntry>,
+    offset_mapping: InlineOffsetMapping,
     objects: Vec<(usize, InlineObject, InlineBoxKind)>,
     items: Vec<InlineLogicalItem>,
     bidi_contexts: Vec<InlineBidiContext>,
@@ -3185,7 +3138,7 @@ impl InlineNormalizer {
             root_style,
             text: String::new(),
             spans: Vec::new(),
-            source_map: Vec::new(),
+            offset_mapping: InlineOffsetMapping::default(),
             objects: Vec::new(),
             items: Vec::new(),
             bidi_contexts: Vec::new(),
@@ -3205,6 +3158,9 @@ impl InlineNormalizer {
         ancestors: &[LayoutBoxId],
     ) {
         let mut utf16_offset = 0;
+        // Byte offset of `characters` within `text`. The iterator is recreated
+        // from it after a whitespace run is consumed as a whole.
+        let mut base = 0;
         let mut characters = text.char_indices().peekable();
         if let Some(pending) = self.pending_carriage_return.take() {
             self.text_transform.reset();
@@ -3216,7 +3172,7 @@ impl InlineNormalizer {
                     '\n',
                     pending.mode,
                     &pending.ancestors,
-                    vec![
+                    [
                         pending.origin,
                         SourceOrigin {
                             box_id,
@@ -3232,21 +3188,48 @@ impl InlineNormalizer {
                     '\n',
                     pending.mode,
                     &pending.ancestors,
-                    vec![pending.origin],
+                    [pending.origin],
                 );
             }
         }
-        while let Some((byte_offset, source_char)) = characters.next() {
+        while let Some((offset, source_char)) = characters.next() {
+            let byte_offset = base + offset;
             let byte_end = byte_offset + source_char.len_utf8();
+            let utf16_start = utf16_offset;
             let utf16_end = utf16_offset + source_char.len_utf16();
             let origin = SourceOrigin {
                 box_id,
                 byte_range: byte_offset..byte_end,
-                utf16_range: utf16_offset..utf16_end,
+                utf16_range: utf16_start..utf16_end,
             };
             utf16_offset = utf16_end;
+            // A carriage return ending the text may pair with a line feed in
+            // the next text node.
+            let trailing_carriage_return = source_char == '\r' && byte_end == text.len();
+            if !trailing_carriage_return
+                && let TextCharacter::Collapsible = classify_text_character(source_char, mode)
+            {
+                // A whitespace run collapses into one space and keeps the
+                // transform state at a word start, so it is queued as one
+                // source instead of one source per character.
+                let run_end = collapsible_whitespace_run(text, byte_end, mode);
+                self.text_transform.reset();
+                self.queue_whitespace(
+                    box_id,
+                    ancestors,
+                    [SourceOrigin {
+                        box_id,
+                        byte_range: byte_offset..run_end,
+                        utf16_range: utf16_start..utf16_start + (run_end - byte_offset),
+                    }],
+                );
+                utf16_offset = utf16_start + (run_end - byte_offset);
+                base = run_end;
+                characters = text[run_end..].char_indices().peekable();
+                continue;
+            }
             if source_char == '\r' {
-                if let Some(&(next_byte, '\n')) = characters.peek() {
+                if let Some(&(offset, '\n')) = characters.peek() {
                     self.text_transform.reset();
                     characters.next();
                     let lf_utf16_end = utf16_offset + '\n'.len_utf16();
@@ -3255,14 +3238,11 @@ impl InlineNormalizer {
                         '\n',
                         mode,
                         ancestors,
-                        vec![
-                            origin,
-                            SourceOrigin {
-                                box_id,
-                                byte_range: next_byte..next_byte + '\n'.len_utf8(),
-                                utf16_range: utf16_offset..lf_utf16_end,
-                            },
-                        ],
+                        [SourceOrigin {
+                            box_id,
+                            byte_range: origin.byte_range.start..base + offset + '\n'.len_utf8(),
+                            utf16_range: origin.utf16_range.start..lf_utf16_end,
+                        }],
                     );
                     utf16_offset = lf_utf16_end;
                     continue;
@@ -3279,7 +3259,7 @@ impl InlineNormalizer {
             }
             let transformed = self.text_transform.transform(source_char, transform);
             for character in transformed {
-                self.push_character(box_id, character, mode, ancestors, vec![origin.clone()]);
+                self.push_character(box_id, character, mode, ancestors, [origin.clone()]);
             }
         }
     }
@@ -3290,17 +3270,17 @@ impl InlineNormalizer {
         character: char,
         mode: InlineWhiteSpaceCollapse,
         ancestors: &[LayoutBoxId],
-        sources: Vec<SourceOrigin>,
+        sources: impl IntoIterator<Item = SourceOrigin>,
     ) {
         match classify_text_character(character, mode) {
-            TextCharacter::Collapsible { segment_break } => {
-                self.queue_whitespace(style_box, ancestors, sources, segment_break);
+            TextCharacter::Collapsible => {
+                self.queue_whitespace(style_box, ancestors, sources);
             }
             TextCharacter::ForcedBreak { preserve_pending } => {
                 if preserve_pending {
                     self.flush_pending();
                 }
-                self.pending = None;
+                self.discard_pending();
                 self.append_forced_break(style_box, ancestors, sources);
             }
             TextCharacter::Preserved {
@@ -3321,7 +3301,7 @@ impl InlineNormalizer {
                         style_box,
                         '\u{200B}',
                         ancestors,
-                        Vec::new(),
+                        [],
                         InlineTextSpanKind::BreakSpacesOpportunity,
                     );
                 }
@@ -3334,22 +3314,29 @@ impl InlineNormalizer {
         &mut self,
         style_box: LayoutBoxId,
         ancestors: &[LayoutBoxId],
-        sources: Vec<SourceOrigin>,
-        segment_break: bool,
+        sources: impl IntoIterator<Item = SourceOrigin>,
     ) {
         let pending = self.pending.get_or_insert_with(|| PendingWhitespace {
             output_index: self.text.len(),
             span_index: self.spans.len(),
-            source_index: self.source_map.len(),
+            source_index: self.offset_mapping.units.len(),
             object_index: self.objects.len(),
             item_index: self.items.len(),
             style_box,
             ancestors: ancestors.to_vec(),
             sources: Vec::new(),
-            contains_segment_break: false,
         });
-        pending.sources.extend(sources);
-        pending.contains_segment_break |= segment_break;
+        for source in sources {
+            if let Some(previous) = pending.sources.last_mut()
+                && previous.box_id == source.box_id
+                && previous.byte_range.end == source.byte_range.start
+            {
+                previous.byte_range.end = source.byte_range.end;
+                previous.utf16_range.end = source.utf16_range.end;
+            } else {
+                pending.sources.push(source);
+            }
+        }
     }
 
     fn flush_pending(&mut self) {
@@ -3357,6 +3344,7 @@ impl InlineNormalizer {
             return;
         };
         if !self.line_has_content {
+            self.insert_collapsed_sources(pending);
             return;
         }
 
@@ -3383,18 +3371,29 @@ impl InlineNormalizer {
             InlineLogicalItem::Text(pending.span_index),
         );
         let output_range = pending.output_index..pending.output_index + 1;
-        for entry in &mut self.source_map[pending.source_index..] {
+        let units = &mut self.offset_mapping.units;
+        for entry in &mut units[pending.source_index..] {
             entry.output_range.start += 1;
             entry.output_range.end += 1;
         }
-        drop(
-            self.source_map.splice(
-                pending.source_index..pending.source_index,
-                pending
-                    .sources
-                    .into_iter()
-                    .map(|source| source.with_output_range(output_range.clone())),
-            ),
+        let mut sources = pending.sources;
+        let first = &mut sources[0];
+        let space = InlineMappingUnit::new(
+            first.box_id,
+            first.byte_range.start..first.byte_range.start + 1,
+            first.utf16_range.start..first.utf16_range.start + 1,
+            output_range.clone(),
+        );
+        first.byte_range.start += 1;
+        first.utf16_range.start += 1;
+        let end = output_range.end;
+        let collapsed = sources
+            .into_iter()
+            .filter(|source| !source.utf16_range.is_empty())
+            .map(|source| source.with_output_range(end..end).after_rendered_space());
+        units.splice(
+            pending.source_index..pending.source_index,
+            std::iter::once(space).chain(collapsed),
         );
         self.spans.insert(
             pending.span_index,
@@ -3407,29 +3406,40 @@ impl InlineNormalizer {
         );
     }
 
+    fn discard_pending(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.insert_collapsed_sources(pending);
+        }
+    }
+
+    fn insert_collapsed_sources(&mut self, pending: PendingWhitespace) {
+        let offset = pending.output_index;
+        self.offset_mapping.units.splice(
+            pending.source_index..pending.source_index,
+            pending
+                .sources
+                .into_iter()
+                .map(|source| source.with_output_range(offset..offset)),
+        );
+    }
+
     fn hard_break(&mut self, box_id: LayoutBoxId, ancestors: &[LayoutBoxId]) {
         self.flush_pending_carriage_return();
-        self.pending = None;
-        self.append_forced_break(box_id, ancestors, Vec::new());
+        self.discard_pending();
+        self.append_forced_break(box_id, ancestors, []);
     }
 
     fn append_forced_break(
         &mut self,
         box_id: LayoutBoxId,
         ancestors: &[LayoutBoxId],
-        sources: Vec<SourceOrigin>,
+        sources: impl IntoIterator<Item = SourceOrigin>,
     ) {
         // CSS bidi contexts end before a paragraph break and resume after it.
         // Associate synthetic controls with the break, without DOM sources.
         for index in (0..self.bidi_contexts.len()).rev() {
             let exit = self.bidi_contexts[index].exit;
-            self.append_span(
-                box_id,
-                exit,
-                ancestors,
-                Vec::new(),
-                InlineTextSpanKind::BidiControl,
-            );
+            self.append_span(box_id, exit, ancestors, [], InlineTextSpanKind::BidiControl);
         }
         self.append_span(
             box_id,
@@ -3444,7 +3454,7 @@ impl InlineNormalizer {
                 box_id,
                 enter,
                 ancestors,
-                Vec::new(),
+                [],
                 InlineTextSpanKind::BidiControl,
             );
         }
@@ -3469,7 +3479,7 @@ impl InlineNormalizer {
                 box_id,
                 enter,
                 ancestors,
-                Vec::new(),
+                [],
                 InlineTextSpanKind::BidiControl,
             );
             self.bidi_contexts.push(InlineBidiContext {
@@ -3514,7 +3524,7 @@ impl InlineNormalizer {
                 box_id,
                 context.exit,
                 ancestors,
-                Vec::new(),
+                [],
                 InlineTextSpanKind::BidiControl,
             );
         }
@@ -3556,18 +3566,17 @@ impl InlineNormalizer {
         style_box: LayoutBoxId,
         character: char,
         ancestors: &[LayoutBoxId],
-        sources: Vec<SourceOrigin>,
+        sources: impl IntoIterator<Item = SourceOrigin>,
         kind: InlineTextSpanKind,
     ) {
         let start = self.text.len();
         self.text.push(character);
         let output_range = start..self.text.len();
-        self.source_map.extend(
-            sources
-                .into_iter()
-                .map(|source| source.with_output_range(output_range.clone())),
-        );
-        // Character-level source entries are independent of these spans.
+        for source in sources {
+            self.offset_mapping
+                .push(source.with_output_range(output_range.clone()));
+        }
+        // Offset mapping units are independent of these spans.
         // Keep boundaries for objects, bidi controls and whitespace because
         // line positioning and pending-space insertion observe their order.
         if kind == InlineTextSpanKind::Text
@@ -3591,14 +3600,13 @@ impl InlineNormalizer {
 
     fn finish(mut self) -> InlineBuildInput {
         self.flush_pending_carriage_return();
-        // Pending collapsed whitespace at the end of an IFC is discarded.
-        self.pending = None;
+        self.discard_pending();
         InlineBuildInput {
             text: self.text,
             spans: self.spans,
             objects: self.objects,
             items: self.items,
-            source_map: self.source_map,
+            offset_mapping: self.offset_mapping,
             root_style: self.root_style,
         }
     }
@@ -3613,7 +3621,7 @@ impl InlineNormalizer {
             '\n',
             pending.mode,
             &pending.ancestors,
-            vec![pending.origin],
+            [pending.origin],
         );
     }
 }
@@ -3718,12 +3726,7 @@ mod tests {
 
     #[test]
     fn ordered_output_range_lookup_handles_duplicates_gaps_and_bidi_order() {
-        let source = |output_range: Range<usize>| InlineSourceMapEntry {
-            output_range,
-            box_id: LayoutBoxId::from_index(1),
-            source_byte_range: 0..1,
-            source_utf16_range: 0..1,
-        };
+        let source = |range| InlineMappingUnit::new(LayoutBoxId::from_index(1), 0..1, 0..1, range);
         let entries = vec![
             source(0..1),
             source(1..2),
@@ -3975,14 +3978,11 @@ mod tests {
                 "\u{2067}\u{202e}\u{202a}a\u{202c}\u{202c}\u{2069}\n\u{2067}\u{202e}\u{202a}b\u{202c}\u{202c}\u{2069}"
             );
             let newline = input.text.find('\n').unwrap();
-            assert_eq!(input.source_map.len(), 4);
-            assert_eq!(input.source_map[1].output_range, newline..newline + 1);
-            assert_eq!(input.source_map[2].output_range, newline..newline + 1);
-            for (index, source) in input.source_map.iter().enumerate() {
-                assert_eq!(source.box_id, text);
-                assert_eq!(source.source_byte_range, index..index + 1);
-                assert_eq!(source.source_utf16_range, index..index + 1);
-            }
+            assert_eq!(input.offset_mapping.units.len(), 3);
+            assert_eq!(
+                input.offset_mapping.units[1],
+                InlineMappingUnit::new(text, 1..3, 1..3, newline..newline + 1)
+            );
             assert!(
                 input
                     .spans
@@ -3990,12 +3990,13 @@ mod tests {
                     .filter(|unit| unit.is_control())
                     .all(|unit| {
                         input
-                            .source_map
+                            .offset_mapping
+                            .units
                             .iter()
                             .all(|entry| entry.output_range != unit.output_range)
                     })
             );
-            assert!(output_ranges_are_monotonic(&input.source_map));
+            assert!(output_ranges_are_monotonic(&input.offset_mapping.units));
         }
     }
 
@@ -4035,9 +4036,9 @@ mod tests {
             input.text,
             "\u{202a}\u{202c}\n\u{202a}\u{2067}\u{2069}\u{202c}"
         );
-        assert_eq!(input.source_map.len(), 1);
-        assert_eq!(input.source_map[0].source_byte_range, 0..1);
-        assert_eq!(input.source_map[0].source_utf16_range, 0..1);
+        assert_eq!(input.offset_mapping.units.len(), 1);
+        assert_eq!(input.offset_mapping.units[0].source_byte_range, 0..1);
+        assert_eq!(input.offset_mapping.units[0].source_utf16_range, 0..1);
         let anchors = input.projected_object_anchors();
         assert_eq!(anchors[1], "\u{202a}\u{202c}\n\u{202a}\u{2067}".len());
     }
@@ -4188,7 +4189,7 @@ mod tests {
             line_clamp: None,
             content_widths: InlineContentWidthsMemo::default(),
             text_spans: Vec::new(),
-            source_map: Vec::new(),
+            offset_mapping: Arc::default(),
             selection: None,
             objects: Vec::new(),
             font_metrics: vec![None],
@@ -4285,19 +4286,18 @@ mod tests {
                         .any(|run| !run.is_rtl())
                 );
                 let mut utf16_offset = 0;
-                let source_map = text
-                    .char_indices()
-                    .map(|(start, ch)| {
-                        let utf16_start = utf16_offset;
-                        utf16_offset += ch.len_utf16();
-                        InlineSourceMapEntry {
-                            output_range: start..start + ch.len_utf8(),
-                            box_id: root,
-                            source_byte_range: start..start + ch.len_utf8(),
-                            source_utf16_range: utf16_start..utf16_offset,
-                        }
-                    })
-                    .collect();
+                let mut offset_mapping = InlineOffsetMapping::default();
+                for (start, ch) in text.char_indices() {
+                    let utf16_start = utf16_offset;
+                    utf16_offset += ch.len_utf16();
+                    let bytes = start..start + ch.len_utf8();
+                    offset_mapping.push(InlineMappingUnit::new(
+                        root,
+                        bytes.clone(),
+                        utf16_start..utf16_offset,
+                        bytes,
+                    ));
+                }
                 let context = InlineFormattingContext {
                     text: text.to_owned(),
                     root_style: root,
@@ -4307,7 +4307,7 @@ mod tests {
                     line_clamp: None,
                     content_widths: InlineContentWidthsMemo::default(),
                     text_spans: Vec::new(),
-                    source_map,
+                    offset_mapping: Arc::new(offset_mapping),
                     selection: None,
                     objects: Vec::new(),
                     font_metrics: Vec::new(),
@@ -4322,7 +4322,7 @@ mod tests {
                 };
                 let fragments = build_inline_fragments(&context, &layout, &[]);
                 assert_ne!(fragments.text.len(), 0);
-                for fragment in fragments.text.iter(&context.source_map) {
+                for fragment in fragments.text.iter(&context.offset_mapping) {
                     let line = layout.lines().nth(fragment.line_index).unwrap();
                     // Parley's independent, slower position API is the
                     // reference for CSSOM text geometry, including ligatures
@@ -4375,32 +4375,65 @@ mod tests {
 
         assert_eq!(input.text, "A\nB");
         assert_eq!(
-            input.source_map,
-            vec![
-                InlineSourceMapEntry {
-                    output_range: 0..1,
-                    box_id: first,
-                    source_byte_range: 0..1,
-                    source_utf16_range: 0..1,
-                },
-                InlineSourceMapEntry {
-                    output_range: 1..2,
-                    box_id: first,
-                    source_byte_range: 1..2,
-                    source_utf16_range: 1..2,
-                },
-                InlineSourceMapEntry {
-                    output_range: 1..2,
-                    box_id: second,
-                    source_byte_range: 0..1,
-                    source_utf16_range: 0..1,
-                },
-                InlineSourceMapEntry {
-                    output_range: 2..3,
-                    box_id: second,
-                    source_byte_range: 1..2,
-                    source_utf16_range: 1..2,
-                },
+            input.offset_mapping.units,
+            [
+                InlineMappingUnit::new(first, 0..2, 0..2, 0..2),
+                InlineMappingUnit::new(second, 0..2, 0..2, 1..3),
+            ]
+        );
+    }
+
+    #[test]
+    fn collapse_maps_one_visible_space_and_zero_width_tails() {
+        let first = LayoutBoxId::from_index(1);
+        let second = LayoutBoxId::from_index(2);
+        let entry = |output_range: Range<usize>, box_id, source: Range<usize>| {
+            let collapsed = output_range.is_empty();
+            let unit = InlineMappingUnit::new(box_id, source.clone(), source, output_range);
+            if collapsed {
+                unit.after_rendered_space()
+            } else {
+                unit
+            }
+        };
+        let input = normalize(
+            &[(first, "a \t\n\r\n b"), (second, "  c"), (first, " .")],
+            InlineWhiteSpaceCollapse::Collapse,
+            InlineTextTransform::None,
+        );
+
+        assert_eq!(input.text, "a b c .");
+        assert_eq!(
+            input.offset_mapping.units,
+            [
+                entry(0..1, first, 0..1),
+                entry(1..2, first, 1..2),
+                entry(2..2, first, 2..7),
+                entry(2..3, first, 7..8),
+                entry(3..4, second, 0..1),
+                entry(4..4, second, 1..2),
+                entry(4..5, second, 2..3),
+                entry(5..7, first, 0..2),
+            ]
+        );
+
+        // A carriage return ending a text box pairs with the line feed of the
+        // next one, and each box keeps its own source.
+        let input = normalize(
+            &[(first, "a \r"), (second, "\n\tb")],
+            InlineWhiteSpaceCollapse::Collapse,
+            InlineTextTransform::None,
+        );
+
+        assert_eq!(input.text, "a b");
+        assert_eq!(
+            input.offset_mapping.units,
+            [
+                entry(0..1, first, 0..1),
+                entry(1..2, first, 1..2),
+                entry(2..2, first, 2..3),
+                entry(2..2, second, 0..2),
+                entry(2..3, second, 2..3),
             ]
         );
     }
@@ -4416,17 +4449,17 @@ mod tests {
         );
 
         assert_eq!(input.text, "\u{4e2d} \u{6587}");
-        assert_eq!(input.source_map.len(), 3);
-        assert_eq!(input.source_map[0].box_id, first);
-        assert_eq!(input.source_map[0].source_byte_range, 0..3);
-        assert_eq!(input.source_map[0].source_utf16_range, 0..1);
-        assert_eq!(input.source_map[1].output_range, 3..4);
-        assert_eq!(input.source_map[1].box_id, first);
-        assert_eq!(input.source_map[1].source_byte_range, 3..4);
-        assert_eq!(input.source_map[1].source_utf16_range, 1..2);
-        assert_eq!(input.source_map[2].box_id, second);
-        assert_eq!(input.source_map[2].source_byte_range, 0..3);
-        assert_eq!(input.source_map[2].source_utf16_range, 0..1);
+        assert_eq!(input.offset_mapping.units.len(), 3);
+        assert_eq!(input.offset_mapping.units[0].box_id, first);
+        assert_eq!(input.offset_mapping.units[0].source_byte_range, 0..3);
+        assert_eq!(input.offset_mapping.units[0].source_utf16_range, 0..1);
+        assert_eq!(input.offset_mapping.units[1].output_range, 3..4);
+        assert_eq!(input.offset_mapping.units[1].box_id, first);
+        assert_eq!(input.offset_mapping.units[1].source_byte_range, 3..4);
+        assert_eq!(input.offset_mapping.units[1].source_utf16_range, 1..2);
+        assert_eq!(input.offset_mapping.units[2].box_id, second);
+        assert_eq!(input.offset_mapping.units[2].source_byte_range, 0..3);
+        assert_eq!(input.offset_mapping.units[2].source_utf16_range, 0..1);
     }
 
     #[test]
@@ -4451,10 +4484,11 @@ mod tests {
                 .count(),
             2
         );
-        assert_eq!(input.source_map.len(), 4);
+        assert_eq!(input.offset_mapping.units.len(), 3);
         assert!(
             input
-                .source_map
+                .offset_mapping
+                .units
                 .iter()
                 .all(|entry| { &input.text[entry.output_range.clone()] != "\u{200B}" })
         );
@@ -4537,7 +4571,8 @@ mod tests {
         assert_eq!(input.spans[4].ancestors, vec![second_inline]);
         assert_eq!(
             input
-                .source_map
+                .offset_mapping
+                .units
                 .iter()
                 .map(|entry| {
                     (
@@ -4550,7 +4585,7 @@ mod tests {
             vec![
                 (first_text, 0..1, 0..1),
                 (outer_space, 1..2, 0..1),
-                (second_text, 1..2, 0..1),
+                (second_text, 2..2, 0..1),
                 (second_text, 5..6, 1..2),
                 (second_text, 6..7, 2..3),
                 (trailing_text, 10..11, 0..1),
@@ -4568,16 +4603,12 @@ mod tests {
         );
 
         assert_eq!(input.text, "SS\u{1f642}");
-        assert_eq!(input.source_map.len(), 3);
-        for entry in &input.source_map[..2] {
-            assert_eq!(entry.box_id, text);
-            assert_eq!(entry.source_byte_range, 0..2);
-            assert_eq!(entry.source_utf16_range, 0..1);
-        }
-        assert_eq!(input.source_map[0].output_range, 0..1);
-        assert_eq!(input.source_map[1].output_range, 1..2);
-        assert_eq!(input.source_map[2].output_range, 2..6);
-        assert_eq!(input.source_map[2].source_byte_range, 2..6);
-        assert_eq!(input.source_map[2].source_utf16_range, 1..3);
+        assert_eq!(
+            input.offset_mapping.units,
+            [
+                InlineMappingUnit::new(text, 0..2, 0..1, 0..2),
+                InlineMappingUnit::new(text, 2..6, 1..3, 2..6),
+            ]
+        );
     }
 }
