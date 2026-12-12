@@ -4264,6 +4264,7 @@ css/mediaqueries/at-custom-media-parsing.html
 css/mediaqueries/duplicate-media-stylesheet-crash.html
 css/mediaqueries/dynamic-range.html
 css/mediaqueries/forced-colors.html
+css/mediaqueries/inverted-colors.html
 css/mediaqueries/match-media-parsing.html
 css/mediaqueries/media-query-matches-in-iframe.html
 css/mediaqueries/mq-dynamic-empty-children.html

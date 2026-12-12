@@ -3278,6 +3278,7 @@ pub struct EmulatedMediaOverrides {
     pub reduced_motion: Option<String>,
     pub reduced_transparency: Option<String>,
     pub forced_colors: Option<String>,
+    pub inverted_colors: Option<String>,
     pub contrast: Option<String>,
     pub vision_deficiency: VisionDeficiency,
     /// Emulated OS text scale, snapped to a platform scale bucket in percent.
