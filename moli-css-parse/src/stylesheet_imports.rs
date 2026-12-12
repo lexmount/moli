@@ -188,16 +188,52 @@ pub fn stylesheet_imports_from_native_with_stylo(stylesheet: &Stylesheet) -> Sty
     imports
 }
 
+/// Build a detached tree only if import discovery may need one. An import
+/// at-keyword must start with a literal '@' followed by i, I or an escape.
+/// Leave every possible match (including comments and strings) to Stylo.
+/// A leaf without a detached tree is parsed in its author's lock on a
+/// contents-cache miss, avoiding both a redundant parse and lock migration.
+pub fn parse_for_import_discovery_with_stylo(
+    css_text: &str,
+    base_url: &Url,
+    quirks_mode: QuirksMode,
+) -> Option<CssNativeStylesheet> {
+    css_text
+        .split('@')
+        .skip(1)
+        .any(|tail| matches!(tail.as_bytes().first(), Some(b'i' | b'I' | b'\\')))
+        .then(|| parse_detached_author_stylesheet_with_stylo(css_text, base_url, quirks_mode))
+}
+
 pub fn stylesheet_import_urls_with_stylo(css_text: &str, base_url: &Url) -> Vec<Url> {
-    let stylesheet =
-        parse_detached_author_stylesheet_with_stylo(css_text, base_url, QuirksMode::NoQuirks);
-    stylesheet_imports_from_native_with_stylo(&stylesheet).urls
+    parse_for_import_discovery_with_stylo(css_text, base_url, QuirksMode::NoQuirks)
+        .map(|sheet| stylesheet_imports_from_native_with_stylo(&sheet).urls)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use style::shared_lock::ToCssWithGuard;
+
+    #[test]
+    fn import_discovery_skips_leaves_but_accepts_escaped_at_keywords() {
+        let base = Url::parse("https://example.test/").unwrap();
+        for css in ["", "b { color: red }", "@media all { .x { color: blue } }"] {
+            assert!(
+                parse_for_import_discovery_with_stylo(css, &base, QuirksMode::Quirks).is_none()
+            );
+        }
+        for keyword in ["@import", "@IMPORT", r"@\69mport", r"@I\4d PORT"] {
+            let css = format!(r#"@layer a; {keyword} "leaf.css";"#);
+            assert_eq!(
+                stylesheet_import_urls_with_stylo(&css, &base),
+                [base.join("leaf.css").unwrap()]
+            );
+        }
+        let css = r#"/* @import "ignored.css"; */ body { content: "@import" }"#;
+        assert!(stylesheet_import_urls_with_stylo(css, &base).is_empty());
+    }
 
     #[test]
     fn detached_stylesheet_clone_preserves_nested_declarations() {

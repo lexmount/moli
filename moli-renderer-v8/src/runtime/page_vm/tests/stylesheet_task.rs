@@ -597,8 +597,8 @@ document.head.append(second);
         );
         assert_eq!(
             crate::live_stylesheet::live_stylesheet_parse_count_for_test(),
-            0,
-            "a matching parse should remain available until the owner installation batch"
+            1,
+            "both owners must share a single author-lock parse of the imported leaf"
         );
         assert_eq!(
             page_vm.vm_mut().eval(
@@ -700,7 +700,9 @@ async fn uninstalled_linked_import_parses_are_released_before_late_owner_replay(
             "original.remove()",
             "original.sheet.insertRule('.unrelated { color: red; }', 1)",
         ] {
-            let leaf_text = ".replayed-import { color: rgb(17, 34, 51); }";
+            // A literal in a declaration requires Stylo to rule out imports.
+            // Exercise disposal of an actual detached parse without fetching a child.
+            let leaf_text = ".replayed-import { --note: '@import'; color: rgb(17, 34, 51); }";
             let (base_url, server) = spawn_path_response_http_server(vec![
                 (
                     "/root.css",

@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use moli_crypto::Sha256Context;
 use parking_lot::Mutex;
 
-use super::super::{source_key::StyleSourceKey, stylesheet::stylesheet_import_urls};
+use super::super::source_key::StyleSourceKey;
 use super::store::StylesheetFontFaceDescriptor;
 
 const RETAINED_BYTES_LIMIT: usize = 64 * 1024;
@@ -128,8 +128,10 @@ impl SharedStyleSourceContents {
     }
 
     fn import_urls_cached(&self) -> &Arc<[url::Url]> {
-        self.imports
-            .get_or_init(|| stylesheet_import_urls(self.css_text(), self.base_url()).into())
+        self.imports.get_or_init(|| {
+            moli_css_parse::stylesheet_import_urls_with_stylo(self.css_text(), self.base_url())
+                .into()
+        })
     }
 }
 
