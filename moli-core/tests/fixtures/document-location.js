@@ -33,5 +33,33 @@
     inactive(label, doc, Object.getOwnPropertyDescriptor(doc, 'location'), TypeError);
     result.scenarios.push(label);
   }
+  for (const mode of ['remove', 'replace']) {
+    const iframe = document.createElement('iframe');
+    const initialLoad = new Promise(resolve => { iframe.onload = resolve; });
+    iframe.src = '/compat/child-dynamic-markup-document?markup=child';
+    document.body.appendChild(iframe);
+    await initialLoad;
+    try {
+      const doc = iframe.contentDocument;
+      const own = Object.getOwnPropertyDescriptor(doc, 'location');
+      const typeError = iframe.contentWindow.TypeError;
+      const originalURL = doc.URL;
+      check(mode + ':active', doc.location === iframe.contentWindow.location);
+      if (mode === 'remove') {
+        iframe.remove();
+      } else {
+        const loaded = new Promise(resolve => { iframe.onload = resolve; });
+        iframe.src = '/compat/child-dynamic-markup-document?markup=replacement';
+        await loaded;
+        check(mode + ':fresh-document', iframe.contentDocument !== doc);
+        check(mode + ':active-replacement', iframe.contentDocument.location === iframe.contentWindow.location);
+      }
+      inactive(mode, doc, own, typeError);
+      check(mode + ':retained-url', doc.URL, originalURL);
+      result.scenarios.push(mode);
+    } finally {
+      iframe.remove();
+    }
+  }
   return result;
 })()
