@@ -1628,6 +1628,7 @@ mod modules;
 mod reporting_observer;
 mod strict_script_mime;
 
+mod global_shape;
 mod network;
 mod onerror;
 mod postmessage;
