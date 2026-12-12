@@ -1,3 +1,4 @@
+use super::deletion::prune_empty_editor;
 use super::line_break::{
     BreakInsertion, InsertionKind, allows_inline_editing_content, collapsed_prefix,
     collapsed_suffix, create_break, insert_line_break_at_range, is_inline_container, prepare_break,
@@ -8,6 +9,7 @@ use super::{
     range, range_extract_contents, range_insert_node_at_boundary, replace_text_span,
     split_editing_ancestor,
 };
+use crate::context_bootstrap::selection::editing_caret::is_replaced_element;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{ContentEditableState, DomHost, Node, NodeType};
 use crate::native_bridge::document::XHTML_NS;
@@ -34,6 +36,15 @@ pub(crate) fn replace_editable_selection_paragraph(
     host: DomHandle,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let ends_with_line = dom
+        .last_child(host)
+        .and_then(|child| dom.node(child))
+        .is_some_and(|node| {
+            node.is_html_element_named("div")
+                || (!is_prohibited_paragraph_child(node)
+                    && !node.as_element().is_some_and(is_replaced_element))
+        });
     let edit = prepare_break(
         scope,
         runtime_ptr,
@@ -42,6 +53,9 @@ pub(crate) fn replace_editable_selection_paragraph(
         InsertionKind::Paragraph,
         &is_editable,
     )?;
+    if edit.deleted_selection {
+        prune_empty_editor(scope, runtime_ptr, host, edit.range, &is_editable)?;
+    }
     let start = range::native_range_boundary_handles(scope, edit.range)?.start;
     let point = SelectionBoundarySnapshot {
         container: start.container,
@@ -64,6 +78,40 @@ pub(crate) fn replace_editable_selection_paragraph(
             .tag_name(),
         edit,
     };
+    // When deletion leaves the editor with just its placeholder, that
+    // break holds the first line. Only the continuation needs a paragraph.
+    if matches!(container, ParagraphContainer::InlineRun(parent) if parent == host)
+        && point.container == host
+        && match runtime.dom_host().first_child(host) {
+            None => insertion.edit.deleted_selection && ends_with_line,
+            Some(child) => {
+                runtime.dom_host().next_sibling(child).is_none()
+                    && runtime.dom_host().is_html_element_named(child, "br")
+                    && is_editable(runtime, child)
+            }
+        }
+    {
+        if runtime.dom_host().first_child(host).is_none() {
+            let placeholder = create_break(unsafe { &mut *runtime_ptr }, document);
+            insert_node(scope, insertion.edit.range, host, 0, placeholder)?;
+        }
+        let block = create_paragraph(
+            unsafe { &mut *runtime_ptr },
+            &insertion,
+            insertion.separator,
+        );
+        insert_node(scope, insertion.edit.range, host, 1, block)?;
+        pad_empty_paragraph(scope, runtime_ptr, &insertion, block, &is_editable)?;
+        return finish_paragraph(
+            scope,
+            runtime_ptr,
+            insertion,
+            SelectionBoundarySnapshot {
+                container: block,
+                offset: 0,
+            },
+        );
+    }
     let (block, point) = match container {
         ParagraphContainer::Block(block) => (block, point),
         ParagraphContainer::InlineRun(parent) => {
@@ -106,6 +154,15 @@ pub(crate) fn replace_editable_selection_paragraph(
     } else {
         split_paragraph(scope, runtime_ptr, &insertion, block, point, &is_editable)?
     };
+    finish_paragraph(scope, runtime_ptr, insertion, caret)
+}
+
+fn finish_paragraph<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    insertion: ParagraphInsertion<'s>,
+    caret: SelectionBoundarySnapshot,
+) -> Option<bool> {
     collapse_editing_selection(
         scope,
         insertion.edit.selection,
@@ -113,7 +170,7 @@ pub(crate) fn replace_editable_selection_paragraph(
         caret.offset,
     )?;
     if let Some(styles) = insertion.edit.typing_styles {
-        styles.restore_at_caret(unsafe { &mut *runtime_ptr }, document, caret);
+        styles.restore_at_caret(unsafe { &mut *runtime_ptr }, insertion.document, caret);
     }
     Some(true)
 }
