@@ -126,10 +126,7 @@ fn clear_registration_versions_locked(
             let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
                 state.take_page_load_waiters_for_version(version_id),
             )];
-            state.record_target_destroyed(version_id);
-            if let Some(mut version) = state.versions.remove(&version_id)
-                && let Some(host) = version.running_state.take_host_for_shutdown()
-            {
+            if let Some(host) = state.remove_version(version_id) {
                 progress.push(LifecycleProgress::TerminateHost(host));
             }
             progress

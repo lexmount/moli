@@ -166,6 +166,7 @@ use super::functional_events::ServiceWorkerTagDispatchState;
 use super::resource_store::{ServiceWorkerStoredRegistration, StoredRegistrationLookup};
 #[cfg(test)]
 use crate::types::AsyncSubresourceNetworkContext;
+pub(super) use lifecycle_completion::LifecycleCommit;
 pub(super) use registration_lookup::RegistrationLookup;
 
 const SERVICE_WORKER_DEFAULT_IDLE_DELAY_MS: u64 = 30_000;
@@ -879,6 +880,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1039,6 +1041,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1423,6 +1426,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1481,6 +1485,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1559,6 +1564,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1620,6 +1626,24 @@ mod tests {
             )) => completion,
             other => panic!("expected unregister completion, got {other:?}"),
         }
+    }
+
+    /// Deliver the asynchronous SQLite reply before inspecting a durable
+    /// lifecycle transition. Admission alone must not publish the new state.
+    fn finish_persisted_lifecycle(
+        service: &ServiceWorkerRuntimeService,
+        event: ServiceWorkerLifecycleCompletion,
+    ) {
+        service.finish_lifecycle_event_completed(event);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while service.pending_service_lane_event_count() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing lifecycle write reply"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        service.drain_service_lane();
     }
 
     struct RegisterCompletion {

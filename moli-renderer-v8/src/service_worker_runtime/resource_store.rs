@@ -35,9 +35,18 @@ pub(crate) struct ServiceWorkerStoredRegistration {
     pub(super) imported_script_resources: BTreeMap<String, WorkerScriptResource>,
 }
 
+pub(super) enum LifecycleWrite {
+    Install(Box<ServiceWorkerStoredRegistration>),
+    Promote {
+        key: ServiceWorkerRegistrationKey,
+        version_id: ServiceWorkerVersionId,
+        fetch_handler_existence: ServiceWorkerFetchHandlerExistence,
+        fetch_handler_type: ServiceWorkerFetchHandlerType,
+    },
+}
+
 pub(super) enum StoredRegistrationLookup<'a> {
     Key(&'a ServiceWorkerRegistrationKey),
-    Scope(&'a Url),
     StorageKey {
         storage_key: &'a str,
         document_url: Option<&'a Url>,
@@ -47,6 +56,11 @@ pub(super) enum StoredRegistrationLookup<'a> {
 }
 
 pub(crate) type InstalledScript = (WorkerScriptResource, bytes::Bytes);
+
+pub(super) enum InstalledScriptSource {
+    Staged(Box<InstalledScript>),
+    Stored(InstalledScriptLookup),
+}
 
 pub(super) struct InstalledScriptLookup {
     pub(super) version_id: ServiceWorkerVersionId,
@@ -240,10 +254,17 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(
-            reopened
-                .load_registrations(StoredRegistrationLookup::Key(&key))
-                .is_empty()
+        let error = reopened
+            .query_registrations(StoredRegistrationLookup::Key(&key))
+            .unwrap_err();
+        assert_eq!(
+            moli_sqlite::classify_error(
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+                    .expect("SQLite open failure")
+            ),
+            moli_sqlite::ErrorClass::Busy
         );
         lock.execute_batch("ROLLBACK")?;
         drop(lock);
@@ -398,12 +419,27 @@ mod tests {
             waiting.fetch_handler_existence,
             waiting.fetch_handler_type,
         )?;
-        assert_eq!(store.versions_for_key(&key), vec![waiting.clone(), newer]);
-        assert!(read(&active, active_import).is_err());
+        let visible = vec![waiting.clone(), newer];
+        assert_eq!(store.versions_for_key(&key), visible);
+        assert_eq!(read(&active, active_import)?.1, b"active".as_slice());
         assert_eq!(
             read(&waiting, &waiting.main_script_resource)?.1,
             b"waiting".as_slice()
         );
+
+        // If the process exits before publication, no live worker needs the
+        // detached version on the next open.
+        store.close()?;
+        let reopened = temp.open()?;
+        assert_eq!(reopened.versions_for_key(&key), visible);
+        let error = reopened
+            .read_installed_source(InstalledScriptLookup {
+                version_id: active.version_id,
+                request_url: active_import.metadata.request_url.clone(),
+                digest: active_import.metadata.body_sha256.clone(),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("is missing"));
         Ok(())
     }
 
@@ -515,6 +551,20 @@ mod tests {
     }
 
     #[test]
+    fn retiring_the_only_waiter_cleans_up_its_registration_on_retry() -> anyhow::Result<()> {
+        let store = ServiceWorkerResourceStore::new_for_test();
+        let mut waiting = stored_registration();
+        waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        store.store_installed_version(waiting.clone())?;
+        store.fail_next_persist_for_test();
+        let (send, receive) = std::sync::mpsc::channel();
+        store.enqueue_retirement(waiting.version_id, move |result| send.send(result).unwrap())?;
+        assert!(receive.recv()?.is_err());
+        assert_eq!(store.registration_count(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn sqlite_service_worker_read_retries_failed_retirement() -> anyhow::Result<()> {
         let store = TempStorePath::new("retire-retry");
         let active = stored_registration();
@@ -527,7 +577,10 @@ mod tests {
         database.store_installed_version(waiting.clone())?;
 
         database.fail_next_persist_for_test();
-        assert!(database.retire_version(waiting.version_id).is_err());
+        let (send, receive) = std::sync::mpsc::channel();
+        database
+            .enqueue_retirement(waiting.version_id, move |result| send.send(result).unwrap())?;
+        assert!(receive.recv()?.is_err());
         assert_eq!(database.versions_for_key(&key), vec![active.clone()]);
         drop(database);
         assert_eq!(store.open()?.versions_for_key(&key), vec![active]);

@@ -22,7 +22,7 @@ use super::{
     resource_store::ServiceWorkerStoredRegistration,
     run_owner::ServiceWorkerRunOwner,
     script_loading::ServiceWorkerScriptUpdateCheckCompletion,
-    service::RegistrationLookup,
+    service::{LifecycleCommit, RegistrationLookup},
     state::WeakServiceWorkerRuntimeService,
     version::{
         ServiceWorkerFetchHandlerType, ServiceWorkerIdleTimeout, ServiceWorkerVersionStartFailure,
@@ -60,10 +60,12 @@ enum ServiceWorkerRuntimeCompletionKind {
         registration_id: ServiceWorkerRegistrationId,
         result: ServiceWorkerScriptUpdateCheckCompletion,
     },
-    LifecycleEventCompleted {
-        completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
+    LifecycleEventCompleted(ServiceWorkerLifecycleCompletion),
+    LifecycleCommitCompleted {
+        commit: LifecycleCommit,
+        result: anyhow::Result<()>,
     },
+    RetryActivationCommit(LifecycleCommit),
     FetchEventCompleted {
         completion: ServiceWorkerFetchCompletion,
     },
@@ -255,14 +257,31 @@ impl ServiceWorkerRuntimeCompletion {
     pub(super) fn lifecycle_event_completed(
         runtime_service: WeakServiceWorkerRuntimeService,
         completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
     ) -> Self {
         Self {
             runtime_service,
-            kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
-                completion,
-                can_retry_activation_commit,
-            },
+            kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted(completion),
+        }
+    }
+
+    pub(super) fn lifecycle_commit_completed(
+        runtime_service: WeakServiceWorkerRuntimeService,
+        commit: LifecycleCommit,
+        result: anyhow::Result<()>,
+    ) -> Self {
+        Self {
+            runtime_service,
+            kind: ServiceWorkerRuntimeCompletionKind::LifecycleCommitCompleted { commit, result },
+        }
+    }
+
+    pub(super) fn retry_activation_commit(
+        runtime_service: WeakServiceWorkerRuntimeService,
+        commit: LifecycleCommit,
+    ) -> Self {
+        Self {
+            runtime_service,
+            kind: ServiceWorkerRuntimeCompletionKind::RetryActivationCommit(commit),
         }
     }
 
@@ -685,12 +704,21 @@ impl ServiceWorkerRuntimeCompletion {
             } => self
                 .runtime_service
                 .finish_main_script_update_check_completed(registration_id, result),
-            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
-                completion,
-                can_retry_activation_commit,
-            } => self
-                .runtime_service
-                .finish_lifecycle_event_completed(completion, can_retry_activation_commit),
+            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted(completion) => {
+                if let Some(service) = self.runtime_service.upgrade() {
+                    service.finish_lifecycle_event_completed(completion);
+                }
+            }
+            ServiceWorkerRuntimeCompletionKind::LifecycleCommitCompleted { commit, result } => {
+                if let Some(service) = self.runtime_service.upgrade() {
+                    service.finish_lifecycle_commit_completed(commit, result);
+                }
+            }
+            ServiceWorkerRuntimeCompletionKind::RetryActivationCommit(commit) => {
+                if let Some(service) = self.runtime_service.upgrade() {
+                    service.retry_activation_commit(commit);
+                }
+            }
             ServiceWorkerRuntimeCompletionKind::FetchEventCompleted { completion } => {
                 self.runtime_service
                     .finish_fetch_event_completed(completion);
@@ -917,12 +945,21 @@ impl fmt::Debug for ServiceWorkerRuntimeCompletion {
                 .field("registration_id", registration_id)
                 .field("result_is_ok", &result.is_ok())
                 .finish_non_exhaustive(),
-            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion, .. } => f
+            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted(completion) => f
                 .debug_struct("ServiceWorkerRuntimeCompletion::LifecycleEventCompleted")
                 .field("event_id", &completion.event_id)
                 .field("owner", &completion.owner)
                 .field("kind", &completion.kind)
                 .finish_non_exhaustive(),
+            ServiceWorkerRuntimeCompletionKind::LifecycleCommitCompleted { commit, result } => f
+                .debug_struct("ServiceWorkerRuntimeCompletion::LifecycleCommitCompleted")
+                .field("commit", commit)
+                .field("result_is_ok", &result.is_ok())
+                .finish(),
+            ServiceWorkerRuntimeCompletionKind::RetryActivationCommit(commit) => f
+                .debug_tuple("ServiceWorkerRuntimeCompletion::RetryActivationCommit")
+                .field(commit)
+                .finish(),
             ServiceWorkerRuntimeCompletionKind::FetchEventCompleted { completion } => f
                 .debug_struct("ServiceWorkerRuntimeCompletion::FetchEventCompleted")
                 .field("event_id", &completion.event_id)

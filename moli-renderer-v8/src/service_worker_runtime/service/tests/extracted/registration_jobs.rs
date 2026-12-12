@@ -1102,6 +1102,7 @@ fn same_options_register_uses_waiting_newest_worker_for_fast_path() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1265,6 +1266,80 @@ fn stored_registration_resources_use_serialized_storage_key() {
         ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url)
     );
 }
+#[cfg(feature = "devtools")]
+#[test]
+fn devtools_scope_commands_use_a_loaded_registration_without_reading_sqlite() {
+    let service = new_service_worker_runtime_service();
+    let scope = url("https://example.test/app/");
+    insert_starting_version_with_register_job(
+        &service,
+        ServiceWorkerRegistrationId(1),
+        ServiceWorkerVersionId(1),
+        scope.join("worker.js").unwrap(),
+        scope.clone(),
+        request_id_for_test(1),
+        test_completion_sender(),
+    );
+    // No active or waiting worker yet. Update and unregister queue behind install.
+    service.inner.resource_store.close().unwrap();
+    assert_eq!(service.devtools_start_worker_for_scope(&scope), Ok(false));
+    assert_eq!(service.devtools_skip_waiting_for_scope(&scope), Ok(false));
+    assert_eq!(
+        service.devtools_update_registration_for_scope(&scope, service.browser_context_runtime()),
+        Ok(true)
+    );
+    assert_eq!(service.devtools_unregister_scope(&scope), Ok(true));
+    let diagnostics = service.diagnostics_snapshot();
+    assert_eq!(diagnostics.queued_register_job_count, 1);
+    assert_eq!(diagnostics.queued_unregistration_job_count, 1);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn devtools_cold_scope_lookup_restores_only_the_first_party_key() {
+    let writer = new_service_worker_runtime_service();
+    let scope = url("https://example.test/app/");
+    for id in [1, 2] {
+        let registration_id = ServiceWorkerRegistrationId(id);
+        let version_id = ServiceWorkerVersionId(id);
+        insert_registered_version(
+            &writer,
+            registration_id,
+            version_id,
+            scope.join("worker.js").unwrap(),
+            scope.clone(),
+            [],
+        );
+        if id == 2 {
+            writer
+                .inner
+                .state
+                .lock()
+                .registrations
+                .get_mut(&registration_id)
+                .unwrap()
+                .storage_key =
+                "storage-key:v1;origin=https://example.test;top-level-site=https://other.test"
+                    .into();
+        }
+        make_version_persistable(&writer, version_id);
+        assert!(
+            writer
+                .store_registration_resources_for_test(registration_id, version_id)
+                .unwrap()
+        );
+    }
+    let service = new_service_worker_runtime_service_with_resource_store(
+        writer.inner.resource_store.clone(),
+        test_worker_context_runtime(),
+    );
+    assert_eq!(service.devtools_skip_waiting_for_scope(&scope), Ok(false));
+    let state = service.inner.state.lock();
+    assert_eq!(state.registrations.len(), 1);
+    assert!(state.versions.contains_key(&ServiceWorkerVersionId(1)));
+    assert!(!state.versions.contains_key(&ServiceWorkerVersionId(2)));
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn devtools_unregister_scope_uses_owner_unregistration_path() {
@@ -1857,12 +1932,15 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
             .expect("second version should exist");
         version.main_script_resource = Some(test_script_resource(&script_url));
     }
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(2),
-        owner: test_run_owner(second_version_id, &second_run),
-        kind: ServiceWorkerLifecycleEventKind::Install,
-        result: Ok(()),
-    });
+    finish_persisted_lifecycle(
+        &service,
+        ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(2),
+            owner: test_run_owner(second_version_id, &second_run),
+            kind: ServiceWorkerLifecycleEventKind::Install,
+            result: Ok(()),
+        },
+    );
     assert!(pop_register_completion(&mut second_queue).result.is_ok());
 
     let diagnostics = service.diagnostics_snapshot();

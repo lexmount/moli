@@ -1003,6 +1003,7 @@ impl AsyncSubresourceFetchEvent {
 
 #[derive(Debug)]
 pub(super) enum ServiceWorkerRegistrationResult {
+    LookupFailed,
     Register(
         std::result::Result<
             ServiceWorkerRegistrationObjectInfo,

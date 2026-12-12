@@ -46,13 +46,14 @@ impl ServiceWorkerRuntimeService {
         let loaded_main_script_resource = script_resource.is_some();
         let (lifecycle_start, pending_events) = {
             let mut state = self.inner.state.lock();
-            let (registration_id, lifecycle_state, pending_events, run) = {
+            let (registration_id, collecting_scripts, pending_events, run) = {
                 let Some(version) = state.versions.get_mut(&version_id) else {
                     return;
                 };
                 if version.run != run {
                     return;
                 }
+                let collecting_scripts = version.collecting_scripts();
                 let ServiceWorkerVersionRunningState::Starting { host } =
                     &mut version.running_state
                 else {
@@ -61,24 +62,25 @@ impl ServiceWorkerRuntimeService {
                 if host.version_id() != version_id || host.run_identity() != run {
                     return;
                 }
-                version.final_script_url = Some(final_script_url);
-                // Preserve an already-installed version's stored main script resource across
-                // restarts so an in-flight update check started during Starting does not go stale.
-                if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
-                    || version.main_script_resource.is_none()
-                {
-                    version.main_script_resource = script_resource;
+                // A restart while a lifecycle write is in flight must not change its snapshot.
+                if version.pending_commit.is_none() {
+                    version.final_script_url = Some(final_script_url);
+                    // Preserve an already-installed version's stored main script resource across
+                    // restarts so an in-flight update check started during Starting does not go stale.
+                    if collecting_scripts || version.main_script_resource.is_none() {
+                        version.main_script_resource = script_resource;
+                    }
+                    version.fetch_handler_existence = match fetch_handler_type {
+                        ServiceWorkerFetchHandlerType::NoHandler => {
+                            ServiceWorkerFetchHandlerExistence::DoesNotExist
+                        }
+                        ServiceWorkerFetchHandlerType::NotSkippable
+                        | ServiceWorkerFetchHandlerType::EmptyFetchHandler => {
+                            ServiceWorkerFetchHandlerExistence::Exists
+                        }
+                    };
+                    version.fetch_handler_type = fetch_handler_type;
                 }
-                version.fetch_handler_existence = match fetch_handler_type {
-                    ServiceWorkerFetchHandlerType::NoHandler => {
-                        ServiceWorkerFetchHandlerExistence::DoesNotExist
-                    }
-                    ServiceWorkerFetchHandlerType::NotSkippable
-                    | ServiceWorkerFetchHandlerType::EmptyFetchHandler => {
-                        ServiceWorkerFetchHandlerExistence::Exists
-                    }
-                };
-                version.fetch_handler_type = fetch_handler_type;
                 version.last_start_error = None;
                 let run = host.run_identity();
                 let host = host.clone();
@@ -86,7 +88,7 @@ impl ServiceWorkerRuntimeService {
                 let pending_events = version.pending_start_events.drain(..).collect::<Vec<_>>();
                 (
                     version.registration_id,
-                    version.lifecycle_state,
+                    collecting_scripts,
                     pending_events,
                     run,
                 )
@@ -95,23 +97,19 @@ impl ServiceWorkerRuntimeService {
                 .registrations
                 .get(&registration_id)
                 .is_some_and(|registration| registration.installing_version_id == Some(version_id));
-            if lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
-                && loaded_main_script_resource
-                && installing_version_is_current
-            {
+            if collecting_scripts && loaded_main_script_resource && installing_version_is_current {
                 bump_registration_last_update_check_time_locked(&mut state, registration_id);
             }
 
-            let lifecycle_start =
-                if lifecycle_state == ServiceWorkerVersionLifecycleState::Installing {
-                    self.lifecycle_event_for_version_locked(
-                        &mut state,
-                        version_id,
-                        ServiceWorkerLifecycleEventKind::Install,
-                    )
-                } else {
-                    None
-                };
+            let lifecycle_start = if collecting_scripts {
+                self.lifecycle_event_for_version_locked(
+                    &mut state,
+                    version_id,
+                    ServiceWorkerLifecycleEventKind::Install,
+                )
+            } else {
+                None
+            };
             if lifecycle_start.is_some()
                 && installing_version_is_current
                 && let Some(pending_job) =
@@ -402,7 +400,7 @@ impl ServiceWorkerRuntimeService {
                 return false;
             };
             if version.run != run
-                || version.lifecycle_state != ServiceWorkerVersionLifecycleState::Installing
+                || !version.collecting_scripts()
                 || !version.allow_identical_script_update
             {
                 return false;
@@ -445,8 +443,7 @@ impl ServiceWorkerRuntimeService {
                     snapshot,
                 );
             }
-            state.record_target_destroyed(version_id);
-            state.versions.remove(&version_id);
+            state.remove_version(version_id);
             let queue_progress =
                 self.advance_registration_job_queue_locked(&mut state, registration_id);
             (queue_progress, force_update_page_load_waiters)
@@ -733,7 +730,7 @@ impl ServiceWorkerRuntimeService {
         };
         if version.registration_id != registration_id
             || version.run != run
-            || version.lifecycle_state != ServiceWorkerVersionLifecycleState::Installing
+            || !version.collecting_scripts()
         {
             return;
         }
@@ -779,6 +776,14 @@ impl ServiceWorkerRuntimeService {
             });
             let failed_pending_events = version.pending_start_events.drain(..).collect::<Vec<_>>();
             version.last_start_error = Some(message.clone());
+            if version.pending_commit.is_some() {
+                if let Some(run) = target_run {
+                    state.record_target_stopped(version_id, run, "start_failed");
+                }
+                drop(state);
+                self.fail_pending_start_events(failed_pending_events, &message);
+                return;
+            }
             let registration_id = version.registration_id;
             let failed_installing_version =
                 version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing;
@@ -804,8 +809,7 @@ impl ServiceWorkerRuntimeService {
                             version,
                             ServiceWorkerVersionLifecycleState::Redundant,
                         );
-                        state.record_target_destroyed(version_id);
-                        state.versions.remove(&version_id);
+                        state.remove_version(version_id);
                         state.take_page_load_waiters_for_version(version_id)
                     } else {
                         if let Some(run) = target_run {

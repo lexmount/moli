@@ -1524,6 +1524,7 @@ fn client_query_requires_exact_active_controller_version() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -2339,6 +2340,7 @@ fn unregister_last_controlled_client_queues_waiting_activation() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -2366,6 +2368,7 @@ fn unregister_last_controlled_client_queues_waiting_activation() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: waiting_run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -3125,6 +3128,7 @@ fn message_completion_releases_event_accounting_and_can_idle_stop() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -3201,6 +3205,7 @@ fn notification_action_navigate_routes_to_page_owner_without_click_event() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -3267,4 +3272,50 @@ fn notification_action_navigate_routes_to_page_owner_without_click_event() {
     let state = service.inner.state.lock();
     let version = state.versions.get(&version_id).unwrap();
     assert_eq!(version.in_flight_event_count, 0);
+}
+
+#[tokio::test]
+async fn failed_registration_reads_report_storage_errors_instead_of_empty_results() {
+    use crate::page_task_queue::{
+        RendererPageServiceWorkerTestHarness, RendererServiceWorkerInternalTask,
+    };
+    use crate::service_worker_runtime::service_worker_owner_wake_channel;
+    use crate::types::ServiceWorkerRegistrationResult;
+
+    let service = new_service_worker_runtime_service();
+    let mut page = RendererPageServiceWorkerTestHarness::new();
+    let document = url("https://example.test/app/index");
+    let scope = document.join("./").unwrap();
+    let key = ServiceWorkerRegistrationKey::for_scope_url(&scope);
+    let owner = crate::native_bridge::WindowDocumentOwner::for_test(1);
+    let client = service.register_client(document.clone(), 1, page.sender());
+    let observer = service.window_subscription(client, owner).unwrap();
+    let (wake_tx, mut wakes) = service_worker_owner_wake_channel();
+    service.add_owner_wake_sender(wake_tx);
+    service.inner.resource_store.close().unwrap();
+    for target in [Some(&document), None] {
+        service.queue_registration_lookup(
+            &document,
+            &key.storage_key,
+            target,
+            &observer,
+            request_id_for_test(1),
+            owner,
+            page.sender(),
+        );
+        tokio::time::timeout(Duration::from_secs(5), wakes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        service.drain_service_lane();
+        let Some(RendererServiceWorkerInternalTask::Registration(completion)) = page.pop_internal()
+        else {
+            panic!("missing lookup reply");
+        };
+        assert!(matches!(
+            completion.result,
+            ServiceWorkerRegistrationResult::LookupFailed
+        ));
+    }
+    assert!(service.devtools_start_worker_for_scope(&scope).is_err());
 }

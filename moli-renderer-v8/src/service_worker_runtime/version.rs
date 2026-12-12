@@ -18,7 +18,7 @@ use super::{
         ServiceWorkerSyncEvent,
     },
     host::SharedRendererServiceWorkerHost,
-    ids::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
+    ids::{ServiceWorkerEventId, ServiceWorkerRegistrationId, ServiceWorkerVersionId},
     jobs::ServiceWorkerVersionLaunchConfig,
     run_owner::ServiceWorkerRunOwner,
 };
@@ -65,6 +65,8 @@ pub(super) struct ServiceWorkerVersion {
     pub(super) pending_start_events: VecDeque<ServiceWorkerPendingStartEvent>,
     pub(super) pending_activation_fetch_events: VecDeque<ServiceWorkerFetchEvent>,
     pub(super) in_flight_event_count: usize,
+    // A submitted lifecycle write outlives the worker run that dispatched the event.
+    pub(super) pending_commit: Option<ServiceWorkerEventId>,
     pub(super) run: RendererServiceWorkerRunIdentity,
     pub(super) idle_timeout_token: Option<ServiceWorkerIdleTimeoutToken>,
     pub(super) skip_waiting_requested: bool,
@@ -73,6 +75,22 @@ pub(super) struct ServiceWorkerVersion {
 }
 
 impl ServiceWorkerVersion {
+    pub(super) fn collecting_scripts(&self) -> bool {
+        self.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
+            && self.pending_commit.is_none()
+    }
+
+    pub(super) fn finish_lifecycle_event(&mut self) {
+        self.pending_commit = None;
+        self.in_flight_event_count = self.in_flight_event_count.saturating_sub(1);
+    }
+
+    pub(super) fn cancel_pending_commit(&mut self) {
+        if self.pending_commit.is_some() {
+            self.finish_lifecycle_event();
+        }
+    }
+
     pub(super) fn run_owner(&self) -> ServiceWorkerRunOwner {
         ServiceWorkerRunOwner::new(self.id, self.run.clone())
     }

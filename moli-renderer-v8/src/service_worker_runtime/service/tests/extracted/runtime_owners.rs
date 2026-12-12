@@ -348,6 +348,7 @@ fn idle_timeout_is_ignored_after_new_event_invalidates_timeout_token() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -425,6 +426,7 @@ fn stopped_waiting_activation_queues_lifecycle_event_and_starts_worker() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -452,6 +454,7 @@ fn stopped_waiting_activation_queues_lifecycle_event_and_starts_worker() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: true,
                 clients_claim_requested: false,
@@ -586,6 +589,7 @@ fn stale_start_completion_does_not_dispatch_pending_lifecycle_activation() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -619,6 +623,7 @@ fn stale_start_completion_does_not_dispatch_pending_lifecycle_activation() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: true,
                 clients_claim_requested: false,
@@ -713,6 +718,7 @@ fn activating_new_worker_destroys_replaced_active_target() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: waiting_run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: true,
                 clients_claim_requested: false,
@@ -734,12 +740,15 @@ fn activating_new_worker_destroys_replaced_active_target() {
         .get_mut(&waiting_version_id)
         .unwrap()
         .lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(2),
-        owner: test_run_owner(waiting_version_id, &waiting_run),
-        kind: ServiceWorkerLifecycleEventKind::Activate,
-        result: Ok(()),
-    });
+    finish_persisted_lifecycle(
+        &service,
+        ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(2),
+            owner: test_run_owner(waiting_version_id, &waiting_run),
+            kind: ServiceWorkerLifecycleEventKind::Activate,
+            result: Ok(()),
+        },
+    );
 
     let target_events = service.take_target_output_events_for_test();
     assert_eq!(target_events.len(), 2);

@@ -1,4 +1,3 @@
-use super::registration_jobs::remove_version_and_shutdown_host_locked;
 use super::*;
 
 impl ServiceWorkerRuntimeService {
@@ -62,14 +61,7 @@ impl ServiceWorkerRuntimeService {
                     .pending_register_jobs
                     .remove(&pending_check.new_version_id);
             }
-            hosts.extend(
-                remove_version_and_shutdown_host_locked(&mut state, pending_check.new_version_id)
-                    .into_iter()
-                    .filter_map(|progress| match progress {
-                        LifecycleProgress::TerminateHost(host) => Some(host),
-                        _ => None,
-                    }),
-            );
+            hosts.extend(state.remove_version(pending_check.new_version_id));
             aborted_jobs.push(pending_check.abort());
         }
         hosts.extend(take_running_hosts_for_shutdown_locked(&mut state));
@@ -81,7 +73,6 @@ impl ServiceWorkerRuntimeService {
         for version_id in pending_devtools_launch_version_ids {
             state.record_target_destroyed(version_id);
         }
-        state.pending_devtools_launches.clear();
         state.pending_devtools_evaluation_releases.clear();
         aborted_jobs.extend(abort_pending_register_jobs_for_context_shutdown_locked(
             &mut state,
@@ -118,8 +109,10 @@ pub(super) fn stop_worker_version_locked(
     let version = state.versions.get_mut(&version_id)?;
     let host = version.running_state.take_host_for_shutdown()?;
     version.idle_timeout_token = None;
-    if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating {
-        // A stopped host can no longer settle its activation event.
+    if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating
+        && version.pending_commit.is_none()
+    {
+        // Once submitted, the promotion receipt settles these waiters even without a host.
         drop(state.take_page_load_waiters_for_version(version_id));
     }
     state.record_target_stopped(version_id, host.run_identity(), reason);
@@ -132,7 +125,10 @@ fn take_running_hosts_for_shutdown_locked(
     state
         .versions
         .values_mut()
-        .filter_map(|version| version.running_state.take_host_for_shutdown())
+        .filter_map(|version| {
+            version.cancel_pending_commit();
+            version.running_state.take_host_for_shutdown()
+        })
         .collect()
 }
 

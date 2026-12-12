@@ -504,7 +504,7 @@ pub(super) struct ServiceWorkerRegistrationKey {
 }
 
 impl ServiceWorkerRegistrationKey {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "devtools"))]
     pub(super) fn for_scope_url(scope_url: &Url) -> Self {
         Self {
             scope_url: scope_url.clone(),

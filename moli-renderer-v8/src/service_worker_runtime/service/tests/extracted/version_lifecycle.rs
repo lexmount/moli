@@ -897,12 +897,15 @@ fn resource_store_failure_deletes_initial_install_registration() {
     }
     let run = exact_version_run(&service, version_id);
 
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(1),
-        owner: test_run_owner(version_id, &run),
-        kind: ServiceWorkerLifecycleEventKind::Install,
-        result: Ok(()),
-    });
+    finish_persisted_lifecycle(
+        &service,
+        ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(1),
+            owner: test_run_owner(version_id, &run),
+            kind: ServiceWorkerLifecycleEventKind::Install,
+            result: Ok(()),
+        },
+    );
 
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.registration_count, 0);
@@ -1144,6 +1147,7 @@ fn devtools_skip_waiting_scope_uses_activation_progress() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: waiting_run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1198,6 +1202,7 @@ fn install_completion_moves_version_to_waiting_and_decrements_event_count() {
 #[test]
 fn install_rejection_deletes_initial_install_registration() {
     let service = new_service_worker_runtime_service();
+    let resume = service.inner.resource_store.pause_writes_for_test();
     let (registration_id, version_id) = insert_running_installing_version(&service);
     let run = exact_version_run(&service, version_id);
 
@@ -1208,6 +1213,9 @@ fn install_rejection_deletes_initial_install_registration() {
         result: Err("service worker waitUntil promise rejected".to_owned()),
     });
 
+    resume
+        .send(())
+        .expect("a rejected install waited on storage");
     let state = service.inner.state.lock();
     assert!(!state.registrations.contains_key(&registration_id));
     assert!(!state.versions.contains_key(&version_id));
@@ -1260,13 +1268,12 @@ async fn activation_commit_repeated_storage_failure_retires_waiter() {
     check_activation_commit_retry(true).await;
 }
 
-async fn check_activation_commit_retry(retry_also_fails: bool) {
-    let temp = TempSqliteStorePath::new("activate-retry");
-    let resource_store = temp.open();
-    let service = new_service_worker_runtime_service_with_resource_store(
-        resource_store,
-        test_worker_context_runtime(),
-    );
+fn prepare_activation_commit(
+    service: &ServiceWorkerRuntimeServiceOwner,
+) -> (
+    ServiceWorkerRegistrationKey,
+    ServiceWorkerLifecycleCompletion,
+) {
     let registration_id = ServiceWorkerRegistrationId(1);
     let previous_active_version_id = ServiceWorkerVersionId(1);
     let activating_version_id = ServiceWorkerVersionId(2);
@@ -1329,13 +1336,14 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
                     script_kind: WorkerScriptKind::Classic,
                     fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
                     fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                    launch_config: test_launch_config(&service, &script_url, &scope_url),
+                    launch_config: test_launch_config(service, &script_url, &scope_url),
                     lifecycle_state,
                     running_state: ServiceWorkerVersionRunningState::Stopped,
                     pending_start_events: VecDeque::new(),
                     pending_activation_fetch_events: VecDeque::new(),
                     in_flight_event_count,
                     run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                    pending_commit: None,
                     idle_timeout_token: None,
                     skip_waiting_requested: false,
                     clients_claim_requested: false,
@@ -1344,9 +1352,24 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
             );
         }
     }
-    let store = &service.inner.resource_store;
     for id in [previous_active_version_id, activating_version_id] {
-        make_version_persistable(&service, id);
+        make_version_persistable(service, id);
+        // Use valid source for the real Worker that postMessage starts.
+        {
+            let mut state = service.inner.state.lock();
+            let version = state.versions.get_mut(&id).unwrap();
+            let script = version.main_script_resource.as_mut().unwrap();
+            let js = b"self.addEventListener('message', () => { self.received = true; });";
+            script.metadata.body_sha256 = moli_crypto::sha256_hex(js);
+            script.metadata.body_len = js.len();
+            script.stage_body(bytes::Bytes::from_static(js));
+            if id == previous_active_version_id {
+                let dependency = scope_url.join("old-dependency.js").unwrap();
+                version
+                    .imported_script_resources
+                    .insert(dependency.to_string(), test_script_resource(&dependency));
+            }
+        }
         assert!(
             service
                 .store_registration_resources_for_test(registration_id, id)
@@ -1363,17 +1386,50 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
         version.lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
         version.in_flight_event_count = 1;
     }
-    let activating_run = exact_version_run(&service, activating_version_id);
+    let activating_run = exact_version_run(service, activating_version_id);
     let completion = ServiceWorkerLifecycleCompletion {
         event_id: ServiceWorkerEventId(2),
         owner: test_run_owner(activating_version_id, &activating_run),
         kind: ServiceWorkerLifecycleEventKind::Activate,
         result: Ok(()),
     };
+    (key, completion)
+}
+
+async fn check_activation_commit_retry(retry_also_fails: bool) {
+    let temp = TempSqliteStorePath::new("activate-retry");
+    let resource_store = temp.open();
+    let service = new_service_worker_runtime_service_with_resource_store(
+        resource_store,
+        test_worker_context_runtime(),
+    );
+    let registration_id = ServiceWorkerRegistrationId(1);
+    let previous_active_version_id = ServiceWorkerVersionId(1);
+    let activating_version_id = ServiceWorkerVersionId(2);
+    let installing_version_id = ServiceWorkerVersionId(3);
+    let (key, mut completion) = prepare_activation_commit(&service);
+    completion.result = Err("activate waitUntil rejected".into());
+    let store = &service.inner.resource_store;
     let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
     service.add_owner_wake_sender(wake_tx);
     store.fail_next_persist_for_test();
+    let resume = store.pause_writes_for_test();
     service.finish_lifecycle_event_completed(completion);
+    // The SQL queue is stopped. The same owner can inspect runtime state
+    // and still observes the original controller until persistence succeeds.
+    assert_eq!(
+        service.inner.state.lock().registrations[&registration_id].active_version_id,
+        Some(previous_active_version_id)
+    );
+    assert_eq!(service.pending_service_lane_event_count(), 0);
+    resume.send(()).expect("activation waited on the database");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(service.drain_service_lane(), 1);
+
     {
         let state = service.inner.state.lock();
         assert_eq!(
@@ -1394,6 +1450,15 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
     assert_eq!(stored[0].version_id, previous_active_version_id);
     assert_eq!(stored[1].version_id, activating_version_id);
 
+    // A scheduled retry belongs to the accepted activation, even across a run change.
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&activating_version_id)
+        .unwrap()
+        .replace_run_owner();
     if retry_also_fails {
         // The retry and the first attempt to retire the waiting version both fail.
         store.fail_next_persists_for_test(2);
@@ -1402,6 +1467,11 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
         .await
         .expect("the activation retry must wake the service lane")
         .expect("the owner wake sender must still be live");
+    assert_eq!(service.drain_service_lane(), 1);
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(service.drain_service_lane(), 1);
     if retry_also_fails {
         let state = service.inner.state.lock();
@@ -1444,6 +1514,12 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
     assert_eq!(registration.waiting_version_id, None);
     assert_eq!(registration.active_version_id, Some(activating_version_id));
     assert_eq!(
+        state.versions[&activating_version_id]
+            .last_start_error
+            .as_deref(),
+        Some("activate waitUntil rejected")
+    );
+    assert_eq!(
         state
             .versions
             .get(&previous_active_version_id)
@@ -1460,6 +1536,402 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
         ServiceWorkerVersionLifecycleState::Installing
     );
 }
+
+#[test]
+fn rejected_promotion_submission_settles_waiting_fetch_before_removing_version() {
+    let service = new_service_worker_runtime_service();
+    let (key, completion) = prepare_activation_commit(&service);
+    let version_id = completion.owner.version_id();
+    let event_id = ServiceWorkerEventId(41);
+    let client = ServiceWorkerClientId::from_u64_for_test(1);
+    let request_url = key.scope_url.join("data").unwrap();
+    let mut queue = async_subresource_completion_queue();
+    let preload = moli_fetch::FetchCancelHandle::new();
+    insert_pending_navigation_preload_fetch_job(
+        &service,
+        event_id,
+        41,
+        version_id,
+        completion.owner.run_identity(),
+        client,
+        key.scope_url,
+        request_url.clone(),
+        queue.sender(),
+        moli_fetch::FetchCancelHandle::new(),
+        preload.clone(),
+    );
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&version_id)
+        .unwrap()
+        .pending_activation_fetch_events
+        .push_back(ServiceWorkerFetchEvent {
+            event_id,
+            owner: completion.owner.clone(),
+            request: test_fetch_request(client, request_url),
+            navigation_preload_sent: true,
+        });
+
+    service.inner.resource_store.close().unwrap();
+    service.finish_lifecycle_event_completed(completion.clone());
+    assert_eq!(service.drain_service_lane(), 1);
+    let failure = pop_async_subresource_completion(&mut queue);
+    assert_eq!(failure.internal_id, 41);
+    assert!(failure.result.err().unwrap().contains("could not promote"));
+    assert!(preload.is_cancelled());
+    let state = service.inner.state.lock();
+    assert!(!state.versions.contains_key(&version_id));
+    assert!(!state.pending_fetch_jobs.contains_key(&event_id));
+    drop(state);
+    service.finish_fetch_event_completed(ServiceWorkerFetchCompletion {
+        event_id,
+        owner: completion.owner,
+        result: ServiceWorkerFetchResult::Fallback,
+    });
+    assert!(!queue.has_ready_completion());
+}
+
+#[test]
+fn install_retires_the_previous_waiter_unless_activation_has_started() {
+    for activating in [false, true] {
+        let service = new_service_worker_runtime_service();
+        let (key, activation) = prepare_activation_commit(&service);
+        let old = activation.owner.version_id();
+        let new = ServiceWorkerVersionId(3);
+        let registration_id = ServiceWorkerRegistrationId(1);
+        {
+            let mut state = service.inner.state.lock();
+            state
+                .registrations
+                .get_mut(&registration_id)
+                .unwrap()
+                .controlled_client_ids
+                .insert(ServiceWorkerClientId::from_u64_for_test(1));
+            if !activating {
+                let version = state.versions.get_mut(&old).unwrap();
+                version.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+                version.in_flight_event_count = 0;
+            }
+            state.versions.get_mut(&new).unwrap().in_flight_event_count = 1;
+        }
+        make_version_persistable(&service, new);
+        finish_persisted_lifecycle(
+            &service,
+            ServiceWorkerLifecycleCompletion {
+                event_id: ServiceWorkerEventId(3),
+                owner: test_run_owner(new, &exact_version_run(&service, new)),
+                kind: ServiceWorkerLifecycleEventKind::Install,
+                result: Ok(()),
+            },
+        );
+        {
+            let state = service.inner.state.lock();
+            assert_eq!(
+                state.registrations[&registration_id].waiting_version_id,
+                Some(new)
+            );
+            assert_eq!(state.versions.contains_key(&old), activating);
+        }
+        if activating {
+            finish_persisted_lifecycle(&service, activation);
+        }
+        let active = if activating {
+            old
+        } else {
+            ServiceWorkerVersionId(1)
+        };
+        let stored = service.inner.resource_store.versions_for_key(&key);
+        assert_eq!(
+            stored
+                .iter()
+                .map(|record| record.version_id)
+                .collect::<Vec<_>>(),
+            [active, new]
+        );
+        let state = service.inner.state.lock();
+        assert_eq!(
+            state.registrations[&registration_id].active_version_id,
+            Some(active)
+        );
+        assert_eq!(
+            state.registrations[&registration_id].waiting_version_id,
+            Some(new)
+        );
+    }
+}
+
+#[tokio::test]
+async fn promotion_keeps_old_scripts_until_the_owner_publishes_replacement() {
+    use crate::service_worker_runtime::resource_store::InstalledScriptLookup;
+
+    let temp = TempSqliteStorePath::new("activate-script-retirement");
+    let service = new_service_worker_runtime_service_with_resource_store(
+        temp.open(),
+        test_worker_context_runtime(),
+    );
+    let (key, completion) = prepare_activation_commit(&service);
+    let promoted = completion.owner.version_id();
+    let store = &service.inner.resource_store;
+    let old = store.registration_for_key(&key).unwrap();
+    let dependency = old.imported_script_resources.values().next().unwrap();
+    let url = &dependency.metadata.request_url;
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    service.add_owner_wake_sender(wake_tx);
+    service.finish_lifecycle_event_completed(completion);
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Promotion is durable, but importScripts() still runs against the old active.
+    let stored = store.versions_for_key(&key);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].version_id, promoted);
+    let (_, bytes) = service
+        .load_installed_script_for_run(old.version_id, url)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes.as_ref(), b"abc");
+
+    // Publication must not wait for the physical deletion to finish.
+    let resume = store.pause_writes_for_test();
+    assert_eq!(service.drain_service_lane(), 1);
+    assert_eq!(
+        service.inner.state.lock().versions[&old.version_id].lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Redundant,
+    );
+    resume.send(()).expect("publication waited on the database");
+    let error = store
+        .read_installed_source(InstalledScriptLookup {
+            version_id: old.version_id,
+            request_url: url.clone(),
+            digest: dependency.metadata.body_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("is missing"));
+}
+
+#[tokio::test]
+async fn activation_commit_survives_worker_restart() {
+    ensure_v8_for_test();
+    let temp = TempSqliteStorePath::new("activate-restart");
+    let resource_store = temp.open();
+    let service = new_service_worker_runtime_service_with_resource_store(
+        resource_store,
+        test_worker_context_runtime(),
+    );
+    let client = register_client_for_test(&service, url("https://example.test/app/page.html"));
+    let (key, completion) = prepare_activation_commit(&service);
+    let activating_version_id = completion.owner.version_id();
+    let activating_run = completion.owner.cloned_run_identity();
+    let registration_id = ServiceWorkerRegistrationId(1);
+    let store = &service.inner.resource_store;
+    let mut activation = {
+        let mut state = service.inner.state.lock();
+        let version = state.versions.get_mut(&activating_version_id).unwrap();
+        version.running_state = ServiceWorkerVersionRunningState::Running {
+            host: new_running_test_host(activating_version_id, &version.run),
+        };
+        state.watch_page_load_activation(activating_version_id)
+    };
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    service.add_owner_wake_sender(wake_tx);
+
+    let resume = store.pause_writes_for_test();
+    service.finish_lifecycle_event_completed(completion);
+    assert_eq!(service.pending_service_lane_event_count(), 0);
+    service.stop_all_running_hosts_for_test();
+    assert!(!activation.has_changed().unwrap());
+    assert!(service.dispatch_message_to_version(
+        activating_version_id,
+        client,
+        Some("https://example.test".into()),
+        serialize_test_string("ping")
+    ));
+    assert_ne!(
+        activating_run,
+        exact_version_run(&service, activating_version_id)
+    );
+    assert_eq!(
+        service.inner.state.lock().versions[&activating_version_id].in_flight_event_count,
+        2
+    );
+    resume.send(()).unwrap();
+    let stored = store.versions_for_key(&key);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].version_id, activating_version_id);
+    assert_eq!(
+        stored[0].lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Activated
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            wake_rx.recv().await.unwrap();
+            service.drain_service_lane();
+            let state = service.inner.state.lock();
+            let version = &state.versions[&activating_version_id];
+            assert_eq!(version.last_start_error, None);
+            if matches!(
+                version.running_state,
+                ServiceWorkerVersionRunningState::Running { .. }
+            ) && version.pending_start_events.is_empty()
+                && version.in_flight_event_count == 0
+            {
+                break;
+            }
+        }
+        activation.changed().await.unwrap();
+    })
+    .await
+    .unwrap();
+    let state = service.inner.state.lock();
+    let reg = &state.registrations[&registration_id];
+    let version = &state.versions[&activating_version_id];
+    assert_eq!(reg.active_version_id, Some(activating_version_id));
+    assert_eq!(reg.waiting_version_id, None);
+    assert_eq!(
+        version.lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Activated
+    );
+    assert_eq!(version.pending_commit, None);
+    assert_eq!(version.in_flight_event_count, 0);
+    drop(state);
+    service.terminate_all_for_context_shutdown();
+}
+
+#[tokio::test]
+async fn shutdown_cancels_pending_activation_once_before_its_receipt() {
+    let service = new_service_worker_runtime_service();
+    let (key, completion) = prepare_activation_commit(&service);
+    let id = completion.owner.version_id();
+    let registration_id = service.inner.state.lock().versions[&id].registration_id;
+    let original_active =
+        service.inner.state.lock().registrations[&registration_id].active_version_id;
+    let store = &service.inner.resource_store;
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    service.add_owner_wake_sender(wake_tx);
+    let resume = store.pause_writes_for_test();
+    // An unrelated event makes a duplicate decrement observable.
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&id)
+        .unwrap()
+        .in_flight_event_count += 1;
+    service.finish_lifecycle_event_completed(completion);
+    service.terminate_all_for_context_shutdown();
+    assert_eq!(
+        service.inner.state.lock().versions[&id].in_flight_event_count,
+        1
+    );
+
+    // The admitted SQL still commits. Its late receipt must not publish into the old context.
+    resume.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(service.drain_service_lane(), 1);
+    let stored = store.versions_for_key(&key);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].version_id, id);
+    let state = service.inner.state.lock();
+    assert_eq!(state.versions[&id].pending_commit, None);
+    assert_eq!(state.versions[&id].in_flight_event_count, 1);
+    assert_eq!(
+        state.registrations[&registration_id].active_version_id,
+        original_active
+    );
+}
+
+#[tokio::test]
+async fn install_commit_freezes_script_resources_until_publication() {
+    let temp = TempSqliteStorePath::new("install-freeze");
+    let service = new_service_worker_runtime_service_with_resource_store(
+        temp.open(),
+        test_worker_context_runtime(),
+    );
+    let store = &service.inner.resource_store;
+    let (rid, id) = insert_running_installing_version(&service);
+    let run = exact_version_run(&service, id);
+    make_version_persistable(&service, id);
+    let key = service.inner.state.lock().registrations[&rid].key();
+    let dep = url("https://example.test/app/dep.js");
+    let extra = url("https://example.test/app/extra.js");
+    service.finish_imported_script_loaded(rid, id, run.clone(), test_script_resource(&dep));
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    service.add_owner_wake_sender(wake_tx);
+    let resume = store.pause_writes_for_test();
+    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
+        event_id: ServiceWorkerEventId(1),
+        owner: test_run_owner(id, &run),
+        kind: ServiceWorkerLifecycleEventKind::Install,
+        result: Ok(()),
+    });
+    assert_eq!(service.pending_service_lane_event_count(), 0);
+    let check_snapshot = || {
+        let (_, bytes) = service
+            .load_installed_script_for_run(id, &dep)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes.as_ref(), b"abc");
+        let error = service
+            .load_installed_script_for_run(id, &extra)
+            .unwrap_err();
+        assert!(error.contains("was not installed"));
+    };
+    check_snapshot();
+    // The async loader can use the same staged snapshot without joining the paused FIFO.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    service
+        .enqueue_installed_script_for_run(id, dep.clone(), move |result| {
+            tx.send(result).unwrap();
+        })
+        .unwrap();
+    let (_, bytes) = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes.as_ref(), b"abc");
+    // Discard both a late replacement and a newly reported dependency.
+    let mut updated = test_script_resource(&dep);
+    updated.metadata.body_sha256 = moli_crypto::sha256_hex(b"def");
+    updated.stage_body(bytes::Bytes::from_static(b"def"));
+    service.finish_imported_script_loaded(rid, id, run.clone(), updated);
+    service.finish_imported_script_loaded(rid, id, run, test_script_resource(&extra));
+    resume.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // SQLite has committed but the owner has not yet handled the receipt.
+    assert!(
+        service.inner.state.lock().versions[&id]
+            .main_script_resource
+            .as_ref()
+            .unwrap()
+            .staged_body()
+            .is_none()
+    );
+    check_snapshot();
+    assert_eq!(service.drain_service_lane(), 1);
+    let persisted = store.registration_for_key(&key).unwrap();
+    let saved = &persisted.imported_script_resources;
+    let memory = service.inner.state.lock().versions[&id]
+        .imported_script_resources
+        .clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(memory, *saved);
+    check_snapshot();
+}
+
 #[test]
 fn activate_completion_resumes_newer_waiting_version_in_order() {
     check_activation_with_newer_waiter(false);
@@ -1541,6 +2013,7 @@ fn check_activation_with_newer_waiter(missing_activating_record: bool) {
                     pending_activation_fetch_events: VecDeque::new(),
                     in_flight_event_count,
                     run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                    pending_commit: None,
                     idle_timeout_token: None,
                     skip_waiting_requested: false,
                     clients_claim_requested: false,
@@ -1571,12 +2044,17 @@ fn check_activation_with_newer_waiter(missing_activating_record: bool) {
         "the newer version must wait while activation is in progress"
     );
 
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
+    let event = ServiceWorkerLifecycleCompletion {
         event_id: ServiceWorkerEventId(2),
         owner: test_run_owner(activating_version_id, &activating_run),
         kind: ServiceWorkerLifecycleEventKind::Activate,
         result: Ok(()),
-    });
+    };
+    if missing_activating_record {
+        finish_persisted_lifecycle(&service, event);
+    } else {
+        service.finish_lifecycle_event_completed(event);
+    }
 
     let state = service.inner.state.lock();
     let registration = state.registrations.get(&registration_id).unwrap();
@@ -1812,6 +2290,7 @@ fn update_install_waits_when_existing_active_version_has_not_been_skipped() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1839,6 +2318,7 @@ fn update_install_waits_when_existing_active_version_has_not_been_skipped() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: installing_run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -1994,6 +2474,7 @@ fn force_update_install_skips_waiting_even_with_active_controllee() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -2021,6 +2502,7 @@ fn force_update_install_skips_waiting_even_with_active_controllee() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: installing_run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -2100,6 +2582,7 @@ fn update_install_activates_when_existing_active_has_no_controllees() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -2127,6 +2610,7 @@ fn update_install_activates_when_existing_active_has_no_controllees() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: installing_run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -2205,6 +2689,7 @@ fn activate_completion_queues_service_worker_target_activated_version_update() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -2314,6 +2799,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,
@@ -2341,6 +2827,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: waiting_run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: true,
                 clients_claim_requested: false,
