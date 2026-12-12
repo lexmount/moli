@@ -1,5 +1,6 @@
 use super::block_join::preserve_sibling_block_formatting;
 use super::deletion::is_editing_block_display;
+use super::inline_style::EditingInlineStyleOverrides;
 use super::{
     DomHandle, NodeType, PageScriptHost, RangeBoundarySide, XHTML_NS, collapse_editing_selection,
     expand_rich_replacement_boundary, fragment_insertion_point, is_inline_formatting,
@@ -30,6 +31,7 @@ pub(crate) fn replace_editable_selection_line_break(
         runtime_ptr,
         document,
         host,
+        InsertionKind::LineBreak,
         &insertion_point_is_editable,
     )?;
     insert_line_break_at_range(
@@ -47,11 +49,13 @@ pub(super) struct BreakInsertion<'s> {
     pub(super) range: v8::Local<'s, v8::Object>,
     pub(super) selection: v8::Local<'s, v8::Object>,
     pub(super) deleted_selection: bool,
+    pub(super) typing_styles: Option<EditingInlineStyleOverrides>,
 }
 
 #[derive(PartialEq, Eq)]
 pub(super) enum InsertionKind {
-    Break,
+    LineBreak,
+    Paragraph,
     Text,
 }
 
@@ -60,6 +64,7 @@ pub(super) fn prepare_break<'s>(
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     host: DomHandle,
+    kind: InsertionKind,
     insertion_point_is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<BreakInsertion<'s>> {
     let runtime = unsafe { &*runtime_ptr };
@@ -79,21 +84,41 @@ pub(super) fn prepare_break<'s>(
     };
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
+    let mut typing_styles = None;
     let range = if order.is_eq() {
         new_editing_range(scope, document, start, end)?
     } else {
         let bounds = [start, end];
-        let bounds = table::selection_boundaries(runtime, bounds, insertion_point_is_editable)
+        let mut bounds = table::selection_boundaries(runtime, bounds, insertion_point_is_editable)
             .or_else(|| {
                 table::spans_partial_table_edges(runtime.dom_host(), bounds).then_some(bounds)
             })?;
+        if kind == InsertionKind::Paragraph {
+            // Delete selected wrappers with their contents. Preserve the typing
+            // style separately so the new paragraph needs no empty wrappers.
+            let start = expand_rich_replacement_boundary(
+                runtime.dom_host(),
+                bounds[0],
+                host,
+                RangeBoundarySide::Start,
+                |node| is_inline_formatting(node) || link::is_editing_link(node),
+            );
+            if start != bounds[0] {
+                typing_styles = EditingInlineStyleOverrides::for_paragraph_split(
+                    runtime,
+                    host,
+                    bounds[0].container,
+                );
+                bounds[0] = start;
+            }
+        }
         delete_before_insertion(
             scope,
             runtime_ptr,
             document,
             host,
             bounds,
-            InsertionKind::Break,
+            kind,
             insertion_point_is_editable,
         )?
     };
@@ -101,6 +126,7 @@ pub(super) fn prepare_break<'s>(
         range,
         selection,
         deleted_selection: !order.is_eq(),
+        typing_styles,
     })
 }
 
@@ -115,13 +141,15 @@ pub(super) fn delete_before_insertion<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let runtime = unsafe { &*runtime_ptr };
     let blocks = enclosing_sibling_blocks(runtime, host, start.container, end.container);
-    let replacing_with_text = kind == InsertionKind::Text;
     let end = expand_rich_replacement_boundary(
         runtime.dom_host(),
         end,
         host,
         RangeBoundarySide::End,
-        |node| is_inline_formatting(node) || (replacing_with_text && link::is_editing_link(node)),
+        |node| {
+            is_inline_formatting(node)
+                || (kind != InsertionKind::LineBreak && link::is_editing_link(node))
+        },
     );
     let range = new_editing_range(scope, document, start, end)?;
     // The deletion range can collapse outside the starting element when the
@@ -133,7 +161,7 @@ pub(super) fn delete_before_insertion<'s>(
         document,
         range,
         [start, end],
-        replacing_with_text,
+        kind == InsertionKind::Text,
         is_editable,
     )?;
     if let Some((left, right, parent)) = blocks {
@@ -163,6 +191,7 @@ pub(super) fn insert_line_break_at_range<'s>(
         range: insertion_range,
         selection,
         deleted_selection,
+        ..
     } = insertion;
     let start = range::native_range_boundary_handles(scope, insertion_range)?.start;
 

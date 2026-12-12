@@ -1,6 +1,6 @@
 use super::line_break::{
-    BreakInsertion, allows_inline_editing_content, collapsed_prefix, collapsed_suffix,
-    create_break, insert_line_break_at_range, is_inline_container, prepare_break,
+    BreakInsertion, InsertionKind, allows_inline_editing_content, collapsed_prefix,
+    collapsed_suffix, create_break, insert_line_break_at_range, is_inline_container, prepare_break,
 };
 use super::{
     collapse_editing_selection, editing_boundary_length, is_inline_formatting,
@@ -34,7 +34,14 @@ pub(crate) fn replace_editable_selection_paragraph(
     host: DomHandle,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
-    let edit = prepare_break(scope, runtime_ptr, document, host, &is_editable)?;
+    let edit = prepare_break(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        InsertionKind::Paragraph,
+        &is_editable,
+    )?;
     let start = range::native_range_boundary_handles(scope, edit.range)?.start;
     let point = SelectionBoundarySnapshot {
         container: start.container,
@@ -105,6 +112,9 @@ pub(crate) fn replace_editable_selection_paragraph(
         caret.container,
         caret.offset,
     )?;
+    if let Some(styles) = insertion.edit.typing_styles {
+        styles.restore_at_caret(unsafe { &mut *runtime_ptr }, document, caret);
+    }
     Some(true)
 }
 
