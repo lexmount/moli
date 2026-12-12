@@ -208,6 +208,33 @@ mod tests {
     }
 
     #[test]
+    fn async_quota_receipts_preserve_order_and_release_abandoned_grants() {
+        let service = crate::StorageService::in_memory_for_test();
+        let runtime = moli_sqlite::Runtime::new().unwrap();
+        let bucket = named_bucket(1);
+        let held = service.reserve_quota_commit(&bucket);
+        let first = service.reserve_quota_commit_async(bucket.clone());
+        // Abandoned waiters must drain iteratively even when every send fails.
+        for _ in 0..1024 {
+            drop(service.reserve_quota_commit_async(bucket.clone()));
+        }
+        let last = service.reserve_quota_commit_async(bucket.clone());
+        let other = service.reserve_quota_commit_async(named_bucket(2));
+        let independent = runtime.handle().wait(other).unwrap().unwrap();
+        assert_eq!(independent.locator(), &named_bucket(2));
+        drop(held);
+        let granted = runtime.handle().wait(first).unwrap().unwrap();
+        assert_eq!(granted.locator(), &bucket);
+        assert!(service.quota_coordinator.try_reserve(&bucket).is_none());
+        drop(granted);
+        // The last waiter already holds a reservation but never polls.
+        assert!(service.quota_coordinator.try_reserve(&bucket).is_none());
+        drop(last);
+        assert!(service.quota_coordinator.try_reserve(&bucket).is_some());
+        service.quota_coordinator.wait_for_dispatch();
+    }
+
+    #[test]
     fn same_bucket_quota_reservations_are_exclusive_and_drop_releases() {
         let coordinator = StorageQuotaCoordinator::default();
         let locator = named_bucket(1);
