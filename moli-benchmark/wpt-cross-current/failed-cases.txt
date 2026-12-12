@@ -2035,8 +2035,6 @@ css/cssom/getComputedStyle-insets-sticky.html
 css/cssom/idlharness.html
 css/mediaqueries/display-mode.html
 css/mediaqueries/inverted-colors.html
-css/mediaqueries/overflow-media-features.html
-css/mediaqueries/test_media_queries.html
 css/selectors/focus-display-none-001.html
 css/selectors/focus-visible-020.html
 css/selectors/focus-within-display-none-001.html

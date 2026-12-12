@@ -4270,6 +4270,7 @@ css/mediaqueries/mq-dynamic-empty-children.html
 css/mediaqueries/mq-invalid-media-type-005.html
 css/mediaqueries/mq-invalid-media-type-layer-002.html
 css/mediaqueries/mq-unknown-feature-custom-property.html
+css/mediaqueries/overflow-media-features.html
 css/mediaqueries/prefers-color-scheme.html
 css/mediaqueries/prefers-contrast.html
 css/mediaqueries/prefers-reduced-data.html
@@ -4277,6 +4278,7 @@ css/mediaqueries/prefers-reduced-motion.html
 css/mediaqueries/prefers-reduced-transparency.html
 css/mediaqueries/relative-units-005.html
 css/mediaqueries/scripting.html
+css/mediaqueries/test_media_queries.html
 css/mediaqueries/update-media-feature.html
 css/selectors/attribute-selectors/attribute-case/cssom.html
 css/selectors/attribute-selectors/attribute-case/semantics.html

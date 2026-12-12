@@ -4097,6 +4097,36 @@ fn match_media_uses_desktop_viewport_and_input_capabilities() {
     );
 }
 
+#[test]
+fn match_media_overflow_uses_the_emulated_media_type() {
+    let mut vm = new_storage_test_vm("https://match-media-overflow.test/");
+    let matches = r#"
+        JSON.stringify([
+          '(overflow-block)',
+          '(overflow-block: none)',
+          '(overflow-block: scroll)',
+          '(overflow-block: paged)',
+          '(overflow-inline)',
+          '(overflow-inline: none)',
+          '(overflow-inline: scroll)',
+        ].map(query => matchMedia(query).matches))
+    "#;
+    let screen = "[true,false,true,false,true,false,true]";
+    assert_eq!(vm.eval(matches).unwrap(), screen);
+
+    vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
+        media: Some("print".to_owned()),
+        ..Default::default()
+    });
+    assert_eq!(
+        vm.eval(matches).unwrap(),
+        "[true,false,false,true,false,true,false]"
+    );
+
+    vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides::default());
+    assert_eq!(vm.eval(matches).unwrap(), screen);
+}
+
 fn viewport_surface_800_600_on_1920_1080_screen() -> crate::protocol_types::ViewportSurface {
     crate::protocol_types::ViewportSurface {
         inner_width: 800,
