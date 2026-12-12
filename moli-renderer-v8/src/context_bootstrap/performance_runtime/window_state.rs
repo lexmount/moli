@@ -6,6 +6,7 @@ use crate::{
     context_bootstrap::{
         WindowLazySurface, ensure_window_lazy_surface_object,
         rematerialize_window_lazy_surface_if_cached,
+        window_accessors::{window_child_context_handle, window_host_ptr},
     },
     util::{get_private_value, set_private_value, v8_string},
 };
@@ -63,6 +64,25 @@ pub(crate) fn bind_window_performance_seed<'s>(
     )
 }
 
+fn committed_document_isolation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+) -> Option<bool> {
+    let host_ptr = window_host_ptr(scope, window)?;
+    let host = unsafe { &*host_ptr };
+    match window_child_context_handle(scope, window) {
+        Some(handle) => host
+            .frame_owner_current_child_snapshot(handle)
+            .map(|owner| {
+                owner
+                    .settings
+                    .document_policy_container
+                    .cross_origin_isolated
+            }),
+        None => Some(host.cross_origin_isolated()),
+    }
+}
+
 fn bind_window_performance_seed_in_current_realm<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
@@ -74,9 +94,7 @@ fn bind_window_performance_seed_in_current_realm<'s>(
     if clock::get(scope, window).is_some_and(|clock| clock.origin_epoch_millis() == time_origin) {
         return Ok(());
     }
-    let cross_origin_isolated =
-        super::super::window_accessors::window_cross_origin_isolated(scope, window)
-            .unwrap_or_default();
+    let cross_origin_isolated = committed_document_isolation(scope, window).unwrap_or_default();
     let navigation_type = v8_string(scope, navigation_type)
         .ok_or_else(|| anyhow!("failed to allocate Performance navigation type seed"))?;
     set_private_value(
