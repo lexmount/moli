@@ -61,6 +61,7 @@ impl DocumentPermissionsPolicy {
         self.sensors.enabled(sensor)
     }
 
+    #[cfg(test)]
     pub(crate) fn fullscreen_enabled(&self) -> bool {
         self.fullscreen.enabled()
     }

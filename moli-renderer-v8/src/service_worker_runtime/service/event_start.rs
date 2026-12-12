@@ -951,18 +951,7 @@ impl ServiceWorkerRuntimeService {
             ))));
             progress
         });
-        let snapshot = service_worker_registration_snapshot(
-            state,
-            state.registrations.get(&registration_id).unwrap(),
-        );
-        let pending_ready_jobs = std::mem::take(&mut state.pending_ready_jobs);
-        for job in pending_ready_jobs {
-            if job.registration_id == registration_id {
-                job.publish_locked(state, snapshot.clone());
-            } else {
-                state.pending_ready_jobs.push(job);
-            }
-        }
+        state.publish_ready_registrations();
         progress
     }
 }

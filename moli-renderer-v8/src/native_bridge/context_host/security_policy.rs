@@ -314,7 +314,7 @@ impl PageScriptHost {
         // A frame can move focus within its traversable while it or one of
         // its descendants already has focus.
         policy_allows_focus
-            || source.window_has_transient_user_activation(owner)
+            || source.scope_has_transient_user_activation(owner)
             || (std::ptr::eq(self, source)
                 && self
                     .top_level_document_for_document(target_document)
@@ -334,7 +334,7 @@ impl PageScriptHost {
                 && (policy
                     .permissions_policy
                     .focus_without_user_activation_enabled()
-                    || self.window_has_transient_user_activation(dispatch_scope))
+                    || self.scope_has_transient_user_activation(dispatch_scope))
         };
         match dispatch_scope {
             OwnerDispatchScope::Top => allows(self.document_policy_container()),

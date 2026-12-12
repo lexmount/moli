@@ -569,7 +569,7 @@ fn request_sec_fetch_site(request: &Request, request_url: &Url) -> String {
 pub(crate) fn configure_http_easy(
     easy: &mut Easy2<crate::runtime::FetchTransferHandler>,
     config: &FetchConfig,
-    proxy_route: &HttpProxyRoute,
+    connection: &HttpConnection,
     request: &Request,
     request_url: &Url,
     cookie_header: Option<&str>,
@@ -579,7 +579,7 @@ pub(crate) fn configure_http_easy(
     let outgoing_headers = configure_easy(
         easy,
         config,
-        proxy_route,
+        connection,
         request,
         request_url,
         cookie_header,

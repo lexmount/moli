@@ -287,7 +287,13 @@ impl FetchRuntimeOwner {
         let runtime_id = NEXT_FETCH_RUNTIME_ID
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
-        let (owner, handle) = Self::prepare_runtime(config, cookie_store, client_hint_preferences);
+        let (owner, handle) = Self::prepare_runtime(
+            config,
+            cookie_store,
+            client_hint_preferences,
+            dictionaries,
+            http_authentication,
+        );
         let owner_thread = thread::Builder::new()
             .name("lm-fetch-semantics".to_owned())
             .spawn(move || owner.run())
@@ -312,6 +318,8 @@ impl FetchRuntimeOwner {
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
         client_hint_preferences: SharedClientHintPreferences,
+        dictionaries: crate::compression_dictionary::SharedDictionaryStore,
+        http_authentication: crate::http_authentication::SharedHttpAuthenticationCache,
     ) -> (RuntimeOwner, FetchRuntimeHandle) {
         let (request_tx, request_rx) = crossbeam_channel::unbounded();
         let clear_site_data_handler = ClearSiteDataHandler::new(config);
@@ -4599,6 +4607,8 @@ mod tests {
             &FetchConfig::default(),
             new_shared_browser_cookie_store(),
             Default::default(),
+            Default::default(),
+            Default::default(),
         );
         // All submissions are pre-cancelled, so only this ready completion
         // enters the loop and no real transfer needs to finish on a timer.
@@ -4619,6 +4629,7 @@ mod tests {
                 transfer_id: CurlTransferId::from_token(1)
                     .expect("a non-zero token builds a transfer id"),
                 easy: None,
+                dns_timing: None,
                 context: ActiveTransferContext::Buffered(Box::new(ActiveBufferedTransferContext {
                     job: monitor_job,
                     request_cookie_report: None,
@@ -4662,6 +4673,8 @@ mod tests {
         let (owner, handle) = FetchRuntimeOwner::prepare_runtime(
             &FetchConfig::default(),
             new_shared_browser_cookie_store(),
+            Default::default(),
+            Default::default(),
             Default::default(),
         );
         // Model submissions that passed admission just before shutdown but

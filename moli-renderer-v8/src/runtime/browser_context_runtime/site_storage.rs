@@ -130,9 +130,10 @@ impl RendererBrowserContextRuntime {
         move |key| {
             if let Some(context) = context.upgrade() {
                 let storage_key = key.serialized_storage_key();
-                if let Some(workers) = context.service_worker_runtime.get_or_init_for_navigation() {
-                    workers.clear_registrations_for_storage_key(&storage_key);
-                }
+                context
+                    .service_worker_runtime
+                    .get_or_init()
+                    .clear_registrations_for_storage_key(&storage_key);
                 context.site_storage.clear(key.origin(), &storage_key);
             }
         }

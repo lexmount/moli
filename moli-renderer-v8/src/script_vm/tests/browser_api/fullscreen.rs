@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn fullscreen_enabled_reflects_committed_document_policy() {
+fn fullscreen_enabled_requires_platform_support() {
     let mut vm = new_parsed_test_vm(
         "https://fullscreen-policy.test/",
         "<!doctype html><iframe id='child'></iframe>",
@@ -12,7 +12,7 @@ fn fullscreen_enabled_reflects_committed_document_policy() {
             r#"
 (() => {
   const child = document.getElementById("child");
-  child.allow = "sync-xhr 'none'";
+  child.allow = "fullscreen; sync-xhr 'none'";
   return JSON.stringify({
     enabled: [
       document.fullscreenEnabled,
@@ -28,22 +28,21 @@ fn fullscreen_enabled_reflects_committed_document_policy() {
 
     assert_eq!(
         result,
-        r#"{"enabled":[true,true,false],"allow":["sync-xhr 'none'","sync-xhr 'none'"]}"#
+        r#"{"enabled":[false,false,false],"allow":["fullscreen; sync-xhr 'none'","fullscreen; sync-xhr 'none'"]}"#
     );
 }
 
 #[tokio::test]
 async fn unsupported_fullscreen_requests_reject_and_queue_spec_shaped_error_events() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
-    let mut vm = new_parsed_test_vm(
-        "https://fullscreen-unsupported.test/",
-        "<!doctype html><html><body><div></div></body></html>",
-    );
+    let mut vm = new_storage_page_task_executor_test_vm("https://fullscreen-unsupported.test/");
 
     let before = vm
         .eval(
             r#"
 (() => {
+  const root = document.documentElement ?? document.appendChild(document.createElement('html'));
+  if (!document.body) root.appendChild(document.createElement('body'));
   globalThis.__fullscreenEvents = [];
   globalThis.__fullscreenRejections = [];
   globalThis.__fullscreenConversionRejections = [];
@@ -136,12 +135,14 @@ async fn unsupported_fullscreen_requests_reject_and_queue_spec_shaped_error_even
 
     assert_eq!(
         before,
-        r#"{"requestShape":["function",0,true,true],"documentShape":["function",0,true,true,true],"promises":true,"conversionPromiseShapes":[true,true,true,true],"contentAttributeInstalled":true,"optionReads":["keyboardLock","navigationUI"],"wrongReceivers":[true,true],"events":0}"#,
+        r#"{"requestShape":["function",0,true,true],"documentShape":["function",0,true,true,false],"promises":true,"conversionPromiseShapes":[true,true,true,true],"contentAttributeInstalled":false,"optionReads":["keyboardLock","navigationUI"],"wrongReceivers":[true,true],"events":0}"#,
     );
 
-    vm.advance_timers_until_deadline_for_test(&loader)
-        .await
-        .expect("fullscreen error task should drain");
+    assert!(
+        vm.run_one_rendering_update_executor_turn(&loader)
+            .await
+            .expect("fullscreen error should run during the rendering update")
+    );
 
     let after = vm
         .eval(
@@ -158,7 +159,7 @@ JSON.stringify({
         .expect("fullscreen rejection result should evaluate");
     assert_eq!(
         after,
-        r#"{"events":["fullscreenerror:true:true:false:true"],"rejections":["exit:TypeError","request:TypeError"],"conversionRejections":["enum:TypeError:true","getter:RangeError:true","number:TypeError:true","string:TypeError:true"],"receiverRejections":["TypeError","TypeError"],"contentAttributeRan":true}"#,
+        r#"{"events":["fullscreenerror:true:true:false:true"],"rejections":["exit:TypeError","request:TypeError"],"conversionRejections":["enum:TypeError:true","getter:RangeError:true","number:TypeError:true","string:TypeError:true"],"receiverRejections":["TypeError","TypeError"],"contentAttributeRan":false}"#,
     );
 }
 

@@ -751,6 +751,7 @@ impl ServiceWorkerRuntimeService {
     pub(crate) fn clear_registrations_for_storage_key(&self, storage_key: &str) {
         let (aborted_jobs, progress) = {
             let mut state = self.inner.state.lock();
+            state.registration_removals += 1;
             let mut aborted_jobs = state
                 .job_coordinator
                 .abort_matching(|key| key.storage_key == storage_key);

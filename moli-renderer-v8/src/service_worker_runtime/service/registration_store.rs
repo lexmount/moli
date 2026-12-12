@@ -93,7 +93,6 @@ impl ServiceWorkerRuntimeService {
         self.restore_stored_registration_locked(state, stored, launch_config)
     }
 
-    #[cfg(test)]
     pub(super) fn restore_stored_registrations_for_document_url_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
@@ -108,7 +107,6 @@ impl ServiceWorkerRuntimeService {
         )
     }
 
-    #[cfg(test)]
     pub(super) fn restore_stored_registrations_in_context(
         &self,
         state: &mut ServiceWorkerRuntimeState,

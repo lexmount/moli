@@ -546,11 +546,7 @@ fn document_fullscreen_enabled_getter<'s>(
         );
         return;
     }
-    rv.set_bool(
-        runtime
-            .document_permissions_policy_for_document_handle(handle)
-            .is_some_and(|policy| policy.fullscreen_enabled()),
-    );
+    rv.set_bool(false);
 }
 
 fn document_fullscreen_enabled_lenient_setter<'s>(

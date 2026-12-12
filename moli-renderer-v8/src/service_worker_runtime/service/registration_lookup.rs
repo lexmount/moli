@@ -9,22 +9,6 @@ use crate::window_document_identity::WindowDocumentOwner;
 
 use super::*;
 
-fn navigation_preload_version_id(
-    state: &ServiceWorkerRuntimeState,
-    registration: &ServiceWorkerRegistration,
-) -> Option<ServiceWorkerVersionId> {
-    registration.active_version_id.or_else(|| {
-        // The runtime retains an activating version in the waiting slot until
-        // its activate event settles. NavigationPreloadManager must already
-        // be usable inside that event, including promises passed to waitUntil.
-        registration.waiting_version_id.filter(|version_id| {
-            state.versions.get(version_id).is_some_and(|version| {
-                version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating
-            })
-        })
-    })
-}
-
 #[derive(Clone)]
 pub(in crate::service_worker_runtime) enum RegistrationLookup {
     Register(ServiceWorkerRegistrationKey),

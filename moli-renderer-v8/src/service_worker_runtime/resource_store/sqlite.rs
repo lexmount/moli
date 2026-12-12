@@ -401,13 +401,20 @@ impl ServiceWorkerResourceStore {
         storage_key: &str,
     ) -> Result<()> {
         let storage_key = storage_key.to_owned();
-        self.mutate(move |connection| {
-            connection.execute(
-                "DELETE FROM registrations WHERE storage_key=?1",
-                [storage_key],
-            )?;
-            Ok(())
-        })
+        #[cfg(test)]
+        let state = self.state.clone();
+        self.database.execute_blocking(
+            Some(()),
+            self.with_reap(move |connection| {
+                #[cfg(test)]
+                state.check_persist_failure()?;
+                connection.execute(
+                    "DELETE FROM registrations WHERE storage_key=?1",
+                    [storage_key],
+                )?;
+                Ok(())
+            }),
+        )
     }
 
     pub(in super::super) fn retire_version(

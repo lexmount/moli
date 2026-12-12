@@ -152,7 +152,7 @@ fn request(
     });
     let result = permission_result(
         &states[..if absolute { 3 } else { 2 }],
-        host.window_has_transient_user_activation(identity.dispatch_scope()),
+        host.scope_has_transient_user_activation(identity.dispatch_scope()),
     );
     host.queue_device_sensor_permission_task(
         scope,

@@ -209,8 +209,7 @@ fn prompt<'s>(
             .is_some_and(|document| document_is_fully_active(host, document))
     });
     if active_owner.is_none_or(|owner| {
-        !host.window_has_transient_user_activation(owner)
-            && !host.protocol_user_gesture_activation()
+        !host.scope_has_transient_user_activation(owner) && !host.protocol_user_gesture_activation()
     }) {
         throw_dom_exception(
             scope,
