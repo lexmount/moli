@@ -126,7 +126,7 @@ async fn fetch_host_resolve_override_preserves_requested_wpt_host() -> Result<()
     let mut config = AppConfig::default();
     config
         .fetch_mut()
-        .set_http_host_resolve(vec![format!("web-platform.test:{port}:127.0.0.1")]);
+        .set_http_host_resolve(vec![format!("web-platform.test:{port}:127.0.0.1")])?;
     config.fetch_mut().set_http_no_proxy(Some("*".to_owned()));
     let browser = Browser::new(config)?;
 

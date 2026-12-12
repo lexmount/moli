@@ -1904,58 +1904,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_http_host_resolve_entries_fail_until_replaced() {
-        let mut config = FetchConfig::default();
-        for entry in [
-            "+example.test:443:93.184.216.34",
-            "-example.test:443",
-            "-example.test:443:93.184.216.34",
-        ] {
-            config.set_http_host_resolve(vec![entry.to_owned()]);
-            let error = config
-                .host_resolve_config()
-                .overrides()
-                .expect_err("invalid entries must fail");
-            assert!(
-                error
-                    .to_string()
-                    .contains("does not support `+` or `-` prefixes"),
-                "{entry}: {error:#}"
-            );
-        }
-        config.set_http_host_resolve(vec!["example.test:443:not-an-address".to_owned()]);
-        assert!(
-            config
-                .host_resolve_config()
-                .overrides()
-                .unwrap_err()
-                .to_string()
-                .contains("invalid"),
-            "an unparsable address must be rejected"
-        );
-
-        config.set_http_host_resolve(vec![
-            " localhost:80: 1.1.1.1 , [2001:db8::1] ".to_owned(),
-            " [2001:db8::2]:443: 192.0.2.1 ".to_owned(),
-        ]);
-        let host_resolve = config.host_resolve_config().overrides().unwrap();
-        assert_eq!(
-            host_resolve.normalized_entries(),
-            [
-                "localhost:80:1.1.1.1,[2001:db8::1]",
-                "[2001:db8::2]:443:192.0.2.1"
-            ]
-        );
-        // Clones share the parse result, and equality does not depend on it.
-        let clone = config.clone();
-        assert_eq!(
-            clone.host_resolve_config().overrides().unwrap(),
-            host_resolve
-        );
-        assert_eq!(clone, config);
-    }
-
-    #[test]
     fn configured_proxy_bearer_token_is_not_an_origin_header() {
         let mut config = FetchConfig::default();
         config.set_proxy_options(

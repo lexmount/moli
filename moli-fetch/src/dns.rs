@@ -30,7 +30,7 @@ fn connection_resolution(
 ) -> Result<ConnectionResolution> {
     proxy_route.resolve_connection(
         url,
-        config.host_resolve_config().overrides()?,
+        config.host_resolve_config().overrides(),
         config.network_address_policy(),
     )
 }
@@ -83,6 +83,54 @@ mod tests {
     }
 
     #[test]
+    fn invalid_overrides_leave_the_shared_configuration_intact() -> Result<()> {
+        let mut config = FetchConfig::default();
+        config.set_http_host_resolve(vec![
+            " localhost:80: 1.1.1.1 , [2001:db8::1] ".to_owned(),
+            " [2001:db8::2]:443: 192.0.2.1 ".to_owned(),
+        ])?;
+        let original = config.clone();
+        let overrides = original.host_resolve_config().overrides();
+        assert_eq!(
+            overrides.normalized_entries(),
+            [
+                "localhost:80:1.1.1.1,[2001:db8::1]",
+                "[2001:db8::2]:443:192.0.2.1"
+            ]
+        );
+        for invalid in [
+            "+example.test:443:93.184.216.34",
+            "-example.test:443",
+            "-example.test:443:93.184.216.34",
+            "example.test:443:not-an-address",
+        ] {
+            config
+                .set_http_host_resolve(vec![
+                    "localhost:80:192.0.2.2".to_owned(),
+                    invalid.to_owned(),
+                ])
+                .expect_err("reject the entire replacement at configuration time");
+            assert_eq!(config, original);
+            assert!(std::ptr::eq(
+                config.host_resolve_config().overrides(),
+                overrides
+            ));
+        }
+
+        config.set_http_host_resolve(Vec::new())?;
+        assert!(config.http_host_resolve().is_empty());
+        assert_eq!(
+            config
+                .host_resolve_config()
+                .overrides()
+                .addresses_for("localhost", 80),
+            None
+        );
+        assert!(overrides.addresses_for("localhost", 80).is_some());
+        Ok(())
+    }
+
+    #[test]
     fn direct_http_and_https_domains_use_shared_resolution() {
         let config = FetchConfig::default();
 
@@ -112,7 +160,9 @@ mod tests {
             admission(&config, "http://[::1]/path", &HttpProxyRoute::Direct,),
             FetchCurlDnsAdmission::NoSharedResolution
         );
-        config.set_http_host_resolve(vec!["example.test:80:127.0.0.1".to_owned()]);
+        config
+            .set_http_host_resolve(vec!["example.test:80:127.0.0.1".to_owned()])
+            .unwrap();
         assert_eq!(
             admission(&config, "http://example.test/path", &HttpProxyRoute::Direct,),
             FetchCurlDnsAdmission::NoSharedResolution
@@ -162,13 +212,17 @@ mod tests {
     fn proxy_endpoint_override_needs_no_dns_but_target_override_is_rejected() {
         let route = proxy_route("http://proxy.test:8080");
         let mut config = FetchConfig::default();
-        config.set_http_host_resolve(vec!["proxy.test:8080:192.0.2.1".to_owned()]);
+        config
+            .set_http_host_resolve(vec!["proxy.test:8080:192.0.2.1".to_owned()])
+            .unwrap();
         assert_eq!(
             admission(&config, "https://api.example.test/path", &route),
             FetchCurlDnsAdmission::NoSharedResolution
         );
 
-        config.set_http_host_resolve(vec!["api.example.test:443:198.51.100.1".to_owned()]);
+        config
+            .set_http_host_resolve(vec!["api.example.test:443:198.51.100.1".to_owned()])
+            .unwrap();
         let error = admission_result(&config, "https://api.example.test/path", &route)
             .expect_err("a target override cannot affect remote proxy DNS");
         assert!(error.to_string().contains("would be ignored"), "{error:#}");

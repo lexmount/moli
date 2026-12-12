@@ -2251,9 +2251,11 @@ fn fetch_client_uses_host_resolve_for_proxy_endpoint() {
         .expect("proxy URL should include a port");
     let mut config = FetchConfig::default();
     config.set_http_proxy(Some(format!("http://proxy.invalid:{proxy_port}")));
-    config.set_http_host_resolve(vec![format!(
-        "proxy.invalid:{proxy_port}:127.0.0.2,127.0.0.1"
-    )]);
+    config
+        .set_http_host_resolve(vec![format!(
+            "proxy.invalid:{proxy_port}:127.0.0.2,127.0.0.1"
+        )])
+        .unwrap();
 
     let response = fetch_with_config_for_test(
         &config,
@@ -2278,7 +2280,7 @@ fn fetch_client_pins_a_target_among_many_host_resolve_entries() {
         .collect();
     entries.push(format!("pinned.test:{port}:127.0.0.1"));
     let mut config = FetchConfig::default();
-    config.set_http_host_resolve(entries);
+    config.set_http_host_resolve(entries).unwrap();
 
     let response = fetch_with_config_for_test(&config, Request::get(target.as_str()).unwrap())
         .expect("a request must use its own entry among many unrelated entries");
@@ -2316,7 +2318,9 @@ fn fetch_client_rejects_host_resolve_for_remote_proxy_target() {
     let proxy = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("unexpected")]);
     let mut config = FetchConfig::default();
     config.set_http_proxy(Some(proxy.origin()));
-    config.set_http_host_resolve(vec!["target.invalid:80:127.0.0.1".to_owned()]);
+    config
+        .set_http_host_resolve(vec!["target.invalid:80:127.0.0.1".to_owned()])
+        .unwrap();
 
     let error = fetch_with_config_for_test(
         &config,
@@ -2483,7 +2487,9 @@ fn fetch_client_rejects_private_network_targets_via_host_resolve_override() {
     let mut config = FetchConfig::default();
     config.set_http_proxy(Some(String::new()));
     config.set_network_blocking(true, vec![]);
-    config.set_http_host_resolve(vec![format!("example.com:{port}:127.0.0.1")]);
+    config
+        .set_http_host_resolve(vec![format!("example.com:{port}:127.0.0.1")])
+        .unwrap();
 
     let error = fetch_with_config_for_test(
         &config,
@@ -2511,7 +2517,9 @@ fn fetch_client_rejects_ip_literal_private_target_via_host_resolve_override() {
     let mut config = FetchConfig::default();
     config.set_http_proxy(Some(String::new()));
     config.set_network_blocking(true, vec![]);
-    config.set_http_host_resolve(vec![format!("1.1.1.1:{port}:127.0.0.1")]);
+    config
+        .set_http_host_resolve(vec![format!("1.1.1.1:{port}:127.0.0.1")])
+        .unwrap();
 
     let error = fetch_with_config_for_test(
         &config,
@@ -6036,7 +6044,7 @@ async fn standalone_fetch_reports_empty_http_response_on_each_transport() -> Res
     let server = EmptyHttpHttpsUpgradeServer::spawn();
     let mut config = FetchConfig::default();
     config.set_tls_verify_host(false);
-    config.set_http_host_resolve(vec![server.resolve_entry()]);
+    config.set_http_host_resolve(vec![server.resolve_entry()])?;
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     let request = Request::get(&server.url())?;
 
@@ -6081,7 +6089,7 @@ async fn fetch_client_leaves_empty_http_navigation_to_the_redirect_owner() -> Re
     let server = EmptyHttpHttpsUpgradeServer::spawn();
     let mut config = FetchConfig::default();
     config.set_tls_verify_host(false);
-    config.set_http_host_resolve(vec![server.resolve_entry()]);
+    config.set_http_host_resolve(vec![server.resolve_entry()])?;
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     for handling in [FollowByCaller, Manual, Error] {
         let error = client

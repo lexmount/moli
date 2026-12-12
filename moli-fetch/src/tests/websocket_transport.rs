@@ -58,7 +58,9 @@ fn websocket_connector_inherits_private_network_policy() {
 fn websocket_connector_inherits_host_overrides_and_prefers_explicit_entries() {
     let mut config = FetchConfig::default();
     config.set_network_blocking(true, Vec::new());
-    config.set_http_host_resolve(vec!["example.test:80:127.0.0.1".to_owned()]);
+    config
+        .set_http_host_resolve(vec!["example.test:80:127.0.0.1".to_owned()])
+        .unwrap();
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     let connector = client.handle().websocket_connector();
     let explicit = ["example.test:80:127.0.0.2".to_owned()];

@@ -143,7 +143,7 @@ async fn assert_redirect_cookie_method_updates(transport: Transport) -> Result<(
             config.set_http_host_resolve(vec![
                 format!("other.test:{}:127.0.0.1", target_url.port().unwrap()),
                 format!("other.test:{}:127.0.0.1", source_url.port().unwrap()),
-            ]);
+            ])?;
             let cookies = new_shared_browser_cookie_store();
             seed_redirect_cookies(&cookies, &target_url, "/");
             let client = FetchClient::new(&config, cookies);
@@ -527,7 +527,7 @@ async fn cached_redirect_cookies_keep_the_rewritten_method_in_streaming_transpor
         config.set_http_host_resolve(vec![
             format!("other.test:{}:127.0.0.1", target_url.port().unwrap()),
             format!("other.test:{}:127.0.0.1", middle_url.port().unwrap()),
-        ]);
+        ])?;
         let cookies = new_shared_browser_cookie_store();
         // The intermediate URL has no Cookie header, so its redirect can be cached.
         seed_redirect_cookies(&cookies, &target_url, "/final");
@@ -601,7 +601,7 @@ async fn redirected_navigation_keeps_cookie_method_allowance_in_every_transport(
             config.set_http_host_resolve(vec![format!(
                 "other.test:{}:127.0.0.1",
                 target_url.port().unwrap()
-            )]);
+            )])?;
             let cookies = new_shared_browser_cookie_store();
             cookies
                 .lock()

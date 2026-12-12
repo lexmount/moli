@@ -93,7 +93,7 @@ async fn run_case(plan: WptCasePlan, request: WptCaseRequest) -> Result<WptCaseR
     config.fetch_mut().set_http_no_proxy(Some("*".to_owned()));
     config
         .fetch_mut()
-        .set_http_host_resolve(wpt_fixture_host_resolve_entries(&request.url)?);
+        .set_http_host_resolve(wpt_fixture_host_resolve_entries(&request.url)?)?;
     let browser = Browser::new(config)?;
     let mut page = browser
         .fetch_with_wait_until(
