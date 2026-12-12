@@ -7,6 +7,10 @@ edition = "2024"
 [features]
 tls-certificate-exceptions = ["dep:openssl"]
 
+[[bench]]
+name = "host_resolve"
+harness = false
+
 [dependencies]
 anyhow = "1.0.100"
 cidr = "0.3.2"
