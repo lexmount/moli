@@ -1931,12 +1931,9 @@ css/css-values/viewport-units-scrollbars-compute.html
 css/css-values/viewport-units-scrollbars-root-properties-001.html
 css/css-variables/var-ident-function.html
 css/css-variables/variable-animation-guaranteed-invalid.html
-css/css-variables/variable-cycles.html
-css/css-variables/variable-definition-border-shorthand-serialize.html
 css/css-variables/variable-presentation-attribute.html
 css/css-variables/variable-reference-perspective-origin.html
 css/css-variables/variable-reference.html
-css/css-variables/variable-substitution-variable-declaration.html
 css/css-variables/variables-animation-math-functions.html
 css/cssom-view/HTMLBody-ScrollArea_quirksmode.html
 css/cssom-view/MediaQueryList-addListener-handleEvent.html
