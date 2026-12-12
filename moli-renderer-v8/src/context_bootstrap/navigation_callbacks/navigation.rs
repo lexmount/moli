@@ -682,10 +682,14 @@ fn navigation_canceled_after_dispatch_result<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let error = navigation_dom_exception(scope, "Navigation was canceled", "AbortError");
     super::super::navigation_events::mark_navigation_outcome_default_prevented(scope, outcome);
-    if let Some(signal) = outcome.signal {
-        crate::native_bridge::abort::abort_signal(scope, signal, error);
-    }
-    finish_navigation_error_events(scope, navigation, error, href);
+    super::super::navigation_page_swap::abort_navigation(
+        scope,
+        navigation,
+        outcome.signal,
+        error,
+        href,
+        true,
+    );
     navigation_rejected_value_result(scope, error)
 }
 
