@@ -108,7 +108,7 @@ fn paused_screencast_repaints_after_a_scanned_preload_decodes() {
         preload.finish_network_result(
             RendererResourceTaskRunner::for_test(),
             Arc::new(Ok(response)),
-            Some(encoded),
+            Some(crate::resource::EncodedImage::uncached(encoded)),
             true,
         );
         tokio::time::timeout(Duration::from_secs(3), preload.wait_outcome())

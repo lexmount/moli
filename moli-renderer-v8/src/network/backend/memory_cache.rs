@@ -14,6 +14,8 @@ use moli_http_cache::{cacheable_response_parts_policy, unix_now_ms};
 use parking_lot::Mutex;
 use url::Url;
 
+use crate::resource::Resource;
+
 /// Strong-reference budget for renderer subresources.
 ///
 /// Chromium's Linux MemoryCache currently keeps at most 15 MiB of strong
@@ -99,7 +101,7 @@ enum MemoryCacheEntry {
         retained_bytes: usize,
     },
     RawSubresource {
-        response: Box<RawResponse>,
+        response: Box<Resource<RawResponse>>,
         expires_at_unix_ms: u64,
         retained_bytes: usize,
     },
@@ -521,7 +523,7 @@ impl SharedMemoryResourceCache {
     pub(in crate::network) fn lookup_raw_subresource(
         &mut self,
         key: &RawSubresourceCacheKey,
-    ) -> Option<RawResponse> {
+    ) -> Option<Resource<RawResponse>> {
         let cache_key = MemoryCacheKey::RawSubresource(key.clone());
         let entry = self.remove_entry(&cache_key)?;
         let MemoryCacheEntry::RawSubresource {
@@ -555,13 +557,14 @@ impl SharedMemoryResourceCache {
     pub(in crate::network) fn insert_raw_subresource(
         &mut self,
         key: RawSubresourceCacheKey,
-        response: RawResponse,
+        response: Resource<RawResponse>,
         expires_at_unix_ms: u64,
     ) {
-        if response.body_bytes().len() > self.resource_body_bytes_limit {
+        if response.payload.body_bytes().len() > self.resource_body_bytes_limit {
             return;
         }
-        let retained_bytes = raw_subresource_retained_bytes(&key, &response);
+        let retained_bytes = raw_subresource_retained_bytes(&key, &response.payload)
+            .saturating_add(response.derived_storage_bytes());
         if retained_bytes > self.retained_bytes_limit {
             return;
         }
@@ -841,6 +844,19 @@ pub(in crate::network) fn raw_subresource_memory_cache_expiry(
         &response.headers,
         response.redirected,
     )?;
+    // Accept is the only representation header keyed for images. Leave
+    // other variants to the HTTP cache, which can match the wire headers.
+    if request.resource_type == RequestResourceType::Image
+        && response
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("vary"))
+        && moli_http_cache::response_vary_header_names(&response.headers)?
+            .iter()
+            .any(|name| name != "accept")
+    {
+        return None;
+    }
     let expires_at = policy.expires_at_unix_ms?;
     (expires_at > unix_now_ms()).then_some(expires_at)
 }
@@ -1447,11 +1463,39 @@ mod tests {
             SharedMemoryResourceCache::with_limits(script_weight.max(raw_weight), usize::MAX);
 
         insert_script(&mut cache, &script_request, script_response);
-        cache.insert_raw_subresource(raw_key.clone(), raw_response, u64::MAX);
+        cache.insert_raw_subresource(raw_key.clone(), Resource::uncached(raw_response), u64::MAX);
 
         assert!(!cache.contains_script_text(&script_key));
         assert!(cache.contains_raw_subresource(&raw_key));
         assert!(cache.retained_bytes <= cache.retained_bytes_limit);
+    }
+
+    #[test]
+    fn image_cache_budget_includes_the_shared_decode_slot() {
+        let request = Request::get("https://cache.test/image.png")
+            .unwrap()
+            .with_resource_type(RequestResourceType::Image);
+        let key = raw_subresource_memory_cache_key(&request).unwrap();
+        let image = Resource {
+            payload: raw_response(request.url.as_str(), b"image"),
+            image_decode: Some(Default::default()),
+        };
+        let raw_bytes = raw_subresource_retained_bytes(&key, &image.payload);
+        let mut cache = SharedMemoryResourceCache::with_limits(raw_bytes, usize::MAX);
+        cache.insert_raw_subresource(key.clone(), image.clone(), u64::MAX);
+        assert!(cache.lookup_raw_subresource(&key).is_none());
+
+        let total = raw_bytes + image.derived_storage_bytes();
+        let mut cache = SharedMemoryResourceCache::with_limits(total, usize::MAX);
+        cache.insert_raw_subresource(key.clone(), image, u64::MAX);
+        assert!(
+            cache
+                .lookup_raw_subresource(&key)
+                .unwrap()
+                .image_decode
+                .is_some()
+        );
+        assert_eq!(cache.diagnostics().retained_bytes, total);
     }
 
     #[test]
@@ -1501,7 +1545,7 @@ mod tests {
         let mut cache = SharedMemoryResourceCache::with_limits(1024 * 1024, 4096);
 
         insert_script(&mut cache, &script_request, script_response);
-        cache.insert_raw_subresource(raw_key, raw_response, u64::MAX);
+        cache.insert_raw_subresource(raw_key, Resource::uncached(raw_response), u64::MAX);
 
         let diagnostics = cache.diagnostics();
         assert_eq!(diagnostics.entry_count, 2);

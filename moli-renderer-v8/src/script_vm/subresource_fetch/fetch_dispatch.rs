@@ -621,7 +621,7 @@ impl ScriptVm {
                     let supplied_snapshot = supplied_parkable_image
                         .as_ref()
                         .map(|image| {
-                            image.snapshot().map_err(|error| {
+                            image.payload.snapshot().map_err(|error| {
                                 format!("failed to read image response bytes: {error}")
                             })
                         })
@@ -665,11 +665,12 @@ impl ScriptVm {
                         .then(|| {
                             supplied_parkable_image.clone().unwrap_or_else(|| {
                                 let runner = pending.load.task_runner();
-                                pending
+                                let image = pending
                                     .load
                                     .request_client()
                                     .parkable_image_manager(&runner)
-                                    .from_frozen_bytes(response.take_body_bytes())
+                                    .from_frozen_bytes(response.take_body_bytes());
+                                crate::resource::EncodedImage::uncached(image)
                             })
                         });
                     let request_cookie_report = response
@@ -709,7 +710,7 @@ impl ScriptVm {
                             parkable_image.as_ref().map_or_else(
                                 || SubresourceResponseBody::from_navigation_response(&response),
                                 |image| {
-                                    SubresourceResponseBody::from_parkable_image(image.clone())
+                                    SubresourceResponseBody::from_parkable_image(image.payload.clone())
                                 },
                             ),
                             response.cookie_set_reports.clone(),
@@ -900,8 +901,8 @@ impl ScriptVm {
                                     .is_some_and(moli_web_mime::is_svg_image_mime_essence);
                             let bytes = parkable_image
                                 .as_ref()
-                                .filter(|encoded| svg && encoded.len() <= moli_image::MAX_ENCODED_SVG_BYTES)
-                                .and_then(|encoded| encoded.snapshot().ok());
+                                .filter(|encoded| svg && encoded.payload.len() <= moli_image::MAX_ENCODED_SVG_BYTES)
+                                .and_then(|encoded| encoded.payload.snapshot().ok());
                             context_host.borrow_mut().finish_svg_use_load(
                                 &load,
                                 bytes.as_deref().map(|bytes| (&observable_response.final_url, bytes)),
@@ -921,14 +922,14 @@ impl ScriptVm {
                                     let entry = timing.completed(
                                         &pending.info.url,
                                         &response_head,
-                                        encoded.len(),
+                                        encoded.payload.len(),
                                         &metadata,
                                         response_filter.as_ref(),
                                     );
                                     crate::context_bootstrap::record_resource_performance_entry(scope, entry);
                                     if let Some(identity) = identity {
                                         let descriptor = crate::network_host::image_response_descriptor_from_parkable(
-                                            &observable_response, encoded,
+                                            &observable_response, &encoded.payload,
                                         ).map(|descriptor| {
                                             descriptor.with_canvas_readback(
                                                 &pending.info.url,

@@ -18,7 +18,11 @@ use moli_fetch::{
 use moli_parkable_image::ParkableImageManager;
 use moli_url_policy::LocalFileNavigationAccess;
 
-use crate::{protocol_types::OptionalResourceFetchMask, types::SubresourceResourceType};
+use crate::{
+    protocol_types::OptionalResourceFetchMask,
+    resource::{Resource, SharedImageDecode},
+    types::SubresourceResourceType,
+};
 
 use super::{
     backend::{
@@ -504,7 +508,7 @@ impl ResourceRequestClient {
             .fetch_raw_stream_with_cancel_after_policy_and_network_metadata(request, cancel_handle)
             .await?;
         let (response, observation_journal) = observed.into_parts_with_observation_journal();
-        let response = collect_streaming_raw_response_as_text(response).await?;
+        let response = collect_streaming_raw_response_as_text(response.payload).await?;
         Ok(NetworkFetchResult::with_observation_journal(
             response,
             observation_journal,
@@ -906,7 +910,7 @@ impl ResourceRequestClient {
         &self,
         request: &Request,
         cache_key: Option<&RawSubresourceCacheKey>,
-    ) -> Option<RawResponse> {
+    ) -> Option<Resource<RawResponse>> {
         if !request.effective_cache_mode().allows_memory_cache_lookup() {
             return None;
         }
@@ -918,7 +922,10 @@ impl ResourceRequestClient {
             .lookup_raw_subresource(cache_key)?;
         // Cache admission requires a direct response whose final URL equals
         // the original request URL. Project this consumer's fragment onto the hit.
-        cached.final_url.set_fragment(request.url.fragment());
+        cached
+            .payload
+            .final_url
+            .set_fragment(request.url.fragment());
         Some(cached)
     }
 
@@ -938,7 +945,9 @@ impl ResourceRequestClient {
             key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
         });
         if let Some(cached) = self.lookup_cached_raw_subresource(&request, cache_key.as_ref()) {
-            return Ok(streaming_raw_response_from_cached_subresource(cached));
+            return Ok(streaming_raw_response_from_cached_subresource(
+                cached.payload,
+            ));
         }
 
         let response = self
@@ -949,6 +958,7 @@ impl ResourceRequestClient {
             .with_lifetime_lease(self.resource_runtime.clone());
         Ok(if let Some(cache_key) = cache_key {
             self.tee_raw_subresource_response_for_memory_cache(request, cache_key, response)
+                .payload
         } else {
             response
         })
@@ -958,16 +968,17 @@ impl ResourceRequestClient {
         &self,
         request: Request,
         cancel_handle: FetchCancelHandle,
-    ) -> Result<NetworkFetchResult<StreamingRawResponse>> {
+    ) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>> {
         if request.url.scheme() == "file" {
             return self
                 .fetch_file_stream(request, cancel_handle)
                 .await
+                .map(Resource::uncached)
                 .map(NetworkFetchResult::without_request_observation);
         }
         if let Some(response) = self.local_text_response(&request) {
             return Ok(NetworkFetchResult::without_request_observation(
-                streaming_raw_response_from_local_response(response?),
+                Resource::uncached(streaming_raw_response_from_local_response(response?)),
             ));
         }
 
@@ -976,7 +987,7 @@ impl ResourceRequestClient {
         });
         if let Some(cached) = self.lookup_cached_raw_subresource(&request, cache_key.as_ref()) {
             return Ok(NetworkFetchResult::without_request_observation(
-                streaming_raw_response_from_cached_subresource(cached),
+                cached.map(streaming_raw_response_from_cached_subresource),
             ));
         }
 
@@ -990,7 +1001,7 @@ impl ResourceRequestClient {
         let response = if let Some(cache_key) = cache_key {
             self.tee_raw_subresource_response_for_memory_cache(request, cache_key, response)
         } else {
-            response
+            Resource::uncached(response)
         };
         Ok(NetworkFetchResult::with_observation_journal(
             response,
@@ -1003,6 +1014,17 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<StreamingRawResponse>> {
+        Ok(self
+            .fetch_resource_with_network_metadata(request, cancel_handle)
+            .await?
+            .map_response(Resource::into_inner))
+    }
+
+    pub(crate) async fn fetch_resource_with_network_metadata(
+        &self,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+    ) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>> {
         let request = self.apply_network_policy(request)?;
         self.fetch_raw_stream_with_cancel_after_policy_and_network_metadata(request, cancel_handle)
             .await
@@ -1013,7 +1035,7 @@ impl ResourceRequestClient {
         request: Request,
         cache_key: RawSubresourceCacheKey,
         response: StreamingRawResponse,
-    ) -> StreamingRawResponse {
+    ) -> Resource<StreamingRawResponse> {
         self.tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
             request, cache_key, response, None,
         )
@@ -1025,8 +1047,13 @@ impl ResourceRequestClient {
         cache_key: RawSubresourceCacheKey,
         mut response: StreamingRawResponse,
         mut body_eof_observer: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> StreamingRawResponse {
+    ) -> Resource<StreamingRawResponse> {
         let head = response.head();
+        let expires_at = raw_subresource_memory_cache_expiry(&request, &head);
+        let image_decode = (expires_at.is_some()
+            && request.resource_type == moli_fetch::RequestResourceType::Image)
+            .then(SharedImageDecode::default);
+        let cached_decode = image_decode.clone();
         let (body_tx, body_rx) = tokio::sync::mpsc::channel(8);
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         let resource_runtime = self.resource_runtime.clone();
@@ -1036,8 +1063,7 @@ impl ResourceRequestClient {
                 .memory_cache()
                 .lock()
                 .raw_body_bytes_limit();
-            let mut body =
-                raw_subresource_memory_cache_expiry(&request, &response.head()).map(|_| Vec::new());
+            let mut body = expires_at.map(|_| Vec::new());
             let completion = 'forwarding: {
                 loop {
                     let chunk = tokio::select! {
@@ -1077,15 +1103,17 @@ impl ResourceRequestClient {
 
             if completion.as_ref().is_some_and(Result::is_ok)
                 && let Some(bytes) = body
+                && let Some(expires_at) = expires_at
+                && expires_at > moli_http_cache::unix_now_ms()
             {
-                let head = response.head();
-                if let Some(expires_at) = raw_subresource_memory_cache_expiry(&request, &head) {
-                    let materialized = RawResponse::from_head_and_body(head, bytes);
-                    resource_runtime
-                        .memory_cache()
-                        .lock()
-                        .insert_raw_subresource(cache_key, materialized, expires_at);
-                }
+                let materialized = Resource {
+                    payload: RawResponse::from_head_and_body(response.head(), bytes),
+                    image_decode: cached_decode,
+                };
+                resource_runtime
+                    .memory_cache()
+                    .lock()
+                    .insert_raw_subresource(cache_key, materialized, expires_at);
             }
 
             // The outward terminal is also the exact cleanup barrier. Release
@@ -1100,8 +1128,16 @@ impl ResourceRequestClient {
                 let _ = completion_tx.send(completion);
             }
         });
-        StreamingRawResponse::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
-            .with_body_backing(backing)
+        Resource {
+            payload: StreamingRawResponse::new_with_head(
+                head,
+                body_rx,
+                FetchCancelHandle::new(),
+                completion_rx,
+            )
+            .with_body_backing(backing),
+            image_decode,
+        }
     }
 
     pub(crate) fn fetch_text_callback<F>(&self, request: Request, callback: F) -> Result<()>

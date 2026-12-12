@@ -636,7 +636,7 @@ pub(super) struct PendingSubresourceAuthResponse {
     pub(super) intercept_response: bool,
     pub(super) initial_network_request_headers: Option<Vec<(String, String)>>,
     pub(super) response: NavigationResponse,
-    pub(super) encoded: Option<moli_parkable_image::ParkableImage>,
+    pub(super) encoded: Option<crate::resource::EncodedImage>,
     pub(super) response_status_text: Option<String>,
     pub(super) skip_fetch_security_validation: bool,
     pub(super) response_filter: Option<AsyncSubresourceFetchResponseFilter>,
@@ -644,7 +644,7 @@ pub(super) struct PendingSubresourceAuthResponse {
 
 #[cfg(any(test, feature = "devtools"))]
 pub(super) struct PendingSubresourceResponseDetails {
-    pub(super) encoded: Option<moli_parkable_image::ParkableImage>,
+    pub(super) encoded: Option<crate::resource::EncodedImage>,
     pub(super) response_status_text: Option<String>,
     pub(super) skip_fetch_security_validation: bool,
     pub(super) response_filter: Option<AsyncSubresourceFetchResponseFilter>,
@@ -686,7 +686,7 @@ pub(super) enum AsyncSubresourceFetchResult {
     },
     Image {
         response: NavigationResponse,
-        encoded: moli_parkable_image::ParkableImage,
+        encoded: crate::resource::EncodedImage,
     },
     Failure(String),
 }
@@ -713,10 +713,7 @@ impl AsyncSubresourceFetchResult {
     }
 
     pub(super) fn from_image_result(
-        result: std::result::Result<
-            (NavigationResponse, moli_parkable_image::ParkableImage),
-            String,
-        >,
+        result: std::result::Result<(NavigationResponse, crate::resource::EncodedImage), String>,
     ) -> Self {
         match result {
             Ok((response, encoded)) => Self::Image { response, encoded },
@@ -726,7 +723,7 @@ impl AsyncSubresourceFetchResult {
 
     pub(super) fn from_image_parts(
         result: std::result::Result<NavigationResponse, String>,
-        encoded: Option<moli_parkable_image::ParkableImage>,
+        encoded: Option<crate::resource::EncodedImage>,
     ) -> Self {
         match (result, encoded) {
             (Ok(response), Some(encoded)) => Self::Image { response, encoded },
@@ -758,7 +755,7 @@ impl AsyncSubresourceFetchResult {
     #[cfg(test)]
     pub(super) fn encoded(&self) -> Option<&moli_parkable_image::ParkableImage> {
         match self {
-            Self::Image { encoded, .. } => Some(encoded),
+            Self::Image { encoded, .. } => Some(&encoded.payload),
             Self::Response(_) | Self::ChildDocumentResponse { .. } | Self::Failure(_) => None,
         }
     }
