@@ -378,7 +378,11 @@ async fn worker_global_caches_surface_uses_default_bucket() {
             const keysAfterDelete = await cacheStorage.keys();
             await navigator.storageBuckets.delete("default");
             postMessage({
+                // WindowOrWorkerGlobalScope: an accessor on WorkerGlobalScope.prototype.
                 hasOwnCaches: Object.prototype.hasOwnProperty.call(self, "caches"),
+                prototypeCaches:
+                    typeof Object.getOwnPropertyDescriptor(WorkerGlobalScope.prototype, "caches")?.get
+                    === "function",
                 cacheStorageTag: Object.prototype.toString.call(cacheStorage),
                 sameObject,
                 keysBefore,
@@ -412,7 +416,7 @@ async fn worker_global_caches_surface_uses_default_bucket() {
         .expect("channel closed");
     assert_eq!(
         expect_post_json(msg),
-        r#"{"hasOwnCaches":true,"cacheStorageTag":"[object CacheStorage]","sameObject":true,"keysBefore":[],"cacheTag":"[object Cache]","matchedStatus":200,"matchedText":"global cache","storageMatchedText":"global cache","hasAfterOpen":true,"hasMissing":false,"keysAfterOpen":["global-worker-cache"],"defaultBucketKeys":[],"deleted":true,"keysAfterDelete":[]}"#
+        r#"{"hasOwnCaches":false,"prototypeCaches":true,"cacheStorageTag":"[object CacheStorage]","sameObject":true,"keysBefore":[],"cacheTag":"[object Cache]","matchedStatus":200,"matchedText":"global cache","storageMatchedText":"global cache","hasAfterOpen":true,"hasMissing":false,"keysAfterOpen":["global-worker-cache"],"defaultBucketKeys":[],"deleted":true,"keysAfterDelete":[]}"#
     );
 }
 
@@ -469,7 +473,7 @@ async fn worker_location_surface_is_available() {
         .expect("channel closed");
     assert_eq!(
         expect_post_json(msg),
-        r##"{"locationOwn":true,"ctorOwn":true,"ctorType":"function","ctorName":"WorkerLocation","protoCtor":"WorkerLocation","tag":"[object WorkerLocation]","stringified":"http://127.0.0.1:38080/worker/main.js?srch%20#hash","directToString":"http://127.0.0.1:38080/worker/main.js?srch%20#hash","instanceofWorkerLocation":true,"ownHref":false,"hrefGetterType":"function","toStringDescriptor":"function:toString:0:true:true:true","href":"http://127.0.0.1:38080/worker/main.js?srch%20#hash","origin":"http://127.0.0.1:38080","protocol":"http:","host":"127.0.0.1:38080","hostname":"127.0.0.1","port":"38080","pathname":"/worker/main.js","search":"?srch%20","hash":"#hash","unchanged":true}"##
+        r##"{"locationOwn":false,"ctorOwn":true,"ctorType":"function","ctorName":"WorkerLocation","protoCtor":"WorkerLocation","tag":"[object WorkerLocation]","stringified":"http://127.0.0.1:38080/worker/main.js?srch%20#hash","directToString":"http://127.0.0.1:38080/worker/main.js?srch%20#hash","instanceofWorkerLocation":true,"ownHref":false,"hrefGetterType":"function","toStringDescriptor":"function:toString:0:true:true:true","href":"http://127.0.0.1:38080/worker/main.js?srch%20#hash","origin":"http://127.0.0.1:38080","protocol":"http:","host":"127.0.0.1:38080","hostname":"127.0.0.1","port":"38080","pathname":"/worker/main.js","search":"?srch%20","hash":"#hash","unchanged":true}"##
     );
 }
 

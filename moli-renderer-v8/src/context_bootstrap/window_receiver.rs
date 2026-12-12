@@ -2,6 +2,21 @@ use crate::util::{
     callback_data_index_value, context_host_ptr_from_context_slot, throw_type_error,
 };
 
+/// WebIDL brand check for members of a realm's own global interfaces that are
+/// installed once per realm: the receiver must be that realm's global.
+///
+/// V8 passes the global proxy as `this` for an undefined or null receiver, and
+/// a native callback runs in its own creation context, so a borrowed getter or
+/// operation called on a prototype, a plain object or another realm's global
+/// fails here and throws `TypeError("Illegal invocation")`.
+pub(crate) fn is_current_realm_global_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> bool {
+    let current_context = scope.get_current_context();
+    receiver.strict_equals(current_context.global(scope).into())
+}
+
 /// Recognizes a native Window receiver for WebIDL brand checks.
 ///
 /// A retained, detached global proxy can lose both its creation context and

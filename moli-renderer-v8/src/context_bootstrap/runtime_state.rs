@@ -1976,7 +1976,7 @@ fn install_window_runtime_state<'s>(
         secure_context_available,
     )?;
     install_html_script_element_static_methods(scope, global)?;
-    install_trusted_types_runtime_state(scope, global)?;
+    install_trusted_types_runtime_state(scope, global, global)?;
     install_window_crypto_runtime_state(scope, global, secure_context_available)?;
     install_css_runtime_state(scope, global)?;
     install_default_window_performance_seed(scope, global)?;

@@ -282,7 +282,9 @@ pub(crate) use window_accessors::{
 mod window_events;
 mod window_lazy_surface;
 mod window_receiver;
-pub(crate) use window_receiver::{is_window_receiver, require_same_origin_window_receiver};
+pub(crate) use window_receiver::{
+    is_current_realm_global_receiver, is_window_receiver, require_same_origin_window_receiver,
+};
 mod window_runtime;
 
 pub(crate) use form_data_runtime::{
@@ -720,20 +722,36 @@ pub(crate) fn install_worker_lazy_exposed_interfaces<'s>(
     realm_kind: exposed_interfaces::RealmKind,
     secure_context: bool,
 ) -> Result<()> {
-    let specs = constructor_specs();
     exposed_interfaces::install_worker_exposed_interfaces(
         scope,
         global,
         realm_kind,
         secure_context,
-        specs,
-    )?;
-    if !secure_context {
-        return Ok(());
-    }
-    GlobalCachesAccessorDeclaration::default()
-        .initialize(scope, global)
+        constructor_specs(),
+    )
+}
+
+/// `[SecureContext] readonly attribute CacheStorage caches` comes from a
+/// WindowOrWorkerGlobalScope partial, so workers get it on
+/// `WorkerGlobalScope.prototype` rather than on the [Global] object.
+pub(crate) fn install_worker_caches_accessor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    worker_prototype: v8::Local<'s, v8::Object>,
+) -> Result<()> {
+    WorkerGlobalCachesAccessorDeclaration::default()
+        .initialize(scope, worker_prototype)
         .map_err(|error| anyhow!("failed to initialize worker caches accessor: {error}"))
+}
+
+#[derive(Default, WebApiObject)]
+#[webapi(
+    fragment,
+    enumerable,
+    receiver = crate::context_bootstrap::is_current_realm_global_receiver
+)]
+struct WorkerGlobalCachesAccessorDeclaration {
+    #[webapi(accessor_property, getter = global_caches_getter_callback)]
+    caches: (),
 }
 
 pub(crate) fn prepare_worker_event_target_template<'s>(
@@ -842,7 +860,11 @@ pub(in crate::context_bootstrap) struct GlobalCachesAccessorDeclaration {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(plain)]
+#[webapi(
+    fragment,
+    enumerable,
+    receiver = crate::context_bootstrap::is_current_realm_global_receiver
+)]
 struct WorkerBase64OperationsDeclaration {
     #[webapi(
         method,
@@ -858,12 +880,14 @@ struct WorkerBase64OperationsDeclaration {
     atob: (),
 }
 
+/// Installs `btoa`/`atob` on `WorkerGlobalScope.prototype` (WebIDL [Global]:
+/// WindowOrWorkerGlobalScope members of an inherited interface).
 pub(crate) fn install_worker_base64_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
+    worker_prototype: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
     WorkerBase64OperationsDeclaration::default()
-        .initialize(scope, global)
+        .initialize(scope, worker_prototype)
         .map_err(|error| anyhow!("failed to initialize worker base64 operations: {error}"))
 }
 

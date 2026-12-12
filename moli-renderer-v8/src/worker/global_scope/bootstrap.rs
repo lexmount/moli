@@ -2,62 +2,89 @@
 
 use super::*;
 
+// WebIDL [Global]: only the members of DedicatedWorkerGlobalScope,
+// SharedWorkerGlobalScope or ServiceWorkerGlobalScope themselves live on the
+// global object. WorkerGlobalScope and its WindowOrWorkerGlobalScope mixin
+// put theirs on WorkerGlobalScope.prototype, where every member checks that
+// its receiver is this realm's global.
+
 #[derive(WebApiObject)]
 #[webapi(plain)]
 struct WorkerGlobalBootstrapPropertiesDeclaration<'scope> {
-    #[webapi(data_property = "self", readonly)]
-    self_value: v8::Local<'scope, v8::Object>,
-    #[webapi(data_property = "crossOriginIsolated")]
-    cross_origin_isolated: bool,
-    #[webapi(data_property = "isSecureContext", readonly)]
-    is_secure_context: bool,
     #[webapi(data_property = "globalThis")]
     global_this: v8::Local<'scope, v8::Object>,
 }
 
+const WORKER_GLOBAL_NAME_SLOT: &str = "__moliWorkerGlobalName";
+
 #[derive(WebApiObject)]
 #[webapi(plain)]
-struct WorkerGlobalNameDeclaration {
-    #[webapi(data_property, enumerable)]
+struct WorkerGlobalNameStateDeclaration {
+    #[webapi(slot = WORKER_GLOBAL_NAME_SLOT)]
     name: String,
 }
 
+/// `[Replaceable] readonly attribute DOMString name` of
+/// DedicatedWorkerGlobalScope and SharedWorkerGlobalScope: an own accessor of
+/// the global whose setter defines an own data property.
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "DedicatedWorkerGlobalScope", enumerable)]
-struct DedicatedWorkerGlobalMethodsDeclaration {
+#[webapi(
+    fragment,
+    enumerable,
+    receiver = crate::context_bootstrap::is_current_realm_global_receiver
+)]
+struct WorkerGlobalNameAccessorDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = worker_global_name_getter,
+        setter = worker_global_name_setter
+    )]
+    name: (),
+}
+
+#[derive(Default, WebApiObject)]
+#[webapi(fragment, enumerable)]
+struct WorkerGlobalCloseDeclaration {
     #[webapi(method, callback = worker_close_callback, length = 0)]
     close: (),
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "SharedWorkerGlobalScope", enumerable)]
-struct SharedWorkerGlobalMethodsDeclaration {
-    #[webapi(method, callback = worker_close_callback, length = 0)]
-    close: (),
-}
-
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct WorkerGlobalCommonOperationsDeclaration {
+#[webapi(
+    fragment,
+    enumerable,
+    receiver = crate::context_bootstrap::is_current_realm_global_receiver
+)]
+struct WorkerGlobalScopePrototypeMembersDeclaration {
+    #[webapi(accessor_property = "self", getter = worker_global_self_getter)]
+    self_: (),
+    #[webapi(method = "importScripts", callback = worker_import_scripts_callback, length = 0)]
+    import_scripts: (),
+    #[webapi(
+        accessor_property = "isSecureContext",
+        getter = worker_global_is_secure_context_getter
+    )]
+    is_secure_context: (),
+    #[webapi(
+        accessor_property = "crossOriginIsolated",
+        getter = worker_global_cross_origin_isolated_getter
+    )]
+    cross_origin_isolated: (),
+    #[webapi(method = "reportError", callback = worker_report_error_callback, length = 1)]
+    report_error: (),
     #[webapi(
         method = "structuredClone",
         callback = worker_structured_clone_callback,
         length = 1
     )]
     structured_clone: (),
-    #[webapi(method, callback = worker_fetch_callback, length = 1)]
+    #[webapi(method, callback = worker_fetch_callback, length = 1, returns_promise)]
     fetch: (),
-    #[webapi(method = "importScripts", callback = worker_import_scripts_callback, length = 0)]
-    import_scripts: (),
-}
-
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct WorkerGlobalCreateImageBitmapDeclaration {
     #[webapi(
         method = "createImageBitmap",
         callback = worker_create_image_bitmap_callback,
-        length = 1
+        length = 1,
+        returns_promise
     )]
     create_image_bitmap: (),
 }
@@ -124,15 +151,14 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         let state = state.borrow();
         (state.secure_context, state.cross_origin_isolated())
     };
-    WorkerGlobalBootstrapPropertiesDeclaration::new(
-        global,
-        cross_origin_isolated,
-        secure_context,
-        global,
-    )
-    .initialize(scope, global)
-    .map_err(|error| anyhow!("failed to initialize worker global bootstrap properties: {error}"))?;
+    WorkerGlobalBootstrapPropertiesDeclaration::new(global)
+        .initialize(scope, global)
+        .map_err(|error| {
+            anyhow!("failed to initialize worker global bootstrap properties: {error}")
+        })?;
     install_worker_global_scope_constructors(scope, global, &global_kind, worker_templates)?;
+    let worker_prototype = global_constructor_prototype(scope, "WorkerGlobalScope")
+        .ok_or_else(|| anyhow!("WorkerGlobalScope prototype missing"))?;
     let (_, realm_kind) = worker_global_scope_interface(&global_kind);
     crate::context_bootstrap::install_worker_lazy_exposed_interfaces(
         scope,
@@ -140,7 +166,10 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         realm_kind,
         secure_context,
     )?;
-    crate::context_bootstrap::install_trusted_types_runtime_state(scope, global)?;
+    if secure_context {
+        crate::context_bootstrap::install_worker_caches_accessor(scope, worker_prototype)?;
+    }
+    crate::context_bootstrap::install_trusted_types_runtime_state(scope, global, worker_prototype)?;
     // V8 bypasses the callback for primitive strings unless this fast path is disabled.
     let has_string_code_generation_policy = {
         let state = state.borrow();
@@ -172,7 +201,6 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         subtle_crypto_available,
     )?;
     crate::context_bootstrap::initialize_worker_file_realm_state(scope, global)?;
-    install_worker_create_image_bitmap(scope, global)?;
     let identity = state
         .borrow()
         .loader
@@ -182,11 +210,12 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     crate::context_bootstrap::install_worker_navigator_runtime_state(
         scope,
         global,
+        worker_prototype,
         secure_context,
         &identity,
     )?;
     crate::context_bootstrap::install_worker_indexed_db_runtime_state(scope)?;
-    crate::context_bootstrap::install_worker_base64_runtime_state(scope, global)?;
+    crate::context_bootstrap::install_worker_base64_runtime_state(scope, worker_prototype)?;
     initialize_simple_event_target(scope, global);
 
     let script_url = state.borrow().current_script_url.clone();
@@ -198,8 +227,6 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     WorkerGlobalOriginDeclaration::new(origin)
         .initialize(scope, global)
         .map_err(|error| anyhow!("failed to initialize worker global origin: {error}"))?;
-    let worker_prototype = global_constructor_prototype(scope, "WorkerGlobalScope")
-        .ok_or_else(|| anyhow!("WorkerGlobalScope prototype missing"))?;
     crate::scheduling::WorkerSchedulerProperty::default()
         .initialize(scope, worker_prototype)
         .map_err(|error| anyhow!("failed to initialize worker scheduler: {error}"))?;
@@ -210,6 +237,7 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         crate::context_bootstrap::install_worker_location_runtime_state(
             scope,
             global,
+            worker_prototype,
             &script_url,
         )?;
         crate::context_bootstrap::install_worker_script_url_runtime_state(
@@ -221,20 +249,30 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
 
     match &global_kind {
         crate::worker::thread::WorkerGlobalKind::Dedicated { name } => {
-            set_worker_global_name_prop(scope, global, name)?;
+            install_worker_global_name(scope, global, name)?;
+            WorkerGlobalCloseDeclaration::default()
+                .initialize(scope, global)
+                .map_err(|error| anyhow!("failed to initialize worker close(): {error}"))?;
             DedicatedWorkerGlobalPostMessageDeclaration::default()
                 .initialize(scope, global)
                 .map_err(|error| anyhow!("failed to initialize worker postMessage: {error}"))?;
+            DedicatedWorkerAnimationFrameOperationsDeclaration::default()
+                .initialize(scope, global)
+                .map_err(|error| {
+                    anyhow!("failed to initialize worker animation frames: {error}")
+                })?;
         }
         crate::worker::thread::WorkerGlobalKind::Shared { name, .. } => {
-            set_worker_global_name_prop(scope, global, name)?;
+            install_worker_global_name(scope, global, name)?;
+            WorkerGlobalCloseDeclaration::default()
+                .initialize(scope, global)
+                .map_err(|error| anyhow!("failed to initialize worker close(): {error}"))?;
         }
         crate::worker::thread::WorkerGlobalKind::Service {
             registration_id,
             version_id,
             scope_url,
         } => {
-            set_worker_global_name_prop(scope, global, "")?;
             install_service_worker_global_runtime(
                 scope,
                 global,
@@ -245,17 +283,17 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         }
     }
 
-    WorkerGlobalCommonOperationsDeclaration::default()
-        .initialize(scope, global)
-        .map_err(|error| anyhow!("failed to initialize worker global operations: {error}"))?;
+    WorkerGlobalScopePrototypeMembersDeclaration::default()
+        .initialize(scope, worker_prototype)
+        .map_err(|error| anyhow!("failed to initialize WorkerGlobalScope members: {error}"))?;
 
-    install_worker_global_event_handler_accessors(scope, global, &global_kind)?;
+    install_worker_global_event_handler_accessors(scope, global, worker_prototype, &global_kind)?;
 
     // console
     install_console(scope, global)?;
 
     WorkerGlobalTimerOperationsDeclaration::default()
-        .initialize(scope, global)
+        .initialize(scope, worker_prototype)
         .map_err(|error| anyhow!("failed to initialize worker timers: {error}"))?;
 
     crate::context_bootstrap::exposed_interfaces::capture_eager_intrinsic_interfaces(
@@ -264,26 +302,90 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     Ok(())
 }
 
-fn set_worker_global_name_prop<'s>(
+fn install_worker_global_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> Result<()> {
-    // WorkerGlobalScope.name is [Replaceable] readonly in IDL. Browsers expose
-    // an own global property whose assignment becomes a normal enumerable data
-    // property, which WPT observes through Object.getOwnPropertyDescriptor.
-    WorkerGlobalNameDeclaration::new(name.to_owned())
+    WorkerGlobalNameStateDeclaration::new(name.to_owned())
+        .initialize(scope, global)
+        .map_err(|error| anyhow!("failed to store the worker global `name`: {error}"))?;
+    WorkerGlobalNameAccessorDeclaration::default()
         .initialize(scope, global)
         .map_err(|error| anyhow!("failed to initialize worker global `name`: {error}"))
 }
 
-fn install_worker_create_image_bitmap<'s>(
+fn worker_global_name_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-) -> Result<()> {
-    WorkerGlobalCreateImageBitmapDeclaration::default()
-        .initialize(scope, global)
-        .map_err(|error| anyhow!("failed to initialize createImageBitmap: {error}"))
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let name = get_private_value(scope, args.this(), WORKER_GLOBAL_NAME_SLOT)
+        .unwrap_or_else(|| v8::String::empty(scope).into());
+    rv.set(name);
+}
+
+fn worker_global_name_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    // WebIDL [Replaceable]: CreateDataPropertyOrThrow(this, "name", V)
+    // without converting V or changing the value the getter reports.
+    match args.this().define_own_property(
+        scope,
+        v8str(scope, "name").into(),
+        args.get(0),
+        v8::PropertyAttribute::NONE,
+    ) {
+        Some(true) => {}
+        Some(false) => throw_type_error(scope, "Cannot redefine the worker global `name`"),
+        None => {}
+    }
+}
+
+fn worker_global_self_getter<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    rv.set(args.this().into());
+}
+
+fn worker_global_is_secure_context_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let secure_context = get_worker_state(scope).is_some_and(|state| state.borrow().secure_context);
+    rv.set_bool(secure_context);
+}
+
+fn worker_global_cross_origin_isolated_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let isolated =
+        get_worker_state(scope).is_some_and(|state| state.borrow().cross_origin_isolated());
+    rv.set_bool(isolated);
+}
+
+/// HTML `reportError(e)`: report the exception `e` for this global,
+/// as an uncaught exception would be, without throwing.
+fn worker_report_error_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let exception = args.get(0);
+    let message = v8::Exception::create_message(scope, exception);
+    let report = crate::exception_reporting::build_exception_report_without_stack(
+        scope,
+        Some(exception),
+        Some(message),
+    );
+    let _ = crate::worker::dispatch_current_worker_callback_exception(scope, report);
 }
 
 fn worker_create_image_bitmap_callback<'s>(
@@ -428,12 +530,10 @@ fn install_worker_global_scope_constructors<'s>(
     set_worker_to_string_tag(scope, specific_proto, interface);
     match global_kind {
         crate::worker::thread::WorkerGlobalKind::Dedicated { .. } => {
-            DedicatedWorkerGlobalMethodsDeclaration::default().initialize(scope, specific_proto)?;
             DedicatedWorkerGlobalScopeConstructorGlobalDeclaration::new(specific_ctor)
                 .initialize(scope, global)?;
         }
         crate::worker::thread::WorkerGlobalKind::Shared { .. } => {
-            SharedWorkerGlobalMethodsDeclaration::default().initialize(scope, specific_proto)?;
             SharedWorkerGlobalScopeConstructorGlobalDeclaration::new(specific_ctor)
                 .initialize(scope, global)?;
         }

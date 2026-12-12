@@ -218,17 +218,37 @@ pub(super) fn worker_request_animation_frame_callback<'s>(
     rv.set_uint32(id.get());
 }
 
+/// Timer and microtask operations of the WindowOrWorkerGlobalScope mixin,
+/// installed on `WorkerGlobalScope.prototype` (WebIDL [Global]).
 #[derive(Default, WebApiObject)]
-#[webapi(plain)]
+#[webapi(
+    fragment,
+    enumerable,
+    receiver = crate::context_bootstrap::is_current_realm_global_receiver
+)]
 pub(super) struct WorkerGlobalTimerOperationsDeclaration {
     #[webapi(method = "setTimeout", callback = worker_set_timeout_callback, length = 1)]
     set_timeout: (),
-    #[webapi(method = "clearTimeout", callback = worker_clear_timeout_callback, length = 1)]
+    #[webapi(method = "clearTimeout", callback = worker_clear_timeout_callback, length = 0)]
     clear_timeout: (),
     #[webapi(method = "setInterval", callback = worker_set_interval_callback, length = 1)]
     set_interval: (),
-    #[webapi(method = "clearInterval", callback = worker_clear_interval_callback, length = 1)]
+    #[webapi(method = "clearInterval", callback = worker_clear_interval_callback, length = 0)]
     clear_interval: (),
+    #[webapi(
+        method = "queueMicrotask",
+        callback = worker_queue_microtask_callback,
+        length = 1
+    )]
+    queue_microtask: (),
+}
+
+/// `DedicatedWorkerGlobalScope includes AnimationFrameProvider`: these are own
+/// members of the dedicated worker's [Global] object. Shared and service
+/// workers do not have them.
+#[derive(Default, WebApiObject)]
+#[webapi(plain, enumerable)]
+pub(super) struct DedicatedWorkerAnimationFrameOperationsDeclaration {
     #[webapi(
         method = "requestAnimationFrame",
         callback = worker_request_animation_frame_callback,
@@ -241,12 +261,6 @@ pub(super) struct WorkerGlobalTimerOperationsDeclaration {
         length = 1
     )]
     cancel_animation_frame: (),
-    #[webapi(
-        method = "queueMicrotask",
-        callback = worker_queue_microtask_callback,
-        length = 1
-    )]
-    queue_microtask: (),
 }
 
 pub(in crate::worker) type WorkerTimerScheduler = Rc<RefCell<TimerScheduler<WorkerTimerTask>>>;

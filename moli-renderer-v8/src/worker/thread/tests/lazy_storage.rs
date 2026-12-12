@@ -115,16 +115,21 @@ async fn worker_storage_surfaces_materialize_in_independent_stages() {
           Promise.resolve().then(async () => {
             if (event.data === "navigatorScalar") {
               const workerNavigator = navigator;
-              const descriptor =
-                Object.getOwnPropertyDescriptor(self, "navigator");
+              // WebIDL [Global]: WorkerGlobalScope's own attribute is an
+              // accessor on WorkerGlobalScope.prototype, not on the global.
+              const descriptor = Object.getOwnPropertyDescriptor(
+                WorkerGlobalScope.prototype,
+                "navigator"
+              );
               postMessage({
                 phase: "navigatorScalar",
                 same: workerNavigator === navigator,
                 instance: workerNavigator instanceof WorkerNavigator,
                 userAgent: typeof workerNavigator.userAgent === "string",
-                dataDescriptor:
-                  descriptor.value === workerNavigator &&
-                  typeof descriptor.get === "undefined"
+                accessorDescriptor:
+                  !Object.hasOwn(self, "navigator") &&
+                  descriptor.get.call(self) === workerNavigator &&
+                  typeof descriptor.set === "undefined"
               });
               return;
             }
@@ -362,7 +367,7 @@ async fn worker_storage_surfaces_materialize_in_independent_stages() {
     handle.post_message(serialize_test_string("navigatorScalar"));
     assert_eq!(
         recv_post_json(&mut handle).await,
-        r#"{"phase":"navigatorScalar","same":true,"instance":true,"userAgent":true,"dataDescriptor":true}"#
+        r#"{"phase":"navigatorScalar","same":true,"instance":true,"userAgent":true,"accessorDescriptor":true}"#
     );
     let diagnostics = lazy_diagnostics(&handle).await;
     assert_eq!(

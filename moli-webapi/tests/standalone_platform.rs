@@ -103,6 +103,7 @@ fn standalone_worker_location_uses_captured_script_url() {
         worker_location::install_worker_location_value(
             scope,
             global,
+            global,
             &url::Url::parse("https://user:pw@example.test:8443/path?q=1#h").unwrap(),
         )
         .unwrap();
@@ -113,6 +114,11 @@ fn standalone_worker_location_uses_captured_script_url() {
         if(location.host!=='example.test:8443' || location.origin!=='https://example.test:8443' || location.search!=='?q=1' || location.hash!=='#h') throw 'components';
         const before=String(location); location.href='https://other.test/';
         if(String(location)!==before) throw 'read-only';
+        const d=Object.getOwnPropertyDescriptor(globalThis,'location');
+        if(typeof d.get!=='function'||d.set!==undefined||!d.enumerable||!d.configurable) throw 'accessor';
+        if(d.get.call(globalThis)!==location) throw 'same object';
+        let threw=false; try{d.get.call({});}catch(e){threw=e instanceof TypeError;}
+        if(!threw) throw 'brand check';
         "#,
         );
     });
