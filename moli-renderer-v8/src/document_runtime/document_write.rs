@@ -43,14 +43,14 @@ struct DocumentWriteParserMutationOwner<'a, 'scope, 'pin> {
 enum DocumentWriteParserMutationTarget {
     LiveDocument,
     DetachedDocument(DomHandle),
-    DetachedFragment,
+    DetachedFragment { run_scripts: bool },
 }
 
 impl DocumentWriteParserMutationOwner<'_, '_, '_> {
     fn publishes_dom_mutations(&self) -> bool {
         !matches!(
             self.target,
-            DocumentWriteParserMutationTarget::DetachedFragment
+            DocumentWriteParserMutationTarget::DetachedFragment { .. }
         )
     }
 }
@@ -228,6 +228,22 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
     ) {
         self.runtime
             .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
+        if matches!(
+            self.target,
+            DocumentWriteParserMutationTarget::DetachedFragment { run_scripts: true }
+        ) {
+            let dom = self.runtime.dom_host_mut_for_active_parser_step();
+            if let Some(script) = dom
+                .node(node_id)
+                .and_then(Node::as_element)
+                .filter(|element| element.is_script_element())
+            {
+                // This script will be prepared through the DOM insertion path.
+                let force_async = !script.has_attribute("async");
+                dom.set_script_parser_inserted_for_prepare(node_id, false);
+                dom.set_script_force_async(node_id, force_async);
+            }
+        }
     }
 
     fn create_text_node(&mut self, document_handle: DomHandle, text: String) -> DomHandle {
@@ -300,11 +316,24 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
                 .runtime
                 .dom_host_mut_for_active_parser_step()
                 .set_html_quirks_mode_for_parser_document(document, quirks_mode),
-            DocumentWriteParserMutationTarget::DetachedFragment => {}
+            DocumentWriteParserMutationTarget::DetachedFragment { .. } => {}
         }
     }
 
     fn mark_script_already_started_for_parser(&mut self, node_id: DomHandle) {
+        // html5ever marks fragment scripts at creation, before inserting them.
+        // Runnable fragments still need the mark on unclosed scripts at EOF.
+        if matches!(
+            self.target,
+            DocumentWriteParserMutationTarget::DetachedFragment { run_scripts: true }
+        ) && self
+            .runtime
+            .dom_host()
+            .node(node_id)
+            .is_some_and(|node| node.parent_node().is_none())
+        {
+            return;
+        }
         self.runtime
             .mark_script_already_started_for_parser_in_live_dom_host(node_id);
     }
@@ -656,7 +685,9 @@ impl DocumentRuntime {
                 runtime,
                 scope,
                 host_ptr,
-                target: DocumentWriteParserMutationTarget::DetachedFragment,
+                target: DocumentWriteParserMutationTarget::DetachedFragment {
+                    run_scripts: !scripts_already_started,
+                },
             };
             parser.parse_fragment_into_live_dom(
                 mutation_owner.runtime.document_url().clone(),
@@ -698,8 +729,10 @@ impl DocumentRuntime {
                 child,
                 registry_association,
             );
-            self.dom_host_mut()
-                .set_subtree_script_already_started(child, scripts_already_started);
+            if scripts_already_started {
+                self.dom_host_mut()
+                    .set_subtree_script_already_started(child, true);
+            }
             fragment_roots.push(child);
         }
         if source_root != fragment {
