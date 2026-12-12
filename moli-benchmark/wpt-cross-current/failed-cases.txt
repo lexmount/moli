@@ -1714,12 +1714,10 @@ css/css-values/viewport-units-css2-001.html
 css/css-values/viewport-units-scrollbars-compute.html
 css/css-values/viewport-units-scrollbars-root-properties-001.html
 css/css-variables/var-ident-function.html
-css/css-variables/variable-cycles.html
 css/css-variables/variable-definition.html
 css/css-variables/variable-presentation-attribute.html
 css/css-variables/variable-reference-perspective-origin.html
 css/css-variables/variable-reference.html
-css/css-variables/variable-substitution-variable-declaration.html
 css/cssom-view/HTMLBody-ScrollArea_quirksmode.html
 css/cssom-view/MediaQueryList-addListener-handleEvent.html
 css/cssom-view/checkVisibility.html

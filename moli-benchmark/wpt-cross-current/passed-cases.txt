@@ -4133,6 +4133,7 @@ css/css-variables/variable-created-element.html
 css/css-variables/variable-css-wide-keywords-after-substitution.html
 css/css-variables/variable-css-wide-keywords.html
 css/css-variables/variable-cssText.html
+css/css-variables/variable-cycles.html
 css/css-variables/variable-definition-border-shorthand-serialize.html
 css/css-variables/variable-definition-cascading.html
 css/css-variables/variable-definition-keywords.html
@@ -4154,6 +4155,7 @@ css/css-variables/variable-substitution-filters.html
 css/css-variables/variable-substitution-replaced-size.html
 css/css-variables/variable-substitution-shadow-properties.html
 css/css-variables/variable-substitution-shorthands.html
+css/css-variables/variable-substitution-variable-declaration.html
 css/css-variables/variable-transitions-transition-property-all-before-value.html
 css/css-variables/variable-transitions-value-before-transition-property-all.html
 css/css-variables/variables-animation-math-functions.html
