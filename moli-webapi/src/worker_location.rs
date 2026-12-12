@@ -5,6 +5,7 @@ use moli_v8_util::{callback_data_index_value, callback_data_item, get_private_ob
 use moli_webapi_declare::WebApiObject;
 
 const WORKER_LOCATION_DATA_SLOT: &str = "__moliWorkerLocationData";
+const WORKER_GLOBAL_LOCATION_SLOT: &str = "__moliWorkerGlobalLocation";
 const WORKER_LOCATION_PROPERTIES: &[&str] = &[
     "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash",
 ];
@@ -19,8 +20,37 @@ struct WorkerLocationObjectDeclaration<'scope> {
 #[derive(WebApiObject)]
 #[webapi(plain)]
 struct WorkerLocationGlobalDeclaration<'scope> {
-    #[webapi(data_property = "location")]
+    #[webapi(slot = WORKER_GLOBAL_LOCATION_SLOT)]
     location: v8::Local<'scope, v8::Object>,
+}
+
+/// `readonly attribute WorkerLocation location` of WorkerGlobalScope. It is an
+/// IDL attribute, so an accessor; workers install it on
+/// `WorkerGlobalScope.prototype` (WebIDL [Global]).
+#[derive(Default, WebApiObject)]
+#[webapi(fragment, enumerable, receiver = is_current_global_receiver)]
+struct WorkerLocationAccessorDeclaration {
+    #[webapi(accessor_property, getter = worker_global_location_getter)]
+    location: (),
+}
+
+fn is_current_global_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> bool {
+    let global = scope.get_current_context().global(scope);
+    receiver.strict_equals(global.into())
+}
+
+fn worker_global_location_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    match get_private_object(scope, args.this(), WORKER_GLOBAL_LOCATION_SLOT) {
+        Some(location) => rv.set(location.into()),
+        None => rv.set(v8::undefined(scope).into()),
+    }
 }
 
 #[derive(Default, WebApiObject)]
@@ -184,9 +214,12 @@ fn worker_location_hash(url: &url::Url) -> String {
     }
 }
 
+/// Creates the global's WorkerLocation and exposes it through a `location`
+/// accessor on `holder` (`WorkerGlobalScope.prototype` in workers).
 pub fn install_worker_location_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
+    holder: v8::Local<'s, v8::Object>,
     script_url: &url::Url,
 ) -> Result<()> {
     let backing =
@@ -199,7 +232,10 @@ pub fn install_worker_location_value<'s>(
         .expect("WorkerLocation declaration should bind");
     WorkerLocationGlobalDeclaration::new(location)
         .initialize(scope, global)
-        .map_err(|error| anyhow!("failed to initialize WorkerLocation global: {error}"))
+        .map_err(|error| anyhow!("failed to initialize WorkerLocation global: {error}"))?;
+    WorkerLocationAccessorDeclaration::default()
+        .initialize(scope, holder)
+        .map_err(|error| anyhow!("failed to initialize the WorkerLocation accessor: {error}"))
 }
 
 struct WorkerLocationBacking<'a> {

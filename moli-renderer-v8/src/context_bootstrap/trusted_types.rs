@@ -86,11 +86,16 @@ struct TrustedTypePolicyObjectDeclaration<'scope> {
     name: v8::Local<'scope, v8::String>,
 }
 
+/// `factory_holder` receives the `trustedTypes` accessor: the global for
+/// Window, which is the [Global] interface, and `WorkerGlobalScope.prototype`
+/// in workers, where the attribute comes from the WindowOrWorkerGlobalScope
+/// mixin of an inherited interface (WebIDL [Global]).
 pub(crate) fn install_trusted_types_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
+    factory_holder: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
-    realm_state::install_lazy_trusted_types_runtime_state(scope, global)?;
+    realm_state::install_lazy_trusted_types_runtime_state(scope, global, factory_holder)?;
     function_constructors::install_function_constructor_argument_conversion(scope, global)
 }
 

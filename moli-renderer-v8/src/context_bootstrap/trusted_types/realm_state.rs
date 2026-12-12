@@ -57,15 +57,33 @@ impl TrustedTypesGlobalProperty {
     }
 }
 
+/// `readonly attribute TrustedTypePolicyFactory trustedTypes` is an IDL
+/// attribute, so it is an accessor rather than a lazy data property like the
+/// interface objects. It still materializes on first read.
+#[derive(Default, WebApiObject)]
+#[webapi(
+    fragment,
+    enumerable,
+    receiver = crate::context_bootstrap::is_current_realm_global_receiver
+)]
+struct TrustedTypesFactoryAccessorDeclaration {
+    #[webapi(accessor_property = "trustedTypes", getter = trusted_types_factory_getter)]
+    trusted_types: (),
+}
+
 pub(super) fn install_lazy_trusted_types_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
+    factory_holder: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
     if get_private_value(scope, global, TRUSTED_TYPES_LAZY_STATE_INSTALLED_SLOT).is_some() {
         return Ok(());
     }
     install_trusted_script_code_like_constructor(scope, global)?;
     for (property, name) in TrustedTypesGlobalProperty::ALL {
+        if matches!(property, TrustedTypesGlobalProperty::Factory) {
+            continue;
+        }
         let data = v8::Integer::new_from_unsigned(scope, property.callback_data());
         global
             .set_lazy_data_property_with_configuration(
@@ -79,6 +97,9 @@ pub(super) fn install_lazy_trusted_types_runtime_state<'s>(
             .then_some(())
             .ok_or_else(|| anyhow!("failed to install lazy `{name}` global"))?;
     }
+    TrustedTypesFactoryAccessorDeclaration::default()
+        .initialize(scope, factory_holder)
+        .map_err(|error| anyhow!("failed to install the `trustedTypes` accessor: {error}"))?;
     set_private_value(
         scope,
         global,
@@ -119,6 +140,23 @@ fn trusted_types_global_lazy_getter<'s>(
         Ok(value) => rv.set(value),
         Err(error) => throw_error(
             target_scope,
+            &format!("Failed to materialize Trusted Types: {error}"),
+        ),
+    }
+}
+
+fn trusted_types_factory_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    // The receiver check already placed us in the receiver's realm.
+    match ensure_trusted_types_state(scope)
+        .and_then(|()| cached_public_value(scope, TrustedTypesGlobalProperty::Factory))
+    {
+        Ok(value) => rv.set(value),
+        Err(error) => throw_error(
+            scope,
             &format!("Failed to materialize Trusted Types: {error}"),
         ),
     }

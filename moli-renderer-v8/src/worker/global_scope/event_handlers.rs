@@ -34,8 +34,17 @@ const WORKER_GLOBAL_ONUNHANDLEDREJECTION_SLOT: &str = "__moliWorkerGlobalOnUnhan
 
 const WORKER_GLOBAL_ONREJECTIONHANDLED_SLOT: &str = "__moliWorkerGlobalOnRejectionHandled";
 
+const WORKER_GLOBAL_ONLANGUAGECHANGE_SLOT: &str = "__moliWorkerGlobalOnLanguageChange";
+
+/// The event handlers of `WorkerGlobalScope` itself. WebIDL [Global] puts
+/// them on `WorkerGlobalScope.prototype`, not on the [Global] object, so
+/// every getter and setter checks that its receiver is this realm's global.
 #[derive(Default, WebApiObject)]
-#[webapi(plain, enumerable)]
+#[webapi(
+    fragment,
+    enumerable,
+    receiver = crate::context_bootstrap::is_current_realm_global_receiver
+)]
 struct WorkerGlobalCommonEventHandlersDeclaration {
     #[webapi(
         accessor_property = "onerror",
@@ -43,6 +52,12 @@ struct WorkerGlobalCommonEventHandlersDeclaration {
         setter = worker_global_onerror_setter
     )]
     onerror: (),
+    #[webapi(
+        accessor_property = "onlanguagechange",
+        getter = worker_global_onlanguagechange_getter,
+        setter = worker_global_onlanguagechange_setter
+    )]
+    onlanguagechange: (),
     #[webapi(
         accessor_property = "onoffline",
         getter = worker_global_onoffline_getter,
@@ -102,6 +117,8 @@ struct SharedWorkerGlobalEventHandlersDeclaration {
 struct WorkerGlobalCommonEventHandlerStateDeclaration {
     #[webapi(slot = WORKER_GLOBAL_ONERROR_SLOT, init = "null")]
     onerror: (),
+    #[webapi(slot = WORKER_GLOBAL_ONLANGUAGECHANGE_SLOT, init = "null")]
+    onlanguagechange: (),
     #[webapi(slot = WORKER_GLOBAL_ONOFFLINE_SLOT, init = "null")]
     onoffline: (),
     #[webapi(slot = WORKER_GLOBAL_ONONLINE_SLOT, init = "null")]
@@ -218,9 +235,13 @@ struct ServiceWorkerGlobalEventHandlerStateDeclaration {
     onnotificationclose: (),
 }
 
+/// Own handlers of the [Global] interface go on `global`; the inherited
+/// `WorkerGlobalScope` handlers go on `worker_prototype`. The handler slots
+/// always live on the global.
 pub(super) fn install_worker_global_event_handler_accessors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
+    worker_prototype: v8::Local<'s, v8::Object>,
     global_kind: &crate::worker::thread::WorkerGlobalKind,
 ) -> Result<()> {
     if matches!(
@@ -244,7 +265,7 @@ pub(super) fn install_worker_global_event_handler_accessors<'s>(
         ServiceWorkerGlobalEventHandlersDeclaration::default().initialize(scope, global)?;
         ServiceWorkerGlobalEventHandlerStateDeclaration::default().initialize(scope, global)?;
     }
-    WorkerGlobalCommonEventHandlersDeclaration::default().initialize(scope, global)?;
+    WorkerGlobalCommonEventHandlersDeclaration::default().initialize(scope, worker_prototype)?;
     WorkerGlobalCommonEventHandlerStateDeclaration::default().initialize(scope, global)?;
     Ok(())
 }
@@ -576,6 +597,32 @@ fn worker_global_onconnect_setter<'s>(
         args.get(0),
         WORKER_GLOBAL_ONCONNECT_SLOT,
         "connect",
+    );
+}
+
+fn worker_global_onlanguagechange_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(worker_global_event_handler_value(
+        scope,
+        args.this(),
+        WORKER_GLOBAL_ONLANGUAGECHANGE_SLOT,
+    ));
+}
+
+fn worker_global_onlanguagechange_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_worker_global_event_handler(
+        scope,
+        args.this(),
+        args.get(0),
+        WORKER_GLOBAL_ONLANGUAGECHANGE_SLOT,
+        "languagechange",
     );
 }
 

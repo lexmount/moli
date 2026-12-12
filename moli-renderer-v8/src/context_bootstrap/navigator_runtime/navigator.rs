@@ -1479,9 +1479,24 @@ fn build_storage_manager<'s>(
     Ok(manager)
 }
 
+/// `readonly attribute WorkerNavigator navigator` of WorkerGlobalScope: an
+/// accessor on `WorkerGlobalScope.prototype` (WebIDL [Global]) that still
+/// materializes the WorkerNavigator on first read.
+#[derive(Default, WebApiObject)]
+#[webapi(
+    fragment,
+    enumerable,
+    receiver = crate::context_bootstrap::is_current_realm_global_receiver
+)]
+struct WorkerNavigatorAccessorDeclaration {
+    #[webapi(accessor_property, getter = worker_navigator_getter)]
+    navigator: (),
+}
+
 pub(crate) fn install_worker_navigator_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
+    worker_prototype: v8::Local<'s, v8::Object>,
     storage_apis_available: bool,
     identity: &BrowserIdentityProfile,
 ) -> Result<()> {
@@ -1511,16 +1526,9 @@ pub(crate) fn install_worker_navigator_runtime_state<'s>(
     if get_private_value(scope, global, WORKER_NAVIGATOR_INSTALLED_SLOT).is_some() {
         return Ok(());
     }
-    global
-        .set_lazy_data_property_with_configuration(
-            scope,
-            v8str(scope, "navigator").into(),
-            v8::LazyDataPropertyConfiguration::new(worker_navigator_lazy_getter)
-                .property_attribute(v8::PropertyAttribute::DONT_ENUM),
-        )
-        .unwrap_or(false)
-        .then_some(())
-        .ok_or_else(|| anyhow!("failed to install lazy worker navigator"))?;
+    WorkerNavigatorAccessorDeclaration::default()
+        .initialize(scope, worker_prototype)
+        .map_err(|error| anyhow!("failed to install the worker navigator accessor: {error}"))?;
     set_private_value(
         scope,
         global,
@@ -1530,21 +1538,16 @@ pub(crate) fn install_worker_navigator_runtime_state<'s>(
     Ok(())
 }
 
-fn worker_navigator_lazy_getter<'s>(
+fn worker_navigator_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _name: v8::Local<'s, v8::Name>,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(relevant_context) = args.holder().get_creation_context(scope) else {
-        throw_error(scope, "Worker navigator holder has no creation context.");
-        return;
-    };
-    let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    match ensure_worker_navigator_in_current_realm(target_scope) {
+    // The receiver check already placed us in the receiver's realm.
+    match ensure_worker_navigator_in_current_realm(scope) {
         Ok(navigator) => rv.set(navigator.into()),
         Err(error) => throw_error(
-            target_scope,
+            scope,
             &format!("Failed to materialize WorkerNavigator: {error}"),
         ),
     }
