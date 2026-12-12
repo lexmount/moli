@@ -3317,5 +3317,6 @@ async fn failed_registration_reads_report_storage_errors_instead_of_empty_result
             ServiceWorkerRegistrationResult::LookupFailed
         ));
     }
+    #[cfg(feature = "devtools")]
     assert!(service.devtools_start_worker_for_scope(&scope).is_err());
 }
