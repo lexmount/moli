@@ -179,6 +179,60 @@ fn lost_executor_slot_settles_admitted_commands_and_retires_the_generation() {
 }
 
 #[test]
+fn lost_slot_cleanup_yields_to_other_databases_and_precedes_retirement() {
+    // Let the test pause both payload destruction and the error callback.
+    // Dropping the release sender also unblocks cleanup on test failure.
+    struct PauseOnDrop(mpsc::Sender<mpsc::Sender<()>>);
+    impl Drop for PauseOnDrop {
+        fn drop(&mut self) {
+            let (release, wait) = mpsc::channel();
+            if self.0.send(release).is_ok() {
+                let _ = wait.recv();
+            }
+        }
+    }
+
+    let mut service = Service::in_memory_for_test(config()).unwrap();
+    let client = open(&service, "lost", Location::Memory);
+    let other = open(&service, "independent", Location::Memory);
+    let held = hold_database(&client);
+    client.owner.lose_executor_slot();
+    let (entered, paused) = mpsc::channel();
+    let payload = PauseOnDrop(entered.clone());
+    let (send, results) = mpsc::channel();
+    client
+        .owner
+        .submit(
+            move |_| {
+                drop(payload);
+                Ok(())
+            },
+            move |result| {
+                let _ = send.send(result);
+                drop(PauseOnDrop(entered));
+            },
+        )
+        .unwrap();
+    let retirement = client.owner.stop();
+    drop(held);
+
+    for _ in 0..2 {
+        let release = paused.recv_timeout(Duration::from_secs(10)).unwrap();
+        with_database(&other, |database| {
+            database.connection.execute_batch("SELECT 1").unwrap();
+        });
+        assert!(retirement.result().is_none());
+        drop(release);
+    }
+    assert!(matches!(
+        results.recv_timeout(Duration::from_secs(10)).unwrap(),
+        Err(IndexedDbError::Io(_))
+    ));
+    assert!(service.shutdown().is_err());
+    assert!(matches!(retirement.result(), Some(Err(_))));
+}
+
+#[test]
 fn repeated_stop_waits_for_the_same_accepted_work() {
     let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "shared-close", Location::Memory);

@@ -231,7 +231,8 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
 
     /// Accept an operation now. A supplied fallback lets reads of a missing
     /// file complete without opening it. The check is ordered behind writes.
-    /// Completion runs on the SQLite scheduler and should only post a reply.
+    /// Normally completion posts a reply on the scheduler after passing the
+    /// slot on. A lost slot is settled on a blocking worker before retirement.
     pub fn submit<T: Send + 'static>(
         &self,
         if_absent: Option<T>,
@@ -270,33 +271,47 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         let (send, receive) = oneshot::channel();
         let worker = self.runtime.clone();
         let task = async move {
-            let result = async {
-                let mut slot = previous.await.map_err(|_| RuntimeError::Stopped)?;
+            let outcome = if let Ok(mut slot) = previous.await {
                 let state = match &mut slot {
                     Slot::Open(state) => Some(state),
                     Slot::Deferred { .. } => None,
                 };
                 if let Some(result) = skip(state) {
-                    let _ = send.send(slot);
-                    return Ok(result);
-                }
-                if matches!(slot, Slot::Deferred { absent: true, .. })
+                    Ok((slot, Ok(result)))
+                } else if matches!(slot, Slot::Deferred { absent: true, .. })
                     && let Some(empty) = if_absent
                 {
-                    let _ = send.send(slot);
-                    return Ok(empty);
+                    Ok((slot, Ok(empty)))
+                } else {
+                    worker
+                        .blocking(move || {
+                            let result = slot.run(if_absent, operation);
+                            (slot, result)
+                        })
+                        .await
+                        .map_err(|error| (error, None))
                 }
-                let (slot, result) = worker
-                    .blocking(move || {
-                        let result = slot.run(if_absent, operation);
-                        (slot, result)
-                    })
-                    .await?;
-                let _ = send.send(slot);
-                result
+            } else {
+                Err((RuntimeError::Stopped, Some((skip, if_absent, operation))))
+            };
+            match outcome {
+                Ok((slot, result)) => {
+                    let _ = send.send(slot);
+                    complete(result);
+                }
+                Err((error, unused)) => {
+                    // Dropping the sender advances a broken FIFO too. Keep it
+                    // until the rejected payload and its callback are both done.
+                    worker
+                        .blocking(move || {
+                            complete(Err(error.into()));
+                            drop(unused);
+                        })
+                        .await
+                        .expect("database rejection cleanup panicked");
+                    drop(send);
+                }
             }
-            .await;
-            complete(result);
         };
         // Linearize admission before another clone can submit or seal the queue.
         self.runtime.spawn(task)?;
