@@ -42,7 +42,7 @@ pub use opfs_leases::{
     StorageOpfsMutationLease, StorageOpfsSyncAccessLease, StorageOpfsWritableLease,
 };
 use parking_lot::Mutex;
-pub use quota::StorageQuotaReservation;
+pub use quota::BucketTurn as StorageQuotaReservation;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -61,7 +61,7 @@ pub struct StorageService {
     opfs: opfs_executor::OpfsExecutor,
     coordination: tokio_util::task::TaskTracker,
     cache_pending_write_bytes: Arc<std::sync::atomic::AtomicUsize>,
-    quota_coordinator: quota::StorageQuotaCoordinator,
+    quota_coordinator: quota::BucketOrder,
     active_buckets:
         Arc<Mutex<HashMap<StorageBucketId, (StorageBucketIdentity, buckets::BucketRecord)>>>,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
@@ -71,9 +71,8 @@ pub struct StorageService {
 pub type SharedStorageService = Arc<StorageService>;
 
 impl StorageService {
-    /// Only operations spanning backends need a lifetime beyond one database
-    /// or filesystem turn. Take the token before checking the seal so that
-    /// shutdown cannot miss an accepted request.
+    /// Track a request through preparation and backend completion. Take the
+    /// token before checking the seal so shutdown cannot miss an admission.
     fn admit(
         &self,
     ) -> Result<tokio_util::task::task_tracker::TaskTrackerToken, StorageServiceDispatchError> {
@@ -89,13 +88,23 @@ impl StorageService {
         if self.opfs.is_worker_thread() {
             return Err(StorageServiceDispatchError::ReentrantDrain);
         }
-        self.quota_coordinator.wait_for_dispatch();
         self.opfs.drain()
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn indexed_db_submissions_closed_for_test(&self) -> bool {
         self.coordination.is_closed()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_opfs_admission_for_test(
+        &self,
+        locator: &StorageBucketLocator,
+    ) -> impl Drop + use<> {
+        self.opfs
+            .admission
+            .try_reserve(locator)
+            .expect("fixture requires idle OPFS admission")
     }
 
     /// Create a storage fixture with an in-memory OPFS backend.
@@ -114,22 +123,21 @@ impl StorageService {
             opfs: opfs_executor::OpfsExecutor::new(opfs),
             coordination: Default::default(),
             cache_pending_write_bytes: Default::default(),
-            quota_coordinator: quota::StorageQuotaCoordinator::default(),
+            quota_coordinator: quota::BucketOrder::default(),
             active_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
-    /// Run one synchronous OPFS operation on the partition's ordered sequence.
-    ///
-    /// New Promise-returning renderer APIs should prefer [`Self::dispatch_opfs`]
-    /// so host filesystem IO does not block the renderer owner. This method is
-    /// retained for synchronous Web APIs and migration of existing callers.
+    /// Let fixtures borrow caller-local data between file operations.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_opfs<T>(&self, operation: impl FnOnce(&Opfs) -> T) -> T {
-        self.opfs.run_sync(operation)
+        self.opfs.with_fixture(operation)
     }
 
-    /// Run an OPFS operation on this partition's serial IO sequence.
+    /// Run internal filesystem work such as quota snapshots and writer
+    /// cancellation. User operations go through the bucket store so they
+    /// cannot pass an earlier authorization or quota sample.
     ///
     /// The operation and completion may not touch V8 or renderer-owned state.
     /// A renderer client should use the completion only to enqueue a typed
@@ -147,13 +155,11 @@ impl StorageService {
         self.opfs.dispatch(operation, completion)
     }
 
-    /// Exclusively reserve one bucket's aggregate quota commit window.
-    ///
-    /// Callers should take fresh usage snapshots only after this returns and
-    /// retain the reservation until their backend commit succeeds or rolls
-    /// back. The owned guard releases automatically on every error path.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reserve_quota_commit(&self, locator: &StorageBucketLocator) -> StorageQuotaReservation {
-        self.quota_coordinator.reserve(locator)
+        self.quota_coordinator
+            .try_reserve(locator)
+            .expect("fixture requires an idle quota window")
     }
 
     /// Join the bucket's quota order at submission, before polling the
@@ -164,69 +170,8 @@ impl StorageService {
         locator: StorageBucketLocator,
     ) -> impl Future<Output = Result<StorageQuotaReservation, StorageServiceDispatchError>> + use<>
     {
-        let (grant, receipt) = tokio::sync::oneshot::channel();
-        self.quota_coordinator
-            .reserve_async(locator, move |reservation| {
-                let _ = grant.send(reservation);
-            });
-        async move {
-            receipt
-                .await
-                .map_err(|_| StorageServiceDispatchError::QueueClosed)
-        }
-    }
-
-    /// Run one synchronous OPFS commit under the bucket quota reservation and
-    /// the partition's ordered storage sequence, in that lock order.
-    pub fn with_opfs_quota_commit<T>(
-        &self,
-        locator: &StorageBucketLocator,
-        operation: impl FnOnce(&Opfs) -> T,
-    ) -> T {
-        let _quota = self.reserve_quota_commit(locator);
-        self.with_opfs(operation)
-    }
-
-    /// Dispatch one OPFS commit under aggregate quota ownership.
-    ///
-    /// An uncontended reservation is captured synchronously so later OPFS
-    /// submissions cannot overtake this commit. A contended reservation waits
-    /// in the coordinator without occupying a worker or OPFS sequence turn;
-    /// this lets the current quota holder take its fresh usage snapshot before
-    /// releasing the bucket and enqueueing the next commit.
-    pub fn dispatch_opfs_quota_commit<T, Operation, Completion>(
-        &self,
-        locator: StorageBucketLocator,
-        operation: Operation,
-        completion: Completion,
-    ) -> Result<(), StorageServiceDispatchError>
-    where
-        T: Send + 'static,
-        Operation: FnOnce(&Opfs) -> T + Send + 'static,
-        Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
-    {
-        let quota_coordinator = self.quota_coordinator.clone();
-        if let Some(quota) = quota_coordinator.try_reserve(&locator) {
-            return self.opfs.dispatch(
-                move |opfs| {
-                    let _quota = quota;
-                    operation(opfs)
-                },
-                completion,
-            );
-        }
-
-        let opfs = self.opfs.clone();
-        quota_coordinator.reserve_async(locator, move |quota| {
-            opfs.dispatch_or_complete(
-                move |backend| {
-                    let _quota = quota;
-                    operation(backend)
-                },
-                completion,
-            );
-        });
-        Ok(())
+        let reservation = self.quota_coordinator.enter(&locator);
+        async move { reservation.acquire().await.map(|(quota, ())| quota) }
     }
 
     /// Derive a collision-free opaque backend key for one bucket locator.
@@ -736,7 +681,8 @@ mod tests {
 
     #[test]
     fn dropped_mutation_lease_orders_release_after_already_reserved_work() {
-        let service = StorageService::in_memory_for_test();
+        let store = crate::new_test_storage_bucket_store(None);
+        let service = store.storage_service();
         let locator = StorageBucketLocator::default_bucket(
             "storage-key:v1;origin=https://mutation-lease.test;top-level-site=https://mutation-lease.test",
         );
@@ -757,7 +703,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let lease = StorageOpfsMutationLease::new(service.clone(), backend_lease);
+        let lease = StorageOpfsMutationLease::new(store.clone(), locator.clone(), backend_lease);
 
         let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
         let (release_blocker_tx, release_blocker_rx) = mpsc::channel();
@@ -777,9 +723,10 @@ mod tests {
         let (contender_tx, contender_rx) = mpsc::channel();
         let contender_key = key.clone();
         let contender_path = destination.clone();
-        service
-            .dispatch_opfs(
-                move |opfs| {
+        store
+            .dispatch_opfs_quota_commit(
+                locator,
+                move |opfs, _| {
                     opfs.create_writable(
                         &contender_key,
                         &contender_path,
@@ -808,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn synchronous_opfs_call_cannot_overtake_reserved_async_work() {
+    fn fixture_access_cannot_overtake_queued_file_work() {
         let service = StorageService::in_memory_for_test();
         let (async_started_tx, async_started_rx) = mpsc::channel();
         let (release_async_tx, release_async_rx) = mpsc::channel();
@@ -851,34 +798,34 @@ mod tests {
     fn concurrent_opfs_submissions_and_quota_commits_finish_before_drain() {
         const PRODUCERS: usize = 4;
         const SUBMISSIONS: usize = 128;
-        let service = StorageService::in_memory_for_test();
+        let store = crate::new_test_storage_bucket_store(None);
         let start = Arc::new(Barrier::new(PRODUCERS));
         let (completed_tx, completed_rx) = mpsc::channel();
         let producers: Vec<_> = (0..PRODUCERS)
             .map(|producer| {
-                let service = service.clone();
+                let store = store.clone();
                 let start = start.clone();
                 let completed_tx = completed_tx.clone();
                 thread::spawn(move || {
                     for submission in 0..SUBMISSIONS {
                         start.wait();
                         let completed_tx = completed_tx.clone();
-                        let operation = move |_: &super::Opfs| (producer, submission);
+                        let locator = StorageBucketLocator::default_bucket(format!(
+                            "producer-{producer}-{submission}"
+                        ));
                         let completion = move |result| completed_tx.send(result).unwrap();
+                        let result = (producer, submission);
                         if producer % 2 == 0 {
-                            service.dispatch_opfs(operation, completion).unwrap();
+                            store
+                                .dispatch_opfs(locator, move |_| Ok(result), completion)
+                                .unwrap();
                         } else {
-                            // Separate buckets keep quota acquisition uncontended
-                            // while sharing the partition's OPFS sequence.
-                            let locator = StorageBucketLocator::named(
-                                "storage-key:v1;origin=https://concurrent-opfs.test",
-                                StorageBucketId::new(
-                                    (producer * SUBMISSIONS + submission + 1) as u64,
+                            store
+                                .dispatch_opfs_quota_commit(
+                                    locator,
+                                    move |_, _| Ok(result),
+                                    completion,
                                 )
-                                .unwrap(),
-                            );
-                            service
-                                .dispatch_opfs_quota_commit(locator, operation, completion)
                                 .unwrap();
                         }
                     }
@@ -889,22 +836,28 @@ mod tests {
         for producer in producers {
             producer.join().unwrap();
         }
+        store.drain_before_indexed_db_shutdown().unwrap();
         let mut completed = std::collections::BTreeSet::new();
         for _ in 0..PRODUCERS * SUBMISSIONS {
             completed.insert(
                 completed_rx
                     .recv_timeout(Duration::from_secs(10))
                     .expect("concurrent OPFS submissions must not deadlock the storage worker")
+                    .unwrap()
                     .unwrap(),
             );
         }
         assert_eq!(completed.len(), PRODUCERS * SUBMISSIONS);
-        service.drain_after_indexed_db_shutdown().unwrap();
+        store
+            .storage_service()
+            .drain_after_indexed_db_shutdown()
+            .unwrap();
     }
 
     #[test]
     fn uncontended_quota_commit_keeps_order_before_later_opfs_dispatch() {
-        let service = StorageService::in_memory_for_test();
+        let store = crate::new_test_storage_bucket_store(None);
+        let service = store.storage_service();
         let locator = StorageBucketLocator::default_bucket(
             "storage-key:v1;origin=https://quota-submit-order.test",
         );
@@ -925,15 +878,25 @@ mod tests {
 
         let (order_tx, order_rx) = mpsc::channel();
         let quota_order_tx = order_tx.clone();
-        service
+        store
             .dispatch_opfs_quota_commit(
-                locator,
-                move |_| quota_order_tx.send("quota").unwrap(),
+                locator.clone(),
+                move |_, _| {
+                    quota_order_tx.send("quota").unwrap();
+                    Ok(())
+                },
                 |_| {},
             )
             .unwrap();
-        service
-            .dispatch_opfs(move |_| order_tx.send("barrier").unwrap(), |_| {})
+        store
+            .dispatch_opfs(
+                locator,
+                move |_| {
+                    order_tx.send("barrier").unwrap();
+                    Ok(())
+                },
+                |_| {},
+            )
             .unwrap();
 
         release_blocker_tx.send(()).unwrap();
@@ -949,16 +912,17 @@ mod tests {
 
     #[test]
     fn deferred_quota_writes_run_on_the_same_opfs_worker_as_bucket_operations() {
-        let service = StorageService::in_memory_for_test();
+        let store = crate::new_test_storage_bucket_store(None);
+        let service = store.storage_service();
         let locator = StorageBucketLocator::default_bucket("ordered-opfs");
         let key = StorageService::opfs_bucket_key(&locator).unwrap();
         let held = service.reserve_quota_commit(&locator);
         let (written, result) = mpsc::channel();
         let worker = service.clone();
-        service
+        store
             .dispatch_opfs_quota_commit(
                 locator.clone(),
-                move |opfs| {
+                move |opfs, limit| {
                     assert!(worker.opfs.is_worker_thread());
                     assert!(matches!(
                         worker.opfs_usage(&StorageBucketLocator::default_bucket("other")),
@@ -966,7 +930,8 @@ mod tests {
                     ));
                     let root = opfs.ensure_root(&key).unwrap();
                     let file = opfs.get_file(&key, &root, "entry", true).unwrap();
-                    opfs.write_file(&key, &file, b"data", None).unwrap();
+                    opfs.write_file(&key, &file, b"data", Some(limit))?;
+                    Ok(())
                 },
                 move |outcome| written.send(outcome).unwrap(),
             )
@@ -978,6 +943,10 @@ mod tests {
                 service.ensure_opfs_root_async(&locator).await.unwrap();
                 assert_eq!(service.opfs_usage_async(&locator).await.unwrap(), 0);
                 drop(held);
+                let _quota = service
+                    .reserve_quota_commit_async(locator.clone())
+                    .await
+                    .unwrap();
                 assert!(service.opfs_quota_usage_async(&locator).await.unwrap() >= 4);
                 service.clear_opfs_bucket_async(&locator).await.unwrap();
                 assert_eq!(service.opfs_usage_async(&locator).await.unwrap(), 0);
@@ -986,16 +955,15 @@ mod tests {
         result
             .recv_timeout(Duration::from_secs(2))
             .unwrap()
+            .unwrap()
             .unwrap();
     }
 
     #[test]
-    fn quota_waiting_async_commit_does_not_hold_an_opfs_sequence_ticket() {
-        let service = StorageService::in_memory_for_test();
-        let locator = StorageBucketLocator::named(
-            "storage-key:v1;origin=https://quota-order.test",
-            StorageBucketId::new(1).unwrap(),
-        );
+    fn quota_waiter_leaves_the_executor_free_for_the_holders_snapshot() {
+        let store = crate::new_test_storage_bucket_store(None);
+        let service = store.storage_service();
+        let locator = StorageBucketLocator::default_bucket("quota-order");
         let quota_reservation = service.reserve_quota_commit(&locator);
         let (first_started_tx, first_started_rx) = mpsc::channel();
         let (release_first_tx, release_first_rx) = mpsc::channel();
@@ -1013,10 +981,10 @@ mod tests {
             .unwrap();
 
         let (quota_commit_tx, quota_commit_rx) = mpsc::channel();
-        service
+        store
             .dispatch_opfs_quota_commit(
                 locator.clone(),
-                |_| (),
+                |_, _| Ok(()),
                 move |result| quota_commit_tx.send(result).unwrap(),
             )
             .unwrap();
@@ -1045,6 +1013,7 @@ mod tests {
         drop(quota_reservation);
         quota_commit_rx
             .recv_timeout(Duration::from_secs(2))
+            .unwrap()
             .unwrap()
             .unwrap();
         synchronous_thread.join().unwrap();

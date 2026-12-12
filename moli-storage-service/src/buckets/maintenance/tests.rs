@@ -308,9 +308,18 @@ fn reopening_an_expired_bucket_clears_its_sql_generation_without_touching_other_
     let client = fixture.seed(old.indexed_db_storage_key().as_bytes());
     let other = fixture.seed(b"unrelated");
     fixture.expire(&old);
+    let (reply, result) = mpsc::channel();
+    fixture
+        .store
+        .dispatch_opfs(
+            old.locator(),
+            |_| Ok(()),
+            move |outcome| reply.send(outcome).unwrap(),
+        )
+        .unwrap();
     assert!(matches!(
-        fixture.store.authorize_opfs_bucket(&old.locator()),
-        Err(crate::OpfsError::NotFound(_))
+        result.recv_timeout(Duration::from_secs(2)).unwrap(),
+        Ok(Err(crate::OpfsError::NotFound(_)))
     ));
     let replacement = fixture.open("expired");
     assert_ne!(replacement.bucket_id(), old.bucket_id());

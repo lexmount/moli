@@ -116,7 +116,7 @@ impl Fixture {
         receiver
     }
 
-    fn hold_quota(&self) -> StorageQuotaReservation {
+    fn hold_quota(&self) -> crate::StorageQuotaReservation {
         self.store
             .service
             .reserve_quota_commit(&self.identity.locator())

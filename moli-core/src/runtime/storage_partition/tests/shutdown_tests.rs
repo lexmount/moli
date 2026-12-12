@@ -301,27 +301,18 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_opfs_read() {
     assert!(!storage.opfs_bucket_is_active(&locator));
     assert!(!service.catalog_recovered());
 
-    let (entered, waiting) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    let opfs_gate = Gate(Some(release));
+    let opfs_gate = storage.hold_opfs_admission_for_test(&locator);
     let (result, completed) = mpsc::channel();
-    let read_store = store.clone();
-    partition
-        .storage_service
+    let key = StorageService::opfs_bucket_key(&locator).unwrap();
+    store
         .dispatch_opfs(
-            move |opfs| {
-                entered.send(()).unwrap();
-                receive(&resume);
-                read_store.authorize_opfs_bucket(&locator)?;
-                let key = StorageService::opfs_bucket_key(&locator)?;
-                opfs.read_file(&key, &file).map(|_| ())
-            },
+            locator,
+            move |opfs| opfs.read_file(&key, &file).map(|_| ()),
             move |reply| {
                 let _ = result.send(reply);
             },
         )
         .unwrap();
-    receive(&waiting);
 
     let (done, finished) = mpsc::channel();
     let profile = root.path.clone();

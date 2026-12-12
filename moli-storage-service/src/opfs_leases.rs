@@ -1,4 +1,7 @@
-use crate::{OpfsMutationLease, OpfsSyncAccessHandleId, OpfsWritableId, SharedStorageService};
+use crate::{
+    OpfsMutationLease, OpfsSyncAccessHandleId, OpfsWritableId, SharedStorageBucketStore,
+    SharedStorageService, StorageBucketLocator,
+};
 
 /// Storage-sequence owner for a committed move/remove lock lease.
 ///
@@ -8,15 +11,21 @@ use crate::{OpfsMutationLease, OpfsSyncAccessHandleId, OpfsWritableId, SharedSto
 /// settled Promise's continuation run after its release.
 #[derive(Debug)]
 pub struct StorageOpfsMutationLease {
-    service: SharedStorageService,
+    store: SharedStorageBucketStore,
+    locator: StorageBucketLocator,
     lease: Option<OpfsMutationLease>,
 }
 
 impl StorageOpfsMutationLease {
     /// Transfer one backend mutation lease to the storage sequence owner.
-    pub fn new(service: SharedStorageService, lease: OpfsMutationLease) -> Self {
+    pub fn new(
+        store: SharedStorageBucketStore,
+        locator: StorageBucketLocator,
+        lease: OpfsMutationLease,
+    ) -> Self {
         Self {
-            service,
+            store,
+            locator,
             lease: Some(lease),
         }
     }
@@ -27,7 +36,14 @@ impl Drop for StorageOpfsMutationLease {
         let Some(lease) = self.lease.take() else {
             return;
         };
-        let _ = self.service.dispatch_opfs(move |_| drop(lease), |_| {});
+        let _ = self.store.dispatch_opfs(
+            self.locator.clone(),
+            move |_| {
+                drop(lease);
+                Ok(())
+            },
+            |_| {},
+        );
     }
 }
 
