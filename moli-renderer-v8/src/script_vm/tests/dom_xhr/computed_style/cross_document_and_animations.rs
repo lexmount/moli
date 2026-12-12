@@ -2221,14 +2221,7 @@ fn computed_style_serializes_text_size_adjust() {
         )
         .expect("text-size-adjust computed longhand should evaluate");
 
-    // Tree-counting belongs to Stylo's lazy cascade context. The renderer's
-    // post-cascade numeric adapter deliberately does not synthesize sibling
-    // state, because doing so would scan siblings for every numeric computed
-    // style read. Keep this unresolved fallback as the compatibility baseline.
-    assert_eq!(
-        result,
-        "true|auto|100%|200%|calc(10% * sibling-index())|10%|auto|10%"
-    );
+    assert_eq!(result, "true|auto|100%|200%|10%|10%|auto|10%");
 }
 
 #[test]
