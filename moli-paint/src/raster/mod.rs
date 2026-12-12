@@ -25,7 +25,10 @@ use crate::{PaintError, RasterImage};
 use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use filters::{apply_software_color_filter, filter_input_bounds, is_software_color_filter};
+use filters::{
+    apply_software_color_filter, filter_input_bounds, is_software_color_filter,
+    trim_transparent_border,
+};
 use moli_layout::{
     PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot, PaintSvgImage,
 };
@@ -644,6 +647,10 @@ pub(crate) fn paint_fragment_stream(
                 continue;
             };
             let mut image = raster_filter_source(snapshot, subtree, scale, area, None, resources)?;
+            // Ancestor filters can sample beyond the inner layer's opaque pixels.
+            if filter_inputs.is_empty() {
+                trim_transparent_border(&mut image);
+            }
             apply_software_color_filter(Arc::make_mut(&mut image.rgba).as_mut_slice(), filter);
             Some(image)
         };
