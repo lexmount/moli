@@ -8,17 +8,15 @@ impl ServiceWorkerRuntimeService {
         &self,
         completion: ServiceWorkerLifecycleCompletion,
     ) {
-        self.finish_lifecycle_completion(completion, true, None);
+        self.finish_lifecycle_completion(completion, LifecycleStep::Event);
     }
 
     pub(super) fn finish_lifecycle_completion(
         &self,
         completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
-        persisted: Option<anyhow::Result<()>>,
+        step: LifecycleStep,
     ) {
         let version_id = completion.owner.version_id();
-        let run = completion.owner.cloned_run_identity();
         let (
             next_progress,
             activated_pending_fetch_events,
@@ -29,28 +27,48 @@ impl ServiceWorkerRuntimeService {
             let Some(version) = state.versions.get(&version_id) else {
                 return;
             };
-            if version.run != run {
+            let registration_id = version.registration_id;
+            let installing = completion.kind == ServiceWorkerLifecycleEventKind::Install;
+            // Only the JS result belongs to a run. A restart cannot undo an admitted
+            // write or take ownership of its completion (including the delayed retry).
+            let current = match &step {
+                LifecycleStep::Event => {
+                    &version.run == completion.owner.run_identity()
+                        && version.pending_commit.is_none()
+                }
+                LifecycleStep::Persisted {
+                    registration_id: owner,
+                    ..
+                }
+                | LifecycleStep::RetryActivation(owner) => {
+                    *owner == registration_id && version.pending_commit == Some(completion.event_id)
+                }
+            };
+            if !current {
                 return;
             }
-            let registration_id = version.registration_id;
-            let Some(registration) = state.registrations.get(&registration_id) else {
+            let registration = state.registrations.get(&registration_id);
+            let Some(registration) = registration.filter(|registration| {
+                if installing {
+                    version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
+                        && registration.installing_version_id == Some(version_id)
+                } else {
+                    version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating
+                }
+            }) else {
+                state
+                    .versions
+                    .get_mut(&version_id)
+                    .unwrap()
+                    .cancel_pending_commit();
                 return;
             };
-            let installing = completion.kind == ServiceWorkerLifecycleEventKind::Install;
-            if installing {
-                if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Installing
-                    || registration.installing_version_id != Some(version_id)
-                {
-                    return;
-                }
-            } else if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Activating {
-                return;
-            }
 
-            // Admit the immutable snapshot in runtime order. The event stays in
-            // flight until its SQL reply returns through this same lane. Recheck
-            // the run and lifecycle above before publishing either transition.
-            let commit = if let Some(result) = persisted {
+            let retry = matches!(
+                step,
+                LifecycleStep::RetryActivation(_) | LifecycleStep::Persisted { retry: true, .. }
+            );
+            let commit = if let LifecycleStep::Persisted { result, .. } = step {
                 result
             } else {
                 let write = if installing {
@@ -78,6 +96,9 @@ impl ServiceWorkerRuntimeService {
                         })
                 };
                 if let Some(write) = write {
+                    // Freeze the script set in the same critical section as the snapshot.
+                    state.versions.get_mut(&version_id).unwrap().pending_commit =
+                        Some(completion.event_id);
                     let weak = self.downgrade();
                     let pending = completion.clone();
                     match self
@@ -85,15 +106,14 @@ impl ServiceWorkerRuntimeService {
                         .resource_store
                         .enqueue_lifecycle_write(write, move |result| {
                             if let Some(service) = weak.upgrade() {
-                                service.enqueue_service_lane_completion(
-                                    ServiceWorkerRuntimeCompletion::lifecycle_event_completed(
-                                        weak,
-                                        pending,
-                                        can_retry_activation_commit,
-                                        Some(result),
-                                    ),
+                                service.enqueue_lifecycle_completion(
+                                    pending,
+                                    LifecycleStep::Persisted {
+                                        registration_id,
+                                        result,
+                                        retry,
+                                    },
                                 );
-                                service.signal_service_lane_wake();
                             }
                         }) {
                         Ok(()) => return,
@@ -108,7 +128,7 @@ impl ServiceWorkerRuntimeService {
                 install_result = commit
                     .map_err(registration_store::registration_error_for_resource_store_failure);
             } else if let Err(error) = commit {
-                if can_retry_activation_commit
+                if !retry
                     && matches!(
                         error
                             .downcast_ref::<rusqlite::Error>()
@@ -123,7 +143,7 @@ impl ServiceWorkerRuntimeService {
                 {
                     tracing::warn!(%error, ?version_id, "retrying Service Worker activation commit");
                     drop(state);
-                    self.schedule_activation_commit_retry(completion);
+                    self.schedule_activation_commit_retry(registration_id, completion);
                     return;
                 }
                 let message =
@@ -132,6 +152,7 @@ impl ServiceWorkerRuntimeService {
                 let (failed_starts, failed_fetches) =
                     state.commit_registration_lifecycle(registration_id, |state, change| {
                         let version = state.versions.get_mut(&version_id).unwrap();
+                        version.pending_commit = None;
                         change.set_worker_state(
                             version,
                             ServiceWorkerVersionLifecycleState::Redundant,
@@ -176,6 +197,7 @@ impl ServiceWorkerRuntimeService {
                 return;
             }
             let version = state.versions.get_mut(&version_id).unwrap();
+            version.pending_commit = None;
             let mut activated_pending_fetch_events = Vec::new();
             let mut failed_replaced_pending_events = Vec::new();
             let mut failed_replaced_fetch_completions = Vec::new();

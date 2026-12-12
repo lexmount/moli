@@ -1010,6 +1010,7 @@ impl ServiceWorkerRuntimeService {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 0,
                 run: owner.cloned_run_identity(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,

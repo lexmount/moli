@@ -1190,6 +1190,7 @@ mod tests {
                 pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
                 run: run.clone(),
+                pending_commit: None,
                 idle_timeout_token: None,
                 skip_waiting_requested: false,
                 clients_claim_requested: false,

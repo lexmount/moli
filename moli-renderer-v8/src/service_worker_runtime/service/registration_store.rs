@@ -4,7 +4,9 @@ use std::{
 };
 
 use super::*;
-use crate::service_worker_runtime::resource_store::{InstalledScript, InstalledScriptLookup};
+use crate::service_worker_runtime::resource_store::{
+    InstalledScript, InstalledScriptLookup, InstalledScriptSource,
+};
 
 fn service_worker_update_check_now_ms() -> u64 {
     let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) else {
@@ -184,7 +186,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         version_id: ServiceWorkerVersionId,
         request_url: &Url,
-    ) -> anyhow::Result<Option<InstalledScriptLookup>> {
+    ) -> anyhow::Result<Option<InstalledScriptSource>> {
         let state = self.inner.state.lock();
         let version = state
             .versions
@@ -193,7 +195,7 @@ impl ServiceWorkerRuntimeService {
                 version.lifecycle_state != ServiceWorkerVersionLifecycleState::Redundant
             })
             .ok_or_else(|| anyhow::anyhow!("Service Worker version is no longer available"))?;
-        if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing {
+        if version.collecting_scripts() {
             return Ok(None);
         }
         let resource = version
@@ -204,14 +206,23 @@ impl ServiceWorkerRuntimeService {
             .ok_or_else(|| {
                 anyhow::anyhow!("Service Worker script `{request_url}` was not installed")
             })?;
-        Ok(Some(InstalledScriptLookup {
+        // The snapshot is immutable once submitted. SQLite releases the shared
+        // staged bytes only after commit, possibly before the service sees its reply.
+        if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
+            && let Some(bytes) = resource.staged_body()
+        {
+            return Ok(Some(InstalledScriptSource::Staged(Box::new((
+                resource.clone(),
+                bytes,
+            )))));
+        }
+        Ok(Some(InstalledScriptSource::Stored(InstalledScriptLookup {
             version_id,
             request_url: request_url.clone(),
             digest: resource.metadata.body_sha256.clone(),
-        }))
+        })))
     }
 
-    // Installing versions still fetch their scripts. Installed versions read their saved bytes.
     pub(crate) fn load_installed_script_for_run(
         &self,
         version_id: ServiceWorkerVersionId,
@@ -220,7 +231,12 @@ impl ServiceWorkerRuntimeService {
         self.installed_script_lookup(version_id, request_url)
             .and_then(|lookup| {
                 lookup
-                    .map(|lookup| self.inner.resource_store.read_installed_source(lookup))
+                    .map(|source| match source {
+                        InstalledScriptSource::Staged(script) => Ok(*script),
+                        InstalledScriptSource::Stored(lookup) => {
+                            self.inner.resource_store.read_installed_source(lookup)
+                        }
+                    })
                     .transpose()
             })
             .map_err(|error| error.to_string())
@@ -326,6 +342,7 @@ impl ServiceWorkerRuntimeService {
                     pending_activation_fetch_events: VecDeque::new(),
                     in_flight_event_count: 0,
                     run: RendererServiceWorkerRunIdentity::fresh(),
+                    pending_commit: None,
                     idle_timeout_token: None,
                     skip_waiting_requested: false,
                     clients_claim_requested: false,

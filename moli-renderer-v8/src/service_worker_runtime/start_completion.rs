@@ -30,6 +30,16 @@ use super::{
 };
 use crate::worker::WorkerScriptResource;
 
+pub(super) enum LifecycleStep {
+    Event,
+    Persisted {
+        registration_id: ServiceWorkerRegistrationId,
+        result: anyhow::Result<()>,
+        retry: bool,
+    },
+    RetryActivation(ServiceWorkerRegistrationId),
+}
+
 pub(super) struct ServiceWorkerRuntimeCompletion {
     runtime_service: WeakServiceWorkerRuntimeService,
     kind: ServiceWorkerRuntimeCompletionKind,
@@ -62,8 +72,7 @@ enum ServiceWorkerRuntimeCompletionKind {
     },
     LifecycleEventCompleted {
         completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
-        persisted: Option<anyhow::Result<()>>,
+        step: LifecycleStep,
     },
     FetchEventCompleted {
         completion: ServiceWorkerFetchCompletion,
@@ -256,16 +265,11 @@ impl ServiceWorkerRuntimeCompletion {
     pub(super) fn lifecycle_event_completed(
         runtime_service: WeakServiceWorkerRuntimeService,
         completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
-        persisted: Option<anyhow::Result<()>>,
+        step: LifecycleStep,
     ) -> Self {
         Self {
             runtime_service,
-            kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
-                completion,
-                can_retry_activation_commit,
-                persisted,
-            },
+            kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion, step },
         }
     }
 
@@ -688,15 +692,10 @@ impl ServiceWorkerRuntimeCompletion {
             } => self
                 .runtime_service
                 .finish_main_script_update_check_completed(registration_id, result),
-            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
-                completion,
-                can_retry_activation_commit,
-                persisted,
-            } => self.runtime_service.finish_lifecycle_event_completed(
-                completion,
-                can_retry_activation_commit,
-                persisted,
-            ),
+            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion, step } => {
+                self.runtime_service
+                    .finish_lifecycle_event_completed(completion, step)
+            }
             ServiceWorkerRuntimeCompletionKind::FetchEventCompleted { completion } => {
                 self.runtime_service
                     .finish_fetch_event_completed(completion);
