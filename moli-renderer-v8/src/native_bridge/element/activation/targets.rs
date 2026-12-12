@@ -655,7 +655,7 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
             RendererPendingWindowOpenEvent::browser_window(
                 destination.as_str(),
                 target_name,
-                runtime.protocol_user_gesture_activation(),
+                runtime.scope_has_transient_user_activation(source),
             )
         });
         runtime.record_pending_popup_activation(
@@ -723,7 +723,7 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
         RendererPendingWindowOpenEvent::browser_window(
             destination.as_str(),
             target_name,
-            runtime.protocol_user_gesture_activation(),
+            runtime.scope_has_transient_user_activation(source),
         )
     });
     runtime.record_pending_popup_activation(activation, event);

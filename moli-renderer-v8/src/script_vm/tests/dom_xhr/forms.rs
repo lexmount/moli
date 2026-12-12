@@ -5953,7 +5953,7 @@ async fn submit_button_click_queues_pending_top_level_location_navigation() {
             if activated {
                 vm._context_host
                     .borrow_mut()
-                    .begin_protocol_user_gesture_activation();
+                    .notify_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
             }
             vm.eval(
                 r#"
@@ -5982,11 +5982,6 @@ async fn submit_button_click_queues_pending_top_level_location_navigation() {
             )
             .expect("submit button click should execute");
 
-            if activated {
-                vm._context_host
-                    .borrow_mut()
-                    .end_protocol_user_gesture_activation();
-            }
             assert!(
                 vm.run_one_dom_manipulation_body_for_test(
                     crate::runtime::PageDomManipulationTestFamily::FormNavigation,

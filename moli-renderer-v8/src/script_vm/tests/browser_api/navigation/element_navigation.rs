@@ -1863,7 +1863,7 @@ fn location_assign_before_complete_load_respects_user_activation() {
         if activation == "protocol" {
             vm._context_host
                 .borrow_mut()
-                .begin_protocol_user_gesture_activation();
+                .notify_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
         } else if activation == "input" {
             vm.eval("if (!document.documentElement) document.appendChild(document.createElement('html')); if (!document.body) document.documentElement.appendChild(document.createElement('body'));").unwrap();
             vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, false)
@@ -1872,7 +1872,6 @@ fn location_assign_before_complete_load_respects_user_activation() {
                 vm.eval("navigator.userActivation.isActive").unwrap(),
                 "true"
             );
-            assert!(!vm._context_host.borrow().protocol_user_gesture_activation());
         }
         let navigation_type = vm
             .eval(
@@ -1884,11 +1883,6 @@ fn location_assign_before_complete_load_respects_user_activation() {
         "#,
             )
             .expect("Location navigation must expose its resolved history behavior");
-        if activation == "protocol" {
-            vm._context_host
-                .borrow_mut()
-                .end_protocol_user_gesture_activation();
-        }
         assert_eq!(navigation_type, if activated { "push" } else { "replace" });
         let pending = vm.take_pending_location_navigation_with_seed().unwrap();
         let seed = pending.entry_seed.unwrap();

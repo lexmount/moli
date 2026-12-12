@@ -60,25 +60,20 @@ fn payment_request_accepts_registered_native_proxy_and_rejects_author_wrappers()
 #[test]
 fn payment_request_no_handler_show_closes_state_and_rejects_new_promises() {
     let mut vm = new_storage_page_task_executor_test_vm("https://payment-request.test/");
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let host = crate::util::context_host_ptr_from_global_bridge(scope).unwrap();
-        unsafe { &mut *host }.begin_protocol_user_gesture_activation();
-        Ok(())
-    })
-    .unwrap();
-    let evaluated=vm.eval(r#"globalThis.paymentShowResult=false;
-    (async()=>{const q=new PaymentRequest([{supportedMethods:'not-available'}],{total:{label:'x',amount:{currency:'USD',value:'1'}}});
-      const errors=[];for(const call of [()=>q.show(),()=>q.show(),()=>q.canMakePayment(),()=>q.abort()]){try{await call();return;}catch(error){if(!(error instanceof DOMException))return;errors.push(error.name);}}
-      paymentShowResult=errors.join()==='NotSupportedError,InvalidStateError,InvalidStateError,InvalidStateError';
-    })()"#);
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let host = crate::util::context_host_ptr_from_global_bridge(scope).unwrap();
-        unsafe { &mut *host }.end_protocol_user_gesture_activation();
-        Ok(())
-    })
-    .unwrap();
-    evaluated.unwrap();
+    let owner = crate::native_bridge::OwnerDispatchScope::Top;
+    vm._context_host.borrow_mut().notify_user_activation(owner);
+    vm.eval(r#"globalThis.closedPayment=new PaymentRequest([{supportedMethods:'not-available'}],{total:{label:'x',amount:{currency:'USD',value:'1'}}});
+    globalThis.firstPaymentError='';
+    closedPayment.show().catch(error=>{if(error instanceof DOMException)firstPaymentError=error.name;});
+    "#).unwrap();
+    assert_eq!(vm.eval("firstPaymentError").unwrap(), "NotSupportedError");
+
+    vm._context_host.borrow_mut().notify_user_activation(owner);
+    vm.eval(r#"globalThis.paymentShowResult=false;
+    (async()=>{const q=closedPayment;
+      const errors=[];for(const call of [()=>q.show(),()=>q.canMakePayment(),()=>q.abort()]){try{await call();return;}catch(error){if(!(error instanceof DOMException))return;errors.push(error.name);}}
+      paymentShowResult=errors.join()==='InvalidStateError,InvalidStateError,InvalidStateError';
+    })()"#).unwrap();
     assert_eq!(vm.eval("paymentShowResult").unwrap(), "true");
 }
 
