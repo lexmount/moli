@@ -5,7 +5,7 @@ use crate::{ConnectionError, ConnectionOptions, OpenMode, RuntimeError, RuntimeH
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::{path::PathBuf, sync::Arc};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 type Open<E, S> = Box<dyn FnMut(OpenMode) -> Result<Option<S>, E> + Send>;
 
@@ -41,9 +41,53 @@ impl<E, S> Slot<E, S> {
     }
 }
 
+type CloseError = Arc<dyn std::error::Error + Send + Sync>;
+
+/// A shared observation of an already scheduled close. Dropping every receipt
+/// cannot cancel the finalizer. A late observer sees the original failure too.
+#[derive(Clone)]
+pub struct CloseReceipt(watch::Receiver<Option<Result<(), CloseError>>>);
+
+impl CloseReceipt {
+    pub(crate) fn spawn<E: Into<Box<dyn std::error::Error + Send + Sync>>>(
+        runtime: &RuntimeHandle,
+        finish: impl Future<Output = Result<(), E>> + Send + 'static,
+    ) -> Result<Self, RuntimeError> {
+        let (send, receipt) = watch::channel(None);
+        runtime.spawn(async move {
+            let result = finish.await.map_err(|error| CloseError::from(error.into()));
+            send.send_replace(Some(result));
+        })?;
+        Ok(Self(receipt))
+    }
+
+    pub fn result(&self) -> Option<Result<(), RuntimeError>> {
+        self.0
+            .borrow()
+            .clone()
+            .map(|result| result.map_err(RuntimeError::Retirement))
+    }
+
+    pub async fn wait(mut self) -> Result<(), RuntimeError> {
+        loop {
+            if let Some(result) = self.result() {
+                return result;
+            }
+            self.0.changed().await.map_err(|_| RuntimeError::Stopped)?;
+        }
+    }
+
+    pub(crate) fn wait_blocking(&self, runtime: &RuntimeHandle) -> Result<(), RuntimeError> {
+        if let Some(result) = self.result() {
+            return result;
+        }
+        runtime.wait(self.clone().wait())?
+    }
+}
+
 struct Queue<E, S> {
     tail: Mutex<Option<oneshot::Receiver<Slot<E, S>>>>,
-    closing: Mutex<()>,
+    closing: Mutex<Option<CloseReceipt>>,
 }
 
 /// Clones share FIFO admission and retirement. A store can keep connection-local
@@ -89,7 +133,10 @@ where
         Self::from_state(runtime, connection)
     }
 
-    pub fn close(&self) -> Result<(), E> {
+    pub fn close(&self) -> Result<(), E>
+    where
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         self.close_with(|_| Ok(()))
     }
 
@@ -98,7 +145,10 @@ where
     pub fn close_with(
         &self,
         finish: impl FnOnce(&mut Connection) -> Result<(), E> + Send + 'static,
-    ) -> Result<(), E> {
+    ) -> Result<(), E>
+    where
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         self.close_state(move |mut connection| {
             let result = finish(&mut connection);
             result.and(connection.close().map_err(|(_, error)| E::from(error)))
@@ -174,7 +224,7 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
             runtime,
             queue: Arc::new(Queue {
                 tail: Mutex::new(Some(receive)),
-                closing: Mutex::new(()),
+                closing: Mutex::new(None),
             }),
         }
     }
@@ -255,23 +305,38 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         receive.recv().map_err(|_| RuntimeError::Stopped)?
     }
 
-    /// Seal admission immediately. The owning task awaits this fence even when
-    /// all clients have dropped their replies.
-    pub fn retire(
-        &self,
-        finish: impl FnOnce(S) -> Result<(), E> + Send + 'static,
-    ) -> impl Future<Output = Result<(), E>> + Send + 'static {
-        let previous = self.queue.tail.lock().take();
-        let worker = self.runtime.clone();
-        async move {
-            let Some(previous) = previous else {
-                return Ok(());
-            };
-            let Slot::Open(state) = previous.await.map_err(|_| RuntimeError::Stopped)? else {
-                return Ok(());
-            };
-            worker.blocking(move || finish(state)).await?
-        }
+    pub fn is_retiring(&self) -> bool {
+        self.queue.closing.lock().is_some()
+    }
+}
+
+impl<E, S> Database<E, S>
+where
+    E: From<RuntimeError> + Into<Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
+    S: Send + 'static,
+{
+    /// Seal admission once. The partition runtime owns the drain and finalizer,
+    /// even if the caller drops the receipt without waiting.
+    pub fn retire(&self, finish: impl FnOnce(S) -> Result<(), E> + Send + 'static) -> CloseReceipt {
+        self.queue
+            .closing
+            .lock()
+            .get_or_insert_with(|| {
+                let previous = self.queue.tail.lock().take();
+                let worker = self.runtime.clone();
+                CloseReceipt::spawn(&self.runtime, async move {
+                    let previous = previous.ok_or(RuntimeError::Stopped)?;
+                    let Slot::Open(state) = previous.await.map_err(|_| RuntimeError::Stopped)?
+                    else {
+                        return Ok(());
+                    };
+                    worker.blocking(move || finish(state)).await?
+                })
+                .unwrap_or_else(|error| {
+                    CloseReceipt(watch::channel(Some(Err(Arc::new(error) as CloseError))).1)
+                })
+            })
+            .clone()
     }
 
     pub fn close_state(
@@ -281,8 +346,7 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         if self.runtime.is_current() {
             return Err(RuntimeError::OwnRuntime.into());
         }
-        let _closing = self.queue.closing.lock();
-        self.runtime.wait(self.retire(finish))?
+        Ok(self.retire(finish).wait_blocking(&self.runtime)?)
     }
 }
 

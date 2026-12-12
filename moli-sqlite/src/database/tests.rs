@@ -273,6 +273,29 @@ async fn stateful_database_retires_behind_accepted_commands_without_reopening() 
         db.execute(|_| Ok(())).await,
         Err(RuntimeError::Closed)
     ));
-    retirement.await.unwrap();
+    retirement.wait().await.unwrap();
     first.await.unwrap();
+}
+
+#[test]
+fn abandoned_retirement_still_runs_and_repeats_the_same_failure() {
+    let runtime = Runtime::new().unwrap();
+    let db = Database::<Failure, _>::from_state(runtime.handle(), ());
+    let (release, gate) = mpsc::channel();
+    let (send, done) = mpsc::channel();
+    drop(db.retire(move |()| {
+        gate.recv_timeout(TIMEOUT)?;
+        send.send(())?;
+        Err("final cleanup failed".into())
+    }));
+    let second = db.retire(|_| panic!("duplicate cleanup"));
+    assert!(db.is_retiring());
+    assert!(second.result().is_none());
+    release.send(()).unwrap();
+    done.recv_timeout(TIMEOUT).unwrap();
+    for _ in 0..2 {
+        let error = db.close_state(|_| panic!("duplicate cleanup")).unwrap_err();
+        assert_eq!(error.to_string(), "final cleanup failed");
+    }
+    assert!(second.result().unwrap().is_err());
 }

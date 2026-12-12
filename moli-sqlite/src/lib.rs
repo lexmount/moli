@@ -15,7 +15,7 @@ pub use connection::{
     require_schema_version,
 };
 
-pub use database::Database;
+pub use database::{CloseReceipt, Database};
 pub use runtime::{Runtime, RuntimeError, RuntimeHandle};
 
 pub mod writeback;
