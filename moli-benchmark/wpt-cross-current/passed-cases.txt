@@ -4437,6 +4437,7 @@ css/selectors/is-specificity-shadow.html
 css/selectors/is-specificity.html
 css/selectors/is-where-basic.html
 css/selectors/is-where-error-crash.html
+css/selectors/is-where-error-recovery.html
 css/selectors/is-where-not.html
 css/selectors/is-where-pseudo-classes.html
 css/selectors/is-where-shadow.html
@@ -4466,9 +4467,12 @@ css/selectors/parsing/parse-has-forgiving-selector.html
 css/selectors/parsing/parse-has.html
 css/selectors/parsing/parse-heading.html
 css/selectors/parsing/parse-id.html
+css/selectors/parsing/parse-is-where.html
 css/selectors/parsing/parse-is.html
 css/selectors/parsing/parse-not.html
+css/selectors/parsing/parse-part.html
 css/selectors/parsing/parse-sibling.html
+css/selectors/parsing/parse-slotted.html
 css/selectors/parsing/parse-state.html
 css/selectors/parsing/parse-universal.html
 css/selectors/parsing/parse-where.html
