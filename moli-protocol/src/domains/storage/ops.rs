@@ -41,18 +41,21 @@ enum ClearDataStorageType {
     All,
 }
 
+enum StorageWork<P, U> {
+    Page(PendingStorageCommandKind, P),
+    Usage(U),
+}
+
 pub(crate) struct PendingStorageCommandDispatch {
     command_id: Option<u64>,
     session_id: Option<String>,
-    kind: PendingStorageCommandKind,
-    pending: PendingPageCommand,
+    work: StorageWork<PendingPageCommand, Box<dyn FnOnce() -> CommandOutputPlan + Send>>,
 }
 
 pub(crate) struct CompletedStorageCommandDispatch {
     command_id: Option<u64>,
     session_id: Option<String>,
-    kind: PendingStorageCommandKind,
-    completed: Result<CompletedPageCommand>,
+    work: StorageWork<Result<CompletedPageCommand>, CommandOutputPlan>,
 }
 
 pub(crate) enum StorageCommandTaskStep {
@@ -85,8 +88,14 @@ impl PendingStorageCommandDispatch {
         CompletedStorageCommandDispatch {
             command_id: self.command_id,
             session_id: self.session_id,
-            kind: self.kind,
-            completed: self.pending.wait().await,
+            work: match self.work {
+                StorageWork::Page(kind, pending) => StorageWork::Page(kind, pending.wait().await),
+                StorageWork::Usage(read) => {
+                    StorageWork::Usage(tokio::task::spawn_blocking(read).await.unwrap_or_else(
+                        |error| CommandOutputPlan::error(-32000, error.to_string()),
+                    ))
+                }
+            },
         }
     }
 }
@@ -113,7 +122,7 @@ pub(crate) fn try_start_storage_command_dispatch(
             clear_data_for_storage_key_command_output_plan(conn, cmd),
         ),
         Some(StorageAction::GetUsageAndQuota) => {
-            StorageCommandTaskStep::Complete(get_usage_and_quota_command_output_plan(conn, cmd))
+            start_get_usage_and_quota(conn, cmd).unwrap_or_else(StorageCommandTaskStep::Complete)
         }
         Some(StorageAction::OverrideQuotaForOrigin) => StorageCommandTaskStep::Complete(
             override_quota_for_origin_command_output_plan(conn, cmd),
@@ -386,59 +395,57 @@ fn clear_data_for_storage_key_command_output_plan(
     CommandOutputPlan::success()
 }
 
-fn get_usage_and_quota_command_output_plan(
+fn start_get_usage_and_quota(
     conn: &mut CdpConnection,
     cmd: &Cmd<'_>,
-) -> CommandOutputPlan {
+) -> Result<StorageCommandTaskStep, CommandOutputPlan> {
     let params: GetUsageAndQuotaParams = match cmd.get_params() {
         Ok(Some(params)) => params,
-        _ => {
-            return CommandOutputPlan::error(-32602, "InvalidParams");
-        }
+        _ => return Err(CommandOutputPlan::error(-32602, "InvalidParams")),
     };
-
-    let serialized_origin = match serialized_security_origin(&params.origin) {
-        Ok(serialized_origin) => serialized_origin,
-        Err(plan) => return plan,
-    };
-
-    let (usage, quota, override_active) =
-        match conn.browser_context_for_command_session_mut(cmd.session_id) {
-            Ok(browser_context) => {
-                let (quota, override_active) =
-                    browser_context.storage_quota_for_origin(&serialized_origin);
-                let usage = match browser_context.storage_usage_for_origin(&serialized_origin) {
+    let origin = serialized_security_origin(&params.origin)?;
+    let context = conn
+        .browser_context_for_command_session_mut(cmd.session_id)
+        .map_err(|(code, message)| CommandOutputPlan::error(code, message))?;
+    // Pin the command's partition and quota before releasing the connection.
+    // Usage can require cold IDB recovery, database reads and OPFS traversal.
+    let handles = context.storage_partition_handles();
+    let (quota, override_active) = context.storage_quota_for_origin(&origin);
+    Ok(StorageCommandTaskStep::Pending(
+        PendingStorageCommandDispatch {
+            command_id: cmd.id,
+            session_id: cmd.session_id.map(str::to_owned),
+            work: StorageWork::Usage(Box::new(move || {
+                let usage = match handles.storage_usage_for_origin(&origin) {
                     Ok(usage) => usage,
                     Err(message) => return CommandOutputPlan::error(-32000, message),
                 };
-                (usage, quota, override_active)
-            }
-            Err((code, message)) => return CommandOutputPlan::error(code, message),
-        };
-
-    CommandOutputPlan::result(json!({
-        "usage": usage.total_usage as f64,
-        "quota": quota,
-        "overrideActive": override_active,
-        "usageBreakdown": [
-            {
-                "storageType": "file_systems",
-                "usage": usage.file_system_usage as f64,
-            },
-            {
-                "storageType": "indexeddb",
-                "usage": usage.indexed_db_usage as f64,
-            },
-            {
-                "storageType": "cache_storage",
-                "usage": usage.cache_storage_usage as f64,
-            },
-            {
-                "storageType": "service_workers",
-                "usage": 0,
-            }
-        ]
-    }))
+                CommandOutputPlan::result(json!({
+                    "usage": usage.total_usage as f64,
+                    "quota": quota,
+                    "overrideActive": override_active,
+                    "usageBreakdown": [
+                        {
+                            "storageType": "file_systems",
+                            "usage": usage.file_system_usage as f64,
+                        },
+                        {
+                            "storageType": "indexeddb",
+                            "usage": usage.indexed_db_usage as f64,
+                        },
+                        {
+                            "storageType": "cache_storage",
+                            "usage": usage.cache_storage_usage as f64,
+                        },
+                        {
+                            "storageType": "service_workers",
+                            "usage": 0,
+                        }
+                    ]
+                }))
+            })),
+        },
+    ))
 }
 
 fn override_quota_for_origin_command_output_plan(
@@ -518,8 +525,10 @@ fn start_get_storage_key_for_frame_command(
                 Ok(pending) => StorageCommandTaskStep::Pending(PendingStorageCommandDispatch {
                     command_id: cmd.id,
                     session_id: cmd.session_id.map(str::to_owned),
-                    kind: PendingStorageCommandKind::GetStorageKeyForTopFrame { owner_scope },
-                    pending,
+                    work: StorageWork::Page(
+                        PendingStorageCommandKind::GetStorageKeyForTopFrame { owner_scope },
+                        pending,
+                    ),
                 }),
                 Err(error) => StorageCommandTaskStep::Complete(CommandOutputPlan::error(
                     -32000,
@@ -552,11 +561,13 @@ fn start_get_storage_key_for_frame_command(
         Ok(pending) => StorageCommandTaskStep::Pending(PendingStorageCommandDispatch {
             command_id: cmd.id,
             session_id: cmd.session_id.map(str::to_owned),
-            kind: PendingStorageCommandKind::GetStorageKeyForFrame {
-                owner_scope,
-                frame_id: params.frame_id,
-            },
-            pending,
+            work: StorageWork::Page(
+                PendingStorageCommandKind::GetStorageKeyForFrame {
+                    owner_scope,
+                    frame_id: params.frame_id,
+                },
+                pending,
+            ),
         }),
         Err(error) => {
             StorageCommandTaskStep::Complete(CommandOutputPlan::error(-32000, error.to_string()))
@@ -722,14 +733,16 @@ fn start_devtools_set_cookies_result(
         Ok(pending) => DevToolsSetCookiesTaskStep::Pending(PendingStorageCommandDispatch {
             command_id,
             session_id: session_id.map(str::to_owned),
-            kind: PendingStorageCommandKind::SetCookies {
-                scope,
-                cookies,
-                page_scope: Box::new(
-                    page_scope.expect("the live Page was captured before dispatch"),
-                ),
-            },
-            pending,
+            work: StorageWork::Page(
+                PendingStorageCommandKind::SetCookies {
+                    scope,
+                    cookies,
+                    page_scope: Box::new(
+                        page_scope.expect("the live Page was captured before dispatch"),
+                    ),
+                },
+                pending,
+            ),
         }),
         Err(error) => DevToolsSetCookiesTaskStep::Complete(Err(DevToolsError::new(
             DevToolsErrorKind::Internal,
@@ -827,19 +840,18 @@ pub(crate) fn complete_pending_storage_command(
     conn: &mut CdpConnection,
     completed: CompletedStorageCommandDispatch,
 ) -> CommandOutputPlan {
-    match completed.kind {
+    let (kind, page) = match completed.work {
+        StorageWork::Usage(plan) => return plan,
+        StorageWork::Page(kind, page) => (kind, page),
+    };
+    match kind {
         PendingStorageCommandKind::GetStorageKeyForTopFrame { owner_scope } => {
-            complete_get_storage_key_for_top_frame_command(conn, &owner_scope, completed.completed)
+            complete_get_storage_key_for_top_frame_command(conn, &owner_scope, page)
         }
         PendingStorageCommandKind::GetStorageKeyForFrame {
             owner_scope,
             frame_id,
-        } => complete_get_storage_key_for_frame_command(
-            conn,
-            &owner_scope,
-            completed.completed,
-            &frame_id,
-        ),
+        } => complete_get_storage_key_for_frame_command(conn, &owner_scope, page, &frame_id),
         PendingStorageCommandKind::SetCookies {
             scope,
             cookies,
@@ -848,7 +860,7 @@ pub(crate) fn complete_pending_storage_command(
             conn,
             scope,
             &page_scope,
-            completed.completed,
+            page,
             cookies,
         )),
     }
@@ -926,18 +938,21 @@ pub(crate) fn complete_pending_set_cookies_result(
     conn: &mut CdpConnection,
     completed: CompletedStorageCommandDispatch,
 ) -> Result<DevToolsSetCookiesResult, DevToolsError> {
-    let PendingStorageCommandKind::SetCookies {
-        scope,
-        cookies,
-        page_scope,
-    } = completed.kind
+    let StorageWork::Page(
+        PendingStorageCommandKind::SetCookies {
+            scope,
+            cookies,
+            page_scope,
+        },
+        page,
+    ) = completed.work
     else {
         return Err(DevToolsError::new(
             DevToolsErrorKind::Internal,
             UnexpectedStorageCommandKind,
         ));
     };
-    complete_set_cookies_result(conn, scope, &page_scope, completed.completed, cookies)
+    complete_set_cookies_result(conn, scope, &page_scope, page, cookies)
 }
 
 fn complete_set_cookies_result(

@@ -1206,7 +1206,7 @@ impl Drop for CdpConnection {
         contexts.append(&mut self.inactive_browser_contexts);
         let storage_partitions = contexts
             .iter()
-            .map(BrowserContext::retain_storage_for_teardown)
+            .map(BrowserContext::storage_partition_handles)
             .collect::<Vec<_>>();
         let roots = contexts
             .iter_mut()

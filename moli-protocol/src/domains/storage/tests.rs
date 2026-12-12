@@ -4005,3 +4005,32 @@ fn cdp_cookie_overwrite_report_matches_the_canonical_creation_time() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn storage_get_usage_and_quota_releases_connection_and_surfaces_read_failure() {
+    let mut ctx = TestContext::new();
+    let context = BrowserContext::new_with_page_for_test("BID-usage-failure", "TID-usage-failure");
+    let store = context.storage_bucket_store_for_test().clone();
+    ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(context));
+    let raw = json!({
+        "id": 12919, "method": "Storage.getUsageAndQuota",
+        "params": {"origin":"https://usage.example"}
+    })
+    .to_string();
+    let pending = ctx.with_fixture(|conn| conn.start_command_dispatch(&raw));
+    assert!(matches!(&pending, CdpCommandTaskStep::Pending(_)));
+    // No disk work is done during preparation. The owner is available to
+    // process other commands before the read starts.
+    ctx.process_async(json!({
+        "id": 12920,"method":"Storage.overrideQuotaForOrigin",
+        "params":{"origin":"https://usage.example","quotaSize":4096}
+    }))
+    .await;
+    take_result_by_id(&mut ctx, 12920);
+    store.close().unwrap();
+    let (messages, _) = ctx.complete_command_task_step_for_test(pending).await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], 12919);
+    assert_eq!(messages[0]["error"]["code"], -32000);
+    assert!(messages[0].get("result").is_none());
+}
