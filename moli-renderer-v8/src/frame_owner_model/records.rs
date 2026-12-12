@@ -1257,9 +1257,19 @@ impl DocumentLifecycleRecord {
     }
 
     pub(super) fn begin_unload_dispatch(&mut self) -> bool {
-        if !self.child_load_event_has_started()
-            || self.unload != DocumentUnloadEventProgress::Pending
-        {
+        // A main Document whose parser was canceled can still receive
+        // pagehide at commit. A child must have started its Window load.
+        let can_unload = match self.load_delivery_kind {
+            DocumentLoadDeliveryKind::Main => matches!(
+                self.load,
+                DocumentLoadEventProgress::Suppressed
+                    | DocumentLoadEventProgress::DispatchingMainLoad
+                    | DocumentLoadEventProgress::MainWindowLoadDispatched
+                    | DocumentLoadEventProgress::Dispatched
+            ),
+            DocumentLoadDeliveryKind::Child => self.child_load_event_has_started(),
+        };
+        if !can_unload || self.unload != DocumentUnloadEventProgress::Pending {
             return false;
         }
         self.unload = DocumentUnloadEventProgress::Dispatching;
