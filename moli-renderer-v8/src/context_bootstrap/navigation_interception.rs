@@ -30,6 +30,35 @@ use super::navigation_window::{
 };
 use crate::script_cleanup::ScriptExecutionScope;
 
+fn abort_superseded_navigation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    navigation: v8::Local<'s, v8::Object>,
+) {
+    let _ = cancel_active_navigation_event(scope, navigation);
+    cancel_pending_precommit_same_document_navigation(scope, navigation);
+    cancel_pending_precommit_history_traversal(scope, navigation);
+    cancel_active_intercepted_same_document_navigation(scope, navigation);
+    cancel_active_cross_document_navigation(scope, navigation, None);
+    cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
+}
+
+pub(super) fn prepare_javascript_url_navigation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(navigation) = window_navigation_for_holder(scope, owner) else {
+        return true;
+    };
+    let context = navigation
+        .get_creation_context(scope)
+        .unwrap_or_else(|| scope.get_current_context());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let _execution = ScriptExecutionScope::enter(scope);
+    abort_superseded_navigation(scope, navigation);
+    // An abort listener can remove the frame or close the popup.
+    navigation_document_is_live(scope, owner)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_cross_document_navigation_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -53,12 +82,7 @@ pub(super) fn dispatch_cross_document_navigation_event<'s>(
     if navigation_document_has_disabled_entries(scope, owner) {
         return true;
     }
-    let _ = cancel_active_navigation_event(scope, navigation);
-    cancel_pending_precommit_same_document_navigation(scope, navigation);
-    cancel_pending_precommit_history_traversal(scope, navigation);
-    cancel_active_intercepted_same_document_navigation(scope, navigation);
-    cancel_active_cross_document_navigation(scope, navigation, None);
-    cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
+    abort_superseded_navigation(scope, navigation);
     if !navigation_document_is_live(scope, owner) {
         return false;
     }
