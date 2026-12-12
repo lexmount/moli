@@ -169,16 +169,57 @@ pub(in crate::context_bootstrap::selection::editing) fn delete_contents<'s>(
         &[]
     };
     for &cell in cells_to_pad {
-        let runtime = unsafe { &mut *runtime_ptr };
-        if enclosing_table(runtime.dom_host(), cell) == Some(table)
-            && is_editable(runtime, cell)
-            && is_empty_cell(runtime, cell)
-        {
-            let placeholder = create_break(runtime, document);
-            runtime
-                .append_child(scope, runtime_ptr, cell, placeholder)
-                .then_some(())?;
-        }
+        pad_empty_cell(scope, runtime_ptr, document, table, cell, is_editable)?;
+    }
+    Some(())
+}
+
+pub(super) fn clear_selected_cells(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    [start, end]: [SelectionBoundarySnapshot; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    let table = enclosing_table(unsafe { &*runtime_ptr }.dom_host(), start.container)?;
+    let range = new_editing_range(scope, document, start, end)?;
+    delete_contents(
+        scope,
+        runtime_ptr,
+        document,
+        range,
+        [start, end],
+        true,
+        is_editable,
+    )?;
+    // There is no replacement in the first cell to hold its line open.
+    pad_empty_cell(
+        scope,
+        runtime_ptr,
+        document,
+        table,
+        start.container,
+        is_editable,
+    )
+}
+
+fn pad_empty_cell(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    table: DomHandle,
+    cell: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if enclosing_table(runtime.dom_host(), cell) == Some(table)
+        && is_editable(runtime, cell)
+        && is_empty_cell(runtime, cell)
+    {
+        let placeholder = create_break(runtime, document);
+        runtime
+            .append_child(scope, runtime_ptr, cell, placeholder)
+            .then_some(())?;
     }
     Some(())
 }

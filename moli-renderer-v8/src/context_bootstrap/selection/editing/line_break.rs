@@ -26,14 +26,17 @@ pub(crate) fn replace_editable_selection_line_break(
     host: DomHandle,
     insertion_point_is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
-    let insertion = prepare_break(
+    let PreparedBreak::Insert(insertion) = prepare_break(
         scope,
         runtime_ptr,
         document,
         host,
         InsertionKind::LineBreak,
         &insertion_point_is_editable,
-    )?;
+    )?
+    else {
+        return Some(true);
+    };
     insert_line_break_at_range(
         scope,
         runtime_ptr,
@@ -43,6 +46,11 @@ pub(crate) fn replace_editable_selection_line_break(
         &insertion_point_is_editable,
         false,
     )
+}
+
+pub(super) enum PreparedBreak<'s> {
+    Insert(BreakInsertion<'s>),
+    ClearedCells,
 }
 
 pub(super) struct BreakInsertion<'s> {
@@ -66,7 +74,7 @@ pub(super) fn prepare_break<'s>(
     host: DomHandle,
     kind: InsertionKind,
     insertion_point_is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
-) -> Option<BreakInsertion<'s>> {
+) -> Option<PreparedBreak<'s>> {
     let runtime = unsafe { &*runtime_ptr };
     let snapshot = runtime.document_editing_selection(document)?;
     let (start, end) = (snapshot.start, snapshot.end);
@@ -93,6 +101,24 @@ pub(super) fn prepare_break<'s>(
             .or_else(|| {
                 table::spans_partial_table_edges(runtime.dom_host(), bounds).then_some(bounds)
             })?;
+        // Grid boundaries move into cells for deletion only. A break cannot
+        // be inserted between rows or cells, so keep the original caret.
+        if bounds[0].container != start.container && bounds[1].container != end.container {
+            let caret = new_editing_range(scope, document, start, start)?;
+            table::clear_selected_cells(
+                scope,
+                runtime_ptr,
+                document,
+                bounds,
+                insertion_point_is_editable,
+            )?;
+            let point = range::native_range_boundary_handles(scope, caret)?.start;
+            if !insertion_point_is_editable(unsafe { &*runtime_ptr }, point.container) {
+                return None;
+            }
+            collapse_editing_selection(scope, selection, point.container, point.offset)?;
+            return Some(PreparedBreak::ClearedCells);
+        }
         if kind == InsertionKind::Paragraph {
             bounds[1] =
                 exclude_line_placeholder(runtime, host, bounds, insertion_point_is_editable);
@@ -118,12 +144,12 @@ pub(super) fn prepare_break<'s>(
             insertion_point_is_editable,
         )?
     };
-    Some(BreakInsertion {
+    Some(PreparedBreak::Insert(BreakInsertion {
         range,
         selection,
         deleted_selection: !order.is_eq(),
         typing_styles,
-    })
+    }))
 }
 
 pub(super) fn delete_before_insertion<'s>(
