@@ -69,7 +69,7 @@ fn bucket_operations_retry_failed_open_and_never_reopen_after_close() -> Result<
         storage_bucket_quota_owner(&store, &StorageBucketLocator::default_bucket("owner")).unwrap();
     assert!(!path.exists());
     fs::create_dir_all(&path)?;
-    assert!(owner.usage_snapshot().is_err());
+    assert!(store.runtime.wait(owner.clone().usage_snapshot())?.is_err());
     fs::remove_dir(&path)?;
     // A CacheStorage request must be able to retry the same failed open.
     let cache = CacheStorageClient::new(store.clone());
@@ -86,11 +86,14 @@ fn bucket_operations_retry_failed_open_and_never_reopen_after_close() -> Result<
             .unwrap()
     };
     assert!(matches!(keys(), Ok(CacheStorageResult::CacheNames(names)) if names.is_empty()));
-    assert_eq!(owner.usage_snapshot()?.total(), 0);
+    assert_eq!(
+        store.runtime.wait(owner.clone().usage_snapshot())??.total(),
+        0
+    );
     assert!(path.is_file());
     store.close()?;
     assert!(keys().is_err());
-    assert!(owner.usage_snapshot().is_err());
+    assert!(store.runtime.wait(owner.clone().usage_snapshot())?.is_err());
     assert!(store.clear_origin("owner").is_err());
     Ok(())
 }
@@ -130,7 +133,7 @@ fn active_bucket_access_and_job_preparation_do_not_wait_for_sql() -> Result<()> 
 }
 
 #[test]
-fn cache_sql_uses_the_database_fifo_without_occupying_maintenance() -> Result<()> {
+fn cache_sql_uses_the_database_fifo_without_a_coordination_token() -> Result<()> {
     use std::{sync::mpsc, time::Duration};
     let store = new_test_storage_bucket_store(None);
     let client = CacheStorageClient::new(store.clone());
@@ -148,17 +151,11 @@ fn cache_sql_uses_the_database_fifo_without_occupying_maintenance() -> Result<()
     client.dispatch(CacheStorageOperation::CacheNames(bucket), move |r| {
         list.send(r).unwrap();
     })?;
-    let (sent, done) = mpsc::channel();
-    service
-        .maintenance_queue
-        .dispatch(|| (), move |r| sent.send(r).unwrap())?;
-    done.recv_timeout(Duration::from_secs(5))??;
+    assert!(service.coordination.is_empty());
     assert!(matches!(
         received.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    // A maintenance barrier is independent of the SQL FIFO.
-    service.drain_maintenance()?;
     drop(sql);
     assert!(matches!(
         received.recv_timeout(Duration::from_secs(5))?,
@@ -176,11 +173,7 @@ fn bucket_revocation_orders_cache_access_before_physical_cleanup() -> Result<()>
     let store = new_test_storage_bucket_store(None);
     let bucket = store.lock().open_bucket("owner", "old")?;
     let other = store.lock().open_bucket("owner", "other")?;
-    let (release, gate) = mpsc::channel();
-    store.storage_service().maintenance_queue.dispatch(
-        move || gate.recv_timeout(Duration::from_secs(10)).unwrap(),
-        |r| r.unwrap(),
-    )?;
+    let gate = store.service.reserve_quota_commit(&bucket.locator());
     let sql = store.database.borrow_for_test()?;
     let (deleted, result) = mpsc::channel();
     prepare_sql_bucket_maintenance(
@@ -202,18 +195,18 @@ fn bucket_revocation_orders_cache_access_before_physical_cleanup() -> Result<()>
     };
     let old = names(bucket.clone())?;
     let other = names(other)?;
-    // With both maintenance and metadata paused this also fences earlier
+    // With both quota and metadata paused this also fences earlier
     // cache turns. Only requests for the changing name should still wait.
     assert!(other.recv_timeout(Duration::from_secs(5))?.is_ok());
     assert!(store.service.bucket_identity_is_live(&bucket));
     assert!(matches!(old.try_recv(), Err(mpsc::TryRecvError::Empty)));
     drop(sql);
     // The old handle is stale and unrelated work can finish while the
-    // maintenance worker has not even started physical deletion.
+    // physical deletion is still waiting for quota.
     assert!(old.recv_timeout(Duration::from_secs(5))?.is_err());
     assert_eq!(store.lock().pending_deletions(), [bucket]);
     assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    release.send(())?;
+    drop(gate);
     result
         .recv_timeout(Duration::from_secs(5))?
         .map_err(anyhow::Error::msg)?;

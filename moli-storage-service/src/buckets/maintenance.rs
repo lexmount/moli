@@ -1,4 +1,4 @@
-//! Metadata runs on the database FIFO. Cross-store cleanup uses maintenance.
+//! Metadata runs on the database FIFO. Only a pending reopen spans multiple turns.
 
 use super::*;
 
@@ -118,36 +118,37 @@ pub fn prepare_sql_bucket_maintenance(
 enum BucketChange {
     Ready(SqlBucketOperationValue),
     Retire(Vec<StorageBucketIdentity>, Result<SqlBucketOperationValue>),
-    Reopen(Arc<StorageBucketIdentity>, BucketOptions),
-    AfterReopen(Arc<StorageBucketIdentity>, SqlBucketMaintenance),
+    Reopen(StorageBucketIdentity, BucketOptions),
 }
 
 impl BucketChange {
-    fn finish(self, store: &SharedStorageBucketStore) -> Result<SqlBucketOperationValue> {
+    async fn finish(self, store: &SharedStorageBucketStore) -> Result<SqlBucketOperationValue> {
         match self {
             Self::Ready(value) => Ok(value),
             Self::Retire(deleted, value) => {
                 for identity in deleted {
-                    complete_storage_bucket_deletion(store, &identity)?;
+                    store.complete_deletion(identity, None).await?;
                 }
                 value
             }
             Self::Reopen(old, options) => {
-                complete_storage_bucket_deletion(store, &old)?;
-                store.execute(move |registry| {
-                    registry
-                        .open_bucket_with_options(
-                            old.storage_key(),
-                            old.name(),
-                            options.expires,
-                            options.durability,
-                            options.quota,
-                            options.persisted,
-                        )
-                        .map(SqlBucketOperationValue::Opened)
-                })
+                store.complete_deletion(old.clone(), None).await?;
+                store
+                    .database
+                    .execute(move |registry| {
+                        registry
+                            .open_bucket_with_options(
+                                old.storage_key(),
+                                old.name(),
+                                options.expires,
+                                options.durability,
+                                options.quota,
+                                options.persisted,
+                            )
+                            .map(SqlBucketOperationValue::Opened)
+                    })
+                    .await
             }
-            Self::AfterReopen(_name, job) => job.run(),
         }
     }
 }
@@ -191,7 +192,7 @@ impl SqlBucketOperation {
                     registry.delete_bucket_if_expired(&storage_key, &name, now)?
                 {
                     return Ok(BucketChange::Reopen(
-                        Arc::new(expired),
+                        expired,
                         BucketOptions {
                             expires,
                             durability,
@@ -272,62 +273,41 @@ impl SqlBucketMaintenance {
         self.operation.apply(registry)
     }
 
-    fn run(self) -> Result<SqlBucketOperationValue> {
-        let store = self.store.clone();
-        store
-            .execute(move |registry| self.apply(registry))?
-            .finish(&store)
-    }
-
-    pub fn execute(mut self) -> SqlBucketOperationResult {
-        self.pending_change = self.store.changes.begin(&self.operation);
-        SqlBucketOperationResult::from_result(self.run())
+    pub fn execute(self) -> SqlBucketOperationResult {
+        // Standalone hosts share dispatch and ordering, waiting only off-runtime.
+        if self.store.runtime.is_current() {
+            return SqlBucketOperationResult::from_result(Err(
+                moli_sqlite::RuntimeError::OwnRuntime.into(),
+            ));
+        }
+        let (send, receipt) = std::sync::mpsc::channel();
+        if let Err(error) = self.dispatch(move |result| {
+            let _ = send.send(result);
+        }) {
+            return SqlBucketOperationResult::from_result(Err(error.into()));
+        }
+        receipt
+            .recv()
+            .unwrap_or_else(|error| SqlBucketOperationResult::from_result(Err(error.into())))
     }
 
     pub fn dispatch(
         mut self,
         completion: impl FnOnce(SqlBucketOperationResult) + Send + 'static,
     ) -> std::result::Result<(), crate::StorageServiceDispatchError> {
+        if self.store.service.coordination.is_closed() {
+            return Err(crate::StorageServiceDispatchError::QueueClosed);
+        }
         let store = self.store.clone();
         let reply = Arc::new(Mutex::new(Some(completion)));
-        let cleanup = reply.clone();
+        let deferred = reply.clone();
         self.pending_change = store.changes.begin(&self.operation);
         store.submit_sql(
             move |registry| {
-                let owner = self.store.clone();
-                registry.reopening.retain(|name| name.strong_count() > 0);
-                let change = if let Some(name) = registry
-                    .reopening
-                    .iter()
-                    .filter_map(std::sync::Weak::upgrade)
-                    .find(|name| self.operation.follows_reopen(name))
-                {
-                    BucketChange::AfterReopen(name, self)
-                } else {
-                    self.apply(registry)?
-                };
-                match change {
-                    BucketChange::Ready(value) => return Ok(Some(value)),
-                    BucketChange::Reopen(ref name, _) => {
-                        registry.reopening.push(Arc::downgrade(name))
-                    }
-                    _ => {}
-                }
-                // Transfer responsibility before yielding the SQL turn. The
-                // shutdown barrier can then drain all producers of cleanup.
-                let finish = cleanup.lock().take().expect("bucket cleanup reply");
-                registry
-                    .storage_service
-                    .maintenance_queue
-                    .dispatch_or_complete(
-                        move || change.finish(&owner),
-                        move |result| {
-                            finish(SqlBucketOperationResult::from_result(
-                                result.unwrap_or_else(|error| Err(error.into())),
-                            ))
-                        },
-                    );
-                Ok(None)
+                self.start(registry, move |result| {
+                    let finish = deferred.lock().take().expect("bucket cleanup reply");
+                    finish(SqlBucketOperationResult::from_result(result));
+                })
             },
             move |result| {
                 if let Some(result) = result.transpose() {
@@ -338,6 +318,74 @@ impl SqlBucketMaintenance {
         );
         Ok(())
     }
+
+    fn start(
+        self,
+        registry: &mut StorageBucketRegistry,
+        finish: impl FnOnce(Result<SqlBucketOperationValue>) + Send + 'static,
+    ) -> Result<Option<SqlBucketOperationValue>> {
+        let owner = self.store.clone();
+        let mut previous = Vec::new();
+        let mut release = Vec::new();
+        // Keep only unfinished two-turn opens. Append conflicting requests
+        // in SQL admission order. Enumeration joins every such name in scope.
+        registry.reopening.retain_mut(|(id, tail)| {
+            if !matches!(
+                tail.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ) {
+                return false;
+            }
+            if self.operation.follows_reopen(id) {
+                let (done, next) = tokio::sync::oneshot::channel();
+                previous.push(std::mem::replace(tail, next));
+                release.push(done);
+            }
+            true
+        });
+        let change = if previous.is_empty() {
+            let change = self.apply(registry)?;
+            if let BucketChange::Ready(value) = change {
+                return Ok(Some(value));
+            }
+            if let BucketChange::Reopen(ref id, _) = change {
+                let (done, next) = tokio::sync::oneshot::channel();
+                registry.reopening.push((id.clone(), next));
+                release.push(done);
+            }
+            Continuation::Cleanup(change)
+        } else {
+            Continuation::Resume(self)
+        };
+        let store = owner.clone();
+        let task = owner.service.coordination.track_future(async move {
+            let result = async move {
+                let _release = release;
+                for receipt in previous {
+                    let _ = receipt.await;
+                }
+                let change = match change {
+                    Continuation::Cleanup(change) => change,
+                    Continuation::Resume(job) => {
+                        store
+                            .database
+                            .execute(move |registry| job.apply(registry))
+                            .await?
+                    }
+                };
+                change.finish(&store).await
+            }
+            .await;
+            finish(result);
+        });
+        owner.spawn(task)?;
+        Ok(None)
+    }
+}
+
+enum Continuation {
+    Cleanup(BucketChange),
+    Resume(SqlBucketMaintenance),
 }
 
 impl SqlBucketOperationResult {

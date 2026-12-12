@@ -30,7 +30,7 @@ fn retired_sql_client_does_not_wait_for_quota_or_touch_other_backends() {
         receive.recv_timeout(Duration::from_secs(1)).unwrap(),
         Err(IndexedDbError::InvalidState(_))
     ));
-    storage.drain_maintenance().unwrap();
+    fixture.owner.store.wait_for_cleanup().unwrap();
     drop(reservation);
 }
 
@@ -140,33 +140,6 @@ impl Fixture {
             .unwrap();
         receiver
     }
-
-    fn block_quota_worker(&self) -> QueueGate {
-        let (entered, waiting) = mpsc::channel();
-        let (release, resume) = mpsc::channel();
-        self.owner
-            .storage_service
-            .quota_queue
-            .dispatch(
-                move || {
-                    entered.send(()).unwrap();
-                    resume.recv_timeout(Duration::from_secs(10)).unwrap();
-                },
-                |result| result.unwrap(),
-            )
-            .unwrap();
-        receive(&waiting);
-        QueueGate(Some(release))
-    }
-}
-
-struct QueueGate(Option<mpsc::Sender<()>>);
-impl Drop for QueueGate {
-    fn drop(&mut self) {
-        if let Some(release) = self.0.take() {
-            let _ = release.send(());
-        }
-    }
 }
 
 fn receive<T>(receiver: &mpsc::Receiver<T>) -> T {
@@ -190,12 +163,10 @@ fn later_quota_submission_cannot_hold_the_token_needed_by_an_earlier_queued_comm
     let fixture = Fixture::new();
     let first = fixture.database("first");
     let second = fixture.database("second");
-    let gate = fixture.block_quota_worker();
     let token = fixture.owner.reserve_commit();
     let first_reply = fixture.commit(&first);
     drop(token);
     let second_reply = fixture.commit(&second);
-    drop(gate);
     for receiver in [first_reply, second_reply] {
         let reply = receive(&receiver).unwrap();
         assert!(matches!(reply.result, Ok(CommandResult::Metadata(_))));
@@ -248,7 +219,7 @@ fn waiting_for_bucket_quota_leaves_the_database_worker_free() {
 fn closing_a_database_during_quota_wait_reports_dispatch_failure_without_a_sql_receipt() {
     let fixture = Fixture::new();
     let client = fixture.database("closing");
-    let gate = fixture.block_quota_worker();
+    let gate = fixture.owner.reserve_commit();
     let completion = fixture.commit(&client);
     execute(&client, Command::Close);
     drop(gate);
@@ -355,25 +326,11 @@ fn blocked_bucket_maintenance_cannot_block_ready_sql_quota_work() {
     let blocked = first.database("waiting-behind-maintenance");
     let independent = second.database("independent");
     let token = first.owner.reserve_commit();
-    let coordinator = first.owner.storage_service.quota_coordinator.clone();
-    let locator = first.owner.locator.clone();
-    let (entered, waiting) = mpsc::channel();
-    let (done, completed) = mpsc::channel();
-    first
+    // A separate coordinator is awaiting this same identity.
+    let pending = first
         .owner
         .storage_service
-        .maintenance_queue
-        .dispatch(
-            move || {
-                entered.send(()).unwrap();
-                let _quota = coordinator.reserve(&locator);
-            },
-            move |result| {
-                done.send(result).unwrap();
-            },
-        )
-        .unwrap();
-    receive(&waiting);
+        .reserve_quota_commit_async(first.owner.locator.clone());
     let first_reply = first.commit(&blocked);
     let second_reply = second.commit(&independent);
     receive(&second_reply).unwrap().result.unwrap();
@@ -383,8 +340,8 @@ fn blocked_bucket_maintenance_cannot_block_ready_sql_quota_work() {
         Err(mpsc::TryRecvError::Empty)
     ));
     drop(token);
+    drop(first.owner.store.runtime.wait(pending).unwrap().unwrap());
     receive(&first_reply).unwrap().result.unwrap();
-    receive(&completed).unwrap();
 }
 
 #[test]
@@ -394,12 +351,13 @@ fn shutdown_dispatches_a_waiting_quota_commit_before_closing_sql() {
     let token = fixture.owner.reserve_commit();
     let reply = fixture.commit(&client);
     let service = fixture.owner.storage_service.clone();
+    let store = fixture.owner.store.clone();
     let manager = fixture._manager.clone();
     let (started, starting) = mpsc::channel();
     let (done, finished) = mpsc::channel();
     let shutdown = std::thread::spawn(move || {
         started.send(()).unwrap();
-        service.drain_before_indexed_db_shutdown().unwrap();
+        store.drain_before_indexed_db_shutdown().unwrap();
         manager.lock().shutdown_sqlite().unwrap();
         service.drain_after_indexed_db_shutdown().unwrap();
         done.send(()).unwrap();
@@ -417,29 +375,26 @@ fn shutdown_dispatches_a_waiting_quota_commit_before_closing_sql() {
 }
 
 #[test]
-fn shutdown_rejects_a_quota_worker_before_waiting_on_its_own_reservation() {
+fn shutdown_rejects_runtime_reentry_before_sealing_new_work() {
     let fixture = Fixture::new();
-    let service = fixture.owner.storage_service.clone();
-    let draining = service.clone();
-    let locator = fixture.owner.locator.clone();
-    let (sender, receiver) = mpsc::channel();
-    service
-        .dispatch_quota_commit(
-            locator,
-            move |_quota| {
-                [
-                    draining.drain_before_indexed_db_shutdown(),
-                    draining.drain_after_indexed_db_shutdown(),
-                ]
-            },
-            move |result| sender.send(result).unwrap(),
-        )
+    let store = fixture.owner.store.clone();
+    let result = fixture
+        .owner
+        .store
+        .runtime
+        .wait(async move { store.drain_before_indexed_db_shutdown() })
         .unwrap();
-    for result in receive(&receiver).unwrap() {
-        assert!(matches!(
-            result,
-            Err(crate::StorageServiceDispatchError::ReentrantDrain)
-        ));
-    }
-    assert!(!service.indexed_db_submissions_closed_for_test());
+    assert!(matches!(
+        result
+            .unwrap_err()
+            .downcast::<crate::StorageServiceDispatchError>()
+            .unwrap(),
+        crate::StorageServiceDispatchError::ReentrantDrain
+    ));
+    assert!(
+        !fixture
+            .owner
+            .storage_service
+            .indexed_db_submissions_closed_for_test()
+    );
 }

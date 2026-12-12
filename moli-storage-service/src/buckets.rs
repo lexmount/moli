@@ -221,7 +221,7 @@ pub enum StorageBucketCachePutOutcome {
 #[derive(Debug)]
 pub struct StorageBucketRegistry {
     database: BucketDatabase,
-    reopening: Vec<std::sync::Weak<StorageBucketIdentity>>,
+    reopening: Vec<(StorageBucketIdentity, tokio::sync::oneshot::Receiver<()>)>,
     #[cfg(any(test, feature = "test-support"))]
     cache: testing::FixtureCache,
     storage_service: SharedStorageService,
@@ -232,6 +232,7 @@ pub type SharedStorageBucketRegistry = Arc<StorageBucketRegistryHandle>;
 type StoreDatabase<S> = moli_sqlite::Database<anyhow::Error, S>;
 
 pub struct StorageBucketRegistryHandle {
+    runtime: moli_sqlite::RuntimeHandle,
     database: StoreDatabase<StorageBucketRegistry>,
     cache: StoreDatabase<cache::CacheRegistry>,
     changes: maintenance::PendingBucketChanges,
@@ -290,16 +291,43 @@ impl StorageBucketRegistryHandle {
         }
     }
 
-    /// The partition has stopped its producers. A first SQL turn can publish
-    /// recovery or tombstone cleanup, both of which still need IndexedDB.
+    // A SQL turn that needs cleanup hands off its token before returning the
+    // slot. Children of accepted work (notably first-open recovery) may still
+    // join a closed tracker until their parent has released its own token.
+    fn spawn(
+        &self,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), crate::StorageServiceDispatchError> {
+        self.runtime
+            .spawn(work)
+            .map_err(|_| crate::StorageServiceDispatchError::QueueClosed)
+    }
+
+    fn join_coordination(&self) -> Result<()> {
+        let tasks = self.service.coordination.clone();
+        self.runtime.wait(async move { tasks.wait().await })?;
+        Ok(())
+    }
+
+    /// Producers have stopped. Fence accepted SQL and OPFS turns before
+    /// waiting for the work they can start, with IndexedDB still available.
     pub fn drain_before_indexed_db_shutdown(&self) -> Result<()> {
-        self.service.check_draining_thread()?;
+        if self.runtime.is_current() || self.service.opfs.is_worker_thread() {
+            return Err(crate::StorageServiceDispatchError::ReentrantDrain.into());
+        }
         let sql = self.database.drain().map_err(anyhow::Error::from);
-        sql.and(
-            self.service
-                .drain_before_indexed_db_shutdown()
-                .map_err(Into::into),
-        )
+        self.service.coordination.close();
+        self.service.quota_coordinator.wait_for_dispatch();
+        let io = self.service.opfs.drain().map_err(anyhow::Error::from);
+        sql.and(io).and(self.join_coordination())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn wait_for_cleanup(&self) -> Result<()> {
+        self.service.coordination.close();
+        let result = self.join_coordination();
+        self.service.coordination.reopen();
+        result
     }
 
     /// Synchronous bridge for native storage workers and profile management.
@@ -337,24 +365,42 @@ impl StorageBucketRegistryHandle {
         }
     }
 
-    pub fn usage_for_origin(&self, storage_key: &str) -> Result<(Vec<StorageBucketIdentity>, u64)> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn usage_for_origin(
+        self: &Arc<Self>,
+        storage_key: &str,
+    ) -> Result<(Vec<StorageBucketIdentity>, u64)> {
+        let store = self.clone();
         let key = storage_key.to_owned();
-        let (identities, ids) = self.execute(move |registry| {
-            let mut identities = registry
-                .database
-                .identities("storage_key = ?1 AND deleted = 0", [&key])?;
-            let ids = identities
-                .iter()
-                .map(StorageBucketIdentity::bucket_id)
-                .collect::<Vec<_>>();
-            identities.retain(|id| id.name() != IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME);
-            Ok((identities, ids))
-        })?;
+        self.runtime
+            .wait(async move { store.usage_for_origin_async(&key).await })?
+    }
+
+    pub async fn usage_for_origin_async(
+        &self,
+        storage_key: &str,
+    ) -> Result<(Vec<StorageBucketIdentity>, u64)> {
+        let key = storage_key.to_owned();
+        let (identities, ids) = self
+            .database
+            .execute(move |registry| {
+                let mut identities = registry
+                    .database
+                    .identities("storage_key = ?1 AND deleted = 0", [&key])?;
+                let ids = identities
+                    .iter()
+                    .map(StorageBucketIdentity::bucket_id)
+                    .collect::<Vec<_>>();
+                identities.retain(|id| id.name() != IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME);
+                Ok((identities, ids))
+            })
+            .await?;
         let usage = if ids.is_empty() {
             0
         } else {
             self.cache
-                .execute_blocking(Some(0), move |registry| registry.database.total_usage(&ids))?
+                .execute_or(Some(0), move |registry| registry.database.total_usage(&ids))
+                .await?
         };
         Ok((identities, usage))
     }
@@ -415,38 +461,40 @@ impl StorageBucketQuotaOwner {
         self.storage_service.reserve_quota_commit(&self.locator)
     }
 
-    pub fn quota_and_non_cache_usage(&self) -> Result<(u64, u64)> {
-        let (quota, _) = self.bucket_quota()?;
-        let indexed_db = self.indexed_db_usage()?;
+    async fn quota_and_non_cache_usage(&self) -> Result<(u64, u64)> {
+        let (quota, _) = self.bucket_quota().await?;
+        let indexed_db = self.indexed_db_usage().await?;
         let opfs = self
             .storage_service
-            .opfs_quota_usage(&self.locator)
-            .map_err(|error| anyhow!(error))?;
+            .opfs_quota_usage_async(&self.locator)
+            .await?;
         Ok((quota, indexed_db.saturating_add(opfs)))
     }
 
-    pub fn quota_and_non_indexed_db_usage(&self) -> Result<(u64, u64)> {
-        let (quota, cache) = self.quota_and_cache_usage()?;
+    async fn quota_and_non_indexed_db_usage(&self) -> Result<(u64, u64)> {
+        let (quota, cache) = self.quota_and_cache_usage().await?;
         let opfs = self
             .storage_service
-            .opfs_quota_usage(&self.locator)
-            .map_err(|error| anyhow!(error))?;
+            .opfs_quota_usage_async(&self.locator)
+            .await?;
         Ok((quota, cache.saturating_add(opfs)))
     }
 
+    /// Called inside the ordered OPFS operation. Never enqueue OPFS behind
+    /// the current turn while sampling the other backends.
     pub fn max_opfs_usage(&self) -> Result<u64> {
-        let (quota, cache) = self.quota_and_cache_usage()?;
-        let indexed_db = self.indexed_db_usage()?;
-        Ok(quota.saturating_sub(cache.saturating_add(indexed_db)))
+        let owner = self.clone();
+        self.store.runtime.wait(async move {
+            let (quota, cache) = owner.quota_and_cache_usage().await?;
+            let indexed_db = owner.indexed_db_usage().await?;
+            Ok(quota.saturating_sub(cache.saturating_add(indexed_db)))
+        })?
     }
 
-    pub fn usage_snapshot(&self) -> Result<StorageBucketUsageSnapshot> {
-        let (quota, cache_storage) = self.quota_and_cache_usage()?;
-        let indexed_db = self.indexed_db_usage()?;
-        let opfs = self
-            .storage_service
-            .opfs_usage(&self.locator)
-            .map_err(|error| anyhow!(error))?;
+    async fn usage_snapshot(self) -> Result<StorageBucketUsageSnapshot> {
+        let (quota, cache_storage) = self.quota_and_cache_usage().await?;
+        let indexed_db = self.indexed_db_usage().await?;
+        let opfs = self.storage_service.opfs_usage_async(&self.locator).await?;
         Ok(StorageBucketUsageSnapshot {
             quota,
             indexed_db,
@@ -455,39 +503,46 @@ impl StorageBucketQuotaOwner {
         })
     }
 
-    fn bucket_quota(&self) -> Result<(u64, Option<StorageBucketId>)> {
+    async fn bucket_quota(&self) -> Result<(u64, Option<StorageBucketId>)> {
         let locator = self.locator.clone();
         self.store
+            .database
             .execute(move |registry| registry.quota_for_locator(&locator))
+            .await
     }
 
-    fn quota_and_cache_usage(&self) -> Result<(u64, u64)> {
-        let (quota, id) = self.bucket_quota()?;
+    async fn quota_and_cache_usage(&self) -> Result<(u64, u64)> {
+        let (quota, id) = self.bucket_quota().await?;
         let usage = match id {
             None => 0,
-            Some(id) => self
-                .store
-                .cache
-                .execute_blocking(Some(0), move |registry| registry.database.cache_usage(id))?,
+            Some(id) => {
+                self.store
+                    .cache
+                    .execute_or(Some(0), move |registry| registry.database.cache_usage(id))
+                    .await?
+            }
         };
         Ok((quota, usage))
     }
 
-    fn indexed_db_usage(&self) -> Result<u64> {
-        let Some(indexed_db_manager) = &self.store.indexed_db_manager else {
-            return Ok(0);
-        };
-        let indexed_db_storage_key = match &self.locator {
+    fn indexed_db_key(&self) -> String {
+        match &self.locator {
             StorageBucketLocator::Default { storage_key } => storage_key.clone(),
             StorageBucketLocator::Named {
                 storage_key,
                 bucket_id,
             } => storage_bucket_indexed_db_storage_key(storage_key, *bucket_id),
+        }
+    }
+
+    async fn indexed_db_usage(&self) -> Result<u64> {
+        let Some(manager) = &self.store.indexed_db_manager else {
+            return Ok(0);
         };
-        indexed_db_manager
-            .lock()
-            .origin_usage_bytes(&indexed_db_storage_key)
-            .map_err(|error| anyhow!(error))
+        let sql = manager.lock().sqlite_service();
+        Ok(sql
+            .owner_usage_bytes_async(self.indexed_db_key().as_bytes())
+            .await?)
     }
 }
 
@@ -530,6 +585,7 @@ fn test_bucket_store(
         StorageBucketRegistry::in_memory_for_test(service.clone()),
     );
     Arc::new(StorageBucketRegistryHandle {
+        runtime: test_runtime(),
         cache: moli_sqlite::Database::from_state(
             test_runtime(),
             cache::CacheRegistry::memory(service.clone()),
@@ -566,9 +622,9 @@ pub fn new_test_sqlite_storage_bucket_store(
         false,
     );
     // Disk fixtures inspect completed startup cleanup immediately. Cross-store
-    // deletion runs on maintenance and may need an initialized registry.
+    // deletion runs asynchronously and may need an initialized registry.
     store.execute(|_| Ok(()))?;
-    store.service.drain_maintenance()?;
+    store.wait_for_cleanup()?;
     Ok(store)
 }
 
@@ -619,7 +675,7 @@ fn bucket_store(
         );
         let weak = weak.clone();
         let database = moli_sqlite::Database::deferred_with(
-            runtime,
+            runtime.clone(),
             path.clone(),
             BucketDatabase::CONNECTION_OPTIONS,
             fresh,
@@ -643,6 +699,7 @@ fn bucket_store(
             },
         );
         StorageBucketRegistryHandle {
+            runtime,
             database,
             cache,
 
@@ -658,19 +715,15 @@ impl StorageBucketRegistryHandle {
     // Cleanup can require quota, OPFS and IndexedDB. Never wait for those
     // services while the SQL initializer owns the connection.
     fn schedule_recovery(self: &Arc<Self>, pending: Vec<StorageBucketIdentity>) -> Result<()> {
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let store = Arc::downgrade(self);
-        self.service.maintenance_queue.dispatch(move || {
-            if let Some(store) = store.upgrade() {
-                for identity in pending {
-                    if let Err(error) = complete_storage_bucket_deletion(&store, &identity) {
-                        tracing::warn!(%error, "could not finish a recovered storage bucket deletion");
-                    }
+        for identity in pending {
+            let store = self.clone();
+            let cleanup = self.service.coordination.track_future(async move {
+                if let Err(error) = store.complete_deletion(identity, None).await {
+                    tracing::warn!(%error, "could not finish a recovered storage bucket deletion");
                 }
-            }
-        }, |_| {})?;
+            });
+            self.spawn(cleanup)?;
+        }
         Ok(())
     }
 }
@@ -717,40 +770,63 @@ pub fn complete_storage_bucket_deletion(
     store: &SharedStorageBucketStore,
     identity: &StorageBucketIdentity,
 ) -> Result<bool> {
-    finish_pending_bucket_deletion(store, &store.service, identity, || {
-        if let Some(manager) = &store.indexed_db_manager {
-            let sql = manager.lock().sqlite_service();
-            sql.request_clear_owner(identity.indexed_db_storage_key().into_bytes())?
-                .execute()?;
-        }
-        Ok(())
-    })
+    let owner = store.clone();
+    let identity = identity.clone();
+    let token = store.service.admit()?;
+    store.runtime.wait(async move {
+        let _token = token;
+        owner.complete_deletion(identity, None).await
+    })?
 }
 
-fn finish_pending_bucket_deletion(
-    store: &SharedStorageBucketStore,
-    service: &StorageService,
-    identity: &StorageBucketIdentity,
-    clear_indexed_db: impl FnOnce() -> Result<()>,
-) -> Result<bool> {
-    let locator = identity.locator();
-    let _quota = service.reserve_quota_commit(&locator);
-    let target = identity.clone();
-    if !store.execute(move |registry| registry.bucket_deletion_is_pending(&target))? {
-        return Ok(false);
+impl StorageBucketRegistryHandle {
+    fn complete_deletion(
+        self: &Arc<Self>,
+        identity: StorageBucketIdentity,
+        prepared: Option<moli_indexeddb::sqlite::service::OwnerClearRequest>,
+    ) -> impl Future<Output = Result<bool>> + Send + use<> {
+        let store = self.clone();
+        let locator = identity.locator();
+        let quota = self.service.reserve_quota_commit_async(locator.clone());
+        async move {
+            let _quota = quota.await?;
+            let target = identity.clone();
+            if !store
+                .database
+                .execute(move |registry| registry.bucket_deletion_is_pending(&target))
+                .await?
+            {
+                return Ok(false);
+            }
+            // Keep the durable tombstone and the same quota reservation until
+            // every backend acknowledges this exact identity.
+            let retired = identity.clone();
+            store
+                .cache
+                .execute_or(Some(()), move |registry| {
+                    registry.remove_retired_cache_storage(&retired)
+                })
+                .await?;
+            let clear = match (prepared, &store.indexed_db_manager) {
+                (Some(clear), _) => Some(clear),
+                (None, Some(manager)) => Some(
+                    manager
+                        .lock()
+                        .sqlite_service()
+                        .request_clear_owner(identity.indexed_db_storage_key().into_bytes())?,
+                ),
+                (None, None) => None,
+            };
+            if let Some(clear) = clear {
+                clear.execute_async().await?;
+            }
+            store.service.clear_opfs_bucket_async(&locator).await?;
+            store
+                .database
+                .execute(move |registry| registry.finish_bucket_deletion(&identity))
+                .await
+        }
     }
-    // Never retire the durable tombstone until every backend confirms
-    // deletion. A retry addresses the same persistent bucket ID.
-    let retired = identity.clone();
-    store.cache.execute_blocking(Some(()), move |registry| {
-        registry.remove_retired_cache_storage(&retired)
-    })?;
-    clear_indexed_db()?;
-    service
-        .clear_opfs_bucket(&locator)
-        .map_err(|error| anyhow!(error))?;
-    let identity = identity.clone();
-    store.execute(move |registry| registry.finish_bucket_deletion(&identity))
 }
 
 // Handle checks use the active identity and metadata only. An expired
@@ -1889,14 +1965,20 @@ mod tests {
         let owner = storage_bucket_quota_owner(&store, &locator)
             .expect("live named bucket should have a quota owner");
         assert_eq!(
-            owner.quota_and_non_cache_usage()?,
+            store.runtime.wait({
+                let owner = owner.clone();
+                async move { owner.quota_and_non_cache_usage().await }
+            })??,
             (
                 DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES,
                 indexed_db_usage.saturating_add(opfs_usage),
             )
         );
         assert_eq!(
-            owner.quota_and_non_indexed_db_usage()?,
+            store.runtime.wait({
+                let owner = owner.clone();
+                async move { owner.quota_and_non_indexed_db_usage().await }
+            })??,
             (
                 DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES,
                 cache_usage.saturating_add(opfs_usage),
@@ -1969,7 +2051,7 @@ mod tests {
         let owner = storage_bucket_quota_owner(&store, &locator)
             .expect("default bucket should always have a quota owner");
         assert_eq!(
-            owner.usage_snapshot()?,
+            store.runtime.wait(owner.clone().usage_snapshot())??,
             StorageBucketUsageSnapshot {
                 quota: DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES,
                 indexed_db: indexed_db_usage,
@@ -1997,7 +2079,7 @@ mod tests {
         let owner = storage_bucket_quota_owner(&store, &locator)
             .expect("default bucket quota does not depend on hidden cache metadata");
         assert_eq!(
-            owner.usage_snapshot()?,
+            store.runtime.wait(owner.clone().usage_snapshot())??,
             StorageBucketUsageSnapshot {
                 quota: DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES,
                 indexed_db: 0,
@@ -2597,16 +2679,9 @@ mod tests {
             );
         }
         // A body already leased to a Response depends only on the cache.
-        // Neither the catalog nor maintenance is available for this read or
-        // the final release.
+        // A paused catalog and an outstanding coordinator do not hold up reads.
         let catalog = store.database.borrow_for_test()?;
-        let (release, gate) = std::sync::mpsc::channel();
-        store.service.maintenance_queue.dispatch(
-            move || {
-                let _ = gate.recv_timeout(std::time::Duration::from_secs(10));
-            },
-            |result| result.unwrap(),
-        )?;
+        let coordination = store.service.admit()?;
         let (send, received) = std::sync::mpsc::channel();
         body.read_all(Box::new(move |bytes| {
             let _ = send.send(bytes);
@@ -2620,7 +2695,7 @@ mod tests {
             Ok(cache.database.cache_body_length(leased_body).is_err())
         })?;
         assert!(gone);
-        release.send(())?;
+        drop(coordination);
         drop(catalog);
         Ok(())
     }

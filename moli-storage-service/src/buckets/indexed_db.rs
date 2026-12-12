@@ -1,8 +1,6 @@
 //! SQL submissions retain the shared bucket reservation through publication.
 //! Quota contention occupies no worker; usage sampling is off V8 and SQL.
 
-use std::sync::mpsc;
-
 use super::*;
 use moli_indexeddb::{
     IndexedDbError,
@@ -17,44 +15,6 @@ mod tests;
 
 type IndexedDbReply = Result<Completion, IndexedDbError>;
 type SharedIndexedDbCompletion<F> = Arc<Mutex<Option<F>>>;
-
-/// One sender is held by each admitted write, including while its Blob
-/// bytes are being prepared. No messages are sent on this channel.
-#[derive(Debug)]
-pub(crate) struct IndexedDbSubmissions {
-    admission: Mutex<Option<mpsc::Sender<()>>>,
-    completion: Mutex<mpsc::Receiver<()>>,
-}
-
-impl Default for IndexedDbSubmissions {
-    fn default() -> Self {
-        let (sender, receiver) = mpsc::channel();
-        Self {
-            admission: Mutex::new(Some(sender)),
-            completion: Mutex::new(receiver),
-        }
-    }
-}
-
-impl IndexedDbSubmissions {
-    fn admit(&self) -> Result<mpsc::Sender<()>, crate::StorageServiceDispatchError> {
-        self.admission
-            .lock()
-            .clone()
-            .ok_or(crate::StorageServiceDispatchError::QueueClosed)
-    }
-
-    pub(crate) fn close_and_wait(&self) {
-        drop(self.admission.lock().take());
-        let disconnected = self.completion.lock().recv();
-        debug_assert!(disconnected.is_err());
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn is_closed_for_test(&self) -> bool {
-        self.admission.lock().is_none()
-    }
-}
 
 fn complete_indexed_db(
     completion: &SharedIndexedDbCompletion<impl FnOnce(IndexedDbReply)>,
@@ -79,7 +39,7 @@ impl StorageBucketQuotaOwner {
             )));
             return Ok(());
         }
-        let submission = self.storage_service.indexed_db_submissions.admit()?;
+        let submission = self.storage_service.admit()?;
         let completion = move |reply| {
             drop(submission);
             completion(reply);
@@ -110,26 +70,20 @@ impl StorageBucketQuotaOwner {
         command: Command,
         completion: SharedIndexedDbCompletion<impl FnOnce(IndexedDbReply) + Send + 'static>,
     ) -> Result<(), crate::StorageServiceDispatchError> {
-        let locator = self.locator.clone();
+        let quota = self
+            .storage_service
+            .reserve_quota_commit_async(self.locator.clone());
         let owner = self.clone();
-        let sampling_client = client.clone();
-        self.storage_service.dispatch_quota_commit(
-            locator,
-            move |quota| {
-                let check = owner.indexed_db_quota_check(&sampling_client);
-                (quota, check)
-            },
-            move |sample| {
-                let (reservation, check) = match sample {
-                    Ok((reservation, check)) => (Some(reservation), check),
-                    Err(error) => (None, Err(IndexedDbError::Io(error.to_string()))),
-                };
-                submit_indexed_db_checked(client, command, reservation, check, completion);
-            },
-        )
+        self.store.spawn(async move {
+            let (reservation, check) = match quota.await {
+                Ok(token) => (Some(token), owner.indexed_db_quota_check(&client).await),
+                Err(error) => (None, Err(IndexedDbError::Io(error.to_string()))),
+            };
+            submit_indexed_db_checked(client, command, reservation, check, completion);
+        })
     }
 
-    fn indexed_db_quota_check(
+    async fn indexed_db_quota_check(
         &self,
         client: &DatabaseClient,
     ) -> Result<QuotaCheck, IndexedDbError> {
@@ -138,13 +92,7 @@ impl StorageBucketQuotaOwner {
                 "IndexedDB database is closed".into(),
             ));
         }
-        let storage_key = match &self.locator {
-            StorageBucketLocator::Default { storage_key } => storage_key.clone(),
-            StorageBucketLocator::Named {
-                storage_key,
-                bucket_id,
-            } => storage_bucket_indexed_db_storage_key(storage_key, *bucket_id),
-        };
+        let storage_key = self.indexed_db_key();
         if client.identity().owner_key != storage_key.as_bytes() {
             return Err(IndexedDbError::InvalidState(
                 "IndexedDB quota owner belongs to another bucket".into(),
@@ -152,9 +100,11 @@ impl StorageBucketQuotaOwner {
         }
         let (quota, other_backends) = self
             .quota_and_non_indexed_db_usage()
+            .await
             .map_err(|error| IndexedDbError::InvalidState(error.to_string()))?;
         let all_databases = self
             .indexed_db_usage()
+            .await
             .map_err(|error| IndexedDbError::InvalidState(error.to_string()))?;
         let own = client
             .committed()

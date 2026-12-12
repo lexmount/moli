@@ -338,8 +338,22 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         T: Send + 'static,
         F: FnOnce(&mut S) -> Result<T, E> + Send + 'static,
     {
+        self.execute_or(None, operation)
+    }
+
+    /// The same eager admission as execute, with an optional result for a
+    /// missing database. Cleanup and sampling must not create an empty store.
+    pub fn execute_or<T, F>(
+        &self,
+        if_absent: Option<T>,
+        operation: F,
+    ) -> impl Future<Output = Result<T, E>> + Send + use<E, S, T, F>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut S) -> Result<T, E> + Send + 'static,
+    {
         let (send, receive) = oneshot::channel();
-        let admitted = self.submit(None, operation, move |result| {
+        let admitted = self.submit(if_absent, operation, move |result| {
             let _ = send.send(result);
         });
         async move {

@@ -198,21 +198,32 @@ impl CacheStorageClient {
         match operation {
             CacheStorageOperation::Commit(write, tail) => {
                 let locator = cache_quota_locator(&write.0.cache.bucket);
-                return self.service.dispatch_quota_commit(
-                    locator,
-                    move |_reservation| client.commit(write, tail),
-                    move |result| finish(result.unwrap_or_else(|error| Err(error.into()))),
-                );
+                let token = self.service.admit()?;
+                let reservation = self.service.reserve_quota_commit_async(locator);
+                return self.store.spawn(async move {
+                    let _token = token;
+                    let result = match reservation.await {
+                        Ok(_quota) => client.commit(write, tail).await,
+                        Err(error) => Err(error.into()),
+                    };
+                    finish(result);
+                });
             }
             CacheStorageOperation::Estimate(locator) => {
-                return self.service.maintenance_queue.dispatch(
-                    move || {
+                let token = self.service.admit()?;
+                return self.store.spawn(async move {
+                    let _token = token;
+                    let result = async {
                         let owner = storage_bucket_quota_owner(&client.store, &locator)
                             .context("CacheStorage bucket no longer exists")?;
-                        owner.usage_snapshot().map(CacheStorageResult::Estimate)
-                    },
-                    move |result| finish(result.unwrap_or_else(|error| Err(error.into()))),
-                );
+                        owner
+                            .usage_snapshot()
+                            .await
+                            .map(CacheStorageResult::Estimate)
+                    }
+                    .await;
+                    finish(result);
+                });
             }
             CacheStorageOperation::BeginWrite(cache, url, request, head) => {
                 let store = Arc::downgrade(&self.store);
@@ -471,44 +482,48 @@ impl CacheStorageClient {
         )))
     }
 
-    fn commit(&self, write: CacheStorageWrite, tail: Vec<u8>) -> Result<CacheStorageResult> {
+    async fn commit(&self, write: CacheStorageWrite, tail: Vec<u8>) -> Result<CacheStorageResult> {
         let state = write.0.as_ref();
         let locator = cache_quota_locator(&state.cache.bucket);
         let owner = storage_bucket_quota_owner(&self.store, &locator)
             .context("StorageBucket quota owner is no longer live")?;
-        let (quota, non_cache_usage) = owner.quota_and_non_cache_usage()?;
-        self.store.cache.execute_blocking(None, move |registry| {
-            let state = write.0.as_ref();
-            registry.check_cache(&state.cache)?;
-            let bucket = state.cache.bucket.bucket_id();
-            let body = state.body.key.body();
-            if !tail.is_empty() {
-                registry
-                    .database
-                    .append_cache_body(body, std::iter::once(tail))?;
-            }
-            let usage_bytes = cache_metadata_size(&state.request_url, &state.request, &state.head)
-                .saturating_add(registry.database.cache_body_length(body)?);
-            let url_without_fragment = cache_request_key_without_fragment(&state.request_url);
-            let outcome = registry.publish_cache_entry_with_quota(
-                bucket,
-                quota,
-                non_cache_usage,
-                StagedCacheEntry {
-                    cache: state.cache.id,
-                    body,
-                    url: &state.request_url,
-                    url_without_fragment,
-                    url_without_search: cache_request_key_without_search_or_fragment(
-                        &state.request_url,
-                    ),
-                    request: &state.request,
-                    response_head: &state.head,
-                    usage_bytes,
-                },
-            )?;
-            Ok(CacheStorageResult::WriteFinished(outcome))
-        })
+        let (quota, non_cache_usage) = owner.quota_and_non_cache_usage().await?;
+        self.store
+            .cache
+            .execute(move |registry| {
+                let state = write.0.as_ref();
+                registry.check_cache(&state.cache)?;
+                let bucket = state.cache.bucket.bucket_id();
+                let body = state.body.key.body();
+                if !tail.is_empty() {
+                    registry
+                        .database
+                        .append_cache_body(body, std::iter::once(tail))?;
+                }
+                let usage_bytes =
+                    cache_metadata_size(&state.request_url, &state.request, &state.head)
+                        .saturating_add(registry.database.cache_body_length(body)?);
+                let url_without_fragment = cache_request_key_without_fragment(&state.request_url);
+                let outcome = registry.publish_cache_entry_with_quota(
+                    bucket,
+                    quota,
+                    non_cache_usage,
+                    StagedCacheEntry {
+                        cache: state.cache.id,
+                        body,
+                        url: &state.request_url,
+                        url_without_fragment,
+                        url_without_search: cache_request_key_without_search_or_fragment(
+                            &state.request_url,
+                        ),
+                        request: &state.request,
+                        response_head: &state.head,
+                        usage_bytes,
+                    },
+                )?;
+                Ok(CacheStorageResult::WriteFinished(outcome))
+            })
+            .await
     }
 
     fn acquire_lease(&self, registry: &mut CacheRegistry, key: CacheLeaseKey) -> Arc<CacheLease> {

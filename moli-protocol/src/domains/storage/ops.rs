@@ -46,10 +46,12 @@ enum StorageWork<P, U> {
     Usage(U),
 }
 
+type UsageQuery = std::pin::Pin<Box<dyn Future<Output = CommandOutputPlan> + Send>>;
+
 pub(crate) struct PendingStorageCommandDispatch {
     command_id: Option<u64>,
     session_id: Option<String>,
-    work: StorageWork<PendingPageCommand, Box<dyn FnOnce() -> CommandOutputPlan + Send>>,
+    work: StorageWork<PendingPageCommand, UsageQuery>,
 }
 
 pub(crate) struct CompletedStorageCommandDispatch {
@@ -90,11 +92,7 @@ impl PendingStorageCommandDispatch {
             session_id: self.session_id,
             work: match self.work {
                 StorageWork::Page(kind, pending) => StorageWork::Page(kind, pending.wait().await),
-                StorageWork::Usage(read) => {
-                    StorageWork::Usage(tokio::task::spawn_blocking(read).await.unwrap_or_else(
-                        |error| CommandOutputPlan::error(-32000, error.to_string()),
-                    ))
-                }
+                StorageWork::Usage(read) => StorageWork::Usage(read.await),
             },
         }
     }
@@ -415,8 +413,8 @@ fn start_get_usage_and_quota(
         PendingStorageCommandDispatch {
             command_id: cmd.id,
             session_id: cmd.session_id.map(str::to_owned),
-            work: StorageWork::Usage(Box::new(move || {
-                let usage = match handles.storage_usage_for_origin(&origin) {
+            work: StorageWork::Usage(Box::pin(async move {
+                let usage = match handles.storage_usage_for_origin(&origin).await {
                     Ok(usage) => usage,
                     Err(message) => return CommandOutputPlan::error(-32000, message),
                 };
