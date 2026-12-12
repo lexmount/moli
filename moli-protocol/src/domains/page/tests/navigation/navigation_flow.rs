@@ -715,9 +715,11 @@ async fn renderer_location_reload_keeps_browser_navigation_headers() {
         take_response_by_id(&mut ctx, 20_111)["result"]["result"]["value"],
         json!("reload requested")
     );
-    let headers = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
-        .await
-        .expect("renderer reload should reach the server")
+    // The evaluation can finish before the scheduler starts the reload.
+    // Drive the navigation first. The server records headers before responding.
+    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+    let headers = request_rx
+        .try_recv()
         .expect("renderer reload request headers");
     let value = |name: &'static str| {
         headers
@@ -745,7 +747,6 @@ async fn renderer_location_reload_keeps_browser_navigation_headers() {
     assert!(value("sec-ch-ua-mobile").is_some());
     assert!(value("sec-ch-ua-platform").is_some());
 
-    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
     let messages = ctx.take_all();
     let request = messages
         .iter()
@@ -866,17 +867,7 @@ async fn renderer_top_level_form_post_preserves_request_through_document_commit(
     let evaluation = take_response_by_id(&mut ctx, 20_202);
     assert_eq!(evaluation["result"]["result"]["value"], json!("submitted"));
 
-    let (content_type, request_body) =
-        tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
-            .await
-            .expect("top-level POST should reach the loopback server")
-            .expect("top-level POST request channel should remain open");
-    assert_eq!(
-        content_type.as_deref(),
-        Some("application/x-www-form-urlencoded")
-    );
-    assert_eq!(request_body, b"a+b=c%2Bd");
-
+    // Keep advancing the test scheduler until this POST's document loads.
     wait_until_message(
         &mut ctx,
         "SID-POST",
@@ -917,6 +908,14 @@ async fn renderer_top_level_form_post_preserves_request_through_document_commit(
     );
     wait_until_renderer_document_load(&mut ctx, Some("SID-POST"), "TID-POST", &post_loader_id)
         .await;
+    let (content_type, request_body) = request_rx
+        .try_recv()
+        .expect("top-level POST should have reached the loopback server");
+    assert_eq!(
+        content_type.as_deref(),
+        Some("application/x-www-form-urlencoded")
+    );
+    assert_eq!(request_body, b"a+b=c%2Bd");
     assert!(
         loaded_page_html_for_test(&mut ctx)
             .await
