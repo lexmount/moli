@@ -3923,6 +3923,73 @@ async fn reduced_transparency_updates_css_media_events_and_clears_on_the_loaded_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn inverted_colors_updates_media_queries_and_styles() {
+    let mut ctx = TestContext::new();
+    load_session_page_for_pending_emulation_test(&mut ctx).await;
+    let initial = evaluate(
+        &mut ctx,
+        r#"
+        const style = document.head.appendChild(document.createElement('style'));
+        style.textContent = `
+            body { color: rgb(1, 2, 3); }
+            @media (inverted-colors) { body { color: rgb(4, 5, 6); } }
+        `;
+        globalThis.inversion = matchMedia('(inverted-colors)');
+        globalThis.normalColors = matchMedia('(inverted-colors: none)');
+        globalThis.invertedColors = matchMedia('(inverted-colors: inverted)');
+        globalThis.sampleInversion = () => [
+            inversion.matches, normalColors.matches, invertedColors.matches,
+            getComputedStyle(document.body).color
+        ];
+        sampleInversion()
+    "#,
+    )
+    .await;
+    assert_eq!(initial, json!([false, true, false, "rgb(1, 2, 3)"]));
+
+    for (value, inverted) in [
+        (Some("inverted"), true),
+        (Some("none"), false),
+        (Some("inverted"), true),
+        (None, false),
+    ] {
+        evaluate(
+            &mut ctx,
+            r#"
+            globalThis.inversionChange = new Promise(resolve => {
+                inversion.addEventListener('change', event => resolve([
+                    ...sampleInversion(), event.matches
+                ]), {once: true});
+            });
+            undefined
+        "#,
+        )
+        .await;
+        let features: Vec<_> = value
+            .into_iter()
+            .map(|value| json!({"name": "inverted-colors", "value": value}))
+            .collect();
+        expect_session_command_result(
+            &mut ctx,
+            88002,
+            "SID-1",
+            "Emulation.setEmulatedMedia",
+            json!({"features": features}),
+        )
+        .await;
+        let color = if inverted {
+            "rgb(4, 5, 6)"
+        } else {
+            "rgb(1, 2, 3)"
+        };
+        assert_eq!(
+            evaluate(&mut ctx, "inversionChange").await,
+            json!([inverted, !inverted, inverted, color, inverted])
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn generated_surface_refresh_does_not_freeze_match_media_override() {
     let mut ctx = TestContext::new();
     let mut bc = BrowserContext::new("BID-1".into());

@@ -1813,7 +1813,6 @@ css/cssom/getComputedStyle-insets-sticky.html
 css/cssom/idlharness.html
 css/cssom/serialize-values.html
 css/mediaqueries/display-mode.html
-css/mediaqueries/inverted-colors.html
 css/selectors/focus-visible-020.html
 css/selectors/is-where-error-recovery.html
 css/selectors/media/sound-state.html

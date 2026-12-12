@@ -12,6 +12,7 @@ enum EmulatedMediaFeatureName {
     PrefersReducedMotion,
     PrefersReducedTransparency,
     ForcedColors,
+    InvertedColors,
     PrefersContrast,
 }
 
@@ -26,6 +27,7 @@ impl EmulatedMediaFeatureName {
             Self::PrefersReducedMotion => overrides.reduced_motion = value,
             Self::PrefersReducedTransparency => overrides.reduced_transparency = value,
             Self::ForcedColors => overrides.forced_colors = value,
+            Self::InvertedColors => overrides.inverted_colors = value,
             Self::PrefersContrast => overrides.contrast = value,
         }
     }
@@ -126,6 +128,7 @@ mod tests {
                 EmulatedMediaFeatureName::PrefersReducedTransparency,
             ),
             ("forced-colors", EmulatedMediaFeatureName::ForcedColors),
+            ("inverted-colors", EmulatedMediaFeatureName::InvertedColors),
             (
                 "prefers-contrast",
                 EmulatedMediaFeatureName::PrefersContrast,
@@ -148,6 +151,8 @@ mod tests {
             .apply_to_overrides(&mut overrides, Some("reduce".to_owned()));
         EmulatedMediaFeatureName::ForcedColors
             .apply_to_overrides(&mut overrides, Some("active".to_owned()));
+        EmulatedMediaFeatureName::InvertedColors
+            .apply_to_overrides(&mut overrides, Some("inverted".to_owned()));
         EmulatedMediaFeatureName::PrefersContrast
             .apply_to_overrides(&mut overrides, Some("more".to_owned()));
 
@@ -155,6 +160,7 @@ mod tests {
         assert_eq!(overrides.reduced_motion.as_deref(), Some("reduce"));
         assert_eq!(overrides.reduced_transparency.as_deref(), Some("reduce"));
         assert_eq!(overrides.forced_colors.as_deref(), Some("active"));
+        assert_eq!(overrides.inverted_colors.as_deref(), Some("inverted"));
         assert_eq!(overrides.contrast.as_deref(), Some("more"));
     }
 }
