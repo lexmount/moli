@@ -1875,6 +1875,102 @@ async fn available_image_reuse_does_not_start_another_fetch_or_timing_entry() {
     }
 }
 
+/// Regression: a frame asking for a URL its parent had already loaded reused
+/// the parent's decoded image with no request (even for `no-store`). Each
+/// Document has its own list of available images, so the frame's image must
+/// reach the network (or the HTTP cache) itself.
+#[tokio::test]
+async fn available_image_in_another_document_still_starts_its_own_fetch() {
+    for policy in [
+        moli_page_types::LayoutPolicy::Mock,
+        moli_page_types::LayoutPolicy::Lazy,
+    ] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-reuse-documents.test/page.html",
+            &loader,
+        );
+        vm.set_layout_policy(policy);
+        vm.set_fetch_subresource_interception(
+            crate::types::SubresourceInterceptionClasses::for_resource_type(
+                crate::types::SubresourceResourceType::Image,
+            ),
+        );
+        vm.eval(
+            r#"
+            document.body.innerHTML = '<iframe id="reuse-documents-frame"></iframe>';
+            globalThis.__reuseDocumentsFrame =
+              document.getElementById('reuse-documents-frame').contentWindow;
+            globalThis.__reuseDocumentsLoads = [];
+            globalThis.__reuseDocumentsLoad = (doc, label) => {
+              const image = doc.createElement('img');
+              image.onload = () => __reuseDocumentsLoads.push(label);
+              image.onerror = () => __reuseDocumentsLoads.push(label + '-error');
+              image.src = 'https://image-reuse-documents.test/shared.gif';
+              (doc.body || doc.documentElement).appendChild(image);
+            };
+            "#,
+        )
+        .unwrap();
+        for _ in 0..32 {
+            if !vm
+                .run_one_oldest_ready_page_task_executor_turn(&loader)
+                .await
+                .unwrap()
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            vm.eval("typeof __reuseDocumentsFrame.document.createElement")
+                .unwrap(),
+            "function",
+            "{policy:?}: child Document"
+        );
+
+        vm.eval("__reuseDocumentsLoad(document, 'parent')").unwrap();
+        let parent = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(parent.len(), 1, "{policy:?}: parent fetch");
+        vm.fulfill_pending_subresource_fetch(
+            parent[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "parent image load").await;
+        assert_eq!(
+            vm.eval("__reuseDocumentsLoads.join('|')").unwrap(),
+            "parent",
+            "{policy:?}"
+        );
+
+        vm.eval("__reuseDocumentsLoad(__reuseDocumentsFrame.document, 'frame')")
+            .unwrap();
+        let frame = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(
+            frame.len(),
+            1,
+            "{policy:?}: the frame's Document must request the URL itself"
+        );
+        assert_eq!(frame[0].url.path(), "/shared.gif", "{policy:?}");
+        vm.fulfill_pending_subresource_fetch(
+            frame[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "frame image load").await;
+        assert_eq!(
+            vm.eval("__reuseDocumentsLoads.join('|')").unwrap(),
+            "parent|frame",
+            "{policy:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn decoded_scanned_image_publishes_its_original_resource_timing_before_load() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
