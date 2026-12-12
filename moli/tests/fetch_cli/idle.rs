@@ -279,6 +279,66 @@ fn idle_waits_for_fetch_and_xhr_callbacks_and_their_timers() -> Result<()> {
 }
 
 #[test]
+fn animation_frame_checkpoint_deactivates_indexed_db_before_the_next_callback() -> Result<()> {
+    let server = Server::new(
+        r#"
+        const opening = indexedDB.open('frame-checkpoint', 1);
+        opening.onupgradeneeded = () => opening.result.createObjectStore('kv');
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const target = new EventTarget();
+          const log = [];
+          let store;
+          function put(label) {
+            try {
+              store.put(label, label);
+              log.push(label);
+            } catch (e) {
+              log.push(label + ':' + e.name);
+            }
+          }
+          target.addEventListener('nested', () => put('nested'));
+          // Check the boundary between consecutive invocations independently
+          // of which registration supplies the first callback.
+          function frame() {
+            if (store) {
+              put('next');
+              document.querySelector('main').textContent = log.join('|');
+              db.close();
+              return;
+            }
+            store = db.transaction('kv', 'readwrite').objectStore('kv');
+            target.dispatchEvent(new Event('nested'));
+            put('sync');
+            queueMicrotask(() => {
+              target.dispatchEvent(new Event('nested'));
+              Promise.resolve().then(() => put('job'));
+            });
+          }
+          requestAnimationFrame(frame);
+          requestAnimationFrame(frame);
+        };
+    "#,
+    )?;
+    for policy in [None, Some("--layout"), Some("--realtime")] {
+        let mut args = vec!["--dump", "html"];
+        args.extend(policy);
+        let output = run(&server.url, TIMEOUT_MS, &args)?;
+        assert!(
+            output.status.success(),
+            "{policy:?}: {}",
+            clean_output(&output.stderr)
+        );
+        let html = clean_output(&output.stdout);
+        assert!(
+            html.contains("<main>nested|sync|nested|job|next:TransactionInactiveError</main>"),
+            "{policy:?}: {html}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn idle_waits_for_indexed_db_requests_transactions_and_their_followups() -> Result<()> {
     let server = Server::new(
         r#"

@@ -887,8 +887,10 @@ pub(crate) use inspector::{
 };
 use isolated_worlds::*;
 pub(crate) use runtime_bindings::PromiseRejectDispatchSlot;
-pub(crate) use runtime_bindings::perform_window_microtask_checkpoint;
 use runtime_bindings::*;
+pub(crate) use runtime_bindings::{
+    finish_scoped_window_callback, perform_window_microtask_checkpoint,
+};
 pub(crate) use runtime_work::*;
 use std::ops::{Deref, DerefMut};
 pub(crate) use window_realm_runtime::{WindowRealmRuntime, WindowRealmRuntimeState};
