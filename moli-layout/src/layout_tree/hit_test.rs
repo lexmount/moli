@@ -89,32 +89,44 @@ struct TextFragmentCaret {
 }
 
 impl TextFragmentCaret {
-    fn in_text_control(self, value: &str) -> LayoutTextControlCaret {
+    fn normalized(self, text: &str) -> Option<LayoutTextControlCaret> {
         let mut caret = LayoutTextControlCaret {
             offset: self.offset,
             source_start: self.source_start,
         };
-        if value.is_ascii() {
-            return caret;
+        if self.offset == 0 || (text.is_ascii() && !text.contains("\r\n")) {
+            return (self.offset <= text.len()).then_some(caret);
         }
         // Several source fragments can share a shaped grapheme rectangle.
         // Snap interior offsets to the edge on the fragment's hit side.
         let mut start = 0;
-        for grapheme in value.graphemes(true) {
+        for grapheme in text.graphemes(true) {
             let end = start + grapheme.encode_utf16().count();
             if start < caret.source_start && caret.source_start < end {
                 caret.source_start = start;
             }
-            if start < caret.offset && caret.offset < end {
-                caret.offset = if self.at_source_start { start } else { end };
-            }
-            if caret.offset <= end && caret.source_start <= end {
-                break;
+            if self.offset <= end {
+                if start < self.offset && self.offset < end {
+                    caret.offset = if self.at_source_start { start } else { end };
+                }
+                return Some(caret);
             }
             start = end;
         }
-        caret
+        None
     }
+}
+
+/// Resolve a DOM UTF-16 offset to a mouse insertion boundary. A text edit can
+/// put a previously valid offset inside a surrogate pair or a larger grapheme.
+pub fn text_caret_offset(text: &str, utf16_offset: usize) -> Option<usize> {
+    TextFragmentCaret {
+        offset: utf16_offset,
+        source_start: utf16_offset,
+        at_source_start: false,
+    }
+    .normalized(text)
+    .map(|caret| caret.offset)
 }
 
 impl<N> FrozenLayoutTree<N>
@@ -450,7 +462,24 @@ where
                 },
                 |(caret, _)| caret,
             );
-        Some(caret.in_text_control(value))
+        caret.normalized(value)
+    }
+
+    /// Revalidate a grapheme boundary after selectstart. Scrolling can clip
+    /// a rendered fragment without invalidating its DOM insertion positions.
+    pub fn is_caret_candidate(&self, source: N, utf16_offset: usize) -> bool {
+        self.boxes.iter().any(|layout_box| {
+            layout_box.visible
+                && layout_box.hit_source == Some(source)
+                && layout_box.fragments.iter().any(|id| {
+                    matches!(
+                        self.fragment(*id).map(|fragment| &fragment.kind),
+                        Some(LayoutFragmentKind::Text { source_utf16_range, .. })
+                            if utf16_offset == source_utf16_range.start
+                                || utf16_offset == source_utf16_range.end
+                    )
+                })
+        })
     }
 
     /// Streams candidates directly from canonical geometry, without retaining
@@ -765,6 +794,27 @@ impl<'a, N: Copy + Debug + Eq + Hash> PointClipQuery<'a, N> {
 mod tests {
     use super::*;
     use crate::{FrozenCoordinateSpace, LayoutClipKind, LayoutSize, LayoutViewport};
+
+    #[test]
+    fn text_caret_offsets_advance_to_the_next_grapheme_boundary() {
+        let text = "a😀e\u{301}z";
+        let offsets = (0..=7)
+            .map(|offset| text_caret_offset(text, offset))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            offsets,
+            [
+                Some(0),
+                Some(1),
+                Some(3),
+                Some(3),
+                Some(5),
+                Some(5),
+                Some(6),
+                None
+            ]
+        );
+    }
 
     #[test]
     fn shared_clip_results_are_scoped_to_one_point() {

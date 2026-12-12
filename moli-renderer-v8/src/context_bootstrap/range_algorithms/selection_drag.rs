@@ -1,28 +1,15 @@
 use super::*;
 
-pub(crate) struct NativeSelectionDragSnapshot {
-    pub(crate) document: DomHandle,
-    pub(crate) start: DomHandle,
-    pub(crate) start_offset: u32,
-    pub(crate) end: DomHandle,
-    pub(crate) end_offset: u32,
-    pub(crate) text: String,
-}
-
-/// Resolve browser-initiated selection drags through the same native Range
-/// geometry and visible-text serializer used by the Selection Web API.
-pub(crate) fn document_selection_drag_snapshot_at_point(
+/// Clicks and drags use the same selected fragments, including for a
+/// backwards selection. Only a drag needs to serialize the selected text.
+pub(in crate::context_bootstrap) fn selection_boundaries_at_point(
     scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut crate::native_bridge::PageScriptHost,
-    handle: DomHandle,
+    runtime: &PageScriptHost,
+    selection: native_bridge::DocumentSelectionSnapshot,
     x: f64,
     y: f64,
-) -> Option<NativeSelectionDragSnapshot> {
-    let runtime = unsafe { &*runtime_ptr };
-    let host = runtime.dom_host();
-    let document = host.owner_document_handle(handle)?;
-    let selection = runtime.document_selection_snapshot(document)?;
-    let (start, end) = selection.ordered_in_dom(host)?;
+) -> Option<RangeBoundaryHandles> {
+    let (start, end) = selection.ordered_in_dom(runtime.dom_host())?;
     if start == end {
         return None;
     }
@@ -47,8 +34,32 @@ pub(crate) fn document_selection_drag_snapshot_at_point(
     }) {
         return None;
     }
+    Some(boundaries)
+}
+
+pub(crate) struct NativeSelectionDragSnapshot {
+    pub(crate) document: DomHandle,
+    pub(crate) start: DomHandle,
+    pub(crate) start_offset: u32,
+    pub(crate) end: DomHandle,
+    pub(crate) end_offset: u32,
+    pub(crate) text: String,
+}
+
+pub(crate) fn document_selection_drag_snapshot_at_point(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut crate::native_bridge::PageScriptHost,
+    handle: DomHandle,
+    x: f64,
+    y: f64,
+) -> Option<NativeSelectionDragSnapshot> {
+    let runtime = unsafe { &*runtime_ptr };
+    let document = runtime.dom_host().owner_document_handle(handle)?;
+    let selection = runtime.document_selection_snapshot(document)?;
+    let boundaries = selection_boundaries_at_point(scope, runtime, selection, x, y)?;
     let text = text::range_selection_string_contents_for_boundaries(scope, boundaries)
         .filter(|text| !text.is_empty())?;
+    let RangeBoundaryHandles { start, end } = boundaries;
     Some(NativeSelectionDragSnapshot {
         document,
         start: start.container,

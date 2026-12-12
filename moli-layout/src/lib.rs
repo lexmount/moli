@@ -69,7 +69,7 @@ pub use layout_tree::{
     LayoutScrollIntoViewGeometry, LayoutScrollbarControls, LayoutSize, LayoutSourceView,
     LayoutTextControlCaret, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize,
     LayoutViewport, MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS,
-    MAX_RETAINED_LAYOUT_TREE_BYTES, ScrollProjectionRefresh,
+    MAX_RETAINED_LAYOUT_TREE_BYTES, ScrollProjectionRefresh, text_caret_offset,
 };
 pub use list::{ListCounter, list_marker_text};
 pub use normalize::{NormalizedBoxNode, NormalizedBoxTree, NormalizedFormattingContext};

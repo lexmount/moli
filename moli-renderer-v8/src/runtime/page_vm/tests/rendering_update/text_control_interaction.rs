@@ -161,6 +161,66 @@ fn text_control_pointer_places_caret_and_extends_a_selection() {
 }
 
 #[test]
+fn text_control_release_uses_live_layout_and_preserves_a_script_selection() {
+    run_page_vm_large_stack_async_test("text-control-release", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = editor_page(&loader);
+        let point = character_point(&mut page, "field", 6);
+        page.vm_mut()
+            .eval("field.focus(); field.select(); field.onmouseup = () => field.style.fontSize = '32px'")
+            .unwrap();
+        mouse(&mut page, "mousedown", point, 1, 0);
+        assert_eq!(selection(&mut page, "field"), "0:16:none");
+        mouse(&mut page, "mouseup", point, 1, 0);
+        let released = selection(&mut page, "field");
+        page.vm_mut()
+            .eval("field.onmouseup = null; field.setSelectionRange(0,0)")
+            .unwrap();
+        click(&mut page, point, 1, 0);
+        let fresh = selection(&mut page, "field");
+        assert_ne!(fresh, "6:6:none");
+        assert_eq!(released, fresh);
+
+        page.vm_mut()
+            .eval("field.select(); field.onmouseup = () => field.setSelectionRange(1,3)")
+            .unwrap();
+        click(&mut page, point, 1, 0);
+        assert_eq!(selection(&mut page, "field"), "1:3:none");
+    });
+}
+
+#[test]
+fn text_control_nested_in_an_editing_host_owns_the_mouse_gesture() {
+    run_page_vm_large_stack_async_test("text-control-inside-editor", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = editor_page(&loader);
+        page.vm_mut()
+            .eval(
+                r#"
+            const editor = document.createElement('div');
+            editor.contentEditable = 'true';
+            editor.textContent = 'outer';
+            document.body.append(editor);
+            editor.append(field);
+            editor.focus();
+            getSelection().collapse(editor.firstChild, 0);
+        "#,
+            )
+            .unwrap();
+        let point = character_point(&mut page, "field", 3);
+        click(&mut page, point, 1, 0);
+        assert_eq!(selection(&mut page, "field"), "3:3:none");
+        assert!(page.vm_mut().insert_text_into_active_control("!").unwrap());
+        assert_eq!(
+            page.vm_mut()
+                .eval("field.value + ':' + editor.textContent")
+                .unwrap(),
+            "alp!ha beta gamma:outer"
+        );
+    });
+}
+
+#[test]
 fn text_control_pointer_uses_editor_lines_and_password_value_offsets() {
     run_page_vm_large_stack_async_test("text-control-pointer-geometry", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

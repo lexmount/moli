@@ -22,7 +22,13 @@ pub(in crate::script_vm) struct TextControlMouseSelection {
     document: InputDocument,
     anchor: (u32, u32),
     granularity: SelectionGranularity,
-    pending_collapse: Option<LayoutPoint>,
+    pending_collapse: Option<PendingControlCollapse>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingControlCollapse {
+    point: LayoutPoint,
+    selection: (u32, u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,7 +121,10 @@ impl TextControlMouseSelection {
             && !extend
             && start < end
             && (start..=end).contains(&offset))
-        .then(|| position.layout_point());
+        .then(|| PendingControlCollapse {
+            point: position.layout_point(),
+            selection: (start, end),
+        });
         if pending_collapse.is_none() {
             let focus = if granularity == SelectionGranularity::Character {
                 offset
@@ -165,17 +174,28 @@ impl TextControlMouseSelection {
         scope: &mut v8::PinScope<'_, '_>,
         host: *mut PageScriptHost,
         position: InputPosition,
-    ) {
-        let Some(press_point) = self.pending_collapse else {
-            return;
+    ) -> Result<(), LayoutError> {
+        let Some(press) = self.pending_collapse else {
+            return Ok(());
         };
+        let runtime = unsafe { &*host };
         let point = position.layout_point();
-        if point.x.floor() == press_point.x.floor()
-            && point.y.floor() == press_point.y.floor()
-            && self.is_active(unsafe { &*host })
+        if point.x.floor() != press.point.x.floor()
+            || point.y.floor() != press.point.y.floor()
+            || !self.is_active(runtime)
         {
-            set_mouse_selection(scope, host, self.control, self.anchor.0, self.anchor.0);
+            return Ok(());
         }
+        // As in contenteditable, mouseup may move the selection or reflow
+        // the text under the pointer. The press anchor is only for dragging.
+        let (start, end, _) = current_selection_state(runtime, self.control);
+        if (start, end) == press.selection
+            && let Some((_, caret)) = caret_hit(runtime, self.control, self.document, position)?
+        {
+            let offset = caret.offset as u32;
+            set_mouse_selection(scope, host, self.control, offset, offset);
+        }
+        Ok(())
     }
 
     fn is_active(self, host: &PageScriptHost) -> bool {
