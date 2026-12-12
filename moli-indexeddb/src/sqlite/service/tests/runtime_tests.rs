@@ -118,8 +118,10 @@ fn a_failed_blocking_task_rejects_queued_work_without_replay_and_other_databases
     drop(sender);
     drop(held);
     assert!(matches!(
-        running_completion.recv_timeout(Duration::from_secs(10)),
-        Err(mpsc::RecvTimeoutError::Disconnected)
+        running_completion
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap(),
+        Err(IndexedDbError::Io(_))
     ));
     for _ in 0..3 {
         assert!(matches!(
@@ -142,6 +144,75 @@ fn a_failed_blocking_task_rejects_queued_work_without_replay_and_other_databases
         assert_eq!(value, 7);
     });
     assert!(service.shutdown().is_err());
+}
+
+#[test]
+fn lost_executor_slot_settles_admitted_commands_and_retires_the_generation() {
+    let mut service = Service::in_memory_for_test(config()).unwrap();
+    let client = open(&service, "lost-slot", Location::Memory);
+    initialize(&client);
+    let connection = client.open_connection_for_test(Arc::new(|| {})).unwrap();
+    let held = hold_database(&client);
+    client.owner.lose_executor_slot();
+    let (send, results) = mpsc::channel();
+    for _ in 0..3 {
+        let reply = send.clone();
+        client
+            .owner
+            .submit::<()>(
+                |_| panic!("lost generation must not execute queued commands"),
+                move |result| reply.send(result).unwrap(),
+            )
+            .unwrap();
+    }
+    drop(send);
+    drop(held);
+    for _ in 0..3 {
+        assert!(matches!(
+            results.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Err(IndexedDbError::Io(_))
+        ));
+    }
+    assert!(client.is_retired());
+    assert!(connection.is_forced_closed());
+    assert!(service.shutdown().is_err());
+}
+
+#[test]
+fn repeated_stop_waits_for_the_same_accepted_work() {
+    let mut service = Service::in_memory_for_test(config()).unwrap();
+    let client = open(&service, "shared-close", Location::Memory);
+    initialize(&client);
+    let held = hold_database(&client);
+    let (send, receive) = mpsc::channel();
+    client
+        .owner
+        .submit(
+            |_| Ok(42),
+            move |result| {
+                let _ = send.send(result);
+            },
+        )
+        .unwrap();
+
+    let first = client.owner.stop();
+    let second = client.owner.stop();
+    assert!(first.result().is_none());
+    assert!(second.result().is_none());
+    assert!(client.owner.submit(|_| Ok(()), |_| {}).is_err());
+
+    drop(held);
+    service.shutdown().unwrap();
+    assert_eq!(
+        receive
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap(),
+        42
+    );
+    for receipt in [first, second] {
+        assert!(matches!(receipt.result(), Some(Ok(()))));
+    }
 }
 
 #[test]

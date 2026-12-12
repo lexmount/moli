@@ -17,7 +17,7 @@ fn committed_blob(client: &DatabaseClient) -> BlobData {
 fn wait_for_stop(client: &DatabaseClient) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !client.owner.is_stopping() {
-        assert!(Instant::now() < deadline, "owner mailbox was not sealed");
+        assert!(Instant::now() < deadline, "database queue was not sealed");
         std::thread::yield_now();
     }
 }

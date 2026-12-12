@@ -253,6 +253,11 @@ impl Entry {
         if let Err(error) = &result {
             *self.state.failure.lock() = Some(error.clone());
         }
+        self.retire_connections(id);
+        result
+    }
+
+    fn retire_connections(&mut self, id: DatabaseId) {
         // Rollback/close precede both admission release and closure publication.
         let mut connections = {
             let _gate = self.state.admission_gate.lock();
@@ -268,7 +273,6 @@ impl Entry {
         for (handle, connection) in connections {
             connection.retire(&self.state.notifications, handle);
         }
-        result
     }
 }
 
@@ -468,7 +472,7 @@ impl ServiceClient {
                     }
                 ),
             },
-        )?;
+        );
         let client = DatabaseClient {
             id,
             identity,
@@ -519,18 +523,9 @@ impl Service {
         let drained = runtime
             .wait(async move {
                 let mut failure = None;
-                for mut receipt in receipts {
-                    let result = receipt
-                        .wait_for(|result| result.is_some())
-                        .await
-                        .map_err(|_| {
-                            IndexedDbError::Io(
-                                "SQLite owner stopped before its close receipt".into(),
-                            )
-                        })
-                        .and_then(|result| result.as_ref().expect("completed owner").clone());
-                    if let Err(error) = result {
-                        failure.get_or_insert(error);
+                for receipt in receipts {
+                    if let Err(error) = receipt.wait().await {
+                        failure.get_or_insert_with(|| IndexedDbError::Io(error.to_string()));
                     }
                 }
                 failure.map_or(Ok(()), Err)

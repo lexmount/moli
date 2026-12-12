@@ -439,7 +439,7 @@ fn retire(
     }
     let pending = status.clone();
     let failed = status.clone();
-    // Retirement and registration share the database mailbox with SQL work.
+    // Retirement and registration share the database FIFO with SQL work.
     let submitted = client.owner.submit(
         move |owner| {
             owner.retire_connection(
