@@ -718,7 +718,7 @@ fn append_svg_style_presentation_declarations(
         };
         // An invalid image dimension must fall back to auto so the other
         // dimension can use the image's intrinsic aspect ratio. Zero is valid.
-        let mut mode = ParsingMode::ALLOW_UNITLESS_LENGTH;
+        let mut mode = ParsingMode::ALLOW_UNITLESS_LENGTH | ParsingMode::SVG_PRESENTATION_ATTRIBUTE;
         if !matches!(property_name, "width" | "height") || element.local_name() != "image" {
             mode |= ParsingMode::ALLOW_ALL_NUMERIC_VALUES;
         }

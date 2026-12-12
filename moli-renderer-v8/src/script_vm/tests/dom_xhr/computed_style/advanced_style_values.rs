@@ -1160,6 +1160,7 @@ fn svg_generic_presentation_attributes_apply_to_every_svg_element() {
     ['font-size-adjust', '0.5'],
     ['text-overflow', 'ellipsis'],
     ['white-space', 'pre'],
+    ['filter', 'url(#effect)'],
   ];
   const values = [];
 
@@ -1184,10 +1185,9 @@ fn svg_generic_presentation_attributes_apply_to_every_svg_element() {
         )
         .expect("generic SVG presentation attributes should evaluate");
 
-    assert_eq!(
-        result,
-        "none|clip|normal|0.5|ellipsis|pre|none|clip|normal|none|clip|normal|0.5|ellipsis|pre|none|clip|normal|none|clip|normal|0.5|ellipsis|pre|none|clip|normal"
-    );
+    let expected =
+        r##"none|clip|normal|none|0.5|ellipsis|pre|url("#effect")|none|clip|normal|none"##;
+    assert_eq!(result, [expected; 3].join("|"));
 }
 
 #[test]
