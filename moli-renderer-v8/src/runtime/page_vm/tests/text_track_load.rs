@@ -453,3 +453,86 @@ globalThis.__failedTypedTrack = track;
     .await
     .expect("text-track fetch-failure source test should run");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn text_track_source_change_delivers_abort_before_replacement_load() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let document_url = Url::parse("https://example.com/text-track-source-change").unwrap();
+        let (mut page_vm, _resource_source, _wake_rx) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+
+        page_vm.vm_mut().eval(
+            r#"
+const video = document.body.appendChild(document.createElement("video"));
+const track = video.appendChild(document.createElement("track"));
+const source = text => "data:text/vtt," + encodeURIComponent(
+  "WEBVTT\n\n00:00.000 --> 00:01.000\n" + text
+);
+const events = [];
+track.addEventListener("error", () => events.push(`error:${track.readyState}`));
+track.addEventListener("load", () => {
+  events.push(`load:${track.readyState}:${track.track.cues[0].text}`);
+});
+track.src = source("initial");
+track.track.mode = "hidden";
+"queued"
+"#,
+        )?;
+        let networking = PageSelectedTaskTestSelector::TextTrackNetworking;
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(networking, &loader)
+                .await?
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                r#"track.src = source("discarded"); track.src = source("latest");
+                   `${track.readyState}:${track.track.cues.length}:${events.length}`"#
+            )?,
+            "1:0:0"
+        );
+
+        // The first request had already queued a success task. Running it
+        // must leave the DOM manipulation task for the abort intact.
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(networking, &loader)
+                .await?
+        );
+        assert_eq!(page_vm.vm_mut().eval("events.join('|')")?, "");
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::DomManipulation(
+                        PageDomManipulationTestFamily::TextTrackLoad,
+                    ),
+                    &loader,
+                )
+                .await?
+        );
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .eval("`${track.readyState}:${events.join('|')}`")?,
+            "3:error:3"
+        );
+
+        for _ in 0..2 {
+            assert!(
+                page_vm
+                    .run_exact_selected_page_task_for_test(networking, &loader)
+                    .await?
+            );
+        }
+        assert_eq!(
+            page_vm.vm_mut().eval("events.join('|')")?,
+            "error:3|load:2:latest"
+        );
+        assert!(!page_vm.has_ready_page_networking_task());
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("text-track source change test should run");
+}

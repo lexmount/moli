@@ -752,6 +752,10 @@ impl PendingTextTrackLoadSequence {
         &self.source
     }
 
+    pub(crate) fn has_failure_terminal(&self) -> bool {
+        self.network_state == PendingTextTrackLoadNetworkState::FetchFailed
+    }
+
     pub(crate) fn network_request_id(&self) -> Option<u64> {
         match self.network_state {
             PendingTextTrackLoadNetworkState::Pending(internal_id) => Some(internal_id),

@@ -1421,7 +1421,9 @@ fn queue_text_track_load_with_media_gate(
     if let Some(existing) = unsafe { &*runtime_ptr }.pending_text_track_load_sequence(handle)
         && unsafe { &*runtime_ptr }
             .pending_text_track_load_sequence_is_current(handle, existing.id())
-        && existing.source() == src
+        && (existing.source() == src
+            || existing.has_failure_terminal()
+            || ready_state == TRACK_READY_STATE_LOADING)
     {
         if let Some((media_handle, media_sequence)) = media_gate {
             register_media_text_track_gate(
@@ -1432,14 +1434,37 @@ fn queue_text_track_load_with_media_gate(
                 handle,
             );
         }
+        if existing.source() != src
+            && !existing.has_failure_terminal()
+            && let Some(failure) = unsafe { &mut *runtime_ptr }
+                .abort_pending_text_track_load_for_source_change(handle, existing.id())
+        {
+            queue_text_track_terminal_followup(
+                scope,
+                runtime_ptr,
+                handle,
+                failure,
+                Some(PendingTextTrackLoadTerminalFollowup::FetchFailed),
+            );
+        }
         return;
     }
     if ready_state == TRACK_READY_STATE_LOADING {
         reset_track_ready_state(scope, handle);
     }
     let _ = unsafe { &mut *runtime_ptr }.cancel_pending_text_track_load_sequence(handle, false);
+    register_and_queue_text_track_load(scope, runtime_ptr, handle, src, media_gate);
+}
+
+fn register_and_queue_text_track_load(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    src: String,
+    media_gate: Option<(DomHandle, MediaLoadSequenceId)>,
+) {
     let Some(pending) =
-        unsafe { &mut *runtime_ptr }.register_pending_text_track_load_sequence(handle, src.clone())
+        unsafe { &mut *runtime_ptr }.register_pending_text_track_load_sequence(handle, src)
     else {
         return;
     };
@@ -1505,7 +1530,7 @@ fn apply_track_load_start(
         cancel_text_track_sequence_and_settle_media(scope, runtime_ptr, handle);
         return false;
     };
-    if track_ready_state(scope, wrapper) != TRACK_READY_STATE_NONE {
+    if track_ready_state(scope, wrapper) == TRACK_READY_STATE_LOADING {
         cancel_text_track_sequence_and_settle_media(scope, runtime_ptr, handle);
         return false;
     }
@@ -1596,7 +1621,7 @@ fn apply_track_terminal(
         super::queue_media_canplay_after_text_tracks(scope, runtime_ptr, media_followup);
         return false;
     }
-    let Some(terminal) =
+    let Some((source, terminal)) =
         unsafe { &mut *runtime_ptr }.take_pending_text_track_terminal_if_matches(handle, sequence)
     else {
         return false;
@@ -1615,19 +1640,22 @@ fn apply_track_terminal(
         super::queue_media_canplay_after_text_tracks(scope, runtime_ptr, media_followup);
         return false;
     };
+    let source_changed = !track_source_still_matches(unsafe { &*runtime_ptr }, handle, &source);
     clear_track_cues(scope, track);
     let event_type = match (kind, terminal) {
         (
             RendererPageTextTrackLoadTaskKind::NetworkTerminal,
             PendingTextTrackLoadTerminal::Ready(body),
         ) => {
-            for cue in parse_vtt_cues(&body) {
-                if let Some(cue_object) = build_vtt_cue(scope, &cue) {
-                    add_cue_to_track(scope, track, cue_object);
-                    set_text_track_cue_track(scope, cue_object, track.into());
+            if !source_changed {
+                for cue in parse_vtt_cues(&body) {
+                    if let Some(cue_object) = build_vtt_cue(scope, &cue) {
+                        add_cue_to_track(scope, track, cue_object);
+                        set_text_track_cue_track(scope, cue_object, track.into());
+                    }
                 }
+                refresh_text_track_active_cues(scope, track);
             }
-            refresh_text_track_active_cues(scope, track);
             set_track_ready_state(scope, wrapper, TRACK_READY_STATE_LOADED);
             "load"
         }
@@ -1652,9 +1680,36 @@ fn apply_track_terminal(
             return false;
         }
     };
-    let media_followup = unsafe { &mut *runtime_ptr }.settle_pending_media_text_track_gate(handle);
+    let media_followup = if source_changed {
+        None
+    } else {
+        unsafe { &mut *runtime_ptr }.settle_pending_media_text_track_gate(handle)
+    };
     if let Some(event) = construct_simple_event(scope, event_type, false, false, false) {
         let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
+    }
+    if source_changed
+        && unsafe { &*runtime_ptr }
+            .pending_text_track_load_sequence(handle)
+            .is_none()
+    {
+        let runtime = unsafe { &*runtime_ptr };
+        let next_source = element_attribute(runtime, handle, "src").unwrap_or_default();
+        if next_source != source {
+            if private_string(scope, track, TEXT_TRACK_MODE_SLOT).as_deref() == Some("disabled") {
+                reset_track_ready_state(scope, handle);
+            } else {
+                register_and_queue_text_track_load(scope, runtime_ptr, handle, next_source, None);
+            }
+        }
+        if unsafe { &*runtime_ptr }
+            .pending_text_track_load_sequence(handle)
+            .is_none()
+        {
+            let followup =
+                unsafe { &mut *runtime_ptr }.settle_pending_media_text_track_gate(handle);
+            super::queue_media_canplay_after_text_tracks(scope, runtime_ptr, followup);
+        }
     }
     super::queue_media_canplay_after_text_tracks(scope, runtime_ptr, media_followup);
     true
@@ -1761,11 +1816,9 @@ pub(in crate::native_bridge) fn queue_text_track_load_if_source(
     name: &str,
 ) {
     if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("default") {
-        if name.eq_ignore_ascii_case("src") {
-            let _ =
-                unsafe { &mut *runtime_ptr }.cancel_pending_text_track_load_sequence(handle, false);
+        if track_ready_state_for_handle(scope, handle) != TRACK_READY_STATE_LOADING {
+            reset_track_ready_state(scope, handle);
         }
-        reset_track_ready_state(scope, handle);
         clear_track_cues_for_handle(scope, handle);
         if name.eq_ignore_ascii_case("default") {
             queue_default_text_track_mode_if_needed(scope, runtime_ptr, handle);
