@@ -252,3 +252,27 @@ fn runtime_shutdown_joins_queued_mutations_without_their_receivers() {
         Err(RuntimeError::Closed)
     ));
 }
+
+#[tokio::test]
+async fn stateful_database_retires_behind_accepted_commands_without_reopening() {
+    let runtime = Runtime::new().unwrap();
+    let db = Database::<RuntimeError, _>::from_state(runtime.handle(), Vec::new());
+    let first = db.execute(|state| {
+        state.push(1);
+        Ok(())
+    });
+    drop(db.execute(|state| {
+        state.push(2);
+        Ok(())
+    }));
+    let retirement = db.retire(|state| {
+        assert_eq!(state, [1, 2]);
+        Ok(())
+    });
+    assert!(matches!(
+        db.execute(|_| Ok(())).await,
+        Err(RuntimeError::Closed)
+    ));
+    retirement.await.unwrap();
+    first.await.unwrap();
+}

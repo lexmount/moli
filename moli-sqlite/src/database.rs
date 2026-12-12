@@ -1,78 +1,59 @@
-//! One connection passes between accepted operations in submission order.
-//! Waiting for a predecessor is asynchronous. Only an operation holding the
-//! connection occupies a blocking thread, and an idle database owns no task.
-
-use std::{path::PathBuf, sync::Arc};
-
-use parking_lot::Mutex;
-use rusqlite::Connection;
-use tokio::sync::oneshot;
+//! A connection and its per-database state pass between accepted operations
+//! in submission order. Only the current operation occupies a blocking thread.
 
 use crate::{ConnectionError, ConnectionOptions, OpenMode, RuntimeError, RuntimeHandle, open_disk};
+use parking_lot::Mutex;
+use rusqlite::Connection;
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::oneshot;
 
-type Initialize<E> = Box<dyn FnMut(&mut Connection) -> Result<(), E> + Send>;
+type Open<E, S> = Box<dyn FnMut(OpenMode) -> Result<Option<S>, E> + Send>;
 
-enum Slot<E> {
-    Deferred {
-        path: PathBuf,
-        options: ConnectionOptions,
-        absent: bool,
-        initialize: Initialize<E>,
-    },
-    Open(Connection),
+enum Slot<E, S> {
+    Deferred { absent: bool, open: Open<E, S> },
+    Open(S),
 }
 
-impl<E: From<ConnectionError> + From<std::io::Error>> Slot<E> {
+impl<E, S> Slot<E, S> {
     fn run<T>(
         &mut self,
         if_absent: Option<T>,
-        operation: impl FnOnce(&mut Connection) -> Result<T, E>,
+        operation: impl FnOnce(&mut S) -> Result<T, E>,
     ) -> Result<T, E> {
-        if let Self::Deferred {
-            path,
-            options,
-            absent,
-            initialize,
-        } = self
-        {
-            let mode = if let Some(empty) = if_absent {
-                if !path.try_exists()? {
-                    *absent = true;
-                    return Ok(empty);
-                }
+        if let Self::Deferred { absent, open } = self {
+            let mode = if if_absent.is_some() {
                 OpenMode::Existing
             } else {
-                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    std::fs::create_dir_all(parent)?;
-                }
-                // A failed migration can still have created the file.
+                // Even a failed migration may have created the file.
                 *absent = false;
                 OpenMode::Create
             };
-            let mut connection = open_disk(path, mode, *options)?;
-            initialize(&mut connection)?;
-            *self = Self::Open(connection);
+            let Some(state) = open(mode)? else {
+                *absent = true;
+                return Ok(if_absent.expect("only an existing-file read may skip opening"));
+            };
+            *self = Self::Open(state);
         }
-        let Self::Open(connection) = self else {
+        let Self::Open(state) = self else {
             unreachable!()
         };
-        operation(connection)
+        operation(state)
     }
 }
 
-struct Queue<E> {
-    tail: Mutex<Option<oneshot::Receiver<Slot<E>>>>,
+struct Queue<E, S> {
+    tail: Mutex<Option<oneshot::Receiver<Slot<E, S>>>>,
     closing: Mutex<()>,
 }
 
-/// A partition-owned, lazy SQLite database. Clones share admission and close.
-/// Schema initialization may run again after an error and must be retryable.
-pub struct Database<E> {
+/// Clones share FIFO admission and retirement. A store can keep connection-local
+/// state (leases, statements or transactions) with the connection in `S`.
+pub struct Database<E, S = Connection> {
     runtime: RuntimeHandle,
-    queue: Arc<Queue<E>>,
+    queue: Arc<Queue<E, S>>,
 }
 
-impl<E> Clone for Database<E> {
+impl<E, S> Clone for Database<E, S> {
     fn clone(&self) -> Self {
         Self {
             runtime: self.runtime.clone(),
@@ -90,32 +71,103 @@ where
         + Send
         + 'static,
 {
-    /// A fresh partition guarantees the file is absent. Otherwise the first
-    /// read checks its existence on the blocking pool.
     pub fn deferred(
         runtime: RuntimeHandle,
         path: PathBuf,
         options: ConnectionOptions,
         fresh: bool,
-        initialize: impl FnMut(&mut Connection) -> Result<(), E> + Send + 'static,
+        mut initialize: impl FnMut(&mut Connection) -> Result<(), E> + Send + 'static,
     ) -> Self {
-        Self::new(
-            runtime,
-            Slot::Deferred {
-                path,
-                options,
-                absent: fresh,
-                initialize: Box::new(initialize),
-            },
-        )
+        Self::deferred_with(runtime, path, options, fresh, move |mut connection| {
+            initialize(&mut connection)?;
+            Ok(connection)
+        })
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_connection_for_test(runtime: RuntimeHandle, connection: Connection) -> Self {
-        Self::new(runtime, Slot::Open(connection))
+        Self::from_state(runtime, connection)
     }
 
-    fn new(runtime: RuntimeHandle, slot: Slot<E>) -> Self {
+    pub fn close(&self) -> Result<(), E> {
+        self.close_with(|_| Ok(()))
+    }
+
+    /// Final maintenance runs on an opened database only. Even on error the
+    /// connection is closed before the caller can release the profile.
+    pub fn close_with(
+        &self,
+        finish: impl FnOnce(&mut Connection) -> Result<(), E> + Send + 'static,
+    ) -> Result<(), E> {
+        self.close_state(move |mut connection| {
+            let result = finish(&mut connection);
+            result.and(connection.close().map_err(|(_, error)| E::from(error)))
+        })
+    }
+}
+
+impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
+    /// Initialize the SQL state lazily and retry on subsequent access if opening
+    /// failed. A known fresh partition can skip the initial existence check.
+    pub fn deferred_with(
+        runtime: RuntimeHandle,
+        path: PathBuf,
+        options: ConnectionOptions,
+        fresh: bool,
+        mut initialize: impl FnMut(Connection) -> Result<S, E> + Send + 'static,
+    ) -> Self
+    where
+        E: From<ConnectionError> + From<std::io::Error>,
+    {
+        Self::new(
+            runtime,
+            Slot::Deferred {
+                absent: fresh,
+                open: Box::new(move |mode| {
+                    if matches!(mode, OpenMode::Existing) && !path.try_exists()? {
+                        return Ok(None);
+                    }
+                    let connection = open_file::<E>(&path, mode, options)?;
+                    initialize(connection).map(Some)
+                }),
+            },
+        )
+    }
+
+    /// For one-shot initializers, an empty barrier can skip an unused store.
+    /// After an attempt, every caller observes the same state or open error.
+    pub(crate) fn once(
+        runtime: RuntimeHandle,
+        open: impl FnOnce() -> Result<S, E> + Send + 'static,
+    ) -> Self
+    where
+        E: Clone,
+    {
+        let mut open = Some(open);
+        let mut failure = None;
+        Self::new(
+            runtime,
+            Slot::Deferred {
+                absent: true,
+                open: Box::new(move |_| {
+                    let Some(open) = open.take() else {
+                        return Err(failure.clone().expect("failed initializer"));
+                    };
+                    open()
+                        .map(Some)
+                        .inspect_err(|error| failure = Some(error.clone()))
+                }),
+            },
+        )
+    }
+
+    /// Adopt a state that already owns its connection policy. For example an
+    /// IndexedDB generation may evict its physical connection while idle.
+    pub fn from_state(runtime: RuntimeHandle, state: S) -> Self {
+        Self::new(runtime, Slot::Open(state))
+    }
+
+    fn new(runtime: RuntimeHandle, slot: Slot<E, S>) -> Self {
         let (send, receive) = oneshot::channel();
         let _ = send.send(slot);
         Self {
@@ -133,16 +185,14 @@ where
     pub fn submit<T: Send + 'static>(
         &self,
         if_absent: Option<T>,
-        operation: impl FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        operation: impl FnOnce(&mut S) -> Result<T, E> + Send + 'static,
         complete: impl FnOnce(Result<T, E>) + Send + 'static,
     ) -> Result<(), RuntimeError> {
         let mut tail = self.queue.tail.lock();
         let previous = tail.take().ok_or(RuntimeError::Closed)?;
         let (send, receive) = oneshot::channel();
         let worker = self.runtime.clone();
-        // Install the successor under the same gate as runtime admission.
-        // A failed spawn seals the database along with its runtime.
-        self.runtime.spawn(async move {
+        let task = async move {
             let result = async {
                 let mut slot = previous.await.map_err(|_| RuntimeError::Stopped)?;
                 if matches!(slot, Slot::Deferred { absent: true, .. })
@@ -162,20 +212,22 @@ where
             }
             .await;
             complete(result);
-        })?;
+        };
+        // Linearize admission before another clone can submit or seal the queue.
+        self.runtime.spawn(task)?;
         *tail = Some(receive);
         Ok(())
     }
 
-    /// Dropping the returned future abandons only the reply. Once submitted,
-    /// a mutation stays ordered with later work and shutdown.
+    /// Dropping the future abandons only the reply. A mutation stays ordered
+    /// with all later operations and retirement.
     pub fn execute<T, F>(
         &self,
         operation: F,
-    ) -> impl Future<Output = Result<T, E>> + Send + use<E, T, F>
+    ) -> impl Future<Output = Result<T, E>> + Send + use<E, S, T, F>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        F: FnOnce(&mut S) -> Result<T, E> + Send + 'static,
     {
         let (send, receive) = oneshot::channel();
         let admitted = self.submit(None, operation, move |result| {
@@ -191,7 +243,7 @@ where
     pub fn execute_blocking<T: Send + 'static>(
         &self,
         if_absent: Option<T>,
-        operation: impl FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        operation: impl FnOnce(&mut S) -> Result<T, E> + Send + 'static,
     ) -> Result<T, E> {
         if self.runtime.is_current() {
             return Err(RuntimeError::OwnRuntime.into());
@@ -203,38 +255,48 @@ where
         receive.recv().map_err(|_| RuntimeError::Stopped)?
     }
 
-    pub fn close(&self) -> Result<(), E> {
-        self.close_with(|_| Ok(()))
+    /// Seal admission immediately. The owning task awaits this fence even when
+    /// all clients have dropped their replies.
+    pub fn retire(
+        &self,
+        finish: impl FnOnce(S) -> Result<(), E> + Send + 'static,
+    ) -> impl Future<Output = Result<(), E>> + Send + 'static {
+        let previous = self.queue.tail.lock().take();
+        let worker = self.runtime.clone();
+        async move {
+            let Some(previous) = previous else {
+                return Ok(());
+            };
+            let Slot::Open(state) = previous.await.map_err(|_| RuntimeError::Stopped)? else {
+                return Ok(());
+            };
+            worker.blocking(move || finish(state)).await?
+        }
     }
 
-    /// Seal admission before waiting for accepted work. Run final maintenance
-    /// only on an opened database, and close it even on maintenance failure.
-    pub fn close_with(
+    pub fn close_state(
         &self,
-        finish: impl FnOnce(&mut Connection) -> Result<(), E> + Send + 'static,
+        finish: impl FnOnce(S) -> Result<(), E> + Send + 'static,
     ) -> Result<(), E> {
         if self.runtime.is_current() {
             return Err(RuntimeError::OwnRuntime.into());
         }
         let _closing = self.queue.closing.lock();
-        let Some(previous) = self.queue.tail.lock().take() else {
-            return Ok(());
-        };
-        let worker = self.runtime.clone();
-        self.runtime.wait(async move {
-            let Slot::Open(mut connection) = previous.await.map_err(|_| RuntimeError::Stopped)?
-            else {
-                return Ok(());
-            };
-            worker
-                .blocking(move || {
-                    let result = finish(&mut connection);
-                    let closed = connection.close().map_err(|(_, error)| E::from(error));
-                    result.and(closed)
-                })
-                .await?
-        })?
+        self.runtime.wait(self.retire(finish))?
     }
+}
+
+pub(crate) fn open_file<E: From<std::io::Error> + From<ConnectionError>>(
+    path: &std::path::Path,
+    mode: OpenMode,
+    options: ConnectionOptions,
+) -> Result<Connection, E> {
+    if matches!(mode, OpenMode::Create)
+        && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(open_disk(path, mode, options)?)
 }
 
 #[cfg(test)]

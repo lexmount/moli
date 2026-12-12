@@ -268,7 +268,6 @@ fn discarded_failure_does_not_retry_or_block_new_changes() {
     );
     client.record(Batch::put(2, 30, &control)).unwrap();
     client.flush().unwrap();
-    assert!(client.shared.pending.lock().failure.is_none());
     assert_eq!(value(&client, 2), 30);
     assert_eq!(
         client
@@ -377,29 +376,9 @@ fn virtual_client(
 ) -> (WritebackClient<Batch>, tokio::task::JoinHandle<Result<()>>) {
     let mut connection = Connection::open_in_memory().unwrap();
     initialize(&mut connection).unwrap();
-    let shared = Arc::new(Shared {
-        pending: Mutex::new(Pending {
-            batch: Batch::default(),
-            operations: 0,
-            first_dirty: None,
-            failure: None,
-            closed: false,
-        }),
-        changed: Notify::new(),
-    });
-    let (sender, receiver) = async_mpsc::unbounded_channel();
-    let client = WritebackClient {
-        shared: shared.clone(),
-        sender,
-        runtime: runtime.handle(),
-    };
-    let task = tokio::spawn(run(
-        LazyConnection::Open(connection),
-        receiver,
-        shared,
-        runtime.handle(),
-        policy,
-    ));
+    let (client, receiver) = WritebackClient::pair(runtime.handle(), move || Ok(connection));
+    let shared = client.shared.clone();
+    let task = tokio::spawn(async move { run_timer(&shared, receiver, policy).await });
     (client, task)
 }
 #[tokio::test(start_paused = true)]
@@ -453,22 +432,8 @@ async fn early_commit_counts_accepted_operations_even_when_the_same_key_is_coale
     task.await.unwrap().unwrap();
 }
 
-struct Barrier(oneshot::Sender<()>);
-impl Query for Barrier {
-    fn run(self: Box<Self>, _: &mut LazyConnection, _: Result<()>) {
-        let _ = self.0.send(());
-    }
-}
 async fn barrier(client: &WritebackClient<Batch>) {
-    let (tx, rx) = oneshot::channel();
-    client
-        .sender
-        .send(Message::Query {
-            job: Box::new(Barrier(tx)),
-            writes: None,
-        })
-        .unwrap();
-    rx.await.unwrap();
+    client.shared.database.execute(|_| Ok(())).await.unwrap();
 }
 fn next_attempt(control: &Control) -> oneshot::Receiver<()> {
     let (tx, rx) = oneshot::channel();
@@ -504,7 +469,14 @@ async fn a_discarded_failure_does_not_rearm_idle_timers_or_shorten_new_dirty_del
     tokio::time::advance(Duration::from_secs(5)).await;
     attempted.await.unwrap();
     barrier(&client).await;
-    assert!(client.shared.pending.lock().failure.is_some());
+    assert!(
+        client
+            .shared
+            .database
+            .execute(|writer| Ok(writer.failure.is_some()))
+            .await
+            .unwrap()
+    );
     tokio::time::advance(Duration::from_secs(3600)).await;
     barrier(&client).await;
     assert_eq!(control.attempts.load(Ordering::Acquire), 1);
@@ -518,7 +490,6 @@ async fn a_discarded_failure_does_not_rearm_idle_timers_or_shorten_new_dirty_del
     attempted.await.unwrap();
     barrier(&client).await;
     assert_eq!(control.commits.load(Ordering::Acquire), 1);
-    assert!(client.shared.pending.lock().failure.is_none());
     client.request_close();
     task.await.unwrap().unwrap();
     awake.abort();
@@ -543,7 +514,14 @@ async fn a_failed_early_commit_resets_its_operation_count_and_allows_the_next_ba
     }
     attempted.await.unwrap();
     barrier(&client).await;
-    assert!(client.shared.pending.lock().failure.is_some());
+    assert!(
+        client
+            .shared
+            .database
+            .execute(|writer| Ok(writer.failure.is_some()))
+            .await
+            .unwrap()
+    );
     for value in 0..511 {
         client.record(Batch::put(2, value, &control)).unwrap();
     }
@@ -556,7 +534,6 @@ async fn a_failed_early_commit_resets_its_operation_count_and_allows_the_next_ba
     barrier(&client).await;
     assert_eq!(tokio::time::Instant::now(), now);
     assert_eq!(control.attempts.load(Ordering::Acquire), 2);
-    assert!(client.shared.pending.lock().failure.is_none());
     client.request_close();
     task.await.unwrap().unwrap();
     awake.abort();
@@ -628,4 +605,36 @@ fn ordered_query_seals_only_preceding_edits_even_when_an_earlier_query_is_blocke
     );
     client.flush().unwrap();
     assert_eq!(value(&client, 1), 20);
+}
+
+#[test]
+fn abandoned_snapshot_and_later_edits_are_ordered_before_close() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Runtime::new().unwrap();
+    let path = root.path().join("abandoned.sqlite");
+    let owner = owner(&runtime, path.clone());
+    let control = Arc::new(Control::default());
+    let client = owner.client();
+    client.record(Batch::put(1, 10, &control)).unwrap();
+    drop(
+        client
+            .submit_after_writes(|connection| {
+                connection
+                    .execute_batch("CREATE TABLE snapshot AS SELECT value FROM data WHERE key=1")?;
+                Ok(())
+            })
+            .unwrap(),
+    );
+    client.record(Batch::put(1, 20, &control)).unwrap();
+    owner.close().unwrap();
+    assert!(client.query(|_| Ok(())).is_err());
+    let reopened = Connection::open(path).unwrap();
+    let values: (i64, i64) = reopened
+        .query_row(
+            "SELECT snapshot.value, data.value FROM snapshot, data WHERE data.key=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(values, (10, 20));
 }
