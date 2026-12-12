@@ -7,11 +7,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        sed -i -E \
-          's#https?://(deb|security)\.debian\.org/#https://mirrors.tuna.tsinghua.edu.cn/#g' \
-          /etc/apt/sources.list.d/debian.sources
         dpkg --add-architecture armhf
-        apt-get update
+        apt-get update --error-on=any
         # V8 runs 32-bit x86 host tools while cross-compiling ARMv7.
         apt-get install --yes --no-install-recommends \
           binutils cmake g++-arm-linux-gnueabihf libc6-dev-armhf-cross \
