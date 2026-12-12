@@ -470,6 +470,15 @@ pub(crate) fn settle_service_worker_registration_completion<'s>(
     result: ServiceWorkerRegistrationResult,
 ) {
     let value = match result {
+        ServiceWorkerRegistrationResult::LookupFailed => {
+            reject_service_worker_promise_with_dom_exception(
+                scope,
+                resolver,
+                "Failed to read Service Worker registrations.",
+                "UnknownError",
+            );
+            return;
+        }
         ServiceWorkerRegistrationResult::Register(Err(error)) => {
             reject_service_worker_registration_promise(scope, resolver, error);
             return;

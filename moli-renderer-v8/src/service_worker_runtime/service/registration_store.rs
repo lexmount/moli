@@ -74,7 +74,8 @@ impl ServiceWorkerRuntimeService {
         let stored = self
             .inner
             .resource_store
-            .load_registrations(StoredRegistrationLookup::Key(&registration_key));
+            .query_registrations(StoredRegistrationLookup::Key(&registration_key))
+            .unwrap();
         let launch_config = ServiceWorkerVersionLaunchConfig::from_queued_register_job(queued_job);
         self.restore_stored_registration_locked(state, stored, launch_config)
     }
@@ -112,25 +113,39 @@ impl ServiceWorkerRuntimeService {
         )
     }
 
-    pub(super) fn restore_stored_registration_scope(
-        &self,
-        state: &mut ServiceWorkerRuntimeState,
-        scope_url: &Url,
-    ) {
-        self.restore_loaded_registrations(
-            state,
-            scope_url,
-            StoredRegistrationLookup::Scope(scope_url),
-        );
+    /// Scope commands can also target a cold registration. Never hold the
+    /// runtime lock while waiting for the storage FIFO. A removal racing the
+    /// read invalidates its rows just like it does for window lookups.
+    pub(super) fn restore_stored_registration_scope(&self, scope_url: &Url) -> Result<(), String> {
+        loop {
+            let removals = self.inner.state.lock().registration_removals;
+            let stored = self
+                .inner
+                .resource_store
+                .query_registrations(StoredRegistrationLookup::Scope(scope_url))
+                .map_err(|error| {
+                    format!("Failed to read Service Worker registration: {error:#}")
+                })?;
+            let mut state = self.inner.state.lock();
+            if stored.is_empty() || state.registration_removals == removals {
+                self.restore_registration_rows_locked(&mut state, scope_url, stored);
+                return Ok(());
+            }
+        }
     }
 
+    #[cfg(test)]
     fn restore_loaded_registrations(
         &self,
         state: &mut ServiceWorkerRuntimeState,
         document_url: &Url,
         lookup: StoredRegistrationLookup<'_>,
     ) -> Vec<ServiceWorkerRegistrationId> {
-        let stored = self.inner.resource_store.load_registrations(lookup);
+        let stored = self
+            .inner
+            .resource_store
+            .query_registrations(lookup)
+            .unwrap();
         self.restore_registration_rows_locked(state, document_url, stored)
     }
 
@@ -355,6 +370,7 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn store_installed_version_locked(
         &self,
         state: &ServiceWorkerRuntimeState,
@@ -434,7 +450,7 @@ pub(super) fn registration_error_for_resource_store_failure(
     ))
 }
 
-fn stored_registration_from_state_locked(
+pub(super) fn stored_registration_from_state_locked(
     state: &ServiceWorkerRuntimeState,
     registration_id: ServiceWorkerRegistrationId,
     version_id: ServiceWorkerVersionId,
@@ -447,21 +463,26 @@ fn stored_registration_from_state_locked(
     if version.registration_id != registration_id {
         return None;
     }
-    match version.lifecycle_state {
-        ServiceWorkerVersionLifecycleState::Installed => {
-            if registration.waiting_version_id != Some(version_id) {
-                return None;
-            }
-        }
-        ServiceWorkerVersionLifecycleState::Activated => {
-            if registration.active_version_id != Some(version_id) {
-                return None;
-            }
-        }
+    let lifecycle_state = match version.lifecycle_state {
         ServiceWorkerVersionLifecycleState::Installing
-        | ServiceWorkerVersionLifecycleState::Activating
-        | ServiceWorkerVersionLifecycleState::Redundant => return None,
-    }
+            if registration.installing_version_id == Some(version_id) =>
+        {
+            ServiceWorkerVersionLifecycleState::Installed
+        }
+        #[cfg(test)]
+        ServiceWorkerVersionLifecycleState::Installed
+            if registration.waiting_version_id == Some(version_id) =>
+        {
+            version.lifecycle_state
+        }
+        #[cfg(test)]
+        ServiceWorkerVersionLifecycleState::Activated
+            if registration.active_version_id == Some(version_id) =>
+        {
+            version.lifecycle_state
+        }
+        _ => return None,
+    };
     let main_script_resource = version.main_script_resource.clone()?;
     Some(ServiceWorkerStoredRegistration {
         version_id,
@@ -471,7 +492,7 @@ fn stored_registration_from_state_locked(
         script_kind: version.script_kind,
         update_via_cache: registration.update_via_cache,
         navigation_preload_state: registration.navigation_preload_state.clone(),
-        lifecycle_state: version.lifecycle_state,
+        lifecycle_state,
         fetch_handler_existence: version.fetch_handler_existence,
         fetch_handler_type: version.fetch_handler_type,
         last_update_check_time_ms: registration.last_update_check_time_ms,

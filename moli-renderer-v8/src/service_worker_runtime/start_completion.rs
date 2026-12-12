@@ -63,6 +63,7 @@ enum ServiceWorkerRuntimeCompletionKind {
     LifecycleEventCompleted {
         completion: ServiceWorkerLifecycleCompletion,
         can_retry_activation_commit: bool,
+        persisted: Option<anyhow::Result<()>>,
     },
     FetchEventCompleted {
         completion: ServiceWorkerFetchCompletion,
@@ -256,12 +257,14 @@ impl ServiceWorkerRuntimeCompletion {
         runtime_service: WeakServiceWorkerRuntimeService,
         completion: ServiceWorkerLifecycleCompletion,
         can_retry_activation_commit: bool,
+        persisted: Option<anyhow::Result<()>>,
     ) -> Self {
         Self {
             runtime_service,
             kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
                 completion,
                 can_retry_activation_commit,
+                persisted,
             },
         }
     }
@@ -688,9 +691,12 @@ impl ServiceWorkerRuntimeCompletion {
             ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
                 completion,
                 can_retry_activation_commit,
-            } => self
-                .runtime_service
-                .finish_lifecycle_event_completed(completion, can_retry_activation_commit),
+                persisted,
+            } => self.runtime_service.finish_lifecycle_event_completed(
+                completion,
+                can_retry_activation_commit,
+                persisted,
+            ),
             ServiceWorkerRuntimeCompletionKind::FetchEventCompleted { completion } => {
                 self.runtime_service
                     .finish_fetch_event_completed(completion);

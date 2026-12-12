@@ -84,6 +84,7 @@ impl ServiceWorkerRuntimeService {
                 self.downgrade(),
                 completion,
                 can_retry_activation_commit,
+                None,
             ),
         );
         self.signal_service_lane_wake();
@@ -557,11 +558,12 @@ impl WeakServiceWorkerRuntimeService {
         &self,
         completion: ServiceWorkerLifecycleCompletion,
         can_retry_activation_commit: bool,
+        persisted: Option<anyhow::Result<()>>,
     ) {
         let Some(service) = self.upgrade() else {
             return;
         };
-        service.finish_lifecycle_completion(completion, can_retry_activation_commit);
+        service.finish_lifecycle_completion(completion, can_retry_activation_commit, persisted);
     }
 
     pub(in crate::service_worker_runtime) fn finish_fetch_event_completed(

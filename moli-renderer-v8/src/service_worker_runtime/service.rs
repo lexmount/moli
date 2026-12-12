@@ -1622,6 +1622,24 @@ mod tests {
         }
     }
 
+    /// Deliver the asynchronous SQLite reply before inspecting a durable
+    /// lifecycle transition. Admission alone must not publish the new state.
+    fn finish_persisted_lifecycle(
+        service: &ServiceWorkerRuntimeService,
+        event: ServiceWorkerLifecycleCompletion,
+    ) {
+        service.finish_lifecycle_event_completed(event);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while service.pending_service_lane_event_count() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing lifecycle write reply"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        service.drain_service_lane();
+    }
+
     struct RegisterCompletion {
         request_id: ServiceWorkerRegistrationRequestId,
         result: Result<ServiceWorkerRegistrationSnapshot, ServiceWorkerRegistrationError>,

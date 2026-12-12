@@ -237,11 +237,15 @@ impl ServiceWorkerRuntimeService {
                 {
                     return;
                 }
-                self.restore_registration_rows_locked(
-                    &mut state,
-                    &document_url,
-                    client_registration_rows(result),
-                );
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not check Service Worker readiness");
+                        // ready remains subscribed to the next activation.
+                        return;
+                    }
+                };
+                self.restore_registration_rows_locked(&mut state, &document_url, rows);
                 let Some(registration) =
                     matching_registration_locked(&state, &document_url, &storage_key)
                 else {
@@ -259,28 +263,38 @@ impl ServiceWorkerRuntimeService {
                 document_owner,
                 completion_tx,
             } => {
-                self.restore_registration_rows_locked(
-                    &mut state,
-                    &current_url,
-                    client_registration_rows(result),
-                );
-                let result = if matching {
-                    let snapshot =
-                        matching_registration_snapshot_locked(&state, &current_url, &storage_key);
-                    ServiceWorkerRegistrationResult::Matching(snapshot.map(|snapshot| {
-                        state.export_registration(Arc::new(snapshot), Some(&observer))
-                    }))
-                } else {
-                    let snapshots =
-                        registration_snapshots_for_storage_key_locked(&state, &storage_key);
-                    ServiceWorkerRegistrationResult::All(
-                        snapshots
-                            .into_iter()
-                            .map(|snapshot| {
+                let result = match result {
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read Service Worker registrations");
+                        ServiceWorkerRegistrationResult::LookupFailed
+                    }
+                    Ok(rows) => {
+                        self.restore_registration_rows_locked(&mut state, &current_url, rows);
+                        if matching {
+                            let snapshot = matching_registration_snapshot_locked(
+                                &state,
+                                &current_url,
+                                &storage_key,
+                            );
+                            ServiceWorkerRegistrationResult::Matching(snapshot.map(|snapshot| {
                                 state.export_registration(Arc::new(snapshot), Some(&observer))
-                            })
-                            .collect(),
-                    )
+                            }))
+                        } else {
+                            let snapshots =
+                                registration_snapshots_for_storage_key_locked(&state, &storage_key);
+                            ServiceWorkerRegistrationResult::All(
+                                snapshots
+                                    .into_iter()
+                                    .map(|snapshot| {
+                                        state.export_registration(
+                                            Arc::new(snapshot),
+                                            Some(&observer),
+                                        )
+                                    })
+                                    .collect(),
+                            )
+                        }
+                    }
                 };
                 let _ = completion_tx.send_service_worker_registration(
                     ServiceWorkerRegistrationCompletion {
@@ -302,8 +316,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         scope_url: &Url,
     ) -> Option<ServiceWorkerNavigationPreloadState> {
-        let mut state = self.inner.state.lock();
-        self.restore_stored_registration_scope(&mut state, scope_url);
+        let state = self.inner.state.lock();
         state
             .registrations
             .values()
@@ -339,7 +352,6 @@ impl ServiceWorkerRuntimeService {
         update: impl FnOnce(&mut ServiceWorkerNavigationPreloadState),
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
         let mut state = self.inner.state.lock();
-        self.restore_stored_registration_scope(&mut state, scope_url);
         let Some(registration_id) = state
             .registrations
             .values()
@@ -519,15 +531,6 @@ impl ServiceWorkerRuntimeService {
         }?;
         self.matching_controller_for_client_fetch(client_id, request_url)
     }
-}
-
-fn client_registration_rows(
-    result: anyhow::Result<Vec<ServiceWorkerStoredRegistration>>,
-) -> Vec<ServiceWorkerStoredRegistration> {
-    result.unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not restore Service Worker registrations");
-        Vec::new()
-    })
 }
 
 fn matching_registration_snapshot_locked(

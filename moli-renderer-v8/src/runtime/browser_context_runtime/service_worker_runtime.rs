@@ -447,16 +447,6 @@ impl LazyServiceWorkerRuntime {
 }
 
 impl RendererBrowserContextRuntime {
-    #[cfg(feature = "devtools")]
-    fn service_worker_runtime_for_existing_registration(
-        &self,
-    ) -> Option<crate::service_worker_runtime::ServiceWorkerRuntimeService> {
-        let runtime = &self.inner.service_worker_runtime;
-        runtime.get().or_else(|| {
-            (!runtime.resource_store.is_empty_for_inspection()).then(|| runtime.get_or_init())
-        })
-    }
-
     pub(crate) fn add_service_worker_owner_wake_sender(
         &self,
         sender: ServiceWorkerRuntimeOwnerWakeSender,
@@ -479,7 +469,9 @@ impl RendererBrowserContextRuntime {
         version_id: u64,
         inspector_session_id: Option<String>,
     ) -> bool {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .is_some_and(|runtime| {
                 runtime.attach_runtime_inspector_session(
                     ServiceWorkerVersionId::from_u64_for_binding(version_id),
@@ -495,7 +487,7 @@ impl RendererBrowserContextRuntime {
         inspector_session_id: Option<String>,
         raw_json: String,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
-        let Some(runtime) = self.service_worker_runtime_for_existing_registration() else {
+        let Some(runtime) = self.inner.service_worker_runtime.get() else {
             return Err(WorkerInspectorError::ServiceUnavailable.into());
         };
         runtime
@@ -515,7 +507,7 @@ impl RendererBrowserContextRuntime {
         raw_json: String,
         deferred_response: RendererRuntimeInspectorResponseSender,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
-        let Some(runtime) = self.service_worker_runtime_for_existing_registration() else {
+        let Some(runtime) = self.inner.service_worker_runtime.get() else {
             return Err(WorkerInspectorError::ServiceUnavailable.into());
         };
         runtime
@@ -536,7 +528,7 @@ impl RendererBrowserContextRuntime {
         raw_json: String,
         response: RendererRuntimeInspectorResponseSender,
     ) -> Result<crate::runtime::CompletedWorkerRuntimeInspectorCommandDispatch> {
-        let Some(runtime) = self.service_worker_runtime_for_existing_registration() else {
+        let Some(runtime) = self.inner.service_worker_runtime.get() else {
             return Err(WorkerInspectorError::ServiceUnavailable.into());
         };
         runtime
@@ -555,13 +547,12 @@ impl RendererBrowserContextRuntime {
         version_id: u64,
         inspector_session_id: Option<String>,
     ) -> Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>> {
-        self.service_worker_runtime_for_existing_registration()
-            .and_then(|runtime| {
-                runtime.detach_runtime_inspector_session(
-                    ServiceWorkerVersionId::from_u64_for_binding(version_id),
-                    inspector_session_id,
-                )
-            })
+        self.inner.service_worker_runtime.get().and_then(|runtime| {
+            runtime.detach_runtime_inspector_session(
+                ServiceWorkerVersionId::from_u64_for_binding(version_id),
+                inspector_session_id,
+            )
+        })
     }
 
     #[cfg(feature = "devtools")]
@@ -569,23 +560,25 @@ impl RendererBrowserContextRuntime {
         &self,
         scope_url: &url::Url,
     ) -> Result<bool, String> {
-        self.service_worker_runtime_for_existing_registration()
-            .map_or(Ok(false), |runtime| {
-                runtime.devtools_unregister_scope(scope_url)
-            })
+        self.inner
+            .service_worker_runtime
+            .get_or_init()
+            .devtools_unregister_scope(scope_url)
     }
 
     #[cfg(feature = "devtools")]
     pub fn start_service_worker_for_devtools(&self, scope_url: &url::Url) -> Result<bool, String> {
-        self.service_worker_runtime_for_existing_registration()
-            .map_or(Ok(false), |runtime| {
-                runtime.devtools_start_worker_for_scope(scope_url)
-            })
+        self.inner
+            .service_worker_runtime
+            .get_or_init()
+            .devtools_start_worker_for_scope(scope_url)
     }
 
     #[cfg(feature = "devtools")]
     pub fn stop_service_worker_for_devtools(&self, version_id: u64) -> Result<bool, String> {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .map_or(Ok(false), |runtime| {
                 runtime.devtools_stop_worker_version(ServiceWorkerVersionId::from_u64_for_binding(
                     version_id,
@@ -595,7 +588,9 @@ impl RendererBrowserContextRuntime {
 
     #[cfg(feature = "devtools")]
     pub fn stop_all_service_workers_for_devtools(&self) -> Result<usize, String> {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .map_or(Ok(0), |runtime| runtime.devtools_stop_all_workers())
     }
 
@@ -604,10 +599,10 @@ impl RendererBrowserContextRuntime {
         &self,
         scope_url: &url::Url,
     ) -> Result<bool, String> {
-        self.service_worker_runtime_for_existing_registration()
-            .map_or(Ok(false), |runtime| {
-                runtime.devtools_skip_waiting_for_scope(scope_url)
-            })
+        self.inner
+            .service_worker_runtime
+            .get_or_init()
+            .devtools_skip_waiting_for_scope(scope_url)
     }
 
     #[cfg(feature = "devtools")]
@@ -615,10 +610,10 @@ impl RendererBrowserContextRuntime {
         &self,
         scope_url: &url::Url,
     ) -> Result<bool, String> {
-        self.service_worker_runtime_for_existing_registration()
-            .map_or(Ok(false), |runtime| {
-                runtime.devtools_update_registration_for_scope(scope_url, self.clone())
-            })
+        self.inner
+            .service_worker_runtime
+            .get_or_init()
+            .devtools_update_registration_for_scope(scope_url, self.clone())
     }
 
     #[cfg(feature = "devtools")]
@@ -640,7 +635,9 @@ impl RendererBrowserContextRuntime {
         registration_id: u64,
         version_id: u64,
     ) -> Vec<String> {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .map_or_else(Vec::new, |runtime| {
                 runtime.controlled_window_client_urls_for_version_for_devtools(
                     ServiceWorkerRegistrationId::from_u64_for_binding(registration_id),
@@ -655,7 +652,9 @@ impl RendererBrowserContextRuntime {
         registration_id: u64,
         version_id: u64,
     ) -> Vec<u64> {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .map_or_else(Vec::new, |runtime| {
                 runtime.controlled_window_client_ids_for_version_for_devtools(
                     ServiceWorkerRegistrationId::from_u64_for_binding(registration_id),
@@ -687,7 +686,9 @@ impl RendererBrowserContextRuntime {
         version_id: u64,
         pause: bool,
     ) -> bool {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .is_some_and(|runtime| {
                 runtime.set_pause_on_start_for_version_for_devtools(
                     ServiceWorkerVersionId::from_u64_for_binding(version_id),
@@ -704,7 +705,7 @@ impl RendererBrowserContextRuntime {
 
     #[cfg(feature = "devtools")]
     pub fn set_service_worker_devtools_attached(&self, version_id: u64, attached: bool) {
-        if let Some(runtime) = self.service_worker_runtime_for_existing_registration() {
+        if let Some(runtime) = self.inner.service_worker_runtime.get() {
             runtime.set_devtools_attached_for_version(
                 ServiceWorkerVersionId::from_u64_for_binding(version_id),
                 attached,
@@ -714,7 +715,9 @@ impl RendererBrowserContextRuntime {
 
     #[cfg(feature = "devtools")]
     pub fn run_service_worker_if_waiting_for_debugger_for_devtools(&self, version_id: u64) -> bool {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .is_some_and(|runtime| {
                 runtime.devtools_run_if_waiting_for_debugger(
                     ServiceWorkerVersionId::from_u64_for_binding(version_id),
@@ -724,7 +727,9 @@ impl RendererBrowserContextRuntime {
 
     #[cfg(feature = "devtools")]
     pub fn release_all_service_workers_waiting_for_debugger_for_devtools(&self) -> usize {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .map_or(0, |runtime| {
                 runtime.devtools_release_all_workers_waiting_for_debugger()
             })
@@ -737,7 +742,9 @@ impl RendererBrowserContextRuntime {
         registration_id: u64,
         data: Option<Vec<u8>>,
     ) -> Result<bool, String> {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .map_or(Ok(false), |runtime| {
                 runtime.devtools_deliver_push_message(
                     origin,
@@ -755,7 +762,9 @@ impl RendererBrowserContextRuntime {
         tag: String,
         last_chance: bool,
     ) -> Result<bool, String> {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .map_or(Ok(false), |runtime| {
                 runtime.devtools_dispatch_sync_event(
                     origin,
@@ -773,7 +782,9 @@ impl RendererBrowserContextRuntime {
         registration_id: u64,
         tag: String,
     ) -> Result<bool, String> {
-        self.service_worker_runtime_for_existing_registration()
+        self.inner
+            .service_worker_runtime
+            .get()
             .map_or(Ok(false), |runtime| {
                 runtime.devtools_dispatch_periodic_sync_event(
                     origin,
