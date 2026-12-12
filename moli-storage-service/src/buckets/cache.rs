@@ -180,6 +180,11 @@ impl CacheStorageOperation {
     }
 }
 
+enum CacheTarget<'a> {
+    Known(Option<super::maintenance::PendingCache<'a>>),
+    Resolve(CacheStorageBucket),
+}
+
 impl CacheStorageClient {
     pub fn new(store: SharedStorageBucketStore) -> Self {
         let service = store.service.clone();
@@ -222,10 +227,10 @@ impl CacheStorageClient {
                         return;
                     };
                     let client = CacheStorageClient::new(store.clone());
-                    let pending = client.pending_bucket(&cache.bucket);
+                    let pending = store.changes.pending(&cache.bucket);
                     Self::submit(
                         &store,
-                        pending,
+                        CacheTarget::Known(pending),
                         move |registry| {
                             client.begin_write(registry, cache, url, request, head, permit)
                         },
@@ -255,24 +260,30 @@ impl CacheStorageClient {
         } else {
             None
         };
-        let unresolved = match &operation {
+        let target = match &operation {
             CacheStorageOperation::Open(bucket, _)
             | CacheStorageOperation::Has(bucket, _)
             | CacheStorageOperation::CacheNames(bucket)
             | CacheStorageOperation::DeleteCache(bucket, _)
             | CacheStorageOperation::StorageMatch(bucket, ..) => match bucket.identity.get() {
-                Some(id) if self.service.bucket_identity_is_live(id) => self.pending_bucket(id),
-                _ => Some(bucket.clone()),
+                Some(id) if self.service.bucket_identity_is_live(id) => {
+                    CacheTarget::Known(self.store.changes.pending(id))
+                }
+                _ => CacheTarget::Resolve(bucket.clone()),
             },
             CacheStorageOperation::Match(cache, ..)
             | CacheStorageOperation::RequestKeys(cache, ..)
-            | CacheStorageOperation::DeleteEntries(cache, ..) => self.pending_bucket(&cache.bucket),
-            CacheStorageOperation::Append(write, _) => self.pending_bucket(&write.0.cache.bucket),
+            | CacheStorageOperation::DeleteEntries(cache, ..) => {
+                CacheTarget::Known(self.store.changes.pending(&cache.bucket))
+            }
+            CacheStorageOperation::Append(write, _) => {
+                CacheTarget::Known(self.store.changes.pending(&write.0.cache.bucket))
+            }
             _ => unreachable!("dedicated admission"),
         };
         Self::submit(
             &self.store,
-            unresolved,
+            target,
             move |registry| {
                 let _permit = permit;
                 client.execute_sql(registry, operation)
@@ -282,21 +293,20 @@ impl CacheStorageClient {
         Ok(())
     }
 
-    fn pending_bucket(&self, id: &StorageBucketIdentity) -> Option<CacheStorageBucket> {
-        self.store
-            .changes
-            .affects(id)
-            .then(|| CacheStorageBucket::named(id.clone()))
-    }
-
     fn submit(
         store: &SharedStorageBucketStore,
-        unresolved: Option<CacheStorageBucket>,
+        target: CacheTarget<'_>,
         run: impl FnOnce(&mut CacheRegistry) -> Result<CacheStorageResult> + Send + 'static,
         finish: impl FnOnce(Result<CacheStorageResult>) + Send + 'static,
     ) {
-        let Some(bucket) = unresolved else {
-            return store.submit_cache(run, finish);
+        let bucket = match target {
+            CacheTarget::Known(None) => return store.submit_cache(run, finish),
+            CacheTarget::Known(Some(pending)) => {
+                // CacheRegistry verifies the exact live identity after the mutation.
+                let store = store.clone();
+                return pending.defer(move || store.submit_cache(run, finish));
+            }
+            CacheTarget::Resolve(bucket) => bucket,
         };
         // Transfer to the cache FIFO before returning the metadata turn.
         // On shutdown the catalog barrier must cover this handoff as well.

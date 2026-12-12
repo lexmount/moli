@@ -45,16 +45,32 @@ pub struct SqlBucketOperationResult {
     pub result: std::result::Result<SqlBucketOperationValue, String>,
 }
 
-// CacheStorage can trust a hot identity except while a submitted operation
-// may change that particular name. The SQL turn owns the name until commit
-// or rollback. Rejection drops it too, without mutating the active snapshot.
-type BucketName = (String, String);
+// A cache request follows the last mutation already admitted for its name,
+// even if that mutation has to resume after a two-turn reopen.
+type Handoff = Box<dyn FnOnce() + Send>;
+type Mutations = BTreeMap<u64, Vec<Handoff>>;
+type BucketNames = BTreeMap<Arc<str>, BTreeMap<Arc<str>, Mutations>>;
 
-#[derive(Default)]
-pub(super) struct PendingBucketChanges(Mutex<Vec<std::sync::Weak<BucketName>>>);
+#[derive(Default, Clone)]
+pub(super) struct PendingBucketChanges(Arc<Mutex<BucketNames>>);
+
+struct PendingChange {
+    changes: PendingBucketChanges,
+    storage_key: Arc<str>,
+    name: Arc<str>,
+    order: u64,
+}
+
+pub(super) struct PendingCache<'a>(parking_lot::MappedMutexGuard<'a, Vec<Handoff>>);
+
+impl PendingCache<'_> {
+    pub(super) fn defer(mut self, submit: impl FnOnce() + Send + 'static) {
+        self.0.push(Box::new(submit));
+    }
+}
 
 impl PendingBucketChanges {
-    fn begin(&self, op: &SqlBucketOperation) -> Option<Arc<BucketName>> {
+    fn begin(&self, op: &SqlBucketOperation) -> Option<PendingChange> {
         let name = match op {
             // An ordinary open preserves the quota and lifetime of a live
             // identity. A new identity cannot have any existing cache handles.
@@ -69,21 +85,67 @@ impl PendingBucketChanges {
             // Enumeration only retires identities already rejected by is_live.
             SqlBucketOperation::Keys { .. } => return None,
         };
-        let bucket = Arc::new((op.storage_key().to_owned(), name.to_owned()));
-        let mut pending = self.0.lock();
-        pending.retain(|entry| entry.strong_count() > 0);
-        pending.push(Arc::downgrade(&bucket));
-        Some(bucket)
+        let storage_key = Arc::<str>::from(op.storage_key());
+        let name = Arc::<str>::from(name);
+        let mut active = self.0.lock();
+        let pending = active
+            .entry(storage_key.clone())
+            .or_default()
+            .entry(name.clone())
+            .or_default();
+        let order = pending.last_key_value().map_or(0, |(id, _)| id + 1);
+        pending.insert(order, Vec::new());
+        Some(PendingChange {
+            changes: self.clone(),
+            storage_key,
+            name,
+            order,
+        })
     }
 
-    pub(super) fn affects(&self, id: &StorageBucketIdentity) -> bool {
-        id.name() != IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME
-            && self
-                .0
-                .lock()
-                .iter()
-                .filter_map(std::sync::Weak::upgrade)
-                .any(|key| key.0 == id.storage_key() && key.1 == id.name())
+    pub(super) fn pending(&self, id: &StorageBucketIdentity) -> Option<PendingCache<'_>> {
+        if id.name() == IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME {
+            return None;
+        }
+        parking_lot::MutexGuard::try_map(self.0.lock(), |active| {
+            let pending = active.get_mut(id.storage_key())?.get_mut(id.name())?;
+            Some(pending.last_entry()?.into_mut())
+        })
+        .ok()
+        .map(PendingCache)
+    }
+}
+
+impl Drop for PendingChange {
+    fn drop(&mut self) {
+        loop {
+            let mut active = self.changes.0.lock();
+            let names = active
+                .get_mut(&self.storage_key)
+                .expect("pending storage key");
+            let pending = names.get_mut(&self.name).expect("pending bucket");
+            let waiters = std::mem::take(pending.get_mut(&self.order).expect("pending change"));
+            // A rejected or concurrent submission may finish out of order.
+            if let Some((_, earlier)) = pending.range_mut(..self.order).next_back() {
+                earlier.extend(waiters);
+            } else if !waiters.is_empty() {
+                // Leave this entry visible during handoff so later cache calls
+                // cannot overtake these submissions. Never submit under the lock.
+                drop(active);
+                for submit in waiters {
+                    submit();
+                }
+                continue;
+            }
+            pending.remove(&self.order);
+            if pending.is_empty() {
+                names.remove(&self.name);
+                if names.is_empty() {
+                    active.remove(&self.storage_key);
+                }
+            }
+            return;
+        }
     }
 }
 
@@ -91,7 +153,7 @@ pub struct SqlBucketMaintenance {
     store: SharedStorageBucketStore,
     sql: Option<ServiceClient>,
     operation: SqlBucketOperation,
-    pending_change: Option<Arc<BucketName>>,
+    pending_change: Option<PendingChange>,
 }
 
 pub fn prepare_sql_bucket_maintenance(
@@ -170,7 +232,9 @@ impl SqlBucketOperation {
             && match self {
                 Self::Open { name, .. } | Self::Delete { name, .. } => name == id.name(),
                 Self::Keys { .. } => true,
-                Self::Expire { .. } | Self::SetExpires { .. } => false,
+                Self::Expire { identity } | Self::SetExpires { identity, .. } => {
+                    identity.name() == id.name()
+                }
             }
     }
 
