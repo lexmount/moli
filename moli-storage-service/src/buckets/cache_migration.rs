@@ -63,6 +63,7 @@ pub(super) struct LegacyCacheLayout {
 pub(super) fn migrate(
     root: &Path,
     database: &mut BucketDatabase,
+    catalog: &Path,
     legacy_layout: impl FnOnce() -> Result<LegacyCacheLayout>,
 ) -> Result<()> {
     let import = database.needs_cache_import()?;
@@ -80,7 +81,9 @@ pub(super) fn migrate(
             } else {
                 legacy_layout()?
             };
-            import_legacy_caches(root, database, layout)?;
+            let mut cache = super::database::CacheDatabase::cache_for_import(catalog)?;
+            import_legacy_caches(root, database, &mut cache, layout)?;
+            cache.close()?;
         }
         database.finish_cache_import()?;
     }
@@ -93,7 +96,8 @@ pub(super) fn migrate(
 
 fn import_legacy_caches(
     directory: &Path,
-    database: &mut BucketDatabase,
+    catalog: &mut BucketDatabase,
+    database: &mut super::database::CacheDatabase,
     layout: LegacyCacheLayout,
 ) -> Result<()> {
     for origin in fs::read_dir(directory)? {
@@ -113,7 +117,7 @@ fn import_legacy_caches(
             }
             let name = bucket.file_name();
             let Some(name) = name.to_str() else { continue };
-            let Some(identity) = find_bucket(database, &storage_key, name, layout)? else {
+            let Some(identity) = find_bucket(catalog, &storage_key, name, layout)? else {
                 continue;
             };
             for file in fs::read_dir(bucket.path())? {
@@ -188,7 +192,7 @@ fn find_bucket(
 }
 
 struct CacheFileImporter<'db> {
-    database: &'db mut BucketDatabase,
+    database: &'db mut super::database::CacheDatabase,
     bucket: StorageBucketId,
     cache: StorageBucketCacheId,
 }
@@ -247,7 +251,7 @@ impl<'de> Visitor<'de> for CacheFileImporter<'_> {
 }
 
 struct CacheEntriesImporter<'db> {
-    database: &'db mut BucketDatabase,
+    database: &'db mut super::database::CacheDatabase,
     bucket: StorageBucketId,
     cache: StorageBucketCacheId,
 }
@@ -280,7 +284,7 @@ impl<'de> Visitor<'de> for CacheEntriesImporter<'_> {
 }
 
 fn import_entry(
-    database: &mut BucketDatabase,
+    database: &mut super::database::CacheDatabase,
     bucket: StorageBucketId,
     cache: StorageBucketCacheId,
     url: &str,

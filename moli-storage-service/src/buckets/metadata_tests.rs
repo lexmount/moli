@@ -339,11 +339,12 @@ fn metadata_updates_preserve_cache_payloads_and_handle_identity() -> Result<()> 
         0,
     )?;
     let cache_id = registry
+        .cache
         .database
         .cache_named(identity.bucket_id(), "assets")?
         .unwrap();
     let read_identity = |registry: &StorageBucketRegistry| -> Result<_> {
-        let entries = cache::select_entries(registry, cache_id, None, 1)?;
+        let entries = cache::select_entries(&registry.cache, cache_id, None, 1)?;
         Ok(entries.first().map(|entry| entry.body))
     };
     let body_before = read_identity(&registry)?;
@@ -354,6 +355,7 @@ fn metadata_updates_preserve_cache_payloads_and_handle_identity() -> Result<()> 
     )?;
     assert_eq!(
         registry
+            .cache
             .database
             .cache_named(identity.bucket_id(), "assets")?,
         Some(cache_id)
@@ -367,5 +369,54 @@ fn metadata_updates_preserve_cache_payloads_and_handle_identity() -> Result<()> 
         registry.cache_usage_for_identity(&identity),
         Some(1_048_576)
     );
+    Ok(())
+}
+
+#[test]
+fn active_bucket_and_cache_advance_on_independent_fifos() -> Result<()> {
+    use std::{sync::mpsc, time::Duration};
+    let root = Root::new("separate-fifos");
+    let store = root.open();
+    let identity = store.execute(|catalog| catalog.open_bucket("site", "files"))?;
+    let cache_path = root.path().with_extension("cache.sqlite");
+    assert!(!cache_path.exists());
+    let client = CacheStorageClient::new(store.clone());
+    let names = || -> Result<_> {
+        let (send, receive) = mpsc::channel();
+        client.dispatch(
+            CacheStorageOperation::CacheNames(CacheStorageBucket::named(identity.clone())),
+            move |result| {
+                let _ = send.send(result);
+            },
+        )?;
+        Ok(receive.recv_timeout(Duration::from_secs(10))?)
+    };
+    fs::create_dir(&cache_path)?;
+    assert!(names()?.is_err());
+    store.execute(|catalog| catalog.open_bucket("site", "unaffected"))?;
+    fs::remove_dir(&cache_path)?;
+    let catalog = store.database.borrow_for_test()?;
+    assert!(matches!(names()?, Ok(CacheStorageResult::CacheNames(names)) if names.is_empty()));
+    drop(catalog);
+    let cache = store.cache.borrow_for_test()?;
+    let (send, receive) = mpsc::channel();
+    store.submit_sql(
+        |catalog| catalog.open_bucket("site", "other"),
+        move |result| {
+            let _ = send.send(result);
+        },
+    );
+    receive.recv_timeout(Duration::from_secs(10))??;
+    drop(cache);
+    store.close()?;
+
+    for (path, table) in [
+        (root.path().with_extension("sqlite"), "buckets"),
+        (cache_path, "cache_instances"),
+    ] {
+        let db = rusqlite::Connection::open(path)?;
+        let actual: String = db.query_row("SELECT group_concat(name) FROM sqlite_schema WHERE name IN ('buckets','cache_instances')",[], |row| row.get(0))?;
+        assert_eq!(actual, table);
+    }
     Ok(())
 }

@@ -173,9 +173,9 @@ impl SqlBucketOperation {
                     if store.bucket_deletion_is_pending(&identity)? {
                         Ok(Some(identity))
                     } else if store
-                        .bucket_identity(identity.storage_key(), identity.name())
-                        .as_ref()
-                        == Some(&identity)
+                        .database
+                        .by_name(identity.storage_key(), identity.name())?
+                        .is_some_and(|(id, _)| id == identity.bucket_id())
                     {
                         store.delete_bucket_if_expired(
                             identity.storage_key(),

@@ -1,4 +1,4 @@
-//! Persistence for CacheStorage in the partition's bucket database.
+//! CacheStorage owns its own file, connection and FIFO.
 
 use super::{BucketDatabase, Connection};
 use crate::buckets::{StorageBucketCacheId, StorageBucketCachedRequest, StorageBucketId};
@@ -12,11 +12,13 @@ pub(crate) const CACHE_BODY_CHUNK_BYTES: usize = 256 * 1024;
 pub(super) const SCHEMA: &str = "
 CREATE TABLE cache_instances (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    bucket_id BLOB NOT NULL REFERENCES buckets(id) ON DELETE CASCADE,
+    bucket_id BLOB NOT NULL CHECK(length(bucket_id) = 8),
     name TEXT,
     usage_bytes INTEGER NOT NULL DEFAULT 0 CHECK (usage_bytes >= 0),
     UNIQUE (bucket_id, name)
 ) STRICT;
+
+CREATE INDEX cache_detached ON cache_instances(id) WHERE name IS NULL;
 
 CREATE TABLE cache_bodies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -86,35 +88,109 @@ pub(crate) struct StoredCacheEntry {
     pub body_length: usize,
 }
 
-impl BucketDatabase {
+const CACHE_APPLICATION: i32 = 0x4d4c4341; // MLCA
+const CACHE_VERSION: u32 = 1;
+
+#[derive(Debug)]
+pub(in crate::buckets) struct CacheDatabase {
+    connection: Connection,
+    abandoned_instance: i64,
+    abandoned_body: i64,
+}
+
+impl CacheDatabase {
+    pub(in crate::buckets) fn open(mut connection: Connection) -> Result<Self> {
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let application: i32 =
+            connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        if version == 0 && application == 0 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "application_id", CACHE_APPLICATION)?;
+            tx.pragma_update(None, "user_version", CACHE_VERSION)?;
+            tx.commit()?;
+        } else {
+            ensure!(
+                application == CACHE_APPLICATION,
+                "invalid CacheStorage database"
+            );
+            moli_sqlite::require_schema_version(&connection, CACHE_VERSION)?;
+        }
+        // Freeze the upper bounds before accepting new writers or detached
+        // handles. The partial indexes make these probes independent of payload size.
+        let abandoned_instance = connection.query_row(
+            "SELECT coalesce(max(id),0) FROM cache_instances WHERE name IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        let abandoned_body = connection.query_row(
+            "SELECT coalesce(max(id),0) FROM cache_bodies WHERE state != 1",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(Self {
+            connection,
+            abandoned_instance,
+            abandoned_body,
+        })
+    }
+
+    pub(in crate::buckets) fn close(self) -> Result<()> {
+        self.connection.close().map_err(|(_, error)| error)?;
+        Ok(())
+    }
+
+    pub(in crate::buckets) fn cache_for_import(path: &std::path::Path) -> Result<Self> {
+        Self::open(moli_sqlite::open_disk(
+            &path.with_extension("cache.sqlite"),
+            moli_sqlite::OpenMode::Create,
+            BucketDatabase::CONNECTION_OPTIONS,
+        )?)
+    }
+
     #[cfg(test)]
     pub(crate) fn execute_cache_fault_sql(&self, sql: &str) -> Result<()> {
         self.connection.execute_batch(sql)?;
         Ok(())
     }
 
-    pub(crate) fn needs_cache_import(&self) -> Result<bool> {
-        Ok(self
-            .connection
-            .query_row("SELECT cache_imported = 0 FROM registry", [], |row| {
-                row.get(0)
-            })?)
+    pub(in crate::buckets) fn has_abandoned(&self) -> bool {
+        self.abandoned_instance > 0 || self.abandoned_body > 0
     }
 
-    pub(crate) fn finish_cache_import(&self) -> Result<()> {
-        self.connection
-            .execute("UPDATE registry SET cache_imported = 1", [])?;
-        Ok(())
-    }
-
-    /// Staged writes and detached cache objects are process-local. Any rows for
-    /// them left by an interrupted shutdown no longer have an owner.
-    pub(crate) fn reap_abandoned_cache_storage(&mut self) -> Result<()> {
-        let tx = self.connection.transaction()?;
-        tx.execute("DELETE FROM cache_instances WHERE name IS NULL", [])?;
-        tx.execute("DELETE FROM cache_bodies WHERE state != 1", [])?;
-        tx.commit()?;
-        Ok(())
+    pub(in crate::buckets) fn next_abandoned(
+        &mut self,
+    ) -> Result<Option<crate::buckets::cache::CacheLeaseKey>> {
+        use crate::buckets::cache::CacheLeaseKey;
+        if self.abandoned_instance > 0 {
+            let id: i64 = self
+                .connection
+                .prepare_cached(
+                    "SELECT coalesce(max(id),0) FROM cache_instances WHERE name IS NULL AND id<=?1",
+                )?
+                .query_row([self.abandoned_instance], |row| row.get(0))?;
+            self.abandoned_instance = id - 1;
+            if id > 0 {
+                return Ok(Some(CacheLeaseKey::Instance(
+                    StorageBucketCacheId::from_raw(id.try_into()?),
+                )));
+            }
+        }
+        if self.abandoned_body > 0 {
+            let id: i64 = self
+                .connection
+                .prepare_cached(
+                    "SELECT coalesce(max(id),0) FROM cache_bodies WHERE state!=1 AND id<=?1",
+                )?
+                .query_row([self.abandoned_body], |row| row.get(0))?;
+            self.abandoned_body = id - 1;
+            if id > 0 {
+                return Ok(Some(CacheLeaseKey::Body(CacheBodyId(id))));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn cache_open(
@@ -177,35 +253,44 @@ impl BucketDatabase {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn cache_delete(&mut self, id: StorageBucketCacheId) -> Result<Vec<CacheBodyId>> {
-        self.delete_cache(id, false)
+        self.cache_detach(id)?;
+        let mut retired = Vec::new();
+        loop {
+            let (page, more) = self.reap_instance(id)?;
+            retired.extend(page);
+            if !more {
+                return Ok(retired);
+            }
+        }
     }
 
-    pub(crate) fn cache_delete_detached(
+    /// The name has already been detached. Bound both the transaction and
+    /// the work it can hand off to body reclamation, even for huge caches.
+    pub(crate) fn reap_instance(
         &mut self,
         id: StorageBucketCacheId,
-    ) -> Result<Vec<CacheBodyId>> {
-        self.delete_cache(id, true)
-    }
-
-    fn delete_cache(
-        &mut self,
-        id: StorageBucketCacheId,
-        detached_only: bool,
-    ) -> Result<Vec<CacheBodyId>> {
+    ) -> Result<(Vec<CacheBodyId>, bool)> {
         let tx = self.connection.transaction()?;
-        let bodies = collect_body_ids(
+        let key = i64::try_from(id.get())?;
+        let retired = collect_body_ids(
             &tx,
-            "SELECT body_id FROM cache_entries JOIN cache_instances AS cache ON cache.id = cache_id
-             WHERE cache_id = ?1 AND (NOT ?2 OR cache.name IS NULL)",
-            params![i64::try_from(id.get())?, detached_only],
+            "DELETE FROM cache_entries WHERE id IN (
+                SELECT e.id FROM cache_entries e JOIN cache_instances i ON i.id=e.cache_id
+                WHERE i.id=?1 AND i.name IS NULL LIMIT 8
+             ) RETURNING body_id",
+            [key],
         )?;
-        tx.execute(
-            "DELETE FROM cache_instances WHERE id = ?1 AND (NOT ?2 OR name IS NULL)",
-            params![i64::try_from(id.get())?, detached_only],
-        )?;
+        let more = retired.len() == 8;
+        if !more {
+            tx.execute(
+                "DELETE FROM cache_instances WHERE id=?1 AND name IS NULL",
+                [key],
+            )?;
+        }
         tx.commit()?;
-        Ok(bodies)
+        Ok((retired, more))
     }
 
     pub(crate) fn cache_delete_bucket(
@@ -229,16 +314,10 @@ impl BucketDatabase {
             .try_into()?)
     }
 
-    pub(crate) fn cache_origin_usage(&self, storage_key: &str) -> Result<u64> {
-        Ok(self
-            .connection
-            .prepare_cached(
-                "SELECT coalesce(sum(cache.usage_bytes), 0) FROM cache_instances AS cache
-             JOIN buckets ON buckets.id = cache.bucket_id
-             WHERE buckets.storage_key = ?1 AND buckets.deleted = 0 AND cache.name IS NOT NULL",
-            )?
-            .query_row([storage_key], |row| row.get::<_, i64>(0))?
-            .try_into()?)
+    pub(crate) fn total_usage(&self, buckets: &[StorageBucketId]) -> Result<u64> {
+        buckets.iter().try_fold(0_u64, |sum, id| {
+            Ok(sum.saturating_add(self.cache_usage(*id)?))
+        })
     }
 
     pub(crate) fn cache_request_keys(
@@ -408,10 +487,26 @@ impl BucketDatabase {
         Ok(retired)
     }
 
-    pub(crate) fn reap_cache_body(&self, body: CacheBodyId) -> Result<()> {
-        self.connection
-            .prepare_cached("DELETE FROM cache_bodies WHERE id = ?1 AND state != 1")?
-            .execute([body.0])?;
+    /// One reclamation turn frees at most four chunks (1 MiB) per body.
+    /// The parent remains retired until the final chunk has been removed.
+    pub(crate) fn reap_body_step(&mut self, body: CacheBodyId) -> Result<bool> {
+        let tx = self.connection.transaction()?;
+        let count = tx.prepare_cached(
+            "DELETE FROM cache_body_chunks WHERE body_id=?1
+             AND EXISTS (SELECT 1 FROM cache_bodies WHERE id=?1 AND state != 1)
+             AND start IN (SELECT start FROM cache_body_chunks WHERE body_id=?1 ORDER BY start LIMIT 4)"
+        )?.execute([body.0])?;
+        let more = count == 4;
+        if !more {
+            tx.prepare_cached("DELETE FROM cache_bodies WHERE id=?1 AND state!=1")?
+                .execute([body.0])?;
+        }
+        tx.commit()?;
+        Ok(more)
+    }
+
+    pub(crate) fn reap_cache_body(&mut self, body: CacheBodyId) -> Result<()> {
+        while self.reap_body_step(body)? {}
         Ok(())
     }
 
@@ -534,4 +629,24 @@ fn collect_body_ids(
     let mut statement = connection.prepare_cached(sql)?;
     let ids = statement.query_map(params, |row| row.get(0).map(CacheBodyId))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn reclaiming_a_large_body_yields_after_four_chunks() -> Result<()> {
+    let mut db = CacheDatabase::open(moli_sqlite::open_private_memory(
+        BucketDatabase::CONNECTION_OPTIONS,
+    )?)?;
+    let body = db.begin_cache_body(StorageBucketId::new(1).unwrap())?;
+    db.append_cache_body(body, (0..10).map(|_| [1u8]))?;
+    for (remaining, more) in [(6, true), (2, true), (0, false)] {
+        assert_eq!(db.reap_body_step(body)?, more);
+        let count: i64 =
+            db.connection
+                .query_row("SELECT count(*) FROM cache_body_chunks", [], |row| {
+                    row.get(0)
+                })?;
+        assert_eq!(count, remaining);
+    }
+    assert!(db.cache_body_length(body).is_err());
+    Ok(())
 }
