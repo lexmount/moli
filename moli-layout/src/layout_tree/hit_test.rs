@@ -339,6 +339,22 @@ where
         })
     }
 
+    /// A selectstart listener can reflow the text without invalidating the
+    /// original DOM position. Check that boundary against the current visible
+    /// fragments without requiring it to still be the nearest one.
+    pub fn is_caret_candidate(&self, point: LayoutPoint, source: N, utf16_offset: usize) -> bool {
+        self.hit_test_entries().any(|entry| {
+            entry.source == source
+                && entry.visible
+                && matches!(
+                    self.fragment(entry.fragment).map(|fragment| &fragment.kind),
+                    Some(LayoutFragmentKind::Text { source_utf16_range, .. })
+                        if (source_utf16_range.start..=source_utf16_range.end).contains(&utf16_offset)
+                )
+                && self.hit_entry_distance_to_point(&entry, point).is_some()
+        })
+    }
+
     /// Streams candidates directly from canonical geometry, without retaining
     /// an index or duplicating the fragment set into a query-local vector.
     ///

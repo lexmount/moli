@@ -143,6 +143,77 @@ fn realtime_mouse_selectstart_revalidates_the_focused_editor_and_text() {
 }
 
 #[test]
+fn realtime_mouse_selectstart_cannot_place_the_caret_in_hidden_text() {
+    for style in ["display:none", "visibility:hidden"] {
+        let mut vm = focused_mouse_editor();
+        vm.eval(
+            r#"
+            editor.innerHTML = '<span id=keep>keep</span><span id=leaf>ab</span>';
+            getSelection().collapse(keep.firstChild, 1);
+            const before = document.caretPositionFromPoint(160, 60);
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("before.offsetNode === leaf.firstChild && before.offset === 2")
+                .unwrap(),
+            "true"
+        );
+        vm.eval(&format!(
+            "editor.addEventListener('selectstart', () => leaf.setAttribute('style', '{style}'))"
+        ))
+        .unwrap();
+        for event in ["mousedown", "mouseup"] {
+            vm.dispatch_mouse_event_at_point(
+                160.0,
+                60.0,
+                event,
+                0,
+                Some(i32::from(event == "mousedown")),
+                0.0,
+                0.0,
+            )
+            .unwrap();
+        }
+        assert_eq!(vm.eval("starts.length").unwrap(), "1");
+        assert_eq!(
+            vm.eval(
+                "getSelection().anchorNode === keep.firstChild && getSelection().anchorOffset === 4"
+            )
+            .unwrap(),
+            "true",
+            "{style}"
+        );
+        assert!(vm.insert_text_into_active_control("X").unwrap());
+        assert_eq!(vm.eval("keep.textContent").unwrap(), "keepX");
+        assert_eq!(vm.eval("leaf.textContent").unwrap(), "ab");
+    }
+}
+
+#[test]
+fn realtime_mouse_selectstart_keeps_a_still_visible_position_across_reflow() {
+    let mut vm = focused_mouse_editor();
+    vm.eval(
+        r#"
+        editor.firstChild.data = 'selected text';
+        window.before = document.caretPositionFromPoint(60, 60).offset;
+        editor.addEventListener('selectstart', () => { editor.style.fontSize = '32px' });
+        "#,
+    )
+    .unwrap();
+    mouse(&mut vm, "mousedown").unwrap();
+    assert_eq!(
+        vm.eval("document.caretPositionFromPoint(60, 60).offset !== before")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval("getSelection().anchorOffset === before").unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn realtime_mouse_down_outside_selection_places_caret_immediately() {
     let mut vm = focused_mouse_editor();
     vm.eval("getSelection().extend(editor.firstChild, 1)")
@@ -220,6 +291,28 @@ fn realtime_mouse_up_inside_selection_collapses_only_on_uncanceled_click() {
         mouse(&mut vm, "mouseup").unwrap();
         assert_eq!(vm.eval("String(getSelection())").unwrap(), expected);
     }
+}
+
+#[test]
+fn realtime_mouse_up_uses_the_caret_after_the_release_handler_changes_layout() {
+    let mut vm = press_inside_selection();
+    vm.eval("editor.onmouseup = () => { editor.style.fontSize = '32px' }")
+        .unwrap();
+    mouse(&mut vm, "mouseup").unwrap();
+    // The default action must refresh layout even if the listener never reads it.
+    vm.eval("window.expected = document.caretPositionFromPoint(60, 60).offset")
+        .unwrap();
+    assert_eq!(vm.eval("expected !== offset").unwrap(), "true");
+    assert_eq!(
+        vm.eval("getSelection().anchorOffset").unwrap(),
+        vm.eval("expected").unwrap()
+    );
+    assert!(vm.insert_text_into_active_control("X").unwrap());
+    assert_eq!(
+        vm.eval("editor.textContent").unwrap(),
+        vm.eval("'selected text'.slice(0, expected) + 'X' + 'selected text'.slice(expected)")
+            .unwrap()
+    );
 }
 
 #[test]

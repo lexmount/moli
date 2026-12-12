@@ -252,7 +252,7 @@ pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissi
 pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
 #[cfg(feature = "devtools")]
 pub(crate) use selection_surface::{
-    MouseCaret, place_mouse_caret_in_editing_host, window_selection_is_collapsed,
+    PendingSelectionCollapse, place_mouse_caret_in_editing_host, window_selection_is_collapsed,
 };
 pub(crate) use selection_surface::{
     bind_isolated_window_selection_owner, focus_editing_host_selection, selection_value_for_window,

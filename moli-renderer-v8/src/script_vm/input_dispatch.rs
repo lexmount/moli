@@ -1882,6 +1882,10 @@ impl ScriptVm {
                     runtime().ensure_observable_layout()?;
                 }
                 let mouse_coordinates = coordinates_for(mouse_dispatch_handle);
+                let client_point = LayoutPoint::new(
+                    mouse_coordinates.client_x as f32,
+                    mouse_coordinates.client_y as f32,
+                );
                 let event = if event_name == "wheel" {
                     construct_wheel_event_for_target(
                         scope,
@@ -1991,17 +1995,14 @@ impl ScriptVm {
                                     runtime_ptr,
                                     hit,
                                     surface_hit.hover_source(),
-                                    LayoutPoint::new(
-                                        mouse_coordinates.client_x as f32,
-                                        mouse_coordinates.client_y as f32,
-                                    ),
+                                    client_point,
                                 )?;
                         }
                     } else if let Some(caret) = released_caret
                         && dispatched.allows_default()
                         && runtime().mouse_press_handle() == Some(mouse_dispatch_handle)
                     {
-                        caret.apply(scope, runtime_ptr);
+                        caret.release(scope, runtime_ptr, client_point)?;
                     }
                 }
             }
