@@ -589,6 +589,87 @@ fn exec_command_delete_uses_the_native_caret_and_reports_actual_edits() {
 }
 
 #[test]
+fn exec_command_replacement_preserves_typing_style_across_inline_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://replacement-typing.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  document.execCommand("styleWithCSS", false, "false");
+  document.execCommand("defaultParagraphSeparator", false, "div");
+  for (const command of ["delete", "forwardDelete", "insertParagraph"]) {
+    for (const [mode, prefix] of [["element", ""], ["text", ""], ["backward", ""],
+                                  ["hidden", "<img hidden>"], ["image", "<img>"]]) {
+      host.innerHTML = "<div>abc<b>" + prefix + "<i>def</i></b>ghi</div>";
+      host.focus();
+      const block = host.firstChild;
+      if (mode === "text")
+        selection.setBaseAndExtent(block.firstChild, 3, block.querySelector("i").firstChild, 3);
+      else if (mode === "backward")
+        selection.setBaseAndExtent(block.lastChild, 1, block, 1);
+      else
+        selection.setBaseAndExtent(block, 1, block, 2);
+
+      const styled = mode !== "image";
+      if (!document.execCommand(command) || !selection.isCollapsed
+          || document.queryCommandState("bold") !== styled
+          || document.queryCommandState("italic") !== styled)
+        return command + " " + mode + " caret: " + host.innerHTML;
+      const split = command === "insertParagraph" ? "</div><div>" : "";
+      const suffix = mode === "backward" ? "hi" : "ghi";
+      const typed = styled ? "<b><i>xy</i></b>" : "xy";
+      if (host.innerHTML !== "<div>abc" + split + suffix + "</div>"
+          || !document.execCommand("insertText", false, "x")
+          || !document.execCommand("insertText", false, "y")
+          || host.innerHTML !== "<div>abc" + split + typed + suffix + "</div>")
+        return command + " " + mode + " typing: " + host.innerHTML;
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn exec_command_delete_leaves_typing_outside_partially_selected_formatting() {
+    let mut vm = new_parsed_test_vm(
+        "https://partial-deletion.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  function replace(markup, from, to) {
+    host.innerHTML = "abc<b>" + markup + "</b>ghi";
+    host.focus();
+    const text = (host.querySelector("i") || host.querySelector("b")).firstChild;
+    getSelection().setBaseAndExtent(host.firstChild, from, text, to);
+    return document.execCommand("delete") && !document.queryCommandState("bold")
+        && document.execCommand("insertText", false, "x") && host.innerHTML;
+  }
+  return [replace("def", 3, 2), replace("def", 2, 3),
+          replace("d<i>ef</i>", 3, 1), replace("<i>def</i>q", 3, 3)].join("|");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "abcx<b>f</b>ghi|abxghi|abcx<b><i>f</i></b>ghi|abc<i>x</i><b>q</b>ghi"
+    );
+}
+
+#[test]
 fn exec_command_delete_includes_hidden_nodes_between_caret_and_content() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-hidden-nodes.test/");
     let result = vm

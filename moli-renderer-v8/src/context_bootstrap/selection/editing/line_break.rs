@@ -96,21 +96,15 @@ pub(super) fn prepare_break<'s>(
         if kind == InsertionKind::Paragraph {
             // Delete selected wrappers with their contents. Preserve the typing
             // style separately so the new paragraph needs no empty wrappers.
-            let start = expand_rich_replacement_boundary(
+            typing_styles =
+                EditingInlineStyleOverrides::for_replacement(runtime, document, host, bounds);
+            bounds[0] = expand_rich_replacement_boundary(
                 runtime.dom_host(),
                 bounds[0],
                 host,
                 RangeBoundarySide::Start,
                 |node| is_inline_formatting(node) || link::is_editing_link(node),
             );
-            if start != bounds[0] {
-                typing_styles = EditingInlineStyleOverrides::for_paragraph_split(
-                    runtime,
-                    host,
-                    bounds[0].container,
-                );
-                bounds[0] = start;
-            }
         }
         delete_before_insertion(
             scope,
