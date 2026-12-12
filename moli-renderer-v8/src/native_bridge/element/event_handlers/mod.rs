@@ -68,3 +68,45 @@ pub(crate) fn invalidate_event_handler_content_attribute(
     generic::invalidate_event_attribute_handler(scope, runtime, handle, name);
     body_onload::invalidate_body_window_event_attribute_handler(scope, runtime, handle, name);
 }
+
+/// Captures Window handlers whose content attributes a parser merge will add.
+pub(crate) struct ParserAddedBodyWindowHandlers {
+    handle: crate::document_runtime::DomHandle,
+    names: Vec<&'static str>,
+}
+
+impl ParserAddedBodyWindowHandlers {
+    pub(crate) fn capture(
+        dom_host: &crate::dom::native::DomHost,
+        handle: crate::document_runtime::DomHandle,
+        attrs: &[crate::dom::native::Attribute],
+    ) -> Option<Self> {
+        if !dom_host.is_connected(handle)
+            || !dom_host.node(handle).is_some_and(|node| {
+                node.is_html_element_named("body") || node.is_html_element_named("frameset")
+            })
+        {
+            return None;
+        }
+        let names = ["onload", "onerror"]
+            .into_iter()
+            .filter(|name| {
+                dom_host.get_attribute_ns(handle, None, name).is_none()
+                    && attrs
+                        .iter()
+                        .any(|attr| attr.namespace().is_empty() && attr.local_name() == *name)
+            })
+            .collect::<Vec<_>>();
+        (!names.is_empty()).then_some(Self { handle, names })
+    }
+
+    pub(crate) fn initialize(
+        self,
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut crate::native_bridge::PageScriptHost,
+    ) {
+        for name in self.names {
+            invalidate_event_handler_content_attribute(scope, runtime_ptr, self.handle, name);
+        }
+    }
+}

@@ -1,5 +1,6 @@
 use super::*;
 
+mod parser_merged_body;
 mod popup;
 
 #[test]
