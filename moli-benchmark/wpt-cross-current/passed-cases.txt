@@ -3010,6 +3010,7 @@ css/css-mixins/at-function-parsing.html
 css/css-mixins/dashed-function-cycles.html
 css/css-mixins/dashed-function-eval.html
 css/css-mixins/dashed-function-standard-property.html
+css/css-mixins/function-attr.html
 css/css-mixins/function-container-style.html
 css/css-mixins/function-in-media.html
 css/css-mixins/function-invalidation.html
@@ -3018,6 +3019,7 @@ css/css-mixins/function-media-dynamic.html
 css/css-mixins/function-shadow-cache.html
 css/css-mixins/function-shadow-container.html
 css/css-mixins/function-shadow.html
+css/css-mixins/local-attr-substitution.html
 css/css-mixins/local-if-substitution.html
 css/css-mixins/local-inherit-substitution.html
 css/css-mixins/local-var-substitution.html
