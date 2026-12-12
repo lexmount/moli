@@ -68,11 +68,13 @@ impl ConnectedNetworkStyleImportGraph {
             return Vec::new();
         };
         let response_identity = import_url_identity(&response.final_url);
-        let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+        let Some(stylesheet) = moli_css_parse::parse_for_import_discovery_with_stylo(
             response.body_text(),
             &response.final_url,
             quirks_mode,
-        );
+        ) else {
+            return Vec::new();
+        };
         let imports = moli_css_parse::stylesheet_imports_from_native_with_stylo(&stylesheet).urls;
         result.set_parsed_stylesheet(stylesheet);
         imports
@@ -294,11 +296,13 @@ pub(in crate::document_runtime) fn data_stylesheet_import_readiness(
     let Some(css_text) = decode_data_stylesheet(stylesheet_url) else {
         return DataStylesheetImportReadiness::Failed;
     };
-    let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+    let Some(stylesheet) = moli_css_parse::parse_for_import_discovery_with_stylo(
         &css_text,
         stylesheet_url,
         QuirksMode::NoQuirks,
-    );
+    ) else {
+        return DataStylesheetImportReadiness::NoImports;
+    };
     let imports = moli_css_parse::stylesheet_imports_from_native_with_stylo(&stylesheet);
     if imports.has_invalid_url {
         return DataStylesheetImportReadiness::Failed;
@@ -422,6 +426,42 @@ mod tests {
         graph.extend([first.clone(), duplicate, second.clone()]);
         assert_eq!(graph.take_pending(), vec![first, second]);
         assert!(graph.take_pending().is_empty());
+    }
+
+    #[test]
+    fn graph_prepares_only_responses_that_need_import_discovery() {
+        use crate::stylesheet_blocking::{StylesheetFetchTerminal, StylesheetImportNetworkResult};
+
+        let url = Url::parse("https://example.test/parent.css").unwrap();
+        let response = |css: &str| {
+            StylesheetImportNetworkResult::new(
+                url.clone(),
+                0.0,
+                StylesheetFetchTerminal::ready(
+                    crate::protocol_types::NavigationResponse::from_text_body(
+                        url.clone(),
+                        200,
+                        Vec::new(),
+                        css.to_owned(),
+                    ),
+                    true,
+                ),
+            )
+        };
+        let mut graph = ConnectedNetworkStyleImportGraph::default();
+        let mut leaf = response("@media print { p { color: red } }");
+        assert!(
+            graph
+                .response_imports(&mut leaf, QuirksMode::NoQuirks)
+                .is_empty()
+        );
+        assert!(leaf.parsed_stylesheet().is_none());
+        let mut nested = response(r#"@\69mport "child.css";"#);
+        assert_eq!(
+            graph.response_imports(&mut nested, QuirksMode::NoQuirks),
+            [url.join("child.css").unwrap()]
+        );
+        assert!(nested.parsed_stylesheet().is_some());
     }
 
     #[test]

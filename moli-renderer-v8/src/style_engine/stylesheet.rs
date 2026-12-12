@@ -122,15 +122,6 @@ pub(super) fn install_active_stylesheet(
     )
 }
 
-pub(super) fn stylesheet_import_urls(css_text: &str, base_url: &url::Url) -> Vec<url::Url> {
-    let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
-        css_text,
-        base_url,
-        QuirksMode::NoQuirks,
-    );
-    moli_css_parse::stylesheet_imports_from_native_with_stylo(&stylesheet).urls
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct StylesheetFontFaceRuleProjection {
     pub(crate) rule_identity: u64,
