@@ -250,7 +250,7 @@ fn an_in_flight_acknowledgement_cannot_clear_a_newer_batch_and_another_file_can_
     second.close().unwrap();
 }
 #[test]
-fn discarded_failure_does_not_retry_or_block_new_changes() {
+fn flush_retries_dirty_edits_even_without_new_changes() {
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::new().unwrap();
     let owner = owner(&runtime, root.path().join("failure.sqlite"));
@@ -260,25 +260,13 @@ fn discarded_failure_does_not_retry_or_block_new_changes() {
     client.record(Batch::put(1, 10, &control)).unwrap();
     assert!(client.flush().is_err());
     assert_eq!(control.attempts.load(Ordering::Acquire), 1);
-    assert!(client.flush().is_err());
-    assert_eq!(
-        control.attempts.load(Ordering::Acquire),
-        1,
-        "flush reports the discarded batch error without replaying it"
-    );
+    client.flush().unwrap();
+    assert_eq!(control.attempts.load(Ordering::Acquire), 2);
+    assert_eq!(value(&client, 1), 10);
     client.record(Batch::put(2, 30, &control)).unwrap();
     client.flush().unwrap();
     assert_eq!(value(&client, 2), 30);
-    assert_eq!(
-        client
-            .query(|connection| Ok(connection.query_row(
-                "SELECT count(*) FROM data WHERE key=1",
-                [],
-                |row| row.get::<_, i64>(0)
-            )?))
-            .unwrap(),
-        0
-    );
+    assert_eq!(value(&client, 1), 10);
     let retained = client.clone();
     thread::spawn(move || owner.close().unwrap())
         .join()
@@ -311,16 +299,7 @@ fn a_failed_in_flight_batch_does_not_discard_changes_accepted_during_the_commit(
     assert_eq!(control.attempts.load(Ordering::Acquire), 1);
     client.flush().unwrap();
     assert_eq!(value(&client, 2), 20);
-    assert_eq!(
-        client
-            .query(|connection| Ok(connection.query_row(
-                "SELECT count(*) FROM data WHERE key=1",
-                [],
-                |row| row.get::<_, i64>(0)
-            )?))
-            .unwrap(),
-        0
-    );
+    assert_eq!(value(&client, 1), 10);
     assert_eq!(control.attempts.load(Ordering::Acquire), 2);
     assert_eq!(control.commits.load(Ordering::Acquire), 1);
     owner.close().unwrap();
@@ -451,7 +430,7 @@ fn prevent_time_auto_advance() -> tokio::task::JoinHandle<()> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_discarded_failure_does_not_rearm_idle_timers_or_shorten_new_dirty_delay() {
+async fn a_retained_failure_does_not_rearm_idle_timers_or_shorten_new_dirty_delay() {
     let awake = prevent_time_auto_advance();
     let runtime = Runtime::new().unwrap();
     let (client, task) = virtual_client(
@@ -473,7 +452,7 @@ async fn a_discarded_failure_does_not_rearm_idle_timers_or_shorten_new_dirty_del
         client
             .shared
             .database
-            .execute(|writer| Ok(writer.failure.is_some()))
+            .execute(|writer| Ok(writer.retained.is_some()))
             .await
             .unwrap()
     );
@@ -518,7 +497,7 @@ async fn a_failed_early_commit_resets_its_operation_count_and_allows_the_next_ba
         client
             .shared
             .database
-            .execute(|writer| Ok(writer.failure.is_some()))
+            .execute(|writer| Ok(writer.retained.is_some()))
             .await
             .unwrap()
     );
@@ -540,7 +519,7 @@ async fn a_failed_early_commit_resets_its_operation_count_and_allows_the_next_ba
 }
 
 #[tokio::test(start_paused = true)]
-async fn closing_after_a_discarded_failure_reports_it_without_replaying_the_batch() {
+async fn close_retries_a_failed_early_commit_and_reports_a_persistent_failure() {
     let awake = prevent_time_auto_advance();
     let runtime = Runtime::new().unwrap();
     let (client, task) = virtual_client(
@@ -556,9 +535,10 @@ async fn closing_after_a_discarded_failure_reports_it_without_replaying_the_batc
     client.record(Batch::put(1, 10, &control)).unwrap();
     attempted.await.unwrap();
     barrier(&client).await;
+    control.fail.store(true, Ordering::Release);
     client.request_close();
     assert!(task.await.unwrap().is_err());
-    assert_eq!(control.attempts.load(Ordering::Acquire), 1);
+    assert_eq!(control.attempts.load(Ordering::Acquire), 2);
     awake.abort();
 }
 

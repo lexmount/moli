@@ -315,7 +315,7 @@ fn warmed_reads_and_writes_do_not_wait_for_the_database() {
     owner.flush().unwrap();
 }
 #[test]
-fn persistence_failure_discards_the_batch_but_keeps_live_values_and_accepts_new_changes() {
+fn failed_local_edits_merge_with_new_changes_and_survive_reopen() {
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::new().unwrap();
     let (store, owner) = open(root.path(), &runtime);
@@ -329,7 +329,7 @@ fn persistence_failure_discards_the_batch_but_keeps_live_values_and_accepts_new_
     assert_eq!(store.get_item(key, "key").as_deref(), Some("accepted"));
     assert_eq!(store.get_item(key, "lost").as_deref(), Some("memory only"));
     assert_eq!(events.drain().len(), 2);
-    assert!(owner.flush().is_err(), "flush cannot replay a failed batch");
+    assert!(owner.flush().is_err(), "flush reports the continuing fault");
     assert!(
         backend(&store)
             .client
@@ -339,7 +339,7 @@ fn persistence_failure_discards_the_batch_but_keeps_live_values_and_accepts_new_
             .is_empty()
     );
     // A previous commit error cannot reject logical writes, even while the
-    // fault is still present. Only this new change enters the next batch.
+    // fault is still present. The newer edit supersedes the retained one.
     store.try_set_item(key, "key", "recovered").unwrap();
     assert_eq!(store.get_item(key, "key").as_deref(), Some("recovered"));
     assert_eq!(events.drain().len(), 1);
@@ -355,7 +355,7 @@ fn persistence_failure_discards_the_batch_but_keeps_live_values_and_accepts_new_
     owner.close().unwrap();
     let (store, owner) = open(root.path(), &runtime);
     assert_eq!(store.get_item(key, "key").as_deref(), Some("recovered"));
-    assert_eq!(store.get_item(key, "lost"), None);
+    assert_eq!(store.get_item(key, "lost").as_deref(), Some("memory only"));
     owner.close().unwrap();
 }
 #[test]
@@ -504,7 +504,7 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
 }
 
 #[test]
-fn sqlite_full_discards_failed_edits_and_allows_new_edits_to_persist_after_space_is_restored() {
+fn sqlite_full_retries_accepted_and_later_edits_after_space_is_restored() {
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::new().unwrap();
     let (store, owner) = open(root.path(), &runtime);
@@ -544,15 +544,21 @@ fn sqlite_full_discards_failed_edits_and_allows_new_edits_to_persist_after_space
             .query(|connection| read_area(connection, "area", None))
             .unwrap()
             .values,
-        HashMap::from([(
-            WebStorageString::from_utf8("later"),
-            WebStorageString::from_utf8("recovered"),
-        )])
+        HashMap::from([
+            (
+                WebStorageString::from_utf8("later"),
+                WebStorageString::from_utf8("recovered")
+            ),
+            (
+                WebStorageString::from_utf8("accepted"),
+                WebStorageString::from_utf8(&value)
+            ),
+        ])
     );
-    assert_eq!(store.get_item("area", "accepted"), Some(value));
+    assert_eq!(store.get_item("area", "accepted"), Some(value.clone()));
     owner.close().unwrap();
     let (store, owner) = open(root.path(), &runtime);
-    assert_eq!(store.get_item("area", "accepted"), None);
+    assert_eq!(store.get_item("area", "accepted"), Some(value));
     assert_eq!(
         store.get_item("area", "later").as_deref(),
         Some("recovered")
