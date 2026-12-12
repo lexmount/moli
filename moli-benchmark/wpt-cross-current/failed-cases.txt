@@ -1343,7 +1343,6 @@ css/css-mixins/function-container-dynamic.html
 css/css-mixins/function-container-self.html
 css/css-mixins/function-shadow-animations.html
 css/css-mixins/local-attr-substitution.html
-css/css-mixins/local-if-substitution.html
 css/css-mixins/mixin-basic.html
 css/css-mixins/mixin-conditionals.html
 css/css-mixins/mixin-cross-stylesheet.html

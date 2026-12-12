@@ -3018,6 +3018,7 @@ css/css-mixins/function-media-dynamic.html
 css/css-mixins/function-shadow-cache.html
 css/css-mixins/function-shadow-container.html
 css/css-mixins/function-shadow.html
+css/css-mixins/local-if-substitution.html
 css/css-mixins/local-inherit-substitution.html
 css/css-mixins/local-var-substitution.html
 css/css-nesting/block-skipping.html
