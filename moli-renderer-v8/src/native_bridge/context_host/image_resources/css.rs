@@ -93,7 +93,7 @@ impl CssImagePaintSnapshot {
         // by another consumer of the same request.
         self.shared_ready
             .as_ref()
-            .and_then(|ready| ready.get_decoded(&css_image_request_key(url.to_owned())))
+            .and_then(|ready| ready.get_decoded(document, &css_image_request_key(url.to_owned())))
             .map_or(LayoutCssImageState::Unrequested, |resource| {
                 ready_for_paint(&resource)
             })
@@ -158,7 +158,9 @@ impl CssImageResourceStore {
             request_id,
             request_key,
         };
-        let shared_ready = self.ready_by_request.get_decoded(&identity.request_key);
+        let shared_ready = self
+            .ready_by_request
+            .get_decoded(identity.document_handle, &identity.request_key);
         let reused = shared_ready.is_some();
         let state = shared_ready
             .map(CssImageResourceState::Ready)
@@ -237,8 +239,11 @@ impl CssImageResourceStore {
             svg,
             _decoded_bytes_permit: Some(ready.decoded_bytes_permit),
         });
-        self.ready_by_request
-            .insert(identity.request_key.clone(), &resource);
+        self.ready_by_request.insert(
+            identity.document_handle,
+            identity.request_key.clone(),
+            &resource,
+        );
         slot.state = CssImageResourceState::Ready(resource);
         inner.paint_states = None;
         self.visual_generation.bump();
@@ -417,14 +422,17 @@ mod tests {
             ready.image(document, url),
             LayoutCssImageState::Ready(_)
         ));
-        assert!(matches!(
-            ready.image(other_document, url),
-            LayoutCssImageState::Ready(_)
-        ));
+        assert!(
+            matches!(
+                ready.image(other_document, url),
+                LayoutCssImageState::Unrequested
+            ),
+            "another Document's list of available images does not contain this request"
+        );
     }
 
     #[test]
-    fn exact_document_request_identity_rejects_stale_decode_and_shares_ready_content() {
+    fn exact_document_request_identity_rejects_stale_decode_and_reuses_only_within_document() {
         let ready_index = ReadyImageResourceIndex::default();
         let store =
             CssImageResourceStore::new(ready_index.clone(), VisualResourceGeneration::default());
@@ -474,21 +482,32 @@ mod tests {
             LayoutCssImageState::Unrequested
         ));
 
-        assert!(matches!(
-            store.admit(second_document, owner(3), url.to_owned()),
-            CssImageResourceAdmission::Reused
-        ));
         assert!(
             matches!(
                 store.paint_snapshot(true).image(second_document, url),
-                LayoutCssImageState::Ready(_)
+                LayoutCssImageState::Unrequested
             ),
-            "another live Document may share the immutable decoded resource"
+            "a decoded resource in one Document is not available to another Document"
         );
+        let CssImageResourceAdmission::Fetch(second) =
+            store.admit(second_document, owner(3), url.to_owned())
+        else {
+            panic!("another Document must issue its own request for the same URL");
+        };
+        assert!(matches!(
+            store.paint_snapshot(true).image(second_document, url),
+            LayoutCssImageState::Pending
+        ));
+        assert!(store.mark_decode_queued(&second, descriptor.clone()));
+        assert!(store.complete_decode(&second, ready_red_pixel()));
         assert_eq!(store.retire_document(first_document), 1);
         assert!(matches!(
             store.paint_snapshot(true).image(second_document, url),
             LayoutCssImageState::Ready(_)
+        ));
+        assert!(matches!(
+            store.admit(second_document, owner(3), url.to_owned()),
+            CssImageResourceAdmission::Reused
         ));
         assert_eq!(store.retire_document(second_document), 1);
 
@@ -509,7 +528,7 @@ mod tests {
             svg: None,
             _decoded_bytes_permit: None,
         });
-        ready_index.insert(metadata_only_key, &metadata_only);
+        ready_index.insert(DomHandle::new(40), metadata_only_key, &metadata_only);
         assert!(matches!(
             store
                 .paint_snapshot(true)
