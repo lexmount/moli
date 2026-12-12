@@ -1,4 +1,6 @@
 use std::{
+    borrow::Cow,
+    collections::HashMap,
     net::{IpAddr, Ipv6Addr},
     sync::Arc,
 };
@@ -43,9 +45,16 @@ impl HostResolveConfig {
     }
 }
 
+// Small lists are faster to scan. The benchmark includes both a single port
+// and WPT's many ports per host.
+const INDEX_THRESHOLD: usize = 64;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostResolveOverrides {
     entries: Vec<HostResolveEntry>,
+    // Keep entries in input order for normalized_entries. A borrowed key
+    // avoids allocating on lookups of already lowercase URL hosts.
+    index: HashMap<(u16, Cow<'static, str>), usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +74,16 @@ fn ipv6_literal(host: &str) -> Option<Ipv6Addr> {
     }
 }
 
+fn lookup_key(host: &str, ipv6: Option<Ipv6Addr>) -> Cow<'_, str> {
+    if let Some(ip) = ipv6 {
+        Cow::Owned(ip.to_string())
+    } else if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(host.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(host)
+    }
+}
+
 impl HostResolveOverrides {
     /// Parse only permanent address overrides owned by Moli.
     ///
@@ -73,11 +92,20 @@ impl HostResolveOverrides {
     /// request hostname to libcurl's resolver after the routing and address
     /// admission decision was made.
     pub fn parse(entries: &[String]) -> Result<Self> {
-        entries
+        let entries = entries
             .iter()
             .map(|entry| parse_entry(entry))
-            .collect::<Result<Vec<_>>>()
-            .map(|entries| Self { entries })
+            .collect::<Result<Vec<_>>>()?;
+        let mut index = HashMap::new();
+        if entries.len() >= INDEX_THRESHOLD {
+            index.reserve(entries.len());
+            for (i, entry) in entries.iter().enumerate() {
+                let key = lookup_key(&entry.host, entry.ipv6);
+                // Later rules replace earlier ones for the same endpoint.
+                index.insert((entry.port, Cow::Owned(key.into_owned())), i);
+            }
+        }
+        Ok(Self { entries, index })
     }
 
     pub fn normalized_entries(&self) -> Vec<String> {
@@ -93,6 +121,14 @@ impl HostResolveOverrides {
         }
         let host = host.trim_matches(['[', ']']);
         let ipv6 = ipv6_literal(host);
+        if !self.index.is_empty() {
+            let key = lookup_key(host, ipv6);
+            let i = self
+                .index
+                .get(&(port, key))
+                .or_else(|| self.index.get(&(port, Cow::Borrowed("*"))))?;
+            return Some(&self.entries[*i].addresses);
+        }
         let mut exact_match = None;
         let mut wildcard_match = None;
         for entry in &self.entries {
@@ -116,7 +152,9 @@ impl HostResolveOverrides {
 }
 
 pub fn validate_http_host_resolve_entries(entries: &[String]) -> Result<()> {
-    HostResolveOverrides::parse(entries).map(|_| ())
+    entries
+        .iter()
+        .try_for_each(|entry| parse_entry(entry).map(drop))
 }
 
 fn parse_entry(entry: &str) -> Result<HostResolveEntry> {
@@ -184,6 +222,50 @@ fn split_entry(entry: &str) -> Result<(&str, &str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_and_small_lists_select_the_same_addresses() {
+        let mut rules = Vec::from(
+            [
+                "*:80:192.0.2.1",
+                "EXAMPLE.test:80:192.0.2.2",
+                "example.TEST:80:192.0.2.3,[2001:db8::1]",
+                "example.test:443:192.0.2.4",
+                "[::ffff:192.0.2.1]:80:192.0.2.5",
+                "[::ffff:c000:201]:80:192.0.2.6",
+                "[::c000:201]:80:192.0.2.7",
+                "*:80:192.0.2.8",
+            ]
+            .map(str::to_owned),
+        );
+        let small = HostResolveOverrides::parse(&rules).unwrap();
+        rules.extend((0..INDEX_THRESHOLD).map(|i| format!("extra{i}.test:80:127.0.0.1")));
+        let large = HostResolveOverrides::parse(&rules).unwrap();
+        assert!(small.index.is_empty());
+        assert!(!large.index.is_empty());
+        assert!(
+            large
+                .normalized_entries()
+                .starts_with(&small.normalized_entries())
+        );
+        for host in [
+            "ExAmPle.test",
+            "missing.test",
+            "192.0.2.1",
+            "[::ffff:192.0.2.1]",
+            "::ffff:c000:201",
+            "[::192.0.2.1]",
+            "[::1]",
+        ] {
+            for port in [80, 443, 8080] {
+                assert_eq!(
+                    large.addresses_for(host, port),
+                    small.addresses_for(host, port),
+                    "{host}:{port}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn entries_are_normalized_and_exact_matches_beat_wildcards() {
