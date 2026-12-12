@@ -47,6 +47,10 @@ verified even when verification of the origin is disabled. A custom
 address. libcurl can still query its HTTPS record for TLS Encrypted Client
 Hello (ECH).
 
+DoH connections have their own per-resolver connection limit and can reuse
+each other’s connections. This lets a resolver answer DNS queries for its
+own HTTPS endpoint even when the per-host connection limit is one.
+
 On Unix, `--doh-url` defaults to `--ech true`, which allows a regular TLS
 handshake when no usable ECH configuration is available. Use `--ech hard`
 to require ECH on TLS connections or `--ech false` for DoH alone. Windows
