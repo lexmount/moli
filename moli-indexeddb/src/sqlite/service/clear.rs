@@ -1,5 +1,5 @@
 //! An owner fence spans preparation, worker cleanup and FIFO retirement.
-//! Only execute waits; preparing the bounded native payload performs no I/O.
+//! Only the synchronous bridges wait on the calling thread.
 
 use super::*;
 use tokio::task::JoinSet;
@@ -67,14 +67,14 @@ struct Targets {
     clients: Vec<DatabaseClient>,
 }
 
-/// Prepared without SQL or filesystem access. Move this to a storage worker;
-/// `execute` must never run on V8 or one of this service's SQL workers.
+/// Fenced after catalog recovery. The blocking bridge is for native callers
+/// outside the SQL runtime.
 ///
 /// Dropping an unfinished clear keeps the owner fenced. Retrying the same
 /// owner can finish it; failed or canceled cleanup never silently permits reopen.
 pub struct OwnerClear {
     service: ServiceClient,
-    targets: Arc<Targets>,
+    targets: Targets,
     finished: bool,
 }
 
@@ -87,8 +87,42 @@ pub struct OwnerClearRequest {
 
 impl OwnerClearRequest {
     pub fn execute(self) -> Result<(), IndexedDbError> {
-        self.service.prepare_clear_scope(self.scope)?.execute()
+        wait_for_clear(&self.service.runtime.clone(), self.run())
     }
+
+    /// The service owns an accepted clear through retirement, even if the
+    /// caller stops waiting while a blocking catalog operation is in flight.
+    pub async fn execute_async(self) -> Result<(), IndexedDbError> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let runtime = self.service.runtime.clone();
+        runtime
+            .spawn(async move {
+                let _ = send.send(self.run().await);
+            })
+            .map_err(|error| IndexedDbError::Io(error.to_string()))?;
+        receive
+            .await
+            .map_err(|error| IndexedDbError::Io(error.to_string()))?
+    }
+
+    async fn run(self) -> Result<(), IndexedDbError> {
+        self.service.recover_catalog().await?;
+        self.service.fence_clear_scope(self.scope)?.run().await
+    }
+}
+
+fn wait_for_clear(
+    runtime: &RuntimeHandle,
+    clear: impl std::future::Future<Output = Result<(), IndexedDbError>> + Send + 'static,
+) -> Result<(), IndexedDbError> {
+    if runtime.is_current() {
+        return Err(IndexedDbError::InvalidState(
+            "IndexedDB clear cannot run on a SQL worker".into(),
+        ));
+    }
+    runtime
+        .wait(clear)
+        .map_err(|error| IndexedDbError::Io(error.to_string()))?
 }
 
 impl ServiceClient {
@@ -97,11 +131,6 @@ impl ServiceClient {
     }
 
     fn request_clear_scope(&self, scope: ClearScope) -> Result<OwnerClearRequest, IndexedDbError> {
-        if self.runtime.is_current() {
-            return Err(IndexedDbError::InvalidState(
-                "IndexedDB clear cannot run on a SQL worker".into(),
-            ));
-        }
         if matches!(&scope, ClearScope::Owner(owner) if owner.is_empty()) {
             return Err(IndexedDbError::Data(
                 "empty IndexedDB owner identity".into(),
@@ -138,6 +167,10 @@ impl ServiceClient {
             ));
         }
         self.ensure_catalog()?;
+        self.fence_clear_scope(scope)
+    }
+
+    fn fence_clear_scope(&self, scope: ClearScope) -> Result<OwnerClear, IndexedDbError> {
         let mut registry = self.registry.lock();
         if registry.closed {
             return Err(IndexedDbError::InvalidState(
@@ -181,64 +214,53 @@ impl ServiceClient {
         }
         Ok(OwnerClear {
             service: self.clone(),
-            targets: Arc::new(Targets {
+            targets: Targets {
                 scope,
                 fifo_owner,
                 clients,
-            }),
+            },
             finished: false,
         })
     }
 }
 
 impl OwnerClear {
-    /// Blocking storage-worker operation. Drain each database owner before
-    /// finishing its catalog cleanup, independently of unrelated databases.
-    pub fn execute(mut self) -> Result<(), IndexedDbError> {
-        if self.service.runtime.is_current() {
-            return Err(IndexedDbError::InvalidState(
-                "IndexedDB clear cannot run on a SQL worker".into(),
-            ));
+    pub fn execute(self) -> Result<(), IndexedDbError> {
+        wait_for_clear(&self.service.runtime.clone(), self.run())
+    }
+
+    async fn run(mut self) -> Result<(), IndexedDbError> {
+        let runtime = &self.service.runtime;
+        let mut pending = JoinSet::new();
+        // Fan out before waiting: a slow database cannot prevent unrelated
+        // owners from receiving their cleanup command.
+        for client in &self.targets.clients {
+            let client = client.clone();
+            let worker = runtime.clone();
+            pending.spawn(async move {
+                // closed precedes catalog retirement inside a delete.
+                // Only the final receipt proves that no owner lifecycle
+                // work can still touch this generation directory.
+                client
+                    .owner
+                    .stop()
+                    .wait()
+                    .await
+                    .map_err(|error| IndexedDbError::Io(error.to_string()))?;
+                worker
+                    .blocking(move || finish_clear(&client))
+                    .await
+                    .map_err(|error| IndexedDbError::Io(error.to_string()))?
+            });
         }
-        let targets = self.targets.clone();
-        let runtime = self.service.runtime.clone();
-        let first_error = self
-            .service
-            .runtime
-            .wait(async move {
-                let mut pending = JoinSet::new();
-                // Fan out before waiting: a slow database cannot prevent unrelated
-                // owners from receiving their cleanup command.
-                for client in &targets.clients {
-                    let client = client.clone();
-                    let worker = runtime.clone();
-                    pending.spawn(async move {
-                        // closed precedes catalog retirement inside a delete.
-                        // Only the final receipt proves that no owner lifecycle
-                        // work can still touch this generation directory.
-                        client
-                            .owner
-                            .stop()
-                            .wait()
-                            .await
-                            .map_err(|error| IndexedDbError::Io(error.to_string()))?;
-                        worker
-                            .blocking(move || finish_clear(&client))
-                            .await
-                            .map_err(|error| IndexedDbError::Io(error.to_string()))?
-                    });
-                }
-                let mut first_error = None;
-                while let Some(result) = pending.join_next().await {
-                    if let Err(error) =
-                        result.unwrap_or_else(|error| Err(IndexedDbError::Io(error.to_string())))
-                    {
-                        first_error.get_or_insert(error);
-                    }
-                }
-                first_error
-            })
-            .map_err(|error| IndexedDbError::Io(error.to_string()))?;
+        let mut first_error = None;
+        while let Some(result) = pending.join_next().await {
+            if let Err(error) =
+                result.unwrap_or_else(|error| Err(IndexedDbError::Io(error.to_string())))
+            {
+                first_error.get_or_insert(error);
+            }
+        }
         match &self.targets.scope {
             ClearScope::Owner(_) => self
                 .service
