@@ -51,5 +51,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+foreign-types = "0.3"
+openssl = { version = "0.10", features = ["aws-lc"] }
+openssl-sys = { version = "0.9", features = ["aws-lc"] }
+
 [lints]
 workspace = true
