@@ -6,7 +6,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::{StorageServiceDispatchError, StorageServiceTaskError, io_queue::StorageIoQueue};
 
 /// One partition's OPFS backend and execution order. Ticket ownership never
-/// leaves this module, including when a quota worker runs synchronous work.
+/// leaves this module, including when a queued quota reservation is granted.
 #[derive(Clone, Debug)]
 pub(super) struct OpfsExecutor {
     backend: Opfs,
@@ -42,17 +42,29 @@ impl OpfsExecutor {
         Operation: FnOnce(&Opfs) -> T + Send + 'static,
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
+        self.queue
+            .dispatch_prepared(|| self.prepare(operation), completion)
+    }
+
+    pub(super) fn dispatch_or_complete<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Opfs) -> T + Send + 'static,
+        completion: impl FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
+    ) {
+        self.queue
+            .dispatch_prepared_or_complete(|| self.prepare(operation), completion);
+    }
+
+    fn prepare<T, F: FnOnce(&Opfs) -> T + Send + 'static>(
+        &self,
+        operation: F,
+    ) -> impl FnOnce() -> T + Send + 'static + use<T, F> {
         let backend = self.backend.clone();
-        self.queue.dispatch_prepared(
-            || {
-                let reservation = self.sequence.reserve();
-                move || {
-                    let _turn = reservation.enter();
-                    operation(&backend)
-                }
-            },
-            completion,
-        )
+        let reservation = self.sequence.reserve();
+        move || {
+            let _turn = reservation.enter();
+            operation(&backend)
+        }
     }
 
     pub(super) fn drain(&self) -> Result<(), StorageServiceDispatchError> {

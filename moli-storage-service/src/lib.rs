@@ -259,14 +259,16 @@ impl StorageService {
         }
 
         let opfs = self.opfs.clone();
-        self.dispatch_quota_commit(
-            locator,
-            move |quota| {
-                let _quota = quota;
-                opfs.run_sync(operation)
-            },
-            completion,
-        )
+        quota_coordinator.reserve_async(locator, move |quota| {
+            opfs.dispatch_or_complete(
+                move |backend| {
+                    let _quota = quota;
+                    operation(backend)
+                },
+                completion,
+            );
+        });
+        Ok(())
     }
 
     /// Derive a collision-free opaque backend key for one bucket locator.
@@ -309,28 +311,93 @@ impl StorageService {
             .map(|(_, record)| *record)
     }
 
+    /// Submit only owned backend data. Dropping the receipt does not cancel
+    /// accepted filesystem work or let a later command pass it.
+    async fn opfs_request<T: Send + 'static>(
+        &self,
+        locator: &StorageBucketLocator,
+        operation: fn(&Opfs, &OpfsBucketKey) -> OpfsResult<T>,
+    ) -> anyhow::Result<T> {
+        let key = Self::opfs_bucket_key(locator)?;
+        let (send, receipt) = tokio::sync::oneshot::channel();
+        self.dispatch_opfs(
+            move |opfs| operation(opfs, &key),
+            move |result| {
+                let _ = send.send(result);
+            },
+        )?;
+        let result = receipt.await??;
+        Ok(result?)
+    }
+
+    // Existing native callers can wait on their own thread. Never queue a
+    // synchronous request behind the OPFS operation currently running.
+    fn wait_for_opfs<T: Send + 'static>(
+        &self,
+        locator: &StorageBucketLocator,
+        operation: fn(&Opfs, &OpfsBucketKey) -> OpfsResult<T>,
+    ) -> OpfsResult<T> {
+        if self.opfs.is_worker_thread() {
+            return Err(OpfsError::InvalidState);
+        }
+        let key = Self::opfs_bucket_key(locator)?;
+        let (send, receipt) = std::sync::mpsc::channel();
+        self.dispatch_opfs(
+            move |opfs| operation(opfs, &key),
+            move |result| {
+                let _ = send.send(result);
+            },
+        )
+        .map_err(|_| OpfsError::InvalidState)?;
+        receipt
+            .recv()
+            .map_err(|_| OpfsError::InvalidState)?
+            .map_err(|_| OpfsError::InvalidState)?
+    }
+
     /// Materialize and return the virtual root for one bucket.
+    pub async fn ensure_opfs_root_async(
+        &self,
+        locator: &StorageBucketLocator,
+    ) -> anyhow::Result<OpfsPath> {
+        self.opfs_request(locator, Opfs::ensure_root).await
+    }
+
     pub fn ensure_opfs_root(&self, locator: &StorageBucketLocator) -> OpfsResult<OpfsPath> {
-        let key = Self::opfs_bucket_key(locator)?;
-        self.with_opfs(|opfs| opfs.ensure_root(&key))
+        self.wait_for_opfs(locator, Opfs::ensure_root)
     }
 
-    /// Return the logical OPFS bytes used by one bucket.
+    /// Return logical OPFS bytes for one bucket.
+    pub async fn opfs_usage_async(&self, locator: &StorageBucketLocator) -> anyhow::Result<u64> {
+        self.opfs_request(locator, Opfs::usage).await
+    }
+
     pub fn opfs_usage(&self, locator: &StorageBucketLocator) -> OpfsResult<u64> {
-        let key = Self::opfs_bucket_key(locator)?;
-        self.with_opfs(|opfs| opfs.usage(&key))
+        self.wait_for_opfs(locator, Opfs::usage)
     }
 
-    /// Return committed OPFS usage plus active session growth reservations.
+    /// Include growth reserved by active sessions.
+    pub async fn opfs_quota_usage_async(
+        &self,
+        locator: &StorageBucketLocator,
+    ) -> anyhow::Result<u64> {
+        self.opfs_request(locator, Opfs::quota_usage).await
+    }
+
     pub fn opfs_quota_usage(&self, locator: &StorageBucketLocator) -> OpfsResult<u64> {
-        let key = Self::opfs_bucket_key(locator)?;
-        self.with_opfs(|opfs| opfs.quota_usage(&key))
+        self.wait_for_opfs(locator, Opfs::quota_usage)
     }
 
-    /// Revoke active OPFS sessions and atomically clear one exact bucket.
+    /// Revoke sessions and atomically clear one exact bucket.
+    pub async fn clear_opfs_bucket_async(
+        &self,
+        locator: &StorageBucketLocator,
+    ) -> anyhow::Result<()> {
+        self.opfs_request(locator, Opfs::clear_bucket).await
+    }
+
     pub fn clear_opfs_bucket(&self, locator: &StorageBucketLocator) -> OpfsResult<()> {
-        let key = Self::opfs_bucket_key(locator)?;
-        self.with_opfs(|opfs| opfs.clear_bucket(&key))
+        self.wait_for_opfs(locator, Opfs::clear_bucket)
     }
 
     /// Return the partition-session ID assigned to one virtual entry.
@@ -916,6 +983,48 @@ mod tests {
             order_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             "barrier"
         );
+    }
+
+    #[test]
+    fn deferred_quota_writes_run_on_the_same_opfs_worker_as_bucket_operations() {
+        let service = StorageService::in_memory_for_test();
+        let locator = StorageBucketLocator::default_bucket("ordered-opfs");
+        let key = StorageService::opfs_bucket_key(&locator).unwrap();
+        let held = service.reserve_quota_commit(&locator);
+        let (written, result) = mpsc::channel();
+        let worker = service.clone();
+        service
+            .dispatch_opfs_quota_commit(
+                locator.clone(),
+                move |opfs| {
+                    assert!(worker.opfs.is_worker_thread());
+                    assert!(matches!(
+                        worker.opfs_usage(&StorageBucketLocator::default_bucket("other")),
+                        Err(OpfsError::InvalidState)
+                    ));
+                    let root = opfs.ensure_root(&key).unwrap();
+                    let file = opfs.get_file(&key, &root, "entry", true).unwrap();
+                    opfs.write_file(&key, &file, b"data", None).unwrap();
+                },
+                move |outcome| written.send(outcome).unwrap(),
+            )
+            .unwrap();
+        let runtime = moli_sqlite::Runtime::new().unwrap();
+        runtime
+            .handle()
+            .wait(async move {
+                service.ensure_opfs_root_async(&locator).await.unwrap();
+                assert_eq!(service.opfs_usage_async(&locator).await.unwrap(), 0);
+                drop(held);
+                assert!(service.opfs_quota_usage_async(&locator).await.unwrap() >= 4);
+                service.clear_opfs_bucket_async(&locator).await.unwrap();
+                assert_eq!(service.opfs_usage_async(&locator).await.unwrap(), 0);
+            })
+            .unwrap();
+        result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
