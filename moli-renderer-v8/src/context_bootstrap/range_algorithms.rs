@@ -1,6 +1,8 @@
 #[cfg(feature = "devtools")]
 mod selection_drag;
 #[cfg(feature = "devtools")]
+pub(super) use selection_drag::selection_boundaries_at_point;
+#[cfg(feature = "devtools")]
 pub(crate) use selection_drag::{
     NativeSelectionDragSnapshot, document_selection_drag_snapshot_at_point,
 };

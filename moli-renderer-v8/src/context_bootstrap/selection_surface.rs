@@ -15,6 +15,8 @@ use super::selection_callbacks::{
     selection_set_position_callback,
 };
 use super::*;
+#[cfg(feature = "devtools")]
+use crate::document_runtime::DomHandle;
 use crate::util::{callback_data_index_value, get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
@@ -255,65 +257,142 @@ fn set_editing_host_caret<'s>(
     }
 }
 
-/// Mouse focus can move the caret even if the same editor already had focus.
-/// Resolve the text position after the down and focus handlers have run.
+/// A press inside the selection may still turn into a drag. Retain the native
+/// caret and the selected range until the gesture is resolved.
+#[cfg(feature = "devtools")]
+#[derive(Clone, Copy)]
+pub(crate) struct MouseCaret {
+    editor: DomHandle,
+    document: DomHandle,
+    owner: native_bridge::WindowDocumentTaskTarget,
+    source: DomHandle,
+    offset: u32,
+    pressed_selection: Option<native_bridge::DocumentSelectionSnapshot>,
+}
+
+#[cfg(feature = "devtools")]
+impl MouseCaret {
+    pub(crate) fn apply(self, scope: &mut v8::PinScope<'_, '_>, host_ptr: *mut PageScriptHost) {
+        // Both selectstart and mouseup can run script before the default action.
+        let host = unsafe { &*host_ptr };
+        let dom = host.dom_host();
+        if host.input_document_for_owner(self.owner) != Some(self.document)
+            || host.active_element_handle() != Some(self.editor)
+            || !dom.is_connected(self.source)
+            || dom.owner_document_handle(self.source) != Some(self.document)
+            || dom.is_inert_in_document(self.source)
+            || native_bridge::element::contenteditable_editing_host(host, self.source)
+                != Some(self.editor)
+            || dom
+                .node(self.source)
+                .and_then(|node| node.as_text())
+                .is_none_or(|text| self.offset as usize > crate::util::utf16_len(text.data()))
+        {
+            return;
+        }
+        let current = host.document_selection_snapshot(self.document);
+        if (self.pressed_selection.is_some() && self.pressed_selection != current)
+            || current.is_some_and(|range| {
+                range.start == range.end
+                    && range.start.container == self.source
+                    && range.start.offset == self.offset
+            })
+        {
+            return;
+        }
+        let Some(context) =
+            native_bridge::node_owner_document_relevant_context(scope, host_ptr, self.editor)
+        else {
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let window = scope.get_current_context().global(scope);
+        if let Some(selection) = selection_value_for_window(scope, window) {
+            set_editing_host_caret(scope, selection, self.source, self.offset);
+        }
+    }
+}
+
+/// Resolve the position after mousedown and focus handlers have run. Only
+/// mouse selection dispatches selectstart, including in an already focused host.
 #[cfg(feature = "devtools")]
 pub(crate) fn place_mouse_caret_in_editing_host(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
-    hit: crate::document_runtime::DomHandle,
+    hit: DomHandle,
+    painted: Option<DomHandle>,
     point: moli_layout::LayoutPoint,
-) -> Result<(), moli_layout::LayoutError> {
-    use native_bridge::element::{contenteditable_editing_host, observable_caret_position};
+) -> Result<Option<MouseCaret>, moli_layout::LayoutError> {
+    use native_bridge::element::{
+        construct_simple_event_for_target, contenteditable_editing_host, dispatch_public_event,
+        observable_caret_position,
+    };
 
     // SAFETY: the input dispatch owns the live host for the current isolate.
     let host = unsafe { &*host_ptr };
     let dom = host.dom_host();
     let Some(editor) = host.active_element_handle() else {
-        return Ok(());
+        return Ok(None);
     };
-    if contenteditable_editing_host(host, hit) != Some(editor) {
-        return Ok(());
+    if contenteditable_editing_host(host, hit) != Some(editor) || !dom.is_connected(hit) {
+        return Ok(None);
     }
     let Some(document) = dom.owner_document_handle(hit) else {
-        return Ok(());
+        return Ok(None);
     };
-    // Mouse movement can still start a drag from an existing selection.
-    let current = host.document_selection_snapshot(document);
-    if current.is_some_and(|range| range.start != range.end) {
-        return Ok(());
-    }
+    let Some(owner) = host.input_owner_for_document(document) else {
+        return Ok(None);
+    };
     let Some(moli_layout::LayoutCaretPosition {
         source,
         utf16_offset: Some(offset),
         ..
     }) = observable_caret_position(host, document, point)?
     else {
-        return Ok(());
+        return Ok(None);
     };
     // A nearby text fragment can belong to a non-editable placeholder.
     if !dom.node(source).is_some_and(|node| node.is_text())
         || dom.is_inert_in_document(source)
         || contenteditable_editing_host(host, source) != Some(editor)
-        || current.is_some_and(|range| {
-            range.start.container == source && range.start.offset as usize == offset
-        })
     {
-        return Ok(());
+        return Ok(None);
     }
-    let Some(context) =
-        native_bridge::node_owner_document_relevant_context(scope, host_ptr, editor)
-    else {
-        return Ok(());
+    let Ok(offset) = u32::try_from(offset) else {
+        return Ok(None);
     };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let window = scope.get_current_context().global(scope);
-    if let Some(selection) = selection_value_for_window(scope, window)
-        && let Ok(offset) = u32::try_from(offset)
-    {
-        set_editing_host_caret(scope, selection, source, offset);
+    let pressed_selection = host.document_selection_snapshot(document).filter(|range| {
+        range.start != range.end
+            && super::range_algorithms::selection_boundaries_at_point(
+                scope,
+                host,
+                *range,
+                point.x.into(),
+                point.y.into(),
+            )
+            .is_some()
+    });
+    let caret = MouseCaret {
+        editor,
+        document,
+        owner,
+        source,
+        offset,
+        pressed_selection,
+    };
+    if pressed_selection.is_some() {
+        return Ok(Some(caret));
     }
-    Ok(())
+    // Text hits target the text node. Blank space targets the hit element,
+    // even when the nearest caret is at the end of a descendant's text.
+    let target = painted.filter(|node| *node == source).unwrap_or(hit);
+    if let Some(event) =
+        construct_simple_event_for_target(scope, host_ptr, target, "selectstart", true, true, false)
+        && dispatch_public_event(scope, host_ptr, target, event).allows_default()
+    {
+        caret.apply(scope, host_ptr);
+    }
+    Ok(None)
 }
 
 pub(crate) fn selection_value_for_window<'s>(

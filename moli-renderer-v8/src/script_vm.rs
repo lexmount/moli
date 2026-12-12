@@ -1117,6 +1117,7 @@ pub(super) struct ActiveDragSession {
 #[derive(Clone, Copy)]
 pub(super) struct PendingDragGesture {
     pub handle: DomHandle,
+    deferred_caret: Option<crate::context_bootstrap::MouseCaret>,
     position: input_dispatch::InputPosition,
     pub x: f64,
     pub y: f64,
