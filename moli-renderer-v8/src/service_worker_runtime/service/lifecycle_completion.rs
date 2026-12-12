@@ -6,7 +6,7 @@ use crate::service_worker_runtime::resource_store::LifecycleWrite;
 
 /// Once accepted, neither the write nor a delayed retry belongs to a worker run.
 #[derive(Clone, Debug)]
-pub(in crate::service_worker_runtime) struct LifecycleCommit {
+pub(super) struct LifecycleCommit {
     registration_id: ServiceWorkerRegistrationId,
     version_id: ServiceWorkerVersionId,
     event_id: ServiceWorkerEventId,
@@ -83,10 +83,7 @@ impl LifecycleCommit {
 }
 
 impl ServiceWorkerRuntimeService {
-    pub(in crate::service_worker_runtime) fn finish_lifecycle_event_completed(
-        &self,
-        event: ServiceWorkerLifecycleCompletion,
-    ) {
+    pub(super) fn finish_lifecycle_event_completed(&self, event: ServiceWorkerLifecycleCompletion) {
         let mut state = self.inner.state.lock();
         let version_id = event.owner.version_id();
         let Some(version) = state.versions.get(&version_id) else {
@@ -133,14 +130,9 @@ impl ServiceWorkerRuntimeService {
     fn submit_lifecycle_write(&self, commit: LifecycleCommit, write: LifecycleWrite) {
         let weak = self.downgrade();
         let complete = move |commit, result| {
-            if let Some(service) = weak.upgrade() {
-                service.enqueue_service_lane_completion(
-                    ServiceWorkerRuntimeCompletion::lifecycle_commit_completed(
-                        weak, commit, result,
-                    ),
-                );
-                service.signal_service_lane_wake();
-            }
+            weak.enqueue_service_lane_completion(move |service| {
+                service.finish_lifecycle_commit_completed(commit, result);
+            });
         };
         let submitted = complete.clone();
         let pending = commit.clone();
@@ -153,10 +145,7 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
-    pub(in crate::service_worker_runtime) fn retry_activation_commit(
-        &self,
-        commit: LifecycleCommit,
-    ) {
+    pub(super) fn retry_activation_commit(&self, commit: LifecycleCommit) {
         let mut state = self.inner.state.lock();
         if !commit.validate_pending(&mut state) {
             return;
@@ -167,7 +156,7 @@ impl ServiceWorkerRuntimeService {
         self.submit_lifecycle_write(commit, write);
     }
 
-    pub(in crate::service_worker_runtime) fn finish_lifecycle_commit_completed(
+    fn finish_lifecycle_commit_completed(
         &self,
         mut commit: LifecycleCommit,
         result: anyhow::Result<()>,
@@ -466,29 +455,27 @@ impl ServiceWorkerRuntimeService {
                 ))));
             }
         }
-        progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
-            state.take_page_load_waiters_for_version(version_id),
-        ));
-        // Outstanding event completions still refer to the old active record.
-        let host = if matches!(reason, Retirement::ReplacedActive) {
-            let host = state
+        if matches!(reason, Retirement::ReplacedActive) {
+            // Keep the old active record until registration clear. Late events
+            // still need its run identity and count, but its host can stop now.
+            progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
+                state.take_page_load_waiters_for_version(version_id),
+            ));
+            if let Some(host) = state
                 .versions
                 .get_mut(&version_id)
-                .and_then(|version| version.running_state.take_host_for_shutdown());
-            if let Some(host) = &host {
+                .and_then(|version| version.running_state.take_host_for_shutdown())
+            {
                 state.record_target_stopped(
                     version_id,
                     host.run_identity(),
                     "replaced_by_newer_active_worker",
                 );
+                progress.push(LifecycleProgress::TerminateHost(host));
             }
             state.record_target_destroyed(version_id);
-            host
         } else {
-            state.remove_version(version_id)
-        };
-        if let Some(host) = host {
-            progress.push(LifecycleProgress::TerminateHost(host));
+            state.remove_version_and_release_waiters(version_id, &mut progress);
         }
         if !matches!(reason, Retirement::InstallFailed(_)) {
             self.retire_version_resources(version_id);

@@ -30,6 +30,15 @@ pub(super) fn bump_registration_last_update_check_time_locked(
 }
 
 impl ServiceWorkerRuntimeState {
+    /// A removal can make a stored row stale. Empty reads cannot resurrect a registration.
+    pub(super) fn registration_rows_stale(
+        &self,
+        removals: u64,
+        rows: &[ServiceWorkerStoredRegistration],
+    ) -> bool {
+        self.registration_removals != removals && !rows.is_empty()
+    }
+
     pub(super) fn registration_id_for_key(
         &self,
         key: &ServiceWorkerRegistrationKey,
@@ -74,7 +83,7 @@ impl ServiceWorkerRuntimeService {
                 (removals, rows)
             };
             let mut state = self.inner.state.lock();
-            if rows.is_empty() || state.registration_removals == removals {
+            if !state.registration_rows_stale(removals, &rows) {
                 self.restore_registration_rows_locked(&mut state, url, rows);
                 return;
             }
@@ -93,8 +102,9 @@ impl ServiceWorkerRuntimeService {
             .resource_store
             .query_registrations(StoredRegistrationLookup::Key(&registration_key))
             .unwrap();
-        let launch_config = ServiceWorkerVersionLaunchConfig::from_queued_register_job(queued_job);
-        self.restore_stored_registration_locked(state, stored, launch_config)
+        self.resolve_registration_locked(state, &registration_key, stored, || {
+            ServiceWorkerVersionLaunchConfig::from_queued_register_job(queued_job)
+        })
     }
 
     #[cfg(test)]
@@ -120,14 +130,15 @@ impl ServiceWorkerRuntimeService {
         storage_key: &str,
         matching_url: Option<&Url>,
     ) -> Vec<ServiceWorkerRegistrationId> {
-        self.restore_loaded_registrations(
-            state,
-            document_url,
-            StoredRegistrationLookup::StorageKey {
+        let stored = self
+            .inner
+            .resource_store
+            .query_registrations(StoredRegistrationLookup::StorageKey {
                 storage_key,
                 document_url: matching_url,
-            },
-        )
+            })
+            .unwrap();
+        self.restore_registration_rows_locked(state, document_url, stored)
     }
 
     /// DevTools scope commands target one storage partition. Only a cold key
@@ -153,36 +164,38 @@ impl ServiceWorkerRuntimeService {
                     format!("Failed to read Service Worker registration: {error:#}")
                 })?;
             let mut state = self.inner.state.lock();
-            if rows.is_empty() {
-                return Ok(state.registration_id_for_key(key));
-            }
-            if state.registration_removals != removals {
+            if state.registration_rows_stale(removals, &rows) {
                 continue;
             }
-            let config = ServiceWorkerVersionLaunchConfig::restored(
-                key.scope_url.clone(),
-                self.inner.restored_worker_context_runtime.clone(),
-                self.inner.browser_resource_runtime.clone(),
-            );
-            let id = self.restore_stored_registration_locked(&mut state, rows, config);
-            state.publish_ready_registrations();
-            return Ok(id);
+            return Ok(self.resolve_registration_locked(&mut state, key, rows, || {
+                self.restored_launch_config(&key.scope_url)
+            }));
         }
     }
 
-    #[cfg(test)]
-    fn restore_loaded_registrations(
+    fn restored_launch_config(&self, document_url: &Url) -> ServiceWorkerVersionLaunchConfig {
+        ServiceWorkerVersionLaunchConfig::restored(
+            document_url.clone(),
+            self.inner.restored_worker_context_runtime.clone(),
+            self.inner.browser_resource_runtime.clone(),
+        )
+    }
+
+    /// The runtime may have loaded this key while SQLite was reading it.
+    /// Only a new registration needs a launch configuration.
+    pub(super) fn resolve_registration_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
-        document_url: &Url,
-        lookup: StoredRegistrationLookup<'_>,
-    ) -> Vec<ServiceWorkerRegistrationId> {
-        let stored = self
-            .inner
-            .resource_store
-            .query_registrations(lookup)
-            .unwrap();
-        self.restore_registration_rows_locked(state, document_url, stored)
+        key: &ServiceWorkerRegistrationKey,
+        rows: Vec<ServiceWorkerStoredRegistration>,
+        launch_config: impl FnOnce() -> ServiceWorkerVersionLaunchConfig,
+    ) -> Option<ServiceWorkerRegistrationId> {
+        if rows.is_empty() {
+            return state.registration_id_for_key(key);
+        }
+        let id = self.restore_stored_registration_locked(state, key, rows, launch_config);
+        state.publish_ready_registrations();
+        id
     }
 
     pub(super) fn restore_registration_rows_locked(
@@ -201,15 +214,16 @@ impl ServiceWorkerRuntimeService {
                 .or_default()
                 .push(version);
         }
-        let launch_config = ServiceWorkerVersionLaunchConfig::restored(
-            document_url.clone(),
-            self.inner.restored_worker_context_runtime.clone(),
-            self.inner.browser_resource_runtime.clone(),
-        );
         let ids = registrations
-            .into_values()
-            .filter_map(|stored| {
-                self.restore_stored_registration_locked(state, stored, launch_config.clone())
+            .into_iter()
+            .filter_map(|((storage_key, scope_url), stored)| {
+                let key = ServiceWorkerRegistrationKey {
+                    storage_key,
+                    scope_url,
+                };
+                self.restore_stored_registration_locked(state, &key, stored, || {
+                    self.restored_launch_config(document_url)
+                })
             })
             .collect();
         state.publish_ready_registrations();
@@ -292,20 +306,17 @@ impl ServiceWorkerRuntimeService {
             .map_err(|error| error.to_string())
     }
 
-    pub(super) fn restore_stored_registration_locked(
+    fn restore_stored_registration_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
+        key: &ServiceWorkerRegistrationKey,
         stored_versions: Vec<ServiceWorkerStoredRegistration>,
-        launch_config: ServiceWorkerVersionLaunchConfig,
+        launch_config: impl FnOnce() -> ServiceWorkerVersionLaunchConfig,
     ) -> Option<ServiceWorkerRegistrationId> {
-        let stored = stored_versions.last()?;
-        let registration_key = ServiceWorkerRegistrationKey {
-            scope_url: stored.scope_url.clone(),
-            storage_key: stored.storage_key.clone(),
-        };
-        if let Some(id) = state.registration_id_for_key(&registration_key) {
+        if let Some(id) = state.registration_id_for_key(key) {
             return Some(id);
         }
+        let stored = stored_versions.last()?;
         if !matches!(
             stored.lifecycle_state,
             ServiceWorkerVersionLifecycleState::Installed
@@ -313,6 +324,7 @@ impl ServiceWorkerRuntimeService {
         ) {
             return None;
         }
+        let launch_config = launch_config();
         let registration_id = self.next_unused_registration_id_locked(state);
         state.registrations.insert(
             registration_id,
@@ -354,29 +366,19 @@ impl ServiceWorkerRuntimeService {
             state.versions.insert(
                 version_id,
                 ServiceWorkerVersion {
-                    id: version_id,
-                    registration_id,
-                    script_url: stored.script_url.clone(),
                     final_script_url: Some(stored.main_script_resource.metadata.final_url.clone()),
                     main_script_resource: Some(stored.main_script_resource),
                     imported_script_resources: stored.imported_script_resources,
-                    allow_identical_script_update: true,
-                    should_pause_on_start_for_devtools: false,
-                    script_kind: stored.script_kind,
                     fetch_handler_existence: stored.fetch_handler_existence,
                     fetch_handler_type: stored.fetch_handler_type,
-                    launch_config: launch_config.clone(),
-                    lifecycle_state: stored.lifecycle_state,
-                    running_state: ServiceWorkerVersionRunningState::Stopped,
-                    pending_start_events: VecDeque::new(),
-                    pending_activation_fetch_events: VecDeque::new(),
-                    in_flight_event_count: 0,
-                    run: RendererServiceWorkerRunIdentity::fresh(),
-                    pending_commit: None,
-                    idle_timeout_token: None,
-                    skip_waiting_requested: false,
-                    clients_claim_requested: false,
-                    last_start_error: None,
+                    ..ServiceWorkerVersion::new(
+                        registration_id,
+                        ServiceWorkerRunOwner::fresh(version_id),
+                        stored.script_url.clone(),
+                        stored.script_kind,
+                        launch_config.clone(),
+                        stored.lifecycle_state,
+                    )
                 },
             );
             state.record_target_created(

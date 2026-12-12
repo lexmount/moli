@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use super::{
     ids::ServiceWorkerRegistrationId,
     registration::ServiceWorkerRegistration,
@@ -50,11 +48,7 @@ pub(super) fn pending_clear_phase_for_registration_locked(
         .versions
         .values()
         .filter(|version| version.registration_id == registration.id)
-        .any(|version| {
-            version.in_flight_event_count != 0
-                || !version.pending_start_events.is_empty()
-                || !version.pending_activation_fetch_events.is_empty()
-        })
+        .any(|version| version.has_pending_events())
     {
         return ServiceWorkerPendingClearPhase::WaitingForEvents;
     }
@@ -66,37 +60,6 @@ pub(super) fn execute_pending_clear_locked(
     registration_id: ServiceWorkerRegistrationId,
 ) -> Vec<LifecycleProgress> {
     state.remove_registration(registration_id);
-    let mut progress = clear_registration_owner_state_locked(state, registration_id);
-    progress.extend(clear_registration_versions_locked(state, registration_id));
-    progress
-}
-
-fn clear_registration_owner_state_locked(
-    state: &mut ServiceWorkerRuntimeState,
-    registration_id: ServiceWorkerRegistrationId,
-) -> Vec<LifecycleProgress> {
-    let registration_version_ids = state
-        .versions
-        .iter()
-        .filter(|(_, version)| version.registration_id == registration_id)
-        .map(|(version_id, _)| *version_id)
-        .collect::<HashSet<_>>();
-    let failed_fetch_event_ids = state
-        .pending_fetch_jobs
-        .iter()
-        .filter(|(_, job)| registration_version_ids.contains(&job.version_id()))
-        .map(|(event_id, _)| *event_id)
-        .collect::<Vec<_>>();
-    let progress = failed_fetch_event_ids
-        .into_iter()
-        .filter_map(|event_id| state.pending_fetch_jobs.remove(&event_id))
-        .map(|job| {
-            LifecycleProgress::FetchFailed(Box::new((
-                job,
-                SERVICE_WORKER_REGISTRATION_DELETED_FETCH_ERROR.to_owned(),
-            )))
-        })
-        .collect::<Vec<_>>();
     state
         .notification_records
         .retain(|record| record.registration_id != registration_id);
@@ -107,29 +70,32 @@ fn clear_registration_owner_state_locked(
     state
         .periodic_sync_registrations
         .retain(|(record_registration_id, _), _| *record_registration_id != registration_id);
-    progress
-}
 
-fn clear_registration_versions_locked(
-    state: &mut ServiceWorkerRuntimeState,
-    registration_id: ServiceWorkerRegistrationId,
-) -> Vec<LifecycleProgress> {
+    // Include redundant versions that no longer occupy a registration slot.
+    // Their fetch jobs still need the version record to identify the owner.
+    let mut progress = state
+        .pending_fetch_jobs
+        .extract_if(|_, job| {
+            state
+                .versions
+                .get(&job.version_id())
+                .is_some_and(|version| version.registration_id == registration_id)
+        })
+        .map(|(_, job)| {
+            LifecycleProgress::FetchFailed(Box::new((
+                job,
+                SERVICE_WORKER_REGISTRATION_DELETED_FETCH_ERROR.to_owned(),
+            )))
+        })
+        .collect::<Vec<_>>();
     let version_ids = state
         .versions
         .iter()
         .filter(|(_, version)| version.registration_id == registration_id)
         .map(|(version_id, _)| *version_id)
         .collect::<Vec<_>>();
-    version_ids
-        .into_iter()
-        .flat_map(|version_id| {
-            let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-                state.take_page_load_waiters_for_version(version_id),
-            )];
-            if let Some(host) = state.remove_version(version_id) {
-                progress.push(LifecycleProgress::TerminateHost(host));
-            }
-            progress
-        })
-        .collect()
+    for version_id in version_ids {
+        state.remove_version_and_release_waiters(version_id, &mut progress);
+    }
+    progress
 }

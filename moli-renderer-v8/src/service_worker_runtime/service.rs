@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     sync::{Arc, atomic::Ordering},
 };
 
@@ -107,7 +107,6 @@ use super::service_lane::ServiceWorkerServiceLane;
 use super::snapshots::{
     ServiceWorkerControlState, ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionSnapshot,
 };
-use super::start_completion::ServiceWorkerRuntimeCompletion;
 #[cfg(feature = "devtools")]
 use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
@@ -166,8 +165,8 @@ use super::functional_events::ServiceWorkerTagDispatchState;
 use super::resource_store::{ServiceWorkerStoredRegistration, StoredRegistrationLookup};
 #[cfg(test)]
 use crate::types::AsyncSubresourceNetworkContext;
-pub(super) use lifecycle_completion::LifecycleCommit;
-pub(super) use registration_lookup::RegistrationLookup;
+use lifecycle_completion::LifecycleCommit;
+use registration_lookup::RegistrationLookup;
 
 const SERVICE_WORKER_DEFAULT_IDLE_DELAY_MS: u64 = 30_000;
 const SERVICE_WORKER_JOB_ABORTED_ERROR: &str = "service worker job was aborted";
@@ -270,6 +269,35 @@ pub(crate) struct ServiceWorkerRuntimeServiceOwner {
 
 #[cfg(test)]
 impl ServiceWorkerRuntimeServiceOwner {
+    fn test_launch_config(&self, scope_url: &Url) -> ServiceWorkerVersionLaunchConfig {
+        ServiceWorkerVersionLaunchConfig::restored(
+            scope_url.clone(),
+            self.browser_context_runtime().worker_context_runtime(),
+            self.inner.browser_resource_runtime.clone(),
+        )
+    }
+
+    fn test_version(
+        &self,
+        registration_id: ServiceWorkerRegistrationId,
+        owner: ServiceWorkerRunOwner,
+        script_url: &Url,
+        scope_url: &Url,
+        lifecycle_state: ServiceWorkerVersionLifecycleState,
+    ) -> ServiceWorkerVersion {
+        ServiceWorkerVersion {
+            final_script_url: Some(script_url.clone()),
+            ..ServiceWorkerVersion::new(
+                registration_id,
+                owner,
+                script_url.clone(),
+                WorkerScriptKind::Classic,
+                self.test_launch_config(scope_url),
+                lifecycle_state,
+            )
+        }
+    }
+
     pub(crate) fn request_client(&self) -> ResourceRequestClient {
         ResourceRequestClient::from_browser_resource_runtime(
             self.browser_context_owner
@@ -577,9 +605,7 @@ fn registration_ready_to_activate_locked(
     else {
         return false;
     };
-    active_version.in_flight_event_count == 0
-        && active_version.pending_start_events.is_empty()
-        && active_version.pending_activation_fetch_events.is_empty()
+    !active_version.has_pending_events()
 }
 
 fn service_worker_push_subscription_snapshot(
@@ -638,6 +664,7 @@ mod tests {
     use crate::service_worker_runtime::{
         ServiceWorkerFetchRequest, ServiceWorkerRequestDestination,
     };
+    use std::collections::VecDeque;
 
     fn url(value: &str) -> Url {
         Url::parse(value).unwrap()
@@ -725,19 +752,6 @@ mod tests {
         .expect("test postMessage value should serialize through structured clone")
     }
 
-    fn test_launch_config(
-        service: &ServiceWorkerRuntimeServiceOwner,
-        _script_url: &Url,
-        scope_url: &Url,
-    ) -> ServiceWorkerVersionLaunchConfig {
-        let browser_context_runtime = service.browser_context_runtime();
-        ServiceWorkerVersionLaunchConfig::restored(
-            scope_url.clone(),
-            browser_context_runtime.worker_context_runtime(),
-            service.inner.browser_resource_runtime.clone(),
-        )
-    }
-
     #[cfg(feature = "devtools")]
     fn test_queued_launch(
         service: &ServiceWorkerRuntimeServiceOwner,
@@ -748,7 +762,7 @@ mod tests {
     ) -> ServiceWorkerQueuedLaunch {
         let run = exact_version_run(service, version_id);
         let owner = test_run_owner(version_id, &run);
-        let launch_config = test_launch_config(service, &script_url, &scope_url);
+        let launch_config = service.test_launch_config(&scope_url);
         let params = launch_config.to_launch_params(
             registration_id,
             &owner,
@@ -861,31 +875,13 @@ mod tests {
         );
         state.versions.insert(
             version_id,
-            ServiceWorkerVersion {
-                id: version_id,
+            service.test_version(
                 registration_id,
-                script_url: script_url.clone(),
-                final_script_url: Some(script_url.clone()),
-                main_script_resource: None,
-                imported_script_resources: Default::default(),
-                allow_identical_script_update: true,
-                should_pause_on_start_for_devtools: false,
-                script_kind: WorkerScriptKind::Classic,
-                fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
-                fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                launch_config: test_launch_config(service, &script_url, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Activated,
-                running_state: ServiceWorkerVersionRunningState::Stopped,
-                pending_start_events: VecDeque::new(),
-                pending_activation_fetch_events: VecDeque::new(),
-                in_flight_event_count: 0,
-                run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
-                pending_commit: None,
-                idle_timeout_token: None,
-                skip_waiting_requested: false,
-                clients_claim_requested: false,
-                last_start_error: None,
-            },
+                ServiceWorkerRunOwner::fresh(version_id),
+                &script_url,
+                &scope_url,
+                ServiceWorkerVersionLifecycleState::Activated,
+            ),
         );
         ServiceWorkerControlState::new(registration_id, Some(version_id), script_url, scope_url)
     }
@@ -1022,31 +1018,13 @@ mod tests {
         );
         state.versions.insert(
             version_id,
-            ServiceWorkerVersion {
-                id: version_id,
+            service.test_version(
                 registration_id,
-                script_url: script_url.clone(),
-                final_script_url: Some(script_url.clone()),
-                main_script_resource: None,
-                imported_script_resources: Default::default(),
-                allow_identical_script_update: true,
-                should_pause_on_start_for_devtools: false,
-                script_kind: WorkerScriptKind::Classic,
-                fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
-                fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                launch_config: test_launch_config(service, &script_url, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Installing,
-                running_state: ServiceWorkerVersionRunningState::Stopped,
-                pending_start_events: VecDeque::new(),
-                pending_activation_fetch_events: VecDeque::new(),
-                in_flight_event_count: 0,
-                run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
-                pending_commit: None,
-                idle_timeout_token: None,
-                skip_waiting_requested: false,
-                clients_claim_requested: false,
-                last_start_error: None,
-            },
+                ServiceWorkerRunOwner::fresh(version_id),
+                &script_url,
+                &scope_url,
+                ServiceWorkerVersionLifecycleState::Installing,
+            ),
         );
         ServiceWorkerControlState::new(registration_id, None, script_url, scope_url)
     }
@@ -1408,29 +1386,16 @@ mod tests {
         state.versions.insert(
             version_id,
             ServiceWorkerVersion {
-                id: version_id,
-                registration_id,
-                script_url: script_url.clone(),
                 final_script_url: None,
-                main_script_resource: None,
-                imported_script_resources: Default::default(),
-                allow_identical_script_update: true,
-                should_pause_on_start_for_devtools: false,
                 script_kind: WorkerScriptKind::Module,
-                fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
-                fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                launch_config: test_launch_config(service, &script_url, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Installing,
                 running_state: ServiceWorkerVersionRunningState::Starting { host },
-                pending_start_events: VecDeque::new(),
-                pending_activation_fetch_events: VecDeque::new(),
-                in_flight_event_count: 0,
-                run: run.clone(),
-                pending_commit: None,
-                idle_timeout_token: None,
-                skip_waiting_requested: false,
-                clients_claim_requested: false,
-                last_start_error: None,
+                ..service.test_version(
+                    registration_id,
+                    test_run_owner(version_id, &run),
+                    &script_url,
+                    &scope_url,
+                    ServiceWorkerVersionLifecycleState::Installing,
+                )
             },
         );
         (script_url, scope_url, registration_id, version_id)
@@ -1467,29 +1432,15 @@ mod tests {
         state.versions.insert(
             version_id,
             ServiceWorkerVersion {
-                id: version_id,
-                registration_id,
-                script_url: script_url.clone(),
-                final_script_url: Some(script_url.clone()),
-                main_script_resource: None,
-                imported_script_resources: Default::default(),
-                allow_identical_script_update: true,
-                should_pause_on_start_for_devtools: false,
-                script_kind: WorkerScriptKind::Classic,
-                fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
-                fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                launch_config: test_launch_config(service, &script_url, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Installing,
                 running_state: ServiceWorkerVersionRunningState::Running { host },
-                pending_start_events: VecDeque::new(),
-                pending_activation_fetch_events: VecDeque::new(),
                 in_flight_event_count: 1,
-                run: run.clone(),
-                pending_commit: None,
-                idle_timeout_token: None,
-                skip_waiting_requested: false,
-                clients_claim_requested: false,
-                last_start_error: None,
+                ..service.test_version(
+                    registration_id,
+                    test_run_owner(version_id, &run),
+                    &script_url,
+                    &scope_url,
+                    ServiceWorkerVersionLifecycleState::Installing,
+                )
             },
         );
         (registration_id, version_id)
@@ -1546,29 +1497,15 @@ mod tests {
         state.versions.insert(
             version_id,
             ServiceWorkerVersion {
-                id: version_id,
-                registration_id,
-                script_url: script_url.clone(),
                 final_script_url: None,
-                main_script_resource: None,
-                imported_script_resources: Default::default(),
-                allow_identical_script_update: true,
-                should_pause_on_start_for_devtools: false,
-                script_kind: WorkerScriptKind::Classic,
-                fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
-                fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                launch_config: test_launch_config(service, &script_url, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Installing,
                 running_state: ServiceWorkerVersionRunningState::Starting { host },
-                pending_start_events: VecDeque::new(),
-                pending_activation_fetch_events: VecDeque::new(),
-                in_flight_event_count: 0,
-                run: run.clone(),
-                pending_commit: None,
-                idle_timeout_token: None,
-                skip_waiting_requested: false,
-                clients_claim_requested: false,
-                last_start_error: None,
+                ..service.test_version(
+                    registration_id,
+                    test_run_owner(version_id, &run),
+                    &script_url,
+                    &scope_url,
+                    ServiceWorkerVersionLifecycleState::Installing,
+                )
             },
         );
     }

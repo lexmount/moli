@@ -19,7 +19,6 @@ mod script_loading;
 mod service;
 mod service_lane;
 mod snapshots;
-mod start_completion;
 mod state;
 mod target_output_streams;
 mod version;

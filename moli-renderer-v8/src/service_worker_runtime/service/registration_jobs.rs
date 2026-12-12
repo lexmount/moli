@@ -263,6 +263,7 @@ impl ServiceWorkerRuntimeService {
         queued_job: ServiceWorkerQueuedRegisterJob,
     ) -> Vec<LifecycleProgress> {
         let registration_key = queued_job.registration_key();
+        let existing = state.registration_id_for_key(&registration_key);
         if state
             .job_coordinator
             .scope_waiting_for_store(&registration_key)
@@ -270,7 +271,7 @@ impl ServiceWorkerRuntimeService {
                 queued_job.job_kind,
                 ServiceWorkerRegistrationJobKind::Register
             ) && !self.inner.resource_store.can_register_without_lookup()
-                && state.registration_id_for_key(&registration_key).is_none())
+                && existing.is_none())
         {
             return state
                 .job_coordinator
@@ -279,20 +280,20 @@ impl ServiceWorkerRuntimeService {
                 .into_iter()
                 .collect();
         }
-        self.start_prepared_register_job_locked(state, queued_job)
+        self.start_prepared_register_job_locked(state, &registration_key, existing, queued_job)
     }
 
     fn start_prepared_register_job_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
+        registration_key: &ServiceWorkerRegistrationKey,
+        existing_registration_id: Option<ServiceWorkerRegistrationId>,
         mut queued_job: ServiceWorkerQueuedRegisterJob,
     ) -> Vec<LifecycleProgress> {
-        let registration_key = queued_job.registration_key();
         let is_update = matches!(
             queued_job.job_kind,
             ServiceWorkerRegistrationJobKind::Update(_)
         );
-        let existing_registration_id = state.registration_id_for_key(&registration_key);
         if let ServiceWorkerRegistrationJobKind::Update(expected_id) = queued_job.job_kind
             && existing_registration_id != Some(expected_id)
         {
@@ -345,7 +346,7 @@ impl ServiceWorkerRuntimeService {
         }
         // Only coalesce with the currently active front job when no subsequent
         // jobs (such as a queued unregister) are waiting behind it.
-        let has_queued_jobs = state.job_coordinator.has_jobs(&registration_key);
+        let has_queued_jobs = state.job_coordinator.has_jobs(registration_key);
         let pending_update_check_matches = state
             .pending_main_script_update_checks
             .get(&registration_id)
@@ -366,7 +367,7 @@ impl ServiceWorkerRuntimeService {
             } else {
                 state
                     .job_coordinator
-                    .enqueue_register(registration_key, queued_job);
+                    .enqueue_register(registration_key.clone(), queued_job);
             }
             Vec::new()
         } else if let Some(installing_version_id) = installing_version_id {
@@ -402,7 +403,7 @@ impl ServiceWorkerRuntimeService {
             } else {
                 state
                     .job_coordinator
-                    .enqueue_register(registration_key, queued_job);
+                    .enqueue_register(registration_key.clone(), queued_job);
             }
             Vec::new()
         } else if !is_update
@@ -477,12 +478,10 @@ impl ServiceWorkerRuntimeService {
         else {
             unreachable!("the front register job owns the scope lookup");
         };
-        if !rows.is_empty() {
-            let config = ServiceWorkerVersionLaunchConfig::from_queued_register_job(&job);
-            self.restore_stored_registration_locked(state, rows, config);
-            state.publish_ready_registrations();
-        }
-        let mut progress = self.start_prepared_register_job_locked(state, *job);
+        let existing = self.resolve_registration_locked(state, &key, rows, || {
+            ServiceWorkerVersionLaunchConfig::from_queued_register_job(&job)
+        });
+        let mut progress = self.start_prepared_register_job_locked(state, &key, existing, *job);
         // An immediately completed register must release the next scope job.
         let registration_id = state.registration_id_for_key(&key);
         progress.extend(if let Some(id) = registration_id {
@@ -965,29 +964,17 @@ impl ServiceWorkerRuntimeService {
         state.versions.insert(
             version_id,
             ServiceWorkerVersion {
-                id: version_id,
-                registration_id,
-                script_url: queued_job.script_url.clone(),
-                final_script_url: None,
-                main_script_resource: None,
-                imported_script_resources: Default::default(),
                 allow_identical_script_update,
                 should_pause_on_start_for_devtools,
-                script_kind: queued_job.script_kind,
-                fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
-                fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
-                launch_config: launch_config.clone(),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Installing,
                 running_state: ServiceWorkerVersionRunningState::Starting { host: host.clone() },
-                pending_start_events: VecDeque::new(),
-                pending_activation_fetch_events: VecDeque::new(),
-                in_flight_event_count: 0,
-                run: owner.cloned_run_identity(),
-                pending_commit: None,
-                idle_timeout_token: None,
-                skip_waiting_requested: false,
-                clients_claim_requested: false,
-                last_start_error: None,
+                ..ServiceWorkerVersion::new(
+                    registration_id,
+                    owner.clone(),
+                    queued_job.script_url.clone(),
+                    queued_job.script_kind,
+                    launch_config.clone(),
+                    ServiceWorkerVersionLifecycleState::Installing,
+                )
             },
         );
         state.record_target_created(
@@ -1018,12 +1005,8 @@ impl ServiceWorkerRuntimeService {
             registration.installing_version_id = None;
             registration.pending_register_jobs.remove(&version_id);
         }
-        let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-            state.take_page_load_waiters_for_version(version_id),
-        )];
-        if let Some(host) = state.remove_version(version_id) {
-            progress.push(LifecycleProgress::TerminateHost(host));
-        }
+        let mut progress = Vec::new();
+        state.remove_version_and_release_waiters(version_id, &mut progress);
         progress
     }
 

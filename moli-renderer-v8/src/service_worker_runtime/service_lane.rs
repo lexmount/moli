@@ -2,9 +2,11 @@ use std::collections::VecDeque;
 
 use parking_lot::Mutex;
 
-use super::{
-    service::ServiceWorkerRuntimeService, start_completion::ServiceWorkerRuntimeCompletion,
-};
+use super::service::ServiceWorkerRuntimeService;
+
+// The lane belongs to the runtime. Borrow it at delivery so queued work only
+// owns the payload and cannot keep the runtime alive through a back reference.
+type ServiceWorkerCompletion = Box<dyn FnOnce(&ServiceWorkerRuntimeService) + Send>;
 
 #[derive(Default)]
 pub(super) struct ServiceWorkerServiceLane {
@@ -13,7 +15,7 @@ pub(super) struct ServiceWorkerServiceLane {
 
 #[derive(Default)]
 struct ServiceWorkerServiceLaneState {
-    events: VecDeque<ServiceWorkerServiceLaneEvent>,
+    events: VecDeque<ServiceWorkerCompletion>,
     draining: bool,
 }
 
@@ -25,33 +27,17 @@ impl Drop for ServiceWorkerServiceLaneDrain<'_> {
     }
 }
 
-enum ServiceWorkerServiceLaneEvent {
-    Completion(Box<ServiceWorkerRuntimeCompletion>),
-    #[cfg(test)]
-    Callback(Box<dyn FnOnce() + Send>),
+impl ServiceWorkerServiceLane {
+    fn enqueue(&self, completion: impl FnOnce(&ServiceWorkerRuntimeService) + Send + 'static) {
+        self.state.lock().events.push_back(Box::new(completion));
+    }
 }
 
-impl ServiceWorkerServiceLane {
-    pub(super) fn enqueue_completion(&self, completion: ServiceWorkerRuntimeCompletion) {
-        self.state
-            .lock()
-            .events
-            .push_back(ServiceWorkerServiceLaneEvent::Completion(Box::new(
-                completion,
-            )));
-    }
-
-    #[cfg(test)]
-    fn enqueue_callback(&self, callback: impl FnOnce() + Send + 'static) {
-        self.state
-            .lock()
-            .events
-            .push_back(ServiceWorkerServiceLaneEvent::Callback(Box::new(callback)));
-    }
-
-    pub(super) fn drain(&self) -> Option<usize> {
+impl ServiceWorkerRuntimeService {
+    fn drain_service_lane_batch(&self) -> Option<usize> {
+        let lane = self.service_lane();
         let events = {
-            let mut state = self.state.lock();
+            let mut state = lane.state.lock();
             // Every Page owner can receive the same service wake. Claim the
             // whole batch so a peer cannot deliver chunks or completion ahead
             // of a response head that is still being processed.
@@ -61,26 +47,16 @@ impl ServiceWorkerServiceLane {
             state.draining = true;
             std::mem::take(&mut state.events)
         };
-        let _drain = ServiceWorkerServiceLaneDrain(self);
+        let _drain = ServiceWorkerServiceLaneDrain(lane);
         let count = events.len();
-        for event in events {
-            match event {
-                ServiceWorkerServiceLaneEvent::Completion(completion) => completion.complete(),
-                #[cfg(test)]
-                ServiceWorkerServiceLaneEvent::Callback(callback) => callback(),
-            }
+        for complete in events {
+            complete(self);
         }
         Some(count)
     }
 
-    pub(super) fn pending_count(&self) -> usize {
-        self.state.lock().events.len()
-    }
-}
-
-impl ServiceWorkerRuntimeService {
     pub(crate) fn drain_service_lane(&self) -> usize {
-        let Some(count) = self.service_lane().drain() else {
+        let Some(count) = self.drain_service_lane_batch() else {
             return 0;
         };
         // A peer may consume its wake while another owner is draining. Rearm
@@ -93,13 +69,14 @@ impl ServiceWorkerRuntimeService {
 
     pub(super) fn enqueue_service_lane_completion(
         &self,
-        completion: ServiceWorkerRuntimeCompletion,
+        completion: impl FnOnce(&Self) + Send + 'static,
     ) {
-        self.service_lane().enqueue_completion(completion);
+        self.service_lane().enqueue(completion);
+        self.signal_service_lane_wake();
     }
 
     pub(crate) fn pending_service_lane_event_count(&self) -> usize {
-        self.service_lane().pending_count()
+        self.service_lane().state.lock().events.len()
     }
 
     #[cfg(test)]
@@ -107,13 +84,10 @@ impl ServiceWorkerRuntimeService {
         use tokio::sync::oneshot::{self, error::TryRecvError};
 
         fn enqueue_next(service: &ServiceWorkerRuntimeService, mut stop: oneshot::Receiver<()>) {
-            let weak_service = service.downgrade();
-            service.service_lane().enqueue_callback(move || {
-                if matches!(stop.try_recv(), Err(TryRecvError::Empty))
-                    && let Some(service) = weak_service.upgrade()
-                {
+            service.service_lane().enqueue(move |service| {
+                if matches!(stop.try_recv(), Err(TryRecvError::Empty)) {
                     // The existing drain rearms arrivals made during its batch.
-                    enqueue_next(&service, stop);
+                    enqueue_next(service, stop);
                 }
             });
         }
@@ -136,24 +110,26 @@ mod tests {
 
     #[test]
     fn concurrent_drains_preserve_service_worker_completion_order() {
-        let lane = Arc::new(ServiceWorkerServiceLane::default());
+        let service = super::super::service::new_service_worker_runtime_service();
         let order = Arc::new(Mutex::new(Vec::new()));
         let (entered_tx, entered_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
         let first_order = Arc::clone(&order);
-        lane.enqueue_callback(move || {
+        service.service_lane().enqueue(move |_| {
             first_order.lock().push("head-start");
             entered_tx.send(()).unwrap();
             resume_rx.recv().unwrap();
             first_order.lock().push("head-end");
         });
-        let first_lane = Arc::clone(&lane);
-        let first = std::thread::spawn(move || first_lane.drain());
+        let first_owner = ServiceWorkerRuntimeService::clone(&service);
+        let first = std::thread::spawn(move || first_owner.drain_service_lane_batch());
         entered_rx.recv().unwrap();
 
         let next_order = Arc::clone(&order);
-        lane.enqueue_callback(move || next_order.lock().push("chunk"));
-        let peer = lane.drain();
+        service
+            .service_lane()
+            .enqueue(move |_| next_order.lock().push("chunk"));
+        let peer = service.drain_service_lane_batch();
         let before_resume = order.lock().clone();
         resume_tx.send(()).unwrap();
         let first_count = first.join().unwrap();
@@ -161,8 +137,8 @@ mod tests {
         assert_eq!(peer, None, "a peer must leave the in-flight batch alone");
         assert_eq!(before_resume, ["head-start"]);
         assert_eq!(first_count, Some(1));
-        assert_eq!(lane.pending_count(), 1);
-        assert_eq!(lane.drain(), Some(1));
+        assert_eq!(service.pending_service_lane_event_count(), 1);
+        assert_eq!(service.drain_service_lane_batch(), Some(1));
         assert_eq!(*order.lock(), ["head-start", "head-end", "chunk"]);
     }
 
@@ -173,14 +149,13 @@ mod tests {
         let (wake_tx, mut wake_rx) = service_worker_owner_wake_channel();
         service.add_owner_wake_sender(wake_tx);
         let order = Arc::new(Mutex::new(Vec::new()));
-        let nested_service = service.clone();
         let nested_order = Arc::clone(&order);
-        service.service_lane().enqueue_callback(move || {
+        service.service_lane().enqueue(move |nested_service| {
             nested_order.lock().push("head-start");
             let chunk_order = Arc::clone(&nested_order);
             nested_service
                 .service_lane()
-                .enqueue_callback(move || chunk_order.lock().push("chunk"));
+                .enqueue(move |_| chunk_order.lock().push("chunk"));
             assert_eq!(nested_service.drain_service_lane(), 0);
             nested_order.lock().push("head-end");
         });

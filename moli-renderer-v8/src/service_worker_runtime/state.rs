@@ -480,6 +480,19 @@ impl ServiceWorkerRuntimeState {
         true
     }
 
+    pub(super) fn remove_version_and_release_waiters(
+        &mut self,
+        version_id: ServiceWorkerVersionId,
+        progress: &mut Vec<LifecycleProgress>,
+    ) {
+        progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
+            self.take_page_load_waiters_for_version(version_id),
+        ));
+        if let Some(host) = self.remove_version(version_id) {
+            progress.push(LifecycleProgress::TerminateHost(host));
+        }
+    }
+
     pub(super) fn remove_version(
         &mut self,
         version_id: ServiceWorkerVersionId,
