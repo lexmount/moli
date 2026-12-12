@@ -1097,6 +1097,7 @@ mod tests {
             "::cue(.item, b)",
             "::target-text",
             "span::-webkit-something-invalid",
+            "#target::-WeBkIt-something-invalid",
             "span::-webkit-something-invalid:active",
             "::before::marker",
             "::after::marker",
@@ -1195,6 +1196,7 @@ mod tests {
             "#target, div::after",
             "::part(label):hover, #target, ::slotted(div)",
             "::before, :is(#target, .other), div::after",
+            "#target::-webkit-something-invalid, #target",
             "div::first-line, #target, #target",
         ] {
             assert_eq!(
