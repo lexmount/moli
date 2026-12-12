@@ -4,8 +4,8 @@ use super::PageScriptHost;
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
 use crate::dom::native::{DomHost, DomMutationEffects};
-use crate::native_bridge::element::text_control_value;
 use crate::range_boundary::offset_after_text_edit;
+use moli_dom::native::DomStringValue;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 struct ControlRanges {
     input_type: Option<InputType>,
-    value: String,
+    value: DomStringValue,
     ranges: HashMap<u32, Range<u32>>,
 }
 
@@ -93,7 +93,7 @@ impl PageScriptHost {
             .entry(control)
             .or_insert_with(|| ControlRanges {
                 input_type,
-                value: text_control_value(self, control),
+                value: self.dom_host().text_control_value_dom_string(control),
                 ranges: HashMap::new(),
             })
             .ranges
@@ -138,12 +138,12 @@ impl PageScriptHost {
             controls.remove(&control);
             return;
         }
-        let value = text_control_value(self, control);
+        let value = dom.text_control_value_dom_string(control);
         if value == state.value {
             return;
         }
-        let old_len = state.value.encode_utf16().count() as u32;
-        let new_len = value.encode_utf16().count() as u32;
+        let old_len = state.value.utf16_units().len() as u32;
+        let new_len = value.utf16_units().len() as u32;
         state.value = value;
         // Full value assignment replaces the entire previous value, even
         // when there is a common prefix. Local edits supply their exact span.

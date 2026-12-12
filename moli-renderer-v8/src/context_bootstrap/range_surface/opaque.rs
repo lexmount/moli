@@ -54,9 +54,10 @@ pub(crate) fn create_value_range_callback<'s>(
         );
         return;
     }
-    let len = crate::native_bridge::element::text_control_value(unsafe { &*host }, control)
-        .encode_utf16()
-        .count();
+    let len = dom
+        .text_control_value_dom_string(control)
+        .utf16_units()
+        .len();
     if parsed.start as usize > len || parsed.end as usize > len {
         throw_named_dom_exception(
             scope,
