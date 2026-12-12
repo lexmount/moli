@@ -1,4 +1,3 @@
-use super::registration_jobs::remove_version_and_shutdown_host_locked;
 use super::*;
 
 impl ServiceWorkerRuntimeService {
@@ -62,14 +61,7 @@ impl ServiceWorkerRuntimeService {
                     .pending_register_jobs
                     .remove(&pending_check.new_version_id);
             }
-            hosts.extend(
-                remove_version_and_shutdown_host_locked(&mut state, pending_check.new_version_id)
-                    .into_iter()
-                    .filter_map(|progress| match progress {
-                        LifecycleProgress::TerminateHost(host) => Some(host),
-                        _ => None,
-                    }),
-            );
+            hosts.extend(state.remove_version(pending_check.new_version_id));
             aborted_jobs.push(pending_check.abort());
         }
         hosts.extend(take_running_hosts_for_shutdown_locked(&mut state));
@@ -81,7 +73,6 @@ impl ServiceWorkerRuntimeService {
         for version_id in pending_devtools_launch_version_ids {
             state.record_target_destroyed(version_id);
         }
-        state.pending_devtools_launches.clear();
         state.pending_devtools_evaluation_releases.clear();
         aborted_jobs.extend(abort_pending_register_jobs_for_context_shutdown_locked(
             &mut state,

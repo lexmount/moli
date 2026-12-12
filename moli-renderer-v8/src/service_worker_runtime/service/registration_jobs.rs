@@ -270,10 +270,7 @@ impl ServiceWorkerRuntimeService {
                 queued_job.job_kind,
                 ServiceWorkerRegistrationJobKind::Register
             ) && !self.inner.resource_store.can_register_without_lookup()
-                && !state
-                    .registrations
-                    .values()
-                    .any(|reg| reg.key() == registration_key))
+                && state.registration_id_for_key(&registration_key).is_none())
         {
             return state
                 .job_coordinator
@@ -295,11 +292,7 @@ impl ServiceWorkerRuntimeService {
             queued_job.job_kind,
             ServiceWorkerRegistrationJobKind::Update(_)
         );
-        let existing_registration_id = state
-            .registrations
-            .values()
-            .find(|registration| registration.key() == registration_key)
-            .map(|registration| registration.id);
+        let existing_registration_id = state.registration_id_for_key(&registration_key);
         if let ServiceWorkerRegistrationJobKind::Update(expected_id) = queued_job.job_kind
             && existing_registration_id != Some(expected_id)
         {
@@ -491,11 +484,7 @@ impl ServiceWorkerRuntimeService {
         }
         let mut progress = self.start_prepared_register_job_locked(state, *job);
         // An immediately completed register must release the next scope job.
-        let registration_id = state
-            .registrations
-            .values()
-            .find(|reg| reg.key() == key)
-            .map(|reg| reg.id);
+        let registration_id = state.registration_id_for_key(&key);
         progress.extend(if let Some(id) = registration_id {
             self.advance_registration_job_queue_locked(state, id)
         } else {
@@ -598,12 +587,7 @@ impl ServiceWorkerRuntimeService {
                     .enqueue_unregister(registration_key, job);
                 return ServiceWorkerUnregisterStart::Queued;
             }
-            let Some(registration_id) = state
-                .registrations
-                .values()
-                .find(|registration| registration.key() == registration_key)
-                .map(|registration| registration.id)
-            else {
+            let Some(registration_id) = state.registration_id_for_key(&registration_key) else {
                 return ServiceWorkerUnregisterStart::Completed(Ok(false));
             };
             let Some(registration) = state.registrations.get(&registration_id) else {
@@ -652,33 +636,22 @@ impl ServiceWorkerRuntimeService {
         start
     }
 
-    pub(super) fn cleanup_failed_version_locked(
+    pub(super) fn advance_jobs_after_failed_version_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
         registration_id: ServiceWorkerRegistrationId,
-        failed_version_id: ServiceWorkerVersionId,
     ) -> Vec<LifecycleProgress> {
-        if registration_has_installed_version_locked(state, registration_id)
-            || state
-                .registrations
-                .get(&registration_id)
-                .is_some_and(|registration| registration.installing_version_id.is_some())
-        {
-            let mut progress = remove_version_and_shutdown_host_locked(state, failed_version_id);
-            progress.extend(self.advance_registration_job_queue_locked(state, registration_id));
-            return progress;
-        }
-
-        let Some(registration_key) = state
-            .registrations
-            .get(&registration_id)
-            .map(ServiceWorkerRegistration::key)
-        else {
-            let progress = remove_version_and_shutdown_host_locked(state, failed_version_id);
-            return progress;
+        let Some(registration) = state.registrations.get(&registration_id) else {
+            return Vec::new();
         };
-
-        self.delete_registration_resources_for_key_locked(&registration_key);
+        if registration.installing_version_id.is_some()
+            || registration_has_installed_version_locked(state, registration)
+        {
+            return self.advance_registration_job_queue_locked(state, registration_id);
+        }
+        let registration_key = registration.key();
+        // An unsuccessful install has no committed write. Retirement of a failed
+        // promotion also removes the registration if it was the last version.
         let mut progress = execute_pending_clear_locked(state, registration_id);
         progress.extend(self.advance_registration_jobs_for_key_locked(
             state,
@@ -1048,7 +1021,9 @@ impl ServiceWorkerRuntimeService {
         let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
             state.take_page_load_waiters_for_version(version_id),
         )];
-        progress.extend(remove_version_and_shutdown_host_locked(state, version_id));
+        if let Some(host) = state.remove_version(version_id) {
+            progress.push(LifecycleProgress::TerminateHost(host));
+        }
         progress
     }
 
@@ -1249,11 +1224,8 @@ fn imported_script_update_check_cache_mode(
 
 fn registration_has_installed_version_locked(
     state: &ServiceWorkerRuntimeState,
-    registration_id: ServiceWorkerRegistrationId,
+    registration: &ServiceWorkerRegistration,
 ) -> bool {
-    let Some(registration) = state.registrations.get(&registration_id) else {
-        return false;
-    };
     [
         registration.waiting_version_id,
         registration.active_version_id,
@@ -1270,22 +1242,4 @@ fn registration_has_installed_version_locked(
             )
         })
     })
-}
-
-pub(super) fn remove_version_and_shutdown_host_locked(
-    state: &mut ServiceWorkerRuntimeState,
-    version_id: ServiceWorkerVersionId,
-) -> Vec<LifecycleProgress> {
-    state.pending_devtools_launches.remove(&version_id);
-    state
-        .pending_devtools_evaluation_releases
-        .remove(&version_id);
-    state.record_target_destroyed(version_id);
-    state
-        .versions
-        .remove(&version_id)
-        .and_then(|mut version| version.running_state.take_host_for_shutdown())
-        .map(LifecycleProgress::TerminateHost)
-        .into_iter()
-        .collect()
 }

@@ -36,7 +36,7 @@ use super::{
     },
     diagnostics::ServiceWorkerMainScriptUpdateCheckDiagnostics,
     events::{
-        ServiceWorkerDirectFetchResult, ServiceWorkerFetchRequestMetadata,
+        ServiceWorkerDirectFetchResult, ServiceWorkerFetchEvent, ServiceWorkerFetchRequestMetadata,
         ServiceWorkerLifecycleEvent, ServiceWorkerMessageEvent, ServiceWorkerNotificationEvent,
         ServiceWorkerPeriodicSyncEvent, ServiceWorkerPushEvent,
         ServiceWorkerPushSubscriptionSnapshot, ServiceWorkerRequestDestination,
@@ -65,8 +65,8 @@ use super::{
     snapshots::ServiceWorkerRegistrationSnapshot,
     target_output_streams::ServiceWorkerTargetOutputStreams,
     version::{
-        ServiceWorkerIdleTimeout, ServiceWorkerVersion, ServiceWorkerVersionLifecycleState,
-        ServiceWorkerVersionRunningState,
+        ServiceWorkerIdleTimeout, ServiceWorkerPendingStartEvent, ServiceWorkerVersion,
+        ServiceWorkerVersionLifecycleState, ServiceWorkerVersionRunningState,
     },
 };
 
@@ -480,7 +480,18 @@ impl ServiceWorkerRuntimeState {
         true
     }
 
+    pub(super) fn remove_version(
+        &mut self,
+        version_id: ServiceWorkerVersionId,
+    ) -> Option<SharedRendererServiceWorkerHost> {
+        self.record_target_destroyed(version_id);
+        self.versions.remove(&version_id)?.running_state.into_host()
+    }
+
     pub(super) fn record_target_destroyed(&mut self, version_id: ServiceWorkerVersionId) -> bool {
+        self.pending_devtools_launches.remove(&version_id);
+        self.pending_devtools_evaluation_releases
+            .remove(&version_id);
         self.devtools_attached_versions.remove(&version_id);
         if self
             .service_worker_target_infos
@@ -721,6 +732,8 @@ impl ServiceWorkerRuntimeState {
 
 pub(super) enum LifecycleProgress {
     Dispatch((SharedRendererServiceWorkerHost, ServiceWorkerLifecycleEvent)),
+    FailPendingStarts(Vec<ServiceWorkerPendingStartEvent>, String),
+    DispatchActivationFetches(Vec<ServiceWorkerFetchEvent>),
     TerminateHost(SharedRendererServiceWorkerHost),
     ScheduleIdleTimeout(ServiceWorkerIdleTimeout),
     ForceUpdatePageLoadCompleted(Vec<tokio::sync::oneshot::Sender<()>>),
