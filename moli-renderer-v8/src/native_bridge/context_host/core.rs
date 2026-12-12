@@ -1,6 +1,6 @@
 use super::*;
 use crate::{context_bootstrap, page_task_queue::RendererPageModuleReactionEvent};
-use moli_dom::native::NodeType;
+use moli_dom::native::{Node, NodeType};
 
 fn slotchange_microtask_callback(
     scope: &mut v8::PinScope<'_, '_>,
@@ -1580,6 +1580,46 @@ impl PageScriptHost {
         units: &[u16],
     ) -> bool {
         self.set_character_data_utf16_units_with_options(scope, host_ptr, handle, units, true)
+    }
+
+    pub(crate) fn has_character_data_utf16_overrides(&self) -> bool {
+        !self.character_data_utf16_overrides.is_empty()
+    }
+
+    pub(crate) fn append_text_node_for_normalize(
+        &mut self,
+        target: DomHandle,
+        sibling: DomHandle,
+    ) -> moli_dom::native::DomMutationEffects {
+        let value = self.dom_host().node(sibling).and_then(Node::node_value);
+        let Some(value) = value.filter(|value| !value.is_empty()) else {
+            return moli_dom::native::DomMutationEffects::default();
+        };
+        if self.character_data_utf16_overrides.contains_key(&target)
+            || self.character_data_utf16_overrides.contains_key(&sibling)
+        {
+            let mut merged = self.character_data_utf16_units(target).unwrap_or_default();
+            merged.extend(self.character_data_utf16_units(sibling).unwrap_or_default());
+            let value = string_from_utf16_units_lossy(&merged);
+            let effects = self.dom_host_mut().set_text_content_effects(target, &value);
+            if utf16_units_contain_unpaired_surrogate(&merged) {
+                self.character_data_utf16_overrides
+                    .insert(target, U16String::from_vec(merged));
+            } else {
+                self.character_data_utf16_overrides.remove(&target);
+            }
+            return effects;
+        }
+
+        let mut merged = self
+            .dom_host()
+            .node(target)
+            .and_then(Node::node_value)
+            .unwrap_or_default()
+            .to_owned();
+        merged.push_str(value);
+        self.dom_host_mut()
+            .set_text_content_effects(target, &merged)
     }
 
     fn set_character_data_utf16_units_with_options(
