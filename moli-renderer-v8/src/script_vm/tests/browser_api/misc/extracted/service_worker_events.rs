@@ -2288,6 +2288,11 @@ async fn service_worker_last_native_response_branch_abort_cancels_upstream() {
             await navigator.serviceWorker.register("worker.js", {scope: "./"});
             globalThis.abortCloneResult = "activating";
             await navigator.serviceWorker.ready;
+            // An active registration can be ready before clients.claim() controls this page.
+            if (!navigator.serviceWorker.controller) {
+              await new Promise(resolve => navigator.serviceWorker.addEventListener(
+                "controllerchange", resolve, {once: true}));
+            }
             globalThis.abortCloneResult = "fetching";
             const controller = new AbortController();
             const response = await fetch("abort-clone", {signal: controller.signal});
