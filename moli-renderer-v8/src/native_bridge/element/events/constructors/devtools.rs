@@ -1,7 +1,8 @@
 use super::*;
 use crate::runtime::RendererPointerEventProperties;
 use moli_webapi::events::subclasses::{
-    construct_native_drag_event, construct_native_pointer_event, construct_native_wheel_event,
+    construct_native_drag_event, construct_native_mouse_event, construct_native_pointer_event,
+    construct_native_wheel_event,
 };
 
 pub(crate) fn construct_mouse_event_with_modifiers<'s>(

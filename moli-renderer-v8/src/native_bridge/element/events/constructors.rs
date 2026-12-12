@@ -21,26 +21,33 @@ pub(crate) use devtools::{
 
 use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
 pub(crate) use moli_webapi::events::subclasses::InputEventCoordinates;
-#[cfg(any(test, feature = "devtools"))]
-use moli_webapi::events::subclasses::construct_native_mouse_event;
-use moli_webapi::events::subclasses::{MouseEventInit, construct_native_pointer_click};
+use moli_webapi::events::subclasses::{
+    MouseEventInit, PointerEventProperties, construct_native_pointer_click,
+};
 use moli_webapi::events::{construct_native_event, init::EventInit, state::mark_event_trusted};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::native_bridge::element) enum ClickEventSource {
-    #[cfg(any(test, feature = "devtools"))]
-    Pointer,
-    #[cfg(feature = "devtools")]
-    Touch {
+#[derive(Clone, Copy)]
+pub(crate) enum ClickEventSource<'a> {
+    Pointer {
         pointer_id: i32,
+        pointer_type: &'a str,
     },
     UserAgent,
     Script,
 }
 
-impl ClickEventSource {
+impl<'a> From<&'a PointerEventProperties> for ClickEventSource<'a> {
+    fn from(pointer: &'a PointerEventProperties) -> Self {
+        Self::Pointer {
+            pointer_id: pointer.pointer_id,
+            pointer_type: &pointer.pointer_type,
+        }
+    }
+}
+
+impl ClickEventSource<'_> {
     pub(in crate::native_bridge::element) fn is_trusted(self) -> bool {
-        self != Self::Script
+        !matches!(self, Self::Script)
     }
 }
 
@@ -489,35 +496,37 @@ pub(crate) fn construct_simple_event_for_target<'s>(
 
 pub(in crate::native_bridge::element) fn construct_click_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    event_type: &str,
     coordinates: InputEventCoordinates,
     detail: i32,
     button: i32,
     buttons: i32,
     modifiers: u8,
     view: Option<v8::Local<'s, v8::Object>>,
-    source: ClickEventSource,
+    source: ClickEventSource<'_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let init = mouse_event_init(
         scope,
-        "click",
+        event_type,
         coordinates,
-        detail,
+        if event_type == "contextmenu" {
+            0
+        } else {
+            detail
+        },
         button,
         buttons,
         modifiers,
         None,
         view,
     )?;
-    match source {
-        #[cfg(any(test, feature = "devtools"))]
-        ClickEventSource::Pointer => construct_native_mouse_event(scope, "click", init),
-        #[cfg(feature = "devtools")]
-        ClickEventSource::Touch { pointer_id } => {
-            construct_native_pointer_click(scope, init, pointer_id, "touch")
-        }
-        ClickEventSource::UserAgent | ClickEventSource::Script => {
-            // Blink reserves -1 for clicks with no pointing device.
-            construct_native_pointer_click(scope, init, -1, "")
-        }
-    }
+    // Only the pointer identity carries over to click, auxclick and contextmenu.
+    let (pointer_id, pointer_type) = match source {
+        ClickEventSource::Pointer {
+            pointer_id,
+            pointer_type,
+        } => (pointer_id, pointer_type),
+        ClickEventSource::UserAgent | ClickEventSource::Script => (-1, ""),
+    };
+    construct_native_pointer_click(scope, event_type, init, pointer_id, pointer_type)
 }

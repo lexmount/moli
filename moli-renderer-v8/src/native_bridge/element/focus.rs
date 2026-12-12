@@ -789,6 +789,7 @@ pub(crate) fn perform_access_key_default_action_for_dispatched_event(
         scope,
         runtime_ptr,
         target,
+        "click",
         InputEventCoordinates::default(),
         0,
         0,

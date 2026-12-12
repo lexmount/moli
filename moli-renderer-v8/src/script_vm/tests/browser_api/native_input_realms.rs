@@ -398,7 +398,9 @@ fn native_mouse_release_followups_use_target_document_intrinsics() {
               globalThis.releaseConstructorReads = 0;
               for (const type of ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu']) {
                 node.addEventListener(type, event => releaseRows.push([
-                  type, [Mouse.prototype, Pointer.prototype].includes(Object.getPrototypeOf(event)),
+                  type, Object.getPrototypeOf(event) === (
+                    ['click', 'auxclick', 'contextmenu'].includes(type) ? Pointer : Mouse
+                  ).prototype,
                   event instanceof Mouse, event.view === owner, event.isTrusted,
                   event.target === node, event.currentTarget === node
                 ]));

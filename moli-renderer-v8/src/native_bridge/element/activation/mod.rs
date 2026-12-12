@@ -14,7 +14,7 @@ pub(crate) use text_input::perform_text_input;
 pub(in crate::native_bridge) use click::{input_show_picker_callback, node_click_callback};
 #[cfg(feature = "ace-protocol")]
 pub(crate) use default_action::activate_handle_via_click_with_detail_and_modifiers;
-pub(super) use default_action::dispatch_click_event;
+pub(crate) use default_action::dispatch_click_event;
 pub(in crate::native_bridge) use default_action::navigate_form_target_browsing_context;
 #[cfg(feature = "devtools")]
 pub(crate) use default_action::{

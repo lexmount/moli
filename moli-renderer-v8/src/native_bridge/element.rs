@@ -203,7 +203,7 @@ pub(crate) use activation::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use activation::{
-    accepts_drop_default_action, activate_handle_after_pointer_release,
+    accepts_drop_default_action, activate_handle_after_pointer_release, dispatch_click_event,
     perform_auxiliary_link_default_action, perform_drop_default_action,
 };
 #[cfg(feature = "devtools")]
@@ -289,10 +289,11 @@ use event_handlers::{
     body_onload_setter_function, body_onmessageerror_getter_function,
     body_onmessageerror_setter_function,
 };
+pub(crate) use events::ClickEventSource;
+use events::construct_click_event;
 pub(crate) use events::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use events::construct_keyboard_event;
-use events::{ClickEventSource, construct_click_event};
 pub(crate) use events::{
     InputEventCoordinates, NodePublicEventDispatchOutcome, TextEditInputType,
     construct_command_event, construct_form_data_event, construct_input_event,
