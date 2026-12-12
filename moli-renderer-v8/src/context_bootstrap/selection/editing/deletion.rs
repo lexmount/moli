@@ -10,8 +10,9 @@ use super::line_break::{
 use super::list::{EditingListKind, matching_following_list, merge_adjacent_lists};
 use super::{
     RangeBoundarySide, adjacent_child, boundary_of_node, collapse_editing_selection,
-    editing_boundary_length, is_inline_formatting, is_text, lone_editor_break_with,
-    new_editing_range, node_wrapper_from_handle, range, text_boundary, whitespace,
+    editing_boundary_length, expand_rich_replacement_boundary, is_inline_formatting, is_text, link,
+    lone_editor_break_with, new_editing_range, node_wrapper_from_handle, range, text_boundary,
+    whitespace,
 };
 use crate::context_bootstrap::selection::editing_caret::{
     adjacent_inline_content, is_replaced_element,
@@ -178,6 +179,23 @@ pub(crate) fn delete_editable_selection(
         && from.offset as usize == dom.child_handles(from.container).count()
         && boundary_of_node(dom, from.container, true)
             .is_some_and(|edge| edge.container == to.container && edge.offset < to.offset);
+    let to = if !order.is_eq() && to.offset > 1 {
+        exclude_line_placeholder(runtime, host, [from, to], &is_editable)
+    } else {
+        to
+    };
+    let within_text = from.container == to.container && is_text(runtime, from.container);
+    let keep_text_caret = !order.is_eq()
+        && within_text
+        && (from.offset != 0
+            || to.offset as usize
+                != editing_boundary_length(dom, dom.node(from.container)?, from.container)
+            || !clears_inline_run(runtime, host, from.container));
+    let typing_styles = if !order.is_eq() && !keep_text_caret {
+        EditingInlineStyleOverrides::for_replacement(runtime, document, host, [from, to])
+    } else {
+        None
+    };
     let removed_line_content = siblings.is_some()
         || (editing_block(runtime, host, from.container)
             == editing_block(runtime, host, to.container)
@@ -185,20 +203,17 @@ pub(crate) fn delete_editable_selection(
                 .into_iter()
                 .any(|point| is_text(runtime, point.container))
                 || (from.container == to.container
-                    && adjacent_child(dom, from, true)
-                        .is_some_and(|child| is_text(runtime, child)))));
-    // The collapsed caret in a selected inline span carries its formatting
-    // into subsequent typing, even when the deletion leaves its text empty.
-    let within_text = from.container == to.container && is_text(runtime, from.container);
-    let retains_formatting = !order.is_eq()
-        && within_text
-        && dom
-            .parent_node(from.container)
-            .is_some_and(|parent| parent != host && !is_rendered_block(runtime, parent));
-    let typing_styles = if !order.is_eq() && !within_text {
-        EditingInlineStyleOverrides::for_replacement(runtime, document, host, [from, to])
+                    && adjacent_child(dom, from, true).is_some_and(|child| {
+                        is_text(runtime, child) || dom.node(child).is_some_and(is_inline_formatting)
+                    }))));
+    // A selection entering a link from outside can consume it completely.
+    // Include the end wrapper so it doesn't leave a second, empty link.
+    let to = if !order.is_eq() && !within_text {
+        expand_rich_replacement_boundary(dom, to, host, RangeBoundarySide::End, |node| {
+            is_inline_formatting(node) || link::is_editing_link(node)
+        })
     } else {
-        None
+        to
     };
     let deletion_range = new_editing_range(scope, document, from, to)?;
     table::delete_contents(
@@ -213,9 +228,12 @@ pub(crate) fn delete_editable_selection(
 
     // The caret's live range follows removals. Each cleanup rechecks native
     // ownership because removing a selected element can run author code.
-    if !retains_formatting {
+    if !keep_text_caret {
         for point in [from, to] {
             prune_empty_boundary(scope, runtime_ptr, host, point.container, &is_editable);
+        }
+        if !order.is_eq() && removed_line_content {
+            prune_empty_editor(scope, runtime_ptr, host, caret_range, &is_editable)?;
         }
     }
     let runtime = unsafe { &*runtime_ptr };
@@ -785,6 +803,103 @@ fn grapheme_span(units: &[u16], at: usize) -> Option<(usize, usize)> {
     None
 }
 
+// Selecting all the children of a line includes its final placeholder in
+// the DOM range. Keep it in the block when removing the preceding content.
+pub(super) fn exclude_line_placeholder(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    [start, mut end]: [Boundary; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Boundary {
+    let dom = runtime.dom_host();
+    if start.container == end.container
+        && start.offset == 0
+        && (end.container != host || end.offset == 1)
+        && dom.is_html_element_named(end.container, "div")
+        && let Some(br) = super::adjacent_plain_break(dom, end.container, end, false)
+        && dom.next_sibling(br).is_none()
+        && is_editable(runtime, br)
+    {
+        end.offset -= 1;
+    }
+    end
+}
+
+// Keep the original typing position beside surviving inline content and
+// inside attributed formatting such as a legacy font. An emptied span or
+// a whole line of plain wrappers can be removed with its text.
+fn clears_inline_run(runtime: &PageScriptHost, host: DomHandle, mut node: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    while let Some(parent) = dom.parent_node(node) {
+        if parent == host || is_rendered_block(runtime, parent) {
+            return is_text(runtime, node)
+                || dom.first_child(parent) == Some(node) && dom.next_sibling(node).is_none();
+        }
+        if dom.first_child(parent) != Some(node) || dom.next_sibling(node).is_some() {
+            return false;
+        }
+        if dom.is_html_element_named(parent, "span") {
+            return true;
+        }
+        if !dom.node(parent).is_some_and(|data| {
+            is_inline_formatting(data)
+                && data
+                    .as_element()
+                    .is_some_and(|element| element.attributes().is_empty())
+        }) {
+            return false;
+        }
+        node = parent;
+    }
+    false
+}
+
+// A plain div that held the editor's only line no longer supplies a
+// paragraph once its contents have been removed. Keep explicit formatting,
+// author attributes and any structure next to the edited line.
+pub(super) fn prune_empty_editor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    host: DomHandle,
+    caret: v8::Local<'s, v8::Object>,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let mut node = range::native_range_boundary_handles(scope, caret)?
+        .start
+        .container;
+    if dom.first_child(node).is_some() {
+        return Some(());
+    }
+    let mut path = Vec::new();
+    while node != host {
+        let data = dom.node(node)?;
+        let parent = dom.parent_node(node)?;
+        if dom.first_child(parent) != Some(node)
+            || dom.next_sibling(node).is_some()
+            || !(data.as_text().is_some_and(|text| text.data().is_empty())
+                || data
+                    .as_element()
+                    .is_some_and(|e| e.is_html_element("div") && e.attributes().is_empty()))
+        {
+            return Some(());
+        }
+        path.push((parent, node));
+        node = parent;
+    }
+    for (parent, child) in path {
+        let runtime = unsafe { &mut *runtime_ptr };
+        if !is_editable(runtime, child)
+            || !is_editable(runtime, parent)
+            || !runtime.remove_child(scope, runtime_ptr, parent, child)
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
 pub(super) fn prune_empty_boundary(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -901,9 +1016,21 @@ fn pad_empty_line(
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
     let dom = runtime.dom_host();
-    if is_text(runtime, caret.container)
-        || !is_rendered_block(runtime, editing_block(runtime, host, caret.container))
-    {
+    if is_text(runtime, caret.container) {
+        // The break before the emptied text opens this line. Give the
+        // caret its own placeholder so typing won't consume that break.
+        if caret.offset == 0
+            && let Some(previous) = dom.previous_sibling(caret.container)
+            && dom.is_html_element_named(previous, "br")
+            && terminal_break(runtime, host, previous)
+            && let Some(parent) = dom.parent_node(caret.container)
+        {
+            let placeholder = create_break(runtime, document);
+            let _ = runtime.append_child(scope, runtime_ptr, parent, placeholder);
+        }
+        return;
+    }
+    if !is_rendered_block(runtime, editing_block(runtime, host, caret.container)) {
         return;
     }
     let next = adjacent_child(dom, caret, true);

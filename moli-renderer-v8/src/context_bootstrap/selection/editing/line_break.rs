@@ -1,5 +1,5 @@
 use super::block_join::preserve_sibling_block_formatting;
-use super::deletion::is_editing_block_display;
+use super::deletion::{exclude_line_placeholder, is_editing_block_display};
 use super::inline_style::EditingInlineStyleOverrides;
 use super::{
     DomHandle, NodeType, PageScriptHost, RangeBoundarySide, XHTML_NS, collapse_editing_selection,
@@ -94,6 +94,8 @@ pub(super) fn prepare_break<'s>(
                 table::spans_partial_table_edges(runtime.dom_host(), bounds).then_some(bounds)
             })?;
         if kind == InsertionKind::Paragraph {
+            bounds[1] =
+                exclude_line_placeholder(runtime, host, bounds, insertion_point_is_editable);
             // Delete selected wrappers with their contents. Preserve the typing
             // style separately so the new paragraph needs no empty wrappers.
             typing_styles =
