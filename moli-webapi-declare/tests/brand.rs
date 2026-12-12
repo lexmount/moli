@@ -92,6 +92,36 @@ fn declarations_brand_instances_and_preserve_derived_identity_across_realms() {
 }
 
 #[test]
+fn interface_checks_match_names_across_multiple_ancestors() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    register_web_api_interfaces(
+        scope,
+        [
+            ("TestLeaf", Some("TestDerived")),
+            ("TestDerived", Some("TestBase")),
+            ("TestBase", None),
+            ("TestPeer", Some("TestDerived")),
+        ],
+    )
+    .unwrap();
+    let object = Base::new().bind(scope).unwrap();
+    initialize_web_api_object(scope, object, "TestLeaf").unwrap();
+    Base::new().initialize(scope, object).unwrap();
+
+    for name in "TestLeaf TestDerived TestBase".split_whitespace() {
+        assert!(implements_interface(scope, object, name));
+    }
+    assert!(!implements_interface(scope, object, "TestPeer"));
+    assert!(!implements_interface(scope, object, "testLeaf"));
+    assert!(initialize_web_api_object(scope, object, "TestPeer").is_err());
+}
+
+#[test]
 fn identity_is_own_private_and_never_invokes_author_code() {
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
