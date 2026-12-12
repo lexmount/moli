@@ -65,12 +65,19 @@ struct EmbedderPausingXmlTreeBuilder {
 struct XmlStreamDocumentSink {
     target: RefCell<XmlParserStreamTarget>,
     quirks_mode: Cell<XmlQuirksMode>,
-    fatal_error: Cell<bool>,
+    first_error: RefCell<Option<String>>,
 }
 
 struct XmlParserStreamTarget {
     common: ParserStreamHtmlTreeSinkTarget,
-    present_unstyled_top_level_document: bool,
+    presentation: XmlDocumentPresentation,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XmlDocumentPresentation {
+    Raw,
+    TopLevelNavigation,
+    Navigation,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +106,19 @@ impl XmlStreamDocumentSink {
             let _ = finish();
         }
     }
+
+    fn finish_construction(&self) {
+        let mut target = self.target.borrow_mut();
+        target.common.finish_construction();
+        if target.presentation == XmlDocumentPresentation::Raw {
+            return;
+        }
+        if let Some(error) = self.first_error.borrow().as_deref() {
+            target.present_error_before_document_element(error);
+        } else if target.presentation == XmlDocumentPresentation::TopLevelNavigation {
+            transform_parser_target_to_xml_tree_view(&mut target.common);
+        }
+    }
 }
 
 impl XmlDocumentStream {
@@ -106,27 +126,33 @@ impl XmlDocumentStream {
     /// consumers; executable top-level navigation uses
     /// `new_top_level_document` explicitly.
     pub fn new(final_url: Url) -> Self {
-        Self::from_target(ParserStreamHtmlTreeSinkTarget::new_xml(final_url), false)
+        Self::from_target(
+            ParserStreamHtmlTreeSinkTarget::new_xml(final_url),
+            XmlDocumentPresentation::Raw,
+        )
     }
 
     pub fn new_top_level_document(final_url: Url) -> Self {
-        Self::from_target(ParserStreamHtmlTreeSinkTarget::new_xml(final_url), true)
+        Self::from_target(
+            ParserStreamHtmlTreeSinkTarget::new_xml(final_url),
+            XmlDocumentPresentation::TopLevelNavigation,
+        )
     }
 
     pub fn new_live_document_root(final_url: Url, document_handle: NativeNodeId) -> Self {
         Self::from_target(
             ParserStreamHtmlTreeSinkTarget::new_live_xml_document_root(final_url, document_handle),
-            false,
+            XmlDocumentPresentation::Navigation,
         )
     }
 
     fn from_target(
         common: ParserStreamHtmlTreeSinkTarget,
-        present_unstyled_top_level_document: bool,
+        presentation: XmlDocumentPresentation,
     ) -> Self {
         let target = XmlParserStreamTarget {
             common,
-            present_unstyled_top_level_document,
+            presentation,
         };
         Self {
             parser: XmlParserSession::new(target, XmlParseOpts::default()),
@@ -342,7 +368,7 @@ impl XmlParserSession {
         let sink = XmlStreamDocumentSink {
             target: RefCell::new(target),
             quirks_mode: Cell::new(XmlQuirksMode::NoQuirks),
-            fatal_error: Cell::new(false),
+            first_error: RefCell::new(None),
         };
         let tree_builder = XmlTreeBuilder::new(sink, opts.tree_builder);
         let tokenizer = XmlTokenizer::new(
@@ -479,9 +505,7 @@ impl XmlParserSession {
         } = self;
         debug_assert!(input_buffer.is_empty());
         tokenizer.end();
-        let mut target = tokenizer.sink.inner.sink.finish();
-        target.present_unstyled_top_level_document_if_needed();
-        target.common
+        tokenizer.sink.inner.sink.finish().common
     }
 
     fn finish_live_runtime_dom_sink_parser(self) -> ParserFinishDiscoverySignals {
@@ -491,9 +515,9 @@ impl XmlParserSession {
         } = self;
         debug_assert!(input_buffer.is_empty());
         tokenizer.end();
-        let mut target = tokenizer.sink.inner.sink.target.borrow_mut();
-        target.common.finish_construction();
-        target.present_unstyled_top_level_document_if_needed();
+        let sink = &tokenizer.sink.inner.sink;
+        sink.finish_construction();
+        let mut target = sink.target.borrow_mut();
         ParserFinishDiscoverySignals {
             parser_created_null_registry_elements: target
                 .common
@@ -514,13 +538,13 @@ impl TokenSink for EmbedderPausingXmlTreeBuilder {
 
     fn process_token(&self, token: Token) -> ProcessResult<Self::Handle> {
         let sink = &self.inner.sink;
-        if sink.fatal_error.get() {
+        if sink.first_error.borrow().is_some() {
             return ProcessResult::Continue;
         }
         let result = self.inner.process_token(token);
         // Keep the partial XML tree, but stop constructing nodes and handing
         // scripts to the renderer after the first well-formedness error.
-        if sink.fatal_error.get() {
+        if sink.first_error.borrow().is_some() {
             return ProcessResult::Continue;
         }
         if !matches!(result, ProcessResult::Continue) {
@@ -545,10 +569,31 @@ impl TokenSink for EmbedderPausingXmlTreeBuilder {
 }
 
 impl XmlParserStreamTarget {
-    fn present_unstyled_top_level_document_if_needed(&mut self) {
-        if self.present_unstyled_top_level_document {
-            transform_parser_target_to_xml_tree_view(&mut self.common);
+    fn present_error_before_document_element(&mut self, error: &str) {
+        if self.common.document_element_handle().is_some() {
+            return;
         }
+
+        // A fatal prologue error leaves no source element to display. Use the
+        // XHTML error document shape for this navigation's existing Document.
+        let document = self.common.parser_root_node_id();
+        let mut create_html_element = |name: &str| {
+            self.common.create_element_without_attributes(
+                name.to_owned(),
+                "http://www.w3.org/1999/xhtml".to_owned(),
+                None,
+            )
+        };
+        let html = create_html_element("html");
+        let body = create_html_element("body");
+        let parser_error = create_html_element("parsererror");
+        let message = self
+            .common
+            .create_text_node_for_document(document, error.to_owned());
+        self.common.append_existing_node(parser_error, message);
+        self.common.append_existing_node(body, parser_error);
+        self.common.append_existing_node(html, body);
+        self.common.append_existing_node(document, html);
     }
 }
 
@@ -595,17 +640,16 @@ impl TreeSink for XmlStreamDocumentSink {
         Self: 'a;
 
     fn finish(self) -> Self::Output {
-        let target = self.target.into_inner();
-        target.common.finish_construction();
-        target
+        self.finish_construction();
+        self.target.into_inner()
     }
 
     fn parse_error(&self, error: Cow<'static, str>) {
-        self.fatal_error.set(true);
-        self.target
+        let error = error.into_owned();
+        self.first_error
             .borrow_mut()
-            .common
-            .push_parse_error(error.into_owned());
+            .get_or_insert_with(|| error.clone());
+        self.target.borrow_mut().common.push_parse_error(error);
     }
 
     fn get_document(&self) -> Self::Handle {
@@ -932,6 +976,28 @@ mod tests {
         assert!(!document.parse_errors().is_empty());
         assert!(element_by_id(&document, "before").is_some());
         assert!(element_by_id(&document, "after").is_none());
+    }
+
+    #[test]
+    fn xml_navigation_reports_a_fatal_error_before_the_document_element() {
+        let mut stream = XmlDocumentStream::new_top_level_document(test_url());
+        stream.append_to_end("<!--prologue-->\0<root id='late'/>".to_owned());
+
+        let document = stream.finish();
+        let root = document
+            .document_element_node_id()
+            .expect("error document root");
+        let root_element = document.node(root).and_then(Node::as_element).unwrap();
+        assert_eq!(root_element.local_name(), "html");
+        assert_eq!(root_element.namespace(), "http://www.w3.org/1999/xhtml");
+        assert!(document.nodes().any(|node| {
+            node.as_element().is_some_and(|element| {
+                element.local_name() == "parsererror"
+                    && element.namespace() == "http://www.w3.org/1999/xhtml"
+            })
+        }));
+        assert!(!document.parse_errors().is_empty());
+        assert!(element_by_id(&document, "late").is_none());
     }
 
     #[test]

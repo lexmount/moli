@@ -165,6 +165,17 @@ impl ParserDomReadConsumer for PhaseOneParserOwner<'_> {
             )
     }
 
+    fn document_element_handle_for_document(
+        &mut self,
+        document_handle: NativeNodeId,
+    ) -> Option<NativeNodeId> {
+        self.vm
+            .document_runtime
+            .dom_host()
+            .dom()
+            .document_element_handle_for_document(document_handle)
+    }
+
     fn document_body_handle_for_document(
         &mut self,
         document_handle: NativeNodeId,
