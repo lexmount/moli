@@ -1359,6 +1359,12 @@ fn prepare_activation_commit(
             script.metadata.body_sha256 = moli_crypto::sha256_hex(js);
             script.metadata.body_len = js.len();
             script.stage_body(bytes::Bytes::from_static(js));
+            if id == previous_active_version_id {
+                let dependency = scope_url.join("old-dependency.js").unwrap();
+                version
+                    .imported_script_resources
+                    .insert(dependency.to_string(), test_script_resource(&dependency));
+            }
         }
         assert!(
             service
@@ -1518,6 +1524,57 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
             .lifecycle_state,
         ServiceWorkerVersionLifecycleState::Installing
     );
+}
+
+#[tokio::test]
+async fn promotion_keeps_old_scripts_until_the_owner_publishes_replacement() {
+    use crate::service_worker_runtime::resource_store::InstalledScriptLookup;
+
+    let temp = TempSqliteStorePath::new("activate-script-retirement");
+    let service = new_service_worker_runtime_service_with_resource_store(
+        temp.open(),
+        test_worker_context_runtime(),
+    );
+    let (key, completion) = prepare_activation_commit(&service);
+    let promoted = completion.owner.version_id();
+    let store = &service.inner.resource_store;
+    let old = store.registration_for_key(&key).unwrap();
+    let dependency = old.imported_script_resources.values().next().unwrap();
+    let url = &dependency.metadata.request_url;
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    service.add_owner_wake_sender(wake_tx);
+    service.finish_lifecycle_event_completed(completion);
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Promotion is durable, but importScripts() still runs against the old active.
+    let stored = store.versions_for_key(&key);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].version_id, promoted);
+    let (_, bytes) = service
+        .load_installed_script_for_run(old.version_id, url)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes.as_ref(), b"abc");
+
+    // Publication must not wait for the physical deletion to finish.
+    let resume = store.pause_writes_for_test();
+    assert_eq!(service.drain_service_lane(), 1);
+    assert_eq!(
+        service.inner.state.lock().versions[&old.version_id].lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Redundant,
+    );
+    resume.send(()).expect("publication waited on the database");
+    let error = store
+        .read_installed_source(InstalledScriptLookup {
+            version_id: old.version_id,
+            request_url: url.clone(),
+            digest: dependency.metadata.body_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("is missing"));
 }
 
 #[tokio::test]

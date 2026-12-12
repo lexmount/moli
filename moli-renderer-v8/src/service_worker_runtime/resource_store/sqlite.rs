@@ -314,11 +314,7 @@ impl ServiceWorkerResourceStore {
                     let mut version: StoredVersion = serde_json::from_str(&properties)?;
                     version.fetch_handler_existence = fetch_handler_existence;
                     version.fetch_handler_type = fetch_handler_type;
-                    tx.execute(
-                        "DELETE FROM versions
-                 WHERE storage_key=?1 AND scope_url=?2 AND slot='active' AND version_id!=?3",
-                        params![key.storage_key, scope, id],
-                    )?;
+                    detach_previous_version(&tx, &key.storage_key, scope, "active", id)?;
                     tx.execute(
                         "UPDATE versions SET slot='active', properties=?2 WHERE version_id=?1",
                         params![id, serde_json::to_string(&version)?],
@@ -402,20 +398,26 @@ impl ServiceWorkerResourceStore {
         })
     }
 
-    pub(in super::super) fn retire_version(
+    pub(in super::super) fn enqueue_retirement(
         &self,
         version_id: ServiceWorkerVersionId,
+        complete: impl FnOnce(Result<()>) + Send + 'static,
     ) -> Result<()> {
         let state = self.state.clone();
-        self.query(move |connection| {
-            state
-                .pending_retirements
-                .lock()
-                .insert(i64::try_from(version_id.as_u64())?);
-            #[cfg(test)]
-            state.check_persist_failure()?;
-            state.reap_retired_versions(connection)
-        })
+        self.database.submit(
+            Some(()),
+            move |connection| {
+                state
+                    .pending_retirements
+                    .lock()
+                    .insert(i64::try_from(version_id.as_u64())?);
+                #[cfg(test)]
+                state.check_persist_failure()?;
+                state.reap_retired_versions(connection)
+            },
+            complete,
+        )?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -730,6 +732,24 @@ fn encode_registration_options(
     })?)
 }
 
+// Slot changes are durable before the owner publishes them. A displaced
+// active can still import scripts, and a displaced waiter may be activating.
+// Keep their exact-version resources until the owner retires each version.
+fn detach_previous_version(
+    connection: &Connection,
+    storage_key: &str,
+    scope: &str,
+    slot: &str,
+    version_id: i64,
+) -> Result<()> {
+    connection.execute(
+        "UPDATE versions SET slot=NULL
+         WHERE storage_key=?1 AND scope_url=?2 AND slot=?3 AND version_id!=?4",
+        params![storage_key, scope, slot, version_id],
+    )?;
+    Ok(())
+}
+
 fn write_registration(
     connection: &Connection,
     registration: &ServiceWorkerStoredRegistration,
@@ -770,21 +790,7 @@ fn write_registration(
          WHERE options != excluded.options",
         params![storage_key, scope, options],
     )?;
-    if slot == "waiting" {
-        // A replaced waiting version may already be activating. Preserve its
-        // backing until the runtime retires it or publishes it as active.
-        connection.execute(
-            "UPDATE versions SET slot=NULL
-             WHERE storage_key=?1 AND scope_url=?2 AND slot=?3 AND version_id!=?4",
-            params![storage_key, scope, slot, version_id],
-        )?;
-    } else {
-        connection.execute(
-            "DELETE FROM versions
-             WHERE storage_key=?1 AND scope_url=?2 AND slot=?3 AND version_id!=?4",
-            params![storage_key, scope, slot, version_id],
-        )?;
-    }
+    detach_previous_version(connection, storage_key, scope, slot, version_id)?;
     connection.execute(
         "INSERT INTO versions VALUES (?1, ?2, ?3, ?4, ?5)",
         params![storage_key, scope, version_id, slot, version],

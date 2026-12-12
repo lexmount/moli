@@ -169,7 +169,7 @@ impl ServiceWorkerRuntimeService {
                         }
                         (failed_starts, failed_fetches)
                     });
-                self.retire_waiting_version_resources_locked(version_id);
+                self.retire_version_resources(version_id);
                 let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
                     state.take_page_load_waiters_for_version(version_id),
                 )];
@@ -291,7 +291,7 @@ impl ServiceWorkerRuntimeService {
                         }
                         let mut progress = Vec::new();
                         if let Ok(Some(retired)) = result {
-                            self.retire_waiting_version_resources_locked(retired);
+                            self.retire_version_resources(retired);
                             progress.extend(
                                 super::registration_jobs::remove_version_and_shutdown_host_locked(
                                     &mut state, retired,
@@ -310,7 +310,7 @@ impl ServiceWorkerRuntimeService {
                 }
                 ServiceWorkerLifecycleEventKind::Activate => {
                     let should_claim_clients = version.clients_claim_requested;
-                    let mut progress =
+                    let (mut progress, retired) =
                         state.commit_registration_lifecycle(registration_id, |state, change| {
                             let version = state.versions.get_mut(&version_id).unwrap();
                             if let Err(message) = completion.result {
@@ -332,12 +332,13 @@ impl ServiceWorkerRuntimeService {
                             if registration.waiting_version_id == Some(version_id) {
                                 registration.waiting_version_id = None;
                             }
-                            let previous_active_version_id =
-                                registration.active_version_id.replace(version_id);
+                            let previous_active_version_id = registration
+                                .active_version_id
+                                .replace(version_id)
+                                .filter(|previous| *previous != version_id);
                             let mut progress = Vec::new();
                             let mut previous_target_cleanup = None;
                             if let Some(previous_active_version_id) = previous_active_version_id
-                                && previous_active_version_id != version_id
                                 && let Some(previous_version) =
                                     state.versions.get_mut(&previous_active_version_id)
                             {
@@ -424,12 +425,12 @@ impl ServiceWorkerRuntimeService {
                                 }
                                 state.record_target_destroyed(previous_active_version_id);
                             }
-                            change.replace_controller =
-                                previous_active_version_id.is_some_and(|previous_version_id| {
-                                    previous_version_id != version_id
-                                });
-                            progress
+                            change.replace_controller = previous_active_version_id.is_some();
+                            (progress, previous_active_version_id)
                         });
+                    if let Some(retired) = retired {
+                        self.retire_version_resources(retired);
+                    }
                     progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
                         state.take_page_load_waiters_for_version(version_id),
                     ));
