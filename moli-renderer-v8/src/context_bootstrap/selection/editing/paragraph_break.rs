@@ -1,8 +1,8 @@
 use super::deletion::prune_empty_editor;
 use super::line_break::{
     BreakInsertion, InsertionKind, PreparedBreak, allows_inline_editing_content, collapsed_prefix,
-    collapsed_suffix, create_break, insert_line_break_at_range, is_inline_container, prepare_break,
-    requires_text_break,
+    collapsed_suffix, collapses_white_space, create_break, insert_line_break_at_range,
+    is_inline_container, prepare_break, requires_text_break, white_space,
 };
 use super::{
     collapse_editing_selection, editing_boundary_length, is_inline_formatting,
@@ -251,6 +251,18 @@ fn paragraph_container(
     None
 }
 
+fn is_collapsed_whitespace(runtime: &PageScriptHost, parent: DomHandle, node: &Node) -> bool {
+    if !matches!(node.node_type(), NodeType::Text | NodeType::CDataSection) {
+        return false;
+    }
+    let Some(text) = node.character_data_value().and_then(|text| text.as_str()) else {
+        return false;
+    };
+    let collapse = white_space(runtime, parent);
+    text.encode_utf16()
+        .all(|unit| collapses_white_space(collapse, unit))
+}
+
 fn wrap_inline_run<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -284,14 +296,14 @@ fn wrap_inline_run<'s>(
                         })
         })
     };
-    let first = before
+    let mut first = before
         - children
             .get(..before)?
             .iter()
             .rev()
             .take_while(|&&child| !ends_run(child, true))
             .count();
-    let end = after
+    let mut end = after
         + children
             .get(after..)?
             .iter()
@@ -299,6 +311,14 @@ fn wrap_inline_run<'s>(
             .count();
     if before != after && ends_run(children[before], false) {
         return None;
+    }
+    // Whitespace-only siblings that collapse at the line edges stay in
+    // the parent. Never trim past the insertion point.
+    while first < before && is_collapsed_whitespace(runtime, parent, dom.node(children[first])?) {
+        first += 1;
+    }
+    while end > after && is_collapsed_whitespace(runtime, parent, dom.node(children[end - 1])?) {
+        end -= 1;
     }
     let start = SelectionBoundarySnapshot {
         container: parent,
@@ -679,14 +699,9 @@ fn pad_empty_paragraph<'s>(
     let mut has_break = false;
     for child in dom.child_handles(block) {
         let node = dom.node(child)?;
-        if matches!(node.node_type(), NodeType::Text | NodeType::CDataSection)
-            && let Some(text) = node.character_data_value()
-        {
-            let data = text.utf16_units();
-            if collapsed_prefix(runtime, block, &data) == data.len() {
-                blank_text.push(child);
-                continue;
-            }
+        if is_collapsed_whitespace(runtime, block, node) {
+            blank_text.push(child);
+            continue;
         }
         if node.node_type() == NodeType::Comment {
             continue;

@@ -1059,6 +1059,46 @@ fn exec_command_insert_paragraph_keeps_the_empty_editors_first_line() {
 }
 
 #[test]
+fn exec_command_insert_paragraph_leaves_collapsed_edge_spaces_outside_the_run() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-paragraph-spaces.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const a = '<span contenteditable="false">A</span>';
+  const b = '<span contenteditable="false">B</span>';
+  for (const [mode, space, outside] of [
+    ["normal", " ", true], ["normal", "\t \n", true],
+    ["pre-wrap", " ", false], ["pre-line", "\n", false], ["normal", "&nbsp;", false],
+  ]) {
+    host.style.whiteSpace = mode;
+    host.innerHTML = space + a + " ; " + b + space;
+    const first = host.firstChild, last = host.lastChild;
+    selection.collapse(host, 2);
+    const separator = mode === "pre-wrap" ? " ; " : "&nbsp;; ";
+    const expected = outside
+      ? space + "<div>" + a + "</div><div>" + separator + b + "</div>" + space
+      : "<div>" + space + a + "</div><div>" + separator + b + space + "</div>";
+    if (!document.execCommand("insertParagraph") || host.innerHTML !== expected ||
+        (outside && (host.firstChild !== first || host.lastChild !== last)) ||
+        selection.anchorNode !== host.lastElementChild.firstChild || selection.anchorOffset !== 0) {
+      return [mode, space, host.innerHTML, selection.anchorOffset].join("|");
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("paragraph wrapping should respect white-space at the edges of the inline run");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_paragraph_preserves_explicit_and_adjacent_empty_blocks() {
     let mut vm = new_parsed_test_vm(
         "https://explicit-paragraphs.test/",
