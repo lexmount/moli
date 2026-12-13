@@ -667,6 +667,42 @@ fn catalog_usage_includes_only_committed_live_databases_for_the_exact_owner() {
 }
 
 #[test]
+fn missing_or_truncated_layout_hint_does_not_hide_current_generations() {
+    let directory = Directory::new();
+    let root = directory.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let first = resolve(&service, OWNER, "first");
+    seed(&first);
+    seed(&resolve(&service, OWNER, "second"));
+    service.shutdown().unwrap();
+    let marker = root.join("format.json");
+    fs::remove_file(&marker).unwrap();
+    for damaged in [
+        None,
+        Some(br#"{"backend":"indexeddb","layout":"#.as_slice()),
+    ] {
+        if let Some(bytes) = damaged {
+            fs::write(&marker, bytes).unwrap();
+        }
+        let mut service = Service::on_disk(root.clone(), config()).unwrap();
+        let recovered = resolve(&service, OWNER, "first");
+        assert_eq!(recovered.identity().generation, first.identity().generation);
+        verify_record(&recovered);
+        verify_record(&resolve(&service, OWNER, "second"));
+        service.shutdown().unwrap();
+    }
+    for unsupported in [
+        r#"{"layout": 2, "backend":"indexeddb"}"#,
+        r#"{"backend":"foreign","layout":1}"#,
+    ] {
+        fs::write(&marker, unsupported).unwrap();
+        assert!(Service::on_disk(root.clone(), config()).is_err());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), unsupported);
+        assert!(path(&first).exists());
+    }
+}
+
+#[test]
 fn catalog_root_initialization_is_retryable_but_never_fills_holes_in_published_or_unknown_layouts()
 {
     let directory = Directory::new();
@@ -922,6 +958,125 @@ fn corrupt_generation_does_not_hide_healthy_siblings() {
     let fresh = resolve(&restored, OWNER, "broken");
     assert_ne!(fresh.identity().generation, broken.identity().generation);
     seed(&fresh);
+}
+
+#[test]
+fn discovered_usage_survives_pending_and_busy_open_and_is_replaced_once() {
+    let dir = Directory::new();
+    let root = dir.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let first = resolve(&service, OWNER, "first");
+    seed(&first);
+    seed(&resolve(&service, OWNER, "second"));
+    let expected = service.databases(OWNER).unwrap();
+    let total = service.owner_usage_bytes(OWNER).unwrap();
+    service.shutdown().unwrap();
+
+    let service = Service::on_disk(root, config()).unwrap();
+    assert_eq!(service.databases(OWNER).unwrap(), expected);
+    let sibling = resolve(&service, OWNER, "second");
+    let locked = rusqlite::Connection::open(path(&first)).unwrap();
+    locked.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; SELECT version FROM database_metadata;").unwrap();
+    let (arrive, entered) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    service
+        .catalog_for_test()
+        .on_boundary(Boundary::Opening, move || {
+            arrive.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+    let (tx, rx) = mpsc::channel();
+    let cold = service
+        .resolve(OWNER.to_vec(), "first".into(), move |msg| {
+            tx.send(msg).unwrap()
+        })
+        .unwrap();
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    let check = || {
+        assert_eq!(service.databases(OWNER).unwrap(), expected);
+        assert_eq!(service.database_version(OWNER, "first").unwrap(), Some(1));
+        assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), total);
+    };
+    check();
+    resume.send(()).unwrap();
+    assert!(matches!(receive(&rx).result, Err(IndexedDbError::Io(_))));
+    assert!(cold.committed().is_none());
+    check();
+    let lease = queue(&sibling, "a", TransactionMode::ReadWrite);
+    start(&sibling, "a", TransactionMode::ReadWrite, &lease);
+    write(&sibling, b"more");
+    let other_usage =
+        service.owner_usage_bytes(OWNER).unwrap() - sibling.committed().unwrap().usage;
+    assert!(matches!(
+        execute(
+            &sibling,
+            Command::Commit {
+                transaction: TX,
+                quota: Some(QuotaCheck {
+                    quota: total,
+                    other_usage
+                })
+            }
+        ),
+        Err(IndexedDbError::QuotaExceeded { .. })
+    ));
+    drop(locked);
+    let active = resolve(&service, OWNER, "first");
+    assert_eq!(active.id(), cold.id());
+    check();
+    verify_record(&active);
+    execute(&active, Command::DeleteDatabase).unwrap();
+    assert_eq!(
+        service.owner_usage_bytes(OWNER).unwrap(),
+        sibling.committed().unwrap().usage
+    );
+    assert_eq!(service.database_version(OWNER, "first").unwrap(), None);
+}
+
+#[test]
+fn cold_schema_corruption_retires_only_the_damaged_generation() {
+    let dir = Directory::new();
+    let root = dir.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let first = resolve(&service, OWNER, "broken");
+    seed(&first);
+    seed(&resolve(&service, OWNER, "healthy"));
+    service.shutdown().unwrap();
+    let file = path(&first);
+    rusqlite::Connection::open(&file).unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE object_stores SET name=X'00' WHERE store_id=(SELECT min(store_id) FROM object_stores)").unwrap();
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    assert_eq!(service.databases(OWNER).unwrap().len(), 2);
+    let sibling = resolve(&service, OWNER, "healthy");
+    let (tx, rx) = mpsc::channel();
+    let failed = service
+        .resolve(OWNER.to_vec(), "broken".into(), move |msg| {
+            tx.send(msg).unwrap()
+        })
+        .unwrap();
+    assert!(matches!(
+        receive(&rx).result,
+        Err(IndexedDbError::Corruption(_))
+    ));
+    assert!(failed.is_closed());
+    assert!(!file.exists());
+    assert_eq!(service.databases(OWNER).unwrap().len(), 1);
+    assert_eq!(service.database_version(OWNER, "broken").unwrap(), None);
+    assert_eq!(
+        service.owner_usage_bytes(OWNER).unwrap(),
+        sibling.committed().unwrap().usage
+    );
+    verify_record(&sibling);
+    let replacement = resolve(&service, OWNER, "broken");
+    assert_ne!(
+        replacement.identity().generation,
+        first.identity().generation
+    );
+    assert_eq!(replacement.committed().unwrap().version, 0);
+    seed(&replacement);
+    service.shutdown().unwrap();
+    let service = Service::on_disk(root, config()).unwrap();
+    verify_record(&resolve(&service, OWNER, "broken"));
+    verify_record(&resolve(&service, OWNER, "healthy"));
 }
 
 #[test]

@@ -417,26 +417,43 @@ fn last_view_release_keeps_dirty_data_without_forcing_a_commit() {
     owner.close().unwrap();
 }
 #[test]
-fn malformed_persisted_area_is_reported_instead_of_appearing_empty() {
+fn local_restore_skips_malformed_fields_and_preserves_valid_code_units() {
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::new().unwrap();
     let (store, owner) = open(root.path(), &runtime);
-    store.try_set_item("area", "k", "v").unwrap();
+    for key in ["a", "b", "c"] {
+        store.try_set_item("area", key, "v").unwrap();
+    }
     owner.flush().unwrap();
     assert_eq!(resident(&store), 0);
     backend(&store)
         .client
         .query(|connection| {
             connection.execute_batch(
-                "PRAGMA ignore_check_constraints=ON; UPDATE entries SET value=X'00';",
+                "PRAGMA ignore_check_constraints=ON;
+             UPDATE entries SET key=X'00' WHERE key=X'6100';
+             UPDATE entries SET value=X'00' WHERE key=X'6200';
+             UPDATE entries SET value=X'00D8' WHERE key=X'6300';
+             PRAGMA ignore_check_constraints=OFF;",
             )?;
             Ok(())
         })
         .unwrap();
-    assert!(matches!(
-        store.try_get_item_utf16("area", &[107]),
-        Err(WebStorageMutationError::Persistence(_))
-    ));
+    for key in [97, 98] {
+        assert_eq!(store.try_get_item_utf16("area", &[key]).unwrap(), None);
+    }
+    assert_eq!(
+        store.try_get_item_utf16("area", &[99]).unwrap(),
+        Some(vec![0xd800])
+    );
+    store.try_set_item("area", "b", "fixed").unwrap();
+    owner.close().unwrap();
+    let (store, owner) = open(root.path(), &runtime);
+    assert_eq!(store.get_item("area", "b").as_deref(), Some("fixed"));
+    assert_eq!(
+        store.try_get_item_utf16("area", &[99]).unwrap(),
+        Some(vec![0xd800])
+    );
     owner.close().unwrap();
 }
 #[test]

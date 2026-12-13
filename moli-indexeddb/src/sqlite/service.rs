@@ -129,6 +129,9 @@ struct Published {
     schema_ids: Arc<SchemaIds>,
     /// Orders admission registration against retirement, without locking SQL.
     admission_gate: Mutex<()>,
+    // Transfer the committed header with the client under the registry
+    // lock. Opening the full schema is asynchronous and may need a retry.
+    discovered: Option<catalog::CatalogValues>,
     metadata: RwLock<Option<Arc<DatabaseMetadata>>>,
     connections: Mutex<BTreeMap<crate::DatabaseHandle, connections::ConnectionRecord>>,
     notifications: crate::ConnectionNotifications,
@@ -438,6 +441,7 @@ impl ServiceClient {
             |client| (client.committed(), client.state.schema_ids.clone()),
         );
         let state = Arc::new(Published {
+            discovered: registry.discovered_values(&key, generation),
             metadata: RwLock::new(previous),
             schema_ids,
             ..Default::default()
@@ -718,8 +722,7 @@ impl DatabaseClient {
         let generation = self.identity.generation;
         self.owner.submit(
             |owner| {
-                let config = owner.config;
-                let result = owner.entry()?.metadata(config);
+                let result = owner.load_metadata();
                 let active = owner
                     .entry
                     .as_ref()

@@ -1,5 +1,6 @@
-//! Per-bucket directory index. Only the dirty lengths of open synchronous
-//! files live outside SQLite. The file bytes are never stored in this index.
+//! Per-bucket directory index. Uncommitted in-place writes, including
+//! failed closes, override the stored lengths until flushed or superseded.
+//! The file bytes are never stored in this index.
 
 use crate::{EntryKind, OpfsError, OpfsPath, OpfsResult};
 use moli_sqlite::{CommitSync, ConnectionOptions, DatabaseLifetime};
@@ -233,12 +234,19 @@ impl Catalog {
     }
 
     pub fn usage(&self) -> OpfsResult<u64> {
+        self.usage_excluding(None)
+    }
+
+    pub fn usage_excluding(&self, removed: Option<u64>) -> OpfsResult<u64> {
         let used: u64 = self
             .db
             .prepare_cached("SELECT usage FROM catalog")?
             .query_row([], |row| row.get(0))?;
         let mut total = i128::from(used);
-        for (old, entry) in self.dirty.values() {
+        for (&id, (old, entry)) in &self.dirty {
+            if Some(id) == removed {
+                continue;
+            }
             total += i128::from(entry.size) - i128::from(*old)
         }
         u64::try_from(total).map_err(|_| OpfsError::CorruptCatalog("invalid quota usage".into()))
@@ -259,13 +267,29 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn remove_subtree(&self, id: u64) -> OpfsResult<()> {
-        self.db.execute(
+    pub fn remove_subtree(&mut self, id: u64) -> OpfsResult<()> {
+        let tx = self.db.transaction()?;
+        tx.execute(
             "WITH RECURSIVE subtree(id) AS (
             VALUES(?) UNION ALL SELECT n.id FROM nodes n JOIN subtree s ON n.parent=s.id)
             DELETE FROM nodes WHERE id IN subtree",
             [id],
         )?;
+        // Never materialize the subtree. Only pending in-place writes need
+        // reconciliation, and a rollback must retain all their overrides.
+        let mut removed = Vec::new();
+        if !self.dirty.is_empty() {
+            let mut exists = tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?)")?;
+            for &dirty in self.dirty.keys() {
+                if !exists.query_row([dirty], |row| row.get::<_, bool>(0))? {
+                    removed.push(dirty);
+                }
+            }
+        }
+        tx.commit()?;
+        for id in removed {
+            self.dirty.remove(&id);
+        }
         Ok(())
     }
 
@@ -281,6 +305,10 @@ impl Catalog {
         Ok(stmt
             .query_map([limit], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn forget_dirty(&mut self, id: u64) {
+        self.dirty.remove(&id);
     }
 
     pub fn move_entry(&self, id: u64, parent: u64, name: &str, now: u64) -> OpfsResult<()> {
@@ -321,12 +349,17 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn flush(&mut self, backing: u64, explicit: bool) -> OpfsResult<()> {
-        let Some((&id, (_, entry))) = self
-            .dirty
-            .iter()
-            .find(|(_, (_, e))| e.backing_id == Some(backing))
-        else {
+    /// Idle eviction must not lose a version change after a failed close,
+    /// even when the file length did not change.
+    pub fn flush_pending(&mut self) -> OpfsResult<()> {
+        while let Some((&id, _)) = self.dirty.first_key_value() {
+            self.flush(id, false)?;
+        }
+        Ok(())
+    }
+
+    pub fn flush(&mut self, id: u64, explicit: bool) -> OpfsResult<()> {
+        let Some((_, entry)) = self.dirty.get(&id) else {
             return Ok(());
         };
         if explicit {
@@ -336,12 +369,14 @@ impl Catalog {
             "UPDATE nodes SET version=?,size=?,modified=? WHERE id=?",
             params![entry.version_id, entry.size, entry.modified_ms, id],
         );
+        if result.is_ok() {
+            self.dirty.remove(&id);
+        }
         if explicit {
             self.lifetime
                 .set_commit_sync(&self.db, CommitSync::Normal)?
         }
         result?;
-        self.dirty.remove(&id);
         Ok(())
     }
 

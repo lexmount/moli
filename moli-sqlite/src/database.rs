@@ -121,7 +121,10 @@ where
         options: ConnectionOptions,
         fresh: bool,
         mut initialize: impl FnMut(&mut Connection) -> Result<(), E> + Send + 'static,
-    ) -> Self {
+    ) -> Self
+    where
+        E: AsRef<dyn std::error::Error + Send + Sync>,
+    {
         Self::deferred_with(runtime, path, options, fresh, move |mut connection| {
             initialize(&mut connection)?;
             Ok(connection)
@@ -167,7 +170,9 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         mut initialize: impl FnMut(Connection) -> Result<S, E> + Send + 'static,
     ) -> Self
     where
-        E: From<ConnectionError> + From<std::io::Error>,
+        E: From<ConnectionError>
+            + From<std::io::Error>
+            + AsRef<dyn std::error::Error + Send + Sync>,
     {
         Self::new(
             runtime,
@@ -177,10 +182,9 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
                     if matches!(mode, OpenMode::Existing) && !path.try_exists()? {
                         return Ok(None);
                     }
-                    let Some(connection) = open_owned::<E>(&path, mode, options)? else {
-                        return Ok(None);
-                    };
-                    initialize(connection).map(Some)
+                    open_owned(&path, mode, options, &mut initialize, |error| {
+                        is_sqlite_corruption(error.as_ref())
+                    })
                 }),
             },
         )
@@ -428,29 +432,51 @@ where
     }
 }
 
+// Inspect the typed cause, including SQLite errors wrapped in a backend's
+// initialization context. Schema, permission and transient errors propagate.
+fn is_sqlite_corruption(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if let Some(sql) = error.downcast_ref::<rusqlite::Error>() {
+            return crate::classify_error(sql) == crate::ErrorClass::Corruption;
+        }
+        let Some(source) = error.source() else {
+            return false;
+        };
+        error = source;
+    }
+}
+
 /// Only for an exclusively owned profile file, before publishing any handle.
 /// Import sources and IDB generations use open_disk directly.
-pub(crate) fn open_owned<E: From<std::io::Error> + From<ConnectionError>>(
+pub(crate) fn open_owned<S, E: From<std::io::Error> + From<ConnectionError>>(
     path: &std::path::Path,
     mode: OpenMode,
     options: ConnectionOptions,
-) -> Result<Option<Connection>, E> {
+    mut initialize: impl FnMut(Connection) -> Result<S, E>,
+    is_corrupt: impl Fn(&E) -> bool,
+) -> Result<Option<S>, E> {
     if matches!(mode, OpenMode::Create)
         && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
     {
         std::fs::create_dir_all(parent)?;
     }
-    match open_disk(path, mode, options) {
-        Ok(db) => Ok(Some(db)),
-        Err(ConnectionError::Sqlite(ref e))
-            if crate::classify_error(e) == crate::ErrorClass::Corruption =>
-        {
+    // A valid header does not guarantee that the first index or table
+    // touched by initialization can be read. Retry this whole step at most once.
+    let mut open = || {
+        open_disk(path, mode, options)
+            .map_err(E::from)
+            .and_then(&mut initialize)
+    };
+    match open() {
+        Ok(state) => Ok(Some(state)),
+        Err(error) if is_corrupt(&error) => {
+            drop(error);
             // The failed connection has been dropped. Leave the main file in
             // place until all sidecars are gone, so a failed reset is retryable.
             if !std::fs::symlink_metadata(path)?.is_file() {
                 return Err(std::io::Error::other("expected an owned database file").into());
             }
-            tracing::warn!(path = %path.display(), error = %e, "Discarding corrupt profile database");
+            tracing::warn!(path = %path.display(), "Discarding corrupt profile database");
             for suffix in ["-wal", "-shm", "-journal"] {
                 let mut file = path.as_os_str().to_owned();
                 file.push(suffix);
@@ -463,10 +489,10 @@ pub(crate) fn open_owned<E: From<std::io::Error> + From<ConnectionError>>(
             std::fs::remove_file(path)?;
             match mode {
                 OpenMode::Existing => Ok(None),
-                OpenMode::Create => Ok(Some(open_disk(path, mode, options)?)),
+                OpenMode::Create => open().map(Some),
             }
         }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 

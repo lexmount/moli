@@ -244,7 +244,10 @@ pub fn import_sqlite_web_storage(
             if entries.is_empty() {
                 continue;
             }
-            let mut area = read_area(&tx, &key, None)?;
+            let mut area = match local_area_id(&tx, &key)? {
+                Some(id) => read_entries(&tx,id)?,
+                None => MemoryWebStorageArea::default(),
+            };
             let mut changes = Vec::new();
             for (key, value) in entries {
                 let key = WebStorageString::from_utf16_units(key);
@@ -282,6 +285,16 @@ pub(super) fn write_area(
         [key], |row| row.get(0))?)
 }
 
+fn local_area_id(connection: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    connection
+        .query_row(
+            "SELECT area_id FROM areas WHERE storage_key=?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()
+}
+
 pub(super) fn read_area(
     connection: &Connection,
     key: &str,
@@ -289,16 +302,10 @@ pub(super) fn read_area(
 ) -> std::result::Result<MemoryWebStorageArea, WritebackError> {
     let area = match namespace_id {
         Some(id) => session_area_id(connection, id, key)?,
-        None => connection
-            .query_row(
-                "SELECT area_id FROM areas WHERE storage_key=?1",
-                [key],
-                |r| r.get(0),
-            )
-            .optional()?,
+        None => local_area_id(connection, key)?,
     };
     match area {
-        Some(id) => read_entries(connection, id),
+        Some(id) => load_entries(connection, id, namespace_id.is_none()),
         None => Ok(MemoryWebStorageArea::default()),
     }
 }
@@ -307,14 +314,27 @@ pub(super) fn read_entries(
     connection: &Connection,
     id: i64,
 ) -> std::result::Result<MemoryWebStorageArea, WritebackError> {
+    load_entries(connection, id, false)
+}
+
+fn load_entries(
+    connection: &Connection,
+    id: i64,
+    discard_invalid: bool,
+) -> std::result::Result<MemoryWebStorageArea, WritebackError> {
     let mut statement = connection.prepare("SELECT key,value FROM entries WHERE area_id=?1")?;
-    let rows = statement.query_map([id], |r| {
-        Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
-    })?;
+    let mut rows = statement.query([id])?;
     let mut values = HashMap::new();
-    for row in rows {
-        let (key, value) = row?;
-        values.insert(decode(key)?, decode(value)?);
+    while let Some(row) = rows.next()? {
+        let key = row.get_ref(0)?.as_blob().ok().and_then(decode);
+        let value = row.get_ref(1)?.as_blob().ok().and_then(decode);
+        match (key, value) {
+            (Some(key), Some(value)) => {
+                values.insert(key, value);
+            }
+            _ if discard_invalid => continue,
+            _ => return Err(WritebackError::new("invalid UTF-16LE localStorage row")),
+        }
     }
     let size = storage_area_size(&values);
     Ok(MemoryWebStorageArea { values, size })
@@ -354,12 +374,12 @@ pub(super) fn initialize(connection: &mut Connection) -> std::result::Result<(),
 pub(super) fn encode(units: &[u16]) -> Vec<u8> {
     units.iter().flat_map(|u| u.to_le_bytes()).collect()
 }
-fn decode(bytes: Vec<u8>) -> std::result::Result<WebStorageString, WritebackError> {
+fn decode(bytes: &[u8]) -> Option<WebStorageString> {
     let (units, remainder) = bytes.as_chunks::<2>();
     if !remainder.is_empty() {
-        return Err(WritebackError::new("invalid UTF-16LE localStorage row"));
+        return None;
     }
-    Ok(WebStorageString::from_utf16_units(
+    Some(WebStorageString::from_utf16_units(
         units
             .iter()
             .copied()

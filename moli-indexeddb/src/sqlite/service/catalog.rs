@@ -41,6 +41,23 @@ impl Registry {
     fn header(&self, owner: &[u8], name: &crate::IndexedDbName) -> Option<&Header> {
         self.discovered.get(owner)?.known.get(name)?.as_ref()
     }
+
+    pub(super) fn discovered_values(
+        &self,
+        key: &(Vec<u8>, crate::IndexedDbName),
+        generation: [u8; 16],
+    ) -> Option<CatalogValues> {
+        if let Some(header) = self.header(&key.0, &key.1) {
+            return (header.identity.generation == generation).then_some(header.values);
+        }
+        // A close after a busy open can replace a client before the first
+        // full metadata publication. Never transfer across generations.
+        self.entries
+            .get(key)
+            .filter(|previous| previous.identity.generation == generation)
+            .and_then(|previous| previous.state.discovered)
+    }
+
     fn check_access(&self, owner: &[u8]) -> Result<(), IndexedDbError> {
         if self.closed {
             return Err(IndexedDbError::InvalidState(
@@ -503,15 +520,15 @@ impl ServiceClient {
                     .flatten()
                     .map(|header| DatabaseSummary {
                         name: header.identity.name.clone(),
-                        version: header.version,
-                        usage: header.usage,
+                        version: header.values.version,
+                        usage: header.values.usage,
                     }),
             );
         }
         for client in registry.owner_clients(owner_key) {
-            if let Some(metadata) = client.catalog_metadata()? {
+            if let Some(metadata) = client.catalog_values()? {
                 databases.push(DatabaseSummary {
-                    name: metadata.name.clone(),
+                    name: client.identity.name.clone(),
                     version: metadata.version,
                     usage: metadata.usage,
                 });
@@ -544,9 +561,9 @@ impl ServiceClient {
         registry.check_owner(owner_key)?;
         let client = registry.entries.get(&(owner_key.to_vec(), name.clone()));
         let Some(client) = client else {
-            return Ok(registry.header(owner_key, name).map(|h| h.version));
+            return Ok(registry.header(owner_key, name).map(|h| h.values.version));
         };
-        Ok(client.catalog_metadata()?.map(|metadata| metadata.version))
+        Ok(client.catalog_values()?.map(|metadata| metadata.version))
     }
 
     /// Recover off the caller's thread, then sample the committed in-memory view.
@@ -594,12 +611,12 @@ impl ServiceClient {
                 })?;
             for header in index.known.values().flatten() {
                 usage = usage
-                    .checked_add(header.usage)
+                    .checked_add(header.values.usage)
                     .ok_or_else(|| corruption("IndexedDB aggregate usage overflow"))?;
             }
         }
         for client in registry.owner_clients(owner_key) {
-            if let Some(metadata) = client.catalog_metadata()? {
+            if let Some(metadata) = client.catalog_values()? {
                 usage = usage
                     .checked_add(metadata.usage)
                     .ok_or_else(|| corruption("IndexedDB aggregate usage overflow"))?;
@@ -610,7 +627,7 @@ impl ServiceClient {
 }
 
 impl DatabaseClient {
-    fn catalog_metadata(&self) -> Result<Option<Arc<DatabaseMetadata>>, IndexedDbError> {
+    fn catalog_values(&self) -> Result<Option<CatalogValues>, IndexedDbError> {
         if self.state.deleted.load(Ordering::Acquire) {
             return Ok(None);
         }
@@ -623,7 +640,13 @@ impl DatabaseClient {
         {
             return Ok(None);
         }
-        Ok(self.committed().filter(|metadata| metadata.version != 0))
+        match self.committed() {
+            Some(data) => Ok((data.version != 0).then_some(CatalogValues {
+                version: data.version,
+                usage: data.usage,
+            })),
+            None => Ok(self.state.discovered),
+        }
     }
 }
 
@@ -637,6 +660,11 @@ pub(super) fn dispatch_error(error: DispatchError) -> IndexedDbError {
 pub(super) struct Header {
     pub(super) identity: DatabaseIdentity,
     path: PathBuf,
+    values: CatalogValues,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CatalogValues {
     version: u64,
     usage: u64,
 }
@@ -744,8 +772,10 @@ pub(super) fn inspect_header(
         Ok(Some(Header {
             identity,
             path: path.clone(),
-            version: version as u64,
-            usage: usage as u64,
+            values: CatalogValues {
+                version: version as u64,
+                usage: usage as u64,
+            },
         }))
     };
     match probe() {

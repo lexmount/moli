@@ -283,6 +283,61 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_version_index_is_discarded_before_cold_publication() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("broken-version-index");
+        let store = temp.open()?;
+        store.store_installed_version(stored_registration())?;
+        store.close()?;
+
+        let sql = rusqlite::Connection::open(&temp.path)?;
+        let page_size: u32 = sql.pragma_query_value(None, "page_size", |r| r.get(0))?;
+        let page: u32 = sql.query_row(
+            "SELECT rootpage FROM sqlite_schema s WHERE s.tbl_name='versions' AND s.type='index'
+             AND (SELECT group_concat(name) FROM pragma_index_info(s.name))='version_id'",
+            [],
+            |r| r.get(0),
+        )?;
+        drop(sql);
+        assert!(page > 1);
+        let mut bytes = fs::read(&temp.path)?;
+        bytes[(page - 1) as usize * page_size as usize] = 0xff;
+        fs::write(&temp.path, bytes)?;
+
+        // The header, schema and connection pragmas still work. Only the
+        // allocator query during initialization reaches the damaged page.
+        let sql = moli_sqlite::open_disk(
+            &temp.path,
+            moli_sqlite::OpenMode::Existing,
+            Default::default(),
+        )?;
+        assert_ne!(
+            sql.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))?,
+            0
+        );
+        let error = sql
+            .query_row(
+                "SELECT coalesce(max(version_id), 0) FROM versions",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_err();
+        assert_eq!(
+            moli_sqlite::classify_error(&error),
+            moli_sqlite::ErrorClass::Corruption
+        );
+        drop(sql);
+
+        let store = temp.open()?;
+        assert!(store.registrations().is_empty());
+        assert_eq!(store.next_version_id(), ServiceWorkerVersionId(1));
+        let registration = stored_registration();
+        store.store_installed_version(registration.clone())?;
+        store.close()?;
+        assert_eq!(temp.open()?.registrations(), vec![registration]);
+        Ok(())
+    }
+
+    #[test]
     fn installed_script_bytes_survive_a_profile_reopen() -> anyhow::Result<()> {
         let temp = TempStorePath::new("source-bytes");
         let mut registration = stored_registration();

@@ -105,67 +105,87 @@ fn flag(row: &rusqlite::Row<'_>, position: usize) -> rusqlite::Result<bool> {
         _ => Err(invalid("invalid Cookie flag")),
     }
 }
+#[cfg(test)]
 pub(super) fn read(connection: &mut Connection) -> Result<Vec<StoredCookie>, WritebackError> {
+    read_rows(connection, false)
+}
+
+pub(super) fn read_rows(
+    connection: &mut Connection,
+    discard_invalid: bool,
+) -> Result<Vec<StoredCookie>, WritebackError> {
     let mut statement=connection.prepare("SELECT partition_key,domain,path,name,value,host_only,secure,http_only,expires_seconds,expires_nanos,same_site,priority,source_scheme,source_port,creation_index,last_access_index,creation_unix_micros FROM cookies ORDER BY creation_index")?;
-    let rows = statement.query_map([], |row| {
-        let seconds: Option<i64> = row.get(8)?;
-        let nanos: Option<i64> = row.get(9)?;
-        let expires = match (seconds, nanos) {
-            (None, None) => None,
-            (Some(seconds), Some(nanos)) if (0..1_000_000_000).contains(&nanos) => Some(
-                OffsetDateTime::from_unix_timestamp(seconds)
-                    .ok()
-                    .and_then(|time| time.checked_add(Duration::nanoseconds(nanos)))
-                    .ok_or_else(|| invalid("invalid Cookie expiry"))?,
-            ),
-            _ => return Err(invalid("invalid Cookie expiry fields")),
-        };
-        let same_site = match row.get::<_, i64>(10)? {
-            0 => StoredCookieSameSite::Unspecified,
-            1 => StoredCookieSameSite::Lax,
-            2 => StoredCookieSameSite::Strict,
-            3 => StoredCookieSameSite::None,
-            _ => return Err(invalid("invalid Cookie SameSite")),
-        };
-        let priority = match row.get::<_, Option<i64>>(11)? {
-            None => None,
-            Some(0) => Some(CookiePriority::Low),
-            Some(1) => Some(CookiePriority::Medium),
-            Some(2) => Some(CookiePriority::High),
-            _ => return Err(invalid("invalid Cookie priority")),
-        };
-        let source_scheme = match row.get::<_, i64>(12)? {
-            0 => StoredCookieSourceScheme::Unset,
-            1 => StoredCookieSourceScheme::NonSecure,
-            2 => StoredCookieSourceScheme::Secure,
-            _ => return Err(invalid("invalid Cookie source scheme")),
-        };
-        Ok(StoredCookie {
-            partition_key: partition_from_bytes(row.get(0)?)?,
-            domain: row.get(1)?,
-            path: row.get(2)?,
-            name: row.get(3)?,
-            value: row.get(4)?,
-            host_only: flag(row, 5)?,
-            secure: flag(row, 6)?,
-            http_only: flag(row, 7)?,
-            expires,
-            same_site,
-            priority,
-            source_scheme,
-            source_port: row.get(13)?,
-            creation_index: index(row.get(14)?)?,
-            creation_time: row
-                .get::<_, Option<i64>>(16)?
-                .map(|micros| {
-                    cookie_creation_time::from_unix_micros(micros)
-                        .ok_or_else(|| invalid("invalid Cookie creation time"))
-                })
-                .transpose()?,
-            last_access_index: index(row.get(15)?)?,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut rows = statement.query([])?;
+    let mut cookies = Vec::new();
+    // Advancing the cursor can fail due to I/O or a damaged page. Only
+    // conversion of the current row is local to that cookie.
+    while let Some(row) = rows.next()? {
+        match decode_cookie(row) {
+            Ok(cookie) => cookies.push(cookie),
+            Err(_) if discard_invalid => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(cookies)
+}
+
+fn decode_cookie(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCookie> {
+    let seconds: Option<i64> = row.get(8)?;
+    let nanos: Option<i64> = row.get(9)?;
+    let expires = match (seconds, nanos) {
+        (None, None) => None,
+        (Some(seconds), Some(nanos)) if (0..1_000_000_000).contains(&nanos) => Some(
+            OffsetDateTime::from_unix_timestamp(seconds)
+                .ok()
+                .and_then(|time| time.checked_add(Duration::nanoseconds(nanos)))
+                .ok_or_else(|| invalid("invalid Cookie expiry"))?,
+        ),
+        _ => return Err(invalid("invalid Cookie expiry fields")),
+    };
+    let same_site = match row.get::<_, i64>(10)? {
+        0 => StoredCookieSameSite::Unspecified,
+        1 => StoredCookieSameSite::Lax,
+        2 => StoredCookieSameSite::Strict,
+        3 => StoredCookieSameSite::None,
+        _ => return Err(invalid("invalid Cookie SameSite")),
+    };
+    let priority = match row.get::<_, Option<i64>>(11)? {
+        None => None,
+        Some(0) => Some(CookiePriority::Low),
+        Some(1) => Some(CookiePriority::Medium),
+        Some(2) => Some(CookiePriority::High),
+        _ => return Err(invalid("invalid Cookie priority")),
+    };
+    let source_scheme = match row.get::<_, i64>(12)? {
+        0 => StoredCookieSourceScheme::Unset,
+        1 => StoredCookieSourceScheme::NonSecure,
+        2 => StoredCookieSourceScheme::Secure,
+        _ => return Err(invalid("invalid Cookie source scheme")),
+    };
+    Ok(StoredCookie {
+        partition_key: partition_from_bytes(row.get(0)?)?,
+        domain: row.get(1)?,
+        path: row.get(2)?,
+        name: row.get(3)?,
+        value: row.get(4)?,
+        host_only: flag(row, 5)?,
+        secure: flag(row, 6)?,
+        http_only: flag(row, 7)?,
+        expires,
+        same_site,
+        priority,
+        source_scheme,
+        source_port: row.get(13)?,
+        creation_index: index(row.get(14)?)?,
+        creation_time: row
+            .get::<_, Option<i64>>(16)?
+            .map(|micros| {
+                cookie_creation_time::from_unix_micros(micros)
+                    .ok_or_else(|| invalid("invalid Cookie creation time"))
+            })
+            .transpose()?,
+        last_access_index: index(row.get(15)?)?,
+    })
 }
 pub(super) fn upsert(
     connection: &Connection,
