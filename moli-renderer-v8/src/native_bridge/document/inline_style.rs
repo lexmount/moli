@@ -43,6 +43,70 @@ pub(super) enum InlineStyleCommand<'a> {
     SetValue(EditingInlineProperty, &'a str),
 }
 
+fn inline_style_input_type(style: EditingInlineStyle) -> TextEditInputType {
+    match style {
+        EditingInlineStyle::Bold => TextEditInputType::FormatBold,
+        EditingInlineStyle::Italic => TextEditInputType::FormatItalic,
+        EditingInlineStyle::Underline => TextEditInputType::FormatUnderline,
+        EditingInlineStyle::StrikeThrough => TextEditInputType::FormatStrikeThrough,
+        EditingInlineStyle::Subscript => TextEditInputType::FormatSubscript,
+        EditingInlineStyle::Superscript => TextEditInputType::FormatSuperscript,
+    }
+}
+
+#[cfg(feature = "devtools")]
+pub(crate) fn perform_inline_style_shortcut(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    key: &str,
+    modifiers: u8,
+) -> Option<bool> {
+    let accelerator = if cfg!(target_os = "macos") { 4 } else { 2 };
+    if modifiers != accelerator {
+        return None;
+    }
+    let style = match key {
+        "b" => EditingInlineStyle::Bold,
+        "i" => EditingInlineStyle::Italic,
+        "u" => EditingInlineStyle::Underline,
+        _ => return None,
+    };
+    let focused_editor = |runtime: &PageScriptHost| {
+        let target = runtime.keyboard_focus_target()?;
+        let document = runtime.dom_host().owner_document_handle(target)?;
+        let host = super::editing_host_for_input(runtime, target)?;
+        (rich_editing_host_for_selection(runtime, document) == Some(host))
+            .then_some((document, host))
+    };
+    let (document, host) = focused_editor(unsafe { &*runtime_ptr })?;
+    let context = node_owner_document_relevant_context(scope, runtime_ptr, host)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if !crate::native_bridge::element::dispatch_beforeinput(
+        scope,
+        runtime_ptr,
+        host,
+        inline_style_input_type(style),
+        None,
+    ) || focused_editor(unsafe { &*runtime_ptr }) != Some((document, host))
+    {
+        return Some(false);
+    }
+    Some(super::editing_history::record_in_host(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        |scope| {
+            exec_command_inline_style(
+                scope,
+                runtime_ptr,
+                document,
+                InlineStyleCommand::Toggle(style),
+            )
+        },
+    ))
+}
+
 pub(super) fn exec_command_inline_style(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -58,14 +122,7 @@ pub(super) fn exec_command_inline_style(
     let scope = &mut v8::ContextScope::new(scope, context);
     let (changed, input_type, data) = match command {
         InlineStyleCommand::Toggle(style) => {
-            let input_type = match style {
-                EditingInlineStyle::Bold => TextEditInputType::FormatBold,
-                EditingInlineStyle::Italic => TextEditInputType::FormatItalic,
-                EditingInlineStyle::Underline => TextEditInputType::FormatUnderline,
-                EditingInlineStyle::StrikeThrough => TextEditInputType::FormatStrikeThrough,
-                EditingInlineStyle::Subscript => TextEditInputType::FormatSubscript,
-                EditingInlineStyle::Superscript => TextEditInputType::FormatSuperscript,
-            };
+            let input_type = inline_style_input_type(style);
             (
                 toggle_editable_selection_inline_style(scope, runtime_ptr, document, host, style),
                 input_type,
