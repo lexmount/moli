@@ -3958,6 +3958,40 @@ fn exec_command_insert_html_restores_formatting_across_a_split_parent() {
 }
 
 #[test]
+fn exec_command_create_link_keeps_shared_inline_ancestors_outside_the_link() {
+    let mut vm = new_storage_html_test_vm("https://create-link-inline-ancestors.test/");
+    let result = vm.eval(
+        r##"
+        (() => {
+          const host = document.createElement('div');
+          host.contentEditable = 'true';
+          document.body.append(host);
+          host.focus();
+          const selection = getSelection();
+          const link = () => document.execCommand('createLink', false, '#new');
+          host.innerHTML = '<strong><em>abc</em></strong>';
+          const strong = host.firstChild, em = strong.firstChild, text = em.firstChild;
+          selection.setBaseAndExtent(text, 3, text, 0);
+          const linked = link() && host.firstChild === strong && strong.firstChild === em &&
+            em.firstChild.getAttribute('href') === '#new' && em.firstChild.firstChild === text &&
+            selection.anchorNode === text && selection.anchorOffset === 3 &&
+            selection.focusNode === text && selection.focusOffset === 0;
+          host.innerHTML = '<b><em>a</em><u>bc</u></b>';
+          const bold = host.firstChild;
+          selection.setBaseAndExtent(bold.firstChild.firstChild, 0, bold.lastChild.firstChild, 2);
+          const shared = link() && host.firstChild === bold &&
+            bold.innerHTML === '<a href="#new"><em>a</em><u>bc</u></a>' && selection.toString() === 'abc';
+          host.innerHTML = '<b>abc</b>';
+          selection.setBaseAndExtent(host, 0, host, 1);
+          const explicit = link() && host.innerHTML === '<a href="#new"><b>abc</b></a>';
+          return [linked, shared, explicit].join();
+        })()
+        "##,
+    ).unwrap();
+    assert_eq!(result, "true,true,true");
+}
+
+#[test]
 fn exec_command_create_link_preserves_native_ranges_and_dispatches_input() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-link.test/",
