@@ -7,7 +7,7 @@ pub(crate) use devtools::{
 };
 
 use crate::context_bootstrap::{
-    editing_styles_at_caret, replace_editable_selection_text, selection_value_for_window,
+    needs_rich_typing, replace_editable_selection_text, selection_value_for_window,
 };
 use crate::dom::{
     forms::{ButtonTypeState, InputType},
@@ -424,16 +424,15 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     let in_rich_host = |runtime: &PageScriptHost, node| {
         crate::native_bridge::document::node_has_rich_editing_host(runtime, document, handle, node)
     };
-    // A cross-node replacement needs the editor's insertion point. The
-    // collapsed DOM range can end up outside the surviving paragraph.
     let rich_edit = !replacement_text.is_empty()
-        && (editing_styles_at_caret(runtime, document, handle).is_some()
-            || runtime
-                .document_editing_selection(document)
-                .is_some_and(|selection| {
-                    let (start, end) = (selection.start.container, selection.end.container);
-                    start != end && in_rich_host(runtime, start) && in_rich_host(runtime, end)
-                }));
+        && runtime
+            .document_editing_selection(document)
+            .is_some_and(|selection| {
+                let (start, end) = (selection.start.container, selection.end.container);
+                in_rich_host(runtime, start)
+                    && (start == end || in_rich_host(runtime, end))
+                    && needs_rich_typing(runtime, document, handle, selection, replacement_text)
+            });
     let Some(target) = node_wrapper_from_handle(scope, handle) else {
         return false;
     };

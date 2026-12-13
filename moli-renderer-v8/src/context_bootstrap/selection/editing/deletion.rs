@@ -1229,15 +1229,20 @@ fn join_sibling_blocks(
     {
         return;
     }
-    // Retain the left placeholder when both blocks are otherwise empty.
-    let (block, redundant_break) =
-        if let Some(line_break) = lone_editor_break_with(dom, right, is_inline_formatting) {
-            (right, Some(line_break))
-        } else {
-            (left, trailing_break(dom, left))
-        };
-    if let Some(line_break) = redundant_break {
-        remove_joining_break(scope, runtime_ptr, block, line_break, is_editable);
+    let right_padding = lone_editor_break_with(dom, right, is_inline_formatting);
+    if let Some(line_break) = right_padding {
+        remove_joining_break(scope, runtime_ptr, right, line_break, is_editable);
+    }
+    // A join consumes the separator after visible content even when the
+    // incoming paragraph is empty. Keep the break holding a blank line open.
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    if dom.parent_node(left) == Some(parent)
+        && dom.next_sibling(left) == Some(right)
+        && let Some(line_break) = trailing_break(dom, left)
+        && (right_padding.is_none() || !super::line_break::starts_line(runtime, left, line_break))
+    {
+        remove_joining_break(scope, runtime_ptr, left, line_break, is_editable);
     }
     let _ = merge_sibling_blocks(scope, runtime_ptr, document, blocks, policy, is_editable);
 }
