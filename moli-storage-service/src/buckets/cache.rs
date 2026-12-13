@@ -498,7 +498,7 @@ impl CacheStorageClient {
             .cache
             .execute(move |registry| {
                 let state = write.0.as_ref();
-                registry.check_cache(&state.cache)?;
+                let record = registry.check_cache(&state.cache)?;
                 let bucket = state.cache.bucket.bucket_id();
                 let body = state.body.key.body();
                 if !tail.is_empty() {
@@ -512,6 +512,7 @@ impl CacheStorageClient {
                 let url_without_fragment = cache_request_key_without_fragment(&state.request_url);
                 let outcome = registry.publish_cache_entry_with_quota(
                     bucket,
+                    record.durability,
                     quota,
                     non_cache_usage,
                     StagedCacheEntry {
@@ -611,6 +612,7 @@ impl CacheRegistry {
     pub(super) fn publish_cache_entry_with_quota(
         &mut self,
         bucket: super::StorageBucketId,
+        durability: super::StorageBucketDurability,
         quota: u64,
         non_cache_usage: u64,
         entry: StagedCacheEntry<'_>,
@@ -624,7 +626,7 @@ impl CacheRegistry {
         if requested > quota {
             return Ok(StorageBucketCachePutOutcome::QuotaExceeded { quota, requested });
         }
-        let retired = self.database.publish_cache_entry(entry)?;
+        let retired = self.database.publish_cache_entry(durability, entry)?;
         self.reclaim_cache_bodies_after_commit(retired);
         Ok(StorageBucketCachePutOutcome::Stored)
     }
@@ -963,6 +965,7 @@ mod tests {
         let publish = |registry: &mut StorageBucketRegistry, body| {
             registry.cache.publish_cache_entry_with_quota(
                 bucket,
+                Default::default(),
                 u64::MAX,
                 0,
                 StagedCacheEntry {

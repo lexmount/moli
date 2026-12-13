@@ -663,7 +663,7 @@ mod tests {
         Ok(())
     }
 
-    fn registration_key_for(
+    pub(super) fn registration_key_for(
         registration: &ServiceWorkerStoredRegistration,
     ) -> ServiceWorkerRegistrationKey {
         ServiceWorkerRegistrationKey {
@@ -672,7 +672,7 @@ mod tests {
         }
     }
 
-    fn stored_registration() -> ServiceWorkerStoredRegistration {
+    pub(super) fn stored_registration() -> ServiceWorkerStoredRegistration {
         let scope_url: Url = "https://service-worker-resources.test/app/"
             .parse()
             .expect("scope URL should parse");

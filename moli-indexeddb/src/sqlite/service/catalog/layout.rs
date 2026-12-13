@@ -347,12 +347,15 @@ impl DiskCatalog {
     pub(super) fn cleanup_trash(&self) {
         let trash = self.root.join("trash");
         if let Ok(entries) = fs::read_dir(&trash) {
+            let mut changed = false;
             for entry in entries.flatten() {
                 if let Ok(path) = directory_entry(Ok(entry), 32) {
-                    let _ = fs::remove_dir_all(path);
+                    changed |= fs::remove_dir_all(path).is_ok();
                 }
             }
-            let _ = self.sync_directory(&trash);
+            if changed {
+                let _ = self.sync_directory(&trash);
+            }
         }
     }
 

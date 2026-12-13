@@ -9,8 +9,8 @@ mod database;
 mod runtime;
 
 pub use connection::{
-    ConnectionError, ConnectionOptions, DatabaseLifetime, ErrorClass, OpenMode, classify_error,
-    open_disk, require_schema_version,
+    CommitSync, ConnectionError, ConnectionOptions, DatabaseLifetime, ErrorClass, OpenMode,
+    classify_error, open_disk, require_schema_version,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use connection::{journal_settings_for_test, open_private_memory};

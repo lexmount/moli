@@ -12,6 +12,33 @@ pub enum DatabaseLifetime {
     Temporary,
 }
 
+/// Durability of a write on a persistent WAL connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitSync {
+    Normal,
+    Full,
+}
+
+impl DatabaseLifetime {
+    /// Select the policy before starting a write. SQLite applies this to the
+    /// connection, so the owner must serialize selection with the transaction.
+    /// Disposable databases always keep synchronous=OFF.
+    pub fn set_commit_sync(
+        self,
+        connection: &Connection,
+        sync: CommitSync,
+    ) -> rusqlite::Result<()> {
+        if self == Self::Persistent {
+            let level = match sync {
+                CommitSync::Normal => "NORMAL",
+                CommitSync::Full => "FULL",
+            };
+            connection.pragma_update(None, "synchronous", level)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionOptions {
     pub cache_kib: u32,
@@ -105,7 +132,9 @@ pub fn open_disk(
     let (journal, sync, level) = match options.lifetime {
         DatabaseLifetime::Persistent => {
             connection.pragma_update(None, "journal_mode", "WAL")?;
-            connection.pragma_update(None, "synchronous", "NORMAL")?;
+            options
+                .lifetime
+                .set_commit_sync(&connection, CommitSync::Normal)?;
             ("wal", "NORMAL (1)", 1)
         }
         // Keep the database on disk and support rollback and savepoints.
