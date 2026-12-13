@@ -53,7 +53,7 @@ fn failed_disk_root_initialization_can_be_retried() {
 }
 
 #[test]
-fn failed_root_recovery_can_be_retried_after_the_obstruction_is_fixed() {
+fn opening_a_bucket_does_not_scan_an_unrelated_staging_directory() {
     let temp = TempRoot::new("retry-recovery");
     let root = temp.path().join("opfs");
     let obstructed_bucket = root.join("obstructed-bucket");
@@ -63,28 +63,8 @@ fn failed_root_recovery_can_be_retried_after_the_obstruction_is_fixed() {
     let opfs = Opfs::on_disk(&root).unwrap();
     let bucket = bucket("retry-recovery");
 
-    assert!(matches!(
-        opfs.ensure_root(&bucket),
-        Err(OpfsError::Io {
-            operation: "scan writable staging directory",
-            ..
-        })
-    ));
-    assert!(
-        staging_path.is_file(),
-        "failed recovery must leave the obstruction available for diagnosis"
-    );
-
-    fs::remove_file(&staging_path).unwrap();
-    assert!(
-        opfs.ensure_root(&bucket).unwrap().is_root(),
-        "a recovery error must not be cached as a terminal initialization result"
-    );
-    assert_eq!(
-        directory_entries(&root).len(),
-        2,
-        "the repaired pre-existing directory and the requested bucket should remain"
-    );
+    assert!(opfs.ensure_root(&bucket).unwrap().is_root());
+    assert!(staging_path.is_file());
 }
 
 #[test]
@@ -105,7 +85,7 @@ fn usage_and_clear_are_real_first_operations() {
 }
 
 #[test]
-fn successful_root_recovery_runs_once_per_backend_lifetime() {
+fn staging_is_collected_only_on_first_use_of_its_bucket() {
     let temp = TempRoot::new("single-recovery");
     let root = temp.path().join("opfs");
     let first_bucket = bucket("single-recovery-first");
@@ -135,10 +115,9 @@ fn successful_root_recovery_runs_once_per_backend_lifetime() {
         "constructing the next backend must still defer recovery"
     );
     assert_eq!(reopened.usage(&second_bucket).unwrap(), 0);
-    assert!(
-        !orphan.exists(),
-        "the next backend lifetime must recover the root on its first operation"
-    );
+    assert!(orphan.is_file());
+    reopened.ensure_root(&first_bucket).unwrap();
+    assert!(!orphan.exists());
 }
 
 #[test]
