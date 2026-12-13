@@ -19,17 +19,18 @@ use super::canvas::{
     canvas_context_line_width_setter_callback, canvas_context_measure_text_callback,
     canvas_context_miter_limit_getter_callback, canvas_context_miter_limit_setter_callback,
     canvas_context_noop_callback, canvas_context_put_image_data_callback,
-    canvas_context_reset_transform_callback, canvas_context_rotate_callback,
-    canvas_context_scale_callback, canvas_context_set_line_dash_callback,
-    canvas_context_set_transform_callback, canvas_context_stroke_callback,
-    canvas_context_stroke_rect_callback, canvas_context_stroke_style_getter_callback,
-    canvas_context_stroke_style_setter_callback, canvas_context_stroke_text_callback,
-    canvas_context_text_baseline_getter_callback, canvas_context_text_baseline_setter_callback,
-    canvas_context_transform_callback, canvas_context_translate_callback, canvas_path_arc_callback,
-    canvas_path_arc_to_callback, canvas_path_bezier_curve_to_callback,
-    canvas_path_close_path_callback, canvas_path_ellipse_callback, canvas_path_line_to_callback,
-    canvas_path_move_to_callback, canvas_path_quadratic_curve_to_callback,
-    canvas_path_rect_callback, install_canvas_rect_bindings, install_canvas_template_bindings,
+    canvas_context_reset_callback, canvas_context_reset_transform_callback,
+    canvas_context_rotate_callback, canvas_context_scale_callback,
+    canvas_context_set_line_dash_callback, canvas_context_set_transform_callback,
+    canvas_context_stroke_callback, canvas_context_stroke_rect_callback,
+    canvas_context_stroke_style_getter_callback, canvas_context_stroke_style_setter_callback,
+    canvas_context_stroke_text_callback, canvas_context_text_baseline_getter_callback,
+    canvas_context_text_baseline_setter_callback, canvas_context_transform_callback,
+    canvas_context_translate_callback, canvas_path_arc_callback, canvas_path_arc_to_callback,
+    canvas_path_bezier_curve_to_callback, canvas_path_close_path_callback,
+    canvas_path_ellipse_callback, canvas_path_line_to_callback, canvas_path_move_to_callback,
+    canvas_path_quadratic_curve_to_callback, canvas_path_rect_callback,
+    install_canvas_rect_bindings, install_canvas_template_bindings,
     install_canvas_transform_bindings, offscreen_canvas_convert_to_blob_callback,
     offscreen_canvas_get_context_callback, offscreen_canvas_transfer_to_image_bitmap_callback,
 };
@@ -242,6 +243,9 @@ struct CanvasRenderingContext2dTemplateDeclaration {
         callback = canvas_context_set_transform_callback
     )]
     set_transform: (),
+
+    #[webapi(method = "reset", length = 0, callback = canvas_context_reset_callback)]
+    reset: (),
 
     #[webapi(
         method = "resetTransform",

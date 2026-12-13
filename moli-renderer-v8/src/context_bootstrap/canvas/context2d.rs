@@ -1129,6 +1129,18 @@ pub(crate) fn canvas_context_set_transform_callback<'s>(
     });
 }
 
+pub(crate) fn canvas_context_reset_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if require_canvas_context_receiver(scope, args.this(), "reset")
+        && let Some(canvas) = canvas_owner_from_context(scope, args.this())
+    {
+        super::backing_store::reset_canvas_like_backing_store(scope, canvas);
+    }
+}
+
 pub(crate) fn canvas_context_reset_transform_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
