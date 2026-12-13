@@ -4104,6 +4104,53 @@ fn exec_command_breaks_keep_the_caret_at_selected_table_boundaries() {
 }
 
 #[test]
+fn exec_command_insert_paragraph_keeps_text_only_elements_intact() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-only-break.test/",
+        "<!doctype html><html contenteditable><head style='display:block'></head><body></body></html>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const selection = getSelection();
+  for (const tag of ["title", "style", "script"]) {
+    const element = document.createElement(tag);
+    if (tag === "script") element.type = "text/plain";
+    element.style.cssText = "display:block;white-space:pre-line";
+    document.head.appendChild(element);
+    const check = (command, value, offset) => {
+      if (!document.execCommand(command) || document.head.lastChild !== element ||
+          element.childElementCount || element.textContent !== value ||
+          !selection.isCollapsed || selection.anchorNode !== element.firstChild ||
+          selection.anchorOffset !== offset) {
+        throw new Error(tag + ": " + document.head.innerHTML + " at " + selection.anchorOffset);
+      }
+    };
+    selection.collapse(element, 0);
+    check("insertParagraph", "\n\n", 1);
+    check("insertParagraph", "\n\n\n", 2);
+    element.textContent = "abXYcd";
+    selection.setBaseAndExtent(element.firstChild, 2, element.firstChild, 4);
+    check("insertParagraph", "ab\ncd", 3);
+    element.style.whiteSpace = "normal";
+    selection.collapse(element, 1);
+    check("insertLineBreak", "ab\ncd\n", 6);
+    element.style.display = "none";
+    element.textContent = "foobar";
+    selection.collapse(element.firstChild, 3);
+    document.execCommand("insertLineBreak");
+    if (element.textContent !== "foobar" || element.childElementCount) {
+      throw new Error("insertLineBreak changed a hidden " + tag);
+    }
+    element.remove();
+  }
+})()
+"#,
+    )
+    .expect("editing a text-only element should insert line feeds in its text");
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",

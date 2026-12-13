@@ -229,6 +229,41 @@ pub(super) fn insert_line_break_at_range<'s>(
         container
     };
     let element = dom.node(parent)?.as_element()?;
+    if requires_text_break(element) {
+        let style = ComputedStyleRead::new(runtime, parent).rendered_style_facts()?;
+        if style.display == ComputedDisplayKind::None || style.hides_contents {
+            return Some(deleted_selection);
+        }
+        // These elements can only contain text. Keep the final blank line
+        // reachable with another LF when whitespace preserves newlines.
+        let terminal =
+            container == parent && dom.child_handles(parent).nth(offset as usize).is_none();
+        let pad = terminal && preserves_newlines(runtime, parent);
+        let (text, start) = if let Some((text, start)) =
+            super::adjacent_text_insertion_point(runtime, container, offset)
+        {
+            replace_text_span(
+                scope,
+                runtime_ptr,
+                text,
+                start..start,
+                if pad { &[0x0a, 0x0a] } else { &[0x0a] },
+            )?;
+            (text, start)
+        } else {
+            let text = unsafe { &mut *runtime_ptr }
+                .create_text_node_for_document(document, if pad { "\n\n" } else { "\n" });
+            let parent = node_wrapper_from_handle(scope, parent)?;
+            let child = node_wrapper_from_handle(scope, text)?;
+            range_insert_node_at_boundary(scope, insertion_range, parent, offset, child)?;
+            (text, 0)
+        };
+        if !insertion_point_is_editable(unsafe { &*runtime_ptr }, text) {
+            return None;
+        }
+        collapse_editing_selection(scope, selection, text, start + 1)?;
+        return Some(true);
+    }
     if !allows_inline_editing_content(element) {
         return Some(deleted_selection);
     }
@@ -670,8 +705,13 @@ pub(super) fn is_inline_container(display: ComputedDisplayKind) -> bool {
     )
 }
 
+pub(super) fn requires_text_break(element: &Element) -> bool {
+    element.namespace() == XHTML_NS && matches!(element.local_name(), "title" | "style" | "script")
+}
+
 pub(super) fn allows_inline_editing_content(element: &Element) -> bool {
     element.namespace() == XHTML_NS
+        && !requires_text_break(element)
         && !matches!(
             element.local_name(),
             "area"
@@ -692,17 +732,14 @@ pub(super) fn allows_inline_editing_content(element: &Element) -> bool {
                 | "optgroup"
                 | "option"
                 | "param"
-                | "script"
                 | "select"
                 | "source"
-                | "style"
                 | "table"
                 | "tbody"
                 | "template"
                 | "textarea"
                 | "tfoot"
                 | "thead"
-                | "title"
                 | "tr"
                 | "track"
                 | "ul"
