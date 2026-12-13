@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     fmt,
-    sync::{Arc, mpsc},
+    sync::{Arc, OnceLock, mpsc},
     thread,
 };
 
@@ -59,12 +59,15 @@ impl Error for StorageServiceTaskError {}
 #[derive(Clone, Default)]
 pub(crate) struct StorageIoQueue {
     state: Arc<Mutex<StorageIoQueueState>>,
+    joined: Arc<OnceLock<bool>>,
 }
 
 #[derive(Default)]
 struct StorageIoQueueState {
     sender: Option<mpsc::Sender<StorageIoJob>>,
     worker: Option<thread::ThreadId>,
+    handle: Option<thread::JoinHandle<()>>,
+    closed: bool,
 }
 
 impl fmt::Debug for StorageIoQueue {
@@ -103,6 +106,29 @@ impl StorageIoQueue {
         completed
             .recv()
             .map_err(|_| StorageServiceDispatchError::QueueClosed)
+    }
+
+    /// Seal admission, including retained senders, then join outside the
+    /// queue lock. A sender acquired before the seal keeps the receiver alive
+    /// through its send, and the worker finishes every accepted callback.
+    pub(crate) fn retire(&self) -> Result<(), StorageServiceDispatchError> {
+        if self.is_worker_thread() {
+            return Err(StorageServiceDispatchError::ReentrantDrain);
+        }
+        let joined = self.joined.get_or_init(|| {
+            let handle = {
+                let mut state = self.state.lock();
+                state.closed = true;
+                state.sender.take();
+                state.handle.take()
+            };
+            handle.is_none_or(|handle| handle.join().is_ok())
+        });
+        if *joined {
+            Ok(())
+        } else {
+            Err(StorageServiceDispatchError::QueueClosed)
+        }
     }
 
     pub(crate) fn dispatch<T, Operation, Completion>(
@@ -154,6 +180,9 @@ impl StorageIoQueue {
 
     fn sender(&self) -> Result<mpsc::Sender<StorageIoJob>, StorageServiceDispatchError> {
         let mut state = self.state.lock();
+        if state.closed {
+            return Err(StorageServiceDispatchError::QueueClosed);
+        }
         if let Some(sender) = &state.sender {
             return Ok(sender.clone());
         }
@@ -164,6 +193,7 @@ impl StorageIoQueue {
             .spawn(move || run_storage_io_queue(receiver))
             .map_err(StorageServiceDispatchError::WorkerSpawn)?;
         state.worker = Some(worker.thread().id());
+        state.handle = Some(worker);
         state.sender = Some(sender.clone());
         Ok(sender)
     }
@@ -231,6 +261,53 @@ mod tests {
         receive(&drained).unwrap();
         receive(&completed);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn retirement_seals_unused_queues_and_joins_accepted_work() {
+        let cold = StorageIoQueue::default();
+        cold.retire().unwrap();
+        assert!(cold.state.lock().worker.is_none());
+        assert!(matches!(
+            cold.sender(),
+            Err(StorageServiceDispatchError::QueueClosed)
+        ));
+
+        let queue = StorageIoQueue::default();
+        let retained = queue.clone();
+        let (entered, waiting) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (done, completed) = mpsc::channel();
+        let nested = queue.clone();
+        queue
+            .dispatch(
+                move || {
+                    entered.send(()).unwrap();
+                    receive(&resume);
+                    assert!(matches!(
+                        nested.retire(),
+                        Err(StorageServiceDispatchError::ReentrantDrain)
+                    ));
+                },
+                move |result| done.send(result).unwrap(),
+            )
+            .unwrap();
+        receive(&waiting);
+        let join = thread::spawn(move || queue.retire());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !retained.state.lock().closed {
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(!join.is_finished());
+        assert!(matches!(
+            retained.sender(),
+            Err(StorageServiceDispatchError::QueueClosed)
+        ));
+        release.send(()).unwrap();
+        join.join().unwrap().unwrap();
+        completed.try_recv().unwrap().unwrap();
+        retained.retire().unwrap();
     }
 
     #[test]

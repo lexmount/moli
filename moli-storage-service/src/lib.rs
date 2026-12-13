@@ -83,12 +83,13 @@ impl StorageService {
         Ok(token)
     }
 
-    /// Finish OPFS work published by IndexedDB retirement before profile unlock.
+    /// Finish OPFS work published by IndexedDB retirement, then stop the
+    /// worker before profile unlock, even if a renderer still holds a client.
     pub fn drain_after_indexed_db_shutdown(&self) -> Result<(), StorageServiceDispatchError> {
         if self.opfs.is_worker_thread() {
             return Err(StorageServiceDispatchError::ReentrantDrain);
         }
-        self.opfs.drain()
+        self.opfs.drain().and(self.opfs.retire())
     }
 
     #[cfg(any(test, feature = "test-support"))]

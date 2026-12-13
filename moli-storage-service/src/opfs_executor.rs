@@ -70,6 +70,10 @@ impl OpfsExecutor {
         self.queue.drain()
     }
 
+    pub(super) fn retire(&self) -> Result<(), StorageServiceDispatchError> {
+        self.queue.retire()
+    }
+
     pub(super) fn is_worker_thread(&self) -> bool {
         self.queue.is_worker_thread()
     }

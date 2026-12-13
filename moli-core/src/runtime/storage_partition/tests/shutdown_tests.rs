@@ -681,3 +681,23 @@ fn first_indexed_db_use_rejects_corrupt_sql_without_replacing_legacy_data() {
     );
     let _profile = BrowserProfile::open(&root.path).unwrap();
 }
+
+#[test]
+fn retained_storage_handles_cannot_reopen_the_opfs_worker_after_shutdown() {
+    let partition = StoragePartitionState::open(None).unwrap();
+    let service = partition.storage_service.clone();
+    let store = partition.storage_bucket_store.clone();
+    let (done, completed) = mpsc::channel();
+    service
+        .dispatch_opfs(|_| (), move |r| done.send(r).unwrap())
+        .unwrap();
+    partition.shutdown().unwrap();
+    completed.try_recv().unwrap().unwrap();
+    drop(partition);
+    for retained in [service, store.storage_service()] {
+        assert!(matches!(
+            retained.dispatch_opfs(|_| (), |_| panic!("late OPFS callback")),
+            Err(moli_storage_service::StorageServiceDispatchError::QueueClosed)
+        ));
+    }
+}
