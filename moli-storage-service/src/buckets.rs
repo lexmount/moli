@@ -3284,13 +3284,13 @@ mod tests {
             let storage_key = "https://a.test";
             let old_identity;
             {
-                let store = new_test_sqlite_storage_bucket_store(
+                let handle = new_test_sqlite_storage_bucket_store(
                     &temp.path,
                     Some(&cache_root),
                     Some(&indexed_db_manager),
                     storage_service.clone(),
                 )?;
-                let mut store = store.lock();
+                let mut store = handle.lock();
                 old_identity = store.open_bucket(storage_key, "bucket")?;
                 seed_indexed_db_record(
                     &indexed_db_manager,
@@ -3330,13 +3330,24 @@ mod tests {
                 );
 
                 if point == CrashPoint::BucketTombstoneDurable {
-                    let crash = catch_unwind(AssertUnwindSafe(|| {
-                        let _armed = arm(point);
-                        store
-                            .delete_bucket(storage_key, "bucket")
-                            .expect("delete should persist its tombstone");
-                    }));
-                    assert!(crash.is_err(), "{point:?} should interrupt bucket deletion");
+                    // Return the two physical databases to their production
+                    // handles before interrupting the catalog transaction. The
+                    // combined fixture would also clean the cache inline.
+                    drop(store);
+                    handle.execute(move |catalog| {
+                        let crash = catch_unwind(AssertUnwindSafe(|| {
+                            let _armed = arm(point);
+                            catalog.delete_bucket(storage_key, "bucket").unwrap();
+                        }));
+                        assert!(crash.is_err(), "catalog did not reach {point:?}");
+                        Ok(())
+                    })?;
+                    let bucket = old_identity.bucket_id();
+                    handle.cache.execute_blocking(None, move |cache| {
+                        assert_eq!(cache.database.cache_names(bucket)?, vec!["cache"]);
+                        assert_eq!(cache.database.cache_usage(bucket)?, 32);
+                        Ok(())
+                    })?;
                 } else {
                     let cleanup = store
                         .delete_bucket(storage_key, "bucket")?
