@@ -507,6 +507,31 @@ impl Element {
         self.namespace() == "http://www.w3.org/1999/xhtml" && self.local_name() == local_name
     }
 
+    pub fn is_html_void_element(&self) -> bool {
+        self.namespace() == "http://www.w3.org/1999/xhtml"
+            && matches!(
+                self.local_name(),
+                "area"
+                    | "base"
+                    | "basefont"
+                    | "bgsound"
+                    | "br"
+                    | "col"
+                    | "embed"
+                    | "frame"
+                    | "hr"
+                    | "img"
+                    | "input"
+                    | "keygen"
+                    | "link"
+                    | "meta"
+                    | "param"
+                    | "source"
+                    | "track"
+                    | "wbr"
+            )
+    }
+
     /// The HTML draggable state, shared by the IDL getter and native input.
     pub fn is_draggable(&self) -> bool {
         if self.namespace() != "http://www.w3.org/1999/xhtml" {
