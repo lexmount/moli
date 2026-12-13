@@ -63,8 +63,7 @@ impl Catalog {
     }
 
     pub(crate) fn to_bytes(&self) -> OpfsResult<Vec<u8>> {
-        self.validate()?;
-        Ok(serde_json::to_vec_pretty(self)?)
+        Ok(serde_json::to_vec(self)?)
     }
 
     /// Return an empty namespace without reusing any previously observable

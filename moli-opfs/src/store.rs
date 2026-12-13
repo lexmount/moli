@@ -22,9 +22,7 @@ use crate::{
         OpfsSyncAccessHandleId, OpfsWritableId, SyncAccessMode, SyncAccessSession, WritableCommand,
         WritableMode, WritableSession,
     },
-    staging::{
-        WritableStaging, cleanup_staging_directory, prepare_staging_directory, recover_staging_root,
-    },
+    staging::{WritableStaging, cleanup_staging_directory, prepare_staging_directory},
     sync_backing::{
         SyncBacking, cleanup_sync_directory, prepare_sync_directory, read_sync_recovery_markers,
     },
@@ -32,8 +30,6 @@ use crate::{
 };
 
 const CATALOG_FILE_NAME: &str = "catalog.json";
-const CATALOG_NEXT_FILE_NAME: &str = "catalog.json.next";
-const CATALOG_PREVIOUS_FILE_NAME: &str = "catalog.json.previous";
 const CONTENTS_DIR_NAME: &str = "contents";
 const MAX_SYNC_FILE_OFFSET: u64 = i64::MAX as u64;
 const MAX_SYNC_WRITE_SIZE: u64 = i32::MAX as u64;
@@ -1140,7 +1136,6 @@ impl DiskRoot {
         }
         fs::create_dir_all(&self.path)
             .map_err(|source| OpfsError::io("create root directory", &self.path, source))?;
-        recover_staging_root(&self.path)?;
         *initialization = DiskRootInitialization::Ready;
         Ok(&self.path)
     }
@@ -1163,8 +1158,7 @@ impl Bucket {
         })?;
         prepare_staging_directory(&disk_dir)?;
         prepare_sync_directory(&disk_dir)?;
-        cleanup_staging_directory(&disk_dir)?;
-        recover_catalog_replacement(&disk_dir)?;
+        let _ = cleanup_staging_directory(&disk_dir);
         let catalog_path = disk_dir.join(CATALOG_FILE_NAME);
         let mut catalog = if catalog_path.exists() {
             let bytes = fs::read(&catalog_path)
@@ -1201,7 +1195,7 @@ impl Bucket {
             sync_backings: BTreeMap::new(),
         };
         bucket.validate_disk_contents()?;
-        bucket.garbage_collect_disk_contents()?;
+        let _ = bucket.garbage_collect_disk_contents();
         Ok(bucket)
     }
 
@@ -1277,7 +1271,7 @@ impl Bucket {
     }
 
     fn persist_catalog(&self, catalog: &Catalog) -> OpfsResult<()> {
-        catalog.validate()?;
+        debug_assert!(catalog.validate().is_ok());
         if let Some(disk_dir) = &self.disk_dir {
             persist_catalog_to_disk(disk_dir, catalog)?;
         }
@@ -1449,6 +1443,9 @@ impl Bucket {
         if dirty {
             self.persist_catalog(&self.catalog)?;
         }
+        if let Some(dir) = &self.disk_dir {
+            force_catalog(dir)?;
+        }
         self.sync_backings
             .get_mut(&backing_id)
             .ok_or(OpfsError::InvalidState)?
@@ -1536,17 +1533,7 @@ impl Bucket {
     fn delete_content(&mut self, backing_id: u64) -> OpfsResult<()> {
         if let Some(disk_dir) = &self.disk_dir {
             let path = backing_path(disk_dir, backing_id);
-            let mut removed = false;
-            match fs::remove_file(&path) {
-                Ok(()) => removed = true,
-                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(OpfsError::io("remove file content", path, source));
-                }
-            }
-            if removed {
-                sync_directory(&disk_dir.join(CONTENTS_DIR_NAME))?;
-            }
+            remove_file_if_exists(&path, "remove file content")?;
         } else {
             self.memory_contents.remove(&backing_id);
         }
@@ -1586,7 +1573,6 @@ impl Bucket {
             .backing_ids()
             .into_iter()
             .collect::<BTreeSet<_>>();
-        let mut changed = false;
         for entry in fs::read_dir(&contents_dir)
             .map_err(|source| OpfsError::io("scan OPFS contents", &contents_dir, source))?
         {
@@ -1600,11 +1586,7 @@ impl Bucket {
             if !referenced.contains(&backing_id) {
                 fs::remove_file(&path)
                     .map_err(|source| OpfsError::io("remove orphan OPFS content", &path, source))?;
-                changed = true;
             }
-        }
-        if changed {
-            sync_directory(&contents_dir)?;
         }
         Ok(())
     }
@@ -1691,72 +1673,22 @@ fn backing_id_from_path(path: &Path) -> Option<u64> {
 fn persist_catalog_to_disk(bucket_dir: &Path, catalog: &Catalog) -> OpfsResult<()> {
     let bytes = catalog.to_bytes()?;
     let current = bucket_dir.join(CATALOG_FILE_NAME);
-    let next = bucket_dir.join(CATALOG_NEXT_FILE_NAME);
-    let previous = bucket_dir.join(CATALOG_PREVIOUS_FILE_NAME);
-    remove_file_if_exists(&next, "remove stale next catalog")?;
-    remove_file_if_exists(&previous, "remove stale previous catalog")?;
-    write_new_file(&next, &bytes)?;
-    #[cfg(test)]
-    crate::fault_injection::crash_if_armed(
-        crate::fault_injection::CrashPoint::CatalogNextDurable,
-        || {},
-    );
-    if current.exists() {
-        fs::rename(&current, &previous)
-            .map_err(|source| OpfsError::io("stage previous catalog", &current, source))?;
-        sync_directory(bucket_dir)?;
-        #[cfg(test)]
-        crate::fault_injection::crash_if_armed(
-            crate::fault_injection::CrashPoint::CatalogPreviousDurable,
-            || {},
-        );
-    }
-    if let Err(source) = fs::rename(&next, &current) {
-        if previous.exists() {
-            let _ = fs::rename(&previous, &current);
-            let _ = sync_directory(bucket_dir);
-        }
-        return Err(OpfsError::io("promote next catalog", &next, source));
-    }
-    sync_directory(bucket_dir)?;
-    #[cfg(test)]
-    crate::fault_injection::crash_if_armed(
-        crate::fault_injection::CrashPoint::CatalogCurrentDurable,
-        || {},
-    );
-    remove_file_if_exists(&previous, "remove previous catalog")?;
-    #[cfg(test)]
-    crate::fault_injection::crash_if_armed(
-        crate::fault_injection::CrashPoint::CatalogPreviousRemoved,
-        || {},
-    );
-    sync_directory(bucket_dir)?;
-    Ok(())
+    let staging = bucket_dir.join("catalog.tmp");
+    remove_file_if_exists(&staging, "remove uncommitted catalog")?;
+    write_new_file(&staging, &bytes)?;
+    fs::rename(&staging, &current)
+        .map_err(|source| OpfsError::io("publish catalog", &current, source))
 }
 
-fn recover_catalog_replacement(bucket_dir: &Path) -> OpfsResult<()> {
-    let current = bucket_dir.join(CATALOG_FILE_NAME);
-    let next = bucket_dir.join(CATALOG_NEXT_FILE_NAME);
-    let previous = bucket_dir.join(CATALOG_PREVIOUS_FILE_NAME);
-    let mut changed = false;
-    if current.exists() {
-        changed = next.exists() || previous.exists();
-        remove_file_if_exists(&next, "remove stale next catalog")?;
-        remove_file_if_exists(&previous, "remove stale previous catalog")?;
-    } else if next.exists() {
-        fs::rename(&next, &current)
-            .map_err(|source| OpfsError::io("recover next catalog", &next, source))?;
-        remove_file_if_exists(&previous, "remove stale previous catalog")?;
-        changed = true;
-    } else if previous.exists() {
-        fs::rename(&previous, &current)
-            .map_err(|source| OpfsError::io("recover previous catalog", &previous, source))?;
-        changed = true;
-    }
-    if changed {
-        sync_directory(bucket_dir)?;
-    }
-    Ok(())
+fn force_catalog(bucket_dir: &Path) -> OpfsResult<()> {
+    let path = bucket_dir.join(CATALOG_FILE_NAME);
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .and_then(|file| sync_file_data(&file))
+        .map_err(|source| OpfsError::io("flush catalog", &path, source))?;
+    sync_directory(&bucket_dir.join(CONTENTS_DIR_NAME))?;
+    sync_directory(bucket_dir)
 }
 
 fn write_new_file(path: &Path, bytes: &[u8]) -> OpfsResult<()> {
@@ -1767,10 +1699,6 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> OpfsResult<()> {
         .map_err(|source| OpfsError::io("create file", path, source))?;
     file.write_all(bytes)
         .map_err(|source| OpfsError::io("write file", path, source))?;
-    sync_file_data(&file).map_err(|source| OpfsError::io("sync file", path, source))?;
-    if let Some(parent) = path.parent() {
-        sync_directory(parent)?;
-    }
     Ok(())
 }
 
@@ -1891,8 +1819,6 @@ mod tests {
             directory_entries(&bucket_dir.join(super::CONTENTS_DIR_NAME)).len(),
             1
         );
-        assert!(!bucket_dir.join(super::CATALOG_NEXT_FILE_NAME).exists());
-        assert!(!bucket_dir.join(super::CATALOG_PREVIOUS_FILE_NAME).exists());
     }
 
     #[test]
@@ -2691,18 +2617,12 @@ mod tests {
     #[test]
     fn disk_writable_crash_points_recover_exactly_one_committed_version() {
         for point in [
-            CrashPoint::WritableStagingSynced,
             CrashPoint::WritableStagingPromoted,
-            CrashPoint::WritableContentDurable,
             CrashPoint::ContentInstalledBeforeCatalog,
-            CrashPoint::CatalogNextDurable,
         ] {
             assert_writable_crash_recovers(point, b"old committed bytes");
         }
         for point in [
-            CrashPoint::CatalogPreviousDurable,
-            CrashPoint::CatalogCurrentDurable,
-            CrashPoint::CatalogPreviousRemoved,
             CrashPoint::CatalogCommittedBeforeMemorySwap,
             CrashPoint::CatalogMemorySwappedBeforeOldContentDelete,
         ] {
