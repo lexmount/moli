@@ -3,7 +3,9 @@ use super::insert_text::{
     EditingInsertionTarget, editing_host_at_boundary, editing_insertion_target,
 };
 use crate::{
-    context_bootstrap::{replace_editable_selection_fragment, replace_editable_selection_text},
+    context_bootstrap::{
+        TextInsertion, replace_editable_selection_fragment, replace_editable_selection_text,
+    },
     document_runtime::DomHandle,
     dom::native::{ContentEditableState, DomHost, NativeDom, Node, NodeData},
     native_bridge::{
@@ -124,7 +126,7 @@ fn insert_html_into_editing_host(
                 scope,
                 runtime_ptr,
                 document,
-                None,
+                TextInsertion::InsertHtml,
                 &text,
                 is_editable,
             )?;

@@ -4688,6 +4688,122 @@ fn keyboard_typing_distinguishes_empty_lines_from_author_breaks() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_typing_at_link_edges_preserves_link_identity_and_continuations() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-at-link-edges.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const selection = getSelection();
+        host.focus();
+        let link, text, tracked;
+        function prepare(markup, start, end = start) {
+          host.innerHTML = "<p>" + markup + "</p>";
+          link = host.querySelector("a");
+          text = link;
+          while (text.firstChild) text = text.firstChild;
+          selection.setBaseAndExtent(text, start, text, end);
+          tracked = new Range();
+          tracked.selectNodeContents(text);
+        }
+        "#,
+    )
+    .unwrap();
+    let type_keys = |vm: &mut StandaloneScriptVmHarness, keys: &str| {
+        for key in keys.chars() {
+            vm.dispatch_key_event(
+                "keydown",
+                &key.to_string(),
+                &format!("Key{}", key.to_ascii_uppercase()),
+                &key.to_string(),
+                0,
+                false,
+                true,
+            )
+            .unwrap();
+        }
+    };
+    for (markup, start, end, expected) in [
+        ("<a href=x>abc</a>", 0, 0, r#"xy<a href="x">abc</a>"#),
+        ("<a href=x>abc</a>z", 3, 3, r#"<a href="x">abc</a>xyz"#),
+        ("<a href=x>abc</a>", 1, 1, r#"<a href="x">axybc</a>"#),
+        ("<a href=x>abc</a>", 2, 3, r#"<a href="x">abxy</a>"#),
+        ("<a name=x>abc</a>", 3, 3, r#"<a name="x">abcxy</a>"#),
+        (
+            r#"<a href=x style="display:block">abc</a>"#,
+            3,
+            3,
+            r#"<a href="x" style="display:block">abcxy</a>"#,
+        ),
+        (
+            "<a href=x><b>abc</b>def</a>",
+            3,
+            3,
+            r#"<a href="x"><b>abcxy</b>def</a>"#,
+        ),
+    ] {
+        vm.eval(&format!("prepare('{markup}', {start}, {end})"))
+            .unwrap();
+        type_keys(&mut vm, "xy");
+        assert_eq!(vm.eval("host.firstChild.innerHTML").unwrap(), expected);
+    }
+    vm.eval(
+        r#"prepare('<a href=x><b>abcd</b></a>def', 2);
+            selection.extend(link.nextSibling, 2);"#,
+    )
+    .unwrap();
+    type_keys(&mut vm, "xy");
+    assert_eq!(
+        vm.eval("host.firstChild.innerHTML").unwrap(),
+        r#"<b><a href="x">ab</a>xy</b>f"#
+    );
+    vm.eval(
+        r#"prepare('<a href=x class=link><b>abc</b></a>', 3);
+               const bold = link.firstChild;
+               const seen = [];
+               host.onbeforeinput = e => {
+                 const [r] = e.getTargetRanges();
+                 seen.push(r.startContainer === text && r.startOffset === 3);
+               };
+               host.addEventListener("beforeinput", e => e.preventDefault(), { once:true });"#,
+    )
+    .unwrap();
+    type_keys(&mut vm, "x");
+    assert_eq!(
+        vm.eval("link.firstChild === bold && selection.anchorNode === text")
+            .unwrap(),
+        "true"
+    );
+    type_keys(&mut vm, "x");
+    assert_eq!(
+        vm.eval(r#"host.onbeforeinput = null;
+            [seen.join(), host.firstChild.innerHTML, link === bold.firstChild,
+             link.firstChild === text, tracked.startContainer === text,
+             tracked.toString(), selection.anchorNode === bold.lastChild, selection.anchorOffset].join("|")"#).unwrap(),
+        r#"true,true|<b><a href="x" class="link">abc</a>x</b>|true|true|true|abc|true|1"#
+    );
+    assert_eq!(
+        vm.eval(
+            r#"document.execCommand("undo") && link.firstChild === bold && bold.firstChild === text
+             && selection.anchorNode === text && selection.anchorOffset === 3"#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("prepare('<a href=x>abc</a>', 2, 3)").unwrap();
+    type_keys(&mut vm, "xy");
+    vm.eval("selection.collapse(text, 4)").unwrap();
+    type_keys(&mut vm, "x");
+    assert_eq!(
+        vm.eval("host.firstChild.innerHTML").unwrap(),
+        r#"<a href="x">abxy</a>x"#
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_typing_past_a_link_preserves_only_the_linked_prefix() {
     let mut vm = new_parsed_test_vm(
         "https://typing-past-a-link.test/",

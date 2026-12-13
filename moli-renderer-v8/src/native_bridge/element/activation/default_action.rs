@@ -7,7 +7,7 @@ pub(crate) use devtools::{
 };
 
 use crate::context_bootstrap::{
-    needs_rich_typing, replace_editable_selection_text, selection_value_for_window,
+    TextInsertion, replace_editable_selection_text, selection_value_for_window,
 };
 use crate::dom::{
     forms::{ButtonTypeState, InputType},
@@ -393,6 +393,11 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     let in_rich_host = |runtime: &PageScriptHost, node| {
         crate::native_bridge::document::node_has_rich_editing_host(runtime, document, handle, node)
     };
+    let insertion = if matches!(input_type, TextEditInputType::InsertText) {
+        TextInsertion::Typing(handle)
+    } else {
+        TextInsertion::InsertText(handle)
+    };
     let rich_edit = !replacement_text.is_empty()
         && runtime
             .document_editing_selection(document)
@@ -400,7 +405,7 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
                 let (start, end) = (selection.start.container, selection.end.container);
                 in_rich_host(runtime, start)
                     && (start == end || in_rich_host(runtime, end))
-                    && needs_rich_typing(runtime, document, handle, selection, replacement_text)
+                    && insertion.needs_rich_typing(runtime, document, selection, replacement_text)
             });
     let Some(target) = node_wrapper_from_handle(scope, handle) else {
         return false;
@@ -426,7 +431,7 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
                     scope,
                     runtime_ptr,
                     document,
-                    Some(handle),
+                    insertion,
                     replacement_text,
                     in_rich_host,
                 )
