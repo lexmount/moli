@@ -725,7 +725,7 @@ mod tests {
         let contender_path = destination.clone();
         store
             .dispatch_opfs_quota_commit(
-                locator,
+                locator.clone(),
                 move |opfs, _| {
                     opfs.create_writable(
                         &contender_key,
@@ -744,10 +744,23 @@ mod tests {
             contender_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             Ok(Err(OpfsError::NoModificationAllowed(_)))
         ));
-        let replacement = service
-            .with_opfs(|opfs| {
-                opfs.create_writable(&key, &destination, false, WritableMode::Exclusive)
-            })
+        // A Promise continuation goes through bucket admission. The fixture
+        // helper only waits for I/O already submitted to the file worker, so
+        // it could pass the release while it is still awaiting its file turn.
+        let (replacement_tx, replacement_rx) = mpsc::channel();
+        store
+            .dispatch_opfs(
+                locator,
+                move |opfs| {
+                    opfs.create_writable(&key, &destination, false, WritableMode::Exclusive)
+                },
+                move |result| replacement_tx.send(result).unwrap(),
+            )
+            .unwrap();
+        let replacement = replacement_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
             .unwrap();
         service
             .with_opfs(|opfs| opfs.abort_writable(replacement))
