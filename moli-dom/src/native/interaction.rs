@@ -108,12 +108,28 @@ impl NativeDom {
             .find(|child| self.is_html_element_named(*child, "summary"))
     }
 
-    /// The outermost explicit editing host before a non-editable ancestor.
+    /// Resolve both explicit editing hosts and the implicit hosts of a
+    /// designMode document. A non-editable ancestor or a shadow root stops
+    /// inheritance before the walk reaches the Document.
     pub fn contenteditable_editing_host(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
         let mut current = Some(node_id);
         let mut editing_host = None;
         while let Some(id) = current {
             let node = self.node(id)?;
+            if let Some(document) = node.as_document()
+                && document.design_mode_enabled()
+            {
+                // Edits inside the body stay scoped to it. Editable content
+                // elsewhere in the document uses the document element.
+                return document
+                    .body_handle(self, id)
+                    .filter(|&body| self.contains(body, node_id))
+                    .or_else(|| {
+                        document
+                            .document_element_handle(self, id)
+                            .filter(|&root| self.contains(root, node_id))
+                    });
+            }
             match node.as_element().map(Element::content_editable_state) {
                 Some(ContentEditableState::True | ContentEditableState::PlaintextOnly) => {
                     editing_host = Some(id);
@@ -155,15 +171,6 @@ impl NativeDom {
         None
     }
 
-    pub fn is_contenteditable_host(&self, node_id: NativeNodeId) -> bool {
-        self.node(node_id)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.content_editable_state().is_editable())
-            && self
-                .parent_node(node_id)
-                .is_none_or(|parent| !self.is_content_editable(parent))
-    }
-
     /// Only the first summary child activates its parent details element.
     pub fn details_for_main_summary(&self, summary: NativeNodeId) -> Option<NativeNodeId> {
         self.parent_node(summary)
@@ -200,7 +207,11 @@ impl NativeDom {
             ("http://www.w3.org/1998/Math/MathML", "a") => element.has_attribute_ns("", "href"),
             _ => element.hyperlink_href().is_some(),
         };
-        native_behavior || self.is_contenteditable_host(node_id)
+        native_behavior
+            || ((element.content_editable_state().is_editable()
+                || element.is_html_element("body")
+                || element.is_html_element("html"))
+                && self.contenteditable_editing_host(node_id) == Some(node_id))
     }
 
     /// Native disabled state for built-in controls and upgraded custom controls.

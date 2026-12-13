@@ -1,5 +1,8 @@
 #[cfg(feature = "devtools")]
-use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
+use crate::{
+    document_runtime::DomHandle,
+    native_bridge::{PageScriptHost, document::editing_host_for_input},
+};
 
 #[cfg(feature = "devtools")]
 use super::super::events::construct_text_input_event_for_target;
@@ -9,8 +12,7 @@ use super::super::forms::is_text_control_user_editable;
 use super::super::forms::replace_text_control_selection_with_input_event;
 #[cfg(feature = "devtools")]
 use super::super::{
-    TextEditInputType, contenteditable_editing_host, dispatch_beforeinput, dispatch_public_event,
-    is_text_control, update_focus,
+    TextEditInputType, dispatch_beforeinput, dispatch_public_event, is_text_control, update_focus,
 };
 #[cfg(feature = "devtools")]
 use super::default_action::replace_contenteditable_selection_after_beforeinput;
@@ -47,7 +49,7 @@ pub(crate) fn perform_text_input(
         return false;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let editing_host = contenteditable_editing_host(runtime, initial_target);
+    let editing_host = editing_host_for_input(runtime, initial_target);
     if !is_text_control(runtime, initial_target) && editing_host.is_none() {
         return false;
     }
@@ -153,7 +155,7 @@ pub(crate) fn perform_text_input(
             true,
         );
     }
-    let Some(editing_host) = contenteditable_editing_host(runtime, edit_target) else {
+    let Some(editing_host) = editing_host_for_input(runtime, edit_target) else {
         return false;
     };
     if matches!(
