@@ -85,39 +85,24 @@ fn cold_usage_reports_zero_and_clearing_an_absent_bucket_creates_nothing() {
 }
 
 #[test]
-fn staging_is_collected_only_on_first_use_of_its_bucket() {
-    let temp = TempRoot::new("single-recovery");
-    let root = temp.path().join("opfs");
-    let first_bucket = bucket("single-recovery-first");
-    let second_bucket = bucket("single-recovery-second");
-    let opfs = Opfs::on_disk(&root).unwrap();
+fn opening_and_reopening_the_catalog_does_not_touch_payload_directories() {
+    let temp = TempRoot::new("catalog-only");
+    let key = bucket("catalog-only");
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    let root = opfs.ensure_root(&key).unwrap();
+    let dir = temp.only_bucket_directory();
+    assert!(!opfs.release_idle(std::time::Duration::ZERO));
 
-    assert!(opfs.ensure_root(&first_bucket).unwrap().is_root());
-    let first_bucket_directory = directory_entries(&root)
-        .into_iter()
-        .next()
-        .expect("first bucket directory");
-    let orphan = first_bucket_directory
-        .join("staging")
-        .join("late-orphan.stage");
-    fs::write(&orphan, b"created after initial recovery").unwrap();
-
-    assert!(opfs.ensure_root(&second_bucket).unwrap().is_root());
-    assert!(
-        orphan.is_file(),
-        "opening another bucket must not repeat root-wide recovery after Ready"
-    );
-
-    drop(opfs);
-    let reopened = Opfs::on_disk(&root).unwrap();
-    assert!(
-        orphan.is_file(),
-        "constructing the next backend must still defer recovery"
-    );
-    assert_eq!(reopened.usage(&second_bucket).unwrap(), 0);
-    assert!(orphan.is_file());
-    reopened.ensure_root(&first_bucket).unwrap();
-    assert!(!orphan.exists());
+    for name in ["contents", "staging"] {
+        let path = dir.join(name);
+        assert!(!path.exists());
+        fs::write(path, b"obstructed").unwrap();
+    }
+    assert_eq!(opfs.ensure_root(&key).unwrap(), root);
+    assert_eq!(opfs.usage(&key).unwrap(), 0);
+    assert!(opfs.get_file(&key, &root, "file", true).is_err());
+    fs::remove_file(dir.join("contents")).unwrap();
+    opfs.get_file(&key, &root, "file", true).unwrap();
 }
 
 #[test]

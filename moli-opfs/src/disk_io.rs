@@ -1,4 +1,22 @@
-use std::{fs::File, io};
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+};
+
+/// Create private contents and staging directories only on the first write.
+pub(crate) fn with_payload_directory<T>(
+    path: &Path,
+    create: impl Fn() -> io::Result<T>,
+) -> io::Result<T> {
+    match create() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(path.parent().expect("OPFS file has a bucket directory"))?;
+            create()
+        }
+        result => result,
+    }
+}
 
 /// Flush file contents with Chromium's platform policy.
 pub(crate) fn sync_file_data(file: &File) -> io::Result<()> {

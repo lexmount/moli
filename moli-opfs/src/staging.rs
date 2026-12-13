@@ -1,10 +1,13 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
-use crate::{OpfsError, OpfsResult, WritableCommand};
+use crate::{
+    OpfsError, OpfsResult, WritableCommand, catalog::random_id, disk_io::with_payload_directory,
+    store::remove_file_if_exists,
+};
 
 pub(crate) const STAGING_DIR_NAME: &str = "staging";
 
@@ -24,12 +27,11 @@ impl WritableStaging {
         Self::Memory(bytes)
     }
 
-    pub(crate) fn disk(
-        bucket_dir: &Path,
-        owner_id: u64,
-        source: Option<&Path>,
-    ) -> OpfsResult<Self> {
-        let path = staging_path(bucket_dir, owner_id);
+    pub(crate) fn disk(bucket_dir: &Path, source: Option<&Path>) -> OpfsResult<Self> {
+        // Session IDs restart at one. A stale stage must not block a new writer.
+        let path = bucket_dir
+            .join(STAGING_DIR_NAME)
+            .join(format!("writer-{:016x}.stage", random_id()?));
         DiskWritableStaging::create(path, source).map(Self::Disk)
     }
 
@@ -86,11 +88,7 @@ pub(crate) struct DiskWritableStaging {
 
 impl DiskWritableStaging {
     fn create(path: PathBuf, source: Option<&Path>) -> OpfsResult<Self> {
-        let file = OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&path)
+        let file = with_payload_directory(&path, || File::create_new(&path))
             .map_err(|source| OpfsError::io("create writable staging file", &path, source))?;
         let mut staging = Self {
             path: Some(path),
@@ -163,7 +161,7 @@ impl DiskWritableStaging {
                 destination.display()
             )));
         }
-        fs::rename(&source, destination)
+        with_payload_directory(destination, || fs::rename(&source, destination))
             .map_err(|error| OpfsError::io("promote writable staging file", &source, error))?;
         self.path.take();
         #[cfg(test)]
@@ -237,52 +235,6 @@ fn apply_memory_command(
     }
     Ok(())
 }
-
-pub(crate) fn prepare_staging_directory(bucket_dir: &Path) -> OpfsResult<PathBuf> {
-    let directory = bucket_dir.join(STAGING_DIR_NAME);
-    fs::create_dir_all(&directory)
-        .map_err(|source| OpfsError::io("create writable staging directory", &directory, source))?;
-    Ok(directory)
-}
-
-pub(crate) fn cleanup_staging_directory(bucket_dir: &Path) -> OpfsResult<()> {
-    let directory = bucket_dir.join(STAGING_DIR_NAME);
-    if !directory
-        .try_exists()
-        .map_err(|source| OpfsError::io("inspect writable staging directory", &directory, source))?
-    {
-        return Ok(());
-    }
-    for entry in fs::read_dir(&directory)
-        .map_err(|source| OpfsError::io("scan writable staging directory", &directory, source))?
-    {
-        let entry = entry.map_err(|source| {
-            OpfsError::io("read writable staging directory entry", &directory, source)
-        })?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .map_err(|source| OpfsError::io("inspect writable staging entry", &path, source))?;
-        if file_type.is_dir() {
-            fs::remove_dir_all(&path).map_err(|source| {
-                OpfsError::io("remove orphan writable staging directory", &path, source)
-            })?;
-        } else {
-            fs::remove_file(&path).map_err(|source| {
-                OpfsError::io("remove orphan writable staging file", &path, source)
-            })?;
-        }
-    }
-    Ok(())
-}
-
-fn staging_path(bucket_dir: &Path, owner_id: u64) -> PathBuf {
-    bucket_dir
-        .join(STAGING_DIR_NAME)
-        .join(format!("writer-{owner_id:016x}.stage"))
-}
-
-use crate::store::remove_file_if_exists;
 
 fn closed_io() -> std::io::Error {
     std::io::Error::other("writable staging file is closed")

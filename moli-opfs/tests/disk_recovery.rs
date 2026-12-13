@@ -62,9 +62,7 @@ fn disk_writable_keeps_the_target_old_until_swap_promotion() {
 }
 
 #[test]
-fn restart_collects_orphan_staging_and_unreferenced_backing_files() {
-    // Chromium's ObfuscatedFileUtil recovery rule prefers an intact catalog;
-    // a loose backing file with no reference is safe to delete.
+fn restart_leaves_orphans_alone_and_writers_do_not_reuse_stale_stages() {
     let temp = TempRoot::new("disk-orphan-gc");
     let bucket = disk_bucket("orphan-gc");
     let file;
@@ -78,33 +76,70 @@ fn restart_collects_orphan_staging_and_unreferenced_backing_files() {
     }
 
     let staging_directory = bucket_directory.join("staging");
-    fs::write(staging_directory.join("writer-deadbeef.stage"), b"orphan").unwrap();
-    let nested_staging = staging_directory.join("orphan-directory");
-    fs::create_dir(&nested_staging).unwrap();
-    fs::write(nested_staging.join("payload"), b"orphan").unwrap();
+    fs::create_dir(&staging_directory).unwrap();
+    let stale = staging_directory.join("writer-0000000000000001.stage");
+    fs::write(&stale, b"unfinished").unwrap();
     let orphan_content = bucket_directory
         .join("contents")
         .join("ffffffffffffffff.bin");
     fs::write(&orphan_content, b"orphan").unwrap();
 
     let reopened = Opfs::on_disk(temp.path()).unwrap();
-    assert_eq!(
-        directory_entries(&staging_directory).len(),
-        2,
-        "configuring a reopened backend must defer recovery"
-    );
-    assert!(orphan_content.exists());
     assert_eq!(file_text(&reopened, &bucket, &file), "kept");
-    assert!(directory_entries(&staging_directory).is_empty());
+    let writer = reopened
+        .create_writable(&bucket, &file, false, WritableMode::Exclusive)
+        .unwrap();
+    reopened.abort_writable(writer).unwrap();
+    assert_eq!(fs::read(&stale).unwrap(), b"unfinished");
+    assert_eq!(fs::read(&orphan_content).unwrap(), b"orphan");
+    reopened.clear_bucket(&bucket).unwrap();
+    assert!(!stale.exists());
     assert!(!orphan_content.exists());
-    assert_eq!(
-        directory_entries(&bucket_directory.join("contents")).len(),
-        1
-    );
 }
 
 #[test]
-fn referenced_backing_size_mismatch_reconciles_usage_on_reopen() {
+fn missing_content_fails_only_the_accessed_file() {
+    let temp = TempRoot::new("missing-content");
+    let key = disk_bucket("missing-content");
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    let root = opfs.ensure_root(&key).unwrap();
+    let broken = opfs.get_file(&key, &root, "missing", true).unwrap();
+    let contents = temp.only_bucket_directory().join("contents");
+    let path = directory_entries(&contents).pop().unwrap();
+    let healthy = opfs.get_file(&key, &root, "healthy", true).unwrap();
+    opfs.write_file(&key, &healthy, b"kept", None).unwrap();
+    drop(opfs);
+    fs::remove_file(&path).unwrap();
+
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    assert_eq!(opfs.ensure_root(&key).unwrap(), root);
+    assert!(opfs.read_file(&key, &broken).is_err());
+    assert!(
+        opfs.create_writable(&key, &broken, true, WritableMode::Exclusive)
+            .is_err()
+    );
+    assert!(
+        opfs.create_sync_access_handle(&key, &broken, SyncAccessMode::ReadOnly)
+            .is_err()
+    );
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        opfs.read_file(&key, &broken),
+        Err(OpfsError::InvalidState)
+    ));
+    fs::remove_dir(&path).unwrap();
+    assert_eq!(file_text(&opfs, &key, &healthy), "kept");
+    opfs.remove_entry(&key, &healthy, false).unwrap();
+    fs::remove_dir(&contents).unwrap();
+    let writer = opfs
+        .create_writable(&key, &broken, false, WritableMode::Exclusive)
+        .unwrap();
+    opfs.close_writable(writer, None).unwrap();
+    assert_eq!(file_text(&opfs, &key, &broken), "");
+}
+
+#[test]
+fn referenced_backing_size_mismatch_updates_usage_only_on_access() {
     let temp = TempRoot::new("disk-backing-size");
     let bucket = disk_bucket("backing-size");
     let bucket_directory;
@@ -123,6 +158,7 @@ fn referenced_backing_size_mismatch_reconciles_usage_on_reopen() {
     let reopened = Opfs::on_disk(temp.path()).unwrap();
     let root = reopened.ensure_root(&bucket).unwrap();
     let file = reopened.get_file(&bucket, &root, "file", false).unwrap();
+    assert_eq!(reopened.usage(&bucket).unwrap(), 13 + 146 + 8);
     assert_eq!(reopened.read_file(&bucket, &file).unwrap().bytes, b"x");
     assert_eq!(reopened.usage(&bucket).unwrap(), 1 + 146 + 8);
 }
@@ -139,6 +175,7 @@ fn unrecognized_catalog_is_preserved_and_can_be_retried() {
 
     let bucket = temp.only_bucket_directory();
     let path = bucket.join("catalog.sqlite");
+    fs::create_dir(bucket.join("staging")).unwrap();
     let foreign = bucket.join("staging").join("unfinished");
     fs::write(&foreign, b"keep").unwrap();
     let set = |key, value: i32| {
@@ -162,29 +199,29 @@ fn unrecognized_catalog_is_preserved_and_can_be_retried() {
 }
 
 #[test]
-fn catalog_parent_cycle_is_rejected_before_namespace_exposure() {
-    // Chromium: TestConsistencyCheck_DirectoryLoop.
+fn reopen_uses_the_recorded_usage_and_leaves_unreachable_nodes_alone() {
     let temp = TempRoot::new("disk-parent-cycle");
     let bucket = disk_bucket("parent-cycle");
-    let bucket_directory;
-    {
-        let opfs = Opfs::on_disk(temp.path()).unwrap();
-        let root = opfs.ensure_root(&bucket).unwrap();
-        let parent = opfs.get_directory(&bucket, &root, "parent", true).unwrap();
-        opfs.get_directory(&bucket, &parent, "child", true).unwrap();
-        bucket_directory = temp.only_bucket_directory();
-    }
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    let root = opfs.ensure_root(&bucket).unwrap();
+    let parent = opfs.get_directory(&bucket, &root, "parent", true).unwrap();
+    opfs.get_directory(&bucket, &parent, "child", true).unwrap();
+    let file = opfs.get_file(&bucket, &root, "healthy", true).unwrap();
+    opfs.write_file(&bucket, &file, b"kept", None).unwrap();
+    drop(opfs);
 
-    let db = rusqlite::Connection::open(bucket_directory.join("catalog.sqlite")).unwrap();
-    db.execute(
-        "UPDATE nodes SET parent=(SELECT id FROM nodes WHERE name='child') WHERE name='parent'",
-        [],
+    let db =
+        rusqlite::Connection::open(temp.only_bucket_directory().join("catalog.sqlite")).unwrap();
+    db.execute_batch(
+        "UPDATE nodes SET parent=(SELECT id FROM nodes WHERE name='child') WHERE name='parent';
+         UPDATE catalog SET usage=12345;",
     )
     .unwrap();
     drop(db);
     let reopened = Opfs::on_disk(temp.path()).unwrap();
-    let root = reopened.ensure_root(&bucket).unwrap();
-    assert!(reopened.read_directory(&bucket, &root).unwrap().is_empty());
+    assert_eq!(reopened.ensure_root(&bucket).unwrap(), root);
+    assert_eq!(reopened.usage(&bucket).unwrap(), 12345);
+    assert_eq!(file_text(&reopened, &bucket, &file), "kept");
 }
 
 #[test]
@@ -210,11 +247,11 @@ fn restart_recovers_an_unclosed_live_sync_backing() {
 
     let reopened = Opfs::on_disk(temp.path()).unwrap();
     assert!(reopened.ensure_root(&bucket).unwrap().is_root());
-    assert_eq!(reopened.read_file(&bucket, &file).unwrap().bytes, b"abcdXY");
     assert!(matches!(
         reopened.validate_file_snapshot(&bucket, &file, old_identity),
         Err(OpfsError::NotFound(_))
     ));
+    assert_eq!(reopened.read_file(&bucket, &file).unwrap().bytes, b"abcdXY");
 
     drop(reopened);
     let reopened_again = Opfs::on_disk(temp.path()).unwrap();
