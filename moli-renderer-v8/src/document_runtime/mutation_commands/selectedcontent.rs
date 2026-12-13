@@ -210,7 +210,9 @@ impl DocumentRuntime {
                     // insertion followups initialize the rest of the subtree.
                     if !subtree_script_requests.is_empty() {
                         unsafe { &mut *host_ptr }
-                            .refresh_child_browsing_context_and_queue_ready_work(scope, frame);
+                            .refresh_child_browsing_context_and_queue_ready_work(
+                                scope, frame, false,
+                            );
                     }
                     continue;
                 }
