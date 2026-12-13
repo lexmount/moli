@@ -10,6 +10,11 @@ pub(super) struct PageStateCache {
 }
 
 impl PageStateCache {
+    #[cfg(feature = "molio")]
+    pub(super) fn snapshot(&self) -> Arc<RendererPageState> {
+        Arc::clone(&self.state)
+    }
+
     pub(super) fn new(state: Arc<RendererPageState>) -> Self {
         Self { state }
     }

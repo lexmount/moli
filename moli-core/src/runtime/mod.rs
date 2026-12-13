@@ -365,11 +365,27 @@ impl Browser {
     #[cfg(feature = "molio")]
     pub fn subscribe_viewport_actions(&self) -> crate::RendererOutputTransportReceiver {
         let (sender, receiver) = crate::renderer_output_transport_channel();
+        self.bind_viewport_actions(sender);
+        receiver
+    }
+
+    #[cfg(feature = "molio")]
+    pub fn bind_viewport_actions(&self, sender: crate::RendererOutputTransportSender) {
         self.set_renderer_output_transport_sender(sender.with_desktop_downloads());
         let context = self.js_runtime.browser_context_runtime();
         context.enable_viewport_auxiliary_pages();
         context.enable_interactive_viewport_navigation();
-        receiver
+    }
+
+    /// The desktop browser remains the sole owner of its profile and renderer.
+    #[cfg(feature = "molio")]
+    pub fn viewport_partition(&self) -> Arc<StoragePartitionState> {
+        Arc::clone(&self.partition)
+    }
+
+    #[cfg(feature = "molio")]
+    pub fn viewport_context(&self) -> RendererBrowserContextRuntimeOwnerAccess {
+        self._lifetime_owner.browser_context_owner.owner_access()
     }
 
     /// Creates the initial blank Page for a desktop tab.

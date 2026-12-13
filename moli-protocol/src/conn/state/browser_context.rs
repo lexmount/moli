@@ -34,6 +34,45 @@ use super::{
     shared_worker_target::SharedWorkerTargetState,
 };
 
+enum RendererOwner {
+    Standalone(RendererBrowserContextRuntimeOwner),
+    #[cfg(feature = "molio")]
+    Desktop(Box<moli_core::runtime::Browser>),
+}
+
+impl RendererOwner {
+    fn access(&self) -> RendererBrowserContextRuntimeOwnerAccess {
+        match self {
+            Self::Standalone(owner) => owner.owner_access(),
+            #[cfg(feature = "molio")]
+            Self::Desktop(browser) => browser.viewport_context(),
+        }
+    }
+
+    fn engine(
+        &self,
+        config: NavigationRuntimeConfig,
+        pending: Option<&moli_core::page::RendererPendingAuxiliaryPage>,
+    ) -> NavigationEngine {
+        match (pending, self) {
+            (Some(page), _) => {
+                NavigationEngine::new_for_pending_auxiliary_page(config, self.access(), page)
+            }
+            #[cfg(feature = "molio")]
+            (None, Self::Desktop(browser)) => {
+                NavigationEngine::for_viewport_browser(config, browser)
+            }
+            (None, Self::Standalone(_)) => {
+                NavigationEngine::new_with_runtime_config_and_browser_context_access(
+                    config,
+                    self.access(),
+                )
+            }
+        }
+        .expect("live BrowserContext owner must accept a page engine")
+    }
+}
+
 pub struct BrowserContext {
     pub id: String,
     pub(crate) closing: bool,
@@ -86,7 +125,7 @@ pub struct BrowserContext {
     renderer_output_transport_sender: Option<moli_core::RendererOutputTransportSender>,
     // Release pages and NavigationEngines before joining the network owner,
     // then close storage before deleting its temporary disk backing.
-    pub(crate) renderer_runtime_owner: Option<RendererBrowserContextRuntimeOwner>,
+    renderer_runtime_owner: Option<RendererOwner>,
     storage_partition: BrowserContextStoragePartition,
 }
 
@@ -492,6 +531,37 @@ impl BrowserContext {
                 partition.owner.renderer_service_worker_storage(),
                 debugger_enabled,
             );
+        Self::with_renderer_context(
+            id,
+            partition,
+            identity,
+            http_cache,
+            RendererOwner::Standalone(renderer_runtime_owner),
+        )
+    }
+
+    #[cfg(feature = "molio")]
+    pub(crate) fn for_desktop(
+        id: String,
+        partition: BrowserContextStoragePartitionHandles,
+        browser: &moli_core::runtime::Browser,
+    ) -> Self {
+        Self::with_renderer_context(
+            id,
+            partition,
+            BrowserContextStoragePartitionIdentity::profile_backed_default(),
+            browser.config().fetch().http_cache_store().cloned(),
+            RendererOwner::Desktop(Box::new(browser.clone())),
+        )
+    }
+
+    fn with_renderer_context(
+        id: String,
+        partition: BrowserContextStoragePartitionHandles,
+        identity: BrowserContextStoragePartitionIdentity,
+        http_cache: Option<moli_fetch::HttpCacheStore>,
+        renderer_runtime_owner: RendererOwner,
+    ) -> Self {
         let storage_partition = BrowserContextStoragePartition::new(identity, partition);
 
         Self {
@@ -542,21 +612,9 @@ impl BrowserContext {
         config: NavigationRuntimeConfig,
         pending: Option<&moli_core::page::RendererPendingAuxiliaryPage>,
     ) -> NavigationEngine {
-        let engine = match pending {
-            Some(page) => NavigationEngine::new_for_pending_auxiliary_page(
-                config,
-                self.renderer_runtime_owner_access(),
-                page,
-            ),
-            None => NavigationEngine::new_with_runtime_config_and_browser_context_access(
-                config,
-                self.renderer_runtime_owner_access(),
-            ),
-        }
-        .expect("live BrowserContext owner must accept a page engine");
+        let engine = self.renderer_owner().engine(config, pending);
         if let Some(sender) = self.renderer_output_transport_sender.clone() {
-            self.renderer_runtime()
-                .delegate_auxiliary_document_responses_to_browser();
+            self.configure_auxiliary_navigation();
             engine.set_renderer_output_transport_sender(sender);
         }
         engine
@@ -577,28 +635,19 @@ impl BrowserContext {
         self.page_navigation_runtime_config = Some(config.clone());
         self.renderer_output_transport_sender = renderer_output_transport_sender;
         if self.renderer_output_transport_sender.is_some() {
-            self.renderer_runtime()
-                .delegate_auxiliary_document_responses_to_browser();
+            self.configure_auxiliary_navigation();
         }
 
-        let renderer_runtime = self.renderer_runtime_owner_access();
+        let owner = self
+            .renderer_runtime_owner
+            .as_ref()
+            .expect("active renderer owner");
         let sender = self.renderer_output_transport_sender.clone();
         for host in self.page_targets.iter_mut() {
             if host.navigation_engine().is_some() {
                 continue;
             }
-            let engine = match host.runtime_slot.pending_auxiliary_page() {
-                Some(page) => NavigationEngine::new_for_pending_auxiliary_page(
-                    config.clone(),
-                    renderer_runtime.clone(),
-                    page,
-                ),
-                None => NavigationEngine::new_with_runtime_config_and_browser_context_access(
-                    config.clone(),
-                    renderer_runtime.clone(),
-                ),
-            }
-            .expect("live BrowserContext owner must accept a page engine");
+            let engine = owner.engine(config.clone(), host.runtime_slot.pending_auxiliary_page());
             if let Some(sender) = sender.clone() {
                 engine.set_renderer_output_transport_sender(sender);
             }
@@ -610,8 +659,7 @@ impl BrowserContext {
         &mut self,
         sender: moli_core::RendererOutputTransportSender,
     ) {
-        self.renderer_runtime()
-            .delegate_auxiliary_document_responses_to_browser();
+        self.configure_auxiliary_navigation();
         self.renderer_output_transport_sender = Some(sender.clone());
         for host in self.page_targets.iter() {
             if let Some(engine) = host.navigation_engine() {
@@ -758,11 +806,28 @@ impl BrowserContext {
         Ok(())
     }
 
-    pub(crate) fn renderer_runtime(&self) -> RendererBrowserContextRuntime {
+    fn configure_auxiliary_navigation(&self) {
+        // An embedded browser retains its own auxiliary navigation delegate.
+        #[cfg(feature = "molio")]
+        if matches!(self.renderer_owner(), RendererOwner::Desktop(_)) {
+            return;
+        }
+        self.renderer_runtime()
+            .delegate_auxiliary_document_responses_to_browser();
+    }
+
+    fn renderer_owner(&self) -> &RendererOwner {
         self.renderer_runtime_owner
             .as_ref()
             .expect("BrowserContext renderer owner was already taken for teardown")
-            .handle()
+    }
+
+    pub(crate) fn renderer_runtime(&self) -> RendererBrowserContextRuntime {
+        match self.renderer_owner() {
+            RendererOwner::Standalone(owner) => owner.handle(),
+            #[cfg(feature = "molio")]
+            RendererOwner::Desktop(browser) => browser.viewport_context().runtime(),
+        }
     }
 
     pub(crate) fn set_default_emulated_device_metrics(&mut self, metrics: EmulatedDeviceMetrics) {
@@ -772,16 +837,17 @@ impl BrowserContext {
     }
 
     pub(crate) fn renderer_runtime_owner_access(&self) -> RendererBrowserContextRuntimeOwnerAccess {
-        self.renderer_runtime_owner
-            .as_ref()
-            .expect("BrowserContext renderer owner was already taken for teardown")
-            .owner_access()
+        self.renderer_owner().access()
     }
 
     pub(crate) fn take_renderer_runtime_owner_for_teardown(
         &mut self,
     ) -> Option<RendererBrowserContextRuntimeOwner> {
-        self.renderer_runtime_owner.take()
+        match self.renderer_runtime_owner.take()? {
+            RendererOwner::Standalone(owner) => Some(owner),
+            #[cfg(feature = "molio")]
+            RendererOwner::Desktop(_) => None,
+        }
     }
 
     pub(crate) fn storage_partition_handles(&self) -> BrowserContextStoragePartitionHandles {

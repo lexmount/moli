@@ -89,10 +89,28 @@ pub struct RendererViewportNavigation {
 }
 
 /// Latest navigation metadata for the Page's committed Document.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct RendererPageNavigationState {
     pub document: RendererDocumentLifecycleIdentity,
     pub navigation: RendererViewportNavigation,
+    // Keep ownership of the renderer endpoints opaque to viewport clients.
+    pub(super) binding: super::owner_local::ViewportDocumentBinding,
+}
+
+impl PartialEq for RendererPageNavigationState {
+    fn eq(&self, other: &Self) -> bool {
+        self.document == other.document && self.navigation == other.navigation
+    }
+}
+impl Eq for RendererPageNavigationState {}
+
+impl std::fmt::Debug for RendererPageNavigationState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererPageNavigationState")
+            .field("document", &self.document)
+            .field("navigation", &self.navigation)
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct RendererViewportSubscription {
@@ -265,6 +283,10 @@ impl PageVm {
         );
         if state.pointer != position {
             state.pointer = position;
+            if self.devtools.overlay.inspecting() && position.is_none() {
+                self.clear_inspection_highlight();
+                return;
+            }
             if position.is_some() {
                 self.wake_viewport_frames();
             } else {
@@ -653,11 +675,15 @@ impl PageVm {
         let viewport = layout_viewport_for_surface(surface);
         let paint_session = state.paint_session.clone();
         let document = self.document_lifecycle.identity();
-        let before = self.vm().visual_state_token(document, viewport, [255; 4]);
+        let before = self
+            .vm()
+            .visual_state_token(document, viewport, [255; 4])
+            .with_overlay_generation(self.devtools.overlay.generation());
         let pixels_current = state.painted.as_ref() == Some(&before);
-        let pointer_to_sample = state
-            .pointer
-            .filter(|_| !pixels_current || state.pointer != state.sampled_pointer);
+        let pointer_to_sample = state.pointer.filter(|_| {
+            !self.devtools.overlay.inspecting()
+                && (!pixels_current || state.pointer != state.sampled_pointer)
+        });
         let hover_changed = if let Some(position) = pointer_to_sample {
             let (kind, hover_changed) = self
                 .vm()
@@ -707,7 +733,13 @@ impl PageVm {
             self.wake_viewport_frames();
             return;
         }
-        let after = self.vm().visual_state_token(document, viewport, [255; 4]);
+        // Composite the inspector on the displayed frame only. Keep the retained
+        // page paint and normal screenshot output free of debugging UI.
+        let snapshot = snapshot.map(|snapshot| self.paint_overlay_highlight(snapshot));
+        let after = self
+            .vm()
+            .visual_state_token(document, viewport, [255; 4])
+            .with_overlay_generation(self.devtools.overlay.generation());
         let editor = self.read_viewport_editor();
         let state = self
             .viewport_frames

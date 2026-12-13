@@ -422,6 +422,14 @@ impl PageTargetHost {
         &self.window_identity
     }
 
+    #[cfg(feature = "molio")]
+    pub(crate) fn bind_viewport_window(
+        &mut self,
+        identity: moli_core::page::RendererPageWindowIdentity,
+    ) {
+        self.window_identity = identity;
+    }
+
     pub(crate) fn target_id(&self) -> &str {
         &self.target_id
     }

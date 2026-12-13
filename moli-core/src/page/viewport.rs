@@ -22,6 +22,26 @@ pub struct ViewportFrames {
 }
 
 impl Page {
+    /// Follow a browser-initiated commit only while this exact VM is live.
+    pub fn adopt_viewport_document(
+        &mut self,
+        update: &RendererPageNavigationState,
+    ) -> Option<super::RendererPageCreationArtifacts> {
+        let (state, lifecycle) = self.handle.adopt_viewport_document(update)?;
+        self.idle_override = state.idle_override();
+        self.requested_document_activity
+            .set(state.document_activity);
+        self.page_state.replace(state);
+        self.page_creation_artifacts = None;
+        Some(lifecycle)
+    }
+
+    /// A native view uses the stable Page command lane, independently of
+    /// DevTools session attachment and without owning the renderer lifetime.
+    pub fn viewport_controller(&self) -> Self {
+        Self::from_attached_handle(self.handle.viewport_handle(), self.page_state.snapshot())
+    }
+
     /// Dispatches pointer input for the displayed viewport when its geometry is available.
     pub async fn dispatch_viewport_pointer(
         &mut self,

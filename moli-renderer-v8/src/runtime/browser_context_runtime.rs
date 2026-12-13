@@ -604,7 +604,7 @@ impl RendererBrowserContextRuntime {
             .store(true, Ordering::Relaxed);
     }
 
-    pub(in crate::runtime) fn uses_interactive_viewport_navigation(&self) -> bool {
+    pub fn uses_interactive_viewport_navigation(&self) -> bool {
         self.inner
             .interactive_viewport_navigation
             .load(Ordering::Relaxed)

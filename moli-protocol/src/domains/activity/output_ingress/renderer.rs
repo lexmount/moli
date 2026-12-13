@@ -16,6 +16,18 @@ pub(super) fn admit_browser_owner_action(
     cursor: RendererOutputCursor,
 ) -> Option<RendererOwnerAction> {
     use crate::domains::{input, page};
+    #[cfg(feature = "molio")]
+    if let Some(desktop) = &conn.desktop
+        && matches!(
+            action,
+            RendererOwnerAction::Download(_)
+                | RendererOwnerAction::Popup(_)
+                | RendererOwnerAction::CloseAuxiliaryWindow(_)
+        )
+    {
+        let _ = desktop.send(crate::conn::DesktopEvent::Action(Box::new(action)));
+        return None;
+    }
     match action {
         RendererOwnerAction::Download(activation) => {
             input::admit_renderer_download(conn, owner, activation, context.protocol_events_mut());

@@ -54,6 +54,14 @@ struct CdpOwnerRuntimeConfig {
 }
 
 impl SharedCdpOwnerRegistry {
+    /// An embedded browser runs the actor on its existing LocalSet. All
+    /// discovery requests and browser sockets must reach that exact actor.
+    #[cfg(feature = "molio")]
+    pub(super) fn install_desktop_owner(&self, owner_id: u64, endpoint: CdpFrontendEndpoint) {
+        let previous = self.inner.shared_owner.lock().replace((owner_id, endpoint));
+        assert!(previous.is_none());
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         directory: SharedCdpAgentHostDirectory,

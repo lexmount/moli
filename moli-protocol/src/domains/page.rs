@@ -75,6 +75,7 @@ pub(crate) use preload::{
 };
 mod lifecycle;
 mod main_document_commit;
+pub(crate) use main_document_commit::main_document_commit_background_events;
 pub(crate) mod native;
 mod navigation;
 pub(crate) use navigation::{
@@ -133,7 +134,7 @@ pub(crate) use lifecycle::{
 };
 pub(in crate::domains) use main_document_commit::{
     MainDocumentCommitPreparedOutput, append_renderer_main_document_commit_to_output_sink,
-    main_document_commit_background_events, project_main_document_commit,
+    project_main_document_commit,
 };
 #[cfg(test)]
 use moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation;

@@ -189,10 +189,16 @@ async fn ensure_default_target_is_published(state: &AppState) -> Result<(), Stri
         .map_err(|error| error.to_string())
 }
 
-fn target_endpoint_urls(state: &AppState, target_id: &str) -> (String, String) {
+pub(super) const DEFAULT_FRONTEND: &str = "/devtools/inspector.html";
+
+pub(super) fn target_endpoint_urls(state: &AppState, target_id: &str) -> (String, String) {
     let addr = state.addr;
+    #[cfg(feature = "molio")]
+    let frontend = state.devtools_frontend;
+    #[cfg(not(feature = "molio"))]
+    let frontend = DEFAULT_FRONTEND;
     (
-        format!("/devtools/inspector.html?ws={addr}/devtools/page/{target_id}"),
+        format!("{frontend}?ws={addr}/devtools/page/{target_id}"),
         format!("ws://{addr}/devtools/page/{target_id}"),
     )
 }

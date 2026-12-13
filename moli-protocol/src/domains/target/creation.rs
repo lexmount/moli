@@ -7,6 +7,21 @@ use crate::conn::{
 
 use super::*;
 
+#[cfg(feature = "molio")]
+mod desktop;
+#[cfg(feature = "molio")]
+pub(crate) use desktop::create_viewport_target;
+
+enum TargetWindow {
+    Current,
+    New,
+    #[cfg(feature = "molio")]
+    Popup(
+        moli_core::page::RendererPageWindowIdentity,
+        Box<moli_core::page::RendererPopupActivationParts>,
+    ),
+}
+
 pub(super) struct DevToolsCreateTargetExecution {
     pub(super) result: DevToolsCreateTargetResult,
     pub(super) commit: TargetCreationCommit,
@@ -49,6 +64,13 @@ pub(super) fn emit_target_creation_protocol_events(
     events: TargetCreationCommit,
     out: &mut impl events::CdpTargetAutomationEventSink,
 ) -> Result<(), DevToolsError> {
+    #[cfg(feature = "molio")]
+    if let Some(desktop) = &conn.desktop {
+        let _ = desktop.send(crate::conn::DesktopEvent::Created {
+            target_id: events.page_target_id.clone(),
+            activate: events.activation.is_some(),
+        });
+    }
     let bc = conn
         .browser_contexts()
         .find(|browser_context| {
@@ -164,12 +186,16 @@ pub(super) fn start_create_target_command(
     } else {
         CreateTargetResultHost::Page
     };
-    let new_window = params.new_window.unwrap_or(false);
+    let destination = if params.new_window.unwrap_or(false) {
+        TargetWindow::New
+    } else {
+        TargetWindow::Current
+    };
     let command = match build_cdp_create_target_command(cmd, params) {
         Ok(command) => command,
         Err(message) => return super::target_command_error(-32602, message),
     };
-    start_devtools_create_target_command_with_result_host(conn, command, result_host, new_window)
+    start_devtools_create_target_command_with_result_host(conn, command, result_host, destination)
 }
 
 pub(super) fn build_cdp_create_target_command(
@@ -205,7 +231,7 @@ pub(super) fn start_devtools_create_target_command(
         conn,
         command,
         CreateTargetResultHost::Page,
-        false,
+        TargetWindow::Current,
     )
 }
 
@@ -213,10 +239,10 @@ fn start_devtools_create_target_command_with_result_host(
     conn: &mut CdpConnection,
     command: DevToolsCreateTargetCommand,
     result_host: CreateTargetResultHost,
-    new_window: bool,
+    destination: TargetWindow,
 ) -> TargetCommandTaskStep {
     let mut plan = CommandOutputPlan::default();
-    let execution = execute_devtools_create_target_command_in_window(conn, command, new_window);
+    let execution = execute_devtools_create_target_command_in_window(conn, command, destination);
     let (created_target_id, creation_commit) = match execution {
         Ok(execution) => {
             let target_id = execution.result.target_id.clone();
@@ -291,13 +317,13 @@ pub(super) fn execute_devtools_create_target_command(
     conn: &mut CdpConnection,
     command: DevToolsCreateTargetCommand,
 ) -> Result<DevToolsCreateTargetExecution, DevToolsError> {
-    execute_devtools_create_target_command_in_window(conn, command, false)
+    execute_devtools_create_target_command_in_window(conn, command, TargetWindow::Current)
 }
 
 fn execute_devtools_create_target_command_in_window(
     conn: &mut CdpConnection,
     command: DevToolsCreateTargetCommand,
-    new_window: bool,
+    destination: TargetWindow,
 ) -> Result<DevToolsCreateTargetExecution, DevToolsError> {
     let restore_browser_context_id = previously_active_browser_context_id(conn);
     if let Err(error) = activate_browser_context_for_create_target(conn, &command) {
@@ -364,6 +390,7 @@ fn execute_devtools_create_target_command_in_window(
     let initial_empty_document_url = create_target_initial_empty_document_url(&command.url);
     {
         let bc = conn.browser_context.as_mut().unwrap();
+        let new_window = matches!(destination, TargetWindow::New);
         let window_id = if new_window {
             bc.page_targets.allocate_window_id()
         } else {
@@ -385,14 +412,33 @@ fn execute_devtools_create_target_command_in_window(
                 }),
             );
         } else {
-            bc.stage_background_target_in_window(
-                target_id.clone(),
-                auto_attached_background_session_id.clone(),
-                command.url.clone(),
-                Some(initial_empty_document_url.clone()),
-                None,
-                window_id,
-            );
+            match destination {
+                #[cfg(feature = "molio")]
+                TargetWindow::Popup(window, popup) => {
+                    bc.stage_popup_background_target(
+                        target_id.clone(),
+                        auto_attached_background_session_id,
+                        command.url.clone(),
+                        Some(initial_empty_document_url.clone()),
+                        None,
+                        popup.session_storage_store,
+                        popup.initial_empty_document_storage_key,
+                        popup.pending_auxiliary_page,
+                        window_id,
+                        window,
+                    );
+                }
+                TargetWindow::Current | TargetWindow::New => {
+                    bc.stage_background_target_in_window(
+                        target_id.clone(),
+                        auto_attached_background_session_id,
+                        command.url.clone(),
+                        Some(initial_empty_document_url.clone()),
+                        None,
+                        window_id,
+                    );
+                }
+            }
             if !creating_background_target {
                 bc.set_active_target_id(target_id.clone());
             }

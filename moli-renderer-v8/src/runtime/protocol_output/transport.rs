@@ -352,6 +352,8 @@ pub struct RendererOutputTransportSender {
     tx: mpsc::UnboundedSender<RendererOutputTransportEnvelope>,
     shared: Arc<RendererOutputTransportShared>,
     desktop_downloads: bool,
+    #[cfg(feature = "molio")]
+    pub(crate) closed_popup_action: Option<Arc<dyn Fn(super::RendererOwnerAction) + Send + Sync>>,
 }
 
 impl fmt::Debug for RendererOutputTransportSender {
@@ -364,6 +366,17 @@ impl fmt::Debug for RendererOutputTransportSender {
 }
 
 impl RendererOutputTransportSender {
+    /// A popup closed by its opener in the creating task has no target to
+    /// receive CDP events. Its child windows must still reach the desktop.
+    #[cfg(feature = "molio")]
+    pub fn with_closed_popup_handler(
+        mut self,
+        action: impl Fn(super::RendererOwnerAction) + Send + Sync + 'static,
+    ) -> Self {
+        self.closed_popup_action = Some(Arc::new(action));
+        self
+    }
+
     pub fn with_desktop_downloads(mut self) -> Self {
         self.desktop_downloads = true;
         self
@@ -538,6 +551,8 @@ fn renderer_output_transport_channel_with_limits(
             tx,
             shared: shared.clone(),
             desktop_downloads: false,
+            #[cfg(feature = "molio")]
+            closed_popup_action: None,
         },
         RendererOutputTransportReceiver {
             rx,

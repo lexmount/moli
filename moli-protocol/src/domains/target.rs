@@ -22,6 +22,8 @@ mod browser_context;
 mod browser_context_disposal;
 mod closing;
 mod creation;
+#[cfg(feature = "molio")]
+pub(crate) use creation::create_viewport_target;
 mod events;
 pub(crate) use events::target_created_automation_event;
 mod info;

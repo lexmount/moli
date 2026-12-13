@@ -712,6 +712,19 @@ impl NavigationEngine {
         )
     }
 
+    #[cfg(feature = "molio")]
+    pub fn for_viewport_browser(
+        config: NavigationRuntimeConfig,
+        browser: &super::Browser,
+    ) -> Result<Self> {
+        Self::new_with_runtime_config_and_browser_context_access_inner(
+            config,
+            browser.viewport_context(),
+            None,
+            Some(browser.js_runtime.clone()),
+        )
+    }
+
     pub fn new_for_pending_auxiliary_page(
         config: NavigationRuntimeConfig,
         browser_context_access: RendererBrowserContextRuntimeOwnerAccess,
@@ -848,6 +861,22 @@ impl NavigationEngine {
 
     pub fn new_with_page_vm_document_isolate_for_diagnostics() -> Self {
         Self::new()
+    }
+
+    #[inline]
+    fn top_level_navigation_dispatch(
+        &self,
+    ) -> moli_renderer_v8::RendererTopLevelNavigationDispatch {
+        // Desktop owns an interactive navigation queue. Keep clicks, history,
+        // pending downloads and cancellation on that queue when attaching CDP.
+        #[cfg(feature = "molio")]
+        if self
+            .browser_context_runtime()
+            .uses_interactive_viewport_navigation()
+        {
+            return moli_renderer_v8::RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter;
+        }
+        moli_renderer_v8::RendererTopLevelNavigationDispatch::DelegateToBrowser
     }
 
     pub fn browser_context_runtime(&self) -> RendererBrowserContextRuntime {
@@ -1729,7 +1758,7 @@ impl NavigationEngine {
             web_storage,
             response_body,
             top_level_storage_key,
-            moli_renderer_v8::RendererTopLevelNavigationDispatch::DelegateToBrowser,
+            self.top_level_navigation_dispatch(),
             moli_renderer_v8::RendererDocumentOptions {
                 window_identity,
                 indexed_db_manager,
@@ -1899,7 +1928,7 @@ impl NavigationEngine {
                 false,
                 stage,
                 reply_boundary,
-                moli_renderer_v8::RendererTopLevelNavigationDispatch::DelegateToBrowser,
+                self.top_level_navigation_dispatch(),
                 moli_renderer_v8::RendererNavigationReplyPolicy::ReturnWithPendingNavigation,
                 reserved_service_worker_client,
                 None,

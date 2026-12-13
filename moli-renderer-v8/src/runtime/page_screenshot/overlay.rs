@@ -230,6 +230,14 @@ impl PageVm {
         Ok(true)
     }
 
+    #[cfg(feature = "molio")]
+    pub(in crate::runtime) fn clear_inspection_highlight(&mut self) {
+        if let Picker::Search(current) = &self.devtools.overlay.picker {
+            let session = current.session.clone();
+            self.clear_overlay_highlight(&session);
+        }
+    }
+
     fn clear_overlay_highlight(&mut self, session: &DevToolsSessionKey) {
         if self
             .devtools
@@ -245,6 +253,8 @@ impl PageVm {
 
     fn overlay_changed(&mut self) {
         self.devtools.overlay.generation = self.devtools.overlay.generation.wrapping_add(1);
+        #[cfg(feature = "molio")]
+        self.wake_viewport_frames();
     }
 
     pub(in crate::runtime) fn set_overlay_highlight(
@@ -276,7 +286,10 @@ impl PageVm {
         Ok(())
     }
 
-    pub(super) fn paint_overlay_highlight(&mut self, mut snapshot: PaintSnapshot) -> PaintSnapshot {
+    pub(in crate::runtime) fn paint_overlay_highlight(
+        &mut self,
+        mut snapshot: PaintSnapshot,
+    ) -> PaintSnapshot {
         let Some((owner, highlight)) = self.devtools.overlay.highlight.as_ref() else {
             return snapshot;
         };
