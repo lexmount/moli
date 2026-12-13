@@ -83,7 +83,11 @@ fn is_description_item(dom: &DomHost, node: DomHandle) -> bool {
     dom.is_html_element_named(node, "dt") || dom.is_html_element_named(node, "dd")
 }
 
-fn ignorable_list_spacing(runtime: &PageScriptHost, list: DomHandle, node: DomHandle) -> bool {
+pub(super) fn ignorable_list_spacing(
+    runtime: &PageScriptHost,
+    list: DomHandle,
+    node: DomHandle,
+) -> bool {
     runtime.dom_host().node(node).is_some_and(|node| {
         node.node_type() == NodeType::Comment
             || node
