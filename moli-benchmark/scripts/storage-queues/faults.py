@@ -1,4 +1,4 @@
-"""Inject corrupt headers, permissions and SQLite conflicts into disposable fixtures."""
+"""Inject corrupt headers and index pages, permissions and SQLite conflicts into disposable fixtures."""
 
 import json
 import os
@@ -69,6 +69,68 @@ def names(path):
         db.close()
 
 
+def damage_version_index(path):
+    db = sqlite3.connect(path)
+    try:
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        page = db.execute(
+            """SELECT rootpage FROM sqlite_schema s
+               WHERE tbl_name='versions' AND type='index'
+               AND (SELECT group_concat(name) FROM pragma_index_info(s.name))='version_id'"""
+        ).fetchone()[0]
+        assert page > 1
+    finally:
+        db.close()
+    with path.open("r+b") as f:
+        f.seek((page - 1) * page_size)
+        f.write(b"\xff")
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("PRAGMA application_id").fetchone()[0] != 0
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        try:
+            db.execute("SELECT coalesce(max(version_id), 0) FROM versions").fetchone()
+        except sqlite3.DatabaseError as error:
+            assert error.sqlite_errorcode & 255 == sqlite3.SQLITE_CORRUPT
+        else:
+            raise AssertionError("allocator query did not encounter the damaged index")
+    finally:
+        db.close()
+
+
+def check_idb_schema(binary, root, url, seed, target):
+    profile = shutil.copytree(seed, root / "schema")
+    file = profile / target
+    db = sqlite3.connect(file)
+    try:
+        db.execute("PRAGMA ignore_check_constraints=ON")
+        assert db.execute("UPDATE object_stores SET name=X'00'").rowcount == 1
+        db.commit()
+    finally:
+        db.close()
+    with Browser(binary, profile, root) as b:
+        b.navigate(url + "/")
+        result = b.evaluate("""(async () => {
+            const names = async () => (await indexedDB.databases()).map(x=>x.name).sort();
+            const check = name => new Promise(resolve => {
+                const req = indexedDB.open(name);
+                req.onerror = e => { e.preventDefault(); resolve('failed'); };
+                req.onupgradeneeded = () => req.result.createObjectStore('replacement');
+                req.onsuccess = () => {
+                    const db = req.result;
+                    resolve(Array.from(db.objectStoreNames));
+                    db.close();
+                };
+            });
+            return [await names(), await check('db'), await names(),
+                    await check('sibling'), await check('db'), await names()];
+        })()""")
+    both = ["db", "sibling"]
+    assert result == [both, "failed", ["sibling"], ["os"], ["replacement"], both], result
+    assert visit(binary, url, profile)["db"]
+    print(json.dumps({"damaged": "idb-schema", "opens": result}), flush=True)
+
+
 def run(binary, root, url, second):
     seed = root / "seed"
     good = visit(binary, url, seed, True)
@@ -90,10 +152,14 @@ def run(binary, root, url, second):
         for key, name in paths.items()
     }
     assert visit(binary, second, seed, True) == good
-    for key, target in targets.items():
-        profile = shutil.copytree(seed, root / key)
-        file = profile / target
-        file.write_bytes(b"not a database")
+    for fault in [*targets, "sw-index"]:
+        key = "sw" if fault == "sw-index" else fault
+        profile = shutil.copytree(seed, root / fault)
+        file = profile / targets[key]
+        if fault == "sw-index":
+            damage_version_index(file)
+        else:
+            file.write_bytes(b"not a database")
         actual = visit(binary, url, profile)
         missing = {k for k in good if not actual[k]}
         expected = {key, "cache"} if key == "bucket" else {key}
@@ -108,9 +174,22 @@ def run(binary, root, url, second):
         assert visit(binary, url, profile) == good
         assert visit(binary, url, seed) == good
         print(
-            json.dumps({"damaged": key, "missing": sorted(missing), "rewrite": "ok"}),
+            json.dumps({"damaged": fault, "missing": sorted(missing), "rewrite": "ok"}),
             flush=True,
         )
+
+    check_idb_schema(binary, root, url, seed, targets["db"])
+    for condition in ("missing", "truncated"):
+        profile = shutil.copytree(seed, root / condition)
+        live = next(p for p in (profile / targets["db"]).parents if p.name == "live")
+        marker = live.parent / "format.json"
+        if condition == "missing":
+            marker.unlink()
+        else:
+            marker.write_bytes(b'{"backend":"indexeddb","layout":')
+        assert visit(binary, url, profile) == good
+        assert visit(binary, second, profile) == good
+        print(json.dumps({"format": condition, "healthy_origins": 2}), flush=True)
 
     # Check that a temporary error is not treated as corruption. Keep the
     # page alive while restoring access to the original file.
