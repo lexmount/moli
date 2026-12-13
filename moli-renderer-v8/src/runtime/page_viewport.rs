@@ -46,6 +46,13 @@ pub struct RendererViewportEditor {
     pub mark_rects: Vec<(usize, [f32; 4])>,
 }
 
+/// Editor snapshot and the latest frame published on its subscription at the time of the read.
+pub struct RendererViewportState {
+    pub document: RendererDocumentLifecycleIdentity,
+    pub sequence: u64,
+    pub editor: Option<RendererViewportEditor>,
+}
+
 pub struct RendererViewportEdit {
     pub document: RendererDocumentLifecycleIdentity,
     pub target: u32,
@@ -487,13 +494,18 @@ impl PageVm {
     pub(super) fn read_viewport_selection(
         &mut self,
         document: RendererDocumentLifecycleIdentity,
+        copy: bool,
     ) -> anyhow::Result<Option<String>> {
         if document != self.document_lifecycle.identity()
             || !self.document_settings.document_activity.focused
         {
             return Ok(None);
         }
-        self.vm_mut().viewport_selected_text()
+        if copy {
+            self.vm_mut().copy_viewport_selection()
+        } else {
+            self.vm_mut().viewport_selected_text()
+        }
     }
 
     pub(super) fn drop_viewport_files(
@@ -532,7 +544,7 @@ impl PageVm {
         Ok(outcome.handled)
     }
 
-    pub(super) fn read_viewport_editor(&mut self) -> Option<RendererViewportEditor> {
+    fn read_viewport_editor(&mut self) -> Option<RendererViewportEditor> {
         if !self.document_settings.document_activity.focused {
             return None;
         }
@@ -540,15 +552,26 @@ impl PageVm {
         self.vm.as_mut()?.viewport_editor_snapshot(editing)
     }
 
+    fn last_viewport_frame_sequence(&self) -> u64 {
+        self.viewport_frames
+            .active
+            .as_ref()
+            .map_or(0, |state| state.sequence)
+    }
+
+    pub(super) fn read_viewport_state(&mut self) -> RendererViewportState {
+        RendererViewportState {
+            document: self.document_lifecycle.identity(),
+            sequence: self.last_viewport_frame_sequence(),
+            editor: self.read_viewport_editor(),
+        }
+    }
+
     pub(super) fn apply_viewport_edit(
         &mut self,
         edit: RendererViewportEdit,
     ) -> anyhow::Result<RendererViewportEditReply> {
-        let last_frame_sequence = self
-            .viewport_frames
-            .active
-            .as_ref()
-            .map_or(0, |state| state.sequence);
+        let last_frame_sequence = self.last_viewport_frame_sequence();
         if edit.document != self.document_lifecycle.identity()
             || !self.document_settings.document_activity.focused
         {

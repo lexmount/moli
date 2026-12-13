@@ -97,6 +97,20 @@ impl Page {
         }
     }
 
+    /// Dispatch the user's copy command and return the text to write to the system clipboard.
+    pub async fn copy_viewport_selection(
+        &mut self,
+        document: crate::RendererDocumentLifecycleIdentity,
+    ) -> Result<Option<String>> {
+        match self
+            .dispatch_page_command_async(RendererPageCommand::CopyViewportSelection(document))
+            .await?
+        {
+            RendererPageReply::OptionalString(text) => Ok(text),
+            _ => anyhow::bail!("unexpected viewport copy reply"),
+        }
+    }
+
     pub async fn drop_viewport_files(
         &mut self,
         document: crate::RendererDocumentLifecycleIdentity,
@@ -117,11 +131,16 @@ impl Page {
     }
 
     pub async fn viewport_editor(&mut self) -> Result<Option<crate::RendererViewportEditor>> {
+        Ok(self.viewport_editor_state().await?.editor)
+    }
+
+    /// The editor state supersedes queued frames through the returned sequence.
+    pub async fn viewport_editor_state(&mut self) -> Result<super::ViewportState> {
         match self
             .dispatch_page_command_async(RendererPageCommand::ReadViewportEditor)
             .await?
         {
-            RendererPageReply::ViewportEditor(editor) => Ok(editor),
+            RendererPageReply::ViewportEditor(state) => Ok(state),
             _ => anyhow::bail!("unexpected viewport editor reply"),
         }
     }

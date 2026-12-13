@@ -8,7 +8,7 @@ use moli_paint::{
 };
 use moli_renderer_v8::{
     RendererDocumentLifecycleIdentity, RendererRasterStream, RendererViewportCursor,
-    RendererViewportEditor, RendererViewportFrame,
+    RendererViewportFrame,
 };
 use parking_lot::Mutex;
 use tokio::{sync::watch, task::JoinHandle};
@@ -307,12 +307,7 @@ impl ViewportOutput {
     }
 }
 
-/// Editor state associated with the subscribed viewport's painted document.
-pub struct ViewportState {
-    pub document: RendererDocumentLifecycleIdentity,
-    pub sequence: u64,
-    pub editor: Option<RendererViewportEditor>,
-}
+pub use moli_renderer_v8::RendererViewportState as ViewportState;
 
 pub enum ViewportUpdate {
     StateChanged,

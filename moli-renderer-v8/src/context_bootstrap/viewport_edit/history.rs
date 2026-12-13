@@ -16,6 +16,39 @@ pub(crate) struct ControlHistory {
 }
 
 impl ControlHistory {
+    /// Reconstruct the value before the first preedit from the validated
+    /// marked range. No intermediate candidate belongs on the undo stack.
+    pub(super) fn record_replacement(
+        host: &mut PageScriptHost,
+        editor: Editor,
+        composition: Option<&Composition>,
+    ) {
+        if editor.map.is_some() || editor.password || active_target(host) != Some(editor.target) {
+            return;
+        }
+        let target = editor.target;
+        let (before, selection) = if let Some(state) = composition {
+            let original = crate::util::utf16_units(&state.original);
+            let start = state.marked.start;
+            let before = crate::util::utf16_replace_units_range_lossy(
+                &crate::util::utf16_units(&editor.text),
+                start,
+                state.marked.len(),
+                &original,
+            );
+            (before, start..start + original.len())
+        } else {
+            (editor.text, editor.selection)
+        };
+        let after = text_control_value(host, target);
+        if before != after
+            && let Some(element) = host.dom_host().node(target).and_then(|n| n.as_element())
+        {
+            let caret = element.selection_end() as usize;
+            Self::record(host, target, before, selection, after, caret);
+        }
+    }
+
     pub(crate) fn record(
         host: &mut PageScriptHost,
         target: DomHandle,

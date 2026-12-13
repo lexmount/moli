@@ -2213,3 +2213,188 @@ async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> R
     assert_eq!(page.viewport_editor().await?.unwrap().text, "new");
     Ok(())
 }
+
+#[tokio::test]
+async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_alone() -> Result<()>
+{
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<input id=field value='native'>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let first = frame(&mut frames, |frame| frame.snapshot.is_some()).await?;
+    let document = first.document;
+    page.evaluate_runtime_expression_async(
+        r#"
+        field.focus();
+        field.select();
+        window.events = [];
+        for (const type of ['copy', 'cut']) {
+            document.addEventListener(type, e => {
+                if (e.target !== field || !(e instanceof ClipboardEvent) ||
+                    !e.isTrusted || !e.composed || !e.cancelable) return;
+                events.push(type);
+                window.saved = e.clipboardData;
+                saved.setData('text/plain', 'a\n\n"two  spaces"\n😀');
+                saved.getData = () => 'spoofed';
+                if (events.length <= 2) e.preventDefault();
+            });
+        }
+        field.onpaste = e => {
+            e.preventDefault();
+            e.clipboardData.setData('text/plain', 'overwritten');
+            events.push(e.clipboardData.getData('text/plain'));
+        };
+        field.onbeforeinput = e => events.push(e.inputType);
+    "#,
+    )
+    .await?;
+    let state = page.viewport_editor_state().await?;
+    assert_eq!(state.document, document);
+    assert!(state.sequence >= first.sequence);
+    let editor = state.editor.context("focused input")?;
+    let edit = |sequence, action| RendererViewportEdit {
+        document,
+        target: editor.target,
+        revision: editor.revision,
+        sequence,
+        previous: None,
+        action,
+    };
+    // A read-only selection query must not run a clipboard handler.
+    assert_eq!(
+        page.viewport_selected_text(document).await?.as_deref(),
+        Some("native")
+    );
+    let expected = Some("a\n\n\"two  spaces\"\n😀");
+    assert_eq!(
+        page.copy_viewport_selection(document).await?.as_deref(),
+        expected
+    );
+    let (reply, text) = tokio::sync::oneshot::channel();
+    let result = page
+        .edit_viewport(edit(1, RendererViewportEditAction::Cut { reply }))
+        .await?;
+    assert!(result.last_frame_sequence >= state.sequence);
+    assert_eq!(text.await?.as_deref(), expected);
+    assert_eq!(result.editor.unwrap().text, "native");
+    assert_eq!(
+        page.evaluate_runtime_expression_async(
+            "DataTransfer.prototype.getData.call(saved, 'text/plain')"
+        )
+        .await?["value"],
+        ""
+    );
+
+    let result = page
+        .edit_viewport(edit(
+            2,
+            RendererViewportEditAction::Paste {
+                text: "read-only".into(),
+            },
+        ))
+        .await?;
+    assert_eq!(result.editor.unwrap().text, "native");
+    // setData without preventDefault must not override the browser selection.
+    assert_eq!(
+        page.copy_viewport_selection(document).await?.as_deref(),
+        Some("native")
+    );
+    let (reply, text) = tokio::sync::oneshot::channel();
+    let result = page
+        .edit_viewport(edit(3, RendererViewportEditAction::Cut { reply }))
+        .await?;
+    assert_eq!(text.await?.as_deref(), Some("native"));
+    assert_eq!(result.editor.unwrap().text, "");
+    assert_eq!(
+        page.evaluate_runtime_expression_async("events.join(',')")
+            .await?["value"],
+        "copy,cut,read-only,copy,cut,deleteByCut"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_ime_undo_groups_preedit_and_preserves_redo_on_cancel() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action, page::Page};
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<input id=field type=search value='A😀B'>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async("field.focus(); field.setSelectionRange(1,3)")
+        .await?;
+    let mut sequence = 0;
+    let mut edit = async |page: &mut Page, action| -> Result<()> {
+        let editor = page.viewport_editor().await?.context("search field")?;
+        sequence += 1;
+        let reply = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence,
+                previous: None,
+                action,
+            })
+            .await?;
+        assert!(reply.applied);
+        Ok(())
+    };
+    let compose = |text: &str| Action::Compose {
+        range: None,
+        text: text.into(),
+        selection: None,
+    };
+    let step = async |page: &mut Page, modifiers, expected: &str| -> Result<()> {
+        page.dispatch_key_event_with_outcome_async(
+            "keydown", "z", "KeyZ", "", modifiers, false, false,
+        )
+        .await?;
+        assert_eq!(page.viewport_editor().await?.unwrap().text, expected);
+        Ok(())
+    };
+    for action in [compose("n"), compose("ni"), Action::Cancel] {
+        edit(&mut page, action).await?;
+    }
+    step(&mut page, 2, "A😀B").await?;
+    assert_eq!(page.viewport_editor().await?.unwrap().selection, 1..3);
+
+    for action in [
+        compose("n"),
+        compose("ni"),
+        Action::Commit {
+            range: None,
+            text: "你".into(),
+        },
+    ] {
+        edit(&mut page, action).await?;
+    }
+    step(&mut page, 2, "A😀B").await?;
+    assert_eq!(page.viewport_editor().await?.unwrap().selection, 1..3);
+    edit(&mut page, compose("k")).await?;
+    edit(&mut page, Action::Cancel).await?;
+    step(&mut page, 10, "A你B").await?;
+    step(&mut page, 2, "A😀B").await?;
+
+    for action in [compose("か"), compose("かな"), Action::Finish] {
+        edit(&mut page, action).await?;
+    }
+    step(&mut page, 4, "A😀B").await?;
+    step(&mut page, 12, "AかなB").await?;
+    edit(&mut page, compose("x")).await?;
+    edit(&mut page, Action::Paste { text: "!".into() }).await?;
+    step(&mut page, 2, "AかなB").await?;
+    step(&mut page, 10, "Aかな!B").await?;
+    Ok(())
+}

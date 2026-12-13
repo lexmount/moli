@@ -327,10 +327,15 @@ fn replace_text_control_selection_with_events(
     let caret =
         u32::try_from(caret_start.saturating_add(replacement_units.len())).unwrap_or(u32::MAX);
     #[cfg(feature = "molio")]
+    // ViewportEditing groups the marked range into one edit, including when
+    // paste replaces an active composition. Preedit and cancel never push.
     if changed
         && !matches!(
             input_type,
-            TextEditInputType::HistoryUndo | TextEditInputType::HistoryRedo
+            TextEditInputType::HistoryUndo
+                | TextEditInputType::HistoryRedo
+                | TextEditInputType::InsertCompositionText
+                | TextEditInputType::InsertFromPaste
         )
     {
         crate::context_bootstrap::viewport_edit::ControlHistory::record(

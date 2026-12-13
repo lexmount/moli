@@ -1,15 +1,18 @@
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    ops::Range,
+    ops::{ControlFlow, Range},
 };
 
 use moli_layout::{LayoutQuery, LayoutQueryAnswer, LayoutRect};
-use moli_webapi::events::subclasses::construct_native_composition_event;
+use moli_webapi::events::subclasses::{
+    construct_native_clipboard_event, construct_native_composition_event,
+};
 
 use super::{
-    range::new_range_for_document, range_algorithms::range_selection_string_contents, selection::*,
-    selection_value_for_window,
+    file_api::create_clipboard_data_transfer, finish_drag_data_transfer_view,
+    native_data_transfer_get_data, native_data_transfer_has_type, range::new_range_for_document,
+    range_algorithms::range_selection_string_contents, selection::*, selection_value_for_window,
 };
 use crate::{
     document_runtime::DomHandle,
@@ -145,6 +148,68 @@ fn active_target(host: &PageScriptHost) -> Option<DomHandle> {
         Some(active)
     } else {
         contenteditable_editing_host(host, active)
+    }
+}
+
+/// A cancelled event owns both the clipboard write and (for cut) the deletion.
+/// A paste exposes only the supplied read-only text. All views expire on return.
+fn dispatch_clipboard_event(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: *mut PageScriptHost,
+    target: DomHandle,
+    event_type: &str,
+    paste: Option<&str>,
+) -> ControlFlow<Option<String>> {
+    let Some(data) = create_clipboard_data_transfer(scope, paste) else {
+        return ControlFlow::Break(None);
+    };
+    let result = match construct_native_clipboard_event(scope, event_type, data) {
+        Some(event) if dispatch_public_event(scope, host, target, event).allows_default() => {
+            ControlFlow::Continue(())
+        }
+        Some(_) if paste.is_none() && native_data_transfer_has_type(scope, data, "text/plain") => {
+            ControlFlow::Break(Some(native_data_transfer_get_data(
+                scope,
+                data,
+                "text/plain",
+            )))
+        }
+        _ => ControlFlow::Break(None),
+    };
+    finish_drag_data_transfer_view(scope, data);
+    result
+}
+
+pub(crate) fn copy_viewport_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: *mut PageScriptHost,
+) -> Option<String> {
+    let runtime = unsafe { &*host };
+    let active = runtime.active_element_handle();
+    let owner = active.unwrap_or_else(|| runtime.dom_host().document_handle());
+    let realm = node_owner_document_relevant_context(scope, host, owner)?;
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let runtime = unsafe { &*host };
+    let dom = runtime.dom_host();
+    let target = active
+        .filter(|&node| is_text_control(runtime, node))
+        .or_else(|| {
+            let window = scope.get_current_context().global(scope);
+            let selection = selection_value_for_window(scope, window)?;
+            let anchor = selection_anchor_node(scope, selection)?;
+            let node = callback_value_dom_handle(scope, anchor.into())?;
+            if dom.node(node)?.as_element().is_some() {
+                Some(node)
+            } else {
+                dom.parent_node(node)
+            }
+        })
+        .or(active)
+        .or_else(|| dom.document_body_handle())
+        .unwrap_or(owner);
+    match dispatch_clipboard_event(scope, host, target, "copy", None) {
+        ControlFlow::Break(text) => text,
+        ControlFlow::Continue(()) => selected_viewport_text(scope, host),
     }
 }
 
@@ -310,11 +375,64 @@ impl ViewportEditing {
         if !based_on_current {
             return false;
         }
+        let applied = self.apply_action(scope, host_ptr, editor, revision, edit.action);
+        if applied {
+            self.last_edit = read_editor(scope, unsafe { &*host_ptr }, target).map(|after| {
+                (
+                    edit.sequence,
+                    edit.target,
+                    after.revision(unsafe { &*host_ptr }),
+                )
+            });
+        }
+        applied
+    }
+
+    fn apply_action(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        editor: Editor,
+        revision: u64,
+        action: RendererViewportEditAction,
+    ) -> bool {
+        let target = editor.target;
         let existing = self
             .composition
             .take()
             .filter(|state| state.target == target && state.revision == revision);
-        let applied = match edit.action {
+        let clipboard = match &action {
+            RendererViewportEditAction::Cut { reply } => {
+                if existing.is_some() || reply.is_closed() {
+                    self.composition = existing;
+                    return false;
+                }
+                Some(("cut", None))
+            }
+            RendererViewportEditAction::Paste { text } => Some(("paste", Some(text.as_str()))),
+            _ => None,
+        };
+        if let Some((kind, paste)) = clipboard {
+            if let ControlFlow::Break(text) =
+                dispatch_clipboard_event(scope, host_ptr, target, kind, paste)
+            {
+                if let RendererViewportEditAction::Cut { reply } = action {
+                    let _ = reply.send(text);
+                }
+                self.composition = existing;
+                return true;
+            }
+            // The listener may have moved focus or replaced the selection.
+            // Never apply the default edit to a different range.
+            let host = unsafe { &*host_ptr };
+            if active_target(host) != Some(target)
+                || read_editor(scope, host, target)
+                    .is_none_or(|live| live.revision(host) != revision)
+            {
+                return false;
+            }
+        }
+        match action {
             RendererViewportEditAction::Compose {
                 range,
                 text,
@@ -381,7 +499,14 @@ impl ViewportEditing {
                 let applied = replace_range(
                     scope, host_ptr, &editor, revision, &range, &text, input_type,
                 );
-                if existing.is_some() {
+                if let Some(state) = existing {
+                    if applied {
+                        ControlHistory::record_replacement(
+                            unsafe { &mut *host_ptr },
+                            editor,
+                            Some(&state),
+                        );
+                    }
                     composition_event(
                         scope,
                         host_ptr,
@@ -393,24 +518,17 @@ impl ViewportEditing {
                 applied
             }
             RendererViewportEditAction::Cut { reply } => {
-                // Capture and remove the same selection in a single validated
-                // edit. Never copy a password or a stale/cancelled edit.
-                if editor.password
-                    || editor.selection.is_empty()
-                    || existing.is_some()
-                    || reply.is_closed()
-                {
-                    return false;
-                }
-                let applied = replace_range(
-                    scope,
-                    host_ptr,
-                    &editor,
-                    revision,
-                    &editor.selection,
-                    "",
-                    TextEditInputType::DeleteByCut,
-                );
+                let applied = !editor.password
+                    && !editor.selection.is_empty()
+                    && replace_range(
+                        scope,
+                        host_ptr,
+                        &editor,
+                        revision,
+                        &editor.selection,
+                        "",
+                        TextEditInputType::DeleteByCut,
+                    );
                 let _ = reply.send(applied.then(|| text_at(&editor.text, &editor.selection)));
                 applied
             }
@@ -428,6 +546,13 @@ impl ViewportEditing {
                     &text,
                     TextEditInputType::InsertFromPaste,
                 );
+                if applied {
+                    ControlHistory::record_replacement(
+                        unsafe { &mut *host_ptr },
+                        editor,
+                        existing.as_ref(),
+                    );
+                }
                 if existing.is_some() {
                     composition_event(scope, host_ptr, target, "compositionend", "");
                 }
@@ -435,13 +560,13 @@ impl ViewportEditing {
             }
             RendererViewportEditAction::Finish => {
                 if let Some(state) = existing {
-                    composition_event(
-                        scope,
-                        host_ptr,
-                        target,
-                        "compositionend",
-                        &text_at(&editor.text, &state.marked),
+                    let text = text_at(&editor.text, &state.marked);
+                    ControlHistory::record_replacement(
+                        unsafe { &mut *host_ptr },
+                        editor,
+                        Some(&state),
                     );
+                    composition_event(scope, host_ptr, target, "compositionend", &text);
                 }
                 true
             }
@@ -469,17 +594,7 @@ impl ViewportEditing {
                     true
                 }
             }
-        };
-        if applied {
-            self.last_edit = read_editor(scope, unsafe { &*host_ptr }, target).map(|after| {
-                (
-                    edit.sequence,
-                    edit.target,
-                    after.revision(unsafe { &*host_ptr }),
-                )
-            });
         }
-        applied
     }
 }
 
