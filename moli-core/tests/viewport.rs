@@ -3961,5 +3961,19 @@ async fn viewport_ime_undo_groups_preedit_and_preserves_redo_on_cancel() -> Resu
     );
     step(&mut page, 2, "AかなB").await?;
     step(&mut page, 10, "Aかな!B").await?;
+
+    // Scripted undo and keyboard redo must use the same history entry.
+    assert_eq!(
+        page.evaluate_runtime_expression_async("document.execCommand('undo')")
+            .await?["value"],
+        true
+    );
+    let restored = page
+        .viewport_editor()
+        .await?
+        .context("after scripted undo")?;
+    assert_eq!(restored.text, "AかなB");
+    assert_eq!(restored.selection, 3..3);
+    step(&mut page, 12, "Aかな!B").await?;
     Ok(())
 }

@@ -1225,9 +1225,6 @@ pub(crate) struct PageScriptHost {
     /// checkpoint; it must never survive into another selected task.
     pending_child_subresource_request_scope_pop: bool,
     pending_text_control_change_commit: Option<PendingTextControlChangeCommit>,
-    #[cfg(feature = "molio")]
-    pub(crate) control_history:
-        Option<Box<crate::context_bootstrap::viewport_edit::ControlHistory>>,
     file_reading_tasks: file_reading_tasks::FileReadingState,
     misc_platform_api_tasks: misc_platform_api_tasks::MiscPlatformApiTaskState,
     intersection_observer_tasks:
