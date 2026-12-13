@@ -89,22 +89,12 @@ struct StoreState {
 impl StoreState {
     fn reap_retired_versions(&self, connection: &mut Connection) -> Result<()> {
         let mut pending = self.pending_retirements.lock();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.lifetime
+            .set_commit_sync(connection, CommitSync::Normal)?;
         while let Some(&version_id) = pending.first() {
-            // Detached resources are also reclaimed on startup. A failed
-            // activation can still occupy the waiting slot and must not return.
-            let waiting: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM versions WHERE version_id=?1 AND slot='waiting')",
-                [version_id],
-                |row| row.get(0),
-            )?;
-            self.lifetime.set_commit_sync(
-                connection,
-                if waiting {
-                    CommitSync::Full
-                } else {
-                    CommitSync::Normal
-                },
-            )?;
             let tx = connection.transaction()?;
             let key = tx
                 .query_row(
@@ -748,6 +738,24 @@ fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
             waiting.fetch_handler_type,
         )?;
         check(normal)?;
+
+        // A failed activation can still occupy the waiting slot. Retirement
+        // must select its own policy even after a durable registration write.
+        let mut failed = super::tests::stored_registration();
+        failed.version_id = store.next_version_id();
+        failed.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        store.store_installed_version(failed.clone())?;
+        store.set_registration_unregistered(key.clone(), false)?;
+        check(full)?;
+        let (send, receive) = std::sync::mpsc::channel();
+        store.enqueue_retirement(failed.version_id, move |result| send.send(result).unwrap())?;
+        receive.recv_timeout(std::time::Duration::from_secs(10))??;
+        check(normal)?;
+        assert_eq!(
+            store.versions_for_key(&key),
+            vec![super::tests::stored_registration()]
+        );
+
         store.delete_registration(&key)?;
         check(full)?;
         store.close()?;
