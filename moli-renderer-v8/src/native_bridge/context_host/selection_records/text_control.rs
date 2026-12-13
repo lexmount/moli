@@ -5,7 +5,9 @@ use crate::dom::native::{DomStringValue, Element, Node};
 use crate::native_bridge::element::text_control_value_dom_string;
 use icu_segmenter::GraphemeClusterSegmenter;
 
+mod history;
 mod mutations;
+pub(super) use history::ControlHistory;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextControlSelection {

@@ -341,8 +341,8 @@ fn replace_text_control_selection_with_events(
     }
     let value = text_control_value_dom_string(runtime, handle);
     let value_units = value.utf16_units();
-    let (start, end) = runtime
-        .text_control_selection(handle)
+    let selection = runtime.text_control_selection(handle);
+    let (start, end) = selection
         .map(|selection| {
             let start = selection.start;
             let end = selection.end;
@@ -464,6 +464,14 @@ fn replace_text_control_selection_with_events(
             }
         )
     {
+        if changed {
+            unsafe { &mut *runtime_ptr }.record_text_control_edit(
+                handle,
+                selection,
+                &value_units,
+                start..end,
+            );
+        }
         // beforeinput describes the request; input describes the text actually
         // inserted after single-line normalization and maxlength truncation.
         let inserted_text = String::from_utf16_lossy(&replacement_units);

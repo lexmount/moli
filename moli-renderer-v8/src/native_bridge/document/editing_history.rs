@@ -8,7 +8,10 @@ use crate::dom::native::{
 };
 use crate::native_bridge::{
     DocumentSelectionSnapshot, PageScriptHost,
-    element::{TextEditInputType, construct_input_event, dispatch_public_event},
+    element::{
+        TextEditInputType, construct_input_event, dispatch_public_event,
+        is_text_control_user_editable, text_control_set_selection_range_with_direction_internal,
+    },
     node_owner_document_relevant_context,
 };
 use std::{
@@ -16,12 +19,21 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
 };
 
-const HISTORY_LIMIT: usize = 100;
+pub(in crate::native_bridge) const HISTORY_LIMIT: usize = 100;
 
 #[derive(Clone, Copy)]
-pub(super) enum Direction {
+pub(in crate::native_bridge) enum Direction {
     Undo,
     Redo,
+}
+
+impl Direction {
+    fn input_type(self) -> TextEditInputType {
+        match self {
+            Self::Undo => TextEditInputType::HistoryUndo,
+            Self::Redo => TextEditInputType::HistoryRedo,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -193,12 +205,27 @@ pub(crate) fn record_mutations(
     }
 }
 
+// A focused editor has its own stack even when the document also has
+// contenteditable transactions. Never borrow another editor's history.
+fn focused_control(runtime: &PageScriptHost, document: DomHandle) -> Option<DomHandle> {
+    let control = runtime.active_element_handle()?;
+    (runtime.dom_host().owner_document_handle(control) == Some(document)
+        && runtime.text_control_has_selection_editor(control))
+    .then_some(control)
+}
+
 pub(super) fn can_apply<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime: *mut PageScriptHost,
     document: DomHandle,
     direction: Direction,
 ) -> bool {
+    let host = unsafe { &*runtime };
+    if let Some(control) = focused_control(host, document) {
+        return host.document_is_fully_active(document)
+            && is_text_control_user_editable(host, control)
+            && host.can_apply_text_control_history(control, direction);
+    }
     let Some((_, store)) = history(scope, runtime, document) else {
         return false;
     };
@@ -220,6 +247,34 @@ pub(super) fn apply<'s>(
     document: DomHandle,
     direction: Direction,
 ) -> bool {
+    let host = unsafe { &*runtime };
+    if let Some(control) = focused_control(host, document) {
+        if !host.document_is_fully_active(document) || !is_text_control_user_editable(host, control)
+        {
+            return false;
+        }
+        let Some(realm) = node_owner_document_relevant_context(scope, runtime, control) else {
+            return false;
+        };
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        let Some(selection) =
+            unsafe { &mut *runtime }.apply_text_control_history(control, direction)
+        else {
+            return false;
+        };
+        text_control_set_selection_range_with_direction_internal(
+            scope,
+            runtime,
+            control,
+            selection.start,
+            selection.end,
+            selection.direction,
+        );
+        if let Some(event) = construct_input_event(scope, "input", direction.input_type(), None) {
+            let _ = dispatch_public_event(scope, runtime, control, event);
+        }
+        return true;
+    }
     let Some((realm, store)) = history(scope, runtime, document) else {
         return false;
     };
@@ -255,9 +310,9 @@ pub(super) fn apply<'s>(
         let Some(inverse) = inverse else {
             continue;
         };
-        let (opposite, input_type) = match direction {
-            Direction::Undo => (Direction::Redo, TextEditInputType::HistoryUndo),
-            Direction::Redo => (Direction::Undo, TextEditInputType::HistoryRedo),
+        let opposite = match direction {
+            Direction::Undo => Direction::Redo,
+            Direction::Redo => Direction::Undo,
         };
         store
             .borrow_mut()
@@ -276,7 +331,7 @@ pub(super) fn apply<'s>(
             );
         }
         if host_is_active(unsafe { &*runtime }, &edit)
-            && let Some(event) = construct_input_event(scope, "input", input_type, None)
+            && let Some(event) = construct_input_event(scope, "input", direction.input_type(), None)
         {
             let _ = dispatch_public_event(scope, runtime, edit.host, event);
         }

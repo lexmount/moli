@@ -101,8 +101,8 @@ fn exec_command_delete_text_control(
     let value = text_control_value_dom_string(runtime, handle);
     let value_units = value.utf16_units();
     let value_len = value_units.len() as u32;
-    let (start, end) = runtime
-        .text_control_selection(handle)
+    let selection = runtime.text_control_selection(handle);
+    let (start, end) = selection
         .map(|selection| {
             let start = selection.start.min(value_len);
             let end = selection.end.min(value_len);
@@ -147,11 +147,13 @@ fn exec_command_delete_text_control(
         restore_focused_text_control_selection(scope, runtime_ptr, handle);
     }
     if changed {
-        let input_type = if forward {
-            TextEditInputType::DeleteContentForward
-        } else {
-            TextEditInputType::DeleteContentBackward
-        };
+        unsafe { &mut *runtime_ptr }.record_text_control_edit(
+            handle,
+            selection,
+            &value_units,
+            from as usize..to as usize,
+        );
+        let input_type = TextEditInputType::deletion(forward, false);
         if let Some(event) = construct_input_event(scope, "input", input_type, None) {
             let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
         }
