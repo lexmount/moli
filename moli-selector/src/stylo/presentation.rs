@@ -726,6 +726,12 @@ fn append_svg_style_presentation_declarations(
         let Ok(property) = PropertyId::parse_enabled_for_all_content(property_name) else {
             continue;
         };
+        // An invalid image dimension must fall back to auto so the other
+        // dimension can use the image's intrinsic aspect ratio. Zero is valid.
+        let mut mode = ParsingMode::ALLOW_UNITLESS_LENGTH;
+        if !matches!(property_name, "width" | "height") || element.local_name() != "image" {
+            mode |= ParsingMode::ALLOW_ALL_NUMERIC_VALUES;
+        }
         let mut declarations = SourcePropertyDeclaration::default();
         if parse_one_declaration_into(
             &mut declarations,
@@ -734,7 +740,7 @@ fn append_svg_style_presentation_declarations(
             Origin::Author,
             url_data,
             None,
-            ParsingMode::ALLOW_UNITLESS_LENGTH | ParsingMode::ALLOW_ALL_NUMERIC_VALUES,
+            mode,
             quirks_mode,
             CssRuleType::Style,
         )
