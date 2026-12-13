@@ -66,14 +66,15 @@ impl<H: Handler, C> CurlRuntimeOwner<H, C> {
         owner_started.store(true, Ordering::SeqCst);
         let multi = make_runtime_multi(&config);
         let _ = waker_tx.send(multi.waker());
+        let partition = moli_dns_resolver::DnsCachePartition::fresh();
         let mut owner = Self {
             command_rx,
             shutdown_requested,
             closed: false,
             poll_interval: config.poll_interval,
             diagnostics: Diagnostics::from_env(),
-            http: HttpRegistry::new(config, completion_tx, resume_write),
-            websockets: WebSocketRegistry::new(websocket_rx),
+            http: HttpRegistry::new(partition, config, completion_tx, resume_write),
+            websockets: WebSocketRegistry::new(partition, websocket_rx),
             multi,
         };
         owner.drive();

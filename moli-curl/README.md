@@ -31,9 +31,9 @@ successful reads transfer that Vec to the event consumer.
 
 ## Direct DNS over HTTPS
 
-The default route uses Moli's shared resolver. With `--doh-url`, libcurl
-resolves names for direct HTTP(S) and WebSocket requests over HTTPS. For
-example, a resolver on the local machine can be configured like this.
+Moli's shared resolver uses system DNS by default. With `--doh-url`, it
+queries an HTTPS resolver for direct HTTP(S) and WebSocket requests.
+For example, a resolver on the local machine can be configured like this.
 
 ```sh
 moli fetch --doh-url https://resolver.example/dns-query \
@@ -43,13 +43,20 @@ moli fetch --doh-url https://resolver.example/dns-query \
 
 The resolver's hostname uses system DNS unless pinned. Its certificate is
 verified even when verification of the origin is disabled. A custom
-`--ca-cert` bundle also applies to the resolver. A pinned origin keeps its
-address. libcurl can still query its HTTPS record for TLS Encrypted Client
-Hello (ECH).
+`--ca-cert` bundle also applies to the resolver. The resolver receives no
+origin client credentials. A pinned origin keeps its addresses and can still
+use a DNS HTTPS record for TLS Encrypted Client Hello (ECH).
 
-DoH connections have their own per-resolver connection limit and can reuse
-each other’s connections. This lets a resolver answer DNS queries for its
-own HTTPS endpoint even when the per-host connection limit is one.
+System DNS and DoH share the bounded worker pool, in-flight coalescing and
+per-runtime cache. A worker sends the DNS questions on a separate HTTPS
+connection outside the origin connection limits. This also works when the
+requested site and the resolver share a host and port.
+
+`--block-private-networks` and `--block-cidrs` apply both to the resolver's
+bootstrap addresses and to all A and AAAA results, including cached answers
+and fixed addresses. The local resolver above requires loopback access.
+If any address is blocked or either address query fails, the request fails.
+Only the admitted addresses are passed to curl, with no system DNS retry.
 
 On Unix, `--doh-url` defaults to `--ech true`, which allows a regular TLS
 handshake when no usable ECH configuration is available. Use `--ech hard`
@@ -58,9 +65,7 @@ uses Schannel and supports DoH alone. The ECH setting does not upgrade
 plaintext HTTP or WebSocket URLs to TLS.
 
 Proxy routes keep proxy-side target resolution. Hard mode rejects proxied
-TLS connections and IP-literal TLS targets. The CLI rejects combining DoH
-with `--block-private-networks` or `--block-cidrs` because native DoH does
-not expose the full DNS answer for address checks before connecting.
+TLS connections and IP-literal TLS targets.
 
 ## TLS trust
 

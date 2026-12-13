@@ -66,7 +66,7 @@ impl Resolver {
     }
 }
 
-// libcurl issues one RFC 8484 POST per question. The resolver also serves
+// Moli issues one RFC 8484 POST per question. The resolver also serves
 // a regular page to exercise cold transfers to its own host and port.
 async fn answer(
     acceptor: TlsAcceptor,
@@ -115,9 +115,20 @@ async fn answer(
     packet.truncate(cursor + 5);
     packet[2..4].copy_from_slice(&[0x81, 0x80]);
     packet[6..12].fill(0);
-    if qtype == 1 && matches!(name.as_str(), "origin.invalid" | "ech.invalid") {
+    if qtype == 1
+        && matches!(
+            name.as_str(),
+            "origin.invalid" | "ech.invalid" | "mixed.invalid" | "localhost"
+        )
+    {
         packet[7] = 1;
         packet.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1]);
+    } else if qtype == 28 && name == "mixed.invalid" {
+        packet[7] = 1;
+        packet.extend_from_slice(&[0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 30, 0, 16]);
+        packet.extend_from_slice(&std::net::Ipv6Addr::LOCALHOST.octets());
+    } else if qtype == 28 && name == "localhost" {
+        packet[3] = 0x82; // SERVFAIL after a usable IPv4 answer.
     } else if qtype == 65 && name.ends_with("._https.ech.invalid") && !ech_config.is_empty() {
         packet[7] = 1;
         // HTTPS 1 . ech=<ECHConfigList containing one ECHConfig>
@@ -248,12 +259,118 @@ async fn doh_bootstraps_only_the_resolver_and_connects_to_the_named_origin() -> 
         assert!(client.shutdown().is_clean());
     }
     assert_eq!(server.requests.lock().len(), Transport::ALL.len());
-    assert!(
+    assert_eq!(
         resolver
             .queries
             .lock()
-            .contains(&("origin.invalid".to_owned(), 1))
+            .iter()
+            .filter(|(name, ty)| name == "origin.invalid" && *ty == 1)
+            .count(),
+        Transport::ALL.len(),
+        "each client must use a separate DNS partition"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn doh_checks_the_entire_cached_answer_for_http_and_websocket() -> Result<()> {
+    use crate::tests::support::{ScriptedHttpServer, ScriptedResponse};
+    use moli_curl::websocket::{CurlWebSocketEvent, CurlWebSocketRequest};
+
+    let credentials = TlsCredentials::new()?;
+    let resolver = Resolver::spawn(&credentials).await?;
+    let mut config = credentials.fetch_config();
+    resolver.configure(&mut config, None)?;
+    // The resolver and the destination IPv4 address are allowed. Only the
+    // second family in the answer is blocked.
+    config.set_network_blocking(false, vec!["::1/128".parse()?]);
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let server = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("ok")]);
+    let mut url = Url::parse(&server.url())?;
+    url.set_host(Some("mixed.invalid"))?;
+    for transport in Transport::ALL {
+        let err = transport
+            .fetch(&client, Request::get(url.as_str())?)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("blocked address `::1`"),
+            "{err:#}"
+        );
+    }
+    url.set_scheme("ws").unwrap();
+    let mut request = CurlWebSocketRequest::new(url.to_string());
+    request.tls = config.tls_config().clone();
+    let mut connection = client.handle().websocket_connector().connect(request)?;
+    let event = connection.recv().await;
+    assert!(
+        matches!(&event, Some(CurlWebSocketEvent::Closed {result: Err(err)})
+        if err.contains("blocked address `::1`")),
+        "{event:?}"
+    );
+    assert!(client.shutdown().is_clean());
+    assert_eq!(
+        *resolver.queries.lock(),
+        [("mixed.invalid".into(), 1), ("mixed.invalid".into(), 28)]
+    );
+    assert_eq!(server.hits(), 0);
+    server.shutdown();
+    Ok(())
+}
+
+#[tokio::test]
+async fn doh_does_not_fall_back_to_system_dns_or_partial_answers() -> Result<()> {
+    use crate::tests::support::{ScriptedHttpServer, ScriptedResponse};
+
+    let credentials = TlsCredentials::new()?;
+    let resolver = Resolver::spawn(&credentials).await?;
+    let mut config = credentials.fetch_config();
+    resolver.configure(&mut config, None)?;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let server = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("ok")]);
+    let mut url = Url::parse(&server.url())?;
+    // Both the A answer and system DNS for localhost would reach our server.
+    url.set_host(Some("localhost"))?;
+    for _ in 0..2 {
+        let err = client.fetch(Request::get(url.as_str())?).await.unwrap_err();
+        assert!(format!("{err:#}").contains("DoH AAAA"), "{err:#}");
+    }
+    assert!(client.shutdown().is_clean());
+    assert_eq!(
+        resolver.queries.lock().len(),
+        4,
+        "failed answers must not be cached"
+    );
+    assert_eq!(server.hits(), 0);
+    server.shutdown();
+    Ok(())
+}
+
+#[tokio::test]
+async fn doh_private_network_policy_applies_to_the_resolver_itself() -> Result<()> {
+    let credentials = TlsCredentials::new()?;
+    let resolver = Resolver::spawn(&credentials).await?;
+    for pinned in [false, true] {
+        let mut config = credentials.fetch_config();
+        config.set_network_blocking(true, vec![]);
+        if pinned {
+            resolver.configure(&mut config, None)?;
+        } else {
+            let url = Url::parse(&format!("https://127.0.0.1:{}/dns-query", resolver.port))?;
+            config.set_dns_over_https(Some(DnsOverHttps::new(url, None)?));
+        }
+        let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+        let err = client
+            .fetch(Request::get("http://origin.invalid/")?)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("blocked private network address `127.0.0.1`"),
+            "{err:#}"
+        );
+        assert!(client.shutdown().is_clean());
+    }
+    assert!(resolver.queries.lock().is_empty());
     Ok(())
 }
 

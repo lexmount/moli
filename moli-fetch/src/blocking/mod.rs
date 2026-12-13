@@ -648,12 +648,10 @@ pub(crate) fn configure_easy<H: Handler>(
     // from re-evaluating environment `no_proxy` after that security decision.
     easy.noproxy("")
         .context("failed to disable curl HTTP no_proxy evaluation")?;
-    connection.endpoint.dns_resolution.configure(
-        easy,
-        request_url,
-        config.tls_config(),
-        &connection.endpoint.resolve_entry,
-    )?;
+    connection
+        .endpoint
+        .dns_resolution
+        .configure(easy, &connection.endpoint.resolve_entry)?;
 
     let mut headers = List::new();
     let mut outgoing_headers =

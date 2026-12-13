@@ -93,7 +93,7 @@ pub(super) fn configure(request: &CurlWebSocketRequest) -> Result<Easy2<Handshak
     easy.separate_proxy_headers(true)?;
     request
         .dns_resolution
-        .configure(&mut easy, &url, &request.tls, &request.resolve_entries)?;
+        .configure(&mut easy, &request.resolve_entries)?;
     easy.http_headers(headers(&request.headers)?)
         .context("failed to attach WebSocket request headers")?;
     let proxy_headers = headers(&moli_header_field::HeaderFields::from_utf8(

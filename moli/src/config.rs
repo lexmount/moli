@@ -523,6 +523,13 @@ mod tests {
         for options in [
             vec!["--ech", "hard"],
             vec!["--doh-url", "https://resolver.test", "--ech", "invalid"],
+        ] {
+            let args = ["moli", "fetch", "https://origin.test/"]
+                .into_iter()
+                .chain(options);
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+        for options in [
             vec![
                 "--doh-url",
                 "https://resolver.test",
@@ -538,7 +545,10 @@ mod tests {
             let args = ["moli", "fetch", "https://origin.test/"]
                 .into_iter()
                 .chain(options);
-            assert!(Cli::try_parse_from(args).is_err());
+            let config = AppConfig::from_cli(&Cli::parse_from(args)).unwrap();
+            let fetch = config.browser.fetch();
+            assert!(fetch.block_private_networks() || !fetch.block_cidrs().is_empty());
+            assert!(config.browser.fetch().dns_over_https().is_some());
         }
     }
 

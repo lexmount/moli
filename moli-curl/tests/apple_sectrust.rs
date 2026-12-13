@@ -525,16 +525,46 @@ fn fixture_certificates_work_with_explicit_ca_files() {
 #[cfg(unix)]
 #[test]
 fn plaintext_http_and_ws_use_the_explicit_ca_for_doh() -> anyhow::Result<()> {
-    use curl::easy::IpResolve;
-    use moli_curl::{DnsOverHttps, HostResolveOverrides, NetworkAddressPolicy, ProxyRoute};
+    use moli_curl::{
+        CurlMultiJob, CurlMultiRuntime, CurlMultiRuntimeConfig, DnsOverHttps, HostResolveOverrides,
+        NetworkAddressPolicy, ProxyRoute,
+    };
 
+    // The resolver creates its own handle on a worker. Seed the conflicting
+    // environment in a child process before any of its handles are created.
     let fixtures = tempfile::tempdir()?;
     let dir = fixtures.path();
     generate_certificates(dir, "trusted");
     generate_certificates(dir, "untrusted");
     #[cfg(any(target_os = "macos", target_env = "ohos"))]
-    create_ca_directory(dir, "trusted");
+    let dir = {
+        let Some(child_dir) = std::env::var_os("MOLI_DOH_TRUST_FIXTURES") else {
+            create_ca_directory(dir, "trusted");
+            let output = command_output(
+                Command::new(std::env::current_exe()?)
+                    .args([
+                        "--exact",
+                        "plaintext_http_and_ws_use_the_explicit_ca_for_doh",
+                        "--nocapture",
+                    ])
+                    .env("MOLI_DOH_TRUST_FIXTURES", dir)
+                    .env("SSL_CERT_DIR", dir.join("trusted"))
+                    .env_remove("SSL_CERT_FILE"),
+                COMMAND_DEADLINE,
+            )?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        };
+        PathBuf::from(child_dir)
+    };
+    #[cfg(any(target_os = "macos", target_env = "ohos"))]
+    let dir = dir.as_path();
 
+    let (runtime, completions) = CurlMultiRuntime::new(CurlMultiRuntimeConfig::default())?;
     for scheme in ["http", "ws"] {
         for ca in ["trusted", "untrusted"] {
             let (port, resolver) = server(dir, "trusted", false);
@@ -544,37 +574,38 @@ fn plaintext_http_and_ws_use_the_explicit_ca_for_doh() -> anyhow::Result<()> {
             )?;
             let pins = HostResolveOverrides::parse(&[format!("fixture.test:{port}:127.0.0.1")])?;
             let url = url::Url::parse(&format!("{scheme}://target.invalid/"))?;
-            let route = ProxyRoute::Direct.resolve_connection_with_doh(
-                &url,
-                &pins,
-                NetworkAddressPolicy::default(),
-                Some(&doh),
-            )?;
             let tls = CurlTlsConfig {
                 ca_cert: Some(dir.join(format!("{ca}.pem"))),
                 verify: false,
                 ..Default::default()
             };
+            let route = ProxyRoute::Direct.resolve_connection_with_doh(
+                &url,
+                &pins,
+                NetworkAddressPolicy::default(),
+                Some((&doh, &tls)),
+            )?;
             let mut easy = Easy2::new(Response::default());
             easy.url(url.as_str())?;
             easy.proxy("")?;
-            easy.timeout(DEADLINE)?;
-            easy.ip_resolve(IpResolve::V4)?;
             if scheme == "ws" {
                 easy.ws_connect_only(true)?;
             }
-            // Seed CAPATH as curl-rust does for SSL_CERT_DIR, without
-            // mutating the process environment. A leaked directory would
-            // let even the untrusted file case reach the resolver.
-            #[cfg(any(target_os = "macos", target_env = "ohos"))]
-            easy.capath(dir.join("trusted"))?;
-            route
-                .dns_resolution
-                .configure(&mut easy, &url, &tls, &route.resolve_entry)?;
-
-            // The TLS fixture returns "ok", not a DNS answer. Only a
-            // verified resolver can receive the HTTP request.
-            let result = easy.perform();
+            runtime
+                .http_sender()
+                .submit(CurlMultiJob {
+                    easy,
+                    context: (),
+                    origin: None,
+                    deadline: Some(Instant::now() + DEADLINE),
+                    dns_resolution: route.dns_resolution,
+                    priority: 1,
+                    label: "DoH trust".into(),
+                })
+                .expect("submit resolver trust test");
+            // The fixture returns an invalid DNS body. Only a verified
+            // resolver can receive the HTTP request.
+            let error = completions.recv_timeout(DEADLINE)?.result.unwrap_err();
             let received = resolver.join().expect("resolver fixture panicked");
             assert_eq!(
                 received.is_ok(),
@@ -582,11 +613,14 @@ fn plaintext_http_and_ws_use_the_explicit_ca_for_doh() -> anyhow::Result<()> {
                 "{scheme}/{ca}: {received:?}"
             );
             assert!(
-                result.unwrap_err().is_couldnt_resolve_host(),
-                "{scheme}/{ca}"
+                error
+                    .downcast_ref::<curl::Error>()
+                    .is_some_and(curl::Error::is_couldnt_resolve_host),
+                "{scheme}/{ca}: {error:#}"
             );
         }
     }
+    runtime.shutdown();
     Ok(())
 }
 

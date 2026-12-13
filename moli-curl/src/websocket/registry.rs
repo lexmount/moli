@@ -37,11 +37,14 @@ pub(crate) struct WebSocketRegistry {
 }
 
 impl WebSocketRegistry {
-    pub(crate) fn new(submissions: crossbeam_channel::Receiver<Submission>) -> Self {
+    pub(crate) fn new(
+        partition: moli_dns_resolver::DnsCachePartition,
+        submissions: crossbeam_channel::Receiver<Submission>,
+    ) -> Self {
         Self {
             submissions,
             sessions: HashMap::new(),
-            dns: CurlDnsOwnerResidence::default(),
+            dns: CurlDnsOwnerResidence::new(partition),
             readiness: SocketReadiness::default(),
             receive: Vec::new(),
             closed: false,
@@ -111,7 +114,7 @@ impl WebSocketRegistry {
             deadline,
             io: submission.io,
         };
-        match pending.dns.target().cloned() {
+        match pending.dns.lookup() {
             Some(target) => self.dns.start(pending.id, pending, target, multi.waker()),
             None => self.start(pending, multi),
         }
@@ -134,10 +137,10 @@ impl WebSocketRegistry {
             let result = ready
                 .result
                 .map_err(|error| error.to_string())
-                .and_then(|addresses| {
+                .and_then(|answer| {
                     pending
                         .dns
-                        .install(&mut pending.easy, &addresses)
+                        .install(&mut pending.easy, &answer)
                         .map_err(|error| error.to_string())
                 });
             match result {
