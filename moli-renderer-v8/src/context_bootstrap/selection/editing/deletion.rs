@@ -359,6 +359,19 @@ fn merge_lists_after_deletion<'s>(
     caret_range
 }
 
+pub(super) fn deletion_target_range(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    caret: Boundary,
+    forward: bool,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<[Boundary; 2]> {
+    match adjacent_deletion(runtime, host, caret, forward, is_editable)? {
+        AdjacentDeletion::Contents(bounds) => Some(bounds),
+        AdjacentDeletion::SelectTable(_) | AdjacentDeletion::Backspace(_) => None,
+    }
+}
+
 fn adjacent_deletion(
     runtime: &PageScriptHost,
     host: DomHandle,
