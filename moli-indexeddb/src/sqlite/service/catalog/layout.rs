@@ -21,6 +21,8 @@ pub(in crate::sqlite::service) struct DiskCatalog {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::sqlite::service) enum Boundary {
+    #[cfg(test)]
+    Discovered,
     Allocated,
     Retiring,
     Renamed,
@@ -136,10 +138,7 @@ impl DiskCatalog {
         name: &crate::IndexedDbName,
         generation: [u8; 16],
     ) -> PathBuf {
-        self.root
-            .join("live")
-            .join(hash(1, owner))
-            .join(hash_database_name(name))
+        self.name_path(owner, name)
             .join(hex(&generation))
             .join("db.sqlite")
     }
@@ -191,12 +190,37 @@ impl DiskCatalog {
         Ok(())
     }
 
-    pub(super) fn visit(
+    pub(in crate::sqlite::service) fn owner_path(&self, owner: &[u8]) -> PathBuf {
+        self.root.join("live").join(hash(1, owner))
+    }
+
+    pub(super) fn name_path(&self, owner: &[u8], name: &crate::IndexedDbName) -> PathBuf {
+        self.owner_path(owner).join(hash_database_name(name))
+    }
+
+    pub(in crate::sqlite::service) fn visit(
         &self,
+        owner: Option<&[u8]>,
+        name: Option<&crate::IndexedDbName>,
+        skip: &BTreeSet<PathBuf>,
         mut visit: impl FnMut(PathBuf) -> Result<(), IndexedDbError>,
     ) -> Result<(), IndexedDbError> {
-        for owner in directories(&self.root.join("live"), 64)? {
-            for name in directories(&owner, 64)? {
+        let owners = match owner {
+            Some(owner) => existing(self.owner_path(owner))?,
+            None => directories(&self.root.join("live"), 64)?,
+        };
+        for owner in owners {
+            if skip.contains(&owner) {
+                continue;
+            }
+            let names = match name {
+                Some(name) => existing(owner.join(hash_database_name(name)))?,
+                None => directories(&owner, 64)?,
+            };
+            for name in names {
+                if skip.contains(&name) {
+                    continue;
+                }
                 for generation in directories(&name, 32)? {
                     visit(generation.join("db.sqlite"))?;
                 }
@@ -213,7 +237,7 @@ impl DiskCatalog {
         }
     }
 
-    fn boundary(&self, point: Boundary) -> Result<(), IndexedDbError> {
+    pub(super) fn boundary(&self, point: Boundary) -> Result<(), IndexedDbError> {
         #[cfg(test)]
         {
             let hook = {
@@ -262,6 +286,15 @@ fn is_hex(name: &str, length: usize) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn existing(path: PathBuf) -> Result<Vec<PathBuf>, IndexedDbError> {
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(vec![path]),
+        Ok(_) => Err(corruption("invalid IndexedDB catalog directory")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(io_error("inspect directory", &path, error)),
+    }
 }
 
 fn directories(root: &Path, length: usize) -> Result<Vec<PathBuf>, IndexedDbError> {

@@ -72,7 +72,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_factory_databases_callback<'
             return;
         }
     };
-    if !service.catalog_recovered() {
+    if !service.discovered(storage_scope.storage_key().as_bytes(), None) {
         let task = v8::Object::new(scope);
         let storage_key = storage_scope.storage_key().to_owned();
         let ready = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -85,14 +85,16 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_factory_databases_callback<'
             IndexedDbDatabasesSettlement::AfterRecovery {
                 ready: ready.clone(),
                 service: service.clone(),
-                storage_key,
+                storage_key: storage_key.clone(),
             },
         );
         let wake = indexed_db_sql_completion_wake(scope, owner, id);
-        if let Err(error) = service.request_catalog_recovery(move |outcome| {
-            let _ = ready.set(outcome);
-            wake();
-        }) {
+        if let Err(error) =
+            service.request_discovery(storage_key.into_bytes(), None, move |outcome| {
+                let _ = ready.set(outcome);
+                wake();
+            })
+        {
             unregister_indexed_db_task(scope, task);
             let error = request_error_object(scope, &IndexedDbError::Resource(error.to_string()));
             let _ = resolver.reject(scope, error);
@@ -190,7 +192,7 @@ fn database_info_array<'s>(
     service: &ServiceClient,
     storage_key: &str,
 ) -> Result<v8::Local<'s, v8::Array>, IndexedDbError> {
-    let snapshot = service.databases(storage_key.as_bytes())?;
+    let snapshot = service.discovered_databases(storage_key.as_bytes())?;
     Ok(info_array(
         scope,
         snapshot.iter().map(|info| (&info.name, info.version)),

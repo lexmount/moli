@@ -229,6 +229,50 @@ impl OwnerClear {
         wait_for_clear(&self.service.runtime.clone(), self.run())
     }
 
+    // The scope was fenced before the first await. Finish any earlier probe
+    // before renaming its files. No new matching probe can start or publish.
+    async fn clear_cold(&self) -> Result<(), IndexedDbError> {
+        let Some(catalog) = self.service.ready_catalog()? else {
+            return Ok(());
+        };
+        let scope = self.targets.scope.clone();
+        let mut skip = BTreeSet::new();
+        let mut gates = Vec::new();
+        {
+            let registry = self.service.registry.lock();
+            for (owner, index) in &registry.discovered {
+                if scope.matches(owner) {
+                    gates.push(index.gate.clone());
+                } else if matches!(scope, ClearScope::Prefix(_)) {
+                    skip.insert(catalog.owner_path(owner));
+                }
+            }
+        }
+        for gate in gates {
+            drop(gate.lock().await);
+        }
+        let options = self.service.config.connection;
+        self.service
+            .runtime
+            .blocking(move || {
+                let owner = match &scope {
+                    ClearScope::Owner(key) => Some(key.as_slice()),
+                    ClearScope::Prefix(_) => None,
+                };
+                catalog.visit(owner, None, &skip, |path| {
+                    if let Some(header) =
+                        catalog::inspect_header(path.clone(), options, &catalog, owner.is_some())?
+                        && scope.matches(&header.identity.owner_key)
+                    {
+                        catalog.retire(&path)?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(|error| IndexedDbError::Io(error.to_string()))?
+    }
+
     async fn run(mut self) -> Result<(), IndexedDbError> {
         let runtime = &self.service.runtime;
         let mut pending = JoinSet::new();
@@ -261,6 +305,9 @@ impl OwnerClear {
                 first_error.get_or_insert(error);
             }
         }
+        if first_error.is_none() {
+            first_error = self.clear_cold().await.err();
+        }
         match &self.targets.scope {
             ClearScope::Owner(_) => self
                 .service
@@ -275,6 +322,9 @@ impl OwnerClear {
         if first_error.is_none() {
             registry
                 .retain_clients(|client| !self.targets.scope.matches(&client.identity.owner_key));
+            registry
+                .discovered
+                .retain(|owner, _| !self.targets.scope.matches(owner));
             registry.clearing.remove(&self.targets.scope);
         } else {
             registry

@@ -9,7 +9,7 @@ mod owner;
 pub use command::Command;
 use owner::{DatabaseOwner, Owner};
 mod catalog;
-pub use catalog::CatalogSnapshot;
+pub use catalog::{CatalogSnapshot, DatabaseSummary};
 mod connections;
 pub use connections::{
     ConnectionNotification, DatabaseConnection, VersionChangeAcknowledgement,
@@ -289,6 +289,7 @@ struct Registry {
     next_id: u64,
     entries: BTreeMap<(Vec<u8>, crate::IndexedDbName), DatabaseClient>,
     paths: BTreeSet<PathBuf>,
+    discovered: BTreeMap<Vec<u8>, catalog::OwnerIndex>,
     candidates: Arc<maintenance::Candidates>,
     clearing: BTreeMap<clear::ClearScope, clear::ClearingOwner>,
 }
@@ -398,15 +399,7 @@ impl ServiceClient {
             client.submit_metadata(completion)?;
             return Ok(client);
         }
-        self.register_client(
-            &mut registry,
-            key,
-            generation,
-            location,
-            None,
-            None,
-            completion,
-        )
+        self.register_client(&mut registry, key, generation, location, None, completion)
     }
 
     fn register_client(
@@ -416,7 +409,6 @@ impl ServiceClient {
         generation: [u8; 16],
         location: Location,
         catalog: Option<Arc<catalog::DiskCatalog>>,
-        recovered: Option<(Arc<DatabaseMetadata>, Arc<SchemaIds>)>,
         completion: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<DatabaseClient, DispatchError> {
         if let Some(path) = location.disk_path()
@@ -441,14 +433,10 @@ impl ServiceClient {
         let id = DatabaseId(registry.next_id);
         let request_owner =
             connections::request_owner_key(&key.0).map_err(DispatchError::Storage)?;
-        let initialized = recovered.is_some();
-        let (previous, schema_ids) = match recovered {
-            Some((metadata, schema_ids)) => (Some(metadata), schema_ids),
-            None => registry.entries.get(&key).map_or_else(
-                || (None, Arc::default()),
-                |client| (client.committed(), client.state.schema_ids.clone()),
-            ),
-        };
+        let (previous, schema_ids) = registry.entries.get(&key).map_or_else(
+            || (None, Arc::default()),
+            |client| (client.committed(), client.state.schema_ids.clone()),
+        );
         let state = Arc::new(Published {
             metadata: RwLock::new(previous),
             schema_ids,
@@ -469,7 +457,7 @@ impl ServiceClient {
                     owner,
                     runtime: self.runtime.clone(),
                 })),
-                initialized,
+                initialized: false,
                 idle_since: None,
                 request_owner,
                 connection_requests: self.connection_requests.clone(),
@@ -489,10 +477,7 @@ impl ServiceClient {
             catalog,
             next_connection: self.next_connection.clone(),
         };
-        // A recovered database already has a verified metadata snapshot.
-        if !initialized {
-            client.submit_metadata(completion)?;
-        }
+        client.submit_metadata(completion)?;
         if let Some(previous) = registry.entries.insert(key, client.clone())
             && let Some(path) = previous.location.disk_path()
         {

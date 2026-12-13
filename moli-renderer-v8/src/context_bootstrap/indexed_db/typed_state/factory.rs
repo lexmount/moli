@@ -107,12 +107,16 @@ pub(in crate::context_bootstrap::indexed_db) fn enqueue_sql_factory_request<'s>(
     let result = ready.clone();
     // Enqueuing the factory request already posts a task. Only a
     // pending discovery needs an additional wake.
-    if service.catalog_recovered() {
+    if service.discovered(storage_scope.storage_key().as_bytes(), Some(&name)) {
         let _ = ready.set(Ok(()));
-    } else if let Err(error) = service.request_catalog_recovery(move |outcome| {
-        let _ = result.set(outcome);
-        recover_wake();
-    }) {
+    } else if let Err(error) = service.request_discovery(
+        storage_scope.storage_key().as_bytes().to_vec(),
+        Some(name.clone()),
+        move |outcome| {
+            let _ = result.set(outcome);
+            recover_wake();
+        },
+    ) {
         unregister_indexed_db_task(scope, task);
         return Err(IndexedDbError::Resource(error.to_string()));
     }
@@ -231,7 +235,21 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_factory_task<'s>(
             .get()
             .expect("ready factory request")
             .clone()
-            .and_then(|()| resolve(scope, request, &payload)),
+            .and_then(|()| {
+                let state = payload.borrow();
+                let absent = matches!(state.operation, FactoryOperation::Delete)
+                    && !state.service.has_generation(
+                        state.storage_scope.storage_key().as_bytes(),
+                        &state.name,
+                    )?;
+                drop(state);
+                if absent {
+                    finish_delete(scope, request, &payload, &table, id, 0);
+                    Ok(())
+                } else {
+                    resolve(scope, request, &payload)
+                }
+            }),
         Stage::Ready => ready(scope, request, &payload, &table, id),
         Stage::Notifying {
             old_version,
@@ -336,7 +354,7 @@ fn resolve<'s>(
         scope,
         request,
         move |completion| {
-            let client = service.resolve_named(owner, name, completion)?;
+            let client = service.resolve_discovered(owner, name, completion)?;
             if let Some(payload) = target.upgrade() {
                 payload.borrow_mut().client = Some(client.clone());
             }
@@ -550,24 +568,32 @@ fn finish_wait<'s>(
                     return;
                 };
                 match reply.result {
-                    Ok(_) => {
-                        retain_request_lease(scope, request, &payload);
-                        let request_id = indexed_db_typed_state_id(scope, request)
-                            .expect("open/delete request state");
-                        table
-                            .borrow_mut()
-                            .requests
-                            .get_mut(&request_id)
-                            .expect("open/delete lifecycle")
-                            .delete_old_version = Some(old_version);
-                        store_request_success(scope, request, v8::undefined(scope).into());
-                        table.borrow_mut().factory_requests.remove(&id);
-                    }
+                    Ok(_) => finish_delete(scope, request, &payload, &table, id, old_version),
                     Err(error) => fail(scope, request, &payload, &table, id, error),
                 }
             },
         )
     }
+}
+
+fn finish_delete<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    request: v8::Local<'s, v8::Object>,
+    payload: &Rc<RefCell<FactoryRequest>>,
+    table: &Rc<RefCell<IndexedDbRuntimeStateTable>>,
+    id: IndexedDbTaskId,
+    old_version: u64,
+) {
+    retain_request_lease(scope, request, payload);
+    let request_id = indexed_db_typed_state_id(scope, request).expect("open/delete request state");
+    table
+        .borrow_mut()
+        .requests
+        .get_mut(&request_id)
+        .expect("open/delete lifecycle")
+        .delete_old_version = Some(old_version);
+    store_request_success(scope, request, v8::undefined(scope).into());
+    table.borrow_mut().factory_requests.remove(&id);
 }
 
 fn retain_request_lease(
