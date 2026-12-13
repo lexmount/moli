@@ -45,6 +45,7 @@ use crate::dom::{
     forms::InputType,
     native::{ContentEditableState, Node, SelectedFile},
 };
+use crate::native_bridge::document::editing_history::perform_history_shortcut;
 use crate::native_bridge::document::{
     editing_host_for_input, perform_inline_style_shortcut, select_all_in_document,
 };
@@ -4007,6 +4008,12 @@ impl ScriptVm {
             }
             if event_name == "keydown"
                 && let Some(handled) =
+                    perform_history_shortcut(scope, runtime_ptr, &key_lower, modifiers)
+            {
+                return Ok(input_dispatch_outcome(handled));
+            }
+            if event_name == "keydown"
+                && let Some(handled) =
                     perform_inline_style_shortcut(scope, runtime_ptr, &key_lower, modifiers)
             {
                 return Ok(input_dispatch_outcome(handled));
@@ -4232,18 +4239,6 @@ impl ScriptVm {
                     let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
                 }
                 return Ok(input_dispatch_outcome(true));
-            }
-
-            #[cfg(feature = "molio")]
-            if target.is_text_control && (ctrl || meta) && !alt && key_lower == "z" {
-                return Ok(input_dispatch_outcome(
-                    crate::context_bootstrap::viewport_edit::ControlHistory::step(
-                        scope,
-                        runtime_ptr,
-                        handle,
-                        shift,
-                    ),
-                ));
             }
 
             if target.is_text_control && matches!(key_lower.as_str(), "backspace" | "delete") {

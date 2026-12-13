@@ -7101,6 +7101,103 @@ fn selection_serializes_block_boundaries_without_mutating_the_range() {
     assert_eq!(result, "ok");
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn editing_history_keyboard_shortcuts_are_cancelable_and_restore_edits() {
+    let accelerator = if cfg!(target_os = "macos") { 4 } else { 2 };
+    for markup in [
+        "<!doctype html><div contenteditable></div>",
+        "<!doctype html><textarea></textarea>",
+    ] {
+        let mut vm = new_parsed_test_vm("https://history-keys.test/", markup);
+        vm.eval(
+            r#"
+          const editor = document.body.firstChild;
+          editor.focus();
+          const log = [];
+          const report = () => [editor.value ?? editor.textContent, ...log.splice(0)].join("|");
+          for (const type of ["beforeinput", "input"]) {
+            editor.addEventListener(type, event => {
+              if (event.inputType.startsWith("history")) {
+                log.push([event.type, event.inputType, event.isTrusted, event.cancelable,
+                          event.data === null, event.getTargetRanges().length].join());
+              }
+            });
+          }
+        "#,
+        )
+        .unwrap();
+        let press = |vm: &mut StandaloneScriptVmHarness, modifiers| {
+            vm.dispatch_key_event("keydown", "z", "KeyZ", "", modifiers, false, false)
+                .unwrap();
+            vm.eval("report()").unwrap()
+        };
+        assert_eq!(press(&mut vm, accelerator), "");
+        vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+            .unwrap();
+        vm.eval(r#"editor.addEventListener("keydown", e => e.preventDefault(), { once: true })"#)
+            .unwrap();
+        assert_eq!(press(&mut vm, accelerator), "x");
+        vm.eval(
+            r#"editor.addEventListener("beforeinput", e => e.preventDefault(), { once: true })"#,
+        )
+        .unwrap();
+        assert_eq!(
+            press(&mut vm, accelerator),
+            "x|beforeinput,historyUndo,true,true,true,0"
+        );
+        assert_eq!(
+            press(&mut vm, accelerator),
+            "|beforeinput,historyUndo,true,true,true,0|input,historyUndo,true,false,true,0"
+        );
+        assert_eq!(
+            press(&mut vm, accelerator | 8),
+            "x|beforeinput,historyRedo,true,true,true,0|input,historyRedo,true,false,true,0"
+        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            press(&mut vm, accelerator);
+            vm.dispatch_key_event("keydown", "y", "KeyY", "", accelerator, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval("report()").unwrap(),
+                "x|beforeinput,historyRedo,true,true,true,0|input,historyRedo,true,false,true,0"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn editing_history_keyboard_shortcuts_respect_focus_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://history-focus.test/",
+        "<!doctype html><div contenteditable>a</div><div contenteditable>b</div><input>",
+    );
+    vm.eval(r#"
+        const [first, second] = document.querySelectorAll("div"), field = document.querySelector("input");
+        for (const editor of [first, second]) {
+          editor.focus();
+          getSelection().collapse(editor.firstChild, 1);
+          document.execCommand("insertText", false, "x");
+        }
+        second.addEventListener("beforeinput", () => field.focus(), { once: true });
+        const report = () => [first.textContent, second.textContent, field.value].join();
+    "#).unwrap();
+    let undo = |vm: &mut StandaloneScriptVmHarness| {
+        let accelerator = if cfg!(target_os = "macos") { 4 } else { 2 };
+        vm.dispatch_key_event("keydown", "z", "KeyZ", "", accelerator, false, false)
+            .unwrap();
+        vm.eval("report()").unwrap()
+    };
+    assert_eq!(undo(&mut vm), "ax,bx,");
+    assert_eq!(vm.eval("document.activeElement === field").unwrap(), "true");
+    vm.eval("second.focus(); second.textContent = ''").unwrap();
+    assert_eq!(undo(&mut vm), "ax,,");
+    vm.eval("first.focus()").unwrap();
+    assert_eq!(undo(&mut vm), "a,,");
+}
+
 #[test]
 fn selection_direction_clears_when_text_edits_collapse_both_boundaries() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");

@@ -809,7 +809,7 @@ fn execute_document_editing_command<'s>(
             } else {
                 Direction::Redo
             };
-            let applied = apply(scope, runtime_ptr, document_handle, direction);
+            let applied = apply(scope, runtime_ptr, document_handle, direction, None);
             rv.set_bool(applied);
         }
         EditingCommand::CreateLink => {

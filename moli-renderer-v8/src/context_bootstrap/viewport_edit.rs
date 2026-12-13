@@ -1,7 +1,7 @@
 mod clipboard;
 mod editor;
 mod history;
-pub(crate) use history::ControlHistory;
+use history::PendingControlEdit;
 
 use std::{
     hash::{BuildHasher, RandomState},
@@ -37,6 +37,7 @@ pub(crate) struct ViewportEditing {
 struct Composition {
     target: DomHandle,
     original: String,
+    pending: Option<PendingControlEdit>,
     marked: Range<usize>,
     revision: u64,
 }
@@ -151,6 +152,12 @@ impl ViewportEditing {
                 {
                     return false;
                 }
+                let pending = match existing {
+                    Some(state) => state.pending,
+                    None => {
+                        PendingControlEdit::capture(unsafe { &*host_ptr }, &editor, range.clone())
+                    }
+                };
                 composition_event(scope, host_ptr, target, "compositionupdate", &text);
                 if !replace_range(
                     scope,
@@ -182,6 +189,7 @@ impl ViewportEditing {
                     read_editor(scope, unsafe { &*host_ptr }, target).map(|after| Composition {
                         target,
                         original,
+                        pending,
                         marked,
                         revision: self.revision(&after),
                     });
@@ -199,12 +207,8 @@ impl ViewportEditing {
                 let applied =
                     replace_range(scope, host_ptr, &editor, Some(&range), &text, input_type);
                 if let Some(state) = existing {
-                    if applied {
-                        ControlHistory::record_replacement(
-                            unsafe { &mut *host_ptr },
-                            editor,
-                            Some(&state),
-                        );
+                    if applied && let Some(pending) = state.pending {
+                        pending.commit(unsafe { &mut *host_ptr }, target);
                     }
                     composition_event(
                         scope,
@@ -251,11 +255,9 @@ impl ViewportEditing {
             RendererViewportEditAction::Finish => {
                 if let Some(state) = existing {
                     let text = text_at(&editor.text, &state.marked);
-                    ControlHistory::record_replacement(
-                        unsafe { &mut *host_ptr },
-                        editor,
-                        Some(&state),
-                    );
+                    if let Some(pending) = state.pending {
+                        pending.commit(unsafe { &mut *host_ptr }, target);
+                    }
                     composition_event(scope, host_ptr, target, "compositionend", &text);
                 }
                 true

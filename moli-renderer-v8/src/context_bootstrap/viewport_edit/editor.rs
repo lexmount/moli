@@ -24,7 +24,7 @@ pub(super) struct Editor {
     pub(super) target: DomHandle,
     pub(super) text: String,
     pub(super) selection: Range<usize>,
-    reversed: bool,
+    pub(super) reversed: bool,
     pub(super) password: bool,
     // Contenteditable text uses a single UTF-16 coordinate space across its nodes.
     map: Option<EditableTextMap>,
