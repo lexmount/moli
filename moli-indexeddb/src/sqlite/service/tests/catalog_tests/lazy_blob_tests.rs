@@ -66,7 +66,7 @@ fn replace_chunk_for_test(client: &DatabaseClient, bytes: Vec<u8>) {
     with_database(client, move |database| {
         database
             .connection
-            .execute("UPDATE blob_chunks SET bytes=?1", [bytes])
+            .execute("UPDATE blob_chunks SET bytes=?1 WHERE chunk_no=(SELECT max(chunk_no) FROM blob_chunks)", [bytes])
             .unwrap();
     });
 }
@@ -108,7 +108,7 @@ fn lazy_blob_preservation_error_rolls_back_delete_and_allows_the_reference_to_re
     initialize(&client);
     let write = queue(&client, "a", TransactionMode::ReadWrite);
     start(&client, "a", TransactionMode::ReadWrite, &write);
-    put_blob(&client, vec![7; 4096]);
+    put_blob(&client, vec![7; CHUNK_BYTES + 4096]);
     commit(&client);
     let read = queue(&client, "a", TransactionMode::ReadOnly);
     start(&client, "a", TransactionMode::ReadOnly, &read);
@@ -143,7 +143,7 @@ fn lazy_blob_preservation_error_rolls_back_delete_and_allows_the_reference_to_re
         CommandResult::Count(1)
     ));
     replace_chunk_for_test(&client, vec![7; 4096]);
-    assert_eq!(blob.read_blocking().unwrap(), vec![7; 4096]);
+    assert_eq!(blob.read_blocking().unwrap(), vec![7; CHUNK_BYTES + 4096]);
     execute(
         &client,
         Command::Delete {
@@ -155,7 +155,7 @@ fn lazy_blob_preservation_error_rolls_back_delete_and_allows_the_reference_to_re
     .unwrap();
     commit(&client);
     service.shutdown().unwrap();
-    assert_eq!(blob.read_blocking().unwrap(), vec![7; 4096]);
+    assert_eq!(blob.read_blocking().unwrap(), vec![7; CHUNK_BYTES + 4096]);
 }
 
 #[test]
@@ -274,4 +274,43 @@ fn lazy_blob_metadata_does_not_read_corrupt_body_and_read_reports_the_error() {
     assert!(blob.read_blocking().is_err());
     service.shutdown().unwrap();
     assert!(blob.read_blocking().is_err());
+}
+
+#[test]
+fn large_preserved_blob_survives_abort_replacement_and_owner_clear() {
+    let directory = Directory::new();
+    let service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
+    let client = resolve(&service, OWNER, "large-preservation");
+    initialize(&client);
+    let bytes: Vec<_> = (0..5 * CHUNK_BYTES + 11).map(|i| (i % 251) as u8).collect();
+    let write = queue(&client, "a", TransactionMode::ReadWrite);
+    start(&client, "a", TransactionMode::ReadWrite, &write);
+    put_blob(&client, bytes.clone());
+    commit(&client);
+    let write = queue(&client, "a", TransactionMode::ReadWrite);
+    start(&client, "a", TransactionMode::ReadWrite, &write);
+    let handed_out = read_blob(&client);
+    put_blob(&client, b"aborted".to_vec());
+    execute(&client, Command::Abort { transaction: TX }).unwrap();
+    assert_eq!(handed_out.read_blocking().unwrap(), bytes);
+    let write = queue(&client, "a", TransactionMode::ReadWrite);
+    start(&client, "a", TransactionMode::ReadWrite, &write);
+    let before = read_blob(&client);
+    put_blob(&client, b"new".to_vec());
+    commit(&client);
+    service
+        .request_clear_owner(OWNER.to_vec())
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert!(client.is_retired());
+    drop(service);
+    let cross = CHUNK_BYTES - 17..CHUNK_BYTES + 42;
+    for blob in [handed_out, before] {
+        assert_eq!(
+            blob.slice(cross.clone()).read_blocking().unwrap(),
+            bytes[cross.clone()]
+        );
+        assert_eq!(blob.read_blocking().unwrap(), bytes);
+    }
 }

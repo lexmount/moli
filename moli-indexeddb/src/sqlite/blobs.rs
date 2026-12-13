@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use moli_file_api::{BlobData, BlobReadCompletion, BlobSource};
+use moli_file_api::{
+    BlobData, BlobReadCompletion, BlobSource,
+    body_data::{BodyDataWriter, shared_body_disk_pool},
+};
 use parking_lot::Mutex;
 
 use super::*;
@@ -94,7 +97,7 @@ impl BlobSnapshots {
     }
 }
 
-type SavedBytes = Arc<Mutex<Option<Result<Arc<[u8]>, String>>>>;
+type SavedBytes = Arc<Mutex<Option<Result<BlobData, String>>>>;
 
 struct StoredBlob {
     id: i64,
@@ -112,9 +115,28 @@ impl StoredBlob {
                 .map(|_| ())
                 .map_err(|error| IndexedDbError::Io(error.clone()));
         }
-        let bytes = database
-            .read_chunks("blob_chunks", "object_id", self.id, self.size as u64)
-            .map(Arc::from)?;
+        // The generation may disappear immediately after this operation.
+        // Publish only a fully validated, independently owned snapshot.
+        let bytes = if self.size <= CHUNK_BYTES {
+            BlobData::from(database.read_chunks(
+                "blob_chunks",
+                "object_id",
+                self.id,
+                self.size as u64,
+            )?)
+        } else {
+            let pool = shared_body_disk_pool().ok_or_else(|| {
+                IndexedDbError::Io("IndexedDB Blob snapshot storage unavailable".into())
+            })?;
+            // Zero buffering makes even the last short row a fallible write.
+            let mut writer = BodyDataWriter::new(0, Some(pool));
+            database.visit_chunks("blob_chunks", "object_id", self.id, self.size, |chunk| {
+                writer
+                    .try_append(chunk)
+                    .map_err(|error| IndexedDbError::Io(error.to_string()))
+            })?;
+            writer.finish().blob()
+        };
         *self.saved.lock() = Some(Ok(bytes));
         Ok(())
     }
@@ -129,18 +151,18 @@ impl fmt::Debug for StoredBlob {
     }
 }
 
-fn saved_range(saved: &SavedBytes, range: &Range<usize>) -> Option<io::Result<Vec<u8>>> {
-    saved.lock().as_ref().map(|bytes| match bytes {
-        Ok(bytes) => Ok(bytes[range.clone()].to_vec()),
-        Err(error) => Err(io::Error::other(error.clone())),
-    })
+fn read_saved(saved: Result<BlobData, String>, range: Range<usize>, complete: BlobReadCompletion) {
+    match saved {
+        Ok(blob) => blob.read(range, complete),
+        Err(error) => complete(Err(io::Error::other(error))),
+    }
 }
 
 impl BlobSource for StoredBlob {
     fn read(&self, range: Range<usize>, complete: BlobReadCompletion) {
-        if let Some(bytes) = saved_range(&self.saved, &range) {
-            complete(bytes);
-            return;
+        let snapshot = self.saved.lock().clone();
+        if let Some(snapshot) = snapshot {
+            return read_saved(snapshot, range, complete);
         }
         let saved = self.saved.clone();
         let retry = range.clone();
@@ -149,12 +171,15 @@ impl BlobSource for StoredBlob {
             self.size,
             range,
             Box::new(move |result| {
-                // A rejected read completes after owner retirement has preserved
-                // the bytes or its error. A handed-out Blob outlives its service.
-                complete(match result {
-                    Err(error) => saved_range(&saved, &retry).unwrap_or(Err(error)),
-                    result => result,
-                });
+                // A failed read can race preservation and owner retirement.
+                // Release the snapshot lock before a possibly inline callback.
+                if result.is_err() {
+                    let snapshot = saved.lock().clone();
+                    if let Some(snapshot) = snapshot {
+                        return read_saved(snapshot, retry, complete);
+                    }
+                }
+                complete(result);
             }),
         );
     }

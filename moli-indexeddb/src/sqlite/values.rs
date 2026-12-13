@@ -259,6 +259,22 @@ impl Database {
         bytes
             .try_reserve_exact(expected)
             .map_err(|_| IndexedDbError::Io("unable to allocate IndexedDB result".into()))?;
+        self.visit_chunks(table, column, id, expected, |chunk| {
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        Ok(bytes)
+    }
+
+    pub(super) fn visit_chunks(
+        &self,
+        table: &'static str,
+        column: &'static str,
+        id: i64,
+        expected: usize,
+        mut consume: impl FnMut(&[u8]) -> Result<(), IndexedDbError>,
+    ) -> Result<(), IndexedDbError> {
+        let mut received = 0;
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT chunk_no, bytes FROM {table} WHERE {column}=?1 ORDER BY chunk_no"
         ))?;
@@ -271,20 +287,21 @@ impl Database {
             let ValueRef::Blob(chunk) = row.get_ref(1)? else {
                 return Err(corruption("IndexedDB chunk is not a BLOB"));
             };
-            if chunk.len() != CHUNK_BYTES.min(expected.saturating_sub(bytes.len()))
+            if chunk.len() != CHUNK_BYTES.min(expected.saturating_sub(received))
                 || chunk.is_empty()
                 || chunk.len() > CHUNK_BYTES
-                || chunk.len() > expected.saturating_sub(bytes.len())
+                || chunk.len() > expected.saturating_sub(received)
             {
                 return Err(corruption("IndexedDB chunk length mismatch"));
             }
-            bytes.extend_from_slice(chunk);
+            consume(chunk)?;
+            received += chunk.len();
             ordinal += 1;
         }
-        if bytes.len() != expected {
+        if received != expected {
             return Err(corruption("IndexedDB body is truncated"));
         }
-        Ok(bytes)
+        Ok(())
     }
 
     fn preserve_selected_blobs(
