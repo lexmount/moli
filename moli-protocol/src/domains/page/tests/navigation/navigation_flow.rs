@@ -715,10 +715,14 @@ async fn renderer_location_reload_keeps_browser_navigation_headers() {
         take_response_by_id(&mut ctx, 20_111)["result"]["result"]["value"],
         json!("reload requested")
     );
-    let headers = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
-        .await
-        .expect("renderer reload should reach the server")
-        .expect("renderer reload request headers");
+    // The evaluation reply can precede the scheduler turn that starts the load.
+    let headers = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ctx.drive_owned_wait(request_rx.recv()),
+    )
+    .await
+    .expect("renderer reload should reach the server")
+    .expect("renderer reload request headers");
     let value = |name: &'static str| {
         headers
             .get(name)
@@ -866,11 +870,13 @@ async fn renderer_top_level_form_post_preserves_request_through_document_commit(
     let evaluation = take_response_by_id(&mut ctx, 20_202);
     assert_eq!(evaluation["result"]["result"]["value"], json!("submitted"));
 
-    let (content_type, request_body) =
-        tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
-            .await
-            .expect("top-level POST should reach the loopback server")
-            .expect("top-level POST request channel should remain open");
+    let (content_type, request_body) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ctx.drive_owned_wait(request_rx.recv()),
+    )
+    .await
+    .expect("top-level POST should reach the loopback server")
+    .expect("top-level POST request channel should remain open");
     assert_eq!(
         content_type.as_deref(),
         Some("application/x-www-form-urlencoded")
