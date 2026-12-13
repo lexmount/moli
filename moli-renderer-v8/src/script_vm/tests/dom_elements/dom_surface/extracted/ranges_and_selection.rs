@@ -2977,6 +2977,57 @@ fn exec_command_insert_html_keeps_the_final_inline_run_as_the_typing_style() {
 }
 
 #[test]
+fn exec_command_insert_html_keeps_empty_lines_editable() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-html-lines.test/",
+        "<!doctype html><div contenteditable><p>abc</p></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const block = document.querySelector("p");
+  const selection = document.getSelection();
+  const paste = html => document.execCommand("insertHTML", false, html);
+  const checks = [];
+  for (const html of [" ", "<!--comment-->"]) {
+    block.textContent = "abc";
+    selection.setBaseAndExtent(block.firstChild, 0, block.firstChild, 3);
+    paste(html);
+    // Range deletion may leave the original empty text node before the break.
+    checks.push(block.innerHTML === html + "<br>" && selection.isCollapsed
+      && selection.anchorNode === block && selection.anchorOffset === 1);
+  }
+  block.innerHTML = "<!--a--><span><br></span><!--b-->";
+  selection.collapse(block, 1);
+  paste("<!--x-->");
+  checks.push(block.innerHTML === "<!--a--><!--x--><!--b--><br>" && selection.anchorOffset === 2);
+  block.innerHTML = "<span><br></span><!--b-->";
+  selection.collapse(block, 1);
+  paste("<!--x-->");
+  checks.push(block.innerHTML === "<span><!--x--><br></span><!--b-->" &&
+    selection.anchorNode === block.firstChild && selection.anchorOffset === 1);
+  for (const mode of ["pre", "pre-line"]) {
+    block.style.whiteSpace = mode;
+    block.textContent = "\n";
+    selection.collapse(block.firstChild, 0);
+    paste("X");
+    checks.push(block.innerHTML === "X");
+    block.textContent = "abc \n";
+    selection.collapse(block.firstChild, 4);
+    paste("X");
+    paste("Y");
+    checks.push(block.textContent === (mode === "pre" ? "abc XY\n" : "abcXY\n"));
+  }
+  return JSON.stringify(checks);
+})()
+"##,
+        )
+        .expect("insertHTML should preserve visible whitespace and replace line placeholders");
+    assert_eq!(result, "[true,true,true,true,true,true,true,true]");
+}
+
+#[test]
 fn exec_command_create_link_preserves_native_ranges_and_dispatches_input() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-link.test/",

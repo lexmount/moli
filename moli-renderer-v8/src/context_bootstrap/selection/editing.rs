@@ -485,6 +485,28 @@ pub(crate) fn replace_editable_selection_fragment(
     if order.is_eq() && last_child.is_none() {
         return Some(());
     }
+    if let Some(host) = rich_editing_host
+        && order.is_eq()
+        && !block_content
+        && dom.child_handles(fragment).any(|child| {
+            dom.node(child).is_some_and(|node| {
+                node.as_text()
+                    .is_some_and(|text| text.data().chars().any(|ch| !ch.is_ascii_whitespace()))
+            })
+        })
+    {
+        // Discard spaces that collapse against a preserved line break before
+        // inserting text makes them visible. Keep spaces in preformatted text.
+        [start, end] = whitespace::prepare_boundaries(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            [start, end],
+            &insertion_point_is_editable,
+        )?
+        .0;
+    }
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
     let range = new_editing_range(scope, document, start, end)?;
@@ -500,13 +522,15 @@ pub(crate) fn replace_editable_selection_fragment(
             offset: start.offset,
         };
         if let Some(host) = rich_editing_host
-            && let Some((placeholder_parent, placeholder, insertion)) =
-                placeholder_for_fragment(unsafe { &*runtime_ptr }.dom_host(), host, start, fragment)
+            && !block_content
+            && let Some((placeholder, insertion)) =
+                placeholder_for_fragment(unsafe { &*runtime_ptr }, host, start, fragment)
         {
-            let runtime = unsafe { &mut *runtime_ptr };
-            runtime
-                .remove_child(scope, runtime_ptr, placeholder_parent, placeholder)
-                .then_some(())?;
+            if let Some(placeholder) = placeholder {
+                unsafe { &mut *runtime_ptr }
+                    .remove_child(scope, runtime_ptr, insertion.container, placeholder)
+                    .then_some(())?;
+            }
             start = insertion;
         }
         let (last, list_split) = if let Some(host) = rich_editing_host
@@ -561,6 +585,17 @@ pub(crate) fn replace_editable_selection_fragment(
     if !insertion_point_is_editable(unsafe { &*runtime_ptr }, caret) {
         return None;
     }
+    if rich_editing_host.is_some()
+        && last_child.is_some()
+        && !block_content
+        && needs_fragment_padding(unsafe { &*runtime_ptr }, caret)
+    {
+        let runtime = unsafe { &mut *runtime_ptr };
+        let padding = line_break::create_break(runtime, document);
+        runtime
+            .append_child(scope, runtime_ptr, caret, padding)
+            .then_some(())?;
+    }
     collapse_editing_selection(scope, selection, caret, offset)?;
     if let Some(styles) = styles {
         styles.restore_at_caret(
@@ -575,47 +610,59 @@ pub(crate) fn replace_editable_selection_fragment(
     Some(())
 }
 
+fn only_collapsed_content(
+    runtime: &PageScriptHost,
+    parent: DomHandle,
+    contents: DomHandle,
+) -> bool {
+    let dom = runtime.dom_host();
+    dom.child_handles(contents).all(|child| {
+        dom.node(child).is_some_and(|node| {
+            node.node_type() == NodeType::Comment
+                || (node.as_text().is_some()
+                    && node.character_data_value().is_some_and(|text| {
+                        let units = text.utf16_units();
+                        line_break::collapsed_prefix(runtime, parent, &units) == units.len()
+                    }))
+        })
+    })
+}
+
+fn needs_fragment_padding(runtime: &PageScriptHost, caret: DomHandle) -> bool {
+    // An inserted comment or collapsible space cannot hold an otherwise
+    // empty paragraph open. Preserve it and keep the caret before the break.
+    only_collapsed_content(runtime, caret, caret)
+        && ComputedStyleRead::new(runtime, caret)
+            .rendered_style_facts()
+            .is_some_and(|style| deletion::is_editing_block_display(style.display))
+}
+
 fn placeholder_for_fragment(
-    dom: &DomHost,
+    runtime: &PageScriptHost,
     host: DomHandle,
     start: SelectionBoundarySnapshot,
     fragment: DomHandle,
-) -> Option<(DomHandle, DomHandle, SelectionBoundarySnapshot)> {
-    if fragment_has_prohibited_children(dom, fragment)
-        || !dom.child_handles(fragment).any(|child| {
-            dom.node(child).is_some_and(|node| {
-                node.is_element()
-                    || node
-                        .as_text()
-                        .is_some_and(|text| text.data().chars().any(|ch| !ch.is_ascii_whitespace()))
-            })
-        })
-    {
-        return None;
-    }
-    let block = std::iter::successors(Some(start.container), |&node| dom.parent_node(node)).find(
-        |&handle| {
-            handle == host
-                || dom.node(handle).is_some_and(|node| {
-                    is_paragraph_or_heading(node) || node.is_html_element_named("div")
-                })
-        },
-    )?;
-    let line_break = lone_editor_break(dom, block)?;
+) -> Option<(Option<DomHandle>, SelectionBoundarySnapshot)> {
+    let dom = runtime.dom_host();
+    let block = deletion::editing_block(runtime, host, start.container);
+    let line_break =
+        lone_editor_break(dom, block).or_else(|| lone_preformatted_break(runtime, block))?;
     let branch = std::iter::successors(Some(line_break), |&node| dom.parent_node(node))
         .find(|&node| dom.parent_node(node) == Some(block))?;
     let branch_index = dom.child_index(block, branch)? as u32;
-    if start.container == block && start.offset <= branch_index {
-        // From outside the empty line's formatting, replace its whole
-        // placeholder. A caret placed inside it keeps the surrounding nodes.
-        return Some((block, branch, start));
+    if start.container == block && start.offset <= branch_index && branch != line_break {
+        // Inserting before an empty wrapper replaces it as a unit.
+        return Some((Some(branch), start));
     }
-    let parent = dom.parent_node(line_break)?;
-    let insertion = SelectionBoundarySnapshot {
-        container: parent,
-        offset: dom.child_index(parent, line_break)? as u32,
+    let insertion = if start.container == block && start.offset <= branch_index {
+        start
+    } else {
+        boundary_of_node(dom, line_break, false)?
     };
-    Some((parent, line_break, insertion))
+    // A caret after an invisible break belongs before it. Keep the break
+    // when the inserted content still needs a placeholder on this line.
+    let remove = !only_collapsed_content(runtime, insertion.container, fragment);
+    Some((remove.then_some(line_break), insertion))
 }
 
 fn lone_editor_break(dom: &DomHost, block: DomHandle) -> Option<DomHandle> {
