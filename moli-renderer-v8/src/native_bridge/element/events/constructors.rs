@@ -97,11 +97,34 @@ pub(crate) enum TextEditInputType {
     DeleteByCut,
     DeleteContentBackward,
     DeleteContentForward,
+    DeleteWordBackward,
+    DeleteWordForward,
     HistoryUndo,
     HistoryRedo,
 }
 
 impl TextEditInputType {
+    pub(crate) fn deletion(forward: bool, by_word: bool) -> Self {
+        match (forward, by_word) {
+            (false, false) => Self::DeleteContentBackward,
+            (true, false) => Self::DeleteContentForward,
+            (false, true) => Self::DeleteWordBackward,
+            (true, true) => Self::DeleteWordForward,
+        }
+    }
+
+    pub(crate) fn deletion_direction(self) -> Option<bool> {
+        match self {
+            Self::DeleteContentBackward | Self::DeleteWordBackward => Some(false),
+            Self::DeleteContentForward | Self::DeleteWordForward => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn deletes_word(self) -> bool {
+        matches!(self, Self::DeleteWordForward | Self::DeleteWordBackward)
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::None => "",
@@ -140,6 +163,8 @@ impl TextEditInputType {
             Self::DeleteByCut => "deleteByCut",
             Self::DeleteContentBackward => "deleteContentBackward",
             Self::DeleteContentForward => "deleteContentForward",
+            Self::DeleteWordBackward => "deleteWordBackward",
+            Self::DeleteWordForward => "deleteWordForward",
             Self::HistoryUndo => "historyUndo",
             Self::HistoryRedo => "historyRedo",
         }
@@ -181,6 +206,8 @@ impl TextEditInputType {
             | Self::InsertUnorderedList
             | Self::DeleteContentBackward
             | Self::DeleteContentForward
+            | Self::DeleteWordBackward
+            | Self::DeleteWordForward
             | Self::HistoryUndo
             | Self::HistoryRedo => None,
         }

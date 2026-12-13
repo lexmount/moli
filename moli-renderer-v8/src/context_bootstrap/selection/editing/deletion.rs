@@ -5,7 +5,7 @@ use super::indentation::{
 use super::inline_style::EditingInlineStyleOverrides;
 use super::line_break::{
     collapses_white_space, create_break, enclosing_sibling_blocks, is_inline_container,
-    merge_sibling_blocks, table, white_space,
+    merge_sibling_blocks, preserves_newlines, table, white_space,
 };
 use super::list::{EditingListKind, matching_following_list, merge_adjacent_lists};
 use super::{
@@ -26,7 +26,7 @@ use crate::native_bridge::element::ComputedStyleRead;
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::range_boundary::point_order_in_dom;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
-use icu_segmenter::GraphemeClusterSegmenter;
+use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter, options::WordBreakInvariantOptions};
 
 type Boundary = SelectionBoundarySnapshot;
 
@@ -42,6 +42,7 @@ pub(crate) fn delete_editable_selection(
     document: DomHandle,
     host: DomHandle,
     forward: bool,
+    by_word: bool,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
     let runtime = unsafe { &*runtime_ptr };
@@ -51,6 +52,13 @@ pub(crate) fn delete_editable_selection(
     if !is_editable(runtime, start.container) || !is_editable(runtime, end.container) {
         return None;
     }
+    // Recompute after beforeinput. The listener may have moved the
+    // caret or selected a different range.
+    let [start, end] = if by_word && start == end {
+        word_deletion_range(runtime, host, start, forward, &is_editable).unwrap_or([start, end])
+    } else {
+        [start, end]
+    };
     let order = point_order_in_dom(
         dom,
         start.container,
@@ -359,13 +367,138 @@ fn merge_lists_after_deletion<'s>(
     caret_range
 }
 
-pub(super) fn deletion_target_range(
+/// Collect text adjacent to the caret in deletion order. Reuse character
+/// deletion to find the next editable text across inline elements and stop
+/// at block joins, replaced elements and structural editing operations.
+fn word_deletion_range(
     runtime: &PageScriptHost,
     host: DomHandle,
     caret: Boundary,
     forward: bool,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<[Boundary; 2]> {
+    let dom = runtime.dom_host();
+    let mut point = caret;
+    let mut spans = Vec::new();
+    let mut text = Vec::new();
+    let mut in_word = false;
+    let is_space = |unit: u16| char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace);
+    while let Some(AdjacentDeletion::Contents([from, to])) =
+        adjacent_deletion(runtime, host, point, forward, is_editable)
+    {
+        let node = from.container;
+        if node != to.container
+            || from.offset >= to.offset
+            || !is_text(runtime, node)
+            || !is_editable(runtime, node)
+            || inert_ancestor(dom, node).is_some()
+        {
+            break;
+        }
+        let units = dom.node(node)?.character_data_value()?.utf16_units();
+        let start = if forward { from } else { to };
+        let mut offset = start.offset as usize;
+        let before = text.len();
+        let mut at_break = false;
+        while let Some(unit) = if forward {
+            units.get(offset)
+        } else {
+            offset.checked_sub(1).and_then(|i| units.get(i))
+        } {
+            if (in_word && is_space(*unit))
+                || (*unit == 0x0a && preserves_newlines(runtime, dom.parent_node(node)?))
+            {
+                at_break = true;
+                break;
+            }
+            in_word |= !is_space(*unit);
+            text.push(*unit);
+            offset = if forward { offset + 1 } else { offset - 1 };
+        }
+        if text.len() == before {
+            break;
+        }
+        spans.push((start, text.len() - before));
+        if at_break {
+            break;
+        }
+        point = Boundary {
+            container: node,
+            offset: offset as u32,
+        };
+    }
+    let origin = spans.first()?.0;
+    if !forward {
+        text.reverse();
+    }
+    // Segment in document order so surrogate pairs and punctuation are
+    // interpreted identically on either side of the caret.
+    let breaks = WordSegmenter::new_auto(WordBreakInvariantOptions::default())
+        .segment_utf16(&text)
+        .collect::<Vec<_>>();
+    let non_space = |pair: &&[usize]| !text[pair[0]..pair[1]].iter().copied().all(is_space);
+    let mut remaining = if forward {
+        breaks
+            .windows(2)
+            .find(non_space)
+            .map_or(text.len(), |pair| pair[1])
+    } else {
+        breaks
+            .windows(2)
+            .rfind(non_space)
+            .map_or(text.len(), |pair| text.len() - pair[0])
+    };
+    for (mut boundary, count) in spans {
+        if remaining <= count {
+            let node = boundary.container;
+            let units = dom.node(node)?.character_data_value()?.utf16_units();
+            let at = boundary.offset as usize;
+            let mut end = if forward {
+                at + remaining
+            } else {
+                at - remaining
+            };
+            let rest = if forward {
+                &units[end..]
+            } else {
+                &units[..end]
+            };
+            // Deleting up to a line edge also removes invisible spaces.
+            // Include them in the reported range, but keep preserved spaces.
+            if !rest.is_empty() {
+                let collapse = white_space(runtime, dom.parent_node(node)?);
+                if rest
+                    .iter()
+                    .all(|&unit| collapses_white_space(collapse, unit))
+                    && !adjacent_inline_content(runtime, node, forward)
+                {
+                    end = if forward { units.len() } else { 0 };
+                }
+            }
+            boundary.offset = end as u32;
+            return Some(if forward {
+                [origin, boundary]
+            } else {
+                [boundary, origin]
+            });
+        }
+        remaining -= count;
+    }
+    None
+}
+
+pub(super) fn deletion_target_range(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    caret: Boundary,
+    forward: bool,
+    by_word: bool,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<[Boundary; 2]> {
+    if by_word && let Some(bounds) = word_deletion_range(runtime, host, caret, forward, is_editable)
+    {
+        return Some(bounds);
+    }
     match adjacent_deletion(runtime, host, caret, forward, is_editable)? {
         AdjacentDeletion::Contents(bounds) => Some(bounds),
         AdjacentDeletion::SelectTable(_) | AdjacentDeletion::Backspace(_) => None,

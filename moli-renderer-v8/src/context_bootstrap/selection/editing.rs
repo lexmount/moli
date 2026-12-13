@@ -1199,17 +1199,17 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
     let order = boundary_order(dom, a, b)?;
     let [mut start, mut end] = if order.is_gt() { [b, a] } else { [a, b] };
     if order.is_eq()
-        && matches!(
-            input_type,
-            TextEditInputType::DeleteContentBackward | TextEditInputType::DeleteContentForward
+        && let Some(forward) = input_type.deletion_direction()
+        && let Some(bounds) = deletion::deletion_target_range(
+            runtime,
+            host,
+            start,
+            forward,
+            input_type.deletes_word(),
+            &is_editable,
         )
     {
-        let forward = matches!(input_type, TextEditInputType::DeleteContentForward);
-        if let Some(bounds) =
-            deletion::deletion_target_range(runtime, host, start, forward, &is_editable)
-        {
-            [start, end] = bounds;
-        }
+        [start, end] = bounds;
     }
     if order.is_eq()
         && matches!(input_type, TextEditInputType::InsertText)
