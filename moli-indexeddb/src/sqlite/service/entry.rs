@@ -108,6 +108,9 @@ impl Entry {
                 }
                 database.blobs = Some(entry.blobs.clone());
                 entry.database = Some(database);
+                if entry.location.disk_path().is_some() {
+                    entry.candidate.insert();
+                }
                 entry.initialized = true;
                 entry.publish();
                 Ok(())
