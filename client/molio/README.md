@@ -64,7 +64,7 @@ curl http://127.0.0.1:9222/json/list
 
 Use the browser's `webSocketDebuggerUrl` for target management or a tab's URL for a direct page session. Local and remote clients share the same live tabs. Use `--remote-debugging-port=0` to choose a free port and read the WebSocket URL from stderr. With `--profile-dir DIRECTORY` and port zero, `DIRECTORY/DevToolsActivePort` also contains the port and browser WebSocket path on separate lines.
 
-To open the bundled frontend in a browser, resolve a tab's `devtoolsFrontendUrl` from `/json/list` against the server's HTTP origin, such as `http://127.0.0.1:9222`.
+To open the bundled frontend in a browser, follow a tab's `devtoolsFrontendUrl` from `/json/list`. The URL uses the bound loopback address even when you request the list through `localhost`.
 
 Enable the server only for trusted local clients. CDP can run JavaScript in your tabs and close the browser. Without the flag, opening Developer Tools starts a loopback listener for page connections only, with browser and discovery endpoints disabled.
 

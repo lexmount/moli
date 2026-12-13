@@ -194,7 +194,7 @@ pub(super) const DEFAULT_FRONTEND: &str = "/devtools/inspector.html";
 pub(super) fn target_endpoint_urls(state: &AppState, target_id: &str) -> (String, String) {
     let addr = state.addr;
     #[cfg(feature = "molio")]
-    let frontend = state.devtools_frontend;
+    let frontend = state.devtools_frontend.as_ref();
     #[cfg(not(feature = "molio"))]
     let frontend = DEFAULT_FRONTEND;
     (

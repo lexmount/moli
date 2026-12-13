@@ -2,7 +2,10 @@
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
 
 struct Client {
     socket: tokio_tungstenite::WebSocketStream<
@@ -13,7 +16,7 @@ struct Client {
 }
 
 impl Client {
-    async fn connect(endpoint: &str) -> Result<Self> {
+    async fn connect(endpoint: impl IntoClientRequest + Unpin) -> Result<Self> {
         let (socket, _) = connect_async(endpoint).await?;
         Ok(Self {
             socket,
@@ -295,7 +298,7 @@ async fn browser_discovery_and_target_control_share_the_native_tab_list() -> Res
     show_tab(&mut tab, "Local", 1, [0, 0, 255, 255]).await?;
     let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
     http.write_all(
-        format!("GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+        format!("GET /json/list HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
             .as_bytes(),
     )
     .await?;
@@ -306,10 +309,36 @@ async fn browser_discovery_and_target_control_share_the_native_tab_list() -> Res
     let id = tab.state.borrow().target_id.clone().unwrap();
     assert_eq!(targets[0]["id"], id);
     assert_eq!(targets[0]["title"], "Local");
-    assert_eq!(
-        targets[0]["devtoolsFrontendUrl"],
-        format!("/devtools/frontend/devtools_app.html?ws=127.0.0.1:{port}/devtools/page/{id}")
-    );
+    // Resolve the link as a browser on the discovery origin would. Fetch the
+    // entry point and send its actual origin with the page WebSocket upgrade.
+    let frontend = url::Url::parse(&format!("http://localhost:{port}/json/list"))?
+        .join(targets[0]["devtoolsFrontendUrl"].as_str().unwrap())?;
+    assert_eq!(frontend.path(), "/devtools/frontend/devtools_app.html");
+    let mut http = tokio::net::TcpStream::connect((frontend.host_str().unwrap(), port)).await?;
+    http.write_all(
+        format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            &frontend[url::Position::BeforePath..],
+            &frontend[url::Position::BeforeHost..url::Position::BeforePath],
+        )
+        .as_bytes(),
+    )
+    .await?;
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), http.read_to_end(&mut response)).await??;
+    assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+    let page = frontend
+        .query()
+        .and_then(|query| query.strip_prefix("ws="))
+        .unwrap();
+    assert_eq!(page, format!("127.0.0.1:{port}/devtools/page/{id}"));
+    let mut request = format!("ws://{page}").into_client_request()?;
+    request
+        .headers_mut()
+        .insert("Origin", frontend.origin().ascii_serialization().parse()?);
+    let mut inspector = Client::connect(request).await?;
+    assert_eq!(inspector.eval("document.title").await?, "Local");
+    inspector.socket.close(None).await?;
     let mut browser = Client::connect(&ws).await?;
     let url = "data:text/html,<title>Remote</title>";
     let remote = browser
