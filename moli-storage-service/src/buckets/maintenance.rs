@@ -288,7 +288,9 @@ impl SqlBucketOperation {
                 Ok(Complete)
             }
             Self::SetExpires { identity, expires } => Ok(
-                if registry.storage_service.bucket_identity_is_live(&identity)
+                if registry
+                    .live_named_record(identity.storage_key(), identity.bucket_id())?
+                    .is_some()
                     && registry.set_bucket_expires_for_identity(&identity, expires)?
                 {
                     Complete

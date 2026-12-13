@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock, Weak},
 };
 
 use crate::{SharedStorageService, StorageBucketId, StorageBucketLocator, StorageService};
@@ -75,12 +75,64 @@ struct LegacyBucketSnapshot {
 /// name can be reused after deletion, but the persistent bucket id cannot, so
 /// asynchronous handles and deletion cleanup can both authorize work against
 /// the exact record they captured.
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageBucketIdentity {
     storage_key: String,
     name: String,
     bucket_id: StorageBucketId,
+    // Residency belongs to this partition, never to serialized identity.
+    #[serde(skip)]
+    lease: OnceLock<Arc<BucketLease>>,
+}
+
+impl PartialEq for StorageBucketIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.bucket_id == other.bucket_id
+            && self.storage_key == other.storage_key
+            && self.name == other.name
+    }
+}
+impl Eq for StorageBucketIdentity {}
+
+pub(super) type ActiveBuckets = Mutex<std::collections::HashMap<StorageBucketId, ActiveBucket>>;
+
+#[derive(Debug)]
+pub(super) struct ActiveBucket {
+    pub(super) storage_key: String,
+    // A deserialized OPFS wrapper can exist before its first catalog
+    // lookup. Its lease pins residency but grants no access by itself.
+    pub(super) metadata: Option<(String, BucketRecord)>,
+    lease: Weak<BucketLease>,
+}
+
+/// Pins a bucket's metadata for live handles. Revocation still takes effect immediately.
+#[derive(Debug)]
+pub struct BucketLease {
+    id: StorageBucketId,
+    buckets: Weak<ActiveBuckets>,
+}
+
+impl PartialEq for BucketLease {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+impl Eq for BucketLease {}
+
+impl Drop for BucketLease {
+    fn drop(&mut self) {
+        if let Some(buckets) = self.buckets.upgrade() {
+            let mut active = buckets.lock();
+            // SQL can already have reactivated the same durable identity.
+            if active
+                .get(&self.id)
+                .is_some_and(|entry| std::ptr::eq(entry.lease.as_ptr(), self))
+            {
+                active.remove(&self.id);
+            }
+        }
+    }
 }
 
 impl StorageBucketIdentity {
@@ -89,6 +141,7 @@ impl StorageBucketIdentity {
             storage_key: storage_key.to_owned(),
             name: name.to_owned(),
             bucket_id,
+            lease: OnceLock::new(),
         }
     }
 
@@ -405,6 +458,7 @@ pub type SharedStorageBucketStore = SharedStorageBucketRegistry;
 
 #[derive(Clone)]
 pub struct StorageBucketQuotaOwner {
+    _lease: Option<Arc<BucketLease>>,
     locator: StorageBucketLocator,
     store: SharedStorageBucketStore,
     storage_service: SharedStorageService,
@@ -724,6 +778,7 @@ pub fn storage_bucket_quota_owner(
         .service
         .opfs_bucket_is_active(locator)
         .then(|| StorageBucketQuotaOwner {
+            _lease: store.service.bucket_lease(locator),
             locator: locator.clone(),
             store: store.clone(),
             storage_service: store.storage_service(),
@@ -803,11 +858,90 @@ impl StorageBucketRegistryHandle {
 // Handle checks use the active identity and metadata only. An expired
 // record remains visible here until the caller can schedule its cleanup.
 impl StorageService {
+    /// Keep a restored wrapper, its pending operations and its derived
+    /// readers alive across SQL, OPFS and renderer completion. Only a
+    /// successful catalog lookup may publish the associated metadata.
+    pub fn retain_opfs_bucket(&self, locator: &StorageBucketLocator) -> Option<Arc<BucketLease>> {
+        let id = locator.bucket_id()?;
+        let mut active = self.active_buckets.lock();
+        if let Some(entry) = active.get(&id) {
+            if entry.storage_key != locator.storage_key() {
+                return None;
+            }
+            if let Some(lease) = entry.lease.upgrade() {
+                return Some(lease);
+            }
+        }
+        let lease = Arc::new(BucketLease {
+            id,
+            buckets: Arc::downgrade(&self.active_buckets),
+        });
+        active.insert(
+            id,
+            ActiveBucket {
+                storage_key: locator.storage_key().to_owned(),
+                metadata: None,
+                lease: Arc::downgrade(&lease),
+            },
+        );
+        Some(lease)
+    }
+
+    // Publication is serialized with revocation on the catalog FIFO. Dropping
+    // the last user only evicts metadata. Deletion invalidates all users.
+    fn activate(&self, identity: &StorageBucketIdentity, record: BucketRecord) {
+        let id = identity.bucket_id;
+        let mut active = self.active_buckets.lock();
+        let lease = identity.lease.get_or_init(|| {
+            active
+                .get(&id)
+                .filter(|entry| entry.storage_key == identity.storage_key)
+                .and_then(|entry| entry.lease.upgrade())
+                .unwrap_or_else(|| {
+                    Arc::new(BucketLease {
+                        id,
+                        buckets: Arc::downgrade(&self.active_buckets),
+                    })
+                })
+        });
+        active.insert(
+            id,
+            ActiveBucket {
+                storage_key: identity.storage_key.clone(),
+                metadata: Some((identity.name.clone(), record)),
+                lease: Arc::downgrade(lease),
+            },
+        );
+    }
+
+    fn bucket_lease(&self, locator: &StorageBucketLocator) -> Option<Arc<BucketLease>> {
+        let StorageBucketLocator::Named {
+            storage_key,
+            bucket_id,
+        } = locator
+        else {
+            return None;
+        };
+        self.active_buckets
+            .lock()
+            .get(bucket_id)
+            .filter(|entry| {
+                entry.storage_key == *storage_key
+                    && entry
+                        .metadata
+                        .as_ref()
+                        .is_some_and(|(_, record)| record.is_live())
+            })
+            .and_then(|entry| entry.lease.upgrade())
+    }
+
     fn record_for_identity(&self, identity: &StorageBucketIdentity) -> Option<BucketRecord> {
         self.active_buckets
             .lock()
             .get(&identity.bucket_id())
-            .filter(|(current, _)| current == identity)
+            .filter(|entry| entry.storage_key == identity.storage_key)
+            .and_then(|entry| entry.metadata.as_ref())
+            .filter(|(name, _)| *name == identity.name)
             .map(|(_, record)| *record)
     }
 
@@ -909,22 +1043,22 @@ impl StorageBucketRegistry {
 
     /// Admit a restored handle by its exact persistent locator. Call this on
     /// the storage worker when the partition has no active record for it.
-    fn activate_opfs_bucket(&self, locator: &StorageBucketLocator) -> Result<bool> {
+    fn activate_opfs_bucket(
+        &self,
+        locator: &StorageBucketLocator,
+    ) -> Result<Option<Arc<BucketLease>>> {
         let StorageBucketLocator::Named {
             storage_key,
             bucket_id,
         } = locator
         else {
-            return Ok(true);
+            return Ok(None);
         };
         let Some((identity, record)) = self.read_named_bucket(storage_key, *bucket_id)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        self.storage_service
-            .active_buckets
-            .lock()
-            .insert(*bucket_id, (identity, record));
-        Ok(true)
+        self.storage_service.activate(&identity, record);
+        Ok(identity.lease.into_inner())
     }
 
     fn quota_for_locator(
@@ -986,10 +1120,7 @@ impl StorageBucketRegistry {
                 persisted,
             },
         )?;
-        self.storage_service
-            .active_buckets
-            .lock()
-            .insert(identity.bucket_id(), (identity.clone(), record));
+        self.storage_service.activate(&identity, record);
         Ok(identity)
     }
 
@@ -1357,6 +1488,7 @@ impl StorageBucketRegistry {
                 .active_buckets
                 .lock()
                 .get_mut(&identity.bucket_id())
+                .and_then(|entry| entry.metadata.as_mut())
         {
             record.expires = expires;
         }
@@ -3082,7 +3214,7 @@ mod tests {
                 .delete_bucket(storage_key, "bucket")?
                 .expect("delete should capture cleanup identity");
             assert_eq!(cleanup, identity);
-            assert!(!store.activate_opfs_bucket(&locator)?);
+            assert!(store.activate_opfs_bucket(&locator)?.is_none());
             assert!(
                 store
                     .open_bucket(storage_key, "bucket")
@@ -3255,7 +3387,11 @@ mod tests {
                 0
             );
             assert_eq!(storage_service.opfs_usage(&old_identity.locator())?, 0);
-            assert!(!store.activate_opfs_bucket(&old_identity.locator())?);
+            assert!(
+                store
+                    .activate_opfs_bucket(&old_identity.locator())?
+                    .is_none()
+            );
             let recreated = store.open_bucket(storage_key, "bucket")?;
             assert_ne!(recreated.bucket_id(), old_identity.bucket_id());
             assert_eq!(store.cache_names_for_identity(&recreated), Some(Vec::new()));

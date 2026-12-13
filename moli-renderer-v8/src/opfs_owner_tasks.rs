@@ -22,6 +22,7 @@ use parking_lot::Mutex;
 pub(crate) struct OpfsHandleAccessContext {
     window_identity: Option<crate::native_bridge::WindowExecutionContextIdentity>,
     storage_key: String,
+    pub(crate) bucket: Option<Arc<moli_storage_service::StorageBucketLease>>,
 }
 
 impl OpfsHandleAccessContext {
@@ -32,6 +33,7 @@ impl OpfsHandleAccessContext {
         Self {
             window_identity: Some(window_identity),
             storage_key,
+            bucket: None,
         }
     }
 
@@ -39,6 +41,7 @@ impl OpfsHandleAccessContext {
         Self {
             window_identity: None,
             storage_key,
+            bucket: None,
         }
     }
 

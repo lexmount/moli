@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{StorageBucketRegistryHandle, storage_bucket_quota_owner};
+use super::{BucketLease, StorageBucketRegistryHandle, storage_bucket_quota_owner};
 use crate::{
     Opfs, OpfsError, OpfsResult, StorageBucketLocator, StorageServiceDispatchError,
     StorageServiceTaskError,
@@ -87,10 +87,17 @@ impl StorageBucketRegistryHandle {
             )
         } else {
             let turn = order.enter(&locator);
-            if matches!(turn, Admission::Granted(..))
-                && self.service.opfs_bucket_is_active(&locator)
-            {
-                return self.service.dispatch_opfs(move |opfs| run(opfs, 0), finish);
+            if matches!(turn, Admission::Granted(..)) {
+                let lease = self.service.bucket_lease(&locator);
+                if lease.is_some() || matches!(locator, StorageBucketLocator::Default { .. }) {
+                    return self.service.dispatch_opfs(
+                        move |opfs| {
+                            let _lease = lease;
+                            run(opfs, 0)
+                        },
+                        finish,
+                    );
+                }
             }
             FileAdmission::Access(turn)
         };
@@ -107,7 +114,8 @@ impl StorageBucketRegistryHandle {
             store.service.opfs.dispatch_or_complete(
                 move |opfs| {
                     let _quota = quota;
-                    run(opfs, limit?)
+                    let (limit, _lease) = limit?;
+                    run(opfs, limit)
                 },
                 finish,
             );
@@ -118,26 +126,29 @@ impl StorageBucketRegistryHandle {
         self: &Arc<Self>,
         locator: &StorageBucketLocator,
         mutation: bool,
-    ) -> OpfsResult<u64> {
-        if !self.service.opfs_bucket_is_active(locator) {
+    ) -> OpfsResult<(u64, Option<Arc<BucketLease>>)> {
+        let mut lease = self.service.bucket_lease(locator);
+        if lease.is_none() && matches!(locator, StorageBucketLocator::Named { .. }) {
             let target = locator.clone();
-            if !self
+            lease = self
                 .database
                 .execute(move |registry| registry.activate_opfs_bucket(&target))
                 .await
-                .map_err(|_| OpfsError::InvalidState)?
-            {
+                .map_err(|_| OpfsError::InvalidState)?;
+            if lease.is_none() {
                 return Err(missing_bucket());
             }
         }
-        if !mutation {
-            return Ok(0);
-        }
-        storage_bucket_quota_owner(self, locator)
-            .ok_or_else(missing_bucket)?
-            .max_opfs_usage()
-            .await
-            .map_err(|_| OpfsError::InvalidState)
+        let limit = if mutation {
+            storage_bucket_quota_owner(self, locator)
+                .ok_or_else(missing_bucket)?
+                .max_opfs_usage()
+                .await
+                .map_err(|_| OpfsError::InvalidState)?
+        } else {
+            0
+        };
+        Ok((limit, lease))
     }
 }
 
