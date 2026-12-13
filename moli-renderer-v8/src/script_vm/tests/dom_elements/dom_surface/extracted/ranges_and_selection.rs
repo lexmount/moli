@@ -2872,6 +2872,63 @@ fn exec_command_insert_html_uses_the_native_editing_range() {
 }
 
 #[test]
+fn exec_command_insert_html_places_list_items_and_preserves_the_caret() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-insert-list-html.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = document.getSelection();
+  let inputs = 0;
+  editor.addEventListener("input", () => inputs++);
+  const paste = (node, from, to, html, expected, parent, offset) => {
+    selection.setBaseAndExtent(node, to, node, from);
+    const before = inputs;
+    if (!document.execCommand("insertHTML", false, html) || inputs !== before + 1
+        || editor.innerHTML !== expected || !selection.isCollapsed
+        || selection.anchorNode !== editor.querySelector(parent) || selection.anchorOffset !== offset) {
+      throw new Error(editor.innerHTML + " at " + selection.anchorNode + ":" + selection.anchorOffset);
+    }
+  };
+
+  editor.innerHTML = '<ul><li id="a"><b>ABC</b></li><li>D</li></ul>';
+  paste(editor.querySelector("b").firstChild, 1, 2, "<li>X</li>",
+        '<ul><li id="a"><b>A</b></li><li>X</li><li><b>C</b></li><li>D</li></ul>', "ul", 2);
+  editor.innerHTML = "<dl><dt>ABC</dt></dl>";
+  paste(editor.querySelector("dt").firstChild, 1, 2, "<dd>X</dd>",
+        "<dl><dt>A</dt><dd>X</dd><dt>C</dt></dl>", "dl", 2);
+  editor.innerHTML = "<ul><li>ABC</li></ul>";
+  paste(editor.querySelector("li").firstChild, 1, 2, "<dt>X</dt><dd>Y</dd>",
+        "<ul><li>A<dl><dt>X</dt><dd>Y</dd></dl>C</li></ul>", "dl", 2);
+
+  editor.innerHTML = '<ul id="old"><li><br></li><li>Z</li></ul>';
+  const list = editor.firstChild;
+  paste(list.firstChild, 0, 0, '<ol><li id="new">X</li><li>Y</li></ol>',
+        '<ul id="old"><li id="new">X</li><li>Y</li><li>Z</li></ul>', "ul", 2);
+  if (list !== editor.firstChild) throw new Error("replaced the destination list");
+  paste(list.lastChild.firstChild, 0, 1, "<p>Z</p>",
+        '<ul id="old"><li id="new">X</li><li>Y</li><li><p>Z</p></li></ul>', "ul > li:last-child", 1);
+
+  editor.innerHTML = "<div><ol><li>A</li><li>B</li><li>C</li></ol></div>";
+  paste(editor.querySelector("ol"), 1, 2, "<p>X</p>",
+        "<div><ol><li>A</li></ol><p>X</p><ol><li>C</li></ol></div>", "div", 2);
+  document.execCommand("defaultParagraphSeparator", false, "p");
+  editor.innerHTML = "<div>ABC</div>";
+  paste(editor.firstChild.firstChild, 1, 2, '<li class="item"><b>X</b></li>',
+        '<div>A<p class="item"><b>X</b></p>C</div>', "div", 2);
+  return String(inputs);
+})()
+"##,
+        )
+        .expect("list paste should preserve the editor and collapse after the inserted contents");
+    assert_eq!(result, "7");
+}
+
+#[test]
 fn exec_command_create_link_preserves_native_ranges_and_dispatches_input() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-link.test/",
