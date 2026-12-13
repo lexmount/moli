@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -15,13 +15,14 @@ use parking_lot::Mutex;
 
 use crate::{
     EntryKind, OpfsBucketKey, OpfsError, OpfsMutationLease, OpfsPath, OpfsResult,
-    catalog::{Catalog, random_id},
+    catalog::{Catalog, CatalogEntry, random_id},
+    disk_io::with_payload_directory,
     locks::{LockMode, LockTable},
     sessions::{
         OpfsSyncAccessHandleId, OpfsWritableId, SyncAccessMode, SyncAccessSession, WritableCommand,
         WritableMode, WritableSession,
     },
-    staging::{WritableStaging, cleanup_staging_directory, prepare_staging_directory},
+    staging::{STAGING_DIR_NAME, WritableStaging},
     sync_backing::SyncBacking,
     validate_name,
 };
@@ -137,7 +138,7 @@ impl Opfs {
 
     /// Configure a disk-backed OPFS root without touching the host filesystem.
     ///
-    /// The first backend operation creates and recovers the root. A failed
+    /// The first backend operation creates the root. A failed
     /// initialization remains retryable. Web-controlled names are never
     /// appended directly to this path.
     pub fn on_disk(root: impl Into<PathBuf>) -> OpfsResult<Self> {
@@ -335,7 +336,7 @@ impl Opfs {
         identity: FileSnapshotIdentity,
     ) -> OpfsResult<()> {
         let bucket = self.bucket(bucket_key)?;
-        let bucket = bucket.lock();
+        let mut bucket = bucket.lock();
         let entry_id = match bucket.catalog.resolve_kind(path, EntryKind::File) {
             Ok(entry_id) => entry_id,
             Err(OpfsError::NotFound(_) | OpfsError::TypeMismatch { .. }) => {
@@ -343,7 +344,7 @@ impl Opfs {
             }
             Err(error) => return Err(error),
         };
-        let entry = bucket.catalog.entry(entry_id)?;
+        let (_, entry) = bucket.file_entry(entry_id)?;
         if entry_id != identity.entry_id() || entry.version_id != Some(identity.version_id()) {
             return Err(invalid_file_snapshot_error());
         }
@@ -577,7 +578,7 @@ impl Opfs {
             .lock()
             .acquire(owner_id, bucket_key, path, lock_mode)?;
         let (staging, committed_size) =
-            match bucket.create_writable_staging(owner_id, path, keep_existing_data) {
+            match bucket.create_writable_staging(path, keep_existing_data) {
                 Ok(staging) => staging,
                 Err(error) => {
                     self.inner.locks.lock().release(owner_id);
@@ -982,15 +983,17 @@ impl Opfs {
         self.inner.pending_reaps.lock().remove(bucket_key);
         bucket.sync_backings.clear();
         bucket.memory_contents.clear();
-        if let Err(error) = bucket.garbage_collect_disk_contents()
-            && cleanup_error.is_none()
-        {
-            cleanup_error = Some(error);
-        }
-        if let Err(error) = bucket.cleanup_staging()
-            && cleanup_error.is_none()
-        {
-            cleanup_error = Some(error);
+        // An explicit clear owns both directories, including any interrupted writes.
+        if let Some(dir) = &bucket.disk_dir {
+            for name in [CONTENTS_DIR_NAME, STAGING_DIR_NAME] {
+                let path = dir.join(name);
+                if let Err(error) = fs::remove_dir_all(&path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                    && cleanup_error.is_none()
+                {
+                    cleanup_error = Some(OpfsError::io("clear bucket files", path, error));
+                }
+            }
         }
         if let Some(error) = cleanup_error {
             Err(error)
@@ -1117,8 +1120,7 @@ impl Opfs {
         !self.inner.pending_reaps.lock().is_empty()
     }
 
-    /// Run one bounded batch per executor turn. Retirement may leave
-    /// unreferenced files, which the next cold open also checks.
+    /// Run one bounded batch of explicit deletions per executor turn.
     pub fn reap_batch(&self) -> bool {
         let Some(key) = self.inner.pending_reaps.lock().pop_first() else {
             return false;
@@ -1161,6 +1163,7 @@ impl Opfs {
             let mut bucket = bucket.lock();
             bucket.last_access.elapsed() < age
                 || !bucket.sync_backings.is_empty()
+                || self.inner.pending_reaps.lock().contains(key)
                 || bucket.catalog.flush_pending().is_err()
         });
     }
@@ -1243,49 +1246,61 @@ impl Bucket {
     }
 
     fn open_disk(disk_dir: &Path, lifetime: moli_sqlite::DatabaseLifetime) -> OpfsResult<Self> {
-        let contents_dir = disk_dir.join(CONTENTS_DIR_NAME);
-        fs::create_dir_all(&contents_dir).map_err(|source| {
-            OpfsError::io("create bucket contents directory", &contents_dir, source)
-        })?;
+        fs::create_dir_all(disk_dir)
+            .map_err(|source| OpfsError::io("create bucket directory", disk_dir, source))?;
         let catalog = Catalog::open(Some(&disk_dir.join(CATALOG_FILE_NAME)), lifetime)?;
-        prepare_staging_directory(disk_dir)?;
-        let _ = cleanup_staging_directory(disk_dir);
-        let mut bucket = Self {
+        Ok(Self {
             disk_dir: Some(disk_dir.to_owned()),
             catalog,
             memory_contents: BTreeMap::new(),
             last_access: std::time::Instant::now(),
             sync_backings: BTreeMap::new(),
-        };
-        bucket.reconcile_disk_contents()?;
-        if bucket.garbage_collect_disk_contents().is_ok() {
-            let _ = bucket.catalog.db.execute("DELETE FROM retired", []);
+        })
+    }
+
+    /// A sync handle may have changed a file in place before an interrupted
+    /// close. Check just this backing when its contents are needed.
+    fn file_entry(&mut self, id: u64) -> OpfsResult<(u64, CatalogEntry)> {
+        let mut entry = self.catalog.entry(id)?;
+        let backing = entry.backing_id.ok_or(OpfsError::InvalidState)?;
+        if let Some(dir) = &self.disk_dir
+            && !self.sync_backings.contains_key(&backing)
+        {
+            let path = backing_path(dir, backing);
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|error| OpfsError::io("inspect content", &path, error))?;
+            if !metadata.is_file() {
+                return Err(OpfsError::InvalidState);
+            }
+            if metadata.len() != entry.size {
+                self.catalog
+                    .apply_in_place_mutation(id, random_id()?, metadata.len(), now_ms())?;
+                self.catalog.flush(id, false)?;
+                entry = self.catalog.entry(id)?;
+            }
         }
-        Ok(bucket)
+        Ok((backing, entry))
     }
 
     fn create_writable_staging(
         &mut self,
-        owner_id: u64,
         path: &OpfsPath,
         keep_existing_data: bool,
     ) -> OpfsResult<(WritableStaging, u64)> {
         let entry_id = self.catalog.resolve_kind(path, EntryKind::File)?;
-        let (backing_id, committed_size) = {
-            let entry = self.catalog.entry(entry_id)?;
-            let backing_id = entry.backing_id.ok_or_else(|| {
-                OpfsError::CorruptCatalog(format!("file entry {entry_id} has no backing id"))
-            })?;
-            (backing_id, entry.size)
+        let (source, committed_size) = if keep_existing_data {
+            let (backing, entry) = self.file_entry(entry_id)?;
+            (Some(backing), entry.size)
+        } else {
+            (None, self.catalog.entry(entry_id)?.size)
         };
         let staging = if let Some(disk_dir) = &self.disk_dir {
-            let source = keep_existing_data.then(|| backing_path(disk_dir, backing_id));
-            WritableStaging::disk(disk_dir, owner_id, source.as_deref())?
+            let path = source.map(|backing| backing_path(disk_dir, backing));
+            WritableStaging::disk(disk_dir, path.as_deref())?
         } else {
-            WritableStaging::memory(if keep_existing_data {
-                self.read_content(backing_id)?
-            } else {
-                Vec::new()
+            WritableStaging::memory(match source {
+                Some(backing) => self.read_content(backing)?,
+                None => Vec::new(),
             })
         };
         if keep_existing_data && u64::try_from(staging.len()).unwrap_or(u64::MAX) != committed_size
@@ -1301,31 +1316,17 @@ impl Bucket {
 
     fn file_snapshot(&mut self, path: &OpfsPath) -> OpfsResult<FileSnapshot> {
         let id = self.catalog.resolve_kind(path, EntryKind::File)?;
-        let (name, modified_ms, backing_id, version_id, expected_size) = {
-            let entry = self.catalog.entry(id)?;
-            let backing_id = entry.backing_id.ok_or_else(|| {
-                OpfsError::CorruptCatalog(format!("file entry {id} has no backing id"))
-            })?;
-            let version_id = entry.version_id.ok_or_else(|| {
-                OpfsError::CorruptCatalog(format!("file entry {id} has no version id"))
-            })?;
-            (
-                path.name().to_owned(),
-                entry.modified_ms,
-                backing_id,
-                version_id,
-                entry.size,
-            )
-        };
+        let (backing_id, entry) = self.file_entry(id)?;
+        let version_id = entry.version_id.ok_or(OpfsError::InvalidState)?;
         let bytes = self.read_content(backing_id)?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != expected_size {
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != entry.size {
             return Err(OpfsError::CorruptCatalog(format!(
                 "file entry {id} size does not match its content"
             )));
         }
         Ok(FileSnapshot {
-            name,
-            modified_ms,
+            name: path.name().to_owned(),
+            modified_ms: entry.modified_ms,
             bytes,
             identity: FileSnapshotIdentity::from_raw(id, version_id).ok_or_else(|| {
                 OpfsError::CorruptCatalog(format!(
@@ -1362,13 +1363,7 @@ impl Bucket {
     }
 
     fn open_sync_backing(&mut self, entry_id: u64, writable: bool) -> OpfsResult<u64> {
-        let (backing_id, expected_size) = {
-            let entry = self.catalog.entry(entry_id)?;
-            let backing_id = entry.backing_id.ok_or_else(|| {
-                OpfsError::CorruptCatalog(format!("file entry {entry_id} has no backing id"))
-            })?;
-            (backing_id, entry.size)
-        };
+        let (backing_id, entry) = self.file_entry(entry_id)?;
         if let Some(backing) = self.sync_backings.get_mut(&backing_id) {
             backing.add_handle(writable)?;
             return Ok(backing_id);
@@ -1383,6 +1378,7 @@ impl Bucket {
             SyncBacking::memory(backing_id, bytes, writable)
         };
         let actual_size = backing.len()?;
+        let expected_size = entry.size;
         if actual_size != expected_size {
             if let Some((id, bytes)) = backing.finish() {
                 self.memory_contents.insert(id, bytes);
@@ -1526,41 +1522,6 @@ impl Bucket {
         Ok(())
     }
 
-    fn reconcile_disk_contents(&mut self) -> OpfsResult<()> {
-        let Some(disk_dir) = &self.disk_dir else {
-            return Ok(());
-        };
-        let tx = self.catalog.db.unchecked_transaction()?;
-        {
-            let mut query =
-                tx.prepare("SELECT id,backing,size FROM nodes WHERE backing IS NOT NULL")?;
-            let mut rows = query.query([])?;
-            while let Some(row) = rows.next()? {
-                let path = backing_path(disk_dir, row.get(1)?);
-                let metadata = match fs::symlink_metadata(&path) {
-                    Ok(metadata) if metadata.is_file() => metadata,
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(OpfsError::io("inspect content", path, error));
-                    }
-                    _ => return Err(OpfsError::CorruptCatalog("missing file content".into())),
-                };
-                if metadata.len() != row.get::<_, u64>(2)? {
-                    tx.execute(
-                        "UPDATE nodes SET size=?,modified=?,version=? WHERE id=?",
-                        rusqlite::params![
-                            metadata.len(),
-                            now_ms(),
-                            random_id()?,
-                            row.get::<_, u64>(0)?
-                        ],
-                    )?;
-                }
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     fn reap_batch(&mut self) -> bool {
         const LIMIT: u32 = 64;
         let Ok(backings) = self.catalog.retired_batch(LIMIT) else {
@@ -1571,36 +1532,6 @@ impl Bucket {
             let _ = self.delete_content(backing);
         }
         more
-    }
-
-    fn garbage_collect_disk_contents(&self) -> OpfsResult<()> {
-        let Some(disk_dir) = &self.disk_dir else {
-            return Ok(());
-        };
-        let contents_dir = disk_dir.join(CONTENTS_DIR_NAME);
-        for entry in fs::read_dir(&contents_dir)
-            .map_err(|source| OpfsError::io("scan OPFS contents", &contents_dir, source))?
-        {
-            let entry = entry.map_err(|source| {
-                OpfsError::io("read OPFS content entry", &contents_dir, source)
-            })?;
-            let path = entry.path();
-            let Some(backing_id) = backing_id_from_path(&path) else {
-                continue;
-            };
-            if !self.catalog.references(backing_id)? {
-                fs::remove_file(&path)
-                    .map_err(|source| OpfsError::io("remove orphan OPFS content", &path, source))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn cleanup_staging(&self) -> OpfsResult<()> {
-        if let Some(disk_dir) = &self.disk_dir {
-            cleanup_staging_directory(disk_dir)?;
-        }
-        Ok(())
     }
 }
 
@@ -1667,19 +1598,8 @@ fn backing_path(bucket_dir: &Path, backing_id: u64) -> PathBuf {
         .join(format!("{backing_id:016x}.bin"))
 }
 
-fn backing_id_from_path(path: &Path) -> Option<u64> {
-    let name = path.file_name()?.to_str()?;
-    let encoded = name.strip_suffix(".bin")?;
-    (encoded.len() == 16 && encoded.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| u64::from_str_radix(encoded, 16).ok())
-        .flatten()
-}
-
 fn write_new_file(path: &Path, bytes: &[u8]) -> OpfsResult<()> {
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
+    let mut file = with_payload_directory(path, || fs::File::create_new(path))
         .map_err(|source| OpfsError::io("create file", path, source))?;
     file.write_all(bytes)
         .map_err(|source| OpfsError::io("write file", path, source))?;
@@ -1950,7 +1870,10 @@ mod tests {
             directory_entries(&bucket_dir.join(super::super::staging::STAGING_DIR_NAME)).is_empty()
         );
         assert_eq!(
-            directory_entries(&bucket_dir.join(super::CONTENTS_DIR_NAME)).len(),
+            reopened
+                .read_directory(&bucket, &OpfsPath::root())
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -2937,7 +2860,7 @@ mod tests {
         assert_eq!(directory_entries(&staging_dir).len(), 1);
         opfs.clear_bucket(&bucket).unwrap();
 
-        assert!(directory_entries(&staging_dir).is_empty());
+        assert!(!staging_dir.exists());
         assert!(matches!(
             opfs.writable_command(writer, WritableCommand::Seek(0), None),
             Err(OpfsError::InvalidState)
@@ -3038,43 +2961,21 @@ mod tests {
     }
 
     #[test]
-    fn disk_restart_collects_orphan_staging_and_content() {
-        let temp = TempRoot::new("disk-restart-gc");
-        let bucket = bucket();
-        let file;
-        let bucket_dir;
-        {
-            let opfs = Opfs::on_disk(&temp.0).unwrap();
-            file = opfs
-                .get_file(&bucket, &OpfsPath::root(), "persistent", true)
-                .unwrap();
-            opfs.write_file(&bucket, &file, b"kept", None).unwrap();
-            bucket_dir = disk_bucket_path(&temp.0, &bucket);
+    fn idle_eviction_keeps_pending_batches_of_explicit_deletions() {
+        let temp = TempRoot::new("disk-retired");
+        let storage = Opfs::on_disk(&temp.0).unwrap();
+        let key = bucket();
+        let root = storage.ensure_root(&key).unwrap();
+        let dir = storage.get_directory(&key, &root, "gone", true).unwrap();
+        for n in 0..65 {
+            storage.get_file(&key, &dir, &n.to_string(), true).unwrap();
         }
-
-        let staging_dir = bucket_dir.join(super::super::staging::STAGING_DIR_NAME);
-        fs::write(staging_dir.join("writer-deadbeef.stage"), b"orphan").unwrap();
-        let nested = staging_dir.join("orphan-directory");
-        fs::create_dir(&nested).unwrap();
-        fs::write(nested.join("payload"), b"orphan").unwrap();
-        let orphan_content = bucket_dir
-            .join(super::CONTENTS_DIR_NAME)
-            .join("ffffffffffffffff.bin");
-        fs::write(&orphan_content, b"orphan").unwrap();
-
-        let reopened = Opfs::on_disk(&temp.0).unwrap();
-        assert_eq!(
-            directory_entries(&staging_dir).len(),
-            2,
-            "constructing a reopened backend must defer recovery"
-        );
-        assert!(orphan_content.exists());
-        assert_eq!(reopened.read_file(&bucket, &file).unwrap().bytes, b"kept");
-        assert!(directory_entries(&staging_dir).is_empty());
-        assert!(!orphan_content.exists());
-        assert_eq!(
-            directory_entries(&bucket_dir.join(super::CONTENTS_DIR_NAME)).len(),
-            1
-        );
+        let contents = disk_bucket_path(&temp.0, &key).join(super::CONTENTS_DIR_NAME);
+        storage.remove_entry(&key, &dir, true).unwrap();
+        assert_eq!(directory_entries(&contents).len(), 1);
+        assert!(storage.release_idle(std::time::Duration::ZERO));
+        assert!(!storage.reap_batch());
+        assert!(directory_entries(&contents).is_empty());
+        assert!(!storage.release_idle(std::time::Duration::ZERO));
     }
 }

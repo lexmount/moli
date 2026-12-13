@@ -114,6 +114,7 @@ impl Catalog {
             #[cfg(not(any(test, feature = "test-support")))]
             None => return Err(OpfsError::InvalidState),
         };
+        db.pragma_update(None, "foreign_keys", true)?;
         let application: i32 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (application, version) {
@@ -140,17 +141,15 @@ impl Catalog {
                 ));
             }
         }
-        // Every node must be reachable through directories from the sole root.
-        let valid_tree = "WITH RECURSIVE tree(id,backing) AS (
-            SELECT id,backing FROM nodes WHERE id=0 AND parent IS NULL
-            UNION ALL SELECT n.id,n.backing FROM nodes n JOIN tree t ON n.parent=t.id WHERE t.backing IS NULL)
-            SELECT instance FROM catalog WHERE singleton=1 AND instance>0
-                AND (SELECT count(*) FROM tree)=(SELECT count(*) FROM nodes)
-                AND usage=(SELECT sum(cost) FROM nodes)";
+        // Namespace changes and usage deltas commit together on the write path.
         let instance = db
-            .query_row(valid_tree, [], |row| row.get(0))
+            .query_row(
+                "SELECT instance FROM catalog WHERE singleton=1 AND instance>0",
+                [],
+                |row| row.get(0),
+            )
             .optional()?
-            .ok_or_else(|| OpfsError::CorruptCatalog("invalid namespace or usage".into()))?;
+            .ok_or_else(|| OpfsError::CorruptCatalog("missing catalog instance".into()))?;
         Ok(Self {
             db,
             instance,
@@ -293,8 +292,7 @@ impl Catalog {
         Ok(())
     }
 
-    /// Keep a large recursive delete out of the result set. A crash or
-    /// unlink failure after this batch is handled by the cold orphan scan.
+    /// Claim one bounded batch of backings retired by committed deletions.
     pub fn retired_batch(&self, limit: u32) -> OpfsResult<Vec<u64>> {
         let mut stmt = self.db.prepare_cached(
             "DELETE FROM retired
@@ -393,9 +391,6 @@ impl Catalog {
     }
 
     pub fn references(&self, backing: u64) -> OpfsResult<bool> {
-        if backing > i64::MAX as u64 {
-            return Ok(false);
-        }
         Ok(self
             .db
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM nodes WHERE backing=?)")?
@@ -406,6 +401,14 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_parent_rolls_back_the_node_and_its_charge() {
+        let catalog = Catalog::open(None, DatabaseLifetime::Temporary).unwrap();
+        assert!(catalog.create_entry(99, "orphan", None, 1).is_err());
+        assert_eq!(catalog.usage().unwrap(), 0);
+    }
+
     #[test]
     fn unrelated_nodes_do_not_increase_publication_work() {
         let catalog = Catalog::open(None, DatabaseLifetime::Temporary).unwrap();

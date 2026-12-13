@@ -26,4 +26,6 @@ Ordinary persistent writes use WAL with normal synchronization. Recent transacti
 
 Closing a writable OPFS stream publishes the replacement. For a synchronous access handle, call `flush()` to explicitly request a disk sync and check for errors. Ordinary `close()` releases the handle without that extra sync.
 
+OPFS reads the stored usage when a bucket opens. After an interrupted in-place write, usage can stay stale until the affected file is accessed. A missing content file fails that read and leaves other files in the bucket available. Abandoned staging files and unreferenced contents can occupy disk space until the bucket is explicitly cleared.
+
 Moli may discard an owned SQLite file when SQLite reports corruption while opening it or running cold initialization queries, before publishing a handle. It can try creation once more. It does not scan all pages or replace a live database. There is no backup or data salvage step. For shared files, the reset can affect several sites in that partition. Losing the bucket catalog also loses the mappings to its caches. IndexedDB and OPFS can isolate a broken database name or file tree. A locked database, insufficient permissions or a failed write should surface as a storage error. Retry once the condition clears.
