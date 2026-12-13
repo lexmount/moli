@@ -78,13 +78,26 @@ pub(crate) fn delete_editable_selection(
         [start, end]
     };
     let backward = runtime.document_selection_is_backward(document);
-    let anchor = if backward { end } else { start };
+    let [anchor, focus] = if backward { [end, start] } else { [start, end] };
     if inert_ancestor(dom, anchor.container).is_some() {
         return Some(false);
     }
 
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
+    let focus_inert = inert_ancestor(dom, focus.container);
+    if !input_type.deletes_word()
+        && focus_inert.is_none()
+        && let Some(lines) =
+            super::PrecedingLines::for_deletion(runtime, host, [start, end], forward, &is_editable)
+    {
+        let range = lines.delete(scope, runtime_ptr, document, host, &is_editable)?;
+        let caret = range::native_range_boundary_handles(scope, range)?.start;
+        if is_editable(unsafe { &*runtime_ptr }, caret.container) {
+            let _ = collapse_editing_selection(scope, selection, caret.container, caret.offset);
+        }
+        return Some(true);
+    }
     let mut whitespace_changed = false;
     let mut start = start;
     let bounds = if order.is_eq() {
@@ -154,14 +167,11 @@ pub(crate) fn delete_editable_selection(
                 return Some(whitespace_changed);
             }
         }
+    } else if let Some(inert) = focus_inert {
+        let edge = boundary_of_node(dom, inert, backward)?;
+        if backward { [edge, end] } else { [start, edge] }
     } else {
-        let focus = if backward { start } else { end };
-        if let Some(inert) = inert_ancestor(dom, focus.container) {
-            let edge = boundary_of_node(dom, inert, backward)?;
-            if backward { [edge, end] } else { [start, edge] }
-        } else {
-            [start, end]
-        }
+        [start, end]
     };
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();

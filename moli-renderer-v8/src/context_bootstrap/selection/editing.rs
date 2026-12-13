@@ -30,6 +30,7 @@ mod link;
 mod list;
 mod paragraph_break;
 mod paragraphs;
+mod preceding_lines;
 mod remove_format;
 mod whitespace;
 pub(crate) use alignment::{
@@ -59,6 +60,7 @@ pub(crate) use list::{
 };
 pub(crate) use paragraph_break::replace_editable_selection_paragraph;
 use paragraphs::normalize_fragment_for_fixed_paragraph;
+use preceding_lines::PrecedingLines;
 pub(crate) use remove_format::remove_editable_selection_formatting;
 
 pub(crate) fn replace_editable_selection_text(
@@ -249,6 +251,9 @@ fn delete_selection_for_typing<'s>(
     let dom = runtime.dom_host();
     let [start, end] = line_break::table::selection_boundaries(runtime, bounds, is_editable)
         .or_else(|| line_break::table::spans_partial_table_edges(dom, bounds).then_some(bounds))?;
+    if let Some(lines) = PrecedingLines::selected(runtime, host, [start, end]) {
+        return lines.delete(scope, runtime_ptr, document, host, is_editable);
+    }
     let start = typing_selection_start(runtime, host, start, end, is_editable);
     let link = link::exited_start_link(dom, host, start, end);
     let caret = line_break::delete_before_insertion(
@@ -1198,6 +1203,14 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
     }
     let order = boundary_order(dom, a, b)?;
     let [mut start, mut end] = if order.is_gt() { [b, a] } else { [a, b] };
+    if let Some(forward) = input_type.deletion_direction()
+        && !input_type.deletes_word()
+        && let Some(lines) =
+            PrecedingLines::for_deletion(runtime, host, [start, end], forward, &is_editable)
+    {
+        let [from, to] = lines.bounds;
+        return new_editing_range(scope, document, from, to);
+    }
     if order.is_eq()
         && let Some(forward) = input_type.deletion_direction()
         && let Some(bounds) = deletion::deletion_target_range(

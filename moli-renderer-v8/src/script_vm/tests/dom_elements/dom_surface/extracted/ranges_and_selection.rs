@@ -1431,6 +1431,142 @@ fn keyboard_deletion_replaces_only_the_empty_nested_list() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_preserves_the_child_after_an_empty_line() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://empty-line.test/",
+            "<!doctype html><div contenteditable>one<br><br><p>two<br>three</p></div>",
+        );
+        vm.eval(
+            r#"
+            const host = document.querySelector("div");
+            const block = host.lastChild;
+            const text = block.firstChild;
+            const selection = getSelection();
+            const events = [];
+            host.focus();
+            host.onbeforeinput = e => {
+              const [range] = e.getTargetRanges();
+              events.push(range.startContainer === host && range.startOffset === 2 &&
+                          range.endContainer === host && range.endOffset === 3);
+            };
+            host.addEventListener("beforeinput", e => e.preventDefault(), { once: true });
+            "#,
+        )
+        .unwrap();
+        vm.eval(if key == "Backspace" {
+            "selection.collapse(text, 0)"
+        } else {
+            "selection.collapse(host, 2)"
+        })
+        .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("host.innerHTML").unwrap(),
+            "one<br><br><p>two<br>three</p>"
+        );
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval(
+                r#"
+                host.onbeforeinput = null;
+                [events.join(), block.contains(selection.anchorNode), text === block.firstChild,
+                 document.execCommand("insertText", false, "X"), host.innerHTML].join("|")
+            "#
+            )
+            .unwrap(),
+            "true,true|true|true|true|one<br><p>Xtwo<br>three</p>",
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn beforeinput_ranges_distinguish_deleting_lines_from_replacing_them() {
+    let mut vm = new_parsed_test_vm(
+        "https://replace-lines.test/",
+        "<!doctype html><div contenteditable style='white-space:pre'></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const selection = getSelection();
+        host.focus();
+        const events = [];
+        function selectLines(offset) {
+          host.innerHTML = "a\nabc\n<div>def<br>ghi</div>";
+          selection.setBaseAndExtent(host.lastChild.firstChild, offset, host.firstChild, 2);
+        }
+        host.onbeforeinput = e => {
+          const [range] = e.getTargetRanges();
+          events.push([range.startContainer === host.firstChild, range.startOffset,
+                       range.endContainer === host ? "host" :
+                       range.endContainer === host.lastChild.firstChild ? "text" : "other",
+                       range.endOffset].join(":"));
+        };
+        selectLines(0);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[events.pop(), host.innerHTML, host.lastChild.contains(selection.anchorNode)].join('|')").unwrap(),
+        "true:2:host:1|a\n<div>def<br>ghi</div>|true"
+    );
+    vm.eval("selectLines(0)").unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[events.pop(), host.innerHTML].join('|')").unwrap(),
+        "true:2:text:0|a\n<div>xdef<br>ghi</div>"
+    );
+    vm.eval("selectLines(1)").unwrap();
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[events.pop(), host.innerHTML].join('|')").unwrap(),
+        "true:2:text:1|a\n<div>ef<br>ghi</div>"
+    );
+}
+
+#[test]
+fn exec_command_delete_only_joins_the_child_when_a_line_prefix_remains() {
+    let mut vm = new_storage_html_test_vm("https://delete-preceding-lines.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const host = document.createElement("div");
+          host.contentEditable = "true";
+          document.body.append(host);
+          host.focus();
+          const selection = getSelection();
+          const results = [];
+          for (const command of ["delete", "forwardDelete", "insertText"]) {
+            host.innerHTML = "<br>abc<br><div>def<br>ghi</div>";
+            const block = host.lastChild;
+            selection.setBaseAndExtent(host.childNodes[1], 0, block.firstChild, 1);
+            document.execCommand(command, false, "X");
+            if (command !== "insertText") document.execCommand("insertText", false, "X");
+            results.push(block === host.lastChild && host.innerHTML);
+          }
+          host.innerHTML = "abc<br><div>def<br>ghi</div>";
+          selection.setBaseAndExtent(host.firstChild, 1, host.lastChild.firstChild, 1);
+          document.execCommand("delete");
+          results.push(host.innerHTML);
+          return results.join("|");
+        })()
+    "#,
+        )
+        .unwrap();
+    let kept = "<br><div>Xef<br>ghi</div>";
+    assert_eq!(result, format!("{kept}|{kept}|{kept}|aef<div>ghi</div>"));
+}
+
+#[test]
 fn keyboard_word_deletion_keeps_ranges_and_input_types_in_sync() {
     let mut vm = new_parsed_test_vm(
         "https://word-deletion.test/",
