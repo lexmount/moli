@@ -21,42 +21,56 @@ impl fmt::Display for CookieStoreError {
 }
 impl std::error::Error for CookieStoreError {}
 
-type Initializer = Box<dyn FnOnce() -> Result<BrowserCookieStore, CookieStoreError> + Send>;
+type Initializer = Box<dyn FnMut() -> Result<BrowserCookieStore, CookieStoreError> + Send>;
+type Attempt = OnceLock<Result<(), CookieStoreError>>;
 pub struct BrowserCookieStoreHandle {
-    store: OnceLock<Result<Mutex<BrowserCookieStore>, CookieStoreError>>,
+    attempt: Mutex<Arc<Attempt>>,
+    store: OnceLock<Mutex<BrowserCookieStore>>,
     initialize: Mutex<Option<Initializer>>,
 }
 pub type SharedBrowserCookieStore = Arc<BrowserCookieStoreHandle>;
 impl BrowserCookieStoreHandle {
     pub fn deferred(
-        initialize: impl FnOnce() -> Result<BrowserCookieStore, CookieStoreError> + Send + 'static,
+        initialize: impl FnMut() -> Result<BrowserCookieStore, CookieStoreError> + Send + 'static,
     ) -> SharedBrowserCookieStore {
         Arc::new(Self {
             store: OnceLock::new(),
+            attempt: Default::default(),
             initialize: Mutex::new(Some(Box::new(initialize))),
         })
     }
     pub fn lock(&self) -> Result<MutexGuard<'_, BrowserCookieStore>, CookieStoreError> {
-        self.store
-            .get_or_init(|| {
-                let initialize = self
-                    .initialize
-                    .lock()
-                    .take()
-                    .expect("cookie initializer runs once");
-                initialize().map(Mutex::new)
-            })
-            .as_ref()
-            .map(Mutex::lock)
-            .map_err(Clone::clone)
+        if let Some(store) = self.store.get() {
+            return Ok(store.lock());
+        }
+        // Join the current attempt, including its error. A caller arriving
+        // after failure may start a fresh attempt with the same client.
+        let attempt = self.attempt.lock().clone();
+        let result = attempt.get_or_init(|| {
+            let mut initialize = self.initialize.lock();
+            if let Some(open) = initialize.as_mut() {
+                let jar = open()?;
+                self.store
+                    .set(Mutex::new(jar))
+                    .expect("initializer is serialized");
+                *initialize = None;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            let mut current = self.attempt.lock();
+            if Arc::ptr_eq(&attempt, &current) {
+                *current = Default::default();
+            }
+            return Err(error.clone());
+        }
+        Ok(self.store.get().expect("published cookie jar").lock())
     }
     /// Metadata-only inspection must not trigger a database load.
     pub fn lock_if_initialized(
         &self,
     ) -> Option<Result<MutexGuard<'_, BrowserCookieStore>, CookieStoreError>> {
-        self.store
-            .get()
-            .map(|store| store.as_ref().map(Mutex::lock).map_err(Clone::clone))
+        self.store.get().map(|store| Ok(store.lock()))
     }
 }
 impl fmt::Debug for BrowserCookieStoreHandle {
@@ -69,11 +83,54 @@ impl fmt::Debug for BrowserCookieStoreHandle {
 impl BrowserCookieStore {
     pub fn into_shared(self) -> SharedBrowserCookieStore {
         Arc::new(BrowserCookieStoreHandle {
-            store: OnceLock::from(Ok(Mutex::new(self))),
+            store: OnceLock::from(Mutex::new(self)),
+            attempt: Default::default(),
             initialize: Mutex::new(None),
         })
     }
 }
 pub fn new_shared_browser_cookie_store() -> SharedBrowserCookieStore {
     BrowserCookieStore::default().into_shared()
+}
+
+#[test]
+fn concurrent_cookie_restore_shares_one_attempt_then_retries() {
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+    let (entered, wait) = mpsc::channel();
+    let (resume, release) = mpsc::channel();
+    let mut calls = 0;
+    let jar = BrowserCookieStoreHandle::deferred(move || {
+        calls += 1;
+        match calls {
+            1 => {
+                entered.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(10)).unwrap();
+                Err(CookieStoreError::new("first attempt"))
+            }
+            2 => Ok(BrowserCookieStore::default()),
+            _ => panic!("duplicate restore"),
+        }
+    });
+    let visit = || {
+        let jar = jar.clone();
+        thread::spawn(move || jar.lock().err().map(|e| e.to_string()))
+    };
+    let first = visit();
+    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = visit();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Arc::strong_count(&jar.attempt.lock()) < 3 {
+        assert!(Instant::now() < deadline);
+        thread::yield_now()
+    }
+    resume.send(()).unwrap();
+    for caller in [first, second] {
+        assert_eq!(caller.join().unwrap().as_deref(), Some("first attempt"));
+    }
+    assert!(jar.lock().is_ok());
+    assert!(jar.lock_if_initialized().unwrap().is_ok());
 }

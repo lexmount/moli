@@ -1347,7 +1347,6 @@ fn indexed_db_opfs_handle_survives_profile_restart() {
     let page_url = "https://indexeddb-opfs-profile-restart.test/";
     let profile_root = indexed_db_test_root("opfs-handle-profile-restart");
     let bucket_metadata_path = profile_root.join("storage-buckets.json");
-    let cache_storage_root = profile_root.join("cache-storage");
     let indexed_db_root = profile_root.join("indexed-db");
     let opfs_root = profile_root.join("opfs");
     std::fs::create_dir_all(&profile_root).expect("profile test root should be created");
@@ -1359,7 +1358,6 @@ fn indexed_db_opfs_handle_survives_profile_restart() {
             .expect("profile OPFS service should initialize");
         let bucket_store = moli_storage_service::new_test_sqlite_storage_bucket_store(
             &bucket_metadata_path,
-            Some(&cache_storage_root),
             Some(&manager),
             storage_service,
         )
@@ -1417,7 +1415,6 @@ globalThis.__indexedDbOpfsProfileWrite = "pending";
             .expect("profile OPFS service should reopen");
         let bucket_store = moli_storage_service::new_test_sqlite_storage_bucket_store(
             &bucket_metadata_path,
-            Some(&cache_storage_root),
             Some(&manager),
             storage_service,
         )
@@ -6957,7 +6954,8 @@ globalThis.databaseNameProfile = 'pending';
         let mut ordered = units.clone();
         ordered.sort();
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+            serde_json::from_str::<serde_json::Value>(&actual)
+                .unwrap_or_else(|e| panic!("profile write={write}, result={actual:?}, {e}")),
             serde_json::json!({"records":(0..units.len()).collect::<Vec<_>>(),"listed":ordered}),
             "profile write: {write}"
         );

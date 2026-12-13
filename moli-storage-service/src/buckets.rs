@@ -1,15 +1,16 @@
 use std::{
     collections::BTreeMap,
-    fs, io,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, OnceLock, Weak},
 };
 
 use crate::{SharedStorageService, StorageBucketId, StorageBucketLocator, StorageService};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use moli_crypto::sha256_hex;
 use moli_indexeddb::IndexedDbManager;
 use moli_sqlite::DatabaseLifetime;
+#[cfg(test)]
+use std::{fs, path::PathBuf};
 mod database;
 mod deletion;
 pub(crate) mod indexed_db;
@@ -27,7 +28,6 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 mod cache;
-mod cache_migration;
 #[cfg(test)]
 mod fault_injection;
 #[cfg(test)]
@@ -38,8 +38,6 @@ pub use cache::{
     CacheStorageBucket, CacheStorageCache, CacheStorageClient, CacheStorageOperation,
     CacheStorageRequest, CacheStorageResponse, CacheStorageResult, CacheStorageWrite,
 };
-mod migration;
-use migration::initialize_bucket_database;
 
 pub const DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES: u64 = 1_073_741_824;
 pub const IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME: &str = "\0moli-implicit-default";
@@ -224,15 +222,6 @@ impl StorageBucketCacheId {
     }
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone)]
-struct StorageBucketCacheEntry {
-    usage_bytes: u64,
-    request: StorageBucketCachedRequest,
-    response: StorageBucketCachedResponse,
-    insertion_order: u64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorageBucketCachePutOutcome {
     Stored,
@@ -243,7 +232,6 @@ pub enum StorageBucketCachePutOutcome {
 #[derive(Debug)]
 pub struct StorageBucketRegistry {
     database: BucketDatabase,
-    reopening: Vec<(StorageBucketIdentity, tokio::sync::oneshot::Receiver<()>)>,
     #[cfg(any(test, feature = "test-support"))]
     cache: testing::FixtureCache,
     storage_service: SharedStorageService,
@@ -573,7 +561,7 @@ fn test_bucket_store(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn test_runtime() -> moli_sqlite::RuntimeHandle {
+pub(super) fn test_runtime() -> moli_sqlite::RuntimeHandle {
     static RUNTIME: std::sync::OnceLock<moli_sqlite::Runtime> = std::sync::OnceLock::new();
     RUNTIME
         .get_or_init(|| moli_sqlite::Runtime::new().expect("bucket fixture runtime"))
@@ -583,13 +571,11 @@ fn test_runtime() -> moli_sqlite::RuntimeHandle {
 #[cfg(any(test, feature = "test-support"))]
 pub fn new_test_sqlite_storage_bucket_store(
     path: impl AsRef<Path>,
-    cache_storage_root: Option<&Path>,
     indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
     storage_service: SharedStorageService,
 ) -> Result<SharedStorageBucketStore> {
     let store = bucket_store(
         path.as_ref(),
-        cache_storage_root,
         indexed_db_manager.cloned(),
         storage_service,
         test_runtime(),
@@ -605,7 +591,6 @@ pub fn new_test_sqlite_storage_bucket_store(
 /// Construct the partition's metadata handle without opening its database.
 pub fn new_partition_storage_bucket_store(
     path: &Path,
-    cache_storage_root: Option<&Path>,
     indexed_db_manager: &SharedStorageBucketIndexedDbManager,
     storage_service: SharedStorageService,
     runtime: moli_sqlite::RuntimeHandle,
@@ -613,7 +598,6 @@ pub fn new_partition_storage_bucket_store(
 ) -> SharedStorageBucketStore {
     bucket_store(
         path,
-        cache_storage_root,
         Some(indexed_db_manager.clone()),
         storage_service,
         runtime,
@@ -623,7 +607,6 @@ pub fn new_partition_storage_bucket_store(
 
 fn bucket_store(
     path: &Path,
-    cache_storage_root: Option<&Path>,
     indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
     service: SharedStorageService,
     runtime: moli_sqlite::RuntimeHandle,
@@ -635,7 +618,6 @@ fn bucket_store(
         ..BucketDatabase::CONNECTION_OPTIONS
     };
     let path = path.with_extension("sqlite");
-    let cache_root = cache_storage_root.map(Path::to_path_buf);
     Arc::new_cyclic(|weak: &std::sync::Weak<StorageBucketRegistryHandle>| {
         let owner = weak.clone();
         let cache = moli_sqlite::Database::deferred_with(
@@ -655,15 +637,14 @@ fn bucket_store(
         let weak = weak.clone();
         let database = moli_sqlite::Database::deferred_with(
             runtime.clone(),
-            path.clone(),
+            path,
             options,
             fresh,
             move |connection| {
                 let store = weak
                     .upgrade()
                     .context("storage bucket store closed during open")?;
-                let database =
-                    initialize_bucket_database(connection, &path, cache_root.as_deref(), lifetime)?;
+                let database = BucketDatabase::on_disk(connection)?;
                 let mut registry = StorageBucketRegistry::new(database, store.storage_service());
                 if !fresh {
                     registry.revoke(
@@ -671,7 +652,7 @@ fn bucket_store(
                         params![storage_bucket_current_unix_ms()],
                     )?;
                     if store.indexed_db_manager.is_some() {
-                        store.schedule_recovery(registry.pending_deletions_checked()?)?;
+                        store.schedule_cleanup(registry.pending_deletions_checked()?)?;
                     }
                 }
                 Ok(registry)
@@ -693,12 +674,12 @@ fn bucket_store(
 impl StorageBucketRegistryHandle {
     // Cleanup can require quota, OPFS and IndexedDB. Never wait for those
     // services while the SQL initializer owns the connection.
-    fn schedule_recovery(self: &Arc<Self>, pending: Vec<StorageBucketIdentity>) -> Result<()> {
+    fn schedule_cleanup(self: &Arc<Self>, pending: Vec<StorageBucketIdentity>) -> Result<()> {
         for identity in pending {
             let store = self.clone();
             let cleanup = self.service.coordination.track_future(async move {
                 if let Err(error) = store.complete_deletion(identity, None).await {
-                    tracing::warn!(%error, "could not finish a recovered storage bucket deletion");
+                    tracing::warn!(%error, "could not finish storage bucket deletion");
                 }
             });
             self.spawn(cleanup)?;
@@ -712,7 +693,7 @@ pub fn storage_bucket_indexed_db_storage_key(
     bucket_id: StorageBucketId,
 ) -> String {
     format!(
-        "bucket:v2:{}:{}",
+        "bucket:v3:{}:{}",
         sha256_hex(storage_key.as_bytes()),
         bucket_id.get()
     )
@@ -956,7 +937,6 @@ impl StorageBucketRegistry {
     fn new(database: BucketDatabase, storage_service: SharedStorageService) -> Self {
         Self {
             database,
-            reopening: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             cache: Default::default(),
             storage_service,
@@ -1064,7 +1044,7 @@ impl StorageBucketRegistry {
         quota: Option<u64>,
         persisted: Option<bool>,
     ) -> Result<StorageBucketIdentity> {
-        let (identity, record) = self.database.open_bucket(
+        self.open_or_replace(
             origin,
             name,
             BucketOptions {
@@ -1073,9 +1053,25 @@ impl StorageBucketRegistry {
                 quota,
                 persisted,
             },
-        )?;
+        )
+        .map(|(id, _)| id)
+    }
+
+    fn open_or_replace(
+        &mut self,
+        origin: &str,
+        name: &str,
+        options: BucketOptions,
+    ) -> Result<(StorageBucketIdentity, Option<StorageBucketIdentity>)> {
+        let (identity, record, retired) = self.database.open_bucket(origin, name, options)?;
+        if let Some(old) = &retired {
+            self.storage_service
+                .active_buckets
+                .lock()
+                .remove(&old.bucket_id());
+        }
         self.storage_service.activate(&identity, record);
-        Ok(identity)
+        Ok((identity, retired))
     }
 
     pub fn keys(&self, origin: &str) -> Vec<String> {
@@ -1131,7 +1127,7 @@ impl StorageBucketRegistry {
     ) -> Result<Option<StorageBucketIdentity>> {
         Ok(self
             .revoke(
-                "storage_key = ?1 AND name = ?2 AND (deleted = 1 OR expires <= ?3)",
+                "storage_key = ?1 AND name = ?2 AND deleted = 0 AND expires <= ?3",
                 params![origin, name, now_ms],
             )?
             .into_iter()
@@ -1144,7 +1140,7 @@ impl StorageBucketRegistry {
         now_ms: f64,
     ) -> Result<Vec<StorageBucketIdentity>> {
         self.revoke(
-            "storage_key = ?1 AND (deleted = 1 OR expires <= ?2)",
+            "storage_key = ?1 AND deleted = 0 AND expires <= ?2",
             params![origin, now_ms],
         )
     }
@@ -1155,7 +1151,10 @@ impl StorageBucketRegistry {
         name: &str,
     ) -> Result<Option<StorageBucketIdentity>> {
         let identity = self
-            .revoke("storage_key = ?1 AND name = ?2", params![origin, name])?
+            .revoke(
+                "storage_key = ?1 AND name = ?2 AND deleted = 0",
+                params![origin, name],
+            )?
             .into_iter()
             .next();
         #[cfg(test)]
@@ -1371,7 +1370,7 @@ impl StorageBucketRegistry {
         Some(
             self.cache
                 .database
-                .cache_request_keys(cache)
+                .cache_request_keys(cache, &mut Vec::new())
                 .ok()?
                 .into_iter()
                 .map(|request| request.url)
@@ -1499,10 +1498,9 @@ mod tests {
         super::test_runtime().wait(async move { owner.max_opfs_usage().await })?
     }
     use std::{
-        collections::BTreeMap,
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
-        path::{Path, PathBuf},
+        path::PathBuf,
         sync::Arc,
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -1511,19 +1509,13 @@ mod tests {
     use moli_indexeddb::{IndexedDbManager, Key, ObjectStoreOptions};
     use parking_lot::Mutex;
 
-    use crate::{StorageBucketId, StorageBucketLocator, StorageService};
+    use crate::{StorageBucketLocator, StorageService};
 
     use super::{
         DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME,
-        SharedStorageBucketIndexedDbManager, StorageBucketCacheEntry, StorageBucketCachePutOutcome,
-        StorageBucketCacheQuery, StorageBucketCachedRequest, StorageBucketCachedResponse,
-        StorageBucketDurability, StorageBucketIdentity, StorageBucketRegistry,
-        StorageBucketUsageSnapshot,
-        cache_migration::{
-            STORAGE_BUCKET_CACHE_JSON_VERSION, encode_storage_bucket_cache_component,
-            legacy_storage_bucket_cache_bucket_dir, save_storage_bucket_cache_file,
-            storage_bucket_cache_file_path, storage_bucket_cache_replacement_paths,
-        },
+        SharedStorageBucketIndexedDbManager, StorageBucketCachePutOutcome, StorageBucketCacheQuery,
+        StorageBucketCachedRequest, StorageBucketCachedResponse, StorageBucketDurability,
+        StorageBucketIdentity, StorageBucketRegistry, StorageBucketUsageSnapshot,
         complete_storage_bucket_deletion,
         fault_injection::{CrashPoint, arm},
         new_test_sqlite_storage_bucket_store, storage_bucket_indexed_db_storage_key,
@@ -1583,17 +1575,12 @@ mod tests {
             Self { path }
         }
 
-        fn open(&self, cache_root: Option<&Path>) -> Result<super::SharedStorageBucketStore> {
+        fn open(&self) -> Result<super::SharedStorageBucketStore> {
             new_test_sqlite_storage_bucket_store(
                 &self.path,
-                cache_root,
                 None,
                 StorageService::in_memory_for_test(),
             )
-        }
-
-        fn cache_root(&self) -> PathBuf {
-            self.path.with_extension("cache-storage")
         }
 
         fn indexed_db_root(&self) -> PathBuf {
@@ -1722,15 +1709,11 @@ mod tests {
     impl Drop for TempStorePath {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.path);
-            let cache_root = self.cache_root();
-            let _ = fs::remove_dir_all(&cache_root);
-            let _ = fs::remove_dir_all(self.indexed_db_root());
-            let _ = fs::remove_dir_all(self.path.with_extension("legacy-idb"));
-            let _ = fs::remove_dir_all(self.opfs_root());
-            if let Ok((next, previous)) = storage_bucket_cache_replacement_paths(&cache_root) {
-                let _ = fs::remove_dir_all(next);
-                let _ = fs::remove_dir_all(previous);
+            for extension in ["sqlite", "cache.sqlite"] {
+                let _ = fs::remove_file(self.path.with_extension(extension));
             }
+            let _ = fs::remove_dir_all(self.indexed_db_root());
+            let _ = fs::remove_dir_all(self.opfs_root());
         }
     }
 
@@ -2035,16 +2018,8 @@ mod tests {
             .expect("deleted bucket should produce cleanup identity");
         assert!(!store.storage_service.bucket_identity_is_live(&first));
         assert_eq!(store.bucket_locator("https://a.test", "bucket"), None);
-        assert!(
-            store
-                .open_bucket("https://a.test", "bucket")
-                .unwrap_err()
-                .to_string()
-                .contains("deletion is still pending")
-        );
-        assert!(store.finish_bucket_deletion(&cleanup)?);
-
         let recreated = store.open_bucket("https://a.test", "bucket")?;
+        assert!(store.finish_bucket_deletion(&cleanup)?);
         let recreated_id = store.bucket_id("https://a.test", "bucket").unwrap();
         assert_ne!(recreated, first);
         assert_ne!(recreated_id, first_id);
@@ -2674,136 +2649,12 @@ mod tests {
         Ok(())
     }
 
-    fn import_timing_cache_fixture(
-        temp: &TempStorePath,
-        write: impl FnOnce(&std::path::Path) -> Result<()>,
-    ) -> Result<super::SharedStorageBucketStore> {
-        let cache_root = temp.cache_root();
-        let path = storage_bucket_cache_file_path(
-            &cache_root,
-            "https://a.test",
-            StorageBucketId::new(1).unwrap(),
-            "cache",
-        );
-        fs::create_dir_all(path.parent().unwrap())?;
-        write(&path)?;
-        fs::write(
-            &temp.path,
-            br#"{"version":5,"nextBucketId":2,"cachePathsUseBucketIds":true,"origins":{"https://a.test":{"bucket":{"bucketId":1}}}}"#,
-        )?;
-        temp.open(Some(&cache_root))
-    }
-
-    #[test]
-    fn legacy_cache_import_preserves_timing_authorization_without_tao_headers() -> Result<()> {
-        let temp = TempStorePath::new("cache-timing");
-        let entries: BTreeMap<_, _> = [
-            ("default", true),
-            ("basic", false),
-            ("cors", true),
-            ("cors", false),
-            ("opaque", true),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (response_type, timing_allow_passed))| {
-            (
-                format!("https://cross.test/{index}"),
-                StorageBucketCacheEntry {
-                    usage_bytes: 4,
-                    request: StorageBucketCachedRequest::default(),
-                    response: StorageBucketCachedResponse {
-                        head: moli_fetch_types::FetchResponseHead {
-                            metadata: moli_fetch_types::FetchResponseMetadata {
-                                response_type: (response_type.to_owned())
-                                    .parse()
-                                    .expect("valid response type"),
-                                timing_allow_passed,
-                                url_list: vec![
-                                    format!("https://first.test/{index}").parse().unwrap(),
-                                    format!("https://cross.test/{index}").parse().unwrap(),
-                                ],
-                                redirected: true,
-                            },
-                            status: if response_type == "opaque" { 0 } else { 200 },
-                            status_text: String::new(),
-                            headers: Vec::new(),
-                        },
-                        body: b"body".to_vec(),
-                    },
-                    insertion_order: index as u64 + 1,
-                },
-            )
-        })
-        .collect();
-        let reopened = import_timing_cache_fixture(&temp, |path| {
-            save_storage_bucket_cache_file(path, &entries)
-        })?;
-        let store = reopened.lock();
-        let identity = store.bucket_identity("https://a.test", "bucket").unwrap();
-        for (key, expected) in entries {
-            assert_eq!(
-                store.match_cache_entry_for_identity(&identity, "cache", &key),
-                Some(Some(expected.response)),
-                "{key}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn legacy_cache_import_without_timing_flag_preserves_response_type_defaults() -> Result<()> {
-        let temp = TempStorePath::new("cache-unmarked-timing");
-        let entries: serde_json::Map<_, _> = ["default", "basic", "cors", "opaque"]
-            .into_iter()
-            .map(|response_type| {
-                (
-                    response_type.to_owned(),
-                    serde_json::json!({
-                        "usageBytes":4, "responseType":response_type,
-                        "status":200, "statusText":"", "headers":[], "bodyBase64":"Ym9keQ=="
-                    }),
-                )
-            })
-            .collect();
-        let reopened = import_timing_cache_fixture(&temp, |path| {
-            fs::write(
-                path,
-                serde_json::to_vec(&serde_json::json!({
-                    "version":STORAGE_BUCKET_CACHE_JSON_VERSION, "entries":entries
-                }))?,
-            )?;
-            Ok(())
-        })?;
-        let store = reopened.lock();
-        let identity = store.bucket_identity("https://a.test", "bucket").unwrap();
-        for (response_type, allowed) in [
-            ("default", true),
-            ("basic", true),
-            ("cors", false),
-            ("opaque", false),
-        ] {
-            assert_eq!(
-                store
-                    .match_cache_entry_for_identity(&identity, "cache", response_type)
-                    .flatten()
-                    .expect("imported cache response")
-                    .head
-                    .metadata
-                    .timing_allow_passed,
-                allowed,
-                "{response_type}"
-            );
-        }
-        Ok(())
-    }
-
     #[test]
     fn sqlite_storage_bucket_store_persists_names_by_origin() -> Result<()> {
         let temp = TempStorePath::new("persist");
         let bucket_a_id;
         {
-            let store = temp.open(None)?;
+            let store = temp.open()?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "bucket-b")?;
             store.open_bucket("https://a.test", "bucket-a")?;
@@ -2811,7 +2662,7 @@ mod tests {
             bucket_a_id = store.bucket_id("https://a.test", "bucket-a").unwrap();
         }
 
-        let store = temp.open(None)?;
+        let store = temp.open()?;
         let store = store.lock();
         assert_eq!(store.keys("https://a.test"), vec!["bucket-a", "bucket-b"]);
         assert_eq!(store.keys("https://b.test"), vec!["bucket-c"]);
@@ -2823,69 +2674,8 @@ mod tests {
     }
 
     #[test]
-    fn json_v3_migrates_legacy_global_cache_to_hidden_implicit_default() -> Result<()> {
-        let temp = TempStorePath::new("migrate-v3-implicit-default");
-        let cache_root = temp.cache_root();
-        let path = storage_bucket_cache_file_path(
-            &cache_root,
-            "https://a.test",
-            StorageBucketId::new(1).unwrap(),
-            "global-cache",
-        );
-        fs::create_dir_all(path.parent().unwrap())?;
-        let response = fixture_cache_response(b"legacy");
-        save_storage_bucket_cache_file(
-            &path,
-            &BTreeMap::from([(
-                "/entry".to_owned(),
-                StorageBucketCacheEntry {
-                    usage_bytes: 6,
-                    request: StorageBucketCachedRequest::default(),
-                    response: response.clone(),
-                    insertion_order: 1,
-                },
-            )]),
-        )?;
-        let legacy = br#"{"version":3,"nextBucketId":2,"origins":{"https://a.test":{"default":{"bucketId":1}}}}"#;
-        fs::write(&temp.path, legacy)?;
-
-        let metadata_only = temp.open(None)?;
-        assert_eq!(
-            metadata_only.lock().bucket_id("https://a.test", "default"),
-            StorageBucketId::new(1)
-        );
-        drop(metadata_only);
-        assert!(path.exists());
-
-        let store = temp.open(Some(&cache_root))?;
-        let mut store = store.lock();
-        let implicit_identity = store
-            .bucket_identity("https://a.test", IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)
-            .expect("migration should create the implicit default bucket");
-        assert_eq!(
-            store.cache_names_for_identity(&implicit_identity),
-            Some(vec!["global-cache".to_owned()])
-        );
-        assert_eq!(
-            store.match_cache_entry_for_identity(&implicit_identity, "global-cache", "/entry"),
-            Some(Some(response))
-        );
-        assert!(!cache_root.exists());
-        let named_identity = store.open_bucket("https://a.test", "default")?;
-        assert_eq!(named_identity.bucket_id().get(), 1);
-        assert_eq!(
-            store.cache_names_for_identity(&named_identity),
-            Some(Vec::new())
-        );
-        drop(store);
-        assert_eq!(fs::read(&temp.path)?, legacy);
-        Ok(())
-    }
-
-    #[test]
     fn sqlite_storage_bucket_store_does_not_reuse_deleted_bucket_id_after_restart() -> Result<()> {
         let temp = TempStorePath::new("persistent-bucket-id-recreate");
-        let cache_root = temp.cache_root();
         let indexed_db_manager =
             new_indexed_db_manager(Some(temp.indexed_db_root())).map_err(anyhow::Error::msg)?;
         let storage_service = StorageService::on_disk(temp.opfs_root())?;
@@ -2893,7 +2683,6 @@ mod tests {
         {
             let store = new_test_sqlite_storage_bucket_store(
                 &temp.path,
-                Some(&cache_root),
                 Some(&indexed_db_manager),
                 storage_service.clone(),
             )?;
@@ -2907,7 +2696,6 @@ mod tests {
         {
             let store = new_test_sqlite_storage_bucket_store(
                 &temp.path,
-                Some(&cache_root),
                 Some(&indexed_db_manager),
                 storage_service.clone(),
             )?;
@@ -2920,7 +2708,6 @@ mod tests {
 
         let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
-            Some(&cache_root),
             Some(&indexed_db_manager),
             storage_service,
         )?;
@@ -2932,10 +2719,9 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_pending_bucket_deletion_recovers_idb_and_opfs_before_same_name_recreate() -> Result<()>
+    fn sqlite_pending_bucket_deletion_recovers_idb_and_opfs_after_same_name_recreate() -> Result<()>
     {
         let temp = TempStorePath::new("pending-delete-recovery");
-        let cache_root = temp.cache_root();
         let indexed_db_manager =
             new_indexed_db_manager(Some(temp.indexed_db_root())).map_err(anyhow::Error::msg)?;
         let storage_service = StorageService::on_disk(temp.opfs_root())?;
@@ -2943,7 +2729,6 @@ mod tests {
         let first_identity = {
             let store = new_test_sqlite_storage_bucket_store(
                 &temp.path,
-                Some(&cache_root),
                 Some(&indexed_db_manager),
                 storage_service.clone(),
             )?;
@@ -2968,31 +2753,17 @@ mod tests {
                 .expect("delete should capture cleanup identity");
             assert_eq!(cleanup, identity);
             assert!(store.activate_opfs_bucket(&locator)?.is_none());
-            assert!(
-                store
-                    .open_bucket(storage_key, "bucket")
-                    .unwrap_err()
-                    .to_string()
-                    .contains("deletion is still pending")
-            );
             identity
         };
 
-        {
-            let partial_store = temp.open(Some(&cache_root))?;
-            let mut partial_store = partial_store.lock();
-            assert_eq!(partial_store.pending_deletions().len(), 1);
-            assert!(
-                partial_store
-                    .open_bucket(storage_key, "bucket")
-                    .unwrap_err()
-                    .to_string()
-                    .contains("deletion is still pending")
-            );
-        }
+        let replacement = {
+            let partial_store = temp.open()?;
+            let mut registry = partial_store.lock();
+            assert_eq!(registry.pending_deletions().len(), 1);
+            registry.open_bucket(storage_key, "bucket")?
+        };
         let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
-            Some(&cache_root),
             Some(&indexed_db_manager),
             storage_service.clone(),
         )?;
@@ -3011,6 +2782,7 @@ mod tests {
         let recreated = store
             .bucket_identity(storage_key, "bucket")
             .expect("recreated bucket should have identity");
+        assert_eq!(recreated, replacement);
         assert_ne!(recreated.bucket_id(), first_identity.bucket_id());
         assert_eq!(
             indexed_db_usage(&indexed_db_manager, &recreated.indexed_db_storage_key())?,
@@ -3030,7 +2802,6 @@ mod tests {
             CrashPoint::BucketTombstoneRemovedDurable,
         ] {
             let temp = TempStorePath::new("tombstone-crash-window");
-            let cache_root = temp.cache_root();
             let indexed_db_manager =
                 new_indexed_db_manager(Some(temp.indexed_db_root())).map_err(anyhow::Error::msg)?;
             let storage_service = StorageService::on_disk(temp.opfs_root())?;
@@ -3039,7 +2810,6 @@ mod tests {
             {
                 let handle = new_test_sqlite_storage_bucket_store(
                     &temp.path,
-                    Some(&cache_root),
                     Some(&indexed_db_manager),
                     storage_service.clone(),
                 )?;
@@ -3120,7 +2890,7 @@ mod tests {
             }
 
             let interrupted_pending = {
-                let snapshot = temp.open(None)?;
+                let snapshot = temp.open()?;
                 let pending = snapshot.lock().pending_deletions();
                 if let Some(identity) = pending.first() {
                     assert_eq!(identity, &old_identity);
@@ -3140,7 +2910,6 @@ mod tests {
             let storage_service = StorageService::on_disk(temp.opfs_root())?;
             let store = new_test_sqlite_storage_bucket_store(
                 &temp.path,
-                Some(&cache_root),
                 Some(&indexed_db_manager),
                 storage_service.clone(),
             )?;
@@ -3170,7 +2939,6 @@ mod tests {
     #[test]
     fn sqlite_storage_bucket_store_persists_cache_entries() -> Result<()> {
         let temp = TempStorePath::new("cache-persist");
-        let cache_root = temp.cache_root();
         let response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
                 metadata: moli_fetch_types::FetchResponseMetadata {
@@ -3191,7 +2959,7 @@ mod tests {
             body: b"profile cache body".to_vec(),
         };
         {
-            let store = temp.open(Some(&cache_root))?;
+            let store = temp.open()?;
             let mut store = store.lock();
             let identity = store.open_bucket("https://a.test", "bucket")?;
             assert!(store.open_cache_for_identity(&identity, "cache")?);
@@ -3208,11 +2976,10 @@ mod tests {
             );
         }
 
-        assert!(!cache_root.exists());
         assert!(temp.path.with_extension("sqlite").exists());
 
         {
-            let store = temp.open(Some(&cache_root))?;
+            let store = temp.open()?;
             let mut store = store.lock();
             let identity = store.open_bucket("https://a.test", "bucket")?;
             assert_eq!(
@@ -3231,7 +2998,7 @@ mod tests {
             );
         }
 
-        let store = temp.open(Some(&cache_root))?;
+        let store = temp.open()?;
         let mut store = store.lock();
         let identity = store.open_bucket("https://a.test", "bucket")?;
         assert_eq!(store.cache_names_for_identity(&identity), Some(Vec::new()));
@@ -3241,7 +3008,7 @@ mod tests {
     #[test]
     fn sqlite_cache_publication_failure_keeps_the_committed_entry() -> Result<()> {
         let temp = TempStorePath::new("cache-publish-failure");
-        let store = temp.open(None)?;
+        let store = temp.open()?;
         let identity = store.lock().open_bucket("https://a.test", "bucket")?;
         let original = fixture_cache_response(b"old committed body");
         let replacement = fixture_cache_response(b"staged replacement body");
@@ -3276,7 +3043,7 @@ mod tests {
             );
         }
         drop(store);
-        let store = temp.open(None)?;
+        let store = temp.open()?;
         let mut store = store.lock();
         assert_eq!(
             store.match_cache_entry_for_identity(&identity, "cache", "/cached"),
@@ -3302,54 +3069,8 @@ mod tests {
     }
 
     #[test]
-    fn import_recovers_interrupted_legacy_cache_root() -> Result<()> {
-        for has_replacement in [true, false] {
-            let temp = TempStorePath::new("recover-legacy-cache-root");
-            let cache_root = temp.cache_root();
-            let (next, previous) = storage_bucket_cache_replacement_paths(&cache_root)?;
-            let recovered = if has_replacement { &next } else { &previous };
-            let bucket_id = StorageBucketId::new(1).unwrap();
-            let path =
-                storage_bucket_cache_file_path(recovered, "https://a.test", bucket_id, "cache");
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(
-                &temp.path,
-                br#"{"version":5,"nextBucketId":2,"cachePathsUseBucketIds":true,"origins":{"https://a.test":{"bucket":{"bucketId":1}}}}"#,
-            )?;
-            let response = fixture_cache_response(b"committed legacy cache");
-            save_storage_bucket_cache_file(
-                &path,
-                &BTreeMap::from([(
-                    "/cached.txt".to_owned(),
-                    StorageBucketCacheEntry {
-                        usage_bytes: 82,
-                        request: StorageBucketCachedRequest::default(),
-                        response: response.clone(),
-                        insertion_order: 1,
-                    },
-                )]),
-            )?;
-            drop(temp.open(None)?);
-            assert!(path.exists());
-
-            let store = temp.open(Some(&cache_root))?;
-            let store = store.lock();
-            let identity = store.bucket_identity("https://a.test", "bucket").unwrap();
-            assert_eq!(
-                store.match_cache_entry_for_identity(&identity, "cache", "/cached.txt"),
-                Some(Some(response))
-            );
-            assert!(!cache_root.exists());
-            assert!(!next.exists());
-            assert!(!previous.exists());
-        }
-        Ok(())
-    }
-
-    #[test]
     fn sqlite_storage_bucket_store_prunes_expired_buckets_on_open() -> Result<()> {
         let temp = TempStorePath::new("expires-open");
-        let cache_root = temp.cache_root();
         let now_ms = test_now_ms();
         let indexed_db_manager = new_indexed_db_manager(None).map_err(anyhow::Error::msg)?;
         let storage_service = StorageService::on_disk(temp.opfs_root())?;
@@ -3368,7 +3089,7 @@ mod tests {
             body: b"expired cache body".to_vec(),
         };
         let (expired_indexed_db_key, live_indexed_db_key) = {
-            let store = temp.open(Some(&cache_root))?;
+            let store = temp.open()?;
             let mut store = store.lock();
             let expired_identity = store.open_bucket("https://a.test", "expired")?;
             store.open_bucket_with_expires("https://a.test", "live", Some(now_ms + 60_000.0))?;
@@ -3411,7 +3132,6 @@ mod tests {
 
         let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
-            Some(&cache_root),
             Some(&indexed_db_manager),
             storage_service,
         )?;
@@ -3424,7 +3144,6 @@ mod tests {
             0
         );
         assert!(indexed_db_usage(&indexed_db_manager, &live_indexed_db_key)? > 0);
-        assert!(!cache_root.exists());
         assert!(store.bucket_id("https://a.test", "live").is_some());
         assert!(store.bucket_id("https://a.test", "expired").is_none());
         Ok(())
@@ -3436,7 +3155,7 @@ mod tests {
         let first_expires = test_now_ms().floor() + 60_000.0;
         let second_expires = first_expires + 60_000.0;
         {
-            let store = temp.open(None)?;
+            let store = temp.open()?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "bucket-a")?;
             store.set_bucket_expires("https://a.test", "bucket-a", first_expires)?;
@@ -3445,7 +3164,7 @@ mod tests {
 
         assert!(!temp.path.exists());
 
-        let store = temp.open(None)?;
+        let store = temp.open()?;
         let store = store.lock();
         assert_eq!(
             store.bucket_expires("https://a.test", "bucket-a"),
@@ -3463,7 +3182,7 @@ mod tests {
     fn sqlite_storage_bucket_store_persists_bucket_durability_metadata() -> Result<()> {
         let temp = TempStorePath::new("durability");
         {
-            let store = temp.open(None)?;
+            let store = temp.open()?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "default")?;
             store.open_bucket_with_options(
@@ -3478,7 +3197,7 @@ mod tests {
 
         assert!(!temp.path.exists());
 
-        let store = temp.open(None)?;
+        let store = temp.open()?;
         let store = store.lock();
         assert_eq!(
             store.bucket_durability("https://a.test", "default"),
@@ -3495,7 +3214,7 @@ mod tests {
     fn sqlite_storage_bucket_store_persists_bucket_quota_metadata() -> Result<()> {
         let temp = TempStorePath::new("quota");
         {
-            let store = temp.open(None)?;
+            let store = temp.open()?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "default")?;
             store.open_bucket_with_options(
@@ -3510,7 +3229,7 @@ mod tests {
 
         assert!(!temp.path.exists());
 
-        let store = temp.open(None)?;
+        let store = temp.open()?;
         let store = store.lock();
         assert_eq!(store.bucket_quota("https://a.test", "default"), Some(None));
         assert_eq!(
@@ -3524,7 +3243,7 @@ mod tests {
     fn sqlite_storage_bucket_store_persists_bucket_persisted_metadata() -> Result<()> {
         let temp = TempStorePath::new("persisted");
         {
-            let store = temp.open(None)?;
+            let store = temp.open()?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "default")?;
             store.open_bucket_with_options(
@@ -3539,7 +3258,7 @@ mod tests {
 
         assert!(!temp.path.exists());
 
-        let store = temp.open(None)?;
+        let store = temp.open()?;
         let store = store.lock();
         assert_eq!(
             store.bucket_persisted("https://a.test", "default"),
@@ -3553,255 +3272,17 @@ mod tests {
     }
 
     #[test]
-    fn json_storage_bucket_store_reads_v1_name_lists() -> Result<()> {
-        let temp = TempStorePath::new("v1");
-        fs::write(
-            &temp.path,
-            br#"{"version":1,"origins":{"https://a.test":["bucket-b","bucket-a"]}}"#,
-        )?;
-
-        {
-            let store = temp.open(None)?;
-            let mut store = store.lock();
-            assert_eq!(store.keys("https://a.test"), vec!["bucket-a", "bucket-b"]);
-            assert_eq!(store.bucket_expires("https://a.test", "bucket-a"), None);
-            store.set_bucket_expires("https://a.test", "bucket-a", 5678.0)?;
-        }
-
-        let store = temp.open(None)?;
-        let mut store = store.lock();
-        assert_eq!(store.keys("https://a.test"), ["bucket-b"]);
-        assert_eq!(store.pending_deletions().len(), 1);
-        assert_eq!(
-            store
-                .open_bucket("https://a.test", "next")?
-                .bucket_id()
-                .get(),
-            3
-        );
-        assert!(fs::read_to_string(&temp.path)?.contains(r#""version":1"#));
-        Ok(())
-    }
-
-    #[test]
-    fn json_storage_bucket_store_migrates_v2_identity_on_open() -> Result<()> {
-        let temp = TempStorePath::new("v2-bucket-id");
-        fs::write(
-            &temp.path,
-            br#"{"version":2,"origins":{"https://a.test":{"bucket-b":{},"bucket-a":{}}}}"#,
-        )?;
-
-        let bucket_a_id;
-        let bucket_b_id;
-        {
-            let store = temp.open(None)?;
-            let store = store.lock();
-            bucket_a_id = store.bucket_id("https://a.test", "bucket-a").unwrap();
-            bucket_b_id = store.bucket_id("https://a.test", "bucket-b").unwrap();
-            assert_ne!(bucket_a_id, bucket_b_id);
-        }
-
-        let store = temp.open(None)?;
-        let mut store = store.lock();
-        assert_eq!(
-            store.bucket_id("https://a.test", "bucket-a"),
-            Some(bucket_a_id)
-        );
-        assert_eq!(
-            store.bucket_id("https://a.test", "bucket-b"),
-            Some(bucket_b_id)
-        );
-        assert_eq!(
-            store
-                .open_bucket("https://a.test", "next")?
-                .bucket_id()
-                .get(),
-            3
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn json_v4_keeps_bucket_identity_without_reading_legacy_indexed_db() -> Result<()> {
-        let temp = TempStorePath::new("v4-no-idb-import");
-        let legacy = temp.path.with_extension("legacy-idb");
-        fs::create_dir_all(&legacy)?;
-        fs::write(legacy.join("broken.json"), b"invalid old IndexedDB JSON")?;
-        let manager =
-            new_indexed_db_manager(Some(temp.indexed_db_root())).map_err(anyhow::Error::msg)?;
-        fs::write(&temp.path, br#"{"version":4,"nextBucketId":18,"origins":{"https://a.test":{"bucket":{"bucketId":17}}}}"#)?;
-        let store = new_test_sqlite_storage_bucket_store(
-            &temp.path,
-            Some(&temp.cache_root()),
-            Some(&manager),
-            StorageService::on_disk(temp.opfs_root())?,
-        )?;
-        let identity = store
-            .lock()
-            .bucket_identity("https://a.test", "bucket")
-            .unwrap();
-        assert_eq!(identity.bucket_id().get(), 17);
-        assert_eq!(
-            indexed_db_usage(&manager, &identity.indexed_db_storage_key())?,
-            0
-        );
-        assert_eq!(
-            fs::read(legacy.join("broken.json"))?,
-            b"invalid old IndexedDB JSON"
-        );
-        assert_eq!(
-            store
-                .lock()
-                .open_bucket("https://a.test", "next")?
-                .bucket_id()
-                .get(),
-            18
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn json_v5_pending_deletion_recovers_sql_without_touching_legacy_idb() -> Result<()> {
-        let temp = TempStorePath::new("v5-pending-no-idb-import");
-        let manager =
-            new_indexed_db_manager(Some(temp.indexed_db_root())).map_err(anyhow::Error::msg)?;
-        let storage_service = StorageService::on_disk(temp.opfs_root())?;
-        let identity = StorageBucketIdentity::new(
-            "https://a.test",
-            "bucket",
-            StorageBucketId::new(17).unwrap(),
-        );
-        seed_indexed_db_record(&manager, &identity.indexed_db_storage_key())?;
-        assert!(indexed_db_usage(&manager, &identity.indexed_db_storage_key())? > 0);
-        let legacy = temp.path.with_extension("legacy-idb");
-        fs::create_dir_all(&legacy)?;
-        fs::write(legacy.join("broken.json"), b"untouched old IDB")?;
-        let locator = identity.locator();
-        let bucket_key = StorageService::opfs_bucket_key(&locator)?;
-        let root = storage_service.ensure_opfs_root(&locator)?;
-        let file =
-            storage_service.with_opfs(|opfs| opfs.get_file(&bucket_key, &root, "old.txt", true))?;
-        storage_service
-            .with_opfs(|opfs| opfs.write_file(&bucket_key, &file, b"old bucket", None))?;
-        fs::write(&temp.path,br#"{"version":5,"nextBucketId":18,"indexedDbKeysUseBucketIds":false,"cachePathsUseBucketIds":true,"pendingDeletions":[{"storageKey":"https://a.test","name":"bucket","bucketId":17}],"origins":{}}"#)?;
-        let store = new_test_sqlite_storage_bucket_store(
-            &temp.path,
-            Some(&temp.cache_root()),
-            Some(&manager),
-            storage_service.clone(),
-        )?;
-        assert!(store.lock().pending_deletions().is_empty());
-        assert_eq!(
-            indexed_db_usage(&manager, &identity.indexed_db_storage_key())?,
-            0
-        );
-        assert_eq!(storage_service.opfs_usage(&locator)?, 0);
-        assert_eq!(fs::read(legacy.join("broken.json"))?, b"untouched old IDB");
-        assert_eq!(
-            store
-                .lock()
-                .open_bucket("https://a.test", "bucket")?
-                .bucket_id()
-                .get(),
-            18
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn json_v5_resumes_legacy_cache_path_migration() -> Result<()> {
-        let temp = TempStorePath::new("v5-cache-path-recovery");
-        let cache_root = temp.cache_root();
-        let storage_key = "https://a.test";
-        let bucket_name = "bucket";
-        let bucket_id = StorageBucketId::new(17).unwrap();
-        let response = StorageBucketCachedResponse {
-            head: moli_fetch_types::FetchResponseHead {
-                metadata: moli_fetch_types::FetchResponseMetadata {
-                    response_type: moli_fetch_types::FetchResponseType::Default,
-                    timing_allow_passed: true,
-                    url_list: vec![
-                        ("https://a.test/cached".to_owned())
-                            .parse()
-                            .expect("valid response URL"),
-                    ],
-                    redirected: false,
-                },
-                status: 200,
-                status_text: "OK".to_owned(),
-                headers: vec![("x-cache".to_owned(), b"legacy-path".to_vec())],
-            },
-            body: b"legacy cache path".to_vec(),
-        };
-        let entries = [("/cached", 9), ("/first", 3)]
-            .into_iter()
-            .map(|(key, insertion_order)| {
-                (
-                    key.to_owned(),
-                    StorageBucketCacheEntry {
-                        usage_bytes: 17,
-                        request: StorageBucketCachedRequest::default(),
-                        response: response.clone(),
-                        insertion_order,
-                    },
-                )
-            })
-            .collect();
-        let legacy_dir =
-            legacy_storage_bucket_cache_bucket_dir(&cache_root, storage_key, bucket_name);
-        fs::create_dir_all(&legacy_dir)?;
-        save_storage_bucket_cache_file(
-            &legacy_dir.join(format!(
-                "{}.json",
-                encode_storage_bucket_cache_component("cache")
-            )),
-            &entries,
-        )?;
-        fs::write(
-            &temp.path,
-            br#"{"version":5,"nextBucketId":18,"indexedDbKeysUseBucketIds":true,"cachePathsUseBucketIds":false,"origins":{"https://a.test":{"bucket":{"bucketId":17}}}}"#,
-        )?;
-
-        let store = temp.open(Some(&cache_root))?;
-        let mut store = store.lock();
-        let identity = store.open_bucket(storage_key, bucket_name)?;
-        let matched = store
-            .match_cache_entry_for_identity(&identity, "cache", "/cached")
-            .flatten()
-            .expect("legacy CacheStorage path should be recovered");
-        assert_eq!(matched, response);
-        assert_eq!(
-            store.seed_cache_entry_for_test(&identity, "cache", "/added", response, 17, 0)?,
-            StorageBucketCachePutOutcome::Stored
-        );
-        assert_eq!(
-            store.cache_request_keys_for_identity(&identity, "cache"),
-            Some(vec![
-                "/first".to_owned(),
-                "/cached".to_owned(),
-                "/added".to_owned()
-            ])
-        );
-        drop(store);
-
-        assert_eq!(identity.bucket_id(), bucket_id);
-        assert!(!cache_root.exists());
-        assert!(!legacy_dir.exists());
-        Ok(())
-    }
-
-    #[test]
-    fn json_storage_bucket_store_clear_origin_persists() -> Result<()> {
+    fn sqlite_storage_bucket_store_clear_origin_persists() -> Result<()> {
         let temp = TempStorePath::new("clear-origin");
         {
-            let store = temp.open(None)?;
+            let store = temp.open()?;
             let mut store = store.lock();
             store.open_bucket("https://a.test", "bucket-a")?;
             store.open_bucket("https://b.test", "bucket-b")?;
             store.clear_origin("https://a.test")?;
         }
 
-        let store = temp.open(None)?;
+        let store = temp.open()?;
         let store = store.lock();
         assert_eq!(store.keys("https://a.test"), Vec::<String>::new());
         assert_eq!(store.keys("https://b.test"), vec!["bucket-b"]);
@@ -3809,40 +3290,15 @@ mod tests {
     }
 
     #[test]
-    fn json_storage_bucket_store_rejects_unknown_version() -> Result<()> {
-        let temp = TempStorePath::new("unknown-version");
-        fs::write(
-            &temp.path,
-            br#"{"version":999,"origins":{"https://a.test":{"bucket":{}}}}"#,
-        )?;
-
-        let error = temp
-            .open(None)
-            .expect_err("unknown storage bucket store version should fail");
-        assert!(
-            error
-                .to_string()
-                .contains("unsupported legacy bucket metadata version 999")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn json_storage_bucket_store_rejects_duplicate_persistent_bucket_ids() -> Result<()> {
-        let temp = TempStorePath::new("duplicate-bucket-id");
-        fs::write(
-            &temp.path,
-            br#"{"version":3,"nextBucketId":2,"origins":{"https://a.test":{"one":{"bucketId":1},"two":{"bucketId":1}}}}"#,
-        )?;
-
-        let error = temp
-            .open(None)
-            .expect_err("duplicate persistent bucket IDs should fail profile open");
-        assert!(
-            error
-                .to_string()
-                .contains("duplicate persistent storage bucket ID 1")
-        );
+    fn obsolete_json_is_neither_imported_nor_modified() -> Result<()> {
+        let temp = TempStorePath::new("obsolete");
+        fs::write(&temp.path, b"invalid JSON")?;
+        let store = temp.open()?;
+        assert!(store.lock().keys("owner").is_empty());
+        store.lock().open_bucket("owner", "new")?;
+        store.close()?;
+        assert_eq!(fs::read(&temp.path)?, b"invalid JSON");
+        assert_eq!(temp.open()?.lock().keys("owner"), ["new"]);
         Ok(())
     }
 }

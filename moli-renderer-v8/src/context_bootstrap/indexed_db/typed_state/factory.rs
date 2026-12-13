@@ -15,7 +15,7 @@ pub(in crate::context_bootstrap::indexed_db) enum FactoryOperation {
 }
 
 enum Stage {
-    Queued,
+    Queued(Discovery),
     Waiting,
     Ready,
     Notifying {
@@ -45,7 +45,12 @@ pub(super) struct FactoryRequest {
 
 #[cfg(test)]
 impl FactoryRequest {
-    pub(super) fn has_native_close_receipt_for_test(&self) -> bool {
+    pub(super) fn has_pending_native_work_for_test(&self) -> bool {
+        // Cold discovery has a wake outstanding before the factory task
+        // becomes runnable, even when no SQL command has been submitted.
+        if let Stage::Queued(ready) = &self.stage {
+            return ready.get().is_none();
+        }
         // Unregistration can precede the notification acknowledgement and its
         // owner wake. A requesting realm must not be considered idle in between.
         matches!(self.stage, Stage::Notifying { .. })
@@ -98,9 +103,20 @@ pub(in crate::context_bootstrap::indexed_db) fn enqueue_sql_factory_request<'s>(
         }
     };
     let recover_wake = wake.clone();
-    if let Err(error) = service.request_catalog_recovery(move || {
-        recover_wake();
-    }) {
+    let ready = Discovery::default();
+    let result = ready.clone();
+    // Enqueuing the factory request already posts a task. Only a
+    // pending discovery needs an additional wake.
+    if service.discovered(storage_scope.storage_key().as_bytes(), Some(&name)) {
+        let _ = ready.set(Ok(()));
+    } else if let Err(error) = service.request_discovery(
+        storage_scope.storage_key().as_bytes().to_vec(),
+        Some(name.clone()),
+        move |outcome| {
+            let _ = result.set(outcome);
+            recover_wake();
+        },
+    ) {
         unregister_indexed_db_task(scope, task);
         return Err(IndexedDbError::Resource(error.to_string()));
     }
@@ -114,7 +130,7 @@ pub(in crate::context_bootstrap::indexed_db) fn enqueue_sql_factory_request<'s>(
         name,
         operation,
         client: None,
-        stage: Stage::Queued,
+        stage: Stage::Queued(ready),
         wake,
     };
     let table = indexed_db_runtime_state_table_for_object(scope, task);
@@ -144,7 +160,7 @@ pub(in crate::context_bootstrap::indexed_db) fn factory_task_is_ready(
         return false;
     }
     match &payload.stage {
-        Stage::Queued => payload.service.catalog_recovered(),
+        Stage::Queued(ready) => ready.get().is_some(),
         Stage::Ready | Stage::Failed(_) => true,
         Stage::Waiting => false,
         Stage::Notifying { batch, blocked, .. } => match batch.blocked_event_required() {
@@ -215,7 +231,25 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_factory_task<'s>(
     }
     let stage = std::mem::replace(&mut payload.borrow_mut().stage, Stage::Waiting);
     let result = match stage {
-        Stage::Queued => resolve(scope, request, &payload),
+        Stage::Queued(ready) => ready
+            .get()
+            .expect("ready factory request")
+            .clone()
+            .and_then(|()| {
+                let state = payload.borrow();
+                let absent = matches!(state.operation, FactoryOperation::Delete)
+                    && !state.service.has_generation(
+                        state.storage_scope.storage_key().as_bytes(),
+                        &state.name,
+                    )?;
+                drop(state);
+                if absent {
+                    finish_delete(scope, request, &payload, &table, id, 0);
+                    Ok(())
+                } else {
+                    resolve(scope, request, &payload)
+                }
+            }),
         Stage::Ready => ready(scope, request, &payload, &table, id),
         Stage::Notifying {
             old_version,
@@ -320,7 +354,7 @@ fn resolve<'s>(
         scope,
         request,
         move |completion| {
-            let client = service.resolve_named(owner, name, completion)?;
+            let client = service.resolve_discovered(owner, name, completion)?;
             if let Some(payload) = target.upgrade() {
                 payload.borrow_mut().client = Some(client.clone());
             }
@@ -534,24 +568,32 @@ fn finish_wait<'s>(
                     return;
                 };
                 match reply.result {
-                    Ok(_) => {
-                        retain_request_lease(scope, request, &payload);
-                        let request_id = indexed_db_typed_state_id(scope, request)
-                            .expect("open/delete request state");
-                        table
-                            .borrow_mut()
-                            .requests
-                            .get_mut(&request_id)
-                            .expect("open/delete lifecycle")
-                            .delete_old_version = Some(old_version);
-                        store_request_success(scope, request, v8::undefined(scope).into());
-                        table.borrow_mut().factory_requests.remove(&id);
-                    }
+                    Ok(_) => finish_delete(scope, request, &payload, &table, id, old_version),
                     Err(error) => fail(scope, request, &payload, &table, id, error),
                 }
             },
         )
     }
+}
+
+fn finish_delete<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    request: v8::Local<'s, v8::Object>,
+    payload: &Rc<RefCell<FactoryRequest>>,
+    table: &Rc<RefCell<IndexedDbRuntimeStateTable>>,
+    id: IndexedDbTaskId,
+    old_version: u64,
+) {
+    retain_request_lease(scope, request, payload);
+    let request_id = indexed_db_typed_state_id(scope, request).expect("open/delete request state");
+    table
+        .borrow_mut()
+        .requests
+        .get_mut(&request_id)
+        .expect("open/delete lifecycle")
+        .delete_old_version = Some(old_version);
+    store_request_success(scope, request, v8::undefined(scope).into());
+    table.borrow_mut().factory_requests.remove(&id);
 }
 
 fn retain_request_lease(

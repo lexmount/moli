@@ -110,17 +110,32 @@ impl StorageService {
     /// Create a storage fixture with an in-memory OPFS backend.
     #[cfg(any(test, feature = "test-support"))]
     pub fn in_memory_for_test() -> SharedStorageService {
-        Self::new(Opfs::in_memory())
+        Self::new(Opfs::in_memory(), buckets::test_runtime())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Open OPFS in the partition's temporary or persistent directory.
     pub fn on_disk(opfs_root: impl Into<PathBuf>) -> OpfsResult<SharedStorageService> {
-        Ok(Self::new(Opfs::on_disk(opfs_root)?))
+        Ok(Self::new(
+            Opfs::on_disk(opfs_root)?,
+            buckets::test_runtime(),
+        ))
     }
 
-    fn new(opfs: Opfs) -> SharedStorageService {
+    pub fn on_partition(
+        root: impl Into<PathBuf>,
+        lifetime: moli_sqlite::DatabaseLifetime,
+        runtime: moli_sqlite::RuntimeHandle,
+    ) -> OpfsResult<SharedStorageService> {
+        Ok(Self::new(
+            Opfs::on_disk_with_lifetime(root, lifetime)?,
+            runtime,
+        ))
+    }
+
+    fn new(opfs: Opfs, runtime: moli_sqlite::RuntimeHandle) -> SharedStorageService {
         Arc::new(Self {
-            opfs: opfs_executor::OpfsExecutor::new(opfs),
+            opfs: opfs_executor::OpfsExecutor::new(opfs, runtime),
             coordination: Default::default(),
             cache_pending_write_bytes: Default::default(),
             quota_coordinator: quota::BucketOrder::default(),
@@ -182,7 +197,7 @@ impl StorageService {
                 format!("d:{}:{storage_key}", storage_key.len())
             }
             StorageBucketLocator::Named { bucket_id, .. } => {
-                format!("n:{}:{storage_key}:{}", storage_key.len(), bucket_id.get())
+                format!("n2:{}:{storage_key}:{}", storage_key.len(), bucket_id.get())
             }
         };
         OpfsBucketKey::new(serialized)
@@ -479,6 +494,11 @@ mod tests {
             .unwrap();
 
         assert_ne!(implicit_key, named_key);
+        assert!(matches!(
+            service.with_opfs(|opfs| opfs.read_directory(&named_key, &root)),
+            Err(OpfsError::NotFound(_))
+        ));
+        let root = service.ensure_opfs_root(&named).unwrap();
         assert!(
             service
                 .with_opfs(|opfs| opfs.read_directory(&named_key, &root))

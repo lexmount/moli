@@ -183,13 +183,15 @@ fn catalog_recovers_eighty_databases_without_retaining_physical_connections() {
         pending.is_empty(),
         "recovery must not register idle checks for cold owners"
     );
-    assert_eq!(recovered.registry.lock().paths.len(), 80);
+    assert!(recovered.registry.lock().paths.is_empty());
+    assert!(recovered.registry.lock().entries.is_empty());
     assert_eq!(recovered.owner_usage_bytes(OWNER).unwrap(), usage);
     assert_eq!(physical_connections(&recovered), 0);
     #[cfg(target_os = "linux")]
     assert_eq!(open_files(&directory.0), 0);
     let client = resolve(&recovered, OWNER, "history-37");
-    assert_eq!(physical_connections(&recovered), 0);
+    assert_eq!(recovered.registry.lock().paths.len(), 1);
+    assert_eq!(physical_connections(&recovered), 1);
     let connection = client.open_connection_for_test(Arc::new(|| {})).unwrap();
     verify_record(&client);
     assert_eq!(physical_connections(&recovered), 1);

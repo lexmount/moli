@@ -622,44 +622,36 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_service_worker_schema_3_upgrade_reaps_only_unregistered_entries() -> anyhow::Result<()>
-    {
-        let temp = TempStorePath::new("schema-3-retirement");
-        let kept = stored_registration();
-        let mut retired = stored_registration();
-        retired.version_id = ServiceWorkerVersionId(2);
-        retired.storage_key = "https://retired.test".to_owned();
-        {
-            let store = temp.open()?;
-            store.store_installed_version(kept.clone())?;
-            store.store_installed_version(retired.clone())?;
-        }
-        rusqlite::Connection::open(&temp.path)?.execute_batch(
-            "DROP INDEX registrations_pending_reap;
-             ALTER TABLE registrations DROP COLUMN unregistered;
-             UPDATE registrations SET options=json_set(options, '$.unregistered', 1)
-             WHERE storage_key='https://retired.test';
-             CREATE INDEX registrations_pending_reap ON registrations(storage_key, scope_url)
-             WHERE json_extract(options, '$.unregistered') = 1;
-             PRAGMA user_version=3;",
-        )?;
+    fn obsolete_schema_starts_empty() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("schema-3");
         let store = temp.open()?;
+        store.store_installed_version(stored_registration())?;
+        store.close()?;
+        rusqlite::Connection::open(&temp.path)?.pragma_update(None, "user_version", 3)?;
+        let store = temp.open()?;
+        assert!(store.registrations().is_empty());
+        store.store_installed_version(stored_registration())?;
         assert_eq!(store.registration_count(), 1);
-        assert!(
-            store
-                .versions_for_key(&registration_key_for(&retired))
-                .is_empty()
-        );
-        assert_eq!(
-            store.versions_for_key(&registration_key_for(&kept)),
-            vec![kept.clone()]
-        );
-        let (_, body) = store.read_installed_source(InstalledScriptLookup {
-            version_id: kept.version_id,
-            request_url: kept.script_url.clone(),
-            digest: kept.main_script_resource.metadata.body_sha256,
-        })?;
-        assert_eq!(body, b"hello world".as_slice());
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_registration_does_not_hide_healthy_scopes() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("bad-version");
+        let store = temp.open()?;
+        let good = stored_registration();
+        let mut bad = stored_registration();
+        bad.version_id = ServiceWorkerVersionId(2);
+        bad.scope_url = good.scope_url.join("broken/")?;
+        store.store_installed_version(good.clone())?;
+        store.store_installed_version(bad)?;
+        store.close()?;
+        rusqlite::Connection::open(&temp.path)?
+            .execute("UPDATE versions SET properties='{' WHERE version_id=2", [])?;
+        let store = temp.open()?;
+        assert_eq!(store.registrations(), vec![good.clone()]);
+        store.close()?;
+        assert_eq!(temp.open()?.registrations(), vec![good]);
         Ok(())
     }
 

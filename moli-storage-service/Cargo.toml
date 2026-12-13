@@ -6,13 +6,11 @@ edition = "2024"
 description = "Renderer-neutral Moli storage service and bucket identity"
 
 [features]
-test-support = ["moli-sqlite/test-support"]
+test-support = ["moli-sqlite/test-support", "moli-opfs/test-support"]
 
 [dependencies]
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }
-moli-header-field = { path = "../moli-header-field" }
 anyhow = "1.0.100"
-base64 = "0.22.1"
 moli-crypto = { path = "../moli-crypto" }
 moli-file-api = { path = "../moli-file-api" }
 moli-indexeddb = { path = "../moli-indexeddb" }
@@ -20,20 +18,20 @@ moli-opfs = { path = "../moli-opfs" }
 moli-sqlite = { path = "../moli-sqlite" }
 moli-storage-key = { path = "../moli-storage-key" }
 parking_lot = "0.12"
-percent-encoding = "2.3"
 postcard = { version = "1.1", default-features = false, features = ["alloc", "use-std"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
-tokio = { version = "1.53.1", features = ["sync"] }
+tokio = { version = "1.53.1", features = ["sync", "time", "macros"] }
 tokio-util = { version = "0.7.18", features = ["rt"] }
 tracing = "0.1.41"
 
 [dev-dependencies]
+serde_json = "1.0.145"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-indexeddb = { path = "../moli-indexeddb", features = ["test-support"] }
 moli-sqlite = { path = "../moli-sqlite", features = ["test-support"] }
 tempfile = "3.23.0"
+moli-opfs = { path = "../moli-opfs", features = ["test-support"] }
 
 [[example]]
 name = "bucket_profile_probe"

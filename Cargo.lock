@@ -4884,7 +4884,6 @@ dependencies = [
  "icu_locale_core",
  "moli-cookie-cache",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -5436,11 +5435,12 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "moli-crypto",
+ "moli-opfs",
+ "moli-sqlite",
  "parking_lot",
+ "rusqlite",
  "serde",
- "serde_json",
  "thiserror 2.0.18",
- "typed-num",
 ]
 
 [[package]]
@@ -5887,18 +5887,15 @@ name = "moli-storage-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "moli-browser-profile",
  "moli-crypto",
  "moli-fetch-types",
  "moli-file-api",
- "moli-header-field",
  "moli-indexeddb",
  "moli-opfs",
  "moli-sqlite",
  "moli-storage-key",
  "parking_lot",
- "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "postcard",
  "rusqlite",
  "serde",

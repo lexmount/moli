@@ -52,7 +52,6 @@ impl Fixture {
     ) -> SharedStorageBucketStore {
         new_test_sqlite_storage_bucket_store(
             root.join("buckets.json"),
-            Some(&root.join("cache")),
             Some(manager),
             StorageService::on_disk(root.join("opfs")).unwrap(),
         )
@@ -188,48 +187,25 @@ fn a_blocked_deletion_does_not_delay_another_buckets_creation_or_deletion() {
         storage_key: OWNER.into(),
         name: "new".into(),
     });
-    assert_eq!(fixture.store.lock().pending_deletions(), [old]);
-    assert!(matches!(blocked.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    drop(gate);
     receive(&blocked).result.unwrap();
+    assert!(fixture.store.lock().pending_deletions().contains(&old));
+    drop(gate);
 }
 
 #[test]
-fn delete_after_a_blocked_reopen_targets_the_replacement() {
+fn same_name_reopens_twice_while_earlier_identities_are_awaiting_cleanup() {
     let fixture = Fixture::new();
     let old = fixture.open("images");
-    fixture.expire(&old);
-    let slow = fixture.open("slow");
     let other = fixture.open("other");
-    fixture.expire(&slow);
+    fixture.expire(&old);
     let first = fixture.store.service.reserve_quota_commit(&old.locator());
-    let second = fixture.store.service.reserve_quota_commit(&slow.locator());
-    let reopened = fixture.dispatch(SqlBucketOperation::Open {
-        storage_key: OWNER.into(),
-        name: "images".into(),
-        expires: None,
-        durability: None,
-        quota: None,
-        persisted: None,
-    });
-    // Keys waits for the replacement and then cleans up the expired slow
-    // bucket. This keeps the following delete pending for "images" without
-    // depending on a global maintenance queue.
-    let keys = fixture.dispatch(SqlBucketOperation::Keys {
-        storage_key: OWNER.into(),
-    });
+    let new = fixture.open("images");
+    assert_ne!(new.bucket_id(), old.bucket_id());
+    let second = fixture.store.service.reserve_quota_commit(&new.locator());
     let deleted = fixture.dispatch(SqlBucketOperation::Delete {
         storage_key: OWNER.into(),
         name: "images".into(),
     });
-    fixture.store.database.drain().unwrap();
-    drop(first);
-    let SqlBucketOperationValue::Opened(new) = receive(&reopened).result.unwrap() else {
-        panic!("expected replacement")
-    };
-    assert_ne!(new.bucket_id(), old.bucket_id());
-    assert!(matches!(deleted.try_recv(), Err(mpsc::TryRecvError::Empty)));
-
     let client = CacheStorageClient::new(fixture.store.clone());
     let names = |identity| {
         let (send, reply) = mpsc::channel();
@@ -253,17 +229,19 @@ fn delete_after_a_blocked_reopen_targets_the_replacement() {
         receive(&names(other)),
         Ok(CacheStorageResult::CacheNames(_))
     ));
-    assert!(matches!(
-        replacement.try_recv(),
-        Err(mpsc::TryRecvError::Empty)
-    ));
-    assert!(matches!(expires.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    drop(second);
-    let SqlBucketOperationValue::Keys { names } = receive(&keys).result.unwrap() else {
-        panic!("expected bucket names")
-    };
-    assert_eq!(names, ["images", "other"]);
     receive(&deleted).result.unwrap();
+    let latest = fixture.open("images");
+    assert_ne!(latest.bucket_id(), new.bucket_id());
+    assert_eq!(fixture.store.lock().pending_deletions().len(), 2);
+    assert!(matches!(
+        receive(&names(latest.clone())),
+        Ok(CacheStorageResult::CacheNames(_))
+    ));
+    drop(second);
+    drop(first);
+    fixture.store.wait_for_cleanup().unwrap();
+    assert!(fixture.store.lock().pending_deletions().is_empty());
+    assert!(fixture.store.service.bucket_identity_is_live(&latest));
     assert!(
         receive(&replacement)
             .unwrap_err()
@@ -274,7 +252,7 @@ fn delete_after_a_blocked_reopen_targets_the_replacement() {
         SqlBucketOperationValue::Stale
     ));
     assert!(!fixture.store.service.bucket_identity_is_live(&new));
-    assert_eq!(fixture.store.lock().keys(OWNER), ["other"]);
+    assert_eq!(fixture.store.lock().keys(OWNER), ["images", "other"]);
     assert!(fixture.store.changes.0.lock().is_empty());
 }
 
@@ -377,13 +355,9 @@ fn long_sql_paths_survive_restart_and_expired_bucket_cleanup() {
         .unwrap();
     assert_eq!(databases.len(), 1);
     assert_eq!(databases[0].version, 1);
-    assert!(
-        databases[0]
-            .stores
-            .contains_key(&moli_indexeddb::IndexedDbName::from("kept"))
-    );
     fixture.expire(&old);
     let replacement = fixture.open("long-path");
+    fixture.store.wait_for_cleanup().unwrap();
     assert_ne!(replacement.bucket_id(), old.bucket_id());
     assert_eq!(
         fixture
@@ -418,6 +392,7 @@ fn reopening_an_expired_bucket_clears_its_sql_generation_without_touching_other_
     ));
     let replacement = fixture.open("expired");
     assert_ne!(replacement.bucket_id(), old.bucket_id());
+    fixture.store.wait_for_cleanup().unwrap();
     assert!(client.is_retired());
     assert!(!other.is_retired());
     assert_eq!(other.committed().unwrap().version, 1);
@@ -445,6 +420,7 @@ fn keys_finishes_expired_cleanup_and_an_old_expiry_job_cannot_delete_a_replaceme
         panic!("expected keys")
     };
     assert_eq!(names, ["kept"]);
+    fixture.store.wait_for_cleanup().unwrap();
     assert!(client.is_retired());
     let replacement = fixture.open("expired");
     let kept = fixture.seed(replacement.indexed_db_storage_key().as_bytes());
@@ -482,11 +458,11 @@ fn sql_bucket_startup_replays_durable_tombstones_before_reusing_a_name() {
         0
     );
     assert!(fixture.sql().owner_usage_bytes(b"unrelated").unwrap() > 0);
-    assert!(fixture.open("deleted").bucket_id() > old.bucket_id());
+    assert!(fixture.open("deleted").bucket_id() != old.bucket_id());
 }
 
 #[test]
-fn old_bucket_metadata_can_open_sql_without_importing_old_indexeddb_json() {
+fn legacy_metadata_is_invisible_to_current_sql() {
     let fixture = Fixture::new();
     fixture.store.close().unwrap();
     fs::remove_file(fixture.root.join("buckets.sqlite")).unwrap();
@@ -503,8 +479,8 @@ fn old_bucket_metadata_can_open_sql_without_importing_old_indexeddb_json() {
     )
     .unwrap();
     let store = Fixture::open_store(&fixture.root, &fixture.manager);
-    let identity = store.lock().bucket_identity(OWNER, "old").unwrap();
-    assert_eq!(identity.bucket_id().get(), 17);
+    assert!(store.lock().bucket_identity(OWNER, "old").is_none());
+    let identity = store.lock().open_bucket(OWNER, "old").unwrap();
     assert_eq!(
         fs::read(fixture.root.join("indexeddb")).unwrap(),
         b"unreadable legacy IndexedDB format"

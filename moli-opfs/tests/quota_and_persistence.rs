@@ -84,7 +84,11 @@ fn disk_backend_reopens_data_under_an_opaque_bucket_directory() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect::<Vec<_>>();
-    assert!(host_names.iter().any(|name| name.len() == 64));
+    assert!(
+        host_names
+            .iter()
+            .any(|name| name.starts_with("v2-") && name.len() == 67)
+    );
     assert!(host_names.iter().all(|name| !name.contains("app.example")));
 }
 
@@ -102,7 +106,13 @@ fn clearing_a_bucket_removes_entries_and_revokes_active_sessions() {
 
     opfs.clear_bucket(&bucket).unwrap();
 
-    assert!(opfs.read_directory(&bucket, &root).unwrap().is_empty());
+    assert!(matches!(
+        opfs.read_directory(&bucket, &root),
+        Err(OpfsError::NotFound(_))
+    ));
+    let fresh = opfs.ensure_root(&bucket).unwrap();
+    assert_ne!(fresh.instance(), root.instance());
+    assert!(opfs.read_directory(&bucket, &fresh).unwrap().is_empty());
     assert!(matches!(opfs.sync_size(sync), Err(OpfsError::InvalidState)));
     assert!(matches!(
         opfs.writable_command(writer, WritableCommand::Truncate(1), None),

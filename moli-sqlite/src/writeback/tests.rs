@@ -193,6 +193,37 @@ fn deferred_initialization_errors_reach_queries_flush_and_close() {
 }
 
 #[test]
+fn first_write_is_retained_across_failed_open_and_precedes_newer_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Runtime::new().unwrap();
+    let mut fail = true;
+    let owner = WritebackOwner::<Batch>::deferred(
+        root.path().join("retry.sqlite"),
+        OpenMode::Create,
+        DatabaseLifetime::Persistent,
+        runtime.handle(),
+        long_policy(),
+        move |conn| {
+            if std::mem::take(&mut fail) {
+                return Err(WritebackError::new("temporary open error"));
+            }
+            initialize(conn)
+        },
+    )
+    .unwrap();
+    let client = owner.client();
+    let control = Arc::new(Control::default());
+    client.record(Batch::put(1, 1, &control)).unwrap();
+    client.record(Batch::put(2, 2, &control)).unwrap();
+    assert!(client.flush().is_err());
+    client.record(Batch::put(1, 3, &control)).unwrap();
+    client.flush().unwrap();
+    assert_eq!(value(&client, 1), 3);
+    assert_eq!(value(&client, 2), 2);
+    owner.close().unwrap();
+}
+
+#[test]
 fn a_first_write_opens_and_close_commits_without_a_query() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("write.sqlite");
@@ -359,7 +390,9 @@ fn virtual_client(
 ) -> (WritebackClient<Batch>, tokio::task::JoinHandle<Result<()>>) {
     let mut connection = Connection::open_in_memory().unwrap();
     initialize(&mut connection).unwrap();
-    let (client, receiver) = WritebackClient::pair(runtime.handle(), move || Ok(connection));
+    let mut connection = Some(connection);
+    let (client, receiver) =
+        WritebackClient::pair(runtime.handle(), move || Ok(connection.take().unwrap()));
     let shared = client.shared.clone();
     let task = tokio::spawn(async move { run_timer(&shared, receiver, policy).await });
     (client, task)

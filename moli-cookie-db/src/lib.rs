@@ -142,7 +142,7 @@ impl CookieDatabase {
         )?;
         let client = owner.client();
         let store = BrowserCookieStoreHandle::deferred(move || {
-            restore(client).map_err(CookieStoreError::new)
+            restore(client.clone()).map_err(CookieStoreError::new)
         });
         Ok((store, Self { owner }))
     }

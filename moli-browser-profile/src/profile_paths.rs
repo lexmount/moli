@@ -9,13 +9,11 @@ pub const LOCAL_STORAGE_DATABASE_RELATIVE_PATH: &str = "localstorage.sqlite";
 pub struct BrowserProfilePaths {
     pub root: PathBuf,
     pub lock_path: PathBuf,
-    pub manifest_path: PathBuf,
     pub partition_root: PathBuf,
     pub cookies_path: PathBuf,
     pub local_storage_path: PathBuf,
     pub storage_buckets_path: PathBuf,
     pub service_worker_resources_path: PathBuf,
-    pub cache_storage_root: PathBuf,
     pub opfs_root: PathBuf,
     pub indexeddb_root: PathBuf,
     pub http_cache_root: PathBuf,
@@ -29,7 +27,6 @@ pub struct BrowserProfilePartitionPaths {
     pub local_storage_path: PathBuf,
     pub storage_buckets_path: PathBuf,
     pub service_worker_resources_path: PathBuf,
-    pub cache_storage_root: PathBuf,
     pub opfs_root: PathBuf,
     pub indexeddb_root: PathBuf,
     pub http_cache_root: PathBuf,
@@ -42,13 +39,11 @@ impl BrowserProfilePaths {
             BrowserProfilePartitionPaths::new(&root, ProfilePartitionId::default_partition());
         Self {
             lock_path: root.join("moli-profile.lock"),
-            manifest_path: root.join("profile.json"),
             partition_root: default_partition.partition_root,
             cookies_path: default_partition.cookies_path,
             local_storage_path: default_partition.local_storage_path,
             storage_buckets_path: default_partition.storage_buckets_path,
             service_worker_resources_path: default_partition.service_worker_resources_path,
-            cache_storage_root: default_partition.cache_storage_root,
             opfs_root: default_partition.opfs_root,
             indexeddb_root: default_partition.indexeddb_root,
             http_cache_root: default_partition.http_cache_root,
@@ -71,9 +66,8 @@ impl BrowserProfilePartitionPaths {
         Self {
             cookies_path: partition_root.join(COOKIE_DATABASE_RELATIVE_PATH),
             local_storage_path: partition_root.join(LOCAL_STORAGE_DATABASE_RELATIVE_PATH),
-            storage_buckets_path: partition_root.join("storage-buckets.sqlite"),
+            storage_buckets_path: partition_root.join("storage-buckets-v4.sqlite"),
             service_worker_resources_path: partition_root.join("service-worker-resources.sqlite"),
-            cache_storage_root: partition_root.join("cache-storage"),
             opfs_root: partition_root.join("opfs"),
             indexeddb_root: partition_root.join("idb-lite"),
             http_cache_root: partition_root.join("http-cache"),
@@ -98,10 +92,6 @@ mod tests {
             PathBuf::from("/tmp/moli-profile/moli-profile.lock")
         );
         assert_eq!(
-            paths.manifest_path,
-            PathBuf::from("/tmp/moli-profile/profile.json")
-        );
-        assert_eq!(
             paths.partition_root,
             PathBuf::from("/tmp/moli-profile/partitions/default")
         );
@@ -115,15 +105,11 @@ mod tests {
         );
         assert_eq!(
             paths.storage_buckets_path,
-            PathBuf::from("/tmp/moli-profile/partitions/default/storage-buckets.sqlite")
+            PathBuf::from("/tmp/moli-profile/partitions/default/storage-buckets-v4.sqlite")
         );
         assert_eq!(
             paths.service_worker_resources_path,
             PathBuf::from("/tmp/moli-profile/partitions/default/service-worker-resources.sqlite")
-        );
-        assert_eq!(
-            paths.cache_storage_root,
-            PathBuf::from("/tmp/moli-profile/partitions/default/cache-storage")
         );
         assert_eq!(
             paths.opfs_root,
@@ -160,15 +146,11 @@ mod tests {
         );
         assert_eq!(
             partition.storage_buckets_path,
-            PathBuf::from("/tmp/moli-profile/partitions/tenant-a/storage-buckets.sqlite")
+            PathBuf::from("/tmp/moli-profile/partitions/tenant-a/storage-buckets-v4.sqlite")
         );
         assert_eq!(
             partition.service_worker_resources_path,
             PathBuf::from("/tmp/moli-profile/partitions/tenant-a/service-worker-resources.sqlite")
-        );
-        assert_eq!(
-            partition.cache_storage_root,
-            PathBuf::from("/tmp/moli-profile/partitions/tenant-a/cache-storage")
         );
         assert_eq!(
             partition.opfs_root,
@@ -199,7 +181,6 @@ mod tests {
             partition.service_worker_resources_path,
             paths.service_worker_resources_path
         );
-        assert_eq!(partition.cache_storage_root, paths.cache_storage_root);
         assert_eq!(partition.opfs_root, paths.opfs_root);
         assert_eq!(partition.indexeddb_root, paths.indexeddb_root);
         assert_eq!(partition.http_cache_root, paths.http_cache_root);

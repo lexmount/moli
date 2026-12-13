@@ -171,19 +171,21 @@ impl StoragePartitionState {
                 )
             })?;
             let storage_buckets_path = partition.storage_buckets_path();
-            let cache_storage_root = partition.cache_storage_root();
             let opfs_root = partition.opfs_root();
-            let storage_service = StorageService::on_disk(opfs_root.to_path_buf())
-                .map_err(|error| anyhow!(error))
-                .with_context(|| {
-                    anyhow!(
-                        "failed to initialize browser profile OPFS `{}`",
-                        opfs_root.display()
-                    )
-                })?;
+            let storage_service = StorageService::on_partition(
+                opfs_root.to_path_buf(),
+                lifetime,
+                sqlite_runtime.handle(),
+            )
+            .map_err(|error| anyhow!(error))
+            .with_context(|| {
+                anyhow!(
+                    "failed to initialize browser profile OPFS `{}`",
+                    opfs_root.display()
+                )
+            })?;
             let storage_bucket_store = new_partition_storage_bucket_store(
                 storage_buckets_path,
-                Some(cache_storage_root),
                 &indexed_db_manager,
                 storage_service.clone(),
                 sqlite_runtime.handle(),
@@ -207,12 +209,12 @@ impl StoragePartitionState {
             )
             .map_err(|error| anyhow!(error))
             .context("failed to initialize temporary IndexedDB")?;
-            let storage_service = StorageService::on_disk(root.join("opfs"))
-                .map_err(|error| anyhow!(error))
-                .context("failed to initialize temporary OPFS")?;
+            let storage_service =
+                StorageService::on_partition(root.join("opfs"), lifetime, sqlite_runtime.handle())
+                    .map_err(|error| anyhow!(error))
+                    .context("failed to initialize temporary OPFS")?;
             let storage_bucket_store = new_partition_storage_bucket_store(
-                &root.join("storage-buckets.sqlite"),
-                None,
+                &root.join("storage-buckets-v4.sqlite"),
                 &indexed_db_manager,
                 storage_service.clone(),
                 sqlite_runtime.handle(),
@@ -561,7 +563,7 @@ mod tests {
         assert!(Arc::ptr_eq(&service, &facade_service));
         assert!(!root.join("idb-lite").exists());
         assert!(!root.join("opfs").exists(), "OPFS remains lazy");
-        assert!(!root.join("storage-buckets.sqlite").exists());
+        assert!(!root.join("storage-buckets-v4.sqlite").exists());
 
         drop(partition);
         assert!(
@@ -576,7 +578,7 @@ mod tests {
     fn temporary_bucket_registry_opens_on_first_use_without_legacy_import() -> Result<()> {
         let partition = StoragePartitionState::open(None)?;
         let root = partition.temporary_directory.path();
-        let database = root.join("storage-buckets.sqlite");
+        let database = root.join("storage-buckets-v4.sqlite");
         let legacy = database.with_extension("json");
         fs::write(&legacy, b"invalid legacy data in a fresh partition")?;
         assert!(!database.exists());
@@ -611,6 +613,9 @@ mod tests {
             opfs.write_file(&key, &file, b"temporary bytes", None)?;
             Ok::<_, moli_storage_service::OpfsError>(file)
         })?;
+        first
+            .storage_service
+            .with_opfs(|opfs| assert!(!opfs.release_idle(std::time::Duration::ZERO)));
         // A separate backend must see the bytes through the host filesystem,
         // without sharing the first service's in-memory namespace.
         let reopened = moli_storage_service::StorageService::on_disk(root.join("opfs"))?;
@@ -700,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_partition_owns_manifest_lock_and_default_paths() -> Result<()> {
+    fn profile_partition_owns_lock_and_default_paths() -> Result<()> {
         let profile_dir = TempProfileDir::new("profile-backed");
         let paths = BrowserProfilePaths::new(&profile_dir.path);
 
@@ -717,7 +722,7 @@ mod tests {
         );
         assert_eq!(partition.cookie_database_path(), paths.cookies_path.clone());
         assert!(paths.lock_path.exists());
-        assert!(paths.manifest_path.exists());
+        assert!(!paths.root.join("profile.json").exists());
         assert!(
             !paths.opfs_root.exists(),
             "opening a profile partition must not eagerly create its OPFS root"

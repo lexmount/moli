@@ -212,11 +212,12 @@ impl Database {
     }
 
     fn open_shared(
-        mut connection: Connection,
+        connection: Connection,
         identity: Arc<DatabaseIdentity>,
         schema_ids: Arc<SchemaIds>,
     ) -> Result<Self, IndexedDbError> {
-        let version = names::schema_version(&connection)?;
+        moli_sqlite::require_schema_version(&connection, SCHEMA_VERSION)
+            .map_err(|e| IndexedDbError::Io(e.to_string()))?;
         let saved: Option<bool> = connection.query_row(
             "SELECT owner_key=?1 FROM database_info WHERE singleton=1 AND backend='indexeddb' AND identity_format=1", [&identity.owner_key], |row| row.get(0),
         ).optional()?;
@@ -229,7 +230,7 @@ impl Database {
         let row = rows
             .next()?
             .ok_or_else(|| corruption("missing IndexedDB identity"))?;
-        let name = names::read_name(row, 0, version)?;
+        let name = names::read_name(row, 0)?;
         let generation = row
             .get_ref(1)?
             .as_blob()
@@ -239,9 +240,6 @@ impl Database {
         }
         drop(rows);
         drop(statement);
-        if version < SCHEMA_VERSION {
-            names::migrate_legacy(&mut connection, &identity.name, version)?;
-        }
         let committed = schema::read_metadata(&connection)?;
         schema_ids.observe(&connection)?;
         Ok(Self {

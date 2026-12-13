@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, anyhow, ensure};
 
-use moli_sqlite::{CommitSync, ConnectionOptions, Database, DatabaseLifetime, RuntimeHandle};
+use moli_sqlite::{ConnectionOptions, Database, DatabaseLifetime, RuntimeHandle};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -76,7 +76,6 @@ pub struct ServiceWorkerResourceStore {
 
 #[derive(Default)]
 struct StoreState {
-    lifetime: DatabaseLifetime,
     // Failed deletions stay invisible to reads until a later operation
     // succeeds in deleting the retired rows.
     pending_retirements: parking_lot::Mutex<BTreeSet<i64>>,
@@ -92,8 +91,6 @@ impl StoreState {
         if pending.is_empty() {
             return Ok(());
         }
-        self.lifetime
-            .set_commit_sync(connection, CommitSync::Normal)?;
         while let Some(&version_id) = pending.first() {
             let tx = connection.transaction()?;
             let key = tx
@@ -160,11 +157,10 @@ impl ServiceWorkerResourceStore {
     }
 
     /// Keep a partition-owned handle without touching SQLite. A temporary
-    /// partition starts with an empty registration catalog. If opening or
-    /// migrating the database fails, the next access can retry the open.
+    /// partition starts with an empty registration catalog. If opening
+    /// the database fails, the next access can retry the open.
     pub fn deferred(path: PathBuf, runtime: RuntimeHandle, lifetime: DatabaseLifetime) -> Self {
         let state = Arc::new(StoreState {
-            lifetime,
             path: Some(path.clone()),
             ..Default::default()
         });
@@ -212,7 +208,6 @@ impl ServiceWorkerResourceStore {
             database: Database::from_connection_for_test(runtime.clone(), connection),
             runtime,
             state: Arc::new(StoreState {
-                lifetime: DatabaseLifetime::Temporary,
                 next_version_id: AtomicU64::new(1),
                 ..Default::default()
             }),
@@ -277,14 +272,13 @@ impl ServiceWorkerResourceStore {
 
     fn mutate(
         &self,
-        sync: CommitSync,
         operation: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
     ) -> Result<()> {
+        #[cfg(test)]
         let state = self.state.clone();
         self.query(move |connection| {
             #[cfg(test)]
             state.check_persist_failure()?;
-            state.lifetime.set_commit_sync(connection, sync)?;
             operation(connection)
         })
     }
@@ -310,11 +304,6 @@ impl ServiceWorkerResourceStore {
         move |connection| {
             #[cfg(test)]
             state.check_persist_failure()?;
-            // The registration, version and all script resources share a WAL.
-            // Either complete state is recoverable after a power failure.
-            state
-                .lifetime
-                .set_commit_sync(connection, CommitSync::Normal)?;
             match write {
                 LifecycleWrite::Install(registration) => {
                     let tx = connection.transaction()?;
@@ -391,7 +380,7 @@ impl ServiceWorkerResourceStore {
     ) -> Result<()> {
         let options =
             encode_registration_options(update_via_cache, preload, last_update_check_time_ms)?;
-        self.mutate(CommitSync::Normal, move |connection| {
+        self.mutate(move |connection| {
             connection.execute(
                 "UPDATE registrations SET options = ?3 WHERE storage_key = ?1 AND scope_url = ?2
                  AND unregistered = 0",
@@ -406,7 +395,7 @@ impl ServiceWorkerResourceStore {
         key: ServiceWorkerRegistrationKey,
         unregistered: bool,
     ) -> Result<()> {
-        self.mutate(CommitSync::Full, move |connection| {
+        self.mutate(move |connection| {
             connection.execute(
                 "UPDATE registrations SET unregistered = ?3
                  WHERE storage_key=?1 AND scope_url=?2",
@@ -421,7 +410,7 @@ impl ServiceWorkerResourceStore {
         key: &ServiceWorkerRegistrationKey,
     ) -> Result<()> {
         let key = key.clone();
-        self.mutate(CommitSync::Full, move |connection| {
+        self.mutate(move |connection| {
             connection.execute(
                 "DELETE FROM registrations WHERE storage_key=?1 AND scope_url=?2",
                 params![key.storage_key, key.scope_url.as_str()],
@@ -599,20 +588,44 @@ impl ServiceWorkerResourceStore {
             })?;
             let pending = state.pending_retirements.lock();
             let mut registrations = Vec::new();
+            let mut invalid = BTreeSet::new();
             for candidate in candidates {
                 let (storage_key, scope, options, version, version_id, slot) = candidate?;
                 if slot != "active" && pending.contains(&version_id) {
                     continue;
                 }
-                registrations.push(read_registration(
+                match read_registration(
                     connection,
-                    storage_key,
-                    scope,
+                    &storage_key,
+                    &scope,
                     &options,
                     &version,
                     version_id,
                     &slot,
-                )?);
+                ) {
+                    Ok(value) => registrations.push(value),
+                    Err(error) if error.is::<rusqlite::Error>() => return Err(error),
+                    Err(error) => {
+                        tracing::warn!(%error, "Discarding unreadable Service Worker registration");
+                        invalid.insert((storage_key, scope));
+                    }
+                }
+            }
+            drop(pending);
+            drop(query);
+            if !invalid.is_empty() {
+                let tx = connection.transaction()?;
+                for (key, scope) in invalid {
+                    registrations.retain(|r| r.storage_key != key || r.scope_url.as_str() != scope);
+                    // Keep the installed sources readable by any running version
+                    // until it retires or the store is next opened.
+                    tx.execute("UPDATE registrations SET unregistered = 1 WHERE storage_key=?1 AND scope_url=?2", params![key,scope])?;
+                    tx.execute(
+                        "UPDATE versions SET slot=NULL WHERE storage_key=?1 AND scope_url=?2",
+                        params![key, scope],
+                    )?;
+                }
+                tx.commit()?;
             }
             Ok(registrations)
         }
@@ -706,9 +719,9 @@ fn read_installed_source(
 
 #[test]
 fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
-    for (lifetime, journal, normal, full) in [
-        (DatabaseLifetime::Temporary, "memory", 0, 0),
-        (DatabaseLifetime::Persistent, "wal", 1, 2),
+    for (lifetime, journal, normal) in [
+        (DatabaseLifetime::Temporary, "memory", 0),
+        (DatabaseLifetime::Persistent, "wal", 1),
     ] {
         let dir = tempfile::tempdir()?;
         let store = ServiceWorkerResourceStore::deferred(
@@ -729,7 +742,7 @@ fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
         store.store_installed_version(waiting.clone())?;
         check(normal)?;
         store.set_registration_unregistered(key.clone(), true)?;
-        check(full)?;
+        check(normal)?;
         store.set_registration_unregistered(key.clone(), false)?;
         store.promote_version(
             key.clone(),
@@ -739,14 +752,12 @@ fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
         )?;
         check(normal)?;
 
-        // A failed activation can still occupy the waiting slot. Retirement
-        // must select its own policy even after a durable registration write.
         let mut failed = super::tests::stored_registration();
         failed.version_id = store.next_version_id();
         failed.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
         store.store_installed_version(failed.clone())?;
         store.set_registration_unregistered(key.clone(), false)?;
-        check(full)?;
+        check(normal)?;
         let (send, receive) = std::sync::mpsc::channel();
         store.enqueue_retirement(failed.version_id, move |result| send.send(result).unwrap())?;
         receive.recv_timeout(std::time::Duration::from_secs(10))??;
@@ -757,7 +768,7 @@ fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
         );
 
         store.delete_registration(&key)?;
-        check(full)?;
+        check(normal)?;
         store.close()?;
     }
     Ok(())
@@ -767,23 +778,23 @@ fn initialize(connection: &mut Connection) -> Result<u64> {
     connection.pragma_update(None, "foreign_keys", true)?;
     let application: i32 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let migration = match (application, version) {
-        (0, 0) => Some(SERVICE_WORKER_SCHEMA),
-        (APPLICATION_ID, 3) => Some(
-            "ALTER TABLE registrations ADD COLUMN unregistered INTEGER NOT NULL DEFAULT 0
-                 CHECK(unregistered IN (0, 1));
-             DROP INDEX IF EXISTS registrations_pending_reap;
-             DELETE FROM registrations WHERE json_extract(options, '$.unregistered') = 1;",
-        ),
-        (APPLICATION_ID, _) => {
-            moli_sqlite::require_schema_version(connection, SCHEMA_VERSION)?;
-            None
-        }
-        _ => anyhow::bail!("not a Service Worker database"),
-    };
-    if let Some(statements) = migration {
+    if (application, version) == (APPLICATION_ID, SCHEMA_VERSION) {
+        // The layout is current.
+    } else if matches!((application, version), (0, 0) | (APPLICATION_ID, 3)) {
         let tx = connection.transaction()?;
-        tx.execute_batch(statements)?;
+        if application == APPLICATION_ID {
+            tx.execute_batch("DROP TABLE IF EXISTS script_resources; DROP TABLE IF EXISTS versions; DROP TABLE IF EXISTS registrations;")?;
+        } else {
+            ensure!(
+                tx.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
+                    [],
+                    |row| row.get::<_, bool>(0)
+                )?,
+                "unidentified Service Worker database"
+            );
+        }
+        tx.execute_batch(SERVICE_WORKER_SCHEMA)?;
         tx.execute_batch(
             "CREATE INDEX registrations_pending_reap
              ON registrations(storage_key, scope_url) WHERE unregistered = 1;",
@@ -791,9 +802,9 @@ fn initialize(connection: &mut Connection) -> Result<u64> {
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
-    }
-    if application == 0 {
         return Ok(1);
+    } else {
+        anyhow::bail!("unsupported Service Worker database {application}/{version}");
     }
     // A previous process may have acknowledged unregister before the last
     // controlled client went away. Those clients are gone when we reopen.
@@ -913,8 +924,8 @@ fn write_registration(
 
 fn read_registration(
     connection: &Connection,
-    storage_key: String,
-    scope_url: String,
+    storage_key: &str,
+    scope_url: &str,
     options: &str,
     version: &str,
     version_id: i64,
@@ -939,8 +950,8 @@ fn read_registration(
     }
     Ok(ServiceWorkerStoredRegistration {
         version_id: ServiceWorkerVersionId(u64::try_from(version_id)?),
-        storage_key,
-        scope_url: Url::parse(&scope_url)?,
+        storage_key: storage_key.to_owned(),
+        scope_url: Url::parse(scope_url)?,
         script_url: version.script_url,
         script_kind: version.script_kind.parse()?,
         update_via_cache: ServiceWorkerUpdateViaCache::parse_webidl_token(

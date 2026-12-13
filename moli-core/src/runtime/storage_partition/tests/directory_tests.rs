@@ -1,5 +1,4 @@
 use super::*;
-use moli_browser_profile::{BrowserProfileManifest, ProfileBackendKind, ProfileBackendManifest};
 
 #[test]
 fn cookie_and_local_storage_open_independently_on_first_data_access() -> Result<()> {
@@ -61,20 +60,7 @@ fn profile_switches_to_sqlite_without_importing_old_json() -> Result<()> {
     }))?;
     fs::write(&legacy_local, &local_bytes)?;
     let cookie_bytes = fs::read(&legacy_cookie)?;
-    let mut manifest = BrowserProfileManifest::default_for_paths(&paths);
-    manifest.version = 6;
-    let partition = &mut manifest.partitions[0];
-    for (backend, name) in [
-        (&mut partition.cookies, "cookies.json"),
-        (&mut partition.local_storage, "localstorage.json"),
-    ] {
-        *backend = ProfileBackendManifest {
-            backend: ProfileBackendKind::Json,
-            path: Some(format!("partitions/default/{name}")),
-        };
-    }
-    fs::write(&paths.manifest_path, serde_json::to_vec(&manifest)?)?;
-
+    fs::write(paths.root.join("profile.json"), b"truncated")?;
     {
         let partition = StoragePartitionState::open(Some(&profile.path))?;
         assert!(partition.cookies()?.is_empty());
@@ -146,7 +132,7 @@ fn invalid_old_storage_files_do_not_block_new_databases() -> Result<()> {
 }
 
 #[test]
-fn corrupt_current_databases_fail_without_falling_back_to_old_data() -> Result<()> {
+fn corruption_discards_only_the_affected_profile_file() -> Result<()> {
     for cookie in [true, false] {
         let profile = TempProfileDir::new(if cookie {
             "corrupt-cookie"
@@ -164,19 +150,19 @@ fn corrupt_current_databases_fail_without_falling_back_to_old_data() -> Result<(
         fs::write(path, b"corrupt current database")?;
         let partition = StoragePartitionState::open(Some(&profile.path))?;
         if cookie {
-            assert!(partition.cookies().is_err());
+            assert!(partition.cookies()?.is_empty());
             assert!(!paths.local_storage_path.exists());
         } else {
-            assert!(
+            assert_eq!(
                 partition
                     .web_storage_store()
-                    .try_len("https://failure.test")
-                    .is_err()
+                    .try_len("https://failure.test")?,
+                0
             );
             assert!(!paths.cookies_path.exists());
         }
-        assert!(partition.shutdown().is_err());
-        assert_eq!(fs::read(path)?, b"corrupt current database");
+        partition.shutdown()?;
+        assert!(fs::read(path)?.starts_with(b"SQLite format 3"));
     }
     Ok(())
 }

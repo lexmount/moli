@@ -1,6 +1,8 @@
 //! CacheStorage owns its own file, connection and FIFO.
 
-use super::{BucketDatabase, Connection, DatabaseLifetime};
+#[cfg(test)]
+use super::BucketDatabase;
+use super::{Connection, DatabaseLifetime};
 use crate::buckets::{
     StorageBucketCacheId, StorageBucketCachedRequest, StorageBucketDurability, StorageBucketId,
 };
@@ -161,17 +163,6 @@ impl CacheDatabase {
         Ok(())
     }
 
-    pub(in crate::buckets) fn cache_for_import(path: &std::path::Path) -> Result<Self> {
-        Self::open(
-            moli_sqlite::open_disk(
-                &path.with_extension("cache.sqlite"),
-                moli_sqlite::OpenMode::Create,
-                BucketDatabase::CONNECTION_OPTIONS,
-            )?,
-            DatabaseLifetime::Persistent,
-        )
-    }
-
     #[cfg(test)]
     pub(crate) fn execute_cache_fault_sql(&self, sql: &str) -> Result<()> {
         self.connection.execute_batch(sql)?;
@@ -226,7 +217,7 @@ impl CacheDatabase {
             return Ok(id);
         }
         let id = self
-            .write(CommitSync::Full)?
+            .write(CommitSync::Normal)?
             .prepare_cached("INSERT INTO cache_instances(bucket_id, name) VALUES (?1, ?2)")?
             .insert(params![bucket.get().to_be_bytes(), name])?;
         Ok(StorageBucketCacheId::from_raw(id as u64))
@@ -267,7 +258,7 @@ impl CacheDatabase {
     }
 
     pub(crate) fn cache_detach(&mut self, id: StorageBucketCacheId) -> Result<()> {
-        self.write(CommitSync::Full)?.execute(
+        self.write(CommitSync::Normal)?.execute(
             "UPDATE cache_instances SET name = NULL WHERE id = ?1",
             [i64::try_from(id.get())?],
         )?;
@@ -318,7 +309,7 @@ impl CacheDatabase {
         &mut self,
         bucket: StorageBucketId,
     ) -> Result<Vec<CacheBodyId>> {
-        let tx = self.write(CommitSync::Full)?.transaction()?;
+        let tx = self.write(CommitSync::Normal)?.transaction()?;
         let bodies = delete_bucket_caches(&tx, bucket)?;
         tx.commit()?;
         Ok(bodies)
@@ -344,17 +335,21 @@ impl CacheDatabase {
     pub(crate) fn cache_request_keys(
         &self,
         cache: StorageBucketCacheId,
+        invalid: &mut Vec<i64>,
     ) -> Result<Vec<super::super::CacheStorageRequest>> {
         let mut query = self.connection.prepare_cached(
-            "SELECT request_url, request FROM cache_entries WHERE cache_id = ?1 ORDER BY position, id",
+            "SELECT request_url, request, id FROM cache_entries WHERE cache_id = ?1 ORDER BY position, id",
         )?;
         let mut rows = query.query([i64::try_from(cache.get())?])?;
         let mut keys = Vec::new();
         while let Some(row) = rows.next()? {
-            keys.push(super::super::CacheStorageRequest {
-                url: row.get(0)?,
-                request: postcard::from_bytes(row.get_ref(1)?.as_blob()?)?,
-            });
+            match postcard::from_bytes(row.get_ref(1)?.as_blob()?) {
+                Ok(request) => keys.push(super::super::CacheStorageRequest {
+                    url: row.get(0)?,
+                    request,
+                }),
+                Err(_) => invalid.push(row.get(2)?),
+            }
         }
         Ok(keys)
     }
@@ -434,29 +429,11 @@ impl CacheDatabase {
             StorageBucketDurability::Strict => CommitSync::Full,
         };
         let tx = self.write(sync)?.transaction()?;
-        let position = tx.query_row(
+        let position: i64 = tx.query_row(
             "SELECT coalesce(max(position), 0) + 1 FROM cache_entries WHERE cache_id = ?1",
             [i64::try_from(entry.cache.get())?],
             |row| row.get(0),
         )?;
-        Self::publish_cache_entry_at(tx, entry, position)
-    }
-
-    pub(crate) fn publish_imported_cache_entry(
-        &mut self,
-        entry: StagedCacheEntry<'_>,
-        position: u64,
-    ) -> Result<Option<CacheBodyId>> {
-        let position = i64::try_from(position)?;
-        let tx = self.write(CommitSync::Full)?.transaction()?;
-        Self::publish_cache_entry_at(tx, entry, position)
-    }
-
-    fn publish_cache_entry_at(
-        tx: rusqlite::Transaction<'_>,
-        entry: StagedCacheEntry<'_>,
-        position: i64,
-    ) -> Result<Option<CacheBodyId>> {
         let request = postcard::to_allocvec(entry.request)?;
         let response_head = postcard::to_allocvec(entry.response_head)?;
         let cache_id = i64::try_from(entry.cache.get())?;
@@ -490,7 +467,7 @@ impl CacheDatabase {
         &mut self,
         entries: impl IntoIterator<Item = i64>,
     ) -> Result<Vec<CacheBodyId>> {
-        let tx = self.write(CommitSync::Full)?.transaction()?;
+        let tx = self.write(CommitSync::Normal)?.transaction()?;
         let mut retired = Vec::new();
         {
             let mut delete =
@@ -523,6 +500,7 @@ impl CacheDatabase {
         Ok(more)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn reap_cache_body(&mut self, body: CacheBodyId) -> Result<()> {
         while self.reap_body_step(body)? {}
         Ok(())
@@ -572,6 +550,7 @@ impl CacheDatabase {
         url: Option<(&str, bool)>,
         mut select: impl FnMut(StoredCacheEntry) -> Result<Option<T>>,
         limit: usize,
+        invalid: &mut Vec<i64>,
     ) -> Result<Vec<T>> {
         let select_row = "SELECT id, request_url, request, response_head, body_id,
             (SELECT byte_length FROM cache_bodies AS body WHERE body.id = cache_entries.body_id) AS body_length FROM cache_entries";
@@ -606,8 +585,13 @@ impl CacheDatabase {
         while results.len() < limit
             && let Some(row) = rows.next()?
         {
-            let request = postcard::from_bytes(row.get_ref(2)?.as_blob()?)?;
-            let head = postcard::from_bytes(row.get_ref(3)?.as_blob()?)?;
+            let (Ok(request), Ok(head)) = (
+                postcard::from_bytes(row.get_ref(2)?.as_blob()?),
+                postcard::from_bytes(row.get_ref(3)?.as_blob()?),
+            ) else {
+                invalid.push(row.get(0)?);
+                continue;
+            };
             let entry = StoredCacheEntry {
                 id: row.get(0)?,
                 request_url: row.get(1)?,
@@ -663,7 +647,6 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
         let store = bucket_store(
             &dir.path().join("buckets.sqlite"),
             None,
-            None,
             StorageService::in_memory_for_test(),
             test_runtime(),
             lifetime,
@@ -674,14 +657,14 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
             Ok(())
         };
         let bucket = store.execute(move |catalog| {
-            check(&catalog.database.connection, full)?;
+            check(&catalog.database.connection, normal)?;
             Ok(catalog.open_bucket("site", "images")?.bucket_id())
         })?;
         store.cache.execute_blocking(None, move |cache| {
             let db = &mut cache.database;
             check(&db.connection, normal)?;
             let id = db.cache_open(bucket, "images")?;
-            check(&db.connection, full)?;
+            check(&db.connection, normal)?;
             let request = StorageBucketCachedRequest {
                 method: "GET".into(),
                 headers: Vec::new(),
@@ -714,25 +697,74 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
                 db.publish_cache_entry(durability, entry(body))?;
                 check(&db.connection, level)?;
             }
-            let imported = db.begin_cache_body(bucket)?;
+            let replacement = db.begin_cache_body(bucket)?;
             let retired = db
-                .publish_imported_cache_entry(entry(imported), 3)?
+                .publish_cache_entry(StorageBucketDurability::Strict, entry(replacement))?
                 .unwrap();
             check(&db.connection, full)?;
             assert!(
-                db.append_cache_body(imported, std::iter::once(b"bad"))
+                db.append_cache_body(replacement, std::iter::once(b"bad"))
                     .is_err()
             );
             check(&db.connection, normal)?;
             db.cache_detach(id)?;
-            check(&db.connection, full)?;
+            check(&db.connection, normal)?;
             assert!(!db.reap_body_step(retired)?);
             check(&db.connection, normal)?;
             db.cache_delete_bucket(bucket)?;
-            check(&db.connection, full)
+            check(&db.connection, normal)
         })?;
         store.close()?;
     }
+    Ok(())
+}
+
+#[test]
+fn invalid_cache_metadata_skips_only_the_bad_entry_and_retires_its_body() -> Result<()> {
+    let mut db = CacheDatabase::open(
+        moli_sqlite::open_private_memory(BucketDatabase::CONNECTION_OPTIONS)?,
+        DatabaseLifetime::Temporary,
+    )?;
+    let bucket = StorageBucketId::new(1).unwrap();
+    let cache = db.cache_open(bucket, "test")?;
+    let request = StorageBucketCachedRequest {
+        method: "GET".into(),
+        headers: vec![],
+    };
+    let head = FetchResponseHead {
+        metadata: Default::default(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![],
+    };
+    let mut bodies = Vec::new();
+    for url in ["https://example.test/bad", "https://example.test/good"] {
+        let body = db.begin_cache_body(bucket)?;
+        db.append_cache_body(body, std::iter::once(b"data"))?;
+        db.publish_cache_entry(
+            StorageBucketDurability::Relaxed,
+            StagedCacheEntry {
+                cache,
+                body,
+                url,
+                url_without_fragment: url,
+                url_without_search: url,
+                request: &request,
+                response_head: &head,
+                usage_bytes: 4,
+            },
+        )?;
+        bodies.push(body);
+    }
+    db.execute_cache_fault_sql(
+        "UPDATE cache_entries SET response_head=x'ff' WHERE request_url='https://example.test/bad'",
+    )?;
+    let mut invalid = Vec::new();
+    let visible = db.scan_cache_entries(cache, None, |e| Ok(Some(e.body)), 1, &mut invalid)?;
+    assert_eq!(visible, &bodies[1..]);
+    assert_eq!(db.delete_cache_entries(invalid)?, &bodies[..1]);
+    assert_eq!(db.cache_usage(bucket)?, 4);
+    assert_eq!(db.read_cache_body(bodies[1], 0..4)?, b"data");
     Ok(())
 }
 

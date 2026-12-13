@@ -4,10 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{
-    OpfsError, OpfsResult, WritableCommand,
-    disk_io::{sync_directory, sync_file_data},
-};
+use crate::{OpfsError, OpfsResult, WritableCommand};
 
 pub(crate) const STAGING_DIR_NAME: &str = "staging";
 
@@ -156,18 +153,6 @@ impl DiskWritableStaging {
 
     pub(crate) fn promote(mut self, destination: &Path) -> OpfsResult<()> {
         let source = self.path_for_error().to_path_buf();
-        sync_file_data(self.file_mut()?)
-            .map_err(|error| OpfsError::io("sync writable staging file", &source, error))?;
-        #[cfg(test)]
-        crate::fault_injection::crash_if_armed(
-            crate::fault_injection::CrashPoint::WritableStagingSynced,
-            || {
-                // A real process crash does not run `Drop`. Disarm the
-                // staging destructor so reopen has to collect this file.
-                self.file.take();
-                self.path.take();
-            },
-        );
         self.file.take();
         if destination
             .try_exists()
@@ -186,14 +171,6 @@ impl DiskWritableStaging {
             crate::fault_injection::CrashPoint::WritableStagingPromoted,
             || {},
         );
-        if let Some(parent) = destination.parent() {
-            sync_directory(parent)?;
-        }
-        #[cfg(test)]
-        crate::fault_injection::crash_if_armed(
-            crate::fault_injection::CrashPoint::WritableContentDurable,
-            || {},
-        );
         Ok(())
     }
 
@@ -203,9 +180,6 @@ impl DiskWritableStaging {
             return Ok(());
         };
         remove_file_if_exists(&path, "remove writable staging file")?;
-        if let Some(parent) = path.parent() {
-            sync_directory(parent)?;
-        }
         Ok(())
     }
 
@@ -271,21 +245,6 @@ pub(crate) fn prepare_staging_directory(bucket_dir: &Path) -> OpfsResult<PathBuf
     Ok(directory)
 }
 
-pub(crate) fn recover_staging_root(root: &Path) -> OpfsResult<()> {
-    for entry in fs::read_dir(root)
-        .map_err(|source| OpfsError::io("scan OPFS root for staging files", root, source))?
-    {
-        let entry = entry.map_err(|source| OpfsError::io("read OPFS root entry", root, source))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|source| OpfsError::io("inspect OPFS root entry", entry.path(), source))?;
-        if file_type.is_dir() {
-            cleanup_staging_directory(&entry.path())?;
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn cleanup_staging_directory(bucket_dir: &Path) -> OpfsResult<()> {
     let directory = bucket_dir.join(STAGING_DIR_NAME);
     if !directory
@@ -294,7 +253,6 @@ pub(crate) fn cleanup_staging_directory(bucket_dir: &Path) -> OpfsResult<()> {
     {
         return Ok(());
     }
-    let mut changed = false;
     for entry in fs::read_dir(&directory)
         .map_err(|source| OpfsError::io("scan writable staging directory", &directory, source))?
     {
@@ -314,10 +272,6 @@ pub(crate) fn cleanup_staging_directory(bucket_dir: &Path) -> OpfsResult<()> {
                 OpfsError::io("remove orphan writable staging file", &path, source)
             })?;
         }
-        changed = true;
-    }
-    if changed {
-        sync_directory(&directory)?;
     }
     Ok(())
 }

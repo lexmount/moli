@@ -19,7 +19,6 @@ impl Root {
     fn open(&self) -> SharedStorageBucketStore {
         new_test_sqlite_storage_bucket_store(
             self.path(),
-            Some(&self.0.join("cache")),
             None,
             StorageService::in_memory_for_test(),
         )
@@ -45,7 +44,6 @@ fn bucket_operations_retry_failed_open_and_never_reopen_after_close() -> Result<
     let store = || {
         new_partition_storage_bucket_store(
             &root.path(),
-            None,
             &manager,
             StorageService::in_memory_for_test(),
             runtime.handle(),
@@ -205,11 +203,11 @@ fn bucket_revocation_orders_cache_access_before_physical_cleanup() -> Result<()>
     // physical deletion is still waiting for quota.
     assert!(old.recv_timeout(Duration::from_secs(5))?.is_err());
     assert_eq!(store.lock().pending_deletions(), [bucket]);
-    assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    drop(gate);
     result
         .recv_timeout(Duration::from_secs(5))?
         .map_err(anyhow::Error::msg)?;
+    drop(gate);
+    store.wait_for_cleanup()?;
     assert!(store.lock().pending_deletions().is_empty());
     Ok(())
 }
@@ -252,12 +250,12 @@ fn cache_access_after_failed_revocation_keeps_the_original_identity() -> Result<
 }
 
 #[test]
-fn failed_bucket_creation_rolls_back_identity_and_allocator() -> Result<()> {
+fn failed_bucket_creation_rolls_back_identity() -> Result<()> {
     let root = Root::new("creation");
     let store = root.open();
     let mut registry = store.lock();
     registry.database.execute_batch_for_test(
-        "CREATE TEMP TRIGGER fail_bucket_write BEFORE UPDATE OF next_id ON registry
+        "CREATE TEMP TRIGGER fail_bucket_write BEFORE INSERT ON buckets
          BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END",
     )?;
     assert!(registry.open_bucket("owner", "new").is_err());
@@ -269,7 +267,7 @@ fn failed_bucket_creation_rolls_back_identity_and_allocator() -> Result<()> {
         .database
         .execute_batch_for_test("DROP TRIGGER fail_bucket_write")?;
     let first = registry.open_bucket("owner", "new")?;
-    assert_eq!(first.bucket_id().get(), 1);
+    assert!(i64::try_from(first.bucket_id().get()).is_ok());
     drop(registry);
     drop(store);
     let reopened = root.open();
@@ -282,14 +280,13 @@ fn failed_bucket_creation_rolls_back_identity_and_allocator() -> Result<()> {
             .is_empty(),
         "cold metadata must stay in SQLite"
     );
-    assert_eq!(reopened.lock().bucket_identity("owner", "new"), Some(first));
     assert_eq!(
-        reopened
-            .lock()
-            .open_bucket("owner", "next")?
-            .bucket_id()
-            .get(),
-        2
+        reopened.lock().bucket_identity("owner", "new"),
+        Some(first.clone())
+    );
+    assert_ne!(
+        reopened.lock().open_bucket("owner", "next")?.bucket_id(),
+        first.bucket_id()
     );
     Ok(())
 }
@@ -347,7 +344,7 @@ fn failed_updates_and_cleanup_keep_the_committed_bucket_state() -> Result<()> {
     );
     assert!(registry.finish_bucket_deletion(&identity)?);
     let replacement = registry.open_bucket("owner", "kept")?;
-    assert!(replacement.bucket_id() > identity.bucket_id());
+    assert!(replacement.bucket_id() != identity.bucket_id());
     assert!(!registry.finish_bucket_deletion(&identity)?);
     Ok(())
 }

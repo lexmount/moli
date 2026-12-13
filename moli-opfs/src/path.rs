@@ -45,12 +45,23 @@ impl fmt::Display for EntryKind {
 
 /// Validated virtual path relative to an OPFS root.
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct OpfsPath(Vec<String>);
+pub struct OpfsPath(Vec<String>, Option<u64>);
 
 impl OpfsPath {
     /// Return the root path.
     pub const fn root() -> Self {
-        Self(Vec::new())
+        Self(Vec::new(), None)
+    }
+
+    /// Bind a path to the catalog that created the handle.
+    pub fn with_instance(mut self, instance: Option<u64>) -> Self {
+        self.1 = instance;
+        self
+    }
+
+    /// The catalog incarnation carried by a live or serialized handle.
+    pub fn instance(&self) -> Option<u64> {
+        self.1
     }
 
     /// Build a path after validating every component.
@@ -59,7 +70,7 @@ impl OpfsPath {
         for component in &components {
             validate_name(component)?;
         }
-        Ok(Self(components))
+        Ok(Self(components, None))
     }
 
     /// Return the path components.
@@ -82,12 +93,12 @@ impl OpfsPath {
         validate_name(name)?;
         let mut components = self.0.clone();
         components.push(name.to_owned());
-        Ok(Self(components))
+        Ok(Self(components, self.1))
     }
 
     /// Return the parent path, or `None` for root.
     pub fn parent(&self) -> Option<Self> {
-        (!self.0.is_empty()).then(|| Self(self.0[..self.0.len() - 1].to_vec()))
+        (!self.0.is_empty()).then(|| Self(self.0[..self.0.len() - 1].to_vec(), self.1))
     }
 
     /// Return whether this path is equal to or an ancestor of `other`.

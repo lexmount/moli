@@ -232,9 +232,12 @@ struct IndexedDbDatabasesSettleTaskPayload {
     settlement: IndexedDbDatabasesSettlement,
 }
 
+pub(super) type Discovery = std::sync::Arc<std::sync::OnceLock<Result<(), IndexedDbError>>>;
+
 pub(super) enum IndexedDbDatabasesSettlement {
     Ready(RealmValueHandle, bool),
     AfterRecovery {
+        ready: Discovery,
         service: moli_indexeddb::sqlite::service::ServiceClient,
         storage_key: String,
     },
@@ -638,6 +641,9 @@ pub(crate) fn indexed_db_has_in_flight_sql_tasks_for_test(
         .is_some_and(|table| {
             let table = table.borrow();
             !table.sql_tasks.is_empty()
+                // An owner enumeration can still be waiting for sibling
+                // headers after all point opens and transactions have settled.
+                || !table.databases_settle_tasks.is_empty()
                 || table.databases.values().any(|database| {
                     let Some(connection) = &database.backend.connection else {
                         return false;
@@ -653,7 +659,7 @@ pub(crate) fn indexed_db_has_in_flight_sql_tasks_for_test(
                 })
                 || table.factory_requests.iter().any(|(id, request)| {
                     factory::factory_task_is_ready(&table, *id)
-                        || request.borrow().has_native_close_receipt_for_test()
+                        || request.borrow().has_pending_native_work_for_test()
                 })
         })
 }
@@ -1571,9 +1577,7 @@ fn indexed_db_databases_settle_task_is_ready(
         .get(&id)
         .is_some_and(|task| match &task.settlement {
             IndexedDbDatabasesSettlement::Ready(..) => true,
-            IndexedDbDatabasesSettlement::AfterRecovery { service, .. } => {
-                service.catalog_recovered()
-            }
+            IndexedDbDatabasesSettlement::AfterRecovery { ready, .. } => ready.get().is_some(),
         })
 }
 

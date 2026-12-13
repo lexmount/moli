@@ -1,6 +1,4 @@
-use std::{fs::File, io, path::Path};
-
-use crate::{OpfsError, OpfsResult};
+use std::{fs::File, io};
 
 /// Flush file contents with Chromium's platform policy.
 pub(crate) fn sync_file_data(file: &File) -> io::Result<()> {
@@ -21,44 +19,6 @@ pub(crate) fn sync_file_data(file: &File) -> io::Result<()> {
     {
         file.sync_all()
     }
-}
-
-/// Synchronize name changes before proceeding to the next commit step.
-pub(crate) fn sync_directory(path: &Path) -> OpfsResult<()> {
-    #[cfg(target_vendor = "apple")]
-    let sync = sync_with_apple_barrier;
-    #[cfg(not(target_vendor = "apple"))]
-    let sync = File::sync_all;
-    sync_directory_with(path, sync)
-}
-
-/// Fully synchronize the directory entry for a recovery marker before writes.
-pub(crate) fn sync_directory_all(path: &Path) -> OpfsResult<()> {
-    sync_directory_with(path, File::sync_all)
-}
-
-fn sync_directory_with(path: &Path, sync: fn(&File) -> io::Result<()>) -> OpfsResult<()> {
-    open_directory(path)
-        .and_then(|directory| sync(&directory))
-        .map_err(|source| OpfsError::io("sync backend directory", path, source))
-}
-
-#[cfg(not(windows))]
-fn open_directory(path: &Path) -> io::Result<File> {
-    File::open(path)
-}
-
-#[cfg(windows)]
-fn open_directory(path: &Path) -> io::Result<File> {
-    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
-
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-
-    OpenOptions::new()
-        .access_mode(GENERIC_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
 }
 
 #[cfg(target_vendor = "apple")]

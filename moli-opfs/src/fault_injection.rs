@@ -2,14 +2,8 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CrashPoint {
-    WritableStagingSynced,
     WritableStagingPromoted,
-    WritableContentDurable,
     ContentInstalledBeforeCatalog,
-    CatalogNextDurable,
-    CatalogPreviousDurable,
-    CatalogCurrentDurable,
-    CatalogPreviousRemoved,
     CatalogCommittedBeforeMemorySwap,
     CatalogMemorySwappedBeforeOldContentDelete,
 }

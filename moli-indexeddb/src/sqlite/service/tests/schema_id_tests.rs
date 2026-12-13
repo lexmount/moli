@@ -403,7 +403,7 @@ fn reopening_rejects_schema_counters_that_would_reissue_live_ids() {
 }
 
 #[test]
-fn recovered_catalog_reserves_schema_ids_before_reopening_sql() {
+fn resolving_a_cold_database_reserves_schema_ids() {
     let resolve = |service: &Service| {
         let (sender, receiver) = mpsc::channel();
         let client = service
@@ -447,12 +447,12 @@ fn recovered_catalog_reserves_schema_ids_before_reopening_sql() {
 
     let service = Service::on_disk(root, config()).unwrap();
     let client = resolve(&service);
-    assert!(!physical_connection(&client));
+    assert!(physical_connection(&client));
     let store = client.allocate_store_id().unwrap();
     let index = client.allocate_index_id().unwrap();
     assert!(store > deleted_store);
     assert!(index > deleted_index);
-    assert!(!physical_connection(&client));
+    assert!(physical_connection(&client));
     upgrade(&client, 3);
     create(&client, store, index);
     execute(
