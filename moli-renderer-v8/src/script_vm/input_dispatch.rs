@@ -45,7 +45,7 @@ use crate::dom::{
     forms::InputType,
     native::{ContentEditableState, Node, SelectedFile},
 };
-use crate::native_bridge::document::editing_host_for_input;
+use crate::native_bridge::document::{editing_host_for_input, perform_inline_style_shortcut};
 use crate::native_bridge::element::{
     ClickEventSource, InputEventCoordinates, InputHit, InputHitTestMode, InputHitTestPolicy,
     InputSurfaceHit, NodePublicEventDispatchOutcome, TextEditInputType, TextInputSource,
@@ -3721,6 +3721,12 @@ impl ScriptVm {
             if event_name == "keydown"
                 && let Some(handled) =
                     perform_clipboard_key_default_action(scope, runtime_ptr, &key_lower, modifiers)
+            {
+                return Ok(input_dispatch_outcome(handled));
+            }
+            if event_name == "keydown"
+                && let Some(handled) =
+                    perform_inline_style_shortcut(scope, runtime_ptr, &key_lower, modifiers)
             {
                 return Ok(input_dispatch_outcome(handled));
             }

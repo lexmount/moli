@@ -2216,6 +2216,53 @@ fn exec_command_scripts_switch_positions_and_preserve_unselected_formatting() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_inline_style_shortcuts_are_cancelable_and_use_the_live_editor() {
+    let mut vm = new_parsed_test_vm(
+        "https://format-shortcuts.test/",
+        "<!doctype html><div contenteditable>text</div><div contenteditable>other</div>",
+    );
+    vm.eval(
+        r#"
+        const [editor, other] = document.querySelectorAll('div');
+        const log = [];
+        const select = e => { e.focus(); getSelection().selectAllChildren(e); };
+        select(editor);
+        document.addEventListener('beforeinput', e => {
+          log.push([e.type, e.inputType, e.target === editor, e.data === null].join('/'));
+          if (e.inputType === 'formatItalic') e.preventDefault();
+          if (e.inputType === 'formatUnderline') select(other);
+        });
+        document.addEventListener('input', e => log.push(e.type + '/' + e.inputType));
+        "#,
+    )
+    .unwrap();
+    let accelerator = if cfg!(target_os = "macos") { 4 } else { 2 };
+    vm.dispatch_key_event("keydown", "b", "KeyB", "", accelerator, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[log.join('|'), document.queryCommandState('bold')].join('|')")
+            .unwrap(),
+        "beforeinput/formatBold/true/true|input/formatBold|true"
+    );
+    assert_eq!(
+        vm.eval("document.execCommand('undo') && editor.innerHTML === 'text'")
+            .unwrap(),
+        "true"
+    );
+    vm.eval("select(editor); log.length = 0;").unwrap();
+    for (key, code) in [("i", "KeyI"), ("u", "KeyU")] {
+        vm.dispatch_key_event("keydown", key, code, "", accelerator, false, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("[...log, editor.innerHTML, other.innerHTML].join('|')")
+            .unwrap(),
+        "beforeinput/formatItalic/true/true|beforeinput/formatUnderline/true/true|text|other"
+    );
+}
+
 #[test]
 fn exec_command_inline_style_ignores_collapsed_selection_edges() {
     let mut vm = new_parsed_test_vm(
