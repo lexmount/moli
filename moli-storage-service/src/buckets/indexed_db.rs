@@ -45,16 +45,10 @@ impl StorageBucketQuotaOwner {
             completion(reply);
         };
         let completion = Arc::new(Mutex::new(Some(completion)));
+        // A write retains immutable attachments. Commit streams them under
+        // this reservation, keeping admission through final publication.
         let Command::Commit { transaction, .. } = command else {
-            // The SQL transaction is still private. Resolve Blob inputs now,
-            // then perform a single cross-backend check at commit.
-            if command.has_deferred_blob_bytes() {
-                command.prepare_blob_bytes(move |command, prepared| {
-                    submit_indexed_db_checked(client, command, None, prepared, completion);
-                });
-            } else {
-                submit_indexed_db_checked(client, command, None, Ok(()), completion);
-            }
+            submit_indexed_db_checked(client, command, None, Ok(()), completion);
             return Ok(());
         };
         let quota = self

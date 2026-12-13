@@ -1095,7 +1095,11 @@ fn with_database(client: &DatabaseClient, operation: impl FnOnce(&mut Database) 
                 let config = owner.config;
                 let entry = owner.entry()?;
                 entry.connect(config)?;
-                operation(entry.database.as_mut().unwrap());
+                let mut database = entry.database.as_ref().unwrap().lock();
+                if database.connection.is_autocommit() {
+                    database.sync_blob_refs()?;
+                }
+                operation(&mut database);
                 Ok(())
             },
             move |result| {
@@ -1469,7 +1473,12 @@ fn hold_database(client: &DatabaseClient) -> HeldDatabase {
     client
         .owner
         .submit(
-            move |_| {
+            move |owner| {
+                let _connection = owner
+                    .entry
+                    .as_ref()
+                    .and_then(|entry| entry.database.as_ref())
+                    .map(|db| db.lock());
                 entered.send(()).unwrap();
                 // The guard owns this barrier. A watchdog here could release
                 // the owner while a slow test still relies on it being held.

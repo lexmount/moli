@@ -1,7 +1,12 @@
 //! The partition SQL FIFO owns one IndexedDB generation. Idle eviction can
 //! release its physical SQLite connection without retiring that generation.
 use super::*;
+use std::collections::VecDeque;
 use tokio::sync::oneshot;
+
+mod commit;
+
+type WaitingTurn = Box<dyn FnOnce(&mut DatabaseOwner) + Send>;
 
 pub(super) struct Owner {
     database: moli_sqlite::Database<DispatchError, DatabaseOwner>,
@@ -15,6 +20,8 @@ pub(super) struct DatabaseOwner {
     pub(super) entry: Option<Entry>,
     state: Arc<Published>,
     terminal_failure: Option<IndexedDbError>,
+    streaming: Option<commit::PendingCommit>,
+    waiting: VecDeque<WaitingTurn>,
 }
 
 fn dispatch_error(error: RuntimeError) -> DispatchError {
@@ -46,6 +53,8 @@ impl Owner {
                 state,
                 entry: Some(entry(endpoint.clone())),
                 terminal_failure: None,
+                streaming: None,
+                waiting: VecDeque::new(),
             };
             Self {
                 database: moli_sqlite::Database::from_state(runtime, database),
@@ -60,6 +69,15 @@ impl Owner {
         run: impl FnOnce(&mut DatabaseOwner) -> Result<T, IndexedDbError> + Send + 'static,
         completion: impl FnOnce(Result<T, IndexedDbError>) + Send + 'static,
     ) -> Result<(), DispatchError> {
+        self.schedule(false, run, completion)
+    }
+
+    fn schedule<T: Send + 'static>(
+        self: &Arc<Self>,
+        during_commit: bool,
+        run: impl FnOnce(&mut DatabaseOwner) -> Result<T, IndexedDbError> + Send + 'static,
+        completion: impl FnOnce(Result<T, IndexedDbError>) + Send + 'static,
+    ) -> Result<(), DispatchError> {
         let endpoint = self.clone();
         // Completion normally runs on the blocking worker, before advancing
         // the FIFO. A lost predecessor or a failed executor can bypass that
@@ -67,33 +85,44 @@ impl Owner {
         let reply = Arc::new(Mutex::new(Some(completion)));
         let running = reply.clone();
         let fallback = self.clone();
+        let turn = move |owner: &mut DatabaseOwner| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if owner.entry.is_none() {
+                    return Err(owner.state.failure.lock().clone().unwrap_or_else(|| {
+                        IndexedDbError::InvalidState("IndexedDB database owner is closed".into())
+                    }));
+                }
+                let result = run(owner);
+                if let Some(entry) = owner.entry.as_mut() {
+                    if let Some(connection) = &entry.database {
+                        let mut db = connection.lock();
+                        if db.connection.is_autocommit() {
+                            let _ = db.sync_blob_refs();
+                        }
+                    }
+                    entry.update_idle(Instant::now());
+                }
+                result
+            }))
+            .unwrap_or_else(|_| Err(owner.fail_command()));
+            let complete = running.lock().take().expect("pending IndexedDB command");
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| complete(result))).is_err()
+            {
+                owner.fail_command();
+            }
+            if owner.entry.is_none() {
+                endpoint.stop();
+            }
+        };
         self.database
             .submit(
                 None,
                 move |owner| {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        if owner.entry.is_none() {
-                            return Err(owner.state.failure.lock().clone().unwrap_or_else(|| {
-                                IndexedDbError::InvalidState(
-                                    "IndexedDB database owner is closed".into(),
-                                )
-                            }));
-                        }
-                        let result = run(owner);
-                        if let Some(entry) = owner.entry.as_mut() {
-                            entry.update_idle(Instant::now());
-                        }
-                        result
-                    }))
-                    .unwrap_or_else(|_| Err(owner.fail_command()));
-                    let complete = running.lock().take().expect("pending IndexedDB command");
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| complete(result)))
-                        .is_err()
-                    {
-                        owner.fail_command();
-                    }
-                    if owner.entry.is_none() {
-                        endpoint.stop();
+                    if owner.streaming.is_some() && !during_commit {
+                        owner.waiting.push_back(Box::new(turn));
+                    } else {
+                        turn(owner);
+                        owner.drain_waiting();
                     }
                     Ok(())
                 },
@@ -175,6 +204,14 @@ impl Owner {
 }
 
 impl DatabaseOwner {
+    fn drain_waiting(&mut self) {
+        while self.streaming.is_none()
+            && let Some(turn) = self.waiting.pop_front()
+        {
+            turn(self);
+        }
+    }
+
     pub(super) fn entry(&mut self) -> Result<&mut Entry, IndexedDbError> {
         self.entry
             .as_mut()
@@ -204,7 +241,7 @@ impl DatabaseOwner {
         let result = self
             .entry
             .as_mut()
-            .map_or(Ok(()), |entry| entry.close(self.id, self.config));
+            .map_or(Ok(()), |entry| entry.close(self.id));
         self.entry = None;
         if let Err(error) = &result {
             self.terminal_failure.get_or_insert(error.clone());
@@ -226,21 +263,27 @@ impl Drop for DatabaseOwner {
         if self.entry.is_some() {
             self.fail_command();
         }
+        // A forced stop seals the physical queue. Outstanding reads cannot
+        // enqueue another continuation. Settle accepted replies in order.
+        self.cancel_stream();
+        self.drain_waiting();
     }
 }
 
 impl DatabaseOwner {
-    // A panic invalidates this generation. Drop the physical connection
-    // without re-entering it and reject work already admitted behind it.
+    // A panic invalidates the logical owner. Roll back its transaction and
+    // reject work already admitted behind it.
     fn fail_command(&mut self) -> IndexedDbError {
         let error = IndexedDbError::Io("IndexedDB database command panicked".into());
         *self.state.failure.lock() = Some(error.clone());
         self.terminal_failure = Some(error.clone());
         if let Some(mut entry) = self.entry.take() {
-            drop(entry.database.take());
-            entry.blobs.fail(&error);
+            if let Some(db) = entry.database.take() {
+                let _ = db.close();
+            }
             entry.retire_connections(self.id);
         }
+        self.cancel_stream();
         error
     }
 
@@ -269,7 +312,8 @@ impl DatabaseOwner {
         else {
             return (result, None);
         };
-        match database.reconcile_transaction() {
+        let reconciled = database.lock().reconcile_transaction();
+        match reconciled {
             Ok(_) => (),
             Err(error) => {
                 // No owned transaction remains, but SQLite could not confirm
@@ -287,7 +331,7 @@ impl DatabaseOwner {
             }
         };
         let entry = self.entry.as_mut().expect("reconciled entry");
-        let database = entry.database.as_ref().expect("reconciled owner");
+        let database = entry.database.as_ref().expect("reconciled owner").lock();
         let active = transaction.filter(|handle| database.transaction_is_active(*handle));
         let finished: Vec<_> = entry
             .transactions
@@ -300,6 +344,7 @@ impl DatabaseOwner {
                 "SQL transaction ended while executing a request".into(),
             ));
         }
+        drop(database);
         // Publish a writer's committed state before releasing any admissions.
         let metadata = entry.publish();
         for handle in finished {
@@ -330,7 +375,7 @@ impl DatabaseOwner {
                 if deleting
                     && let (Some(catalog), Location::Disk { path, .. }) = (catalog, location)
                 {
-                    catalog.retire(&path)?;
+                    *state.replacement.lock() = catalog.retire(&path)?;
                 }
                 Ok(())
             });

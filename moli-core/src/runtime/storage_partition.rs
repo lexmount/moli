@@ -46,6 +46,7 @@ pub struct StoragePartitionState {
     // Drop after storage handles: temporary disk backing has partition scope,
     // while an explicit profile keeps its files after the partition closes.
     temporary_directory: tempfile::TempDir,
+    temporary_indexed_db: Option<Arc<tempfile::TempDir>>,
 }
 
 #[derive(Clone)]
@@ -108,6 +109,15 @@ impl StoragePartitionState {
             .prefix("moli-storage-")
             .tempdir()
             .context("failed to create temporary browser storage directory")?;
+        // An escaped Blob can outlive partition shutdown. Give its database
+        // a separate lifetime without retaining the rest of the partition.
+        let temporary_indexed_db = if profile.is_none() {
+            Some(Arc::new(
+                tempfile::Builder::new().prefix("moli-idb-").tempdir()?,
+            ))
+        } else {
+            None
+        };
         let (root, lifetime) = match &profile {
             Some(profile) => (
                 profile.default_partition().partition_root(),
@@ -202,7 +212,11 @@ impl StoragePartitionState {
         } else {
             let root = temporary_directory.path();
             let indexed_db_manager = moli_renderer_v8::new_sqlite_indexed_db_manager_with_runtime(
-                root.join("idb-lite"),
+                temporary_indexed_db
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .join("idb-lite"),
                 indexed_db_config,
                 sqlite_runtime.handle(),
                 true,
@@ -246,6 +260,7 @@ impl StoragePartitionState {
             profile,
             sqlite_runtime: parking_lot::Mutex::new(Some(sqlite_runtime)),
             temporary_directory,
+            temporary_indexed_db,
         })
     }
 
@@ -383,11 +398,14 @@ impl StoragePartitionState {
         // particular, a failed storage barrier must not skip SQL retirement.
         let before_sql = self.storage_bucket_store.drain_before_indexed_db_shutdown();
         before_indexed_db_shutdown();
-        let sql = self
-            .indexed_db_manager
-            .lock()
-            .shutdown_sqlite()
-            .map_err(anyhow::Error::new);
+        let sql = match &self.temporary_indexed_db {
+            None => self.indexed_db_manager.lock().shutdown_sqlite(),
+            Some(directory) => self
+                .indexed_db_manager
+                .lock()
+                .shutdown_temporary_sqlite(directory.clone()),
+        }
+        .map_err(anyhow::Error::new);
         let after_sql = self
             .storage_service
             .drain_after_indexed_db_shutdown()

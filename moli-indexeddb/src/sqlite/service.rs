@@ -2,6 +2,7 @@
 //! state; a client reads only published metadata and never locks a SQL owner.
 
 mod blob;
+pub(super) use blob::ConnectionOwner;
 mod command;
 mod entry;
 mod maintenance;
@@ -9,6 +10,7 @@ mod owner;
 mod usage;
 pub use command::Command;
 use owner::{DatabaseOwner, Owner};
+pub(super) use usage::Charge;
 mod catalog;
 pub use catalog::{CatalogSnapshot, DatabaseSummary};
 mod connections;
@@ -125,6 +127,7 @@ struct Published {
     closed: AtomicBool,
     deleting: AtomicBool,
     deleted: AtomicBool,
+    replacement: Mutex<Option<[u8; 16]>>,
     failure: Mutex<Option<IndexedDbError>>,
     next_transaction: AtomicU64,
     schema_ids: Arc<SchemaIds>,
@@ -164,8 +167,7 @@ struct Entry {
     identity: Arc<DatabaseIdentity>,
     location: Location,
     state: Arc<Published>,
-    database: Option<Database>,
-    blobs: Arc<super::blobs::BlobSnapshots>,
+    database: Option<Arc<ConnectionOwner>>,
     path_prepared: bool,
     initialized: bool,
     failure: Option<IndexedDbError>,
@@ -193,9 +195,15 @@ impl Entry {
     }
 
     fn publish(&self) -> Arc<DatabaseMetadata> {
-        let committed = self.database.as_ref().expect("connected owner").committed();
+        let committed = self
+            .database
+            .as_ref()
+            .expect("connected owner")
+            .lock()
+            .committed()
+            .clone();
         if let Some(published) = self.state.metadata.read().as_ref()
-            && Arc::ptr_eq(published, committed)
+            && Arc::ptr_eq(published, &committed)
         {
             return published.clone();
         }
@@ -208,7 +216,7 @@ impl Entry {
 
     fn is_idle(&self) -> bool {
         self.location.disk_path().is_some()
-            && self.database.is_some()
+            && self.database.as_ref().is_some_and(|db| !db.has_blobs())
             && self.transactions.is_empty()
             && self.state.connections.lock().is_empty()
             && !self.state.deleting.load(Ordering::Acquire)
@@ -246,32 +254,8 @@ impl Entry {
         result
     }
 
-    fn close(&mut self, id: DatabaseId, config: ServiceConfig) -> Result<(), IndexedDbError> {
-        // An idle physical connection may already be closed. Reopen only when
-        // live Blob objects still need an immutable copy before retirement.
-        if self.blobs.has_live() {
-            if self.database.is_none()
-                && let Some(path) = self.location.disk_path()
-            {
-                let reopened = moli_sqlite::open_disk(path, OpenMode::Existing, config.connection)
-                    .map_err(|error| IndexedDbError::Io(error.to_string()))
-                    .and_then(|connection| {
-                        Database::open_shared(
-                            connection,
-                            self.identity.clone(),
-                            self.state.schema_ids.clone(),
-                        )
-                    });
-                match reopened {
-                    Ok(database) => self.database = Some(database),
-                    Err(error) => self.blobs.fail(&error),
-                }
-            }
-            if let Some(database) = &self.database {
-                self.blobs.preserve_all(database);
-            }
-        }
-        let result = self.database.take().map_or(Ok(()), Database::close);
+    fn close(&mut self, id: DatabaseId) -> Result<(), IndexedDbError> {
+        let result = self.database.take().map_or(Ok(()), |db| db.close());
         if let Err(error) = &result {
             *self.state.failure.lock() = Some(error.clone());
         }
@@ -463,10 +447,14 @@ impl ServiceClient {
         let id = DatabaseId(registry.next_id);
         let request_owner =
             connections::request_owner_key(&key.0).map_err(DispatchError::Storage)?;
-        let (previous, schema_ids) = registry.entries.get(&key).map_or_else(
-            || (None, Arc::default()),
-            |client| (client.committed(), client.state.schema_ids.clone()),
-        );
+        let (previous, schema_ids) = registry
+            .entries
+            .get(&key)
+            .filter(|client| !client.state.deleted.load(Ordering::Acquire))
+            .map_or_else(
+                || (None, Arc::default()),
+                |client| (client.committed(), client.state.schema_ids.clone()),
+            );
         let state = Arc::new(Published {
             discovered: registry.discovered_version(&key, generation),
             metadata: RwLock::new(previous),
@@ -486,11 +474,7 @@ impl ServiceClient {
                 location: location.clone(),
                 state: state.clone(),
                 database: None,
-                candidate: maintenance::Candidate::new(&registry.candidates, id, owner.clone()),
-                blobs: super::blobs::BlobSnapshots::new(Arc::new(blob::DatabaseBlobReader {
-                    owner,
-                    runtime: self.runtime.clone(),
-                })),
+                candidate: maintenance::Candidate::new(&registry.candidates, id, owner),
                 path_prepared: false,
                 initialized: false,
                 idle_since: None,
@@ -546,6 +530,13 @@ impl Service {
     /// Native host boundary, off V8 and off this runtime. Seal every database
     /// FIFO, drain accepted work and final rollback/close, then join the runtime.
     pub fn shutdown(&mut self) -> Result<(), IndexedDbError> {
+        self.shutdown_partition(None)
+    }
+
+    pub(crate) fn shutdown_partition(
+        &mut self,
+        temporary: Option<Arc<tempfile::TempDir>>,
+    ) -> Result<(), IndexedDbError> {
         if self.client.runtime.is_current() {
             return Err(IndexedDbError::InvalidState(
                 "cannot shut down SQLite from its own runtime".into(),
@@ -570,8 +561,19 @@ impl Service {
                 .collect::<Vec<_>>()
         };
         let receipts = owners.iter().map(|owner| owner.stop()).collect::<Vec<_>>();
+        let temporary_catalog = temporary.zip(self.ready_catalog().ok().flatten());
+        let worker = runtime.clone();
         let drained = runtime
-            .wait(wait_for_retirement(receipts))
+            .wait(async move {
+                let drained = wait_for_retirement(receipts).await;
+                if let Some((directory, catalog)) = temporary_catalog {
+                    worker
+                        .blocking(move || catalog.finish_temporary(directory))
+                        .await
+                        .map_err(|error| IndexedDbError::Io(error.to_string()))??;
+                }
+                drained
+            })
             .map_err(|error| IndexedDbError::Io(error.to_string()))
             .and_then(|result| result);
         let stopped = self.runtime.take().map_or(Ok(()), |mut runtime| {
@@ -734,18 +736,23 @@ impl DatabaseClient {
         }
         let id = self.id;
         let generation = self.identity.generation;
+        let complete = move |result: Result<_, IndexedDbError>| {
+            let (result, active_transaction) = result.unwrap_or_else(|error| (Err(error), None));
+            completion(Completion {
+                database: id,
+                generation,
+                active_transaction,
+                result,
+            });
+        };
+        if preflight.is_ok()
+            && let Command::Commit { transaction, quota } = command
+        {
+            return self.owner.submit_commit(transaction, quota, complete);
+        }
         let submitted = self.owner.submit(
             move |owner| Ok(owner.run(command, connection, preflight)),
-            move |result| {
-                let (result, active_transaction) =
-                    result.unwrap_or_else(|error| (Err(error), None));
-                completion(Completion {
-                    database: id,
-                    generation,
-                    active_transaction,
-                    result,
-                });
-            },
+            complete,
         );
         if submitted.is_err() && deleting {
             self.state.deleting.store(false, Ordering::Release);
@@ -767,7 +774,7 @@ impl DatabaseClient {
                     .entry
                     .as_ref()
                     .and_then(|entry| entry.database.as_ref())
-                    .and_then(Database::active_transaction);
+                    .and_then(|owner| owner.lock().active_transaction());
                 Ok((result, active))
             },
             move |result| {

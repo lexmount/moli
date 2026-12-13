@@ -22,6 +22,14 @@ impl IndexedDbManager {
         self.service.shutdown()
     }
 
+    /// Transfer the private directory to any outstanding Blob readers.
+    pub fn shutdown_temporary_sqlite(
+        &mut self,
+        directory: std::sync::Arc<tempfile::TempDir>,
+    ) -> Result<(), IndexedDbError> {
+        self.service.shutdown_partition(Some(directory))
+    }
+
     pub fn origin_usage_bytes(&self, origin: &str) -> Result<u64, IndexedDbError> {
         self.service.owner_usage_bytes(origin.as_bytes())
     }

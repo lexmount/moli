@@ -82,7 +82,9 @@ impl Registry {
         self.retain_clients(|client| {
             !client.state.closed.load(Ordering::Acquire)
                 || client.state.failure.lock().is_some()
-                || (client.catalog.is_some() && !client.state.deleted.load(Ordering::Acquire))
+                || (client.catalog.is_some()
+                    && (!client.state.deleted.load(Ordering::Acquire)
+                        || client.state.replacement.lock().is_some()))
         });
     }
 
@@ -336,7 +338,7 @@ impl ServiceClient {
                                 },
                             );
                             if name.is_some() {
-                                opened = Some(probe.connection);
+                                opened = probe.connection;
                             }
                         } else if let Some(usage) = registry.lock().usage.get(&owner) {
                             usage
@@ -498,18 +500,31 @@ impl ServiceClient {
             if let Some(error) = client.state.failure.lock().clone() {
                 return Err(DispatchError::Storage(error));
             }
-            if client.state.deleting.load(Ordering::Acquire) {
+            let deleted = client.state.deleted.load(Ordering::Acquire);
+            if client.state.deleting.load(Ordering::Acquire) && !deleted {
                 return Err(DispatchError::Closed);
             }
             if !client.is_closed() {
                 client.submit_metadata(completion)?;
                 return Ok(Some(client.clone()));
             }
-            Some(client.identity.generation)
+            if deleted && !create {
+                return Ok(None);
+            }
+            Some(
+                client
+                    .state
+                    .replacement
+                    .lock()
+                    .unwrap_or(client.identity.generation),
+            )
+        } else if let Some(header) = registry.header(&key.0, &key.1) {
+            if header.version == 0 && !create {
+                return Ok(None);
+            }
+            Some(header.generation)
         } else {
-            registry
-                .header(&key.0, &key.1)
-                .map(|header| header.generation)
+            None
         };
         let (generation, mode) = match generation {
             Some(id) => (id, OpenMode::Existing),
@@ -556,12 +571,17 @@ impl ServiceClient {
         registry.check_access(owner_key)?;
         let mut databases = Vec::new();
         if self.catalog.is_some() {
-            databases.extend(registry.complete_index(owner_key)?.cold.iter().map(
-                |(name, header)| DatabaseSummary {
-                    name: name.clone(),
-                    version: header.version,
-                },
-            ));
+            databases.extend(
+                registry
+                    .complete_index(owner_key)?
+                    .cold
+                    .iter()
+                    .filter(|(_, header)| header.version != 0)
+                    .map(|(name, header)| DatabaseSummary {
+                        name: name.clone(),
+                        version: header.version,
+                    }),
+            );
         }
         for client in registry.owner_clients(owner_key) {
             if let Some(version) = client.catalog_version()? {
@@ -594,7 +614,10 @@ impl ServiceClient {
         registry.check_access(owner_key)?;
         let client = registry.entries.get(&(owner_key.to_vec(), name.clone()));
         let Some(client) = client else {
-            return Ok(registry.header(owner_key, name).map(|h| h.version));
+            return Ok(registry
+                .header(owner_key, name)
+                .map(|h| h.version)
+                .filter(|v| *v != 0));
         };
         client.catalog_version()
     }
@@ -616,7 +639,7 @@ impl DatabaseClient {
         }
         match self.committed() {
             Some(data) => Ok((data.version != 0).then_some(data.version)),
-            None => Ok(self.state.discovered),
+            None => Ok(self.state.discovered.filter(|v| *v != 0)),
         }
     }
 }
@@ -636,7 +659,7 @@ pub(super) struct Header {
 pub(super) struct Probe {
     pub(super) identity: DatabaseIdentity,
     version: u64,
-    connection: Connection,
+    connection: Option<Connection>,
 }
 
 impl DiskCatalog {
@@ -669,6 +692,16 @@ pub(super) fn inspect_header(
             return Err(corruption("IndexedDB database is not a regular file"));
         }
         _ => {}
+    }
+    // A surviving Blob can hold the exclusive connection after a web owner
+    // closes. Version zero is reusable while that file is still pinned.
+    if let Some(probe) = ConnectionOwner::inspect(path, |db| Probe {
+        identity: db.identity().clone(),
+        version: db.committed().version,
+        connection: None,
+    }) {
+        catalog.verify(&probe.identity, path)?;
+        return Ok(Some(probe));
     }
     let probe = || {
         let connection = moli_sqlite::open_disk(path, OpenMode::Existing, options).map_err(
@@ -746,7 +779,7 @@ pub(super) fn inspect_header(
         drop(statement);
         Ok(Some(Probe {
             identity,
-            connection,
+            connection: Some(connection),
             version: version as u64,
         }))
     };

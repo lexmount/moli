@@ -1,4 +1,7 @@
-use std::{fmt, io, sync::Arc};
+use std::{
+    fmt, io,
+    sync::{Arc, Weak},
+};
 
 use parking_lot::Mutex;
 
@@ -31,6 +34,20 @@ pub struct DiskPoolDiagnostics {
 }
 
 impl DiskPool {
+    /// Share a temporary pool among overlapping storage operations. Holding
+    /// an extent keeps the file alive. Once the last handle and extent go
+    /// away, the next operation starts with a new, empty file.
+    pub fn shared_temporary() -> io::Result<Self> {
+        static SHARED: Mutex<Weak<DiskPoolInner>> = Mutex::new(Weak::new());
+        let mut current = SHARED.lock();
+        if let Some(inner) = current.upgrade() {
+            return Ok(Self { inner });
+        }
+        let pool = Self::new(None)?;
+        *current = Arc::downgrade(&pool.inner);
+        Ok(pool)
+    }
+
     /// Creates a pool backed by one delete-on-close temporary file.
     ///
     /// `max_capacity` limits the high-water file footprint. Released extents

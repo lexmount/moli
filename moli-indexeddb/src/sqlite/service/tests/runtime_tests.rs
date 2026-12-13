@@ -16,11 +16,13 @@ fn database_fifo_drains_without_consuming_its_completions() {
                     let config = owner.config;
                     let entry = owner.entry()?;
                     entry.connect(config)?;
-                    let result: i64 = entry.database.as_ref().unwrap().connection.query_row(
-                        "SELECT ?1",
-                        [value],
-                        |row| row.get(0),
-                    )?;
+                    let result: i64 = entry
+                        .database
+                        .as_ref()
+                        .unwrap()
+                        .lock()
+                        .connection
+                        .query_row("SELECT ?1", [value], |row| row.get(0))?;
                     Ok(result)
                 },
                 move |result| {

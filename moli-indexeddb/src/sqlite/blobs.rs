@@ -1,205 +1,144 @@
-use std::{
-    collections::BTreeMap,
-    fmt, io,
-    ops::Range,
-    sync::{Arc, Weak},
-};
+use std::ops::Range;
 
-use moli_file_api::{
-    BlobData, BlobReadCompletion, BlobSource,
-    body_data::{BodyDataWriter, shared_body_disk_pool},
-};
-use parking_lot::Mutex;
+use moli_file_api::BlobData;
 
 use super::*;
 
-/// The service routes reads onto the database's existing SQLite worker.
-pub(super) trait BlobReader: Send + Sync {
-    fn read(&self, id: i64, size: usize, range: Range<usize>, complete: BlobReadCompletion);
+/// A request may roll back independently of its transaction, including reuse
+/// of the same object IDs. Publish its changes only after RELEASE succeeds.
+#[derive(Default)]
+pub(super) struct StagedBlobs {
+    pending: BTreeMap<i64, BlobData>,
+    request: Vec<(i64, Option<BlobData>)>,
 }
 
-pub(super) struct BlobSnapshots {
-    reader: Arc<dyn BlobReader>,
-    live: Mutex<BTreeMap<i64, Weak<StoredBlob>>>,
-}
-
-impl BlobSnapshots {
-    pub(super) fn new(reader: Arc<dyn BlobReader>) -> Arc<Self> {
-        Arc::new(Self {
-            reader,
-            live: Mutex::new(BTreeMap::new()),
-        })
+impl StagedBlobs {
+    pub(super) fn stage(&mut self, id: i64, data: BlobData) {
+        self.request.push((id, Some(data)));
     }
 
-    pub(super) fn snapshot(self: &Arc<Self>, id: i64, size: usize) -> BlobData {
-        let mut live = self.live.lock();
-        let blob = live.get(&id).and_then(Weak::upgrade).unwrap_or_else(|| {
-            let blob = Arc::new(StoredBlob {
-                id,
-                size,
-                reader: self.reader.clone(),
-                snapshots: Arc::downgrade(self),
-                saved: Arc::new(Mutex::new(None)),
-            });
-            live.insert(id, Arc::downgrade(&blob));
-            blob
-        });
-        BlobData::from_source(blob, size)
+    pub(super) fn remove(&mut self, id: i64) {
+        if self.pending.contains_key(&id) {
+            self.request.push((id, None));
+        }
     }
 
-    pub(super) fn has_live(&self) -> bool {
-        !self.live.lock().is_empty()
-    }
-
-    pub(super) fn preserve_all(&self, database: &Database) {
-        let blobs: Vec<_> = self
-            .live
-            .lock()
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect();
-        for blob in blobs {
-            // Retirement must close even when the persistent source is no
-            // longer readable. Keep that error for later byte consumers.
-            if let Err(error) = blob.preserve(database) {
-                blob.saved
-                    .lock()
-                    .get_or_insert_with(|| Err(error.to_string()));
+    pub(super) fn accept_request(&mut self) {
+        for (id, data) in self.request.drain(..) {
+            if let Some(data) = data {
+                self.pending.insert(id, data);
+            } else {
+                self.pending.remove(&id);
             }
         }
     }
 
-    pub(super) fn preserve(&self, database: &Database, ids: &[i64]) -> Result<(), IndexedDbError> {
-        let blobs: Vec<_> = {
-            let live = self.live.lock();
-            ids.iter()
-                .filter_map(|id| live.get(id).and_then(Weak::upgrade))
-                .collect()
-        };
-        for blob in blobs {
-            blob.preserve(database)?;
-        }
-        Ok(())
+    pub(super) fn discard_request(&mut self) {
+        self.request.clear();
     }
 
-    pub(super) fn fail(&self, error: &IndexedDbError) {
-        let blobs: Vec<_> = self
-            .live
-            .lock()
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect();
-        for blob in blobs {
-            blob.saved
-                .lock()
-                .get_or_insert_with(|| Err(error.to_string()));
-        }
+    pub(super) fn get(&self, id: i64) -> Option<&BlobData> {
+        self.pending.get(&id)
     }
-}
 
-type SavedBytes = Arc<Mutex<Option<Result<BlobData, String>>>>;
-
-struct StoredBlob {
-    id: i64,
-    size: usize,
-    reader: Arc<dyn BlobReader>,
-    snapshots: Weak<BlobSnapshots>,
-    saved: SavedBytes,
-}
-
-impl StoredBlob {
-    fn preserve(&self, database: &Database) -> Result<(), IndexedDbError> {
-        if let Some(saved) = self.saved.lock().as_ref() {
-            return saved
-                .as_ref()
-                .map(|_| ())
-                .map_err(|error| IndexedDbError::Io(error.clone()));
-        }
-        // The generation may disappear immediately after this operation.
-        // Publish only a fully validated, independently owned snapshot.
-        let bytes = if self.size <= CHUNK_BYTES {
-            BlobData::from(database.read_chunks(
-                "blob_chunks",
-                "object_id",
-                self.id,
-                self.size as u64,
-            )?)
-        } else {
-            let pool = shared_body_disk_pool().ok_or_else(|| {
-                IndexedDbError::Io("IndexedDB Blob snapshot storage unavailable".into())
-            })?;
-            // Zero buffering makes even the last short row a fallible write.
-            let mut writer = BodyDataWriter::new(0, Some(pool));
-            database.visit_chunks("blob_chunks", "object_id", self.id, self.size, |chunk| {
-                writer
-                    .try_append(chunk)
-                    .map_err(|error| IndexedDbError::Io(error.to_string()))
-            })?;
-            writer.finish().blob()
-        };
-        *self.saved.lock() = Some(Ok(bytes));
-        Ok(())
+    pub(super) fn entries(&self) -> &BTreeMap<i64, BlobData> {
+        &self.pending
     }
-}
 
-impl fmt::Debug for StoredBlob {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StoredBlob")
-            .field("id", &self.id)
-            .field("size", &self.size)
-            .finish()
-    }
-}
-
-fn read_saved(saved: Result<BlobData, String>, range: Range<usize>, complete: BlobReadCompletion) {
-    match saved {
-        Ok(blob) => blob.read(range, complete),
-        Err(error) => complete(Err(io::Error::other(error))),
-    }
-}
-
-impl BlobSource for StoredBlob {
-    fn read(&self, range: Range<usize>, complete: BlobReadCompletion) {
-        let snapshot = self.saved.lock().clone();
-        if let Some(snapshot) = snapshot {
-            return read_saved(snapshot, range, complete);
-        }
-        let saved = self.saved.clone();
-        let retry = range.clone();
-        self.reader.read(
-            self.id,
-            self.size,
-            range,
-            Box::new(move |result| {
-                // A failed read can race preservation and owner retirement.
-                // Release the snapshot lock before a possibly inline callback.
-                if result.is_err() {
-                    let snapshot = saved.lock().clone();
-                    if let Some(snapshot) = snapshot {
-                        return read_saved(snapshot, retry, complete);
-                    }
-                }
-                complete(result);
-            }),
-        );
-    }
-}
-
-impl Drop for StoredBlob {
-    fn drop(&mut self) {
-        if let Some(snapshots) = self.snapshots.upgrade() {
-            let mut live = snapshots.live.lock();
-            if live
-                .get(&self.id)
-                .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
-            {
-                live.remove(&self.id);
-            }
-        }
+    pub(super) fn take_deferred(&mut self) -> std::collections::VecDeque<(i64, BlobData)> {
+        self.pending
+            .extract_if(.., |_, data| data.as_bytes().is_none() && !data.is_empty())
+            .collect()
     }
 }
 
 impl Database {
+    pub(super) fn sync_blob_refs(&mut self) -> Result<(), IndexedDbError> {
+        // Releasing the last lease can free pages outside a web transaction.
+        if let Some(owner) = self.owner.upgrade()
+            && owner.sync_refs(&self.connection)?
+            && self.committed.version != 0
+        {
+            self.committed_bytes = used_page_bytes(&self.connection)?;
+            if let Some(charge) = &self.charge {
+                charge.set(self.committed_bytes);
+            }
+        }
+        Ok(())
+    }
+
+    /// The catalog calls this only on a fresh physical connection. A crash
+    /// leaves no runtime references, and the deletion trigger owns payloads.
+    pub(super) fn sweep_objects(&mut self) -> Result<(), IndexedDbError> {
+        let removed = self.connection.execute(
+            "DELETE FROM external_objects WHERE NOT EXISTS
+                (SELECT 1 FROM record_objects r WHERE r.object_id=external_objects.object_id)",
+            [],
+        )?;
+        if removed != 0 && self.committed.version != 0 {
+            self.committed_bytes = used_page_bytes(&self.connection)?;
+        }
+        Ok(())
+    }
+
+    /// Preserve every allocator high-water mark for leased object rows.
+    /// Only the logical database generation is replaced.
+    pub(super) fn reset(&mut self) -> Result<[u8; 16], IndexedDbError> {
+        self.rollback_for_close()?;
+        let mut generation = [0; 16];
+        moli_crypto::fill_secure_random(&mut generation)
+            .map_err(|error| IndexedDbError::Io(error.to_string()))?;
+        let identity = Arc::new(DatabaseIdentity {
+            generation,
+            ..self.identity.as_ref().clone()
+        });
+        let tx = self.connection.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM record_objects;
+             DELETE FROM record_chunks;
+             DELETE FROM index_entries;
+             DELETE FROM records;
+             DELETE FROM indexes;
+             DELETE FROM object_stores;",
+        )?;
+        tx.execute(
+            "UPDATE database_metadata SET generation=?1, version=0, state='creating'
+             WHERE singleton=1",
+            [generation.as_slice()],
+        )?;
+        let metadata = schema::read_metadata(&tx)?;
+        tx.commit()?;
+        self.identity = identity;
+        self.committed = metadata;
+        self.committed_bytes = 0;
+        let _ = self.trim_unused_pages();
+        Ok(generation)
+    }
+
+    pub(super) fn trim_unused_pages(&self) -> Result<(), IndexedDbError> {
+        let free: i64 = self
+            .connection
+            .query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+        let pages: i64 = self
+            .connection
+            .query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        if free >= 256 && free * 4 >= pages * 3 {
+            // A single large vacuum can spill pages to the WAL just before
+            // truncating them. Bound each step to a small working set.
+            let mut statement = self.connection.prepare("PRAGMA incremental_vacuum(128)")?;
+            loop {
+                let mut rows = statement.query([])?;
+                if rows.next()?.is_none() {
+                    break;
+                }
+                while rows.next()?.is_some() {}
+            }
+            self.connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        }
+        Ok(())
+    }
+
     /// Validate chunk metadata and fetch only chunks intersecting the read.
     /// No row identifier or connection is borrowed by a returned Blob.
     pub(super) fn read_blob_range(

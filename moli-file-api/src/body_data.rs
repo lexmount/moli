@@ -58,6 +58,20 @@ impl From<Bytes> for BodyData {
 }
 
 impl BodyData {
+    /// Store a resident range in one immutable extent without allocating a
+    /// second copy or leaving a small tail resident for each attachment.
+    pub(crate) fn offload(bytes: &[u8]) -> io::Result<Self> {
+        let pool = DiskPool::shared_temporary()?;
+        let extent = pool
+            .store(bytes)?
+            .ok_or_else(|| io::Error::other("Blob disk pool is full"))?;
+        Ok(Self(Arc::new(BodyStorage::Disk {
+            chunks: vec![extent],
+            tail: Box::default(),
+            len: bytes.len(),
+        })))
+    }
+
     /// Keep a read-only cache entry valid even after it has been evicted.
     pub fn from_file(file: File) -> io::Result<Self> {
         let len = file
@@ -187,19 +201,23 @@ pub fn spawn_body_read_task(work: impl Future<Output = ()> + Send + 'static) {
 }
 
 fn body_read_runtime() -> tokio::runtime::Handle {
+    tokio::runtime::Handle::try_current().unwrap_or_else(|_| shared_runtime().handle().clone())
+}
+
+/// A Blob can outlive the caller's runtime, including its shutdown tasks.
+pub fn run_on_shared_body_worker(work: impl FnOnce() + Send + 'static) {
+    drop(shared_runtime().spawn_blocking(work));
+}
+
+fn shared_runtime() -> &'static tokio::runtime::Runtime {
     static EXECUTOR: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
-        EXECUTOR
-            .get_or_init(|| {
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .max_blocking_threads(3)
-                    .thread_name("moli-body-read")
-                    .build()
-                    .expect("create shared body reader")
-            })
-            .handle()
-            .clone()
+    EXECUTOR.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(3)
+            .thread_name("moli-body-read")
+            .build()
+            .expect("create shared body reader")
     })
 }
 

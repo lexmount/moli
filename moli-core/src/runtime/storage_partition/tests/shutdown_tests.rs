@@ -1,8 +1,11 @@
 use super::*;
 use moli_browser_profile::BrowserProfile;
+use moli_file_api::BlobData;
 use moli_indexeddb::{
-    ObjectStoreOptions, TransactionHandle, TransactionMode,
+    DatabaseHandle, IndexedDbExternalObject, IndexedDbName, IndexedDbValue, ObjectStoreOptions,
+    TransactionHandle, TransactionMode, TransactionRequestLease,
     sqlite::service::{Command, CommandResult, DatabaseClient, ServiceClient},
+    sqlite::{Query, StoreId},
 };
 use std::{
     collections::BTreeSet,
@@ -345,55 +348,83 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_opfs_read() {
     assert!(BrowserProfile::open(&root.path).is_ok());
 }
 
-#[test]
-fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
-    use moli_file_api::{BlobData, BlobReadCompletion, BlobSource};
-    use moli_indexeddb::{
-        DatabaseHandle, IndexedDbExternalObject, IndexedDbName, IndexedDbValue,
-        TransactionRequestLease,
-        sqlite::{Query, StoreId},
+fn begin_blob(
+    client: &DatabaseClient,
+    mode: TransactionMode,
+) -> (StoreId, TransactionRequestLease<StoreId>) {
+    let store = client.committed().unwrap().stores[&IndexedDbName::from("blobs")].id;
+    let lease = client
+        .queue_transaction_start(DatabaseHandle::from_raw(7), &[store], mode, Arc::new(|| {}))
+        .unwrap();
+    execute(
+        client,
+        Command::Begin {
+            transaction: TX,
+            mode,
+            stores: BTreeSet::from([store]),
+            version: None,
+            admission: Some(lease.handle().clone()),
+        },
+    );
+    (store, lease)
+}
+
+fn write_blob(store: StoreId, key: i64, bytes: BlobData) -> Command {
+    Command::Write {
+        transaction: TX,
+        store,
+        key: Some(key.into()),
+        value: IndexedDbValue::new(
+            vec![1],
+            vec![IndexedDbExternalObject::Blob {
+                bytes,
+                mime_type: "application/octet-stream".into(),
+            }],
+        ),
+        indexes: Vec::new(),
+        add_only: false,
+    }
+}
+
+fn commit(client: &DatabaseClient) {
+    execute(
+        client,
+        Command::Commit {
+            transaction: TX,
+            quota: None,
+        },
+    );
+}
+
+fn read_blob(client: &DatabaseClient, store_id: StoreId) -> BlobData {
+    let CommandResult::Records(records) = execute(
+        client,
+        Command::Query {
+            transaction: TX,
+            store: store_id,
+            query: Query {
+                blob_references: true,
+                ..Default::default()
+            },
+        },
+    ) else {
+        panic!("expected a persisted Blob record");
     };
+    let [IndexedDbExternalObject::Blob { bytes, .. }] =
+        records[0].value.as_ref().unwrap().external_objects()
+    else {
+        panic!("expected a lazy SQL Blob");
+    };
+    assert!(bytes.as_bytes().is_none());
+    bytes.clone()
+}
+
+#[test]
+fn shutdown_drains_bucket_recovery_and_an_in_flight_blob_commit() {
+    use moli_file_api::{BlobReadCompletion, BlobSource};
     use moli_storage_service::{OpfsError, OpfsPath, StorageService, storage_bucket_quota_owner};
 
     const OWNER: &str = "https://shutdown.test";
-
-    fn start(
-        client: &DatabaseClient,
-        mode: TransactionMode,
-    ) -> (StoreId, TransactionRequestLease<StoreId>) {
-        let store = client.committed().unwrap().stores[&IndexedDbName::from("blobs")].id;
-        let lease = client
-            .queue_transaction_start(DatabaseHandle::from_raw(7), &[store], mode, Arc::new(|| {}))
-            .unwrap();
-        execute(
-            client,
-            Command::Begin {
-                transaction: TX,
-                mode,
-                stores: BTreeSet::from([store]),
-                version: None,
-                admission: Some(lease.handle().clone()),
-            },
-        );
-        (store, lease)
-    }
-
-    fn write(store: StoreId, key: i64, bytes: BlobData) -> Command {
-        Command::Write {
-            transaction: TX,
-            store,
-            key: Some(key.into()),
-            value: IndexedDbValue::new(
-                vec![1],
-                vec![IndexedDbExternalObject::Blob {
-                    bytes,
-                    mime_type: "application/octet-stream".into(),
-                }],
-            ),
-            indexes: Vec::new(),
-            add_only: false,
-        }
-    }
 
     #[derive(Debug)]
     struct HeldBlobRead {
@@ -413,15 +444,6 @@ fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
         }
     }
 
-    let commit = |client: &DatabaseClient| {
-        execute(
-            client,
-            Command::Commit {
-                transaction: TX,
-                quota: None,
-            },
-        );
-    };
     let root = TempProfileDir::new("cold-blob-shutdown");
     let (removed_owner, opfs_key, removed_file) = {
         let partition = partition(&root.path);
@@ -440,8 +462,8 @@ fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
         let client = database(&service, OWNER.as_bytes());
         upgrade(&client, 1, "blobs");
         commit(&client);
-        let (store_id, _lease) = start(&client, TransactionMode::ReadWrite);
-        execute(&client, write(store_id, 1, vec![7; 4096].into()));
+        let (store_id, _lease) = begin_blob(&client, TransactionMode::ReadWrite);
+        execute(&client, write_blob(store_id, 1, vec![7; 4096].into()));
         commit(&client);
         assert_eq!(
             store.lock().delete_bucket(OWNER, "remove").unwrap(),
@@ -462,26 +484,8 @@ fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
         .with_opfs(|opfs| opfs.read_file(&opfs_key, &removed_file))
         .unwrap();
     let client = database(&service, OWNER.as_bytes());
-    let (store_id, read_lease) = start(&client, TransactionMode::ReadOnly);
-    let CommandResult::Records(records) = execute(
-        &client,
-        Command::Query {
-            transaction: TX,
-            store: store_id,
-            query: Query {
-                blob_references: true,
-                ..Default::default()
-            },
-        },
-    ) else {
-        panic!("expected a persisted Blob record");
-    };
-    let [IndexedDbExternalObject::Blob { bytes, .. }] =
-        records[0].value.as_ref().unwrap().external_objects()
-    else {
-        panic!("expected a lazy SQL Blob");
-    };
-    assert!(bytes.as_bytes().is_none());
+    let (store_id, read_lease) = begin_blob(&client, TransactionMode::ReadOnly);
+    let bytes = read_blob(&client, store_id);
     commit(&client);
     drop(read_lease);
 
@@ -498,41 +502,25 @@ fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
         &moli_storage_service::StorageBucketLocator::default_bucket(OWNER),
     )
     .unwrap();
-    let (_, _write_lease) = start(&client, TransactionMode::ReadWrite);
+    let (_, _write_lease) = begin_blob(&client, TransactionMode::ReadWrite);
+    execute(&client, write_blob(store_id, 2, held));
+    assert!(matches!(waiting.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    // Commit now covers both cold quota sampling and the deferred Blob
+    // read. Allow neither to start until shutdown has sealed admission.
+    let held_quota = quota.reserve_commit();
     let (written, completed) = mpsc::channel();
     quota
-        .dispatch_indexed_db(client.clone(), write(store_id, 2, held), move |reply| {
-            let _ = written.send(reply);
-        })
-        .unwrap();
-    let complete_blob_read = receive(&waiting);
-
-    // Blob preparation and commit are independent admissions. Hold a second
-    // transaction at the quota gate so the cold bucket recovery only starts
-    // after shutdown has sealed new submissions.
-    let other = "https://commit.test";
-    let pending = database(&service, other.as_bytes());
-    upgrade(&pending, 1, "committed");
-    let other_quota = storage_bucket_quota_owner(
-        &store,
-        &moli_storage_service::StorageBucketLocator::default_bucket(other),
-    )
-    .unwrap();
-    let held_quota = other_quota.reserve_commit();
-    let (published, committed) = mpsc::channel();
-    other_quota
         .dispatch_indexed_db(
-            pending,
+            client.clone(),
             Command::Commit {
                 transaction: TX,
                 quota: None,
             },
             move |reply| {
-                published.send(reply).unwrap();
+                let _ = written.send(reply);
             },
         )
         .unwrap();
-
     let (done, finished) = mpsc::channel();
     let closing_service = service.clone();
     let closing_storage = storage.clone();
@@ -563,16 +551,17 @@ fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
         completed.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    complete_blob_read();
+    drop(held_quota);
+    let complete_blob_read = receive(&waiting);
+    assert!(!service.is_closed());
     assert!(matches!(
-        committed.try_recv(),
+        finished.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    drop(held_quota);
-    receive(&committed).unwrap().result.unwrap();
+    complete_blob_read();
     assert!(matches!(
         receive(&completed).unwrap().result.unwrap(),
-        CommandResult::Key(_)
+        CommandResult::Metadata(_)
     ));
     receive(&finished).unwrap();
     owner.join().unwrap();
@@ -594,7 +583,13 @@ fn temporary_partition_stores_sql_on_disk_and_retires_retained_clients_before_cl
             quota: None,
         },
     );
-    let mut directories = vec![root.join("idb-lite")];
+    let idb = partition
+        .temporary_indexed_db
+        .as_ref()
+        .unwrap()
+        .path()
+        .to_owned();
+    let mut directories = vec![idb.join("idb-lite")];
     let mut databases = Vec::new();
     while let Some(directory) = directories.pop() {
         for entry in fs::read_dir(directory).unwrap() {
@@ -618,6 +613,7 @@ fn temporary_partition_stores_sql_on_disk_and_retires_retained_clients_before_cl
     drop(partition);
     assert!(service.is_closed());
     assert!(client.is_retired());
+    assert!(!idb.exists());
     assert!(
         !root.exists(),
         "retained SQL clients must not pin temporary files"
@@ -631,6 +627,48 @@ fn temporary_partition_stores_sql_on_disk_and_retires_retained_clients_before_cl
             .version,
         0
     );
+}
+
+#[test]
+fn temporary_partition_cleanup_keeps_active_and_retired_blob_leases_readable() {
+    let partition = StoragePartitionState::open(None).unwrap();
+    let root = partition.temporary_directory.path().to_owned();
+    let service = partition.indexed_db_manager.lock().sqlite_service();
+    let idb = partition
+        .temporary_indexed_db
+        .as_ref()
+        .unwrap()
+        .path()
+        .to_owned();
+    let mut blobs = Vec::new();
+    for owner in [b"active".as_slice(), b"retired"] {
+        let client = database(&service, owner);
+        upgrade(&client, 1, "blobs");
+        commit(&client);
+        let (store, _write) = begin_blob(&client, TransactionMode::ReadWrite);
+        execute(&client, write_blob(store, 1, owner.to_vec().into()));
+        commit(&client);
+        let (_, _read) = begin_blob(&client, TransactionMode::ReadOnly);
+        blobs.push((owner, read_blob(&client, store)));
+        commit(&client);
+        if owner == b"retired" {
+            execute(&client, Command::DeleteDatabase);
+        }
+    }
+    drop(partition);
+    assert!(!root.exists());
+    assert!(idb.exists());
+    for (expected, blob) in blobs {
+        assert_eq!(blob.read_blocking().unwrap(), expected);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while idb.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "last Blob must release its temporary directory"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 #[test]

@@ -904,11 +904,15 @@ fn chunked_values_roundtrip_and_delivered_bytes_survive_abort_and_close() {
     else {
         panic!()
     };
-    assert_eq!(bytes.as_bytes().unwrap(), &vec![17; CHUNK_BYTES + 19]);
+    let External::File { bytes: input, .. } = &value.external_objects()[1] else {
+        unreachable!()
+    };
+    assert_eq!(bytes.identity_hash(), input.identity_hash());
     assert_eq!(name, "file.name");
     assert_eq!(last_modified.to_bits(), 0x7ff8_0000_0000_002a);
     database.abort(TX).unwrap();
     database.close().unwrap();
+    assert_eq!(bytes.as_bytes().unwrap(), &vec![17; CHUNK_BYTES + 19]);
     assert_eq!(delivered.wire_bytes(), &vec![13; CHUNK_BYTES * 2 + 7]);
 }
 

@@ -50,9 +50,8 @@ pub struct ObjectStoreInfo {
 /// A renderer-neutral structured-clone value stored in an IndexedDB record.
 ///
 /// Like Chromium's `IDBValue`, the V8 wire bytes and external Blob/File
-/// objects are kept as separate typed payloads. The storage backend owns both
-/// parts so record replacement, deletion, quota accounting, and persistence
-/// have one lifecycle boundary.
+/// objects are kept as separate typed payloads. A record accounts for its
+/// attachments, which can also be held by other records or live Blob handles.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IndexedDbValue {
     pub(crate) wire_bytes: Vec<u8>,
@@ -77,64 +76,6 @@ impl IndexedDbValue {
 
     pub fn into_parts(self) -> (Vec<u8>, Vec<IndexedDbExternalObject>) {
         (self.wire_bytes, self.external_objects)
-    }
-
-    pub fn has_deferred_blob_bytes(&self) -> bool {
-        self.external_objects.iter().any(|object| match object {
-            IndexedDbExternalObject::Blob { bytes, .. }
-            | IndexedDbExternalObject::File { bytes, .. } => bytes.as_bytes().is_none(),
-            _ => false,
-        })
-    }
-
-    /// Prepare immutable Blob attachments before enqueueing a SQL write. This
-    /// may read another database, so it must not run inside a SQLite job.
-    pub fn prepare_blob_bytes(
-        mut self,
-        complete: impl FnOnce(Self, Result<(), crate::IndexedDbError>) + Send + 'static,
-    ) {
-        let mut parts = Vec::new();
-        let mut selected = Vec::new();
-        for (index, object) in self.external_objects.iter().enumerate() {
-            if let IndexedDbExternalObject::Blob { bytes, .. }
-            | IndexedDbExternalObject::File { bytes, .. } = object
-                && bytes.as_bytes().is_none()
-            {
-                selected.push((index, bytes.len()));
-                parts.push(bytes.clone());
-            }
-        }
-        if parts.is_empty() {
-            complete(self, Ok(()));
-            return;
-        }
-        let data = match moli_file_api::BlobData::concat(parts) {
-            Ok(data) => data,
-            Err(error) => {
-                complete(self, Err(crate::IndexedDbError::Io(error.to_string())));
-                return;
-            }
-        };
-        data.read_all(Box::new(move |result| {
-            let bytes: moli_file_api::BlobData = match result {
-                Ok(bytes) => bytes.into(),
-                Err(error) => {
-                    complete(self, Err(crate::IndexedDbError::Io(error.to_string())));
-                    return;
-                }
-            };
-            let mut offset = 0;
-            for (index, length) in selected {
-                let data = bytes.slice(offset..offset + length);
-                match &mut self.external_objects[index] {
-                    IndexedDbExternalObject::Blob { bytes, .. }
-                    | IndexedDbExternalObject::File { bytes, .. } => *bytes = data,
-                    _ => unreachable!("selected a Blob attachment"),
-                }
-                offset += length;
-            }
-            complete(self, Ok(()));
-        }));
     }
 }
 
