@@ -23,7 +23,6 @@ use crate::{
         node_owner_document_relevant_context,
     },
     runtime::{RendererViewportEdit, RendererViewportEditAction, RendererViewportEditor},
-    util::node_wrapper_from_handle,
 };
 
 #[derive(Default)]
@@ -243,13 +242,9 @@ impl ViewportEditing {
                 else {
                     return false;
                 };
-                let Some(document) = node_wrapper_from_handle(scope, document_handle) else {
-                    return false;
-                };
-                crate::native_bridge::document::exec_command_select_all(
+                crate::native_bridge::document::select_all_in_document(
                     scope,
                     host_ptr,
-                    document,
                     document_handle,
                 )
             }

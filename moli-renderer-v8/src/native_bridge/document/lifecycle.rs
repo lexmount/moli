@@ -23,8 +23,9 @@ use super::{
     is_html_document, throw_dom_exception,
 };
 use crate::native_bridge::element::{
-    TextEditInputType, contenteditable_editing_host, document_copy_command_supported,
-    run_document_copy_command,
+    TextEditInputType, construct_simple_event_for_target, contenteditable_editing_host,
+    dispatch_public_event, document_copy_command_supported, run_document_copy_command,
+    select_text_control_contents, text_control_value_dom_string,
 };
 use crate::{
     context_bootstrap::{
@@ -33,9 +34,7 @@ use crate::{
     custom_elements,
     document_runtime::{DomHandle, EventTargetHandle},
     dom::native::{DocumentReadyState, DomStringValue, Node, ParagraphSeparator},
-    util::{
-        call_object_method, node_wrapper_from_handle, v8_string, v8_value_to_dom_string_u16, v8str,
-    },
+    util::{node_wrapper_from_handle, v8_string, v8_value_to_dom_string_u16, v8str},
     webidl,
 };
 
@@ -798,9 +797,7 @@ fn execute_document_editing_command<'s>(
 
     match command {
         EditingCommand::SelectAll => {
-            let selected =
-                exec_command_select_all(scope, runtime_ptr, args.this(), document_handle);
-            rv.set(v8::Boolean::new(scope, selected).into());
+            rv.set_bool(select_all_in_document(scope, runtime_ptr, document_handle));
         }
         EditingCommand::Copy => {
             let copied = run_document_copy_command(scope, runtime_ptr, document_handle, false);
@@ -1124,9 +1121,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             | EditingCommand::Underline
             | EditingCommand::Unlink,
         ) => rich_editing_host_for_selection(runtime, document_handle).is_some(),
-        Ok(EditingCommand::SelectAll) => {
-            exec_command_select_all_target(runtime, document_handle).is_some()
-        }
+        Ok(EditingCommand::SelectAll) => select_all_target(runtime, document_handle).is_some(),
         Ok(EditingCommand::Copy) => {
             run_document_copy_command(scope, runtime_ptr, document_handle, true)
         }
@@ -1269,50 +1264,32 @@ pub(in crate::native_bridge) fn node_document_query_command_value_callback<'s>(
     rv.set(v8str(scope, value).into());
 }
 
-pub(crate) fn exec_command_select_all<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+pub(crate) fn select_all_in_document(
+    scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    document: v8::Local<'s, v8::Object>,
-    document_handle: DomHandle,
+    document: DomHandle,
 ) -> bool {
-    use crate::native_bridge::element::{
-        construct_simple_event_for_target, dispatch_public_event, select_text_control_contents,
-        text_control_value_dom_string,
-    };
-    let Some(target_handle) =
-        exec_command_select_all_target(unsafe { &*runtime_ptr }, document_handle)
-    else {
-        return false;
-    };
-    let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
-        scope,
-        runtime_ptr,
-        target_handle,
-    ) else {
-        return false;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let window = context.global(scope);
     let runtime = unsafe { &*runtime_ptr };
-    let is_control = runtime.text_control_has_selection_editor(target_handle);
+    let Some(target) = select_all_target(runtime, document) else {
+        return false;
+    };
+    let is_control = runtime.text_control_has_selection_editor(target);
     let starts_selection = if is_control {
         runtime
-            .text_control_selection(target_handle)
+            .text_control_selection(target)
             .is_none_or(|range| range.start == range.end)
-            && !text_control_value_dom_string(runtime, target_handle).is_empty()
+            && !text_control_value_dom_string(runtime, target).is_empty()
     } else {
         runtime
-            .dom_host()
-            .child_handles(target_handle)
-            .next()
-            .is_some()
-            && crate::context_bootstrap::window_selection_is_collapsed(scope, window)
+            .document_editing_selection(document)
+            .is_none_or(|range| range.start == range.end)
+            && runtime.dom_host().child_handles(target).next().is_some()
     };
     if starts_selection {
         let Some(event) = construct_simple_event_for_target(
             scope,
             runtime_ptr,
-            target_handle,
+            target,
             "selectstart",
             true,
             true,
@@ -1321,75 +1298,81 @@ pub(crate) fn exec_command_select_all<'s>(
             return false;
         };
         // Canceling the default action still counts as handling the command.
-        if !dispatch_public_event(scope, runtime_ptr, target_handle, event).allows_default() {
+        if !dispatch_public_event(scope, runtime_ptr, target, event).allows_default() {
             return true;
         }
-        // Listeners can change focus, detach an editor, or replace its contents.
+        // Listeners can change focus, detach the editor or replace its contents.
         let runtime = unsafe { &*runtime_ptr };
-        if exec_command_select_all_target(runtime, document_handle) != Some(target_handle)
-            || runtime.text_control_has_selection_editor(target_handle) != is_control
+        if select_all_target(runtime, document) != Some(target)
+            || runtime.text_control_has_selection_editor(target) != is_control
         {
             return true;
         }
     }
-    if is_control {
-        // Clamp the endpoint against the current UTF-16 length after listeners run.
-        select_text_control_contents(scope, runtime_ptr, target_handle);
-        return true;
-    }
-    select_node_contents_in_current_window(scope, runtime_ptr, document, target_handle)
+    select_all_contents(scope, runtime_ptr, target)
 }
 
-/// Set the range in the target's realm. Only user-facing commands dispatch
-/// `selectstart` and revalidate the target before reaching this step.
-pub(crate) fn select_node_contents_in_current_window<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+pub(crate) fn select_all_contents(
+    scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    document: v8::Local<'s, v8::Object>,
-    target_handle: DomHandle,
+    handle: DomHandle,
 ) -> bool {
-    let Some(target) = node_wrapper_from_handle(scope, target_handle) else {
+    let Some(context) =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, handle)
+    else {
         return false;
     };
-    let window = scope.get_current_context().global(scope);
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let runtime = unsafe { &*runtime_ptr };
+    if runtime.text_control_has_selection_editor(handle) {
+        select_text_control_contents(scope, runtime_ptr, handle);
+        return true;
+    }
+    let count = runtime.dom_host().child_handles(handle).count() as u32;
+    let Some(owner) = runtime.dom_host().owner_document_handle(handle) else {
+        return false;
+    };
+    let Some(document) = node_wrapper_from_handle(scope, owner) else {
+        return false;
+    };
+    let Some(target) = node_wrapper_from_handle(scope, handle) else {
+        return false;
+    };
+    let window = context.global(scope);
     let Some(selection) = crate::context_bootstrap::selection_value_for_window(scope, window)
     else {
         return false;
     };
-    let count = unsafe { &*runtime_ptr }
-        .dom_host()
-        .child_handles(target_handle)
-        .count() as u32;
     crate::context_bootstrap::select_all_children(scope, selection, document, target, count)
 }
 
-fn exec_command_select_all_target(
-    runtime: &PageScriptHost,
-    document_handle: DomHandle,
-) -> Option<DomHandle> {
+fn select_all_target(runtime: &PageScriptHost, document_handle: DomHandle) -> Option<DomHandle> {
     if !runtime.document_is_fully_active(document_handle) {
         return None;
     }
-    let active_modal_dialog = runtime
-        .dom_host()
-        .active_modal_dialog_for_document(document_handle);
+    let dom = runtime.dom_host();
+    let active_modal_dialog = dom.active_modal_dialog_for_document(document_handle);
+    // Focus can be in a different frame from the command's document.
     if let Some(active) = runtime.active_element_handle()
-        && runtime.dom_host().owner_document_handle(active) == Some(document_handle)
-        && let Some(editing_host) = if runtime.text_control_has_selection_editor(active) {
+        && dom.owner_document_handle(active) == Some(document_handle)
+    {
+        let target = if runtime.text_control_has_selection_editor(active) {
             Some(active)
         } else {
             contenteditable_editing_host(runtime, active)
+        };
+        if let Some(target) = target
+            && active_modal_dialog
+                .is_none_or(|dialog| dom_descendant_or_self(runtime, dialog, target))
+        {
+            return Some(target);
         }
-        && active_modal_dialog
-            .is_none_or(|dialog| dom_descendant_or_self(runtime, dialog, editing_host))
-    {
-        return Some(editing_host);
     }
     if let Some(dialog) = active_modal_dialog {
         return Some(dialog);
     }
 
-    let dom = runtime.dom_host().dom();
+    let dom = dom.dom();
     let document = dom.node(document_handle)?.as_document()?;
     document
         .body_handle(dom, document_handle)

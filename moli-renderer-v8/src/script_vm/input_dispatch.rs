@@ -45,7 +45,9 @@ use crate::dom::{
     forms::InputType,
     native::{ContentEditableState, Node, SelectedFile},
 };
-use crate::native_bridge::document::{editing_host_for_input, perform_inline_style_shortcut};
+use crate::native_bridge::document::{
+    editing_host_for_input, perform_inline_style_shortcut, select_all_in_document,
+};
 use crate::native_bridge::element::{
     ClickEventSource, InputEventCoordinates, InputHit, InputHitTestMode, InputHitTestPolicy,
     InputSurfaceHit, NodePublicEventDispatchOutcome, TextEditInputType, TextInputSource,
@@ -3944,6 +3946,14 @@ impl ScriptVm {
             {
                 return Ok(input_dispatch_outcome(handled));
             }
+            if event_name == "keydown" && (ctrl || meta) && !alt && !shift && key_lower == "a" {
+                let (document, _) = unsafe { &*runtime_ptr }.focused_document_and_element();
+                return Ok(input_dispatch_outcome(select_all_in_document(
+                    scope,
+                    runtime_ptr,
+                    document,
+                )));
+            }
             let handle = if event_name == "keydown" && should_insert_text && !text.is_empty() {
                 // Like Blink's KeyboardEventManager, resolve focus again after
                 // keydown listeners before targeting the character event.
@@ -4183,23 +4193,6 @@ impl ScriptVm {
                         TextEditInputType::DeleteContentForward
                     },
                 )));
-            }
-
-            if (ctrl || meta)
-                && !alt
-                && !shift
-                && key_lower == "a"
-                && let Some(document_handle) = runtime.dom_host().owner_document_handle(handle)
-                && let Some(document) = node_wrapper_from_handle(scope, document_handle)
-            {
-                return Ok(input_dispatch_outcome(
-                    crate::native_bridge::document::exec_command_select_all(
-                        scope,
-                        runtime_ptr,
-                        document,
-                        document_handle,
-                    ),
-                ));
             }
 
             if matches!(key_lower.as_str(), "backspace" | "delete")
