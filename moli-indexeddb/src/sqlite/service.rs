@@ -157,7 +157,6 @@ struct Entry {
     transactions: BTreeMap<TransactionHandle, StartedTransaction>,
     admissions: Arc<crate::TransactionRequestQueues<StoreId>>,
     catalog: Option<Arc<catalog::DiskCatalog>>,
-    prepared: bool,
     idle_since: Option<Instant>,
     candidate: maintenance::Candidate,
     request_owner: String,
@@ -478,13 +477,6 @@ impl ServiceClient {
                 transactions: BTreeMap::new(),
                 admissions: self.admissions.clone(),
                 catalog: catalog.clone(),
-                prepared: !matches!(
-                    location,
-                    Location::Disk {
-                        mode: OpenMode::Create,
-                        ..
-                    }
-                ),
             },
         );
         let client = DatabaseClient {

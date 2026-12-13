@@ -19,7 +19,7 @@ pub(super) fn read_metadata(
     if version < 0 || usage < 0 || !matches!((state, version), ("creating", 0) | ("live", 1..)) {
         return Err(corruption("invalid IndexedDB database metadata"));
     }
-    let name = names::read_name(row, 0, SCHEMA_VERSION)?;
+    let name = names::read_name(row, 0)?;
     drop(rows);
     drop(statement);
     let mut stores = BTreeMap::new();
@@ -44,7 +44,7 @@ pub(super) fn read_metadata(
         validate_object_store_options(options.key_path.as_ref(), options.auto_increment)
             .map_err(|_| corruption("invalid object store options"))?;
         stores.insert(
-            names::read_name(row, 1, SCHEMA_VERSION)?,
+            names::read_name(row, 1)?,
             StoreMetadata {
                 id: StoreId::from_raw(id),
                 options,
@@ -61,7 +61,7 @@ pub(super) fn read_metadata(
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
         let store = stores
-            .get_mut(&names::read_name(row, 1, SCHEMA_VERSION)?)
+            .get_mut(&names::read_name(row, 1)?)
             .ok_or_else(|| corruption("index refers to an unknown object store"))?;
         if id <= 0 {
             return Err(corruption("invalid index ID"));
@@ -78,7 +78,7 @@ pub(super) fn read_metadata(
         validate_index_options(&options.key_path, options.multi_entry)
             .map_err(|_| corruption("invalid index options"))?;
         store.indexes.insert(
-            names::read_name(row, 2, SCHEMA_VERSION)?,
+            names::read_name(row, 2)?,
             IndexMetadata {
                 id: IndexId::from_raw(id),
                 options,

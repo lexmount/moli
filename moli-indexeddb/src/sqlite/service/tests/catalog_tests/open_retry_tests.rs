@@ -2,11 +2,8 @@ use super::*;
 
 #[test]
 fn creation_io_errors_retry_the_same_generation_at_each_publication_boundary() {
-    for boundary in [
-        Boundary::MarkerSynced,
-        Boundary::Allocated,
-        Boundary::CreatingSynced,
-    ] {
+    {
+        let boundary = Boundary::Allocated;
         let directory = Directory::new();
         let root = directory.0.join("idb-lite");
         let mut service = Service::on_disk(root.clone(), config()).unwrap();

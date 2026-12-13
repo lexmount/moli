@@ -75,6 +75,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_factory_databases_callback<'
     if !service.catalog_recovered() {
         let task = v8::Object::new(scope);
         let storage_key = storage_scope.storage_key().to_owned();
+        let ready = std::sync::Arc::new(std::sync::OnceLock::new());
         let id = register_indexed_db_databases_settle_task(
             scope,
             task,
@@ -82,12 +83,14 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_factory_databases_callback<'
             Some(storage_scope),
             resolver,
             IndexedDbDatabasesSettlement::AfterRecovery {
+                ready: ready.clone(),
                 service: service.clone(),
                 storage_key,
             },
         );
         let wake = indexed_db_sql_completion_wake(scope, owner, id);
-        if let Err(error) = service.request_catalog_recovery(move || {
+        if let Err(error) = service.request_catalog_recovery(move |outcome| {
+            let _ = ready.set(outcome);
             wake();
         }) {
             unregister_indexed_db_task(scope, task);
@@ -162,9 +165,15 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_databases_settle_task<'s>(
             }
         }
         IndexedDbDatabasesSettlement::AfterRecovery {
+            ready,
             service,
             storage_key,
-        } => match database_info_array(scope, &service, &storage_key) {
+        } => match ready
+            .get()
+            .expect("settled discovery")
+            .clone()
+            .and_then(|()| database_info_array(scope, &service, &storage_key))
+        {
             Ok(array) => {
                 let _ = resolver.resolve(scope, array.into());
             }

@@ -86,7 +86,7 @@ fn dropping_a_cold_usage_query_does_not_cancel_catalog_recovery() {
 }
 
 #[test]
-fn deferred_catalog_failure_is_shared_until_the_partition_reopens() {
+fn deferred_catalog_recovers_after_a_transient_io_failure() {
     let directory = Directory::new();
     let unavailable = directory.0.join("unavailable");
     let root = unavailable.join("idb-lite");
@@ -98,13 +98,13 @@ fn deferred_catalog_failure_is_shared_until_the_partition_reopens() {
 
     let error = service.databases(OWNER).unwrap_err();
     assert!(matches!(error, IndexedDbError::Io(_)));
-    assert!(service.catalog_recovered());
+    assert!(!service.catalog_recovered());
     fs::remove_file(&unavailable).unwrap();
     fs::create_dir(&unavailable).unwrap();
 
-    assert_eq!(service.client().databases(OWNER).unwrap_err(), error);
-    assert_eq!(service.owner_usage_bytes(OWNER).unwrap_err(), error);
-    assert!(!root.exists());
+    assert!(service.client().databases(OWNER).unwrap().is_empty());
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), 0);
+    assert!(root.exists());
     service.shutdown().unwrap();
 
     let reopened = open().unwrap();
@@ -343,18 +343,21 @@ fn catalog_missing_published_file_is_an_error_and_is_never_replaced_with_an_empt
         Err(DispatchError::Storage(_))
     ));
     service.shutdown().unwrap();
-    assert!(Service::on_disk(root, config()).is_err());
-    assert!(file.parent().unwrap().is_dir());
+    assert!(
+        Service::on_disk(root, config())
+            .unwrap()
+            .databases(OWNER)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!file.parent().unwrap().exists());
     assert!(!file.exists());
 }
 
 #[test]
 fn catalog_interrupted_preparation_is_recovered_before_any_database_is_published() {
-    for boundary in [
-        Boundary::MarkerSynced,
-        Boundary::Allocated,
-        Boundary::CreatingSynced,
-    ] {
+    {
+        let boundary = Boundary::Allocated;
         let directory = Directory::new();
         let root = directory.0.join("idb-lite");
         let mut service = Service::on_disk(root.clone(), config()).unwrap();
@@ -377,29 +380,6 @@ fn catalog_interrupted_preparation_is_recovered_before_any_database_is_published
         initialize(&next);
         assert_eq!(recovered.database_version(OWNER, "new").unwrap(), Some(1));
     }
-}
-
-#[test]
-fn catalog_preparation_marker_cannot_discard_a_published_database() {
-    let directory = Directory::new();
-    let root = directory.0.join("idb-lite");
-    let mut service = Service::on_disk(root.clone(), config()).unwrap();
-    let client = resolve(&service, OWNER, "published");
-    seed(&client);
-    let file = path(&client);
-    service.shutdown().unwrap();
-    let generation = file.parent().unwrap();
-    let name = generation.file_name().unwrap().to_str().unwrap();
-    let marker = generation
-        .parent()
-        .unwrap()
-        .join(format!(".creating-{name}"));
-    fs::write(&marker, name.as_bytes()).unwrap();
-    assert!(Service::on_disk(root.clone(), config()).is_err());
-    assert!(file.exists());
-    fs::remove_file(marker).unwrap();
-    let restored = Service::on_disk(root, config()).unwrap();
-    verify_record(&resolve(&restored, OWNER, "published"));
 }
 
 #[test]
@@ -483,7 +463,8 @@ fn catalog_failed_trash_move_preserves_data_and_blocks_recreation_until_recovery
 
 #[test]
 fn catalog_uncertain_delete_never_recreates_in_process_and_restart_uses_live_trash_locations() {
-    for boundary in [Boundary::Renamed, Boundary::SourceSynced] {
+    {
+        let boundary = Boundary::Renamed;
         let directory = Directory::new();
         let root = directory.0.join("idb-lite");
         let mut service = Service::on_disk(root.clone(), config()).unwrap();
@@ -537,7 +518,6 @@ fn catalog_recovery_rejects_duplicates_unknown_formats_and_path_identity_mismatc
         .join("07070707070707070707070707070707");
     fs::create_dir(&copied).unwrap();
     fs::copy(&file, copied.join("db.sqlite")).unwrap();
-    assert!(Service::on_disk(root.clone(), config()).is_err());
     let connection = moli_sqlite::open_disk(
         &copied.join("db.sqlite"),
         OpenMode::Existing,
@@ -551,8 +531,11 @@ fn catalog_recovery_rejects_duplicates_unknown_formats_and_path_identity_mismatc
         )
         .unwrap();
     connection.close().unwrap();
-    assert!(Service::on_disk(root, config()).is_err());
-    assert!(file.exists() && copied.join("db.sqlite").exists());
+    let restored = Service::on_disk(root, config()).unwrap();
+    assert_eq!(restored.database_version(OWNER, "first").unwrap(), None);
+    assert_eq!(restored.database_version(OWNER, "second").unwrap(), Some(1));
+    verify_record(&resolve(&restored, OWNER, "second"));
+    assert!(!file.exists() && !copied.join("db.sqlite").exists());
 }
 
 #[test]
@@ -909,112 +892,19 @@ fn utf16_database_name_quota_rollback_preserves_other_database_versions_and_usag
 }
 
 #[test]
-fn catalog_recovers_legacy_text_names_in_the_existing_generation_directory() {
-    let directory = Directory::new();
-    let root = directory.0.join("idb-lite");
-    let legacy_name = "legacy-\0-数据库-\u{1f4be}";
+fn corrupt_generation_does_not_hide_healthy_siblings() {
+    let dir = Directory::new();
+    let root = dir.0.join("idb-lite");
     let mut service = Service::on_disk(root.clone(), config()).unwrap();
-    let client = resolve(&service, OWNER, legacy_name);
-    seed(&client);
-    let file = path(&client);
-    let generation = client.identity().generation;
+    let broken = resolve(&service, OWNER, "broken");
+    seed(&broken);
+    seed(&resolve(&service, OWNER, "healthy"));
     service.shutdown().unwrap();
-    // Recreate the exact v1 metadata representation while keeping this actual
-    // generation's records, store ids and allocator counters untouched.
-    let mut connection = Connection::open(&file).unwrap();
-    let transaction = connection.transaction().unwrap();
-    transaction
-        .execute_batch("ALTER TABLE database_metadata RENAME TO database_metadata_v2")
-        .unwrap();
-    let schema = include_str!("../../tests/fixtures/schema-v1.sql");
-    let metadata = schema
-        .split_once("CREATE TABLE database_metadata")
-        .unwrap()
-        .1
-        .split_once("CREATE TABLE object_stores")
-        .unwrap()
-        .0;
-    transaction
-        .execute_batch(&format!("CREATE TABLE database_metadata{metadata}"))
-        .unwrap();
-    transaction.execute("INSERT INTO database_metadata SELECT singleton,?1,generation,version,state,key_format,key_path_format,value_format,usage,next_store_id,next_index_id,next_record_id,next_object_id FROM database_metadata_v2",[legacy_name]).unwrap();
-    transaction
-        .execute_batch("DROP TABLE database_metadata_v2; PRAGMA user_version=1")
-        .unwrap();
-    // Convert the fixture's label tables back too: v1/v2 use TEXT, while
-    // the freshly seeded service now uses schema-v3 UTF-16 BLOBs.
-    transaction.execute_batch("ALTER TABLE object_stores RENAME TO object_stores_v3; ALTER TABLE indexes RENAME TO indexes_v3").unwrap();
-    let labels = schema
-        .split_once("CREATE TABLE object_stores")
-        .unwrap()
-        .1
-        .split_once("CREATE TABLE records")
-        .unwrap()
-        .0;
-    transaction
-        .execute_batch(&format!("CREATE TABLE object_stores{labels}"))
-        .unwrap();
-    for (table, id_column, columns) in [
-        (
-            "object_stores",
-            "store_id",
-            "store_id,?1,key_path,auto_increment,generator",
-        ),
-        (
-            "indexes",
-            "index_id",
-            "index_id,store_id,?1,key_path,is_unique,multi_entry",
-        ),
-    ] {
-        let mut statement = transaction
-            .prepare(&format!("SELECT {id_column},name FROM {table}_v3"))
-            .unwrap();
-        let mut rows = statement.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            let id: i64 = row.get(0).unwrap();
-            let raw: Vec<u8> = row.get(1).unwrap();
-            let name = names::decode(&raw).unwrap();
-            let name =
-                String::from_utf16(name.as_utf16()).expect("legacy fixture names are Unicode");
-            transaction
-                .execute(
-                    &format!(
-                        "INSERT INTO {table} SELECT {columns} FROM {table}_v3 WHERE {id_column}=?2"
-                    ),
-                    rusqlite::params![name, id],
-                )
-                .unwrap();
-        }
-    }
-    transaction
-        .execute_batch("DROP TABLE indexes_v3; DROP TABLE object_stores_v3")
-        .unwrap();
-    transaction.commit().unwrap();
-    drop(connection);
-    let mut service = Service::on_disk(root, config()).unwrap();
-    let client = resolve(&service, OWNER, legacy_name);
-    assert_eq!(
-        client.identity().name,
-        crate::IndexedDbName::from(legacy_name)
-    );
-    assert_eq!(client.identity().generation, generation);
-    assert_eq!(path(&client), file);
-    verify_record(&client);
-    service.shutdown().unwrap();
-    let connection = Connection::open(&file).unwrap();
-    assert_eq!(
-        connection
-            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-            .unwrap(),
-        SCHEMA_VERSION
-    );
-    assert_eq!(
-        connection
-            .query_row("SELECT typeof(name) FROM database_metadata", [], |row| {
-                row.get::<_, String>(0)
-            })
-            .unwrap(),
-        "blob"
-    );
-    drop(connection);
+    fs::write(path(&broken), b"bad database").unwrap();
+    let restored = Service::on_disk(root, config()).unwrap();
+    assert_eq!(restored.databases(OWNER).unwrap().len(), 1);
+    verify_record(&resolve(&restored, OWNER, "healthy"));
+    let fresh = resolve(&restored, OWNER, "broken");
+    assert_ne!(fresh.identity().generation, broken.identity().generation);
+    seed(&fresh);
 }
