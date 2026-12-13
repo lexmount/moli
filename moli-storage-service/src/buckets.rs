@@ -1353,7 +1353,7 @@ impl StorageBucketRegistry {
         Some(
             self.cache
                 .database
-                .cache_request_keys(cache, &mut Vec::new())
+                .cache_request_keys(cache)
                 .ok()?
                 .into_iter()
                 .map(|request| request.url)
@@ -2350,21 +2350,76 @@ mod tests {
         check_detached_cache_cleanup(true)
     }
 
+    fn run_cache_operation(
+        client: &super::CacheStorageClient,
+        operation: super::CacheStorageOperation,
+    ) -> Result<super::CacheStorageResult> {
+        let (send, receive) = std::sync::mpsc::channel();
+        client.dispatch(operation, move |result| {
+            let _ = send.send(result);
+        })?;
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))?
+            .map_err(anyhow::Error::msg)
+    }
+
+    #[test]
+    fn malformed_cache_metadata_fails_reads_without_deleting_entries() -> Result<()> {
+        use super::{CacheStorageOperation as Operation, CacheStorageResult as Outcome};
+        let store = super::new_test_storage_bucket_store(None);
+        let identity = store.lock().open_bucket("https://a.test", "bucket")?;
+        let namespace = super::CacheStorageBucket::named(identity.clone());
+        let client = super::CacheStorageClient::new(store.clone());
+        let run = |op| run_cache_operation(&client, op);
+        for url in ["/good", "/bad"] {
+            store.lock().seed_cache_entry_for_test(
+                &identity,
+                "cache",
+                url,
+                fixture_cache_response(url.as_bytes()),
+                10,
+                0,
+            )?;
+        }
+        let Outcome::Opened(cache) = run(Operation::Open(namespace, "cache".into()))? else {
+            panic!("cache must open")
+        };
+        let inject = |sql| store.lock().cache.database.execute_cache_fault_sql(sql);
+        inject("UPDATE cache_entries SET response_head=x'ff' WHERE request_url='/bad'")?;
+        assert!(run(Operation::Match(cache.clone(), None, true)).is_err());
+        assert!(
+            matches!(run(Operation::RequestKeys(cache.clone(), None))?, Outcome::Requests(keys) if keys.len() == 2)
+        );
+        inject("UPDATE cache_entries SET request=x'ff' WHERE request_url='/bad'")?;
+        assert!(run(Operation::RequestKeys(cache.clone(), None)).is_err());
+        assert!(
+            matches!(run(Operation::Match(cache, Some(super::test_cache_query("/good")), false))?, Outcome::Responses(entries) if entries.len() == 1)
+        );
+        assert_eq!(store.lock().cache_usage_for_identity(&identity), Some(20));
+
+        // Restoring only the metadata must expose the same body again.
+        inject(
+            "UPDATE cache_entries SET (request, response_head) =
+            (SELECT request, response_head FROM cache_entries WHERE request_url='/good')
+            WHERE request_url='/bad'",
+        )?;
+        assert_eq!(
+            store
+                .lock()
+                .match_cache_entry_for_identity(&identity, "cache", "/bad")
+                .flatten(),
+            Some(fixture_cache_response(b"/bad"))
+        );
+        Ok(())
+    }
+
     fn check_detached_cache_cleanup(fail_instance_delete: bool) -> Result<()> {
         let store = super::new_test_storage_bucket_store(None);
         let identity = store.lock().open_bucket("https://a.test", "bucket")?;
         let namespace = super::CacheStorageBucket::named(identity.clone());
         let client = super::CacheStorageClient::new(store.clone());
         use super::{CacheStorageOperation as Operation, CacheStorageResult as Outcome};
-        let run = |operation| -> Result<_> {
-            let (send, receive) = std::sync::mpsc::channel();
-            client.dispatch(operation, move |result| {
-                let _ = send.send(result);
-            })?;
-            receive
-                .recv_timeout(std::time::Duration::from_secs(5))?
-                .map_err(anyhow::Error::msg)
-        };
+        let run = |op| run_cache_operation(&client, op);
         let request_url = "https://a.test/entry";
         let unleased_url = "https://a.test/unleased";
         for (url, body) in [
