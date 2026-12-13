@@ -28,6 +28,10 @@ mod inline_style;
 mod line_break;
 mod link;
 mod list;
+#[cfg(feature = "devtools")]
+mod navigation;
+#[cfg(feature = "devtools")]
+pub(crate) use navigation::keyboard_editing_caret;
 mod paragraph_break;
 mod paragraphs;
 mod preceding_lines;
