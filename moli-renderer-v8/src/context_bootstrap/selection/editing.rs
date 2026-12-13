@@ -462,7 +462,7 @@ pub(crate) fn replace_editable_selection_fragment(
         if !order.is_eq() {
             let dom = unsafe { &*runtime_ptr }.dom_host();
             let is_wrapper = |node: &Node| {
-                is_inline_formatting(node) || (block_content && is_paragraph_or_heading(node))
+                is_inline_formatting(node) || disallows_fragment(dom, fragment, node, block_content)
             };
             start = expand_rich_replacement_boundary(
                 dom,
@@ -554,6 +554,21 @@ pub(crate) fn replace_editable_selection_fragment(
             })
         });
         let (insertion_node, offset) = if let Some(ancestor) = split_ancestor {
+            // A sibling list item starts a new formatting context. Only
+            // restore styles when lifting blocks out of phrasing content.
+            if block_content
+                && list_split.is_none()
+                && let Some(host) = rich_editing_host
+            {
+                inline_style::preserve_lifted_block_styles(
+                    unsafe { &mut *runtime_ptr },
+                    document,
+                    host,
+                    fragment,
+                    start.container,
+                    ancestor,
+                )?;
+            }
             split_editing_ancestor(
                 scope,
                 runtime_ptr,
@@ -946,6 +961,16 @@ fn fragment_has_prohibited_children(dom: &DomHost, fragment: DomHandle) -> bool 
         .any(|child| dom.node(child).is_some_and(is_prohibited_paragraph_child))
 }
 
+fn disallows_fragment(dom: &DomHost, fragment: DomHandle, parent: &Node, block: bool) -> bool {
+    if block && horizontal_rule::requires_phrasing_content(parent) {
+        return true;
+    }
+    // Both anchors and nobr must be split when an element of the same
+    // kind would otherwise be inserted inside them.
+    matches!((parent.namespace(), parent.local_name()), (Some(XHTML_NS), Some(name @ ("a" | "nobr")))
+        if dom.child_handles(fragment).any(|child| dom.is_html_element_named(child, name)))
+}
+
 fn rich_fragment_split_ancestor(
     dom: &DomHost,
     fragment: DomHandle,
@@ -959,26 +984,18 @@ fn rich_fragment_split_ancestor(
         return None;
     }
     let has_block_content = fragment_has_prohibited_children(dom, fragment);
-    let has_link = dom.child_handles(fragment).any(|child| {
-        dom.node(child)
-            .is_some_and(|node| node.is_html_element_named("a"))
-    });
     let mut current = Some(container);
     let mut split = None;
     while let Some(handle) = current.filter(|handle| *handle != host) {
         let node = dom.node(handle)?;
-        // The supplied fragment carries its own inline formatting. Block
-        // elements also need to stay outside paragraphs and headings.
+        // An explicitly formatted inline paste carries its own styles.
         let inline_formatting = is_inline_formatting(node);
         let carries_inline_style = inline_formatting
             && (node.local_name() != Some("span")
                 || node
                     .as_element()
                     .is_some_and(|element| element.has_attribute("style")));
-        if carries_inline_style
-            || (has_block_content && (inline_formatting || is_paragraph_or_heading(node)))
-            || (has_link && node.is_html_element_named("a"))
-        {
+        if carries_inline_style || disallows_fragment(dom, fragment, node, has_block_content) {
             split = Some(handle);
         }
         current = node.parent_node_id();

@@ -7,7 +7,9 @@ use super::block_selection::{is_inline_node, node_edges, ordered_selection, sele
 use super::bookmarks::{
     SelectionBookmark, restore_editing_selection, split_bookmarked_element, split_bookmarked_text,
 };
-use super::line_break::{collapses_white_space, is_inline_container};
+use super::line_break::{
+    allows_inline_editing_content, collapses_white_space, is_inline_container,
+};
 use super::{
     boundary_at_ancestor_edge, copy_editing_element, create_editing_element,
     editing_boundary_length, fragment_insertion_point, is_prohibited_paragraph_child, is_text,
@@ -17,7 +19,9 @@ use super::{
 use crate::context_bootstrap::{selection::selection_range, selection_value_for_window};
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{DomHost, DomStringValue, Element, Node, parse_html_legacy_font_size};
+use crate::dom::native::{
+    ContentEditableState, DomHost, DomStringValue, Element, Node, parse_html_legacy_font_size,
+};
 use crate::native_bridge::document::{XHTML_NS, node_has_rich_editing_host};
 use crate::native_bridge::element::{
     StyleObservation, raw_inline_style_property_value, set_style_property_from_object,
@@ -855,11 +859,11 @@ impl EditingInlineStyleOverrides {
     fn collect_wrappers(
         &mut self,
         observation: &mut StyleObservation<'_>,
-        text: DomHandle,
+        context: DomHandle,
         limit: DomHandle,
     ) -> Option<()> {
         let dom = observation.runtime().dom_host();
-        let mut node = dom.parent_node(text)?;
+        let mut node = inline_style_element(observation.runtime(), context)?;
         while node != self.host && !dom.dom().contains(node, limit) {
             let element = dom.node(node)?;
             let link = super::link::is_editing_link(element);
@@ -2326,6 +2330,75 @@ fn create_inline_style_wrapper(
             .set_attribute_ns(span, None, None, "style", &change.declaration());
     }
     span
+}
+
+pub(super) fn preserve_lifted_block_styles(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    fragment: DomHandle,
+    context: DomHandle,
+    ancestor: DomHandle,
+) -> Option<()> {
+    // Lifting a paragraph past an inline wrapper loses the commands it
+    // would have inherited at the insertion point. Only restore differences
+    // from its new parent, while the pasted nodes are still detached.
+    let parent = runtime.dom_host().parent_node(ancestor)?;
+    let mut styles = EditingInlineStyleOverrides::new(host);
+    styles.collect_wrappers(&mut StyleObservation::new(runtime), context, parent)?;
+    styles.retain_changes_for_node(runtime, parent);
+    let css = css_styling_enabled(runtime, document);
+    for change in styles.changes() {
+        let mut blocks = runtime.dom_host().child_nodes(fragment)?;
+        while let Some(block) = blocks.pop() {
+            let node = runtime.dom_host().node(block)?;
+            if !is_prohibited_paragraph_child(node) {
+                continue;
+            }
+            let element = node.as_element()?;
+            if element.content_editable_state() != ContentEditableState::Inherit
+                || element.has_attribute("inert")
+                || change.specified(runtime, block)
+            {
+                continue;
+            }
+            let allows_inline = allows_inline_editing_content(element);
+
+            // Wrap each uninterrupted inline run. Leave explicit styles,
+            // non-editable islands, and line placeholders intact.
+            let mut wrapper = None;
+            for child in runtime.dom_host().child_nodes(block)? {
+                let node = runtime.dom_host().node(child)?;
+                if is_prohibited_paragraph_child(node) {
+                    blocks.push(child);
+                    wrapper = None;
+                    continue;
+                }
+                let wrap = node.as_text().is_some_and(|text| !text.data().is_empty())
+                    || (super::is_inline_formatting(node) && !change.specified(runtime, child));
+                if !allows_inline || !wrap {
+                    wrapper = None;
+                    continue;
+                }
+                let span = if let Some(span) = wrapper {
+                    span
+                } else {
+                    let span = create_inline_style_wrapper(runtime, document, change, css, None);
+                    runtime
+                        .dom_host_mut()
+                        .insert_before_without_mutation_effects(block, span, Some(child))
+                        .then_some(())?;
+                    wrapper = Some(span);
+                    span
+                };
+                runtime
+                    .dom_host_mut()
+                    .append_child_without_mutation_effects(span, child)
+                    .then_some(())?;
+            }
+        }
+    }
+    Some(())
 }
 
 pub(super) fn typing_style_changes(
