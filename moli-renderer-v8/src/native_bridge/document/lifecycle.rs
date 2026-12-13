@@ -1020,15 +1020,6 @@ fn execute_document_editing_command<'s>(
     }
 }
 
-// Focus is tracked per page. Resolve it after argument conversion, which can
-// move focus to a different frame or detach the command document.
-fn active_command_element(runtime: &PageScriptHost, document: DomHandle) -> Option<DomHandle> {
-    let active = runtime.active_element_handle()?;
-    (runtime.document_is_fully_active(document)
-        && runtime.dom_host().owner_document_handle(active) == Some(document))
-    .then_some(active)
-}
-
 pub(in crate::native_bridge) fn node_document_query_command_supported_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1285,8 +1276,8 @@ pub(crate) fn exec_command_select_all<'s>(
     document_handle: DomHandle,
 ) -> bool {
     use crate::native_bridge::element::{
-        construct_simple_event_for_target, dispatch_public_event,
-        text_control_set_selection_range_internal,
+        construct_simple_event_for_target, dispatch_public_event, select_text_control_contents,
+        text_control_value_dom_string,
     };
     let Some(target_handle) =
         exec_command_select_all_target(unsafe { &*runtime_ptr }, document_handle)
@@ -1303,16 +1294,12 @@ pub(crate) fn exec_command_select_all<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     let window = context.global(scope);
     let runtime = unsafe { &*runtime_ptr };
-    let is_control = is_text_control(runtime, target_handle);
+    let is_control = runtime.text_control_has_selection_editor(target_handle);
     let starts_selection = if is_control {
         runtime
-            .dom_host()
-            .node(target_handle)
-            .and_then(|node| node.as_element())
-            .is_some_and(|element| {
-                element.selection_start() == element.selection_end()
-                    && !text_control_value(runtime, target_handle).is_empty()
-            })
+            .text_control_selection(target_handle)
+            .is_none_or(|range| range.start == range.end)
+            && !text_control_value_dom_string(runtime, target_handle).is_empty()
     } else {
         runtime
             .dom_host()
@@ -1340,14 +1327,14 @@ pub(crate) fn exec_command_select_all<'s>(
         // Listeners can change focus, detach an editor, or replace its contents.
         let runtime = unsafe { &*runtime_ptr };
         if exec_command_select_all_target(runtime, document_handle) != Some(target_handle)
-            || is_text_control(runtime, target_handle) != is_control
+            || runtime.text_control_has_selection_editor(target_handle) != is_control
         {
             return true;
         }
     }
     if is_control {
         // Clamp the endpoint against the current UTF-16 length after listeners run.
-        text_control_set_selection_range_internal(scope, runtime_ptr, target_handle, 0, u32::MAX);
+        select_text_control_contents(scope, runtime_ptr, target_handle);
         return true;
     }
     select_node_contents_in_current_window(scope, runtime_ptr, document, target_handle)
@@ -1386,8 +1373,9 @@ fn exec_command_select_all_target(
     let active_modal_dialog = runtime
         .dom_host()
         .active_modal_dialog_for_document(document_handle);
-    if let Some(active) = active_command_element(runtime, document_handle)
-        && let Some(editing_host) = if is_text_control(runtime, active) {
+    if let Some(active) = runtime.active_element_handle()
+        && runtime.dom_host().owner_document_handle(active) == Some(document_handle)
+        && let Some(editing_host) = if runtime.text_control_has_selection_editor(active) {
             Some(active)
         } else {
             contenteditable_editing_host(runtime, active)
