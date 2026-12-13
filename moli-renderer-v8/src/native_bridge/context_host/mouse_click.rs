@@ -12,9 +12,15 @@ pub(crate) struct HoverSample {
     pub(crate) modifiers: u8,
 }
 
+pub(super) struct MousePress {
+    pub(super) target: DomHandle,
+    #[cfg(feature = "devtools")]
+    selection_host: Option<DomHandle>,
+}
+
 #[derive(Default)]
 pub(super) struct MouseInputState {
-    pub(super) presses: std::collections::BTreeMap<i32, DomHandle>,
+    pub(super) presses: std::collections::BTreeMap<i32, MousePress>,
     pub(super) origin: BoundaryOrigin,
     hover: Option<HoverSample>,
     pre_focus_range: Option<(DomHandle, u64)>,
@@ -65,7 +71,28 @@ impl PageScriptHost {
     }
 
     pub(crate) fn begin_mouse_press(&mut self, handle: DomHandle, button: i32) {
-        self.mouse_input.presses.insert(button, handle);
+        self.mouse_input.presses.insert(
+            button,
+            MousePress {
+                target: handle,
+                #[cfg(feature = "devtools")]
+                selection_host: None,
+            },
+        );
+    }
+
+    // Keep selection tracking on the press so release, cancellation and
+    // removal of the pressed node all retire it with the original target.
+    #[cfg(feature = "devtools")]
+    pub(crate) fn set_mouse_selection_host(&mut self, host: Option<DomHandle>) {
+        if let Some(press) = self.mouse_input.presses.get_mut(&0) {
+            press.selection_host = host;
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn mouse_selection_host(&self) -> Option<DomHandle> {
+        self.mouse_input.presses.get(&0)?.selection_host
     }
 
     pub(crate) fn clear_mouse_button_press(&mut self, button: i32) {
@@ -142,7 +169,10 @@ impl PageScriptHost {
     }
 
     pub(crate) fn mouse_press_target(&self, button: i32) -> Option<DomHandle> {
-        self.mouse_input.presses.get(&button).copied()
+        self.mouse_input
+            .presses
+            .get(&button)
+            .map(|press| press.target)
     }
 
     #[cfg(feature = "molio")]
@@ -158,7 +188,7 @@ impl PageScriptHost {
         button: i32,
         captured_click_target: Option<DomHandle>,
     ) -> Option<MouseReleaseFollowUp> {
-        let pressed = *self.mouse_input.presses.get(&button)?;
+        let pressed = self.mouse_press_target(button)?;
         // contextmenu uses the release target, which can move under the
         // pointer during mousedown. Keep it within the press document.
         if button == 2 {
@@ -189,7 +219,7 @@ impl PageScriptHost {
         button: i32,
         captured_click_target: Option<DomHandle>,
     ) -> Option<DomHandle> {
-        let pressed = self.mouse_input.presses.remove(&button)?;
+        let pressed = self.mouse_input.presses.remove(&button)?.target;
         match button {
             0..=4 => {
                 let dom = self.dom_host();
