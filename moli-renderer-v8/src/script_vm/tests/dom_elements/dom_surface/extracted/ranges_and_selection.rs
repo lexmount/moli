@@ -4208,6 +4208,95 @@ fn exec_command_indentation_preserves_one_editing_range_and_list_items() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn beforeinput_ranges_track_typing_across_paragraphs_and_tables() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-across-nodes.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const selection = getSelection();
+        const events = [];
+        function prepare(html) {
+          events.length = 0;
+          editor.innerHTML = html;
+          const nodes = editor.querySelectorAll("p, td");
+          const start = nodes[0].firstChild;
+          const end = nodes[nodes.length - 1].firstChild;
+          selection.setBaseAndExtent(end, 1, start, 2);
+          editor.onbeforeinput = e => {
+            const [r] = e.getTargetRanges();
+            events.push([e.type, e.inputType, e.data, r.startContainer === start,
+                         r.startOffset, r.endContainer === end, r.endOffset].join("/"));
+          };
+          editor.oninput = e => {
+            events.push([e.type, e.inputType, e.data, e.getTargetRanges().length].join("/"));
+          };
+        }
+        "#,
+    )
+    .unwrap();
+    let mut type_x = |setup: &str| {
+        vm.eval(setup).unwrap();
+        vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+            .unwrap();
+        assert_eq!(
+            vm.eval("events.join('|')").unwrap(),
+            "beforeinput/insertText/x/true/2/true/1|input/insertText/x/0"
+        );
+        assert_eq!(
+            vm.eval("selection.isCollapsed && selection.anchorNode === editor.querySelector('p, td').firstChild && selection.anchorOffset === 3").unwrap(),
+            "true"
+        );
+        vm.eval("editor.innerHTML").unwrap()
+    };
+    assert_eq!(type_x("prepare('<p>abc</p><p>def</p>')"), "<p>abxef</p>");
+    assert_eq!(
+        type_x(
+            "prepare('<table><tr><td>abc</td><td>def</td></tr></table><table><tr><td>ghi</td><td>jkl</td></tr></table>')"
+        ),
+        concat!(
+            "<table><tbody><tr><td>abx</td><td></td></tr></tbody></table>",
+            "<table><tbody><tr><td></td><td>kl</td></tr></tbody></table>"
+        )
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_typing_past_a_link_preserves_only_the_linked_prefix() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-past-a-link.test/",
+        r#"<!doctype html><div contenteditable><p><a href="x">abc</a><a href="x">def</a></p></div>"#,
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const [left, right] = editor.querySelectorAll("a");
+        getSelection().setBaseAndExtent(left.firstChild, 1, right.firstChild, 2);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("editor.innerHTML").unwrap(),
+        r#"<p><a href="x">a</a>x<a href="x">f</a></p>"#
+    );
+    assert_eq!(
+        vm.eval(
+            "getSelection().anchorNode === left.nextSibling && getSelection().anchorOffset === 1"
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
 #[test]
 fn exec_command_delete_across_tables_clears_cells_without_removing_the_grid() {
     let mut vm = new_storage_html_test_vm("https://edit-across-tables.test/");
