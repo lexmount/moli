@@ -780,6 +780,43 @@ pub(super) fn orphan_for_crash(client: &DatabaseClient) -> BlobData {
 }
 
 #[test]
+fn prefix_clear_before_discovery_resets_pinned_files_and_retires_unpinned_siblings() {
+    let directory = Directory::new();
+    let root = directory.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let live = resolve(&service, OWNER, "live");
+    let old = committed_blob(&live);
+    let sibling = resolve(&service, OWNER, "sibling");
+    seed(&sibling);
+    seed(&resolve(&service, b"unrelated", "other"));
+    service.shutdown().unwrap();
+
+    // No names or clients have been discovered in the new service yet.
+    let reopened = Service::on_disk(root, config()).unwrap();
+    reopened
+        .prepare_clear_owners_with_prefix(b"partition/default/".to_vec())
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert!(reopened.databases(OWNER).unwrap().is_empty());
+    assert_eq!(reopened.database_version(OWNER, "live").unwrap(), None);
+    assert_eq!(reopened.owner_usage_bytes(OWNER).unwrap(), 0);
+    assert!(!path(&sibling).exists());
+    verify_record(&resolve(&reopened, b"unrelated", "other"));
+
+    let replacement = resolve(&reopened, OWNER, "live");
+    assert_eq!(path(&replacement), path(&live));
+    assert_ne!(replacement.identity(), live.identity());
+    assert_eq!(replacement.committed().unwrap().version, 0);
+    assert_eq!(
+        old.read_blocking().unwrap(),
+        b"survives database retirement"
+    );
+    drop(old);
+    assert_counts(&replacement, 0, 0, 0);
+}
+
+#[test]
 fn small_lease_prunes_and_trims_reset_database_until_last_release() {
     let directory = Directory::new();
     let root = directory.0.join("idb-lite");
