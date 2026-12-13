@@ -997,7 +997,7 @@ impl EntityInputHandler for MoliSurface {
     }
 }
 
-fn mouse_button(button: MouseButton) -> (i32, i32) {
+pub(crate) fn mouse_button(button: MouseButton) -> (i32, i32) {
     match button {
         MouseButton::Left => (0, 1),
         MouseButton::Middle => (1, 4),
@@ -1006,14 +1006,14 @@ fn mouse_button(button: MouseButton) -> (i32, i32) {
     }
 }
 
-fn modifiers(modifiers: Modifiers) -> u8 {
+pub(crate) fn modifiers(modifiers: Modifiers) -> u8 {
     u8::from(modifiers.alt)
         | u8::from(modifiers.control) << 1
         | u8::from(modifiers.platform) << 2
         | u8::from(modifiers.shift) << 3
 }
 
-fn dom_key(keystroke: &Keystroke) -> (String, String) {
+pub(crate) fn dom_key(keystroke: &Keystroke) -> (String, String) {
     let name = keystroke.key.as_str();
     let standard = match name {
         "up" => "ArrowUp",

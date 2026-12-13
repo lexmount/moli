@@ -1,3 +1,5 @@
+mod devtools;
+
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
@@ -26,6 +28,7 @@ actions!(
         FocusAddress,
         ShowDownloads,
         ToggleDevTools,
+        ToggleDevToolsDock,
         InspectElement,
         Reload,
         GoBack,
@@ -41,13 +44,21 @@ actions!(
 
 type TabId = u64;
 
+#[derive(Clone, Copy)]
+enum TabFocus {
+    Address,
+    Page,
+    DevTools,
+}
+
 struct Tab {
     id: TabId,
     connection: Option<TabConnection>,
+    tools: Option<devtools::Tools>,
     state: TabState,
     zoom: f64,
     show_new_tab_page: bool,
-    page_focus: bool,
+    focus: TabFocus,
 }
 
 impl Tab {
@@ -124,6 +135,7 @@ pub struct BrowserWindow {
     address: Entity<Address>,
     downloads: Entity<DownloadsPage>,
     tabs: Vec<Tab>,
+    devtools_side: crate::devtools::DockSide,
     active: TabId,
     next_id: TabId,
     closed: Vec<Option<String>>,
@@ -139,9 +151,18 @@ impl BrowserWindow {
         host: Rc<BrowserHost>,
         mut host_events: mpsc::UnboundedReceiver<BrowserEvent>,
         initial_url: Option<String>,
+        devtools_side: crate::devtools::DockSide,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.on_release(|browser, cx| {
+            for tab in &mut browser.tabs {
+                if let Some(tools) = &mut tab.tools {
+                    tools.close_window(cx);
+                }
+            }
+        })
+        .detach();
         let address = cx.new(Address::new);
         let address_updates = cx.observe(&address, |_, _, cx| cx.notify());
         let surface = cx.new(|cx| MoliSurface::new(window, cx));
@@ -179,6 +200,7 @@ impl BrowserWindow {
             address,
             downloads,
             tabs: Vec::new(),
+            devtools_side,
             active: 0,
             next_id: 1,
             closed: Vec::new(),
@@ -312,16 +334,6 @@ impl BrowserWindow {
         })
     }
 
-    fn devtools(&mut self, action: crate::devtools::Action, cx: &mut Context<Self>) {
-        if let Some(connection) = self.current().and_then(|tab| tab.connection.as_ref())
-            && let Some(id) = connection.state.borrow().target_id.clone()
-        {
-            self.host.open_devtools(id, action);
-        }
-        self.popup = None;
-        cx.notify();
-    }
-
     fn attach_tab(
         &mut self,
         connection: TabConnection,
@@ -387,10 +399,15 @@ impl BrowserWindow {
         self.tabs.push(Tab {
             id,
             connection: Some(connection),
+            tools: None,
             state: TabState::default(),
             zoom: 1.,
             show_new_tab_page,
-            page_focus: !show_new_tab_page,
+            focus: if show_new_tab_page {
+                TabFocus::Address
+            } else {
+                TabFocus::Page
+            },
         });
         if disposition != RendererPopupDisposition::Background {
             self.select_tab(id, window, cx);
@@ -408,10 +425,11 @@ impl BrowserWindow {
             self.tabs.push(Tab {
                 id,
                 connection: None,
+                tools: None,
                 state: TabState::default(),
                 zoom: 1.,
                 show_new_tab_page: false,
-                page_focus: true,
+                focus: TabFocus::Page,
             });
             id
         };
@@ -425,9 +443,22 @@ impl BrowserWindow {
         if self.active == id {
             return;
         }
-        let page_has_focus = self.surface.read(cx).focus.is_focused(window);
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == self.active) {
-            tab.page_focus = page_has_focus;
+            tab.focus = if tab
+                .tools
+                .as_ref()
+                .and_then(|tools| tools.docked_focus(cx))
+                .is_some_and(|focus| focus.is_focused(window))
+            {
+                TabFocus::DevTools
+            } else if self.surface.read(cx).focus.is_focused(window) {
+                TabFocus::Page
+            } else {
+                TabFocus::Address
+            };
+            if let Some(tools) = &tab.tools {
+                tools.hide(cx);
+            }
         }
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
@@ -435,7 +466,7 @@ impl BrowserWindow {
         let tab = &self.tabs[index];
         self.tab_scroll.scroll_to_item(index);
         let zoom = tab.zoom;
-        let page_focus = tab.page_focus;
+        let focus = tab.focus;
         let document = tab.state.document;
         self.active = id;
         self.popup = None;
@@ -444,10 +475,17 @@ impl BrowserWindow {
         });
         window.set_window_title(&format!("{} · molio", tab.title()));
         self.update_address(true, window, cx);
-        if page_focus {
-            self.focus_page(window, cx);
-        } else {
-            self.focus_address(window, cx);
+        match focus {
+            TabFocus::Address => self.focus_address(window, cx),
+            TabFocus::DevTools
+                if let Some(handle) = self.tabs[index]
+                    .tools
+                    .as_ref()
+                    .and_then(|tools| tools.docked_focus(cx)) =>
+            {
+                handle.focus(window, cx)
+            }
+            _ => self.focus_page(window, cx),
         }
         cx.notify();
     }
@@ -456,7 +494,10 @@ impl BrowserWindow {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
-        let tab = self.tabs.remove(index);
+        let mut tab = self.tabs.remove(index);
+        if let Some(mut tools) = tab.tools.take() {
+            tools.close_window(cx);
+        }
         if let Some(auxiliary) = tab
             .connection
             .as_ref()
@@ -933,8 +974,8 @@ impl BrowserWindow {
                                 .items_center()
                                 .justify_between()
                                 .child(div().text_color(colors.muted).child("F12"))
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.devtools(crate::devtools::Action::Toggle, cx)
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.devtools(crate::devtools::Action::Toggle, window, cx)
                                 })),
                         )
                     },
@@ -1138,6 +1179,10 @@ impl Render for BrowserWindow {
         } else {
             surface.child(self.surface.clone())
         };
+        let surface = match self.current().and_then(|tab| tab.tools.as_ref()) {
+            Some(tools) if tools.docked() => tools.layout(surface),
+            _ => surface,
+        };
         div()
             .id("browser-window")
             .relative()
@@ -1160,11 +1205,14 @@ impl Render for BrowserWindow {
                 cx.listener(|view, _: &FocusAddress, window, cx| view.focus_address(window, cx)),
             )
             .on_action(cx.listener(|view, _: &Reload, _, _| view.reload_or_stop()))
-            .on_action(cx.listener(|view, _: &InspectElement, _, cx| {
-                view.devtools(crate::devtools::Action::InspectElement, cx)
+            .on_action(cx.listener(|view, _: &ToggleDevToolsDock, window, cx| {
+                view.devtools(crate::devtools::Action::ToggleDock, window, cx)
             }))
-            .on_action(cx.listener(|view, _: &ToggleDevTools, _, cx| {
-                view.devtools(crate::devtools::Action::Toggle, cx)
+            .on_action(cx.listener(|view, _: &InspectElement, window, cx| {
+                view.devtools(crate::devtools::Action::InspectElement, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ToggleDevTools, window, cx| {
+                view.devtools(crate::devtools::Action::Toggle, window, cx)
             }))
             .on_action(cx.listener(|view, _: &GoBack, _, _| view.send(TabCommand::History(-1))))
             .on_action(cx.listener(|view, _: &GoForward, _, _| view.send(TabCommand::History(1))))
@@ -1261,6 +1309,7 @@ pub fn bind_keys(cx: &mut App) {
     };
     cx.bind_keys([
         KeyBinding::new("f12", ToggleDevTools, None),
+        KeyBinding::new(&format!("{modifier}-shift-d"), ToggleDevToolsDock, None),
         KeyBinding::new(&format!("{modifier}-shift-c"), InspectElement, None),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -1337,6 +1386,7 @@ mod tests {
                     "requestAnimationFrame(function frame() { requestAnimationFrame(frame); });",
                     "</script>",
                 ))),
+                Default::default(),
                 window,
                 cx,
             )
@@ -1422,7 +1472,7 @@ mod tests {
         let (host, events) = BrowserHost::start(None, None, None)?;
         let mut app = TestAppContext::single();
         let browser = app.open_window(size(px(640.), px(480.)), |window, cx| {
-            BrowserWindow::new(Rc::new(host), events, None, window, cx)
+            BrowserWindow::new(Rc::new(host), events, None, Default::default(), window, cx)
         });
         let mut cx = VisualTestContext::from_window(browser.into(), &app);
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1464,7 +1514,14 @@ mod tests {
         );
         let mut app = TestAppContext::single();
         let browser = app.open_window(size(px(640.), px(480.)), |window, cx| {
-            BrowserWindow::new(Rc::new(host), events, Some(url), window, cx)
+            BrowserWindow::new(
+                Rc::new(host),
+                events,
+                Some(url),
+                Default::default(),
+                window,
+                cx,
+            )
         });
         let mut cx = VisualTestContext::from_window(browser.into(), &app);
 

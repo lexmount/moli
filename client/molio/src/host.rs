@@ -35,7 +35,7 @@ use crate::downloads::{DownloadClient, Downloads};
 
 pub struct BrowserHost {
     tabs: mpsc::UnboundedSender<OpenTab>,
-    inspect: mpsc::UnboundedSender<(String, crate::devtools::Action)>,
+    inspect: mpsc::UnboundedSender<(String, crate::devtools::Frontend)>,
     follow_display: bool,
     pub downloads: DownloadClient,
     worker: RefCell<Option<(oneshot::Sender<()>, thread::JoinHandle<()>)>>,
@@ -206,7 +206,7 @@ impl BrowserHost {
         let (sender, mut requests) = mpsc::unbounded_channel::<OpenTab>();
         let (startup, started) = std::sync::mpsc::channel::<Result<()>>();
         let (inspect, mut inspections) =
-            mpsc::unbounded_channel::<(String, crate::devtools::Action)>();
+            mpsc::unbounded_channel::<(String, crate::devtools::Frontend)>();
         let (events, event_rx) = mpsc::unbounded_channel();
         let (client, mut download_commands, download_entries) =
             DownloadClient::channel(directory.clone());
@@ -276,7 +276,8 @@ impl BrowserHost {
                     // register the target for subsequent activation and teardown.
                     let native_tabs = Rc::new(RefCell::new(HashSet::new()));
                     let mut opened = HashSet::new();
-                    let mut frontends = crate::devtools::Frontends::default();
+                    let mut frontends = tokio::task::JoinSet::new();
+                    let (frontend_lifetime, _) = watch::channel(());
                     let downloads = Downloads::new(
                         browser.resource_request_client(), download_entries, directory, profile.as_deref(),
                     );
@@ -293,16 +294,19 @@ impl BrowserHost {
                             action = download_commands.recv(), if !download_commands.is_closed() => {
                                 if let Some(action) = action { downloads.command(action); }
                             }
-                            Some((id, action)) = inspections.recv() => {
+                            Some((id, frontend)) = inspections.recv() => {
                                 match tools.listen(None).await {
-                                    Ok(addr) => frontends.request(
-                                        addr, &id, tools.frontend_url(&id), action, events.clone(),
-                                    ),
+                                    Ok(_) => {
+                                        let url = tools.frontend_url(&id);
+                                        let events = events.clone();
+                                        frontends.spawn_local(frontend.run(url, events, frontend_lifetime.subscribe()));
+                                    }
                                     Err(error) => {
                                         let _ = events.send(BrowserEvent::DevToolsError(format!("{error:#}")));
                                     }
                                 }
                             }
+                            Some(_) = frontends.join_next(), if !frontends.is_empty() => {}
                             event = desktop_events.recv() => {
                                 let Some(event) = event else { break };
                                 match event {
@@ -329,7 +333,6 @@ impl BrowserHost {
                                         }
                                     }
                                     DesktopEvent::Destroyed(id) => {
-                                        frontends.close(&id);
                                         if opened.remove(&id) {
                                             let _ = events.send(BrowserEvent::CloseTarget(id));
                                         }
@@ -338,7 +341,10 @@ impl BrowserHost {
                             }
                         }
                     }
-                    frontends.shutdown().await;
+                    // Allow Chromium to stop its workers before removing each
+                    // temporary profile, including when molio quits via CDP.
+                    drop(frontend_lifetime);
+                    while frontends.join_next().await.is_some() {}
                     tools.shutdown().await;
                     download_commands.close();
                     while let Ok(command) = download_commands.try_recv() {
@@ -373,8 +379,8 @@ impl BrowserHost {
         }
     }
 
-    pub fn open_devtools(&self, id: String, action: crate::devtools::Action) {
-        let _ = self.inspect.send((id, action));
+    pub fn open_devtools(&self, id: String, frontend: crate::devtools::Frontend) {
+        let _ = self.inspect.send((id, frontend));
     }
 
     pub fn attach_target(
