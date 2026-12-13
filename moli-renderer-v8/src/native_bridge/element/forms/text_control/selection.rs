@@ -430,28 +430,6 @@ fn replace_text_control_selection_with_events(
     };
     let caret =
         u32::try_from(caret_start.saturating_add(replacement_units.len())).unwrap_or(u32::MAX);
-    #[cfg(feature = "molio")]
-    // ViewportEditing groups the marked range into one edit, including when
-    // paste replaces an active composition. Preedit and cancel never push.
-    if changed
-        && !matches!(
-            input_type,
-            TextEditInputType::HistoryUndo
-                | TextEditInputType::HistoryRedo
-                | TextEditInputType::InsertCompositionText
-                | TextEditInputType::InsertFromViewportPaste
-        )
-        && let (Some(before), Some(after)) = (value.as_str(), next_value.as_str())
-    {
-        crate::context_bootstrap::viewport_edit::ControlHistory::record(
-            runtime,
-            handle,
-            before.to_owned(),
-            start..end,
-            after.to_owned(),
-            caret as usize,
-        );
-    }
     let selection_changed =
         text_control_set_selection_range_internal(scope, runtime_ptr, handle, caret, caret);
     if changed
@@ -464,7 +442,16 @@ fn replace_text_control_selection_with_events(
             }
         )
     {
-        if changed {
+        // A viewport paste may replace a marked range. The viewport records
+        // it and completed compositions against the value before preedit.
+        #[cfg(feature = "molio")]
+        let grouped = matches!(
+            input_type,
+            TextEditInputType::InsertCompositionText | TextEditInputType::InsertFromViewportPaste
+        );
+        #[cfg(not(feature = "molio"))]
+        let grouped = false;
+        if changed && !grouped {
             unsafe { &mut *runtime_ptr }.record_text_control_edit(
                 handle,
                 selection,

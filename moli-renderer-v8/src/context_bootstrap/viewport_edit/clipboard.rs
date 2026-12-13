@@ -2,7 +2,7 @@ use moli_webapi::events::subclasses::construct_native_clipboard_event;
 use std::ops::ControlFlow;
 
 use super::{
-    ControlHistory, ViewportEditing, composition_event,
+    PendingControlEdit, ViewportEditing, composition_event,
     editor::{Editor, active_target, is_password_control, read_editor, replace_range, text_at},
 };
 use crate::{
@@ -469,7 +469,11 @@ impl ViewportEditing {
         {
             return None;
         }
-        let existing = self.take_composition(target, self.revision(&editor));
+        let mut existing = self.take_composition(target, self.revision(&editor));
+        let pending = match existing.as_mut() {
+            Some(state) => state.pending.take(),
+            None => PendingControlEdit::capture(runtime, &editor, editor.selection.clone()),
+        };
         let applied = replace_range(
             scope,
             host,
@@ -478,8 +482,8 @@ impl ViewportEditing {
             text,
             TextEditInputType::InsertFromViewportPaste,
         );
-        if applied {
-            ControlHistory::record_replacement(unsafe { &mut *host }, editor, existing.as_ref());
+        if applied && let Some(pending) = pending {
+            pending.commit(unsafe { &mut *host }, target);
         }
         if existing.is_some() {
             composition_event(scope, host, target, "compositionend", "");

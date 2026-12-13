@@ -220,25 +220,78 @@ pub(super) fn can_apply<'s>(
     document: DomHandle,
     direction: Direction,
 ) -> bool {
+    history_target(scope, runtime, document, direction).is_some()
+}
+
+fn history_target(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: *mut PageScriptHost,
+    document: DomHandle,
+    direction: Direction,
+) -> Option<DomHandle> {
     let host = unsafe { &*runtime };
     if let Some(control) = focused_control(host, document) {
-        return host.document_is_fully_active(document)
+        return (host.document_is_fully_active(document)
             && is_text_control_user_editable(host, control)
-            && host.can_apply_text_control_history(control, direction);
+            && host.can_apply_text_control_history(control, direction))
+        .then_some(control);
     }
-    let Some((_, store)) = history(scope, runtime, document) else {
-        return false;
-    };
+    let (_, store) = history(scope, runtime, document)?;
     let runtime = unsafe { &*runtime };
     store
         .borrow_mut()
-        .get_mut(&document)
-        .is_some_and(|history| {
-            history
-                .entries(direction)
-                .iter()
-                .any(|edit| host_is_active(runtime, edit))
-        })
+        .get_mut(&document)?
+        .entries(direction)
+        .iter()
+        .rev()
+        .find(|edit| host_is_active(runtime, edit))
+        .map(|edit| edit.host)
+}
+
+#[cfg(feature = "devtools")]
+pub(crate) fn perform_history_shortcut(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: *mut PageScriptHost,
+    key: &str,
+    modifiers: u8,
+) -> Option<bool> {
+    let focused = unsafe { &*runtime }.focused_document_and_element();
+    let (document, _) = focused;
+    // The viewport forwards both platform accelerators for form controls.
+    let accelerator = if cfg!(feature = "molio")
+        && matches!(modifiers & !8, 2 | 4)
+        && key == "z"
+        && focused_control(unsafe { &*runtime }, document).is_some()
+    {
+        modifiers & !8
+    } else if cfg!(target_os = "macos") {
+        4
+    } else {
+        2
+    };
+    let direction = match key {
+        "z" if modifiers == accelerator => Direction::Undo,
+        "z" if modifiers == (accelerator | 8) => Direction::Redo,
+        "y" if !cfg!(target_os = "macos") && modifiers == accelerator => Direction::Redo,
+        _ => return None,
+    };
+    let Some(target) = history_target(scope, runtime, document, direction) else {
+        return Some(false);
+    };
+    let context = node_owner_document_relevant_context(scope, runtime, target)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if !crate::native_bridge::element::dispatch_beforeinput(
+        scope,
+        runtime,
+        target,
+        direction.input_type(),
+        None,
+    ) || unsafe { &*runtime }.focused_document_and_element() != focused
+        || history_target(scope, runtime, document, direction) != Some(target)
+    {
+        return Some(false);
+    }
+    Some(apply(scope, runtime, document, direction, Some(target)))
 }
 
 pub(super) fn apply<'s>(
@@ -246,6 +299,7 @@ pub(super) fn apply<'s>(
     runtime: *mut PageScriptHost,
     document: DomHandle,
     direction: Direction,
+    keyboard_target: Option<DomHandle>,
 ) -> bool {
     let host = unsafe { &*runtime };
     if let Some(control) = focused_control(host, document) {
@@ -289,6 +343,17 @@ pub(super) fn apply<'s>(
         };
         if !host_is_active(unsafe { &*runtime }, &edit) {
             continue;
+        }
+        // A stale edit can yield no inverse. Do not consume a different
+        // editor's history under the first editor's beforeinput event.
+        if keyboard_target.is_some_and(|target| target != edit.host) {
+            store
+                .borrow_mut()
+                .entry(document)
+                .or_default()
+                .entries(direction)
+                .push_back(edit);
+            return false;
         }
         let roots: HashSet<_> = edit
             .changes

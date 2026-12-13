@@ -49,7 +49,7 @@ impl PageScriptHost {
             .remove(&control);
     }
 
-    pub(in crate::native_bridge) fn record_text_control_edit(
+    pub(crate) fn record_text_control_edit(
         &mut self,
         control: DomHandle,
         selection: Option<TextControlSelection>,
