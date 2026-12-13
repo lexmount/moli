@@ -11,6 +11,47 @@ use std::{
 
 const CHUNK: usize = 64 * 1024;
 
+/// A transfer can pause after a read, so only curl's sent-byte counter
+/// advances upload progress. A retry or redirect starts a fresh counter.
+pub(super) struct UploadProgress {
+    observer: crate::request::UploadObserver,
+    total: usize,
+    sent: Option<usize>,
+    last_event: Instant,
+}
+
+impl UploadProgress {
+    pub(super) fn new(request: &Request) -> Option<Self> {
+        let observer = request.upload_observer.clone()?;
+        if !request_sends_body(request) {
+            return None;
+        }
+        Some(Self {
+            observer,
+            total: request.upload_len()?,
+            sent: None,
+            last_event: Instant::now(),
+        })
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    pub(super) fn report(&mut self, sent: usize) {
+        if self.sent.is_some_and(|last| sent <= last) || sent > self.total {
+            return;
+        }
+        // Coalesce intermediate updates, never the end of the body.
+        if sent < self.total && self.last_event.elapsed() < Duration::from_millis(50) {
+            return;
+        }
+        self.sent = Some(sent);
+        self.last_event = Instant::now();
+        (self.observer.0)(sent, self.total);
+    }
+}
+
 pub(super) enum Upload {
     Buffered(Cursor<bytes::Bytes>),
     Blob(Box<BlobUpload>),

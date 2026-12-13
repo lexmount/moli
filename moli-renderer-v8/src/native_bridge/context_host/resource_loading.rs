@@ -1548,6 +1548,18 @@ impl PageScriptHost {
         }
     }
 
+    // Progress is non-terminal. Keep the request registered so an event
+    // handler can abort it or replace it with a new open()/send().
+    pub(crate) fn pending_upload(&self, internal_id: u64) -> Option<&PendingSubresourceFetchState> {
+        self.pending_subresource_fetches
+            .get(&internal_id)
+            .or_else(|| {
+                self.running_subresource_fetches
+                    .get(&internal_id)
+                    .map(|state| &state.pending)
+            })
+    }
+
     pub(crate) fn take_pending_subresource_fetch(
         &mut self,
         internal_id: u64,

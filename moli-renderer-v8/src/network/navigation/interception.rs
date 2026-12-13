@@ -114,20 +114,8 @@ impl NavigationInterception {
     }
 
     /// Overrides the current transport hop without changing the document's URL.
-    pub fn apply_request_override(
-        &mut self,
-        url: Url,
-        method: String,
-        headers: moli_fetch::RequestHeaders,
-        body: Option<bytes::Bytes>,
-        body_text: Option<std::sync::Arc<str>>,
-        redirect_headers: Option<moli_fetch::RequestHeaders>,
-    ) {
-        self.request.url = url;
-        self.request.method = method;
-        self.request.request_headers = headers;
-        self.request.set_body(body, body_text);
-        self.request.set_redirect_headers(redirect_headers);
+    pub fn apply_request_override(&mut self, request: moli_fetch::Request) {
+        self.request = request;
     }
 
     pub fn navigation_url(&self, response: &ResponseHead) -> Url {

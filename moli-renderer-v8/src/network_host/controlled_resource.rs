@@ -602,7 +602,10 @@ impl ControlledResourceLoad {
             let loader: ResourceRequestClient = self.load.request_client();
             let hop_cancel = self.cancel.child_for_subrequest();
             let (response, is_synthetic, observations) = match synthetic.take() {
-                Some(response) => (response, true, NetworkObservationJournal::default()),
+                Some(response) => {
+                    self.request.accept_synthetic_upload();
+                    (response, true, NetworkObservationJournal::default())
+                }
                 None => {
                     if self.load.network_offline() {
                         return Err("Network emulation offline".into());

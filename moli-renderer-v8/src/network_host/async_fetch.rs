@@ -2355,6 +2355,15 @@ mod tests {
             Some("payload".to_owned()),
         );
 
+        assert!(matches!(
+            next_async_subresource_event(&mut queue).await?,
+            AsyncSubresourceFetchEvent::XhrUploadProgress {
+                internal_id: 42,
+                loaded: 7,
+                total: 7,
+            }
+        ));
+
         head_sent_rx
             .await
             .expect("server should publish the response head and first bytes");
@@ -2518,6 +2527,15 @@ mod tests {
             Some("payload".to_owned()),
         );
 
+        assert!(matches!(
+            next_async_subresource_event(&mut queue).await?,
+            AsyncSubresourceFetchEvent::XhrUploadProgress {
+                internal_id: 43,
+                loaded: 7,
+                total: 7,
+            }
+        ));
+
         head_sent_rx
             .await
             .expect("server should publish the redirected final response head");
@@ -2531,7 +2549,9 @@ mod tests {
                     crate::types::SubresourceNetworkOutcome::Success { status: 204, .. }
                 ));
             }
-            other => anyhow::bail!("expected redirected-hop preflight first, got {other:?}"),
+            other => anyhow::bail!(
+                "expected redirected-hop preflight after the original upload, got {other:?}"
+            ),
         }
         let body_source_id = match next_async_subresource_event(&mut queue).await? {
             AsyncSubresourceFetchEvent::StreamingStarted(started) => {

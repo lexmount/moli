@@ -2236,7 +2236,7 @@ async fn navigation_engine_service_worker_multipart_redirect_preserves_protocol_
                     moli_fetch::LocalFileNavigationAccess::Denied,
                     "POST",
                     &format!("{base_url}{upload_path}"),
-                    Some(body.clone()),
+                    Some(moli_fetch::UploadBody::Bytes(body.clone())),
                     Some(body_text.clone()),
                     vec![(
                         "Content-Type".to_owned(),

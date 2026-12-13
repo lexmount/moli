@@ -919,7 +919,7 @@ enum FormSubmissionMethod {
     },
     Post {
         resolved_url: Url,
-        body: bytes::Bytes,
+        body: moli_fetch::UploadBody,
         content_type: String,
         form_data_entries: Vec<(String, v8::Global<v8::Value>)>,
     },
@@ -967,12 +967,12 @@ fn submit_form_to_popup_browsing_context(
             let Ok(request) = moli_fetch::Request::new_bytes(
                 "POST",
                 resolved_url.as_str(),
-                Some(body),
+                None,
                 vec![("Content-Type".to_owned(), content_type)],
             ) else {
                 return false;
             };
-            (request, Some(form_data))
+            (request.with_upload_body(Some(body)), Some(form_data))
         }
     };
     let source_element = wrap_handle_object(scope, runtime_ptr, submitter.unwrap_or(form_handle));
@@ -1061,7 +1061,7 @@ fn submit_post_form_to_top_level_browsing_context(
     form_handle: DomHandle,
     submitter: Option<DomHandle>,
     resolved_url: Url,
-    body: bytes::Bytes,
+    body: moli_fetch::UploadBody,
     content_type: String,
     form_data_entries: &[(String, v8::Global<v8::Value>)],
     history: NavigationHistoryMutation,
@@ -1121,7 +1121,7 @@ fn submit_post_form_to_child_browsing_context(
     submitter: Option<DomHandle>,
     target_document: DomHandle,
     resolved_url: Url,
-    body: bytes::Bytes,
+    body: moli_fetch::UploadBody,
     content_type: String,
     form_data_entries: &[(String, v8::Global<v8::Value>)],
     initiator: RendererNavigationInitiator,
@@ -1220,7 +1220,7 @@ fn build_form_submission_request(
         let encoded = serialize_submission_body(scope, &entries, enctype?, submission_encoding)?;
         return Some(FormSubmissionMethod::Post {
             resolved_url,
-            body: encoded.body.into(),
+            body: encoded.body,
             content_type: encoded.content_type,
             form_data_entries: entries,
         });
@@ -1375,7 +1375,7 @@ fn resolve_form_submission_enctype(
 }
 
 struct EncodedSubmissionBody {
-    body: Vec<u8>,
+    body: moli_fetch::UploadBody,
     content_type: String,
 }
 
@@ -1404,18 +1404,26 @@ fn serialize_submission_body(
                     .collect::<Vec<_>>()
                     .join("");
             EncodedSubmissionBody {
-                body: encode_text_for_legacy_web(&body, submission_encoding).into_owned(),
+                body: moli_fetch::UploadBody::Bytes(
+                    encode_text_for_legacy_web(&body, submission_encoding)
+                        .into_owned()
+                        .into(),
+                ),
                 content_type: "text/plain".to_owned(),
             }
         }
         _ => EncodedSubmissionBody {
-            body: form_urlencoded_serialize_pairs(
-                normalize_form_submission_pairs(form_data_entries_to_string_pairs(scope, entries))
+            body: moli_fetch::UploadBody::Bytes(
+                form_urlencoded_serialize_pairs(
+                    normalize_form_submission_pairs(form_data_entries_to_string_pairs(
+                        scope, entries,
+                    ))
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str())),
-                submission_encoding,
-            )
-            .into_bytes(),
+                    submission_encoding,
+                )
+                .into(),
+            ),
             content_type: "application/x-www-form-urlencoded".to_owned(),
         },
     })

@@ -2239,7 +2239,14 @@ fn detached_form_post_submission_uses_request_body_not_query() {
         "https://detached-form-post.test/submit?existing=1"
     );
     assert_eq!(request.method, "POST");
-    assert_eq!(request.body.as_deref(), Some(&b"a+b=c%2Bd"[..]));
+    assert_eq!(
+        request
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::buffered)
+            .map(AsRef::as_ref),
+        Some(&b"a+b=c%2Bd"[..])
+    );
     assert_eq!(
         request.request_headers,
         vec![(
@@ -2278,7 +2285,14 @@ fn top_level_form_post_submission_queues_navigation_request() {
         "https://top-level-form-post.test/submit?existing=1"
     );
     assert_eq!(pending.request_method, "POST");
-    assert_eq!(pending.request_body.as_deref(), Some(&b"a+b=c%2Bd"[..]));
+    assert_eq!(
+        pending
+            .request_body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::buffered)
+            .map(AsRef::as_ref),
+        Some(&b"a+b=c%2Bd"[..])
+    );
     assert_eq!(
         pending.request_headers,
         vec![(
@@ -2375,7 +2389,11 @@ fn detached_form_submission_uses_document_encoding_for_urlencoded_body() {
     };
 
     assert_eq!(
-        request.body.as_deref(),
+        request
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::buffered)
+            .map(AsRef::as_ref),
         Some(&b"_charset_=GBK&_CHARSET_=GBK&q=%BC%D2%BE%D3"[..])
     );
 }
@@ -2572,7 +2590,14 @@ fn form_post_submission_uses_document_encoding_for_urlencoded_body() {
 
     assert_eq!(request.url.as_str(), "https://form-gbk-post.test/submit");
     assert_eq!(request.method, "POST");
-    assert_eq!(request.body.as_deref(), Some(&b"q=%BC%D2%BE%D3"[..]));
+    assert_eq!(
+        request
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::buffered)
+            .map(AsRef::as_ref),
+        Some(&b"q=%BC%D2%BE%D3"[..])
+    );
 }
 #[tokio::test]
 async fn iso_2022_jp_get_form_data_url_target_posts_stateful_values() {
@@ -6372,7 +6397,11 @@ fn native_form_keywords_resolve_from_owner_for_get_and_post() {
                             "{description}"
                         );
                         assert_eq!(
-                            pending.request_body.as_deref(),
+                            pending
+                                .request_body
+                                .as_ref()
+                                .and_then(moli_fetch::UploadBody::buffered)
+                                .map(AsRef::as_ref),
                             (method == "post").then_some(&b"value=b"[..]),
                             "{description}"
                         );
@@ -6418,7 +6447,11 @@ fn native_form_keywords_resolve_from_owner_for_get_and_post() {
                                     "{description}"
                                 );
                                 assert_eq!(
-                                    request.body.as_deref(),
+                                    request
+                                        .body
+                                        .as_ref()
+                                        .and_then(moli_fetch::UploadBody::buffered)
+                                        .map(AsRef::as_ref),
                                     (method == "post").then_some(&b"value=b"[..]),
                                     "{description}"
                                 );

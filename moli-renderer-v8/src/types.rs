@@ -941,6 +941,11 @@ pub(crate) enum AsyncSubresourceFetchEventTarget {
 #[derive(Debug)]
 pub(super) enum AsyncSubresourceFetchEvent {
     InterceptionOutputReady(crate::network::interception_output::InterceptionOutputWake),
+    XhrUploadProgress {
+        internal_id: u64,
+        loaded: usize,
+        total: usize,
+    },
     InterceptedXhrCompleted(Box<crate::network_host::controlled_resource::ResourceLoadResult>),
     InterceptedXhrStreamingStarted {
         info: Box<PendingSubresourceFetchInfo>,
@@ -970,7 +975,8 @@ impl AsyncSubresourceFetchEvent {
             Self::Completion(completion) => AsyncSubresourceFetchEventTarget::Completion {
                 internal_id: completion.internal_id,
             },
-            Self::RequestExtraInfo { internal_id, .. } => {
+            Self::XhrUploadProgress { internal_id, .. }
+            | Self::RequestExtraInfo { internal_id, .. } => {
                 AsyncSubresourceFetchEventTarget::Completion {
                     internal_id: *internal_id,
                 }

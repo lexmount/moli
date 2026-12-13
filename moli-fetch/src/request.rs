@@ -44,7 +44,7 @@ pub enum CookieHeaderPolicy {
 
 /// Replayable request payload. Only resident bytes have a synchronous
 /// protocol view. A lazy source stays attached through redirects and retries.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UploadBody {
     Bytes(bytes::Bytes),
     Blob(moli_file_api::BlobData),
@@ -91,6 +91,15 @@ impl UploadBody {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct UploadObserver(pub(crate) std::sync::Arc<dyn Fn(usize, usize) + Send + Sync>);
+
+impl std::fmt::Debug for UploadObserver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UploadObserver")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Request {
     pub url: Url,
@@ -99,6 +108,7 @@ pub struct Request {
     /// Use `set_body` when replacing an upload that has a separate text view.
     pub body: Option<bytes::Bytes>,
     blob_body: Option<moli_file_api::BlobData>,
+    pub(crate) upload_observer: Option<UploadObserver>,
     /// Optional protocol view supplied by the body serializer (e.g. multipart
     /// with file contents omitted). Never used as the transport upload.
     body_text: Option<std::sync::Arc<str>>,
@@ -685,6 +695,7 @@ impl Request {
             method: "GET".to_owned(),
             body: None,
             blob_body: None,
+            upload_observer: None,
             body_text: None,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
@@ -728,6 +739,7 @@ impl Request {
             method: "GET".to_owned(),
             body: None,
             blob_body: None,
+            upload_observer: None,
             body_text: None,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
@@ -804,6 +816,7 @@ impl Request {
             method: method.to_owned(),
             body,
             blob_body: None,
+            upload_observer: None,
             body_text: None,
             request_headers: request_headers.into(),
             redirect_headers: None,
@@ -1459,6 +1472,35 @@ impl Request {
             None => {}
         }
         self
+    }
+
+    /// Reports transport progress, including the final byte, independently of
+    /// the response. The observer runs on the network thread and must not block.
+    pub fn with_upload_observer(
+        mut self,
+        observer: impl Fn(usize, usize) + Send + Sync + 'static,
+    ) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Cloned requests can replay a body on redirects and retries. They
+        // share one observable upload, including a terminal empty body.
+        let reported = AtomicUsize::new(0);
+        self.upload_observer = Some(UploadObserver(std::sync::Arc::new(move |sent, total| {
+            let mark = if sent == total { usize::MAX } else { sent };
+            if reported.fetch_max(mark, Ordering::Relaxed) < mark {
+                observer(sent, total);
+            }
+        })));
+        self
+    }
+
+    /// A synthetic handler accepted the request without opening a transport.
+    pub fn accept_synthetic_upload(&self) {
+        if let Some(observer) = &self.upload_observer
+            && let Some(len) = self.upload_len()
+        {
+            (observer.0)(len, len);
+        }
     }
 
     pub fn upload_body(&self) -> Option<UploadBody> {

@@ -65,7 +65,7 @@ use self::response_type::XmlHttpRequestResponseType;
 pub(crate) use self::send::prepare_xhr_send_body;
 pub(crate) use self::send::{
     PreparedXhrSendBody, capture_xhr_upload_listener_flag, convert_xhr_send_body_from_args,
-    dispatch_xhr_loadstart, dispatch_xhr_upload_complete, xhr_author_request_headers,
+    dispatch_xhr_loadstart, dispatch_xhr_upload_progress, xhr_author_request_headers,
 };
 
 pub(crate) use moli_webapi::events::progress::install_progress_event_template_bindings;

@@ -1832,7 +1832,7 @@ pub(super) fn start_session_owner_navigation_from_renderer(
     owner: &CommandOwnerScope,
     url: &str,
     request_method: &str,
-    request_body: Option<&bytes::Bytes>,
+    request_body: Option<&moli_fetch::UploadBody>,
     request_headers: &[(String, String)],
     browser_navigation_kind: moli_fetch::BrowserNavigationRequestKind,
     web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,
@@ -2616,7 +2616,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     referrer: Option<&str>,
     result_projection: NavigationResultProjection,
     request_method: &str,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::UploadBody>,
     request_headers: Vec<(String, String)>,
     allow_background_navigation: bool,
     request_load_policy: NavigationRequestLoadPolicy,
@@ -2693,9 +2693,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         announced_redirects: 0,
         requested_url: requested_url.clone(),
         request_method: request_method.to_owned(),
-        request_body: request_body
-            .as_deref()
-            .map(|body| String::from_utf8_lossy(body).into_owned()),
+        request_body: request_body.as_ref().and_then(moli_fetch::UploadBody::text),
         request_body_bytes: request_body,
         request_headers: headers,
         request_load_policy,

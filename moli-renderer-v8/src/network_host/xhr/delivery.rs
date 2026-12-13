@@ -12,7 +12,9 @@ pub(crate) use self::failure::{
     apply_xhr_failure, apply_xhr_streaming_failure, throw_synchronous_xhr_failure,
 };
 pub(super) use self::pending::{queue_xhr_failure_delivery, queue_xhr_response_delivery};
-pub(in crate::network_host::xhr) use self::progress::clear_xhr_progress_throttle;
+pub(in crate::network_host::xhr) use self::progress::{
+    clear_xhr_progress_throttle, xhr_stream_is_current,
+};
 pub(super) use self::response::apply_xhr_response_pending_body;
 pub(crate) use self::response::{
     XhrStreamingBody, apply_xhr_response, apply_xhr_response_body_source,

@@ -95,18 +95,8 @@ pub(super) fn xhr_send_callback<'s>(
         }
     };
     mark_xhr_timeout_start(scope, xhr);
-    let open_generation =
-        xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
-    if async_request {
-        if !dispatch_xhr_loadstart(scope, xhr, prepared.send_body.as_ref()) {
-            return;
-        }
-        if matches!(prepared.send_body, Some(moli_fetch::UploadBody::Bytes(_))) {
-            dispatch_xhr_upload_complete(scope, xhr);
-        }
-        if xhr_is_aborted(scope, xhr) || xhr_open_generation_changed(scope, xhr, open_generation) {
-            return;
-        }
+    if async_request && !dispatch_xhr_loadstart(scope, xhr, prepared.send_body.as_ref()) {
+        return;
     }
 
     let owner = prepared.owner;
@@ -276,14 +266,19 @@ pub(crate) fn dispatch_xhr_loadstart(
     !xhr_is_aborted(scope, xhr) && !xhr_open_generation_changed(scope, xhr, open_generation)
 }
 
-// A lazy upload may still fail after send() returns. Only report success
-// once a response arrives. Error, abort and timeout consume the same slot.
-fn take_pending_upload_length(
+fn pending_upload_length(
     scope: &mut v8::PinScope<'_, '_>,
     xhr: v8::Local<'_, v8::Object>,
 ) -> Option<f64> {
     let value = xhr_state_value(scope, xhr, XHR_PENDING_UPLOAD_LENGTH_SLOT)?;
-    let total = v8::Local::<v8::Number>::try_from(value).ok()?.value();
+    Some(v8::Local::<v8::Number>::try_from(value).ok()?.value())
+}
+
+fn take_pending_upload_length(
+    scope: &mut v8::PinScope<'_, '_>,
+    xhr: v8::Local<'_, v8::Object>,
+) -> Option<f64> {
+    let total = pending_upload_length(scope, xhr)?;
     set_xhr_state_value(
         scope,
         xhr,
@@ -293,15 +288,37 @@ fn take_pending_upload_length(
     Some(total)
 }
 
-pub(crate) fn dispatch_xhr_upload_complete(
+pub(crate) fn dispatch_xhr_upload_progress(
+    scope: &mut v8::PinScope<'_, '_>,
+    xhr: v8::Local<'_, v8::Object>,
+    internal_id: u64,
+    loaded: usize,
+    total: usize,
+) {
+    if !super::delivery::xhr_stream_is_current(scope, xhr, internal_id) {
+        return;
+    }
+    if loaded == total {
+        dispatch_xhr_upload_complete(scope, xhr);
+    } else if pending_upload_length(scope, xhr).is_some() {
+        xhr_dispatch_upload_progress_event(scope, xhr, "progress", loaded as f64, total as f64);
+    }
+}
+
+pub(super) fn dispatch_xhr_upload_complete(
     scope: &mut v8::PinScope<'_, '_>,
     xhr: v8::Local<'_, v8::Object>,
 ) -> bool {
-    let Some(total) = take_pending_upload_length(scope, xhr) else {
+    let Some(total) = pending_upload_length(scope, xhr) else {
         return true;
     };
     let generation = xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
     for event_type in ["progress", "load", "loadend"] {
+        // A final progress listener can still abort the upload or reopen the
+        // XHR. Claim completion only once that listener returns to this request.
+        if event_type == "load" && take_pending_upload_length(scope, xhr).is_none() {
+            return false;
+        }
         xhr_dispatch_upload_progress_event(scope, xhr, event_type, total, total);
         if scope.is_execution_terminating()
             || xhr_is_aborted(scope, xhr)

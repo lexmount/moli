@@ -381,6 +381,7 @@ async fn event_source_network_fallback_preserves_no_store_with_cache_disabled() 
                         panic!("expected streaming EventSource fallback, got {completion:?}");
                     }
                     AsyncSubresourceFetchEvent::InterceptionOutputReady(_)
+                    | AsyncSubresourceFetchEvent::XhrUploadProgress { .. }
                     | AsyncSubresourceFetchEvent::InterceptedXhrCompleted(_)
                     | AsyncSubresourceFetchEvent::InterceptedXhrStreamingStarted { .. } => {
                         panic!("EventSource fallback must not create XHR interception tasks");

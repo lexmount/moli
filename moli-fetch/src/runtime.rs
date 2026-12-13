@@ -2486,6 +2486,7 @@ struct ActiveRawStreamingTransferContext {
 
 pub(crate) struct FetchTransferHandler {
     upload: Upload,
+    upload_progress: Option<upload::UploadProgress>,
     response: FetchResponseCollector,
     response_body_observed: bool,
     network_observation_recorder: Option<NetworkObservationRecorder>,
@@ -2531,6 +2532,7 @@ impl FetchTransferHandler {
     fn new(response: FetchResponseCollector) -> Self {
         Self {
             upload: Upload::default(),
+            upload_progress: None,
             response,
             response_body_observed: false,
             network_observation_recorder: None,
@@ -2652,6 +2654,11 @@ impl Handler for FetchTransferHandler {
     }
 
     fn progress(&mut self, dltotal: f64, dlnow: f64, ultotal: f64, ulnow: f64) -> bool {
+        if ulnow > 0.0
+            && let Some(progress) = &mut self.upload_progress
+        {
+            progress.report(ulnow as usize);
+        }
         if dlnow > 0.0 {
             self.mark_response_body_received();
         }
@@ -2674,6 +2681,13 @@ impl Handler for FetchTransferHandler {
                 let is_proxy_connect = self
                     .proxy_connect_response_recorder
                     .record_outgoing_header_block(data);
+                // An explicit empty body has no positive progress callback.
+                if !is_proxy_connect
+                    && let Some(progress) = &mut self.upload_progress
+                    && progress.is_empty()
+                {
+                    progress.report(0);
+                }
                 if !is_proxy_connect
                     && let Some(recorder) = self.network_observation_recorder.as_ref()
                 {
@@ -2695,7 +2709,14 @@ fn configure_network_observation(
     capture_proxy_connect_response: bool,
 ) -> Result<()> {
     let recorder = request.network_observation_recorder().cloned();
-    let verbose = recorder.is_some() || capture_proxy_connect_response;
+    easy.get_mut().upload_progress = upload::UploadProgress::new(request);
+    let verbose = recorder.is_some()
+        || capture_proxy_connect_response
+        || easy
+            .get_ref()
+            .upload_progress
+            .as_ref()
+            .is_some_and(upload::UploadProgress::is_empty);
     if let Some(recorder) = recorder.as_ref() {
         recorder.begin_request(request, request_cookie_report.cloned());
     }

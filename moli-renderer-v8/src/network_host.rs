@@ -203,7 +203,7 @@ pub(crate) use self::xhr::{
     apply_xhr_streaming_response_body_source, apply_xhr_streaming_response_chunk,
     apply_xhr_streaming_response_head, apply_xhr_timeout, begin_xhr_send,
     capture_xhr_upload_listener_flag, convert_xhr_send_body_from_args, dispatch_xhr_loadstart,
-    dispatch_xhr_upload_complete, finish_xhr_abort, install_progress_event_template_bindings,
+    dispatch_xhr_upload_progress, finish_xhr_abort, install_progress_event_template_bindings,
     install_window_xml_http_request_template_bindings, install_xml_http_request_bindings,
     install_xml_http_request_event_target_bindings, progress_event_constructor_callback,
     set_xhr_state_number, throw_synchronous_xhr_failure, xhr_author_request_headers,

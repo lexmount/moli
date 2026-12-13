@@ -1222,7 +1222,7 @@ pub(in crate::domains) fn prepare_renderer_navigation_request(
     owner: CommandOwnerScope,
     url: &str,
     request_method: &str,
-    request_body: Option<&bytes::Bytes>,
+    request_body: Option<&moli_fetch::UploadBody>,
     request_headers: &[(String, String)],
     browser_navigation_kind: moli_fetch::BrowserNavigationRequestKind,
     web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,

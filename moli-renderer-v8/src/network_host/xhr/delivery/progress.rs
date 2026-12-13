@@ -88,7 +88,7 @@ struct XhrProgressTimerDataDeclaration<'scope> {
     internal_id: f64,
 }
 
-pub(super) fn xhr_stream_is_current(
+pub(in crate::network_host::xhr) fn xhr_stream_is_current(
     scope: &mut v8::PinScope<'_, '_>,
     xhr: v8::Local<'_, v8::Object>,
     internal_id: u64,

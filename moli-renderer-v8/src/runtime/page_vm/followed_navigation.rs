@@ -100,7 +100,7 @@ pub(super) async fn load_followed_location_navigation(
     initiator_url: Option<Url>,
     url: Url,
     request_method: String,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::UploadBody>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
     initiator: Option<&RendererNavigationInitiator>,
@@ -609,13 +609,14 @@ fn build_followed_location_navigation_request(
     initiator_url: Option<&Url>,
     url: &Url,
     request_method: &str,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::UploadBody>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
     initiator: Option<&RendererNavigationInitiator>,
 ) -> Result<Request> {
-    Request::new_bytes(request_method, url.as_str(), request_body, request_headers).map(|request| {
+    Request::new_bytes(request_method, url.as_str(), None, request_headers).map(|request| {
         let request = request
+            .with_upload_body(request_body)
             .with_request_mode(moli_fetch::RequestMode::Navigate)
             .with_top_level_navigation_cookie_context()
             .with_browser_navigation_kind(browser_navigation_kind);
@@ -2031,7 +2032,7 @@ mod tests {
             Some(&initiator_url),
             &target_url,
             "POST",
-            Some(body.clone()),
+            Some(moli_fetch::UploadBody::Bytes(body.clone())),
             vec![(
                 "Content-Type".to_owned(),
                 "application/x-www-form-urlencoded".to_owned(),
@@ -2086,7 +2087,9 @@ mod tests {
             Some(initiator),
             Url::parse("data:text/html,<p>payload</p>").unwrap(),
             "POST".to_owned(),
-            Some(bytes::Bytes::from_static(b"upload")),
+            Some(moli_fetch::UploadBody::Bytes(bytes::Bytes::from_static(
+                b"upload",
+            ))),
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
             None,

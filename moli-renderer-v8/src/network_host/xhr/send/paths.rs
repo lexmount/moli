@@ -282,7 +282,7 @@ pub(super) fn spawn_network_xhr_fetch(
         let completion_tx = host.resource_completion_sender();
         let runner = request_client.resource_task_runner();
         let mut controlled = control.load(
-            request,
+            completion_tx.observe_xhr_upload(request, internal_id),
             info,
             load,
             cancel_handle,
