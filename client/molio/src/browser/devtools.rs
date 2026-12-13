@@ -22,9 +22,9 @@ impl Tools {
         self.docked().then(|| self.pane.read(cx).focus.clone())
     }
 
-    pub(super) fn hide(&self, cx: &mut App) {
+    pub(super) fn hide(&self, window: &mut Window, cx: &mut App) {
         if self.docked() {
-            self.pane.update(cx, |pane, _| pane.hide());
+            self.pane.update(cx, |pane, cx| pane.hide(window, cx));
         }
     }
 
@@ -97,8 +97,8 @@ impl BrowserWindow {
         if let Some(tools) = &tab.tools {
             match action {
                 Action::Toggle => self.close_tools(id, window, cx),
-                Action::InspectElement => tools.pane.read(cx).shortcut('C'),
-                Action::ToggleDock => tools.pane.read(cx).shortcut('D'),
+                Action::InspectElement => tools.pane.read(cx).shortcut(Action::InspectElement),
+                Action::ToggleDock => tools.pane.read(cx).shortcut(Action::ToggleDock),
             }
             return;
         }
@@ -113,18 +113,19 @@ impl BrowserWindow {
         else {
             return;
         };
-        let pane = cx.new(|cx| {
-            let (pane, frontend) = Pane::new(self.devtools_side, cx);
-            if action == Action::InspectElement {
-                pane.shortcut('C');
-            } else if self.devtools_side != DockSide::Undocked {
-                // Focus on open. An initial dock event can arrive after the
-                // user has already moved focus back to the page.
-                pane.focus.focus(window, cx);
+        let (connection, frontend) = match self.host.open_devtools(target, self.devtools_side) {
+            Ok(pair) => pair,
+            Err(error) => {
+                eprintln!("Could not open Developer Tools: {error:#}");
+                return;
             }
-            self.host.open_devtools(target, frontend);
-            pane
-        });
+        };
+        let pane = cx.new(|cx| Pane::new(connection, frontend, window, cx));
+        if action == Action::InspectElement {
+            pane.read(cx).shortcut(action);
+        } else if self.devtools_side != DockSide::Undocked {
+            pane.read(cx).focus.clone().focus(window, cx);
+        }
         self.attach_tools(pane, window, cx);
     }
 
@@ -156,6 +157,7 @@ impl BrowserWindow {
                     Event::Dock(side) => {
                         browser.devtools_side = *side;
                         if *side == DockSide::Undocked {
+                            tools.hide(window, cx);
                             if let Err(error) = tools.undock(cx) {
                                 eprintln!("Could not undock DevTools: {error:#}");
                                 browser.close_tools(id, window, cx);
@@ -167,11 +169,18 @@ impl BrowserWindow {
                             if browser.active == id {
                                 tools.pane.read(cx).focus.clone().focus(window, cx);
                             } else {
-                                tools.hide(cx);
+                                tools.hide(window, cx);
                             }
                         }
                     }
                     Event::Close => browser.close_tools(id, window, cx),
+                    Event::Open(url) => {
+                        if let Ok(url) = url::Url::parse(url)
+                            && matches!(url.scheme(), "http" | "https")
+                        {
+                            browser.add_tab(Some(url.into()), window, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });

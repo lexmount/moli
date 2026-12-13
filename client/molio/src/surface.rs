@@ -175,20 +175,9 @@ impl ViewportImage {
 impl MoliSurface {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let activation = cx.observe_window_activation(window, |surface, window, _| {
-            if !window.is_window_active() {
-                surface.finish_composition();
-                surface.cancel_wheel();
-            }
-            surface.sync_activity(window);
-        });
-        let focus_in = cx.on_focus_in(&focus, window, |surface, window, _| {
-            surface.sync_activity(window);
-        });
-        let focus_out = cx.on_focus_out(&focus, window, |surface, _, window, _| {
-            surface.finish_composition();
-            surface.sync_activity(window);
-        });
+        let subscriptions = Self::subscribe(&focus, window, cx);
+        cx.on_release_in(window, |surface, window, _| surface.drop_image(window))
+            .detach();
         Self {
             focus,
             commands: None,
@@ -207,8 +196,45 @@ impl MoliSurface {
             presented: None,
             wheel_route: None,
             text_input: MoliTextInputBridge::default(),
-            _subscriptions: vec![activation, focus_in, focus_out],
+            _subscriptions: subscriptions,
         }
+    }
+
+    fn subscribe(
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let activation = cx.observe_window_activation(window, |surface, window, _| {
+            if !window.is_window_active() {
+                surface.finish_composition();
+                surface.cancel_wheel();
+            }
+            surface.sync_activity(window);
+        });
+        let focus_in = cx.on_focus_in(focus, window, |surface, window, _| {
+            surface.sync_activity(window);
+        });
+        let focus_out = cx.on_focus_out(focus, window, |surface, _, window, _| {
+            surface.finish_composition();
+            surface.sync_activity(window);
+        });
+        vec![activation, focus_in, focus_out]
+    }
+
+    pub fn suspend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._subscriptions.clear();
+        self.clear_frame(window, cx);
+        self.finish_composition();
+        self.activity = None;
+        self.send(TabCommand::Activity(DocumentActivity::new(false, false)));
+    }
+
+    /// The same surface can move between a browser window and a floating pane.
+    pub fn rebind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._subscriptions = Self::subscribe(&self.focus, window, cx);
+        self.display_tick_pending = false;
+        self.sync_activity(window);
     }
 
     pub fn select_tab(
@@ -699,9 +725,13 @@ impl MoliSurface {
         };
         if primary && !event.keystroke.modifiers.alt {
             match (event.keystroke.key.as_str(), self.document) {
-                ("c", Some(document)) => {
+                ("c" | "x", Some(document)) => {
                     let (reply, text) = oneshot::channel();
-                    self.send(TabCommand::Copy { document, reply });
+                    if event.keystroke.key == "x" {
+                        self.apply_text_edit(RendererViewportEditAction::Cut { reply });
+                    } else {
+                        self.send(TabCommand::Copy { document, reply });
+                    }
                     cx.spawn_in(window, async move |_, cx| {
                         if let Ok(Some(text)) = text.await {
                             let _ = cx.update(|_, cx| {
@@ -726,7 +756,13 @@ impl MoliSurface {
             return;
         }
         let keystroke = &event.keystroke;
-        let text = if !composing && keystroke.modifiers.is_subset_of(&Modifiers::shift()) {
+        // Option and Option+Shift produce printable characters on macOS.
+        let text_modifiers = Modifiers {
+            shift: true,
+            alt: cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        let text = if !composing && keystroke.modifiers.is_subset_of(&text_modifiers) {
             keystroke
                 .key_char
                 .as_deref()
@@ -785,6 +821,8 @@ impl Render for MoliSurface {
                     && cursor.viewport_revision == self.revision
             })
             .map_or(CursorStyle::Arrow, native_cursor);
+        let moving = surface.clone();
+        let releasing = surface.clone();
         let mut content = div()
             .id("moli-surface")
             .relative()
@@ -799,16 +837,34 @@ impl Render for MoliSurface {
             .on_mouse_exit(cx.listener(|surface, _, window, _| {
                 surface.set_pointer_over(false, window);
             }))
+            // The surface that received the press owns the drag, even when
+            // another surface occludes it before layout catches up.
+            .on_mouse_move_all(move |event, phase, hitbox, window, cx| {
+                if phase == DispatchPhase::Capture && moving.read(cx).buttons != 0 {
+                    moving.update(cx, |surface, cx| {
+                        surface.mouse_move(event, window, cx);
+                        surface.pointer_over = hitbox.is_hovered(window);
+                        cx.stop_propagation();
+                    });
+                }
+            })
+            .on_mouse_up_all(move |event, phase, _, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && releasing.read(cx).buttons & mouse_button(event.button).1 != 0
+                {
+                    releasing.update(cx, |surface, cx| {
+                        surface.mouse_up(event, window, cx);
+                        cx.stop_propagation();
+                    });
+                }
+            })
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_drop(cx.listener(Self::drop_files))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
-            content = content
-                .on_mouse_down(button, cx.listener(Self::mouse_down))
-                .on_mouse_up(button, cx.listener(Self::mouse_up))
-                .on_mouse_up_out(button, cx.listener(Self::mouse_up));
+            content = content.on_mouse_down(button, cx.listener(Self::mouse_down));
         }
         content.child(
             canvas(
@@ -1030,13 +1086,26 @@ pub(crate) fn dom_key(keystroke: &Keystroke) -> (String, String) {
         "pageup" => "PageUp",
         "pagedown" => "PageDown",
         "space" => return (" ".to_owned(), "Space".to_owned()),
+        _ if name
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=24).contains(&n)) =>
+        {
+            let code = name.to_ascii_uppercase();
+            return (code.clone(), code);
+        }
         _ => {
             let code = if name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic() {
                 format!("Key{}", name.to_ascii_uppercase())
             } else if name.len() == 1 && name.as_bytes()[0].is_ascii_digit() {
                 format!("Digit{name}")
             } else {
-                "Unidentified".to_owned()
+                match name {
+                    "-" => "Minus",
+                    "=" => "Equal",
+                    _ => "Unidentified",
+                }
+                .to_owned()
             };
             return (
                 keystroke
@@ -1068,6 +1137,17 @@ mod tests {
             frame: RendererFrameToken { page_id },
             document: RendererDocumentToken::new_for_testing(page_id, 1),
             epoch: RendererLifecycleEpoch(0),
+        }
+    }
+
+    #[test]
+    fn function_keys_keep_their_dom_code() {
+        for name in ["f1", "f8", "f10", "f11", "f24"] {
+            let code = name.to_ascii_uppercase();
+            assert_eq!(
+                dom_key(&Keystroke::parse(name).unwrap()),
+                (code.clone(), code)
+            );
         }
     }
 

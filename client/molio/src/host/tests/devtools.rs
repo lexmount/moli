@@ -308,9 +308,7 @@ async fn browser_discovery_and_target_control_share_the_native_tab_list() -> Res
     assert_eq!(targets[0]["title"], "Local");
     assert_eq!(
         targets[0]["devtoolsFrontendUrl"],
-        format!(
-            "devtools://devtools/bundled/devtools_app.html?ws=127.0.0.1:{port}/devtools/page/{id}"
-        )
+        format!("/devtools/frontend/devtools_app.html?ws=127.0.0.1:{port}/devtools/page/{id}")
     );
     let mut browser = Client::connect(&ws).await?;
     let url = "data:text/html,<title>Remote</title>";

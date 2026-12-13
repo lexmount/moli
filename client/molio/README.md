@@ -23,7 +23,7 @@ Press **F12** or choose **Developer Tools** from the browser menu. DevTools open
 Use `--devtools-dock` to choose the initial placement (`right`, `bottom`, `left` or `undocked`). This option does not open DevTools on startup. New panels use the last placement selected in this molio session.
 
 ```sh
-cargo run --locked -p molio -- --devtools-dock=bottom https://example.org
+cargo run --locked --release -p molio -- --devtools-dock=bottom https://example.org
 ```
 
 | Action | Linux | macOS |
@@ -34,16 +34,17 @@ cargo run --locked -p molio -- --devtools-dock=bottom https://example.org
 
 Hover over a node in Elements to see its box highlighted in molio. Use the picker to select an element on the page, then try `$0` in Console. Press Escape to cancel picking.
 
-Each inspected tab uses the DevTools frontend bundled with an installed Chrome or Chromium. Set `MOLIO_CHROMIUM` to the browser executable if automatic discovery fails. Set `MOLIO_DEVTOOLS_LOG=1` to include frontend process logs on stderr.
+molio bundles a [pinned DevTools frontend](vendor/devtools/README.md). Building and running molio requires no Chromium installation. Each inspector runs on its own Moli surface in a separate, in-memory browser context. DevTools stays responsive when a breakpoint pauses the inspected page. The inspector is private to the tab and does not appear in CDP target discovery.
 
-The frontend runs in a headless Chromium process with a temporary profile. Its built-in split view reports the page bounds to molio. GPUI displays the frontend frames and places the live Moli surface in that rectangle. The inspected document, its JavaScript and rendering stay in molio. Background tabs stop streaming docked frontend frames. No `--remote-debugging-port` option is required for local inspection.
+The frontend connects to the inspected tab over a loopback page WebSocket. The upstream split view supplies the rectangle for the inspected page. Both surfaces use native molio painting and input. Background tabs suspend their docked panels. Local inspection works without an explicit debugging port.
 
 The available panels and commands depend on Moli's CDP support. Use **Computed** and **Show all** to inspect resolved styles. The Styles pane can display inline styles, but Moli does not yet report the full list of matching stylesheet rules. To record the main document request in Network, reload through DevTools. Navigation from the desktop address bar uses the native loading path.
 
-To check compatibility with your installed Chromium, run the live frontend tests. They exercise docking, resizing, frontend zoom, soft menus and Console editing through GPUI's text input and clipboard callbacks. To check a platform input method, open Console with that input method active, start composing, cancel once and then commit a candidate. The candidate window should follow the caret and the committed text should appear once.
+To exercise the bundled frontend and check the resource archive, run these commands from the repository root.
 
 ```sh
-cargo nextest run --locked -p molio --run-ignored ignored-only chromium_
+cargo nextest run --locked --release -p molio devtools::
+python3 client/molio/vendor/devtools/update.py --verify
 ```
 
 ## Remote debugging
@@ -51,7 +52,7 @@ cargo nextest run --locked -p molio --run-ignored ignored-only chromium_
 To connect a CDP client directly to the running desktop browser, start molio with an explicit loopback port. This does not require Chrome.
 
 ```sh
-cargo run --locked -p molio -- --remote-debugging-port=9222 https://example.org
+cargo run --locked --release -p molio -- --remote-debugging-port=9222 https://example.org
 ```
 
 In another terminal, query the browser endpoint and the list of open tabs.
@@ -62,6 +63,8 @@ curl http://127.0.0.1:9222/json/list
 ```
 
 Use the browser's `webSocketDebuggerUrl` for target management or a tab's URL for a direct page session. Local and remote clients share the same live tabs. Use `--remote-debugging-port=0` to choose a free port and read the WebSocket URL from stderr. With `--profile-dir DIRECTORY` and port zero, `DIRECTORY/DevToolsActivePort` also contains the port and browser WebSocket path on separate lines.
+
+To open the bundled frontend in a browser, resolve a tab's `devtoolsFrontendUrl` from `/json/list` against the server's HTTP origin, such as `http://127.0.0.1:9222`.
 
 Enable the server only for trusted local clients. CDP can run JavaScript in your tabs and close the browser. Without the flag, opening Developer Tools starts a loopback listener for page connections only, with browser and discovery endpoints disabled.
 

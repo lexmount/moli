@@ -6315,14 +6315,13 @@ name = "molio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "axum",
  "clap",
  "dirs",
  "futures-util",
  "gpui-ce",
  "gpui_ce_platform",
  "image",
- "libc",
  "moli-core",
  "moli-fetch",
  "moli-image",
@@ -6331,6 +6330,7 @@ dependencies = [
  "moli-protocol-server",
  "moli-svg-dom",
  "moli-web-mime",
+ "parking_lot",
  "rcgen",
  "serde",
  "serde_json",
@@ -6340,6 +6340,7 @@ dependencies = [
  "tokio-tungstenite",
  "unicode-segmentation",
  "url",
+ "uuid",
 ]
 
 [[package]]

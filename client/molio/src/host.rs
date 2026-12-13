@@ -35,14 +35,13 @@ use crate::downloads::{DownloadClient, Downloads};
 
 pub struct BrowserHost {
     tabs: mpsc::UnboundedSender<OpenTab>,
-    inspect: mpsc::UnboundedSender<(String, crate::devtools::Frontend)>,
+    frontends: crate::devtools::Frontends,
     follow_display: bool,
     pub downloads: DownloadClient,
     worker: RefCell<Option<(oneshot::Sender<()>, thread::JoinHandle<()>)>>,
 }
 
 pub enum BrowserEvent {
-    DevToolsError(String),
     OpenTarget(String, RendererPageWindowIdentity, bool),
     ActivateTarget(String),
     CloseTarget(String),
@@ -159,6 +158,7 @@ struct OpenTab {
 }
 
 enum TabPage {
+    DevTools(crate::devtools::FrontendPage),
     Target(String, RendererPageWindowIdentity),
     New(RendererPageWindowIdentity),
     Popup(Box<RendererPopupActivationParts>),
@@ -205,8 +205,8 @@ impl BrowserHost {
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let (sender, mut requests) = mpsc::unbounded_channel::<OpenTab>();
         let (startup, started) = std::sync::mpsc::channel::<Result<()>>();
-        let (inspect, mut inspections) =
-            mpsc::unbounded_channel::<(String, crate::devtools::Frontend)>();
+        let frontends = crate::devtools::Frontends::default();
+        let routes = frontends.router();
         let (events, event_rx) = mpsc::unbounded_channel();
         let (client, mut download_commands, download_entries) =
             DownloadClient::channel(directory.clone());
@@ -239,10 +239,14 @@ impl BrowserHost {
                     if let Some(max_fps) = max_fps {
                         config.set_realtime_max_fps(max_fps);
                     }
+                    // A distinct, ephemeral browser context keeps the frontend
+                    // out of target discovery and independent of debugger pauses.
+                    let frontend_config = config.clone().with_debugger_enabled(false);
+                    let mut inspector = None::<Browser>;
                     config.set_profile_dir(profile.clone());
                     let setup = async {
                         let browser = Browser::new(config)?;
-                        let (mut tools, events) = DesktopDevTools::start(&browser)?;
+                        let (mut tools, events) = DesktopDevTools::start(&browser, routes)?;
                         let active_port = crate::devtools::ActivePort::listen(
                             &mut tools, debugging_port, profile.as_deref(),
                         ).await?;
@@ -276,8 +280,6 @@ impl BrowserHost {
                     // register the target for subsequent activation and teardown.
                     let native_tabs = Rc::new(RefCell::new(HashSet::new()));
                     let mut opened = HashSet::new();
-                    let mut frontends = tokio::task::JoinSet::new();
-                    let (frontend_lifetime, _) = watch::channel(());
                     let downloads = Downloads::new(
                         browser.resource_request_client(), download_entries, directory, profile.as_deref(),
                     );
@@ -286,27 +288,25 @@ impl BrowserHost {
                             _ = &mut stopping => break,
                             tab = requests.recv() => {
                                 let Some(tab) = tab else { break };
+                                let (context, url) = if let TabPage::DevTools(page) = &tab.page {
+                                    match page.prepare(&mut tools, &mut inspector, &frontend_config).await {
+                                        Ok((browser, url)) => (browser, Some(url)),
+                                        Err(error) => {
+                                            tab.state.send_modify(|s| s.error = Some(TabError::Failed(format!("{error:#}"))));
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    (browser.clone(), None)
+                                };
                                 tokio::task::spawn_local(run_tab(
-                                    browser.clone(), Rc::clone(&downloads), tab,
+                                    context, Rc::clone(&downloads), tab, url,
                                     targets.clone(), Rc::clone(&native_tabs),
                                 ));
                             }
                             action = download_commands.recv(), if !download_commands.is_closed() => {
                                 if let Some(action) = action { downloads.command(action); }
                             }
-                            Some((id, frontend)) = inspections.recv() => {
-                                match tools.listen(None).await {
-                                    Ok(_) => {
-                                        let url = tools.frontend_url(&id);
-                                        let events = events.clone();
-                                        frontends.spawn_local(frontend.run(url, events, frontend_lifetime.subscribe()));
-                                    }
-                                    Err(error) => {
-                                        let _ = events.send(BrowserEvent::DevToolsError(format!("{error:#}")));
-                                    }
-                                }
-                            }
-                            Some(_) = frontends.join_next(), if !frontends.is_empty() => {}
                             event = desktop_events.recv() => {
                                 let Some(event) = event else { break };
                                 match event {
@@ -341,10 +341,6 @@ impl BrowserHost {
                             }
                         }
                     }
-                    // Allow Chromium to stop its workers before removing each
-                    // temporary profile, including when molio quits via CDP.
-                    drop(frontend_lifetime);
-                    while frontends.join_next().await.is_some() {}
                     tools.shutdown().await;
                     download_commands.close();
                     while let Ok(command) = download_commands.try_recv() {
@@ -360,7 +356,7 @@ impl BrowserHost {
         Ok((
             Self {
                 tabs: sender,
-                inspect,
+                frontends,
                 follow_display: max_fps.is_none(),
                 downloads: client,
                 worker: RefCell::new(Some((shutdown, worker))),
@@ -379,8 +375,14 @@ impl BrowserHost {
         }
     }
 
-    pub fn open_devtools(&self, id: String, frontend: crate::devtools::Frontend) {
-        let _ = self.inspect.send((id, frontend));
+    pub fn open_devtools(
+        &self,
+        target: String,
+        side: crate::devtools::DockSide,
+    ) -> Result<(TabConnection, crate::devtools::Frontend)> {
+        let (page, frontend) = self.frontends.register(target, side);
+        let connection = self.open_viewport(TabPage::DevTools(page))?;
+        Ok((connection, frontend))
     }
 
     pub fn attach_target(
@@ -401,6 +403,7 @@ impl BrowserHost {
 
     fn open_viewport(&self, page: TabPage) -> Result<TabConnection> {
         let window_identity = match &page {
+            TabPage::DevTools(_) => RendererPageWindowIdentity::default(),
             TabPage::New(identity) | TabPage::Target(_, identity) => identity.clone(),
             TabPage::Popup(popup) => popup
                 .window_identity()
@@ -502,12 +505,21 @@ async fn run_tab(
     browser: Browser,
     downloads: Rc<Downloads>,
     mut tab: OpenTab,
+    initial_url: Option<String>,
     targets: DesktopTargets,
     native_tabs: Rc<RefCell<HashSet<String>>>,
 ) {
     let initial = tokio::time::timeout(Duration::from_secs(20), async {
         let id = match tab.page {
-            TabPage::Target(id, _) => return targets.viewport(&id).map(|(page, _)| (id, page)),
+            TabPage::DevTools(_) => {
+                let page = browser
+                    .create_viewport_page(RendererPageWindowIdentity::default())
+                    .await?;
+                return Ok((None, page));
+            }
+            TabPage::Target(id, _) => {
+                return targets.viewport(&id).map(|(page, _)| (Some(id), page));
+            }
             TabPage::New(identity) => targets.open(identity, None).await?,
             TabPage::Popup(popup) => {
                 targets
@@ -520,7 +532,7 @@ async fn run_tab(
         };
         let (viewport, _) = targets.viewport(&id)?;
         native_tabs.borrow_mut().insert(id.clone());
-        Ok((id, viewport))
+        Ok((Some(id), viewport))
     })
     .await
     .context("opening the tab timed out")
@@ -534,12 +546,12 @@ async fn run_tab(
         }
     };
     tab.state
-        .send_modify(|state| state.target_id = Some(target_id.clone()));
+        .send_modify(|state| state.target_id = target_id.clone());
     let mut surface = None;
     let mut capture = None;
     let mut navigation = None;
     let mut favicon_task: Option<JoinHandle<Option<Arc<gpui::RenderImage>>>> = None;
-    let mut queued = None;
+    let mut queued = initial_url.map(|url| TabCommand::Navigate(Some(url)));
     let mut activity = DocumentActivity::new(false, false);
     let _ = page.set_document_activity_async(activity).await;
     let mut navigation_updates = match page.subscribe_navigation_state().await {
@@ -547,7 +559,9 @@ async fn run_tab(
         Err(error) => {
             tab.state
                 .send_modify(|state| state.error = Some(TabError::Failed(format!("{error:#}"))));
-            let _ = targets.close(target_id).await;
+            if let Some(id) = target_id {
+                let _ = targets.close(id).await;
+            }
             return;
         }
     };
@@ -560,7 +574,7 @@ async fn run_tab(
                 // The renderer owns this sender for the lifetime of the Page.
                 if changed.is_err() { break; }
                 let Some(next) = navigation_updates.borrow_and_update().clone() else { continue };
-                targets.navigated(&target_id, &next);
+                if let Some(id) = &target_id { targets.navigated(id, &next); }
                 tab.state.send_modify(|state| {
                     let document_changed = state.document != Some(next.document);
                     if document_changed
@@ -720,8 +734,8 @@ async fn run_tab(
                     TabCommand::Activity(next) => {
                         let visibility_changed = activity.visible != next.visible;
                         activity = next;
-                        if visibility_changed && next.visible {
-                            let _ = targets.activate(target_id.clone()).await;
+                        if visibility_changed && next.visible && let Some(id) = &target_id {
+                            let _ = targets.activate(id.clone()).await;
                         }
                         if !next.visible {
                             capture = None;
@@ -833,7 +847,9 @@ async fn run_tab(
     if let Some(task) = favicon_task {
         task.abort();
     }
-    let _ = targets.close(target_id).await;
+    if let Some(id) = target_id {
+        let _ = targets.close(id).await;
+    }
 }
 
 fn start_navigation(

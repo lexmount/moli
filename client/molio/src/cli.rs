@@ -61,15 +61,13 @@ mod tests {
         use crate::devtools::DockSide;
         let default = Cli::try_parse_from(["molio"]).unwrap();
         assert_eq!(default.devtools_dock, DockSide::Right);
-        for side in [
-            DockSide::Left,
-            DockSide::Bottom,
-            DockSide::Right,
-            DockSide::Undocked,
+        for (name, side) in [
+            ("left", DockSide::Left),
+            ("bottom", DockSide::Bottom),
+            ("right", DockSide::Right),
+            ("undocked", DockSide::Undocked),
         ] {
-            let name = serde_json::to_value(side).unwrap();
-            let cli =
-                Cli::try_parse_from(["molio", "--devtools-dock", name.as_str().unwrap()]).unwrap();
+            let cli = Cli::try_parse_from(["molio", "--devtools-dock", name]).unwrap();
             assert_eq!(cli.devtools_dock, side);
             assert_eq!(cli.remote_debugging_port, None);
         }
