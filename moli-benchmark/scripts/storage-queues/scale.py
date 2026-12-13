@@ -117,13 +117,16 @@ def populate_opfs(profile, count):
         db = directory / "catalog.sqlite"
         assert db.is_file()
         connection = sqlite3.connect(db)
+        original = connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        insert = (
+            "INSERT INTO nodes(parent,name,backing,version,modified) VALUES(0,?1,?2,?2,1)"
+            if original
+            else "INSERT INTO nodes(parent,name,backing) VALUES(0,?,?)"
+        )
         with connection:
             for i in range(2, count + 1):
                 (directory / "contents" / f"{i:016x}.bin").touch(exist_ok=False)
-                connection.execute(
-                    "INSERT INTO nodes(parent,name,backing,version,modified) VALUES(0,?,?,?,1)",
-                    (f"{i - 1:05d}", i, i),
-                )
+                connection.execute(insert, (f"{i - 1:05d}", i))
         connection.close()
     return directory
 

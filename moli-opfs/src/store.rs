@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 
 use crate::{
     EntryKind, OpfsBucketKey, OpfsError, OpfsMutationLease, OpfsPath, OpfsResult,
-    catalog::{Catalog, CatalogEntry, random_id},
+    catalog::{Catalog, random_id},
     disk_io::with_payload_directory,
     locks::{LockMode, LockTable},
     sessions::{
@@ -23,7 +23,7 @@ use crate::{
         WritableMode, WritableSession,
     },
     staging::{STAGING_DIR_NAME, WritableStaging},
-    sync_backing::SyncBacking,
+    sync_backing::{MemoryFile, SyncBacking},
     validate_name,
 };
 
@@ -118,9 +118,16 @@ enum DiskRootInitialization {
 struct Bucket {
     disk_dir: Option<PathBuf>,
     catalog: Catalog,
-    memory_contents: BTreeMap<u64, Vec<u8>>,
+    memory_contents: BTreeMap<u64, MemoryFile>,
     sync_backings: BTreeMap<u64, SyncBacking>,
     last_access: std::time::Instant,
+}
+
+struct FileInfo {
+    backing_id: u64,
+    size: u64,
+    modified: SystemTime,
+    version_id: u64,
 }
 
 impl OpfsInner {
@@ -280,9 +287,7 @@ impl Opfs {
         }
         let create = || -> OpfsResult<()> {
             let tx = bucket.catalog.db.unchecked_transaction()?;
-            bucket
-                .catalog
-                .create_entry(parent_id, name, backing, now_ms())?;
+            bucket.catalog.create_entry(parent_id, name, backing)?;
             if max_bucket_usage.is_some() {
                 self.check_session_adjusted_quota(
                     bucket_key,
@@ -344,8 +349,9 @@ impl Opfs {
             }
             Err(error) => return Err(error),
         };
-        let (_, entry) = bucket.file_entry(entry_id)?;
-        if entry_id != identity.entry_id() || entry.version_id != Some(identity.version_id()) {
+        if entry_id != identity.entry_id()
+            || bucket.file_entry(entry_id)?.version_id != identity.version_id()
+        {
             return Err(invalid_file_snapshot_error());
         }
         Ok(())
@@ -363,7 +369,7 @@ impl Opfs {
         let mut bucket = bucket.lock();
         let _lock = self.acquire_locks(bucket_key, std::slice::from_ref(path))?;
         let entry_id = bucket.catalog.resolve_kind(path, EntryKind::File)?;
-        let old_size = bucket.catalog.entry(entry_id)?.size;
+        let old_size = bucket.catalog.entry(entry_id)?.charged_size;
         let new_size = u64::try_from(bytes.len())
             .map_err(|_| OpfsError::InvalidModification("file size exceeds u64".to_owned()))?;
         let next_usage = bucket
@@ -461,6 +467,7 @@ impl Opfs {
         let bucket = self.bucket(bucket_key)?;
         let mut bucket = bucket.lock();
         let lease = self.acquire_locks(bucket_key, &[source.clone(), destination.clone()])?;
+
         let source_id = bucket.catalog.resolve_kind(source, expected_kind)?;
         if expected_kind == EntryKind::Directory
             && source.is_ancestor_of_or_equal(destination_parent)
@@ -476,9 +483,6 @@ impl Opfs {
             .catalog
             .resolve_kind(destination_parent, EntryKind::Directory)?;
 
-        // A later retry of a failed source close must not overwrite
-        // the modification time published by the move.
-        bucket.catalog.flush(source_id, false)?;
         let next = &bucket.catalog;
         let tx = next.db.unchecked_transaction()?;
         let replaced = next.child_id(destination_parent_id, new_name)?;
@@ -499,7 +503,7 @@ impl Opfs {
             // Only a file or an empty directory may be replaced.
             tx.execute("DELETE FROM nodes WHERE id=?", [destination_id])?;
         }
-        next.move_entry(source_id, destination_parent_id, new_name, now_ms())?;
+        next.move_entry(source_id, destination_parent_id, new_name)?;
         self.check_session_adjusted_quota(
             bucket_key,
             next.usage_excluding(replaced)?,
@@ -507,7 +511,7 @@ impl Opfs {
         )?;
         tx.commit()?;
         if let Some(id) = replaced {
-            bucket.catalog.forget_dirty(id);
+            bucket.catalog.forget_pending(id);
             if bucket.reap_batch() {
                 self.inner.pending_reaps.lock().insert(bucket_key.clone());
             }
@@ -750,13 +754,12 @@ impl Opfs {
         let bucket = self.bucket(&bucket_key)?;
         let mut bucket = bucket.lock();
         let mut handles = self.inner.sync_handles.lock();
-        let (backing_id, position) = handles
-            .get(&id)
-            .map(|session| (session.backing_id, at.unwrap_or(session.cursor)))
-            .ok_or(OpfsError::InvalidState)?;
-        validate_sync_offset(position, "read")?;
-        let bytes = bucket.sync_backing_read(backing_id, position, length)?;
         let session = handles.get_mut(&id).ok_or(OpfsError::InvalidState)?;
+        let position = at.unwrap_or(session.cursor);
+        validate_sync_offset(position, "read")?;
+        let bytes = bucket
+            .sync_backing(session.backing_id)?
+            .read(position, length)?;
         session.cursor = position.saturating_add(bytes.len() as u64);
         Ok(bytes)
     }
@@ -774,21 +777,11 @@ impl Opfs {
         let mut bucket = bucket.lock();
         let writers = self.inner.writers.lock();
         let mut handles = self.inner.sync_handles.lock();
-        let (mode, path, entry_id, backing_id, position) = handles
-            .get(&id)
-            .map(|session| {
-                (
-                    session.mode,
-                    session.path.clone(),
-                    session.entry_id,
-                    session.backing_id,
-                    at.unwrap_or(session.cursor),
-                )
-            })
-            .ok_or(OpfsError::InvalidState)?;
-        if mode == SyncAccessMode::ReadOnly {
-            return Err(OpfsError::NoModificationAllowed(path.display()));
+        let session = handles.get_mut(&id).ok_or(OpfsError::InvalidState)?;
+        if session.mode == SyncAccessMode::ReadOnly {
+            return Err(OpfsError::NoModificationAllowed(session.path.display()));
         }
+        let position = at.unwrap_or(session.cursor);
         let byte_len = u64::try_from(bytes.len()).map_err(|_| {
             OpfsError::InvalidModification("sync write length exceeds u64".to_owned())
         })?;
@@ -810,37 +803,38 @@ impl Opfs {
                 requested: end,
             });
         }
-        let current_size = bucket.sync_backing_len(backing_id)?;
+        let current_size = bucket.sync_backing(session.backing_id)?.len()?;
         let projected_size = if bytes.is_empty() {
             current_size
         } else {
             current_size.max(end)
         };
-        let entry_size = bucket.catalog.entry(entry_id)?.size;
-        let projected_live_usage = bucket
-            .catalog
-            .usage()?
-            .saturating_sub(entry_size)
-            .saturating_add(projected_size);
-        let projected_usage =
-            projected_bucket_quota_usage(&bucket_key, projected_live_usage, &writers, None);
-        check_quota(0, 0, projected_usage, max_bucket_usage)?;
+        bucket.check_sync_quota(
+            &bucket_key,
+            &writers,
+            current_size,
+            projected_size,
+            max_bucket_usage,
+        )?;
         drop(writers);
-        let version_id = if bytes.is_empty() {
-            None
-        } else {
-            Some(bucket.prepare_sync_mutation(entry_id, backing_id)?)
-        };
-        let written = bucket.sync_backing_write(backing_id, position, bytes)?;
-        if let Some(version_id) = version_id
-            && written != 0
-        {
-            let actual_size = bucket.sync_backing_len(backing_id)?;
-            bucket.record_sync_mutation(entry_id, backing_id, version_id, actual_size)?;
+        if !bytes.is_empty() {
+            let revision = random_id()?;
+            let backing = bucket.sync_backing(session.backing_id)?;
+            let result = backing.write_all(position, bytes);
+            // A failed write_all can still have changed a prefix. Keep the
+            // approved growth charged if the host also refuses the stat.
+            let size = if result.is_err() {
+                backing.len().unwrap_or(projected_size)
+            } else {
+                projected_size
+            };
+            bucket
+                .catalog
+                .record_write(session.entry_id, current_size, size, revision);
+            result?;
         }
-        let session = handles.get_mut(&id).ok_or(OpfsError::InvalidState)?;
-        session.cursor = position.saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
-        Ok(written)
+        session.cursor = end;
+        Ok(bytes.len())
     }
 
     /// Truncate/extend a sync session with zero-filled bytes.
@@ -855,44 +849,28 @@ impl Opfs {
         let mut bucket = bucket.lock();
         let writers = self.inner.writers.lock();
         let mut handles = self.inner.sync_handles.lock();
-        let (mode, path, entry_id, backing_id) = handles
-            .get(&id)
-            .map(|session| {
-                (
-                    session.mode,
-                    session.path.clone(),
-                    session.entry_id,
-                    session.backing_id,
-                )
-            })
-            .ok_or(OpfsError::InvalidState)?;
-        if mode == SyncAccessMode::ReadOnly {
-            return Err(OpfsError::NoModificationAllowed(path.display()));
+        let session = handles.get_mut(&id).ok_or(OpfsError::InvalidState)?;
+        if session.mode == SyncAccessMode::ReadOnly {
+            return Err(OpfsError::NoModificationAllowed(session.path.display()));
         }
         validate_sync_offset(size, "truncate")?;
-        let entry_size = bucket.catalog.entry(entry_id)?.size;
-        let projected_live_usage = bucket
-            .catalog
-            .usage()?
-            .saturating_sub(entry_size)
-            .saturating_add(size);
-        let projected_usage =
-            projected_bucket_quota_usage(&bucket_key, projected_live_usage, &writers, None);
-        check_quota(0, 0, projected_usage, max_bucket_usage)?;
+        let current_size = bucket.sync_backing(session.backing_id)?.len()?;
+        bucket.check_sync_quota(&bucket_key, &writers, current_size, size, max_bucket_usage)?;
         drop(writers);
-        let version_id = bucket.prepare_sync_mutation(entry_id, backing_id)?;
-        bucket.sync_backing_truncate(backing_id, size)?;
-        bucket.record_sync_mutation(entry_id, backing_id, version_id, size)?;
-        let session = handles.get_mut(&id).ok_or(OpfsError::InvalidState)?;
+        let revision = random_id()?;
+        bucket.sync_backing(session.backing_id)?.truncate(size)?;
+        bucket
+            .catalog
+            .record_write(session.entry_id, current_size, size, revision);
         session.cursor = session.cursor.min(size);
         Ok(())
     }
 
-    /// Return the staged sync file size.
+    /// Return the current length of the live backing.
     pub fn sync_size(&self, id: OpfsSyncAccessHandleId) -> OpfsResult<u64> {
         let bucket_key = self.sync_bucket(id)?;
         let bucket = self.bucket(&bucket_key)?;
-        let bucket = bucket.lock();
+        let mut bucket = bucket.lock();
         let backing_id = self
             .inner
             .sync_handles
@@ -900,7 +878,7 @@ impl Opfs {
             .get(&id)
             .map(|session| session.backing_id)
             .ok_or(OpfsError::InvalidState)?;
-        bucket.sync_backing_len(backing_id)
+        bucket.sync_backing(backing_id)?.len()
     }
 
     /// Make direct sync writes durable while keeping the handle open.
@@ -917,11 +895,7 @@ impl Opfs {
         if session.mode == SyncAccessMode::ReadOnly {
             return Err(OpfsError::NoModificationAllowed(session.path.display()));
         }
-        bucket
-            .sync_backings
-            .get_mut(&session.backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .flush()?;
+        bucket.sync_backing(session.backing_id)?.flush()?;
         bucket.catalog.flush(session.entry_id, true)
     }
 
@@ -1024,7 +998,7 @@ impl Opfs {
         let entry_id = bucket.catalog.resolve_kind(path, EntryKind::File)?;
         let old = bucket.catalog.entry(entry_id)?;
         let old_backing_id = old.backing_id.ok_or(OpfsError::InvalidState)?;
-        check_quota(bucket.catalog.usage()?, old.size, size, max)?;
+        check_quota(bucket.catalog.usage()?, old.charged_size, size, max)?;
         let new_backing_id = bucket.fresh_backing()?;
         install(bucket, new_backing_id)?;
         #[cfg(test)]
@@ -1032,10 +1006,9 @@ impl Opfs {
             crate::fault_injection::CrashPoint::ContentInstalledBeforeCatalog,
             || {},
         );
-        if let Err(error) =
-            bucket
-                .catalog
-                .replace_file_content(entry_id, new_backing_id, size, now_ms())
+        if let Err(error) = bucket
+            .catalog
+            .replace_file_content(entry_id, new_backing_id, size)
         {
             let _ = bucket.delete_content(new_backing_id);
             return Err(error);
@@ -1050,7 +1023,6 @@ impl Opfs {
             crate::fault_injection::CrashPoint::CatalogMemorySwappedBeforeOldContentDelete,
             || {},
         );
-        bucket.catalog.forget_dirty(entry_id);
         let _ = bucket.delete_content(old_backing_id);
         Ok(())
     }
@@ -1258,28 +1230,45 @@ impl Bucket {
         })
     }
 
-    /// A sync handle may have changed a file in place before an interrupted
-    /// close. Check just this backing when its contents are needed.
-    fn file_entry(&mut self, id: u64) -> OpfsResult<(u64, CatalogEntry)> {
-        let mut entry = self.catalog.entry(id)?;
-        let backing = entry.backing_id.ok_or(OpfsError::InvalidState)?;
-        if let Some(dir) = &self.disk_dir
-            && !self.sync_backings.contains_key(&backing)
-        {
-            let path = backing_path(dir, backing);
+    /// Reconcile an interrupted resize only when this file is accessed.
+    fn file_entry(&mut self, id: u64) -> OpfsResult<FileInfo> {
+        let entry = self.catalog.entry(id)?;
+        let backing_id = entry.backing_id.ok_or(OpfsError::InvalidState)?;
+        let (size, modified) = if let Some(live) = self.sync_backings.get(&backing_id) {
+            live.attributes()?
+        } else if let Some(dir) = &self.disk_dir {
+            let path = backing_path(dir, backing_id);
             let metadata = fs::symlink_metadata(&path)
                 .map_err(|error| OpfsError::io("inspect content", &path, error))?;
             if !metadata.is_file() {
                 return Err(OpfsError::InvalidState);
             }
-            if metadata.len() != entry.size {
-                self.catalog
-                    .apply_in_place_mutation(id, random_id()?, metadata.len(), now_ms())?;
-                self.catalog.flush(id, false)?;
-                entry = self.catalog.entry(id)?;
-            }
+            let modified = metadata
+                .modified()
+                .map_err(|error| OpfsError::io("read modification time", &path, error))?;
+            (metadata.len(), modified)
+        } else {
+            let file = self
+                .memory_contents
+                .get(&backing_id)
+                .ok_or(OpfsError::InvalidState)?;
+            (file.bytes.len() as u64, file.modified)
+        };
+        // A swap always gets a new backing. In-place writes need a separate
+        // token even if length and filesystem timestamp are identical.
+        let mut version_id = entry.sync_revision.unwrap_or(backing_id);
+        if size != entry.charged_size {
+            version_id = random_id()?;
+            self.catalog
+                .record_write(id, entry.charged_size, size, version_id);
+            self.catalog.flush(id, false)?;
         }
-        Ok((backing, entry))
+        Ok(FileInfo {
+            backing_id,
+            size,
+            modified,
+            version_id,
+        })
     }
 
     fn create_writable_staging(
@@ -1289,10 +1278,10 @@ impl Bucket {
     ) -> OpfsResult<(WritableStaging, u64)> {
         let entry_id = self.catalog.resolve_kind(path, EntryKind::File)?;
         let (source, committed_size) = if keep_existing_data {
-            let (backing, entry) = self.file_entry(entry_id)?;
-            (Some(backing), entry.size)
+            let file = self.file_entry(entry_id)?;
+            (Some(file.backing_id), file.size)
         } else {
-            (None, self.catalog.entry(entry_id)?.size)
+            (None, self.catalog.entry(entry_id)?.charged_size)
         };
         let staging = if let Some(disk_dir) = &self.disk_dir {
             let path = source.map(|backing| backing_path(disk_dir, backing));
@@ -1316,9 +1305,8 @@ impl Bucket {
 
     fn file_snapshot(&mut self, path: &OpfsPath) -> OpfsResult<FileSnapshot> {
         let id = self.catalog.resolve_kind(path, EntryKind::File)?;
-        let (backing_id, entry) = self.file_entry(id)?;
-        let version_id = entry.version_id.ok_or(OpfsError::InvalidState)?;
-        let bytes = self.read_content(backing_id)?;
+        let entry = self.file_entry(id)?;
+        let bytes = self.read_content(entry.backing_id)?;
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != entry.size {
             return Err(OpfsError::CorruptCatalog(format!(
                 "file entry {id} size does not match its content"
@@ -1326,9 +1314,9 @@ impl Bucket {
         }
         Ok(FileSnapshot {
             name: path.name().to_owned(),
-            modified_ms: entry.modified_ms,
+            modified_ms: time_ms(entry.modified),
             bytes,
-            identity: FileSnapshotIdentity::from_raw(id, version_id).ok_or_else(|| {
+            identity: FileSnapshotIdentity::from_raw(id, entry.version_id).ok_or_else(|| {
                 OpfsError::CorruptCatalog(format!(
                     "file entry {id} has an invalid snapshot identity"
                 ))
@@ -1356,111 +1344,63 @@ impl Bucket {
         }
         self.memory_contents
             .get(&backing_id)
-            .cloned()
+            .map(|file| file.bytes.clone())
             .ok_or_else(|| {
                 OpfsError::CorruptCatalog(format!("missing memory backing id {backing_id}"))
             })
     }
 
     fn open_sync_backing(&mut self, entry_id: u64, writable: bool) -> OpfsResult<u64> {
-        let (backing_id, entry) = self.file_entry(entry_id)?;
+        let backing_id = self.file_entry(entry_id)?.backing_id;
         if let Some(backing) = self.sync_backings.get_mut(&backing_id) {
             backing.add_handle(writable)?;
             return Ok(backing_id);
         }
 
         let backing = if let Some(disk_dir) = &self.disk_dir {
-            SyncBacking::disk(backing_path(disk_dir, backing_id), backing_id, writable)?
+            SyncBacking::disk(backing_path(disk_dir, backing_id), writable)?
         } else {
-            let bytes = self.memory_contents.remove(&backing_id).ok_or_else(|| {
+            let file = self.memory_contents.remove(&backing_id).ok_or_else(|| {
                 OpfsError::CorruptCatalog(format!("missing memory backing id {backing_id}"))
             })?;
-            SyncBacking::memory(backing_id, bytes, writable)
+            SyncBacking::memory(file, writable)
         };
-        let actual_size = backing.len()?;
-        let expected_size = entry.size;
-        if actual_size != expected_size {
-            if let Some((id, bytes)) = backing.finish() {
-                self.memory_contents.insert(id, bytes);
-            }
-            return Err(OpfsError::CorruptCatalog(format!(
-                "backing id {backing_id} has size {actual_size}, expected {expected_size}"
-            )));
-        }
-        if self.sync_backings.insert(backing_id, backing).is_some() {
-            return Err(OpfsError::CorruptCatalog(format!(
-                "duplicate live sync backing id {backing_id}"
-            )));
-        }
+        self.sync_backings.insert(backing_id, backing);
         Ok(backing_id)
     }
 
-    fn prepare_sync_mutation(&mut self, entry_id: u64, backing_id: u64) -> OpfsResult<u64> {
-        if self.catalog.entry(entry_id)?.backing_id != Some(backing_id) {
-            return Err(OpfsError::InvalidState);
-        }
-        random_id()
-    }
-
-    fn sync_backing_len(&self, backing_id: u64) -> OpfsResult<u64> {
-        self.sync_backings
-            .get(&backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .len()
-    }
-
-    fn sync_backing_read(
-        &mut self,
-        backing_id: u64,
-        offset: u64,
-        length: usize,
-    ) -> OpfsResult<Vec<u8>> {
-        self.sync_backings
-            .get_mut(&backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .read(offset, length)
-    }
-
-    fn sync_backing_write(
-        &mut self,
-        backing_id: u64,
-        offset: u64,
-        bytes: &[u8],
-    ) -> OpfsResult<usize> {
-        self.sync_backings
-            .get_mut(&backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .write(offset, bytes)
-    }
-
-    fn sync_backing_truncate(&mut self, backing_id: u64, size: u64) -> OpfsResult<()> {
-        self.sync_backings
-            .get_mut(&backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .truncate(size)
-    }
-
-    fn record_sync_mutation(
-        &mut self,
-        entry_id: u64,
-        backing_id: u64,
-        version_id: u64,
+    fn check_sync_quota(
+        &self,
+        key: &OpfsBucketKey,
+        writers: &BTreeMap<OpfsWritableId, WritableSession>,
+        previous: u64,
         size: u64,
+        limit: Option<u64>,
     ) -> OpfsResult<()> {
-        if self.catalog.entry(entry_id)?.backing_id != Some(backing_id) {
-            return Err(OpfsError::InvalidState);
+        if limit.is_none() {
+            return Ok(());
         }
-        self.catalog
-            .apply_in_place_mutation(entry_id, version_id, size, now_ms())
+        let usage = self
+            .catalog
+            .usage()?
+            .saturating_sub(previous)
+            .saturating_add(size);
+        check_quota(
+            0,
+            0,
+            projected_bucket_quota_usage(key, usage, writers, None),
+            limit,
+        )
+    }
+
+    fn sync_backing(&mut self, id: u64) -> OpfsResult<&mut SyncBacking> {
+        self.sync_backings
+            .get_mut(&id)
+            .ok_or(OpfsError::InvalidState)
     }
 
     fn close_sync_backing(&mut self, backing_id: u64, entry_id: u64) -> OpfsResult<()> {
-        let last_handle = self
-            .sync_backings
-            .get_mut(&backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .release_handle()?;
-        if !last_handle {
+        if !self.sync_backing(backing_id)?.release_handle()? {
             return Ok(());
         }
         let backing = self
@@ -1468,11 +1408,11 @@ impl Bucket {
             .remove(&backing_id)
             .ok_or(OpfsError::InvalidState)?;
         let result = self.catalog.flush(entry_id, false);
-        if let Some((id, bytes)) = backing.finish()
-            && self.memory_contents.insert(id, bytes).is_some()
+        if let Some(file) = backing.finish()
+            && self.memory_contents.insert(backing_id, file).is_some()
         {
             return Err(OpfsError::CorruptCatalog(format!(
-                "duplicate memory backing id {id} after sync close"
+                "duplicate memory backing id {backing_id} after sync close"
             )));
         }
         result
@@ -1484,7 +1424,13 @@ impl Bucket {
             write_new_file(&path, bytes)?;
         } else if self
             .memory_contents
-            .insert(backing_id, bytes.to_vec())
+            .insert(
+                backing_id,
+                MemoryFile {
+                    bytes: bytes.to_vec(),
+                    modified: SystemTime::now(),
+                },
+            )
             .is_some()
         {
             return Err(OpfsError::CorruptCatalog(format!(
@@ -1585,7 +1531,7 @@ fn projected_bucket_quota_usage(
 }
 
 fn disk_bucket_dir(root: &Path, key: &OpfsBucketKey) -> PathBuf {
-    root.join(format!("v2-{}", disk_bucket_name(key)))
+    root.join(format!("v3-{}", disk_bucket_name(key)))
 }
 
 fn disk_bucket_name(key: &OpfsBucketKey) -> String {
@@ -1614,9 +1560,8 @@ pub(super) fn remove_file_if_exists(path: &Path, operation: &'static str) -> Opf
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+fn time_ms(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
         .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
@@ -1643,7 +1588,7 @@ mod tests {
             let path = std::env::temp_dir().join(format!(
                 "moli-opfs-{name}-{}-{}",
                 std::process::id(),
-                super::now_ms()
+                super::time_ms(std::time::SystemTime::now())
             ));
             fs::create_dir_all(&path).unwrap();
             Self(path)
