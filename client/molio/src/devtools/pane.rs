@@ -20,6 +20,7 @@ pub struct Pane {
     image: Option<Arc<RenderImage>>,
     pub(super) origin: Point<Pixels>,
     pub(super) zoom: f32,
+    wheel_deltas_in_dips: bool,
     pub(super) editor: Option<Editor>,
     last_caret: Option<gpui::Bounds<Pixels>>,
     buttons: i32,
@@ -56,6 +57,7 @@ impl Pane {
                             cx.notify();
                         }
                         Update::Layout(event) => cx.emit(event),
+                        Update::WheelDeltasInDips => pane.wheel_deltas_in_dips = true,
                         Update::Editor(editor) => {
                             pane.update_editor(editor);
                             cx.notify();
@@ -95,6 +97,7 @@ impl Pane {
                 image: None,
                 origin: Point::default(),
                 zoom: 1.,
+                wheel_deltas_in_dips: false,
                 editor: None,
                 last_caret: None,
                 buttons: 0,
@@ -135,8 +138,8 @@ impl Pane {
 
     // GPUI supplies logical pixels. Only the frontend's browser zoom
     // changes their relationship to CDP's CSS pixel coordinates.
-    fn css_position(&self, position: Point<Pixels>) -> Point<Pixels> {
-        (position - self.origin) / self.zoom
+    fn css_pixels(&self, logical: Point<Pixels>) -> Point<Pixels> {
+        logical / self.zoom
     }
 
     fn mouse(
@@ -147,7 +150,7 @@ impl Pane {
         button: Option<MouseButton>,
         clicks: usize,
     ) {
-        let pos = self.css_position(position);
+        let pos = self.css_pixels(position - self.origin);
         let button = match button {
             Some(MouseButton::Left) => "left",
             Some(MouseButton::Middle) => "middle",
@@ -161,35 +164,9 @@ impl Pane {
     }
 
     fn key(&self, stroke: &Keystroke, down: bool, repeat: bool) {
-        let virtual_key = virtual_key(&stroke.key);
-        let (key, code) = if (112..=123).contains(&virtual_key) {
-            let key = stroke.key.to_ascii_uppercase();
-            (key.clone(), key)
-        } else {
-            dom_key(stroke)
-        };
-        let text = if down && stroke.modifiers.is_subset_of(&Modifiers::shift()) {
-            match stroke.key.as_str() {
-                "enter" => "\r",
-                "space" => " ",
-                _ => stroke.key_char.as_deref().unwrap_or_default(),
-            }
-        } else {
-            ""
-        };
-        let kind = if !down {
-            "keyUp"
-        } else if text.is_empty() {
-            "rawKeyDown"
-        } else {
-            "keyDown"
-        };
         let _ = self.input.send((
             "Input.dispatchKeyEvent",
-            json!({
-                "type":kind, "key":key, "code":code, "windowsVirtualKeyCode":virtual_key,
-                "autoRepeat":repeat, "modifiers":modifiers(stroke.modifiers), "text":text,
-            }),
+            key_event(stroke, down, repeat, cfg!(target_os = "macos")),
         ));
     }
 
@@ -221,6 +198,63 @@ impl Pane {
     }
 }
 
+pub(super) fn key_event(stroke: &Keystroke, down: bool, repeat: bool, macos: bool) -> Value {
+    let virtual_key = virtual_key(&stroke.key);
+    let (key, code) = match virtual_key {
+        112..=123 => {
+            let key = stroke.key.to_ascii_uppercase();
+            (key.clone(), key)
+        }
+        187 | 189 => (
+            stroke.key_char.as_ref().unwrap_or(&stroke.key).clone(),
+            if virtual_key == 187 { "Equal" } else { "Minus" }.into(),
+        ),
+        _ => dom_key(stroke),
+    };
+    let mods = stroke.modifiers;
+    let text = if !down {
+        ""
+    } else if mods.is_subset_of(&Modifiers::shift()) {
+        match stroke.key.as_str() {
+            "enter" => "\r",
+            "space" => " ",
+            _ => stroke.key_char.as_deref().unwrap_or_default(),
+        }
+    } else if macos && mods.alt && !mods.platform && !mods.control && !mods.function {
+        // Option and Option+Shift can produce text on a non-IME keyboard.
+        stroke
+            .key_char
+            .as_deref()
+            .filter(|s| !s.contains(char::is_control))
+            .unwrap_or_default()
+    } else {
+        ""
+    };
+    let kind = if !down {
+        "keyUp"
+    } else if text.is_empty() {
+        "rawKeyDown"
+    } else {
+        "keyDown"
+    };
+    let mut event = json!({
+        "type":kind, "key":key, "code":code, "windowsVirtualKeyCode":virtual_key,
+        "autoRepeat":repeat, "modifiers":modifiers(mods), "text":text,
+    });
+    // Injected events have no Cocoa responder to perform default editing.
+    // Blink runs these commands only if the editor didn't handle the key.
+    if macos && down && mods == Modifiers::command() {
+        let command = match stroke.key.as_str() {
+            "a" => "SelectAll",
+            "c" => "Copy",
+            "x" => "Cut",
+            _ => return event,
+        };
+        event["commands"] = json!([command]);
+    }
+    event
+}
+
 pub(super) fn shortcut(key: char) -> [(&'static str, Value); 2] {
     ["rawKeyDown", "keyUp"].map(|kind| ("Input.dispatchKeyEvent", json!({
         "type":kind, "key":key, "code":format!("Key{key}"), "windowsVirtualKeyCode":u32::from(key),
@@ -245,9 +279,9 @@ fn virtual_key(key: &str) -> u8 {
         "down" => 40,
         "delete" => 46,
         ";" => 186,
-        "=" => 187,
+        "=" | "+" => 187,
         "," => 188,
-        "-" => 189,
+        "-" | "_" => 189,
         "." => 190,
         "/" => 191,
         "`" => 192,
@@ -278,6 +312,7 @@ impl Render for Pane {
         let releasing = view.clone();
         let mut pane = div()
             .id("devtools")
+            .key_context("DevTools")
             .relative()
             .size_full()
             .overflow_hidden()
@@ -301,8 +336,11 @@ impl Render for Pane {
                 cx.listener(|pane, _: &crate::browser::InspectElement, _, _| pane.shortcut('C')),
             )
             .on_scroll_wheel(cx.listener(|pane, e: &ScrollWheelEvent, _, cx| {
-                let pos = pane.css_position(e.position);
-                let delta = e.delta.pixel_delta(px(40.));
+                let pos = pane.css_pixels(e.position - pane.origin);
+                let mut delta = e.delta.pixel_delta(px(40.));
+                if !pane.wheel_deltas_in_dips {
+                    delta = pane.css_pixels(delta);
+                }
                 let _ = pane.input.send((
                     "Input.dispatchMouseEvent",
                     json!({

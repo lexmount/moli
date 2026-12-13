@@ -115,6 +115,8 @@ enum Update {
     Zoom(f32),
     Editor(Option<ime::Editor>),
     #[serde(skip)]
+    WheelDeltasInDips,
+    #[serde(skip)]
     Frame(Arc<gpui::RenderImage>),
     #[serde(untagged)]
     Layout(Event),
