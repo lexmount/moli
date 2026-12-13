@@ -219,7 +219,7 @@ fn catalog_lists_committed_metadata_and_snapshots_survive_upgrade_and_shutdown()
             .collect::<Vec<_>>(),
         ["\u{10000}", "\u{e000}"]
     );
-    assert!(Arc::ptr_eq(&snapshot[0], &astral.committed().unwrap()));
+    assert_eq!(snapshot[0].name, astral.committed().unwrap().name);
     execute(
         &astral,
         Command::Begin {
@@ -548,7 +548,12 @@ fn catalog_refuses_a_second_owner_and_unsupported_sql_schema_without_erasing_dat
     // it specifically tests the physical connection's exclusive SQLite lock.
     let _connection = client.open_connection_for_test(Arc::new(|| {})).unwrap();
     seed(&client);
-    assert!(Service::on_disk(root.clone(), config()).is_err());
+    assert!(
+        Service::on_disk(root.clone(), config())
+            .unwrap()
+            .databases(OWNER)
+            .is_err()
+    );
     verify_record(&client);
     service.shutdown().unwrap();
     let file = path(&client);
@@ -558,7 +563,12 @@ fn catalog_refuses_a_second_owner_and_unsupported_sql_schema_without_erasing_dat
         .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
         .unwrap();
     connection.close().unwrap();
-    assert!(Service::on_disk(root.clone(), config()).is_err());
+    assert!(
+        Service::on_disk(root.clone(), config())
+            .unwrap()
+            .databases(OWNER)
+            .is_err()
+    );
     let connection =
         moli_sqlite::open_disk(&file, OpenMode::Existing, config().connection).unwrap();
     assert_eq!(
@@ -601,7 +611,12 @@ fn catalog_does_not_follow_directory_or_database_symlinks() {
         let outside = directory.0.join("outside.sqlite");
         fs::rename(&file, &outside).unwrap();
         symlink(&outside, &file).unwrap();
-        assert!(Service::on_disk(root, config()).is_err());
+        assert!(
+            Service::on_disk(root, config())
+                .unwrap()
+                .databases(OWNER)
+                .is_err()
+        );
         assert!(outside.exists());
     }
 }
@@ -943,4 +958,96 @@ fn corrupt_generation_does_not_hide_healthy_siblings() {
     let fresh = resolve(&restored, OWNER, "broken");
     assert_ne!(fresh.identity().generation, broken.identity().generation);
     seed(&fresh);
+}
+
+#[test]
+fn discovery_limits_disk_access_to_the_requested_name_or_owner() {
+    let dir = Directory::new();
+    let root = dir.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let first = resolve(&service, OWNER, "first");
+    let sibling = resolve(&service, OWNER, "sibling");
+    let foreign = resolve(&service, b"other", "foreign");
+    for client in [&first, &sibling, &foreign] {
+        seed(client);
+    }
+    let usage = service.owner_usage_bytes(OWNER).unwrap();
+    service.shutdown().unwrap();
+    // A future schema in a sibling must only be observed by a wider scan.
+    let stamp = |client: &DatabaseClient, version: u32| {
+        let db = rusqlite::Connection::open(path(client)).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+    };
+    stamp(&sibling, SCHEMA_VERSION + 1);
+    stamp(&foreign, SCHEMA_VERSION + 1);
+    let restored = Service::on_disk(root, config()).unwrap();
+    assert_eq!(restored.database_version(OWNER, "first").unwrap(), Some(1));
+    assert!(restored.databases(OWNER).is_err());
+    stamp(&sibling, SCHEMA_VERSION);
+    let set_application = |value: i32| {
+        rusqlite::Connection::open(path(&sibling))
+            .unwrap()
+            .pragma_update(None, "application_id", value)
+            .unwrap();
+    };
+    set_application(1234);
+    assert!(restored.databases(OWNER).is_err());
+    assert!(path(&sibling).exists());
+    set_application(0);
+    assert_eq!(restored.databases(OWNER).unwrap().len(), 2);
+    assert_eq!(restored.owner_usage_bytes(OWNER).unwrap(), usage);
+    assert!(restored.registry.lock().entries.is_empty());
+    verify_record(&resolve(&restored, OWNER, "first"));
+    assert_eq!(restored.registry.lock().entries.len(), 1);
+    assert_eq!(restored.owner_usage_bytes(OWNER).unwrap(), usage);
+    restored
+        .prepare_clear_owner(OWNER.to_vec())
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert!(restored.databases(OWNER).unwrap().is_empty());
+    assert!(!path(&sibling).exists());
+    assert!(path(&foreign).exists());
+}
+
+#[test]
+fn owner_clear_fences_a_completed_scan_before_publication() {
+    let dir = Directory::new();
+    let root = dir.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let original = resolve(&service, OWNER, "records");
+    seed(&original);
+    service.shutdown().unwrap();
+    let restored = Service::on_disk(root, config()).unwrap();
+    let (arrive, entered) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let (finish, receipt) = mpsc::channel();
+    let timeout = Duration::from_secs(10);
+    restored
+        .catalog_for_test()
+        .on_boundary(Boundary::Discovered, move || {
+            arrive.send(()).unwrap();
+            wait.recv_timeout(timeout).unwrap();
+        });
+    restored
+        .request_discovery(OWNER.to_vec(), None, move |result| {
+            finish.send(result).unwrap()
+        })
+        .unwrap();
+    entered.recv_timeout(timeout).unwrap();
+    let clear = restored.prepare_clear_owner(OWNER.to_vec()).unwrap();
+    let task = std::thread::spawn(move || clear.execute());
+    assert!(restored.databases(b"another-owner").unwrap().is_empty());
+    assert!(!task.is_finished());
+    release.send(()).unwrap();
+    assert!(receipt.recv_timeout(timeout).unwrap().is_err());
+    task.join().unwrap().unwrap();
+    assert!(restored.databases(OWNER).unwrap().is_empty());
+    assert!(!path(&original).exists());
+    let rebuilt = resolve(&restored, OWNER, "records");
+    assert_ne!(
+        rebuilt.identity().generation,
+        original.identity().generation
+    );
+    seed(&rebuilt);
 }
