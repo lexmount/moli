@@ -435,6 +435,7 @@ fn plan_link_changes(
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<LinkChanges> {
     let dom = runtime.dom_host();
+    let endpoints = [start.container, end.container];
     let start = lift_editing_boundary(dom, host, start, false);
     let end = lift_editing_boundary(dom, host, end, true);
     let mut changes = LinkChanges::default();
@@ -519,8 +520,14 @@ fn plan_link_changes(
         }
         let inline_or_image = element.is_html_element("img")
             || display.map_or_else(|| is_inline_formatting(node), is_inline_container);
+        // Lifting both text edges can make an enclosing inline appear
+        // selected. Link its contents when the range began and ended
+        // inside it. An explicit selection of the node still wraps it.
         if entire_node
             && inline_or_image
+            && !endpoints
+                .iter()
+                .all(|&node| dom.dom().contains(handle, node))
             && element.attribute("tabindex").is_none()
             && link_can_contain_subtree(dom, handle)
         {
