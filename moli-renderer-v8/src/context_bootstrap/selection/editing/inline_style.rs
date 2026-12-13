@@ -809,12 +809,56 @@ impl EditingInlineStyleOverrides {
         }
         let dom = runtime.dom_host();
         let end = lift_editing_boundary(dom, host, bounds[1], true);
-        let mut observation = StyleObservation::new(runtime);
         let mut styles = Self::new(host);
-        let mut node = dom.parent_node(text)?;
         // A wrapper that still contains the end boundary has a surviving
         // suffix. Let the new caret decide whether to inherit that wrapper.
-        while node != host && !dom.dom().contains(node, end.container) {
+        styles.collect_wrappers(&mut StyleObservation::new(runtime), text, end.container)?;
+        styles.changes().next()?;
+        Some(styles)
+    }
+
+    pub(super) fn for_inserted_inline(
+        runtime: &PageScriptHost,
+        document: DomHandle,
+        host: DomHandle,
+        last: DomHandle,
+    ) -> Option<Self> {
+        // The range ends after the inserted wrapper. Keep that DOM position
+        // while taking the typing style from its final text run.
+        let dom = runtime.dom_host();
+        let mut text = last;
+        while super::is_inline_formatting(dom.node(text)?) {
+            text = dom.child_handles_reversed(text).next()?;
+        }
+        if text == last
+            || !is_text(runtime, text)
+            || !node_has_rich_editing_host(runtime, document, host, text)
+        {
+            return None;
+        }
+        let mut styles = Self::new(host);
+        let mut observation = StyleObservation::new(runtime);
+        styles.collect_wrappers(&mut observation, text, dom.parent_node(last)?)?;
+        let position = ScriptPosition::effective(&mut observation, text);
+        if matches!(
+            position,
+            ScriptPosition::Subscript | ScriptPosition::Superscript
+        ) {
+            styles.script_position = Some(position);
+        }
+        styles.changes().next()?;
+        Some(styles)
+    }
+
+    fn collect_wrappers(
+        &mut self,
+        observation: &mut StyleObservation<'_>,
+        text: DomHandle,
+        limit: DomHandle,
+    ) -> Option<()> {
+        let dom = observation.runtime().dom_host();
+        let mut node = dom.parent_node(text)?;
+        while node != self.host && !dom.dom().contains(node, limit) {
             let element = dom.node(node)?;
             let link = super::link::is_editing_link(element);
             if !link && !super::is_inline_formatting(element) {
@@ -824,37 +868,36 @@ impl EditingInlineStyleOverrides {
             // Link appearance belongs to the removed anchor.
             if !link {
                 for style in EditingInlineStyle::INDEPENDENT_TOGGLES {
-                    if styles.get(style).is_some() {
+                    if self.get(style).is_some() {
                         continue;
                     }
                     if let Some(line) = style.decoration_line() {
-                        if computed_decoration_lines(&mut observation, node).contains(line) {
-                            styles.set(InlineStyleChange::Toggle(style, true));
+                        if computed_decoration_lines(observation, node).contains(line) {
+                            self.set(InlineStyleChange::Toggle(style, true));
                         }
                         continue;
                     }
-                    let active = style.is_active(&mut observation, node);
-                    if active != style.is_active(&mut observation, parent) {
-                        styles.set(InlineStyleChange::Toggle(style, active));
+                    let active = style.is_active(observation, node);
+                    if active != style.is_active(observation, parent) {
+                        self.set(InlineStyleChange::Toggle(style, active));
                     }
                 }
                 for property in EditingInlineProperty::ALL {
-                    let slot = &mut styles.values[property as usize];
+                    let slot = &mut self.values[property as usize];
                     if slot.is_some() {
                         continue;
                     }
-                    let Some(value) = property.effective_value(&mut observation, node) else {
+                    let Some(value) = property.effective_value(observation, node) else {
                         continue;
                     };
-                    if property.effective_value(&mut observation, parent).as_ref() != Some(&value) {
-                        *slot = property.typing_value(&mut observation, node, value);
+                    if property.effective_value(observation, parent).as_ref() != Some(&value) {
+                        *slot = property.typing_value(observation, node, value);
                     }
                 }
             }
             node = parent;
         }
-        styles.changes().next()?;
-        Some(styles)
+        Some(())
     }
 
     pub(super) fn restore_at_caret(
