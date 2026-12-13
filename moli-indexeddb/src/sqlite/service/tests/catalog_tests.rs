@@ -652,6 +652,42 @@ fn catalog_usage_includes_only_committed_live_databases_for_the_exact_owner() {
 }
 
 #[test]
+fn missing_or_truncated_layout_hint_does_not_hide_current_generations() {
+    let directory = Directory::new();
+    let root = directory.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let first = resolve(&service, OWNER, "first");
+    seed(&first);
+    seed(&resolve(&service, OWNER, "second"));
+    service.shutdown().unwrap();
+    let marker = root.join("format.json");
+    fs::remove_file(&marker).unwrap();
+    for damaged in [
+        None,
+        Some(br#"{"backend":"indexeddb","layout":"#.as_slice()),
+    ] {
+        if let Some(bytes) = damaged {
+            fs::write(&marker, bytes).unwrap();
+        }
+        let mut service = Service::on_disk(root.clone(), config()).unwrap();
+        let recovered = resolve(&service, OWNER, "first");
+        assert_eq!(recovered.identity().generation, first.identity().generation);
+        verify_record(&recovered);
+        verify_record(&resolve(&service, OWNER, "second"));
+        service.shutdown().unwrap();
+    }
+    for unsupported in [
+        r#"{"layout": 2, "backend":"indexeddb"}"#,
+        r#"{"backend":"foreign","layout":1}"#,
+    ] {
+        fs::write(&marker, unsupported).unwrap();
+        assert!(Service::on_disk(root.clone(), config()).is_err());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), unsupported);
+        assert!(path(&first).exists());
+    }
+}
+
+#[test]
 fn catalog_root_initialization_is_retryable_but_never_fills_holes_in_published_or_unknown_layouts()
 {
     let directory = Directory::new();
