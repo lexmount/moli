@@ -7,6 +7,25 @@ use crate::{
 use super::super::PageScriptHost;
 use super::{TextEditInputType, construct_input_event};
 
+pub(crate) fn dispatch_selectstart(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+) -> bool {
+    let Some(event) = super::construct_simple_event_for_target(
+        scope,
+        runtime_ptr,
+        target,
+        "selectstart",
+        true,
+        true,
+        false,
+    ) else {
+        return false;
+    };
+    dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
+}
+
 /// The cancelable boundary before an editing default action. Callers must not
 /// mutate the value or selection until this returns true, and must re-read
 /// state that listeners may have changed.

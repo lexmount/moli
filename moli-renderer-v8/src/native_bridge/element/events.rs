@@ -31,4 +31,5 @@ pub(crate) use self::constructors::{
 };
 pub(crate) use self::dispatch::{
     NodePublicEventDispatchOutcome, dispatch_beforeinput, dispatch_public_event,
+    dispatch_selectstart,
 };
