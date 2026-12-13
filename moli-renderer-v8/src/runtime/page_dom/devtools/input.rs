@@ -27,6 +27,14 @@ impl PageVm {
         modifiers: u8,
         intercept_drags: bool,
     ) -> Result<RendererInputDispatchOutcome> {
+        if self.devtools.overlay.captures_pointer()
+            && self.inspect_overlay_pointer(event_name, x, y)?
+        {
+            return Ok(RendererInputDispatchOutcome {
+                handled: true,
+                ..Default::default()
+            });
+        }
         #[cfg(feature = "molio")]
         let tracks_viewport_cursor = pointer.pointer_type == "mouse"
             && matches!(event_name, "mousemove" | "mousedown" | "mouseup" | "wheel");
@@ -216,6 +224,16 @@ impl PageVm {
         should_insert_text: bool,
         location: u32,
     ) -> Result<RendererInputDispatchOutcome> {
+        if self.devtools.overlay.inspecting()
+            && key == "Escape"
+            && event_name == "keydown"
+            && self.cancel_overlay_inspection()
+        {
+            return Ok(RendererInputDispatchOutcome {
+                handled: true,
+                ..Default::default()
+            });
+        }
         self.vm_mut().dispatch_key_event_with_location(
             event_name,
             key,

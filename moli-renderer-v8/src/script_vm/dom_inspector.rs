@@ -15,6 +15,25 @@ use crate::runtime::{
     RendererRuntimeRemoteObject, RendererRuntimeRemoteObjectResolution,
 };
 
+/// V8 owns the console's $0 … $4 history per inspector session. Never
+/// expose a wrapper through a different document or isolated world.
+struct InspectedNode(v8::Global<v8::Object>);
+
+impl v8::inspector::InspectableImpl for InspectedNode {
+    fn get<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
+    ) -> v8::Local<'s, v8::Value> {
+        let node = v8::Local::new(scope, &self.0);
+        if node.get_creation_context(scope) == Some(context) {
+            node.into()
+        } else {
+            v8::undefined(scope).into()
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum DomInspectorEdit {
     MoveTo {
@@ -554,6 +573,42 @@ impl ScriptVm {
         execution_context_id: Option<i64>,
         object_group: &str,
     ) -> Result<Option<RendererRuntimeRemoteObject>> {
+        self.with_inspector_node(
+            inspector_session_id,
+            handle,
+            execution_context_id,
+            |scope, session, context, node| {
+                wrap_remote_object(scope, session, context, node.into(), object_group)
+                    .and_then(RendererRuntimeRemoteObject::from_protocol_value)
+            },
+        )
+    }
+
+    pub(crate) fn set_inspected_node(
+        &mut self,
+        session_id: Option<&str>,
+        handle: DomHandle,
+    ) -> Result<()> {
+        self.with_inspector_node(session_id, handle, None, |scope, session, _, node| {
+            let object = InspectedNode(v8::Global::new(scope, node));
+            session.add_inspected_object(v8::inspector::Inspectable::new(Box::new(object)));
+            Some(())
+        })?
+        .ok_or_else(|| anyhow::anyhow!("Could not find node with given id"))
+    }
+
+    fn with_inspector_node<T>(
+        &mut self,
+        inspector_session_id: Option<&str>,
+        handle: DomHandle,
+        execution_context_id: Option<i64>,
+        visit: impl for<'s> FnOnce(
+            &mut v8::PinScope<'s, '_>,
+            &v8::inspector::V8InspectorSession,
+            v8::Local<'s, v8::Context>,
+            v8::Local<'s, v8::Object>,
+        ) -> Option<T>,
+    ) -> Result<Option<T>> {
         self.ensure_main_world()?;
         let detached_document = self.document_id_for_live_node_handle(handle).is_none();
         let target = execution_context_id
@@ -585,14 +640,11 @@ impl ScriptVm {
                 let Some(node) = node else {
                     return Ok(None);
                 };
-                let remote = page_inspector.with_native_frontend_session(
+                Ok(page_inspector.with_native_frontend_session(
                     inspector,
                     inspector_session_id,
-                    |session| {
-                        wrap_remote_object(scope, session, context, node.into(), object_group)
-                    },
-                );
-                Ok(remote.and_then(RendererRuntimeRemoteObject::from_protocol_value))
+                    |session| visit(scope, session, context, node),
+                ))
             })
     }
 

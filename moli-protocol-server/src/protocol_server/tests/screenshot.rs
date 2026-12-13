@@ -1,6 +1,7 @@
 use super::*;
 use std::{collections::HashSet, io::Cursor};
 
+mod inspector;
 mod realtime_screencast;
 
 const SCREENSHOT_FIXTURE: &str =
