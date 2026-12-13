@@ -64,6 +64,7 @@ const MAX_SYNC_ACCESS_WRITE_SIZE: usize = i32::MAX as usize;
 struct FileSystemHandleState {
     locator: StorageBucketLocator,
     path: Vec<String>,
+    instance: u64,
     kind: EntryKind,
 }
 
@@ -72,6 +73,7 @@ struct FileSystemHandleState {
 struct FileSystemFileSnapshotState {
     locator: StorageBucketLocator,
     path: Vec<String>,
+    instance: u64,
     entry_id: u64,
     version_id: u64,
 }
@@ -111,6 +113,7 @@ pub(crate) struct FileSystemFileSnapshotClonePayload {
 pub(crate) struct FileSystemHandleDurablePayload {
     pub(crate) bucket_id: Option<u64>,
     pub(crate) path: Vec<String>,
+    pub(crate) instance: u64,
     pub(crate) kind: EntryKind,
 }
 
@@ -150,12 +153,13 @@ impl FileSystemHandleState {
         Self {
             locator,
             path: path.components().to_vec(),
+            instance: path.instance().unwrap_or_default(),
             kind,
         }
     }
 
     fn opfs_path(&self) -> Result<OpfsPath, OpfsError> {
-        OpfsPath::from_components(self.path.clone())
+        Ok(OpfsPath::from_components(self.path.clone())?.with_instance(Some(self.instance)))
     }
 }
 
@@ -164,13 +168,14 @@ impl FileSystemFileSnapshotState {
         Self {
             locator,
             path: path.components().to_vec(),
+            instance: path.instance().unwrap_or_default(),
             entry_id: identity.entry_id(),
             version_id: identity.version_id(),
         }
     }
 
     fn opfs_path(&self) -> Result<OpfsPath, OpfsError> {
-        OpfsPath::from_components(self.path.clone())
+        Ok(OpfsPath::from_components(self.path.clone())?.with_instance(Some(self.instance)))
     }
 
     fn identity(&self) -> Option<FileSnapshotIdentity> {
@@ -787,6 +792,7 @@ pub(crate) fn file_system_handle_durable_payload_from_object<'s>(
     Some(FileSystemHandleDurablePayload {
         bucket_id: state.locator.bucket_id().map(StorageBucketId::get),
         path: path.components().to_vec(),
+        instance: path.instance().unwrap_or_default(),
         kind: state.kind,
     })
 }
@@ -802,7 +808,9 @@ pub(crate) fn build_file_system_handle_from_durable_payload<'s>(
         }
         None => StorageBucketLocator::default_bucket(storage_key),
     };
-    let path = OpfsPath::from_components(payload.path.clone()).ok()?;
+    let path = OpfsPath::from_components(payload.path.clone())
+        .ok()?
+        .with_instance(Some(payload.instance));
     // Chromium can materialize an IndexedDB handle wrapper before an async
     // bucket lookup reports that its persistent bucket was deleted. Keep the
     // old locator on the wrapper; every observable operation rechecks bucket
@@ -3864,7 +3872,7 @@ fn opfs_error_value<'s>(
                 None,
             )
         }
-        OpfsError::CorruptCatalog(_) | OpfsError::CatalogJson(_) | OpfsError::Io { .. } => {
+        OpfsError::CorruptCatalog(_) | OpfsError::Io { .. } => {
             crate::context_bootstrap::new_dom_exception_value(scope, &message, "UnknownError")
         }
     }

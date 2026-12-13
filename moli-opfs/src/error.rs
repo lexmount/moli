@@ -41,9 +41,6 @@ pub enum OpfsError {
     /// Persistent catalog data failed integrity validation.
     #[error("corrupt OPFS catalog: {0}")]
     CorruptCatalog(String),
-    /// JSON serialization or parsing failed.
-    #[error("failed to process OPFS catalog JSON: {0}")]
-    CatalogJson(#[from] serde_json::Error),
     /// A host filesystem operation failed inside the sandbox backend.
     #[error("failed to {operation} OPFS backend path `{path}`: {source}")]
     Io {

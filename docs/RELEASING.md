@@ -1,5 +1,7 @@
 # Releasing Moli
 
+For the storage format transition, include the [profile upgrade notice](STORAGE_UPGRADE.md) in the release notes.
+
 The release workflow builds six native archives with stable asset names:
 
 | System | Rust target | Archive |

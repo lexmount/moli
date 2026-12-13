@@ -5,13 +5,19 @@ version = "0.1.0"
 edition = "2024"
 description = "Renderer-neutral Origin Private File System backend for Moli"
 
+[features]
+test-support = ["moli-sqlite/test-support"]
+
 [dependencies]
 moli-crypto = { path = "../moli-crypto" }
 parking_lot = "0.12"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
+moli-sqlite = { path = "../moli-sqlite" }
+rusqlite = { version = "0.40.2", features = ["bundled", "fallible_uint"] }
 thiserror = "2.0.17"
-typed-num = { version = "0.3.0", default-features = false, features = ["serde"] }
+
+[dev-dependencies]
+moli-opfs = { path = ".", features = ["test-support"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"

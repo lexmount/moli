@@ -562,7 +562,7 @@ fn test_bucket_store(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn test_runtime() -> moli_sqlite::RuntimeHandle {
+pub(super) fn test_runtime() -> moli_sqlite::RuntimeHandle {
     static RUNTIME: std::sync::OnceLock<moli_sqlite::Runtime> = std::sync::OnceLock::new();
     RUNTIME
         .get_or_init(|| moli_sqlite::Runtime::new().expect("bucket fixture runtime"))

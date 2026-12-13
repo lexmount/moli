@@ -15,7 +15,6 @@ use std::{
 
 use common::{TempRoot, directory_entries, file_text};
 use moli_opfs::{Opfs, OpfsBucketKey, OpfsError, SyncAccessMode, WritableCommand, WritableMode};
-use serde_json::Value;
 
 fn disk_bucket(name: &str) -> OpfsBucketKey {
     OpfsBucketKey::new(format!("test:disk:{name}")).unwrap()
@@ -129,6 +128,40 @@ fn referenced_backing_size_mismatch_reconciles_usage_on_reopen() {
 }
 
 #[test]
+fn unrecognized_catalog_is_preserved_and_can_be_retried() {
+    let temp = TempRoot::new("disk-unknown");
+    let key = disk_bucket("unknown");
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    let root = opfs.ensure_root(&key).unwrap();
+    let file = opfs.get_file(&key, &root, "f", true).unwrap();
+    opfs.write_file(&key, &file, b"saved", None).unwrap();
+    drop(opfs);
+
+    let bucket = temp.only_bucket_directory();
+    let path = bucket.join("catalog.sqlite");
+    let foreign = bucket.join("staging").join("unfinished");
+    fs::write(&foreign, b"keep").unwrap();
+    let set = |key, value: i32| {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, key, value)
+            .unwrap();
+    };
+    let application: i32 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .unwrap();
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    for (field, original) in [("application_id", application), ("user_version", 1)] {
+        set(field, 1234);
+        assert!(opfs.ensure_root(&key).is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"keep");
+        set(field, original);
+    }
+    assert_eq!(file_text(&opfs, &key, &file), "saved");
+}
+
+#[test]
 fn catalog_parent_cycle_is_rejected_before_namespace_exposure() {
     // Chromium: TestConsistencyCheck_DirectoryLoop.
     let temp = TempRoot::new("disk-parent-cycle");
@@ -142,26 +175,16 @@ fn catalog_parent_cycle_is_rejected_before_namespace_exposure() {
         bucket_directory = temp.only_bucket_directory();
     }
 
-    let catalog_path = bucket_directory.join("catalog.json");
-    let mut catalog: Value = serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
-    let entries = catalog["entries"].as_object_mut().unwrap();
-    let parent_id = entries
-        .iter()
-        .find_map(|(id, entry)| (entry["name"] == "parent").then_some(id.clone()))
-        .unwrap();
-    let child_id = entries
-        .iter()
-        .find_map(|(id, entry)| (entry["name"] == "child").then_some(id.clone()))
-        .unwrap();
-    entries.get_mut(&parent_id).unwrap()["parentId"] =
-        Value::from(child_id.parse::<u64>().unwrap());
-    fs::write(&catalog_path, serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
-
+    let db = rusqlite::Connection::open(bucket_directory.join("catalog.sqlite")).unwrap();
+    db.execute(
+        "UPDATE nodes SET parent=(SELECT id FROM nodes WHERE name='child') WHERE name='parent'",
+        [],
+    )
+    .unwrap();
+    drop(db);
     let reopened = Opfs::on_disk(temp.path()).unwrap();
-    assert!(matches!(
-        reopened.ensure_root(&bucket),
-        Err(OpfsError::CorruptCatalog(message)) if message.contains("parent cycle")
-    ));
+    let root = reopened.ensure_root(&bucket).unwrap();
+    assert!(reopened.read_directory(&bucket, &root).unwrap().is_empty());
 }
 
 #[test]

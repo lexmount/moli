@@ -68,7 +68,7 @@ fn opening_a_bucket_does_not_scan_an_unrelated_staging_directory() {
 }
 
 #[test]
-fn usage_and_clear_are_real_first_operations() {
+fn cold_usage_reports_zero_and_clearing_an_absent_bucket_creates_nothing() {
     let temp = TempRoot::new("usage-and-clear");
 
     let usage_root = temp.path().join("usage");
@@ -81,7 +81,7 @@ fn usage_and_clear_are_real_first_operations() {
     let clear_opfs = Opfs::on_disk(&clear_root).unwrap();
     assert!(!clear_root.exists());
     clear_opfs.clear_bucket(&bucket("clear")).unwrap();
-    assert!(clear_root.is_dir());
+    assert!(!clear_root.exists());
 }
 
 #[test]
