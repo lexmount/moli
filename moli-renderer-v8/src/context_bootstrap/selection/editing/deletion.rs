@@ -626,16 +626,15 @@ fn adjacent_deletion(
     let mut point = caret;
     let mut hidden_edge = None;
     loop {
+        let at_block_start = point.container == block && point.offset == 0;
         if source == DeletionSource::Keyboard
-            && point.container == block
-            && point.offset == 0
+            && at_block_start
             && let Some(list) = empty_list_at_caret(runtime, host, block, is_editable)
         {
             return Some(AdjacentDeletion::EmptyList(list));
         }
         if !forward
-            && point.container == block
-            && point.offset == 0
+            && at_block_start
             && let Some(action) = backspace_at_block_start(runtime, host, block, is_editable)
         {
             // At the start of a second list, a key press joins the two
@@ -653,6 +652,21 @@ fn adjacent_deletion(
                 return Some(join);
             }
             return Some(AdjacentDeletion::Backspace(action));
+        }
+        // A second Backspace after clearing the final paragraph joins its
+        // empty line into the host. Include the padding BR in the target range.
+        if source == DeletionSource::Keyboard
+            && !forward
+            && at_block_start
+            && dom.child_handles(host).eq([block])
+            && let Some(padding) = dom.first_child(block)
+            && dom.next_sibling(padding).is_none()
+            && dom.is_html_element_named(padding, "br")
+            && is_editable(runtime, padding)
+        {
+            let from = boundary_of_node(dom, block, false)?;
+            let to = boundary_of_node(dom, padding, true)?;
+            return block_boundary_deletion(runtime, host, [from, to]);
         }
         let node = dom.node(point.container)?;
         if is_text(runtime, point.container) {
