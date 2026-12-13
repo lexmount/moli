@@ -9,7 +9,6 @@ pub const LOCAL_STORAGE_DATABASE_RELATIVE_PATH: &str = "localstorage.sqlite";
 pub struct BrowserProfilePaths {
     pub root: PathBuf,
     pub lock_path: PathBuf,
-    pub manifest_path: PathBuf,
     pub partition_root: PathBuf,
     pub cookies_path: PathBuf,
     pub local_storage_path: PathBuf,
@@ -42,7 +41,6 @@ impl BrowserProfilePaths {
             BrowserProfilePartitionPaths::new(&root, ProfilePartitionId::default_partition());
         Self {
             lock_path: root.join("moli-profile.lock"),
-            manifest_path: root.join("profile.json"),
             partition_root: default_partition.partition_root,
             cookies_path: default_partition.cookies_path,
             local_storage_path: default_partition.local_storage_path,
@@ -96,10 +94,6 @@ mod tests {
         assert_eq!(
             paths.lock_path,
             PathBuf::from("/tmp/moli-profile/moli-profile.lock")
-        );
-        assert_eq!(
-            paths.manifest_path,
-            PathBuf::from("/tmp/moli-profile/profile.json")
         );
         assert_eq!(
             paths.partition_root,

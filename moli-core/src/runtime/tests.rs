@@ -21,7 +21,7 @@ use crate::{
     runtime::BrowserConfig as AppConfig,
 };
 use anyhow::{Context, Result, anyhow};
-use moli_browser_profile::{BrowserProfileLock, BrowserProfilePaths, load_profile_manifest};
+use moli_browser_profile::{BrowserProfileLock, BrowserProfilePaths};
 use moli_cookie_jar::new_shared_browser_cookie_store;
 use moli_fetch::{
     BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, Request, ResponseHead,
@@ -477,21 +477,7 @@ async fn browser_version_five_profile_starts_sql_and_reopens_new_data_without_re
     let profile = TempProfileDir::new("v5-sql-default");
     let paths = BrowserProfilePaths::new(&profile.path);
     fs::create_dir_all(&paths.partition_root)?;
-    let mut previous = moli_browser_profile::BrowserProfileManifest::default_for_paths(&paths);
-    previous.version = 5;
-    previous.partitions[0].cookies = moli_browser_profile::ProfileBackendManifest {
-        backend: moli_browser_profile::ProfileBackendKind::Json,
-        path: Some("partitions/default/cookies.json".into()),
-    };
-    previous.partitions[0].local_storage = moli_browser_profile::ProfileBackendManifest {
-        backend: moli_browser_profile::ProfileBackendKind::Json,
-        path: Some("partitions/default/localstorage.json".into()),
-    };
-    previous.partitions[0].indexed_db = moli_browser_profile::ProfileBackendManifest {
-        backend: moli_browser_profile::ProfileBackendKind::Disk,
-        path: Some("partitions/default/indexeddb".into()),
-    };
-    fs::write(&paths.manifest_path, serde_json::to_vec(&previous)?)?;
+    fs::write(paths.root.join("profile.json"), br#"{"version":5}"#)?;
     let legacy = paths.partition_root.join("indexeddb");
     fs::write(&legacy, b"this is deliberately not readable IDB JSON")?;
     let mut config = AppConfig::default();
@@ -555,14 +541,9 @@ async fn browser_version_five_profile_starts_sql_and_reopens_new_data_without_re
         fs::read(&legacy)?,
         b"this is deliberately not readable IDB JSON"
     );
-    let current = load_profile_manifest(&paths)?;
     assert_eq!(
-        current.version,
-        moli_browser_profile::PROFILE_MANIFEST_VERSION
-    );
-    assert_eq!(
-        current.partitions[0].indexed_db.backend,
-        moli_browser_profile::ProfileBackendKind::Sqlite
+        fs::read(paths.root.join("profile.json"))?,
+        br#"{"version":5}"#
     );
     server.shutdown().await;
     Ok(())
@@ -700,18 +681,7 @@ async fn browser_profile_upgrade_discards_legacy_service_workers() -> Result<()>
     fs::create_dir_all(&paths.partition_root)?;
     let scope = format!("{base_url}/app/");
     let worker_url = format!("{scope}legacy-worker.js");
-    let mut previous = moli_browser_profile::BrowserProfileManifest::default_for_paths(&paths);
-    previous.version = 7;
-    previous.partitions[0].storage_buckets = moli_browser_profile::ProfileBackendManifest {
-        backend: moli_browser_profile::ProfileBackendKind::Json,
-        path: Some("partitions/default/storage-buckets.json".into()),
-    };
-    previous.partitions[0].service_worker_resources =
-        moli_browser_profile::ProfileBackendManifest {
-            backend: moli_browser_profile::ProfileBackendKind::Json,
-            path: Some("partitions/default/service-worker-resources.json".into()),
-        };
-    fs::write(&paths.manifest_path, serde_json::to_vec(&previous)?)?;
+    fs::write(paths.root.join("profile.json"), br#"{"version":5}"#)?;
     fs::write(
         paths.service_worker_resources_path.with_extension("json"),
         serde_json::to_vec(&serde_json::json!({
@@ -1867,7 +1837,7 @@ async fn browser_profile_dir_persists_storage_bucket_cache_entries() -> Result<(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn browser_profile_dir_initializes_profile_manifest() -> Result<()> {
+async fn browser_profile_dir_does_not_create_manifest() -> Result<()> {
     let profile = TempProfileDir::new("manifest");
     let mut config = AppConfig::default();
     config.set_profile_dir(Some(profile.path.clone()));
@@ -1878,10 +1848,7 @@ async fn browser_profile_dir_initializes_profile_manifest() -> Result<()> {
         drop(browser);
     }
 
-    assert_eq!(
-        load_profile_manifest(&profile_paths)?,
-        moli_browser_profile::BrowserProfileManifest::default_for_paths(&profile_paths)
-    );
+    assert!(!profile_paths.root.join("profile.json").exists());
     Ok(())
 }
 

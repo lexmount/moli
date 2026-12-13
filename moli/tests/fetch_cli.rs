@@ -15,7 +15,7 @@ use moli::{
     cli::{Cli, normalize_args_for_compat},
     config::AppConfig,
 };
-use moli_browser_profile::{BrowserProfilePaths, load_profile_manifest};
+use moli_browser_profile::BrowserProfilePaths;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::{
@@ -1958,12 +1958,8 @@ fn cli_profile_dir_persists_cookies_after_successful_fetch() -> Result<()> {
         "stdout={second_stdout}"
     );
     let profile_paths = BrowserProfilePaths::new(&profile_dir);
-    let manifest = load_profile_manifest(&profile_paths)?;
-    assert_eq!(
-        manifest.version,
-        moli_browser_profile::PROFILE_MANIFEST_VERSION
-    );
-    assert_eq!(manifest.partitions.len(), 1);
+    assert!(profile_paths.cookies_path.exists());
+    assert!(!profile_paths.root.join("profile.json").exists());
     Ok(())
 }
 

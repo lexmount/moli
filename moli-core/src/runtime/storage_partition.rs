@@ -700,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_partition_owns_manifest_lock_and_default_paths() -> Result<()> {
+    fn profile_partition_owns_lock_and_default_paths() -> Result<()> {
         let profile_dir = TempProfileDir::new("profile-backed");
         let paths = BrowserProfilePaths::new(&profile_dir.path);
 
@@ -717,7 +717,7 @@ mod tests {
         );
         assert_eq!(partition.cookie_database_path(), paths.cookies_path.clone());
         assert!(paths.lock_path.exists());
-        assert!(paths.manifest_path.exists());
+        assert!(!paths.root.join("profile.json").exists());
         assert!(
             !paths.opfs_root.exists(),
             "opening a profile partition must not eagerly create its OPFS root"

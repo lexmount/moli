@@ -4884,7 +4884,6 @@ dependencies = [
  "icu_locale_core",
  "moli-cookie-cache",
  "serde",
- "serde_json",
 ]
 
 [[package]]
