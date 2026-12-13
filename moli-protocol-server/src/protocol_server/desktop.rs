@@ -28,6 +28,7 @@ pub struct DesktopDevTools {
     targets: DesktopTargets,
     actor: JoinHandle<()>,
     listener: Option<JoinHandle<()>>,
+    frontend: Router,
 }
 
 #[derive(Clone)]
@@ -37,7 +38,10 @@ pub struct DesktopTargets {
 }
 
 impl DesktopDevTools {
-    pub fn start(browser: &Browser) -> Result<(Self, mpsc::UnboundedReceiver<DesktopEvent>)> {
+    pub fn start(
+        browser: &Browser,
+        frontend: Router,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<DesktopEvent>)> {
         let config = browser.config();
         let runtime = NavigationRuntimeConfig::new_with_layout_configuration(
             config.fetch().clone(),
@@ -54,7 +58,7 @@ impl DesktopDevTools {
             crate::config::DEFAULT_SCREENCAST_INTERVAL_MS,
             control.clone(),
         )?;
-        app.devtools_frontend = "devtools://devtools/bundled/devtools_app.html";
+        app.devtools_frontend = "/devtools/frontend/devtools_app.html";
         app.remote_allow_origins
             .push("devtools://devtools".to_owned());
         let directory = &app.cdp_agent_host_directory;
@@ -86,6 +90,7 @@ impl DesktopDevTools {
                 targets,
                 actor,
                 listener: None,
+                frontend,
             },
             receiver,
         ))
@@ -99,8 +104,8 @@ impl DesktopDevTools {
         self.app.control.clone()
     }
 
-    /// Without an explicit port only unguessable page WebSocket paths are
-    /// available to the local frontend. No discovery or browser control.
+    /// Without an explicit port the local frontend can only connect to a
+    /// known page WebSocket path. No discovery or browser control.
     pub async fn listen(&mut self, port: Option<u16>) -> Result<SocketAddr> {
         if self.listener.is_some() {
             return Ok(self.app.addr);
@@ -117,7 +122,7 @@ impl DesktopDevTools {
                 get(cdp::ws_target_upgrade_handler),
             )
         };
-        let routes = routes.route("/devtools/", get(async || axum::response::Html("<!doctype html><title>Developer Tools</title><style>html{color-scheme:light dark;font:14px system-ui}</style>Opening Developer Tools…")));
+        let routes = routes.nest_service("/devtools/frontend", self.frontend.clone());
         let service = axum::ServiceExt::<Request<Body>>::into_make_service(guard_routes(
             routes,
             self.app.clone(),
@@ -134,10 +139,6 @@ impl DesktopDevTools {
             }
         }));
         Ok(addr)
-    }
-
-    pub fn frontend_url(&self, id: &str) -> String {
-        cdp::target_endpoint_urls(&self.app, id).0
     }
 
     pub fn browser_ws_url(&self) -> &str {

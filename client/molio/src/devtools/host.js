@@ -1,168 +1,72 @@
-// Installed only in Chromium's bundled frontend, before the DevTools modules
-// initialize. DockController owns panel placement, splitter and shortcuts.
-(() => {
-    if (window !== top || location.href.split('?')[0] !== 'devtools://devtools/bundled/devtools_app.html') return;
-    const send = value => molioDevTools(JSON.stringify(value));
-    document.addEventListener('readystatechange', () => {
-        if (document.readyState !== 'interactive') return;
-        const host = globalThis.InspectorFrontendHost;
-        // Native Chromium menus live outside the streamed WebContents.
-        // Wait for DevTools to install its ContextMenu listener.
-        const loadCompleted = host.loadCompleted.bind(host);
-        host.loadCompleted = () => {
-            loadCompleted();
-            InspectorFrontendAPI.setUseSoftMenu(true);
-        };
-        let zoom;
-        function updateZoom() {
-            const factor = host.zoomFactor();
-            if (zoom === factor) return;
-            zoom = factor;
-            send({zoom});
-        }
-        updateZoom();
-        window.addEventListener('resize', updateZoom, true);
-        const preferences = host.getPreferences.bind(host);
-        host.getPreferences = callback => preferences(values => {
-            values.currentDockState = JSON.stringify(INITIAL_SIDE);
-            callback(values);
-        });
-        host.setInspectedPageBounds = bounds => send({bounds});
-        host.setIsDocked = (docked, done) => {
-            const side = ['left', 'bottom', 'right'].find(s => document.body.classList.contains(s));
-            send({dock: docked ? (side || 'right') : 'undocked'});
-            // DockController dispatches DockSideChanged after this call returns.
-            // Acknowledge it afterwards, as the browser process would.
-            if (done) queueMicrotask(done);
-        };
-        host.closeWindow = () => send('close');
-        host.copyText = copy => send({copy});
+// Extend the hosted frontend before MainImpl starts. CDP, menus, panel layout
+// and preferences remain owned by the upstream DevTools application.
+import {InspectorFrontendHost} from './core/host/host.js';
 
-        // Read the payload in the bubble phase, after editors such as
-        // CodeMirror have supplied their own text (including whole-line cuts).
-        function copyText(event) {
-            if (!event.isTrusted) return;
-            const target = event.composedPath()[0];
-            if (target.type === 'password') return;
-            let text = event.clipboardData?.getData('text/plain');
-            if (!text && !event.defaultPrevented) {
-                text = target.selectionStart != null
-                    ? target.value.slice(target.selectionStart, target.selectionEnd)
-                    : window.getSelection()?.toString();
-            }
-            if (text) host.copyText(text);
-        }
-        window.addEventListener('copy', copyText);
-        window.addEventListener('cut', copyText);
+const host = InspectorFrontendHost.InspectorFrontendHostInstance;
+const params = new URLSearchParams(location.search);
+const socket = new WebSocket(`ws://${location.host}/devtools/frontend/host/${location.hash.slice(1)}`);
+const pending = [];
+function send(message) {
+    const data = JSON.stringify(message);
+    if (socket.readyState === WebSocket.CONNECTING) pending.push(data);
+    else if (socket.readyState === WebSocket.OPEN) socket.send(data);
+}
+socket.onopen = () => {
+    for (const data of pending.splice(0)) socket.send(data);
+};
 
-        // Blink's IME offsets count the line breaks between CodeMirror's
-        // blocks. Build the text and both UTF-16 offsets in the same walk.
-        // An empty line's trailing <br> is a caret placeholder.
-        function editableText(root, selection) {
-            let text = '', anchor, focus;
-            function position(node, index) {
-                if (node === selection.anchorNode && index === selection.anchorOffset) anchor = text.length;
-                if (node === selection.focusNode && index === selection.focusOffset) focus = text.length;
-            }
-            function visit(node) {
-                if (node.nodeType === Node.TEXT_NODE) {
-                    if (node === selection.anchorNode) anchor = text.length + selection.anchorOffset;
-                    if (node === selection.focusNode) focus = text.length + selection.focusOffset;
-                    text += node.data;
-                    return;
-                }
-                let index = 0, afterBlock = false;
-                for (let child = node.firstChild; child; child = child.nextSibling) {
-                    const block = child.nodeName === 'DIV' || child.nodeName === 'P';
-                    if (afterBlock || (index && block)) text += '\n';
-                    position(node, index++);
-                    visit(child);
-                    if (child.nodeName === 'BR' && child.nextSibling) text += '\n';
-                    afterBlock = block;
-                }
-                position(node, index);
-            }
-            visit(root);
-            return {text, start: Math.min(anchor, focus), end: Math.max(anchor, focus), reversed: focus < anchor};
-        }
+const preferences = host.getPreferences.bind(host);
+host.getPreferences = callback => preferences(values => {
+    values.currentDockState = JSON.stringify(params.get('side'));
+    callback(values);
+});
+host.platform = () => params.get('platform');
+// This embedder handles frontend zoom. In plain hosted mode DevTools
+// delegates these accelerators to the browser around the hosted page.
+host.isHostedMode = () => false;
+host.setInspectedPageBounds = bounds => send({bounds});
+host.setIsDocked = (docked, done) => {
+    const side = ['left', 'bottom', 'right'].find(s => document.body.classList.contains(s));
+    send({dock: docked ? (side || 'right') : 'undocked'});
+    // DockController dispatches DockSideChanged after this call returns.
+    if (done) queueMicrotask(done);
+};
+host.closeWindow = () => send('close');
+host.copyText = copy => send({copy});
+host.openInNewTab = open => send({open});
 
-        // GPUI needs a synchronous UTF-16 selection and a candidate-window
-        // anchor. Only sample the focused editor, once per changed frame.
-        let editor, measure;
-        let pending = false;
-        function updateEditor() {
-            if (!editor || pending) return;
-            pending = true;
-            requestAnimationFrame(() => {
-                pending = false;
-                if (!editor) return;
-                let text, start, end, reversed, caret;
-                if (editor.isContentEditable) {
-                    // DevTools editors commonly live inside a shadow root.
-                    const selection = editor.getRootNode().getSelection();
-                    if (!selection.rangeCount || !editor.contains(selection.focusNode) ||
-                        !editor.contains(selection.anchorNode)) return;
-                    ({text, start, end, reversed} = editableText(editor, selection));
-                    const range = selection.getRangeAt(0).cloneRange();
-                    range.collapse(reversed);
-                    caret = range.getBoundingClientRect();
-                    if (!caret.height && selection.focusNode.nodeType === Node.ELEMENT_NODE) {
-                        const line = selection.focusNode.getBoundingClientRect();
-                        caret = new DOMRect(line.x, line.y, 1, line.height);
-                    }
-                } else {
-                    text = editor.value;
-                    start = editor.selectionStart;
-                    end = editor.selectionEnd;
-                    reversed = editor.selectionDirection === 'backward';
-                    // A native input's caret is outside the document Range API.
-                    if (editor instanceof HTMLInputElement) {
-                        const box = editor.getBoundingClientRect();
-                        const style = getComputedStyle(editor);
-                        measure ??= document.createElement('canvas').getContext('2d');
-                        measure.font = style.font;
-                        const advance = measure.measureText(text.slice(0, reversed ? start : end)).width;
-                        const x = box.x + editor.clientLeft + parseFloat(style.paddingLeft) + advance - editor.scrollLeft;
-                        caret = new DOMRect(Math.max(box.x, Math.min(box.right, x)), box.y, 1, box.height);
-                    }
-                }
-                if (!caret?.height) {
-                    const box = editor.getBoundingClientRect();
-                    caret = new DOMRect(box.x, box.y, 1, box.height);
-                }
-                const offset = Math.max(0, start - 1024);
-                send({editor: {
-                    text: text.slice(offset, offset + 2048).toWellFormed(), offset,
-                    selection: {start, end}, reversed,
-                    caret: [caret.x, caret.y, caret.width, caret.height],
-                }});
-            });
-        }
-        window.addEventListener('focusin', event => {
-            const target = event.composedPath()[0];
-            if (!target.isContentEditable && (
-                !(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) ||
-                target.selectionStart == null || target.readOnly || target.type === 'password')) return;
-            editor = target;
-            updateEditor();
-        }, true);
-        window.addEventListener('focusout', () => {
-            if (editor) send({editor: null});
-            editor = null;
-        }, true);
-        for (const type of ['selectionchange', 'input', 'scroll', 'resize']) {
-            window.addEventListener(type, updateEditor, true);
-        }
+// The advanced frontend asks window.open for a second device-mode
+// placeholder on undock. The inspected tab already owns that surface.
+// Forward external links to the tab strip and keep inspector pages private.
+window.open = url => {
+    if (url) {
+        const link = new URL(url, location.href);
+        if (link.origin !== location.origin) host.openInNewTab(link.href);
+    }
+    return null;
+};
 
-        let previous;
-        document.addEventListener('pointerover', event => {
-            const target = event.composedPath()[0];
-            if (!(target instanceof Element)) return;
-            const cursor = getComputedStyle(target).cursor;
-            if (previous !== cursor) {
-                previous = cursor;
-                send({cursor});
-            }
-        }, true);
-    });
-})();
+const zoomLevels = [.5, .67, .75, .8, .9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+let level = zoomLevels.indexOf(1);
+function zoom(index) {
+    level = Math.max(0, Math.min(zoomLevels.length - 1, index));
+    send({zoom: zoomLevels[level]});
+}
+host.zoomFactor = () => zoomLevels[level];
+host.zoomIn = () => zoom(level + 1);
+host.zoomOut = () => zoom(level - 1);
+host.resetZoom = () => zoom(zoomLevels.indexOf(1));
+
+// A picker request can precede both frontend startup and target attachment.
+const loaded = new Promise(resolve => {
+    host.loadCompleted = () => {
+        InspectorFrontendAPI.setUseSoftMenu(true);
+        resolve();
+    };
+});
+socket.onmessage = async ({data}) => {
+    await loaded;
+    const UI = await import('./ui/legacy/legacy.js');
+    const action = UI.ActionRegistry.ActionRegistry.instance().getAction(data);
+    await action.execute();
+};

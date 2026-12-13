@@ -255,15 +255,6 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         match event {
-            BrowserEvent::DevToolsError(message) => {
-                drop(window.prompt(
-                    gpui::PromptLevel::Warning,
-                    "Could not open Developer Tools",
-                    Some(&message),
-                    &["OK"],
-                    cx,
-                ));
-            }
             BrowserEvent::OpenTarget(id, identity, activate) => {
                 let disposition = if activate {
                     RendererPopupDisposition::Foreground
@@ -457,7 +448,7 @@ impl BrowserWindow {
                 TabFocus::Address
             };
             if let Some(tools) = &tab.tools {
-                tools.hide(cx);
+                tools.hide(window, cx);
             }
         }
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {

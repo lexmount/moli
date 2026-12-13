@@ -1,16 +1,14 @@
-//! One Chromium frontend per inspected tab. The tab owns its view and its
+//! One Moli-rendered DevTools frontend per inspected tab. The tab owns its view and its
 //! connection, independently of whether it is docked or in a separate window.
-#[cfg(unix)]
+mod assets;
 mod frontend;
-mod ime;
 mod pane;
 
 pub use pane::Pane;
 
 use anyhow::{Context, Result};
+pub use frontend::{Frontend, FrontendPage, Frontends};
 use moli_protocol_server::protocol_server::desktop::DesktopDevTools;
-use std::sync::Arc;
-use tokio::sync::{mpsc, watch};
 
 /// Keep discovery scoped to the explicit profile and the lifetime of this
 /// listener. A second browser using the directory may replace its file.
@@ -69,17 +67,7 @@ pub enum Action {
     ToggleDock,
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    clap::ValueEnum,
-    serde::Serialize,
-    serde::Deserialize,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DockSide {
     #[default]
@@ -89,7 +77,7 @@ pub enum DockSide {
     Undocked,
 }
 
-/// Chromium reports the inspected WebContents rectangle in logical pixels
+/// DevTools reports the inspected page rectangle in logical pixels
 /// relative to the frontend, including when its device toolbar is visible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct PageBounds {
@@ -104,6 +92,7 @@ pub struct PageBounds {
 pub enum Event {
     Bounds(PageBounds),
     Dock(DockSide),
+    Open(String),
     Close,
 }
 
@@ -111,55 +100,9 @@ pub enum Event {
 #[serde(rename_all = "camelCase")]
 enum Update {
     Copy(String),
-    Cursor(String),
-    Zoom(f32),
-    Editor(Option<ime::Editor>),
-    #[serde(skip)]
-    WheelDeltasInDips,
-    #[serde(skip)]
-    Frame(Arc<gpui::RenderImage>),
+    Zoom(f64),
     #[serde(untagged)]
     Layout(Event),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Viewport {
-    width: u32,
-    height: u32,
-    scale: f32,
-    visible: bool,
-}
-
-pub struct Frontend {
-    initial_side: DockSide,
-    viewport: watch::Receiver<Viewport>,
-    input: mpsc::UnboundedReceiver<(&'static str, serde_json::Value)>,
-    updates: mpsc::Sender<Update>,
-}
-
-impl Frontend {
-    pub async fn run(
-        mut self,
-        url: String,
-        events: mpsc::UnboundedSender<crate::host::BrowserEvent>,
-        lifetime: watch::Receiver<()>,
-    ) {
-        if self.updates.is_closed() {
-            return;
-        }
-        #[cfg(unix)]
-        let result = frontend::open(&mut self, &url, lifetime).await;
-        #[cfg(not(unix))]
-        let result: Result<()> = Err(anyhow::anyhow!("Developer Tools requires Linux or macOS."));
-        if let Err(error) = result
-            && !self.updates.is_closed()
-        {
-            let message = format!(
-                "{error:#}\n\nYou can also open this address in Chrome while the tab is open.\n{url}"
-            );
-            let _ = events.send(crate::host::BrowserEvent::DevToolsError(message));
-        }
-    }
 }
 
 #[cfg(test)]
