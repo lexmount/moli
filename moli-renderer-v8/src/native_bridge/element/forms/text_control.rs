@@ -7,11 +7,12 @@ mod value;
 pub(crate) use events::{dispatch_text_control_event, queue_text_control_selection_change_event};
 pub(crate) use selection::{
     is_text_control_user_editable, replace_text_control_selection_for_insert_html,
-    replace_text_control_selection_with_input_event, restore_focused_text_control_selection, text_control_set_selection_range_internal,
+    replace_text_control_selection_with_input_event, restore_focused_text_control_selection,
+    select_text_control_contents,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use selection::{
-    replace_text_control_selection,
+    replace_text_control_selection, text_control_set_selection_range_internal,
     text_control_set_selection_range_with_direction_internal,
 };
 pub(in crate::native_bridge) use selection::{
