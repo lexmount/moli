@@ -225,15 +225,130 @@ pub(super) fn is_editing_link(node: &Node) -> bool {
     })
 }
 
+pub(super) fn enclosing_link(dom: &DomHost, host: DomHandle, node: DomHandle) -> Option<DomHandle> {
+    std::iter::successors(Some(node), |&node| dom.parent_node(node))
+        .take_while(|&node| node != host)
+        .find(|&node| dom.node(node).is_some_and(is_editing_link))
+}
+
+pub(super) fn keyboard_typing_point(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    point: Boundary,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let (anchor, after) = if let Some(anchor) = enclosing_link(dom, host, point.container) {
+        if runtime.document_typing_link(document) == Some(anchor) {
+            return Some(point);
+        }
+        let after = point.offset != 0;
+        let edge = lift_editing_boundary(dom, anchor, point, after);
+        let offset = if after {
+            dom.child_handles(anchor).count() as u32
+        } else {
+            0
+        };
+        if edge.container != anchor
+            || edge.offset != offset
+            || super::deletion::editing_block(runtime, anchor, point.container) != anchor
+        {
+            return Some(point);
+        }
+        (anchor, after)
+    } else {
+        // Deleting an adjacent text node can leave the caret in the parent
+        // immediately before or after its only remaining child.
+        let Some(child) = dom.first_child(point.container) else {
+            return Some(point);
+        };
+        if dom.next_sibling(child).is_some() || !dom.node(child).is_some_and(is_editing_link) {
+            return Some(point);
+        }
+        (child, point.offset != 0)
+    };
+    // A block-level link is itself the line being edited.
+    if !is_editable(runtime, anchor)
+        || !is_editable(runtime, dom.parent_node(anchor)?)
+        || ComputedStyleRead::new(runtime, anchor)
+            .rendered_style_facts()
+            .is_some_and(|style| style.display != ComputedDisplayKind::Inline)
+    {
+        return Some(point);
+    }
+    share_link_formatting(scope, runtime_ptr, anchor)?;
+    let runtime = unsafe { &*runtime_ptr };
+    let outside = super::boundary_of_node(runtime.dom_host(), anchor, after)?;
+    is_editable(runtime, outside.container).then_some(outside)
+}
+
+// When the entire link is one formatted text run, the same formatting
+// applies to text typed just outside it. Move the original wrappers around
+// the anchor, keeping its attributes and the linked text on their own nodes.
+fn share_link_formatting(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    anchor: DomHandle,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let parent = dom.parent_node(anchor)?;
+    let mut inner = anchor;
+    let text = loop {
+        let Some(child) = dom.first_child(inner) else {
+            return Some(());
+        };
+        if dom.next_sibling(child).is_some() {
+            return Some(());
+        }
+        let node = dom.node(child)?;
+        if node.as_text().is_some() {
+            break child;
+        }
+        if !is_inline_formatting(node)
+            || !node.as_element()?.attributes().is_empty()
+            || ComputedStyleRead::new(runtime, child)
+                .rendered_style_facts()
+                .is_none_or(|style| style.display != ComputedDisplayKind::Inline)
+        {
+            return Some(());
+        }
+        inner = child;
+    };
+    if inner == anchor {
+        return Some(());
+    }
+    let outer = dom.first_child(anchor)?;
+    with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        for (child, from, to, reference) in [
+            (text, inner, anchor, None),
+            (outer, anchor, parent, Some(anchor)),
+            (anchor, parent, inner, None),
+        ] {
+            PageScriptHost::preserve_ranges_when_moving_editing_children(
+                scope,
+                runtime_ptr,
+                from,
+                (to, reference),
+                &[child],
+                false,
+                |scope| move_editing_nodes(scope, runtime_ptr, [child], to, reference),
+            )?;
+        }
+        Some(())
+    })
+}
+
 pub(super) fn exited_start_link(
     dom: &DomHost,
     host: DomHandle,
     start: Boundary,
     end: Boundary,
 ) -> Option<DomHandle> {
-    let anchor = std::iter::successors(Some(start.container), |&node| dom.parent_node(node))
-        .take_while(|&node| node != host)
-        .find(|&node| dom.node(node).is_some_and(is_editing_link))?;
+    let anchor = enclosing_link(dom, host, start.container)?;
     (!dom.dom().contains(anchor, end.container)).then_some(anchor)
 }
 
@@ -243,6 +358,7 @@ pub(super) fn caret_after_link_replacement<'s>(
     document: DomHandle,
     anchor: DomHandle,
     caret: v8::Local<'s, v8::Object>,
+    keyboard: bool,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let runtime = unsafe { &*runtime_ptr };
@@ -269,7 +385,10 @@ pub(super) fn caret_after_link_replacement<'s>(
     // surviving prefix linked and insert immediately after the anchor.
     let start = lift_editing_boundary(dom, anchor, point, false);
     if start.container != anchor || start.offset != 0 {
-        let after = super::boundary_of_node(dom, anchor, true)?;
+        if keyboard {
+            share_link_formatting(scope, runtime_ptr, anchor)?;
+        }
+        let after = super::boundary_of_node(unsafe { &*runtime_ptr }.dom_host(), anchor, true)?;
         return new_editing_range(scope, document, after, after);
     }
     // A fully selected link loses its href but keeps other formatting.
