@@ -105,10 +105,7 @@ fn restart_collects_orphan_staging_and_unreferenced_backing_files() {
 }
 
 #[test]
-fn referenced_backing_size_mismatch_rejects_bucket_reopen() {
-    // Chromium: consistency checks distinguish referenced backing data from
-    // harmless orphan files. Moli refuses to expose a catalog entry whose
-    // declared size no longer matches its backing file.
+fn referenced_backing_size_mismatch_reconciles_usage_on_reopen() {
     let temp = TempRoot::new("disk-backing-size");
     let bucket = disk_bucket("backing-size");
     let bucket_directory;
@@ -124,12 +121,11 @@ fn referenced_backing_size_mismatch_rejects_bucket_reopen() {
     let contents = directory_entries(&bucket_directory.join("contents"));
     assert_eq!(contents.len(), 1);
     fs::write(&contents[0], b"x").unwrap();
-
     let reopened = Opfs::on_disk(temp.path()).unwrap();
-    assert!(matches!(
-        reopened.ensure_root(&bucket),
-        Err(OpfsError::CorruptCatalog(_))
-    ));
+    let root = reopened.ensure_root(&bucket).unwrap();
+    let file = reopened.get_file(&bucket, &root, "file", false).unwrap();
+    assert_eq!(reopened.read_file(&bucket, &file).unwrap().bytes, b"x");
+    assert_eq!(reopened.usage(&bucket).unwrap(), 1 + 146 + 8);
 }
 
 #[test]
@@ -174,25 +170,21 @@ fn restart_recovers_an_unclosed_live_sync_backing() {
     let bucket = disk_bucket("sync-recovery");
     let file;
     let old_identity;
-    let bucket_directory;
     {
         let opfs = Opfs::on_disk(temp.path()).unwrap();
         let root = opfs.ensure_root(&bucket).unwrap();
         file = opfs.get_file(&bucket, &root, "file", true).unwrap();
         opfs.write_file(&bucket, &file, b"abcd", None).unwrap();
         old_identity = opfs.read_file(&bucket, &file).unwrap().identity;
-        bucket_directory = temp.only_bucket_directory();
         let handle = opfs
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::ReadwriteUnsafe)
             .unwrap();
 
         opfs.sync_write(handle, b"XY", Some(4), None).unwrap();
         assert_eq!(opfs.read_file(&bucket, &file).unwrap().bytes, b"abcdXY");
-        assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
         // Dropping the backend models a process exiting without close()/flush().
     }
 
-    assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
     let reopened = Opfs::on_disk(temp.path()).unwrap();
     assert!(reopened.ensure_root(&bucket).unwrap().is_root());
     assert_eq!(reopened.read_file(&bucket, &file).unwrap().bytes, b"abcdXY");
@@ -200,7 +192,6 @@ fn restart_recovers_an_unclosed_live_sync_backing() {
         reopened.validate_file_snapshot(&bucket, &file, old_identity),
         Err(OpfsError::NotFound(_))
     ));
-    assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
 
     drop(reopened);
     let reopened_again = Opfs::on_disk(temp.path()).unwrap();
@@ -211,23 +202,19 @@ fn restart_recovers_an_unclosed_live_sync_backing() {
 }
 
 #[test]
-fn clean_sync_close_persists_catalog_and_removes_recovery_marker() {
+fn clean_sync_close_persists_catalog_without_flush() {
     let temp = TempRoot::new("disk-sync-clean-close");
     let bucket = disk_bucket("sync-clean-close");
     let file;
-    let bucket_directory;
     {
         let opfs = Opfs::on_disk(temp.path()).unwrap();
         let root = opfs.ensure_root(&bucket).unwrap();
         file = opfs.get_file(&bucket, &root, "file", true).unwrap();
-        bucket_directory = temp.only_bucket_directory();
         let handle = opfs
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::Readwrite)
             .unwrap();
         opfs.sync_write(handle, b"durable", Some(0), None).unwrap();
-        assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
         opfs.close_sync(handle, None).unwrap();
-        assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
     }
 
     let reopened = Opfs::on_disk(temp.path()).unwrap();
@@ -235,7 +222,6 @@ fn clean_sync_close_persists_catalog_and_removes_recovery_marker() {
         reopened.read_file(&bucket, &file).unwrap().bytes,
         b"durable"
     );
-    assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
 }
 
 #[test]
@@ -243,13 +229,11 @@ fn unsafe_disk_handles_share_one_open_backing_until_last_close() {
     let temp = TempRoot::new("disk-sync-unsafe-shared");
     let bucket = disk_bucket("sync-unsafe-shared");
     let file;
-    let bucket_directory;
     {
         let opfs = Opfs::on_disk(temp.path()).unwrap();
         let root = opfs.ensure_root(&bucket).unwrap();
         file = opfs.get_file(&bucket, &root, "file", true).unwrap();
         opfs.write_file(&bucket, &file, b"abcd", None).unwrap();
-        bucket_directory = temp.only_bucket_directory();
         let first = opfs
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::ReadwriteUnsafe)
             .unwrap();
@@ -257,18 +241,14 @@ fn unsafe_disk_handles_share_one_open_backing_until_last_close() {
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::ReadwriteUnsafe)
             .unwrap();
 
-        assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
         opfs.sync_write(first, b"X", Some(0), None).unwrap();
         opfs.sync_write(second, b"Y", Some(3), None).unwrap();
-        assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
         assert_eq!(opfs.sync_read(first, 4, Some(0)).unwrap(), b"XbcY");
         assert_eq!(opfs.read_file(&bucket, &file).unwrap().bytes, b"XbcY");
 
         opfs.close_sync(first, None).unwrap();
-        assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
         opfs.flush_sync(second, None).unwrap();
         opfs.close_sync(second, None).unwrap();
-        assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
     }
 
     let reopened = Opfs::on_disk(temp.path()).unwrap();
@@ -281,14 +261,12 @@ fn opening_unsafe_handles_without_mutation_does_not_create_recovery_work() {
     let bucket = disk_bucket("sync-clean-open");
     let file;
     let identity;
-    let bucket_directory;
     {
         let opfs = Opfs::on_disk(temp.path()).unwrap();
         let root = opfs.ensure_root(&bucket).unwrap();
         file = opfs.get_file(&bucket, &root, "file", true).unwrap();
         opfs.write_file(&bucket, &file, b"unchanged", None).unwrap();
         identity = opfs.read_file(&bucket, &file).unwrap().identity;
-        bucket_directory = temp.only_bucket_directory();
 
         let first = opfs
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::ReadwriteUnsafe)
@@ -296,9 +274,7 @@ fn opening_unsafe_handles_without_mutation_does_not_create_recovery_work() {
         let second = opfs
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::ReadwriteUnsafe)
             .unwrap();
-        assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
         opfs.flush_sync(first, None).unwrap();
-        assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
         assert_eq!(opfs.sync_size(first).unwrap(), 9);
         assert_eq!(opfs.sync_read(second, 9, Some(0)).unwrap(), b"unchanged");
         // Drop without close to model a process exit after a read-only session.
@@ -312,7 +288,6 @@ fn opening_unsafe_handles_without_mutation_does_not_create_recovery_work() {
         reopened.read_file(&bucket, &file).unwrap().bytes,
         b"unchanged"
     );
-    assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
 }
 
 #[test]
@@ -321,13 +296,11 @@ fn flushing_either_unsafe_handle_checkpoints_the_combined_live_version() {
     let bucket = disk_bucket("sync-shared-flush");
     let file;
     let flushed_identity;
-    let bucket_directory;
     {
         let opfs = Opfs::on_disk(temp.path()).unwrap();
         let root = opfs.ensure_root(&bucket).unwrap();
         file = opfs.get_file(&bucket, &root, "file", true).unwrap();
         opfs.write_file(&bucket, &file, b"abcd", None).unwrap();
-        bucket_directory = temp.only_bucket_directory();
         let first = opfs
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::ReadwriteUnsafe)
             .unwrap();
@@ -339,12 +312,9 @@ fn flushing_either_unsafe_handle_checkpoints_the_combined_live_version() {
         opfs.sync_truncate(second, 6, None).unwrap();
         opfs.sync_write(second, b"Z", Some(5), None).unwrap();
         flushed_identity = opfs.read_file(&bucket, &file).unwrap().identity;
-        assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
 
         opfs.flush_sync(first, None).unwrap();
-        assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
         assert_eq!(opfs.sync_read(second, 6, Some(0)).unwrap(), b"Xbcd\0Z");
-        // A process exit after flush must not replay a clean mutation marker.
     }
 
     let reopened = Opfs::on_disk(temp.path()).unwrap();
@@ -355,23 +325,20 @@ fn flushing_either_unsafe_handle_checkpoints_the_combined_live_version() {
     reopened
         .validate_file_snapshot(&bucket, &file, flushed_identity)
         .unwrap();
-    assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
 }
 
 #[test]
-fn peer_mutation_after_flush_rearms_recovery_and_persists_on_last_close() {
+fn peer_mutation_after_flush_persists_on_last_close() {
     let temp = TempRoot::new("disk-sync-rearm-after-flush");
     let bucket = disk_bucket("sync-rearm-after-flush");
     let file;
     let flushed_identity;
     let final_identity;
-    let bucket_directory;
     {
         let opfs = Opfs::on_disk(temp.path()).unwrap();
         let root = opfs.ensure_root(&bucket).unwrap();
         file = opfs.get_file(&bucket, &root, "file", true).unwrap();
         opfs.write_file(&bucket, &file, b"abcd", None).unwrap();
-        bucket_directory = temp.only_bucket_directory();
         let first = opfs
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::ReadwriteUnsafe)
             .unwrap();
@@ -382,16 +349,12 @@ fn peer_mutation_after_flush_rearms_recovery_and_persists_on_last_close() {
         opfs.sync_write(first, b"X", Some(0), None).unwrap();
         opfs.flush_sync(first, None).unwrap();
         flushed_identity = opfs.read_file(&bucket, &file).unwrap().identity;
-        assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
 
         opfs.sync_write(second, b"Y", Some(1), None).unwrap();
         final_identity = opfs.read_file(&bucket, &file).unwrap().identity;
         assert_ne!(flushed_identity, final_identity);
-        assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
         opfs.close_sync(first, None).unwrap();
-        assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
         opfs.close_sync(second, None).unwrap();
-        assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
     }
 
     let reopened = Opfs::on_disk(temp.path()).unwrap();
@@ -412,13 +375,11 @@ fn crash_recovery_never_resurrects_an_intermediate_shared_snapshot() {
     let file;
     let intermediate_identity;
     let final_unflushed_identity;
-    let bucket_directory;
     {
         let opfs = Opfs::on_disk(temp.path()).unwrap();
         let root = opfs.ensure_root(&bucket).unwrap();
         file = opfs.get_file(&bucket, &root, "file", true).unwrap();
         opfs.write_file(&bucket, &file, b"abcd", None).unwrap();
-        bucket_directory = temp.only_bucket_directory();
         let first = opfs
             .create_sync_access_handle(&bucket, &file, SyncAccessMode::ReadwriteUnsafe)
             .unwrap();
@@ -431,7 +392,6 @@ fn crash_recovery_never_resurrects_an_intermediate_shared_snapshot() {
         opfs.sync_write(second, b"Y", Some(1), None).unwrap();
         final_unflushed_identity = opfs.read_file(&bucket, &file).unwrap().identity;
         assert_ne!(intermediate_identity, final_unflushed_identity);
-        assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
         // Neither uncheckpointed identity may become valid after crash recovery.
     }
 
@@ -443,11 +403,10 @@ fn crash_recovery_never_resurrects_an_intermediate_shared_snapshot() {
             Err(OpfsError::NotFound(_))
         ));
     }
-    assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
 }
 
 #[test]
-fn concurrent_disk_unsafe_handles_share_one_marker_and_merge_disjoint_writes() {
+fn concurrent_disk_unsafe_handles_merge_disjoint_writes() {
     const HANDLE_COUNT: usize = 8;
     const BYTES_PER_HANDLE: usize = 4;
 
@@ -456,7 +415,6 @@ fn concurrent_disk_unsafe_handles_share_one_marker_and_merge_disjoint_writes() {
     let bucket = disk_bucket("sync-concurrent-shared");
     let root = opfs.ensure_root(&bucket).unwrap();
     let file = opfs.get_file(&bucket, &root, "file", true).unwrap();
-    let bucket_directory = temp.only_bucket_directory();
     let all_open = Arc::new(Barrier::new(HANDLE_COUNT + 1));
     let start_writes = Arc::new(Barrier::new(HANDLE_COUNT + 1));
     let all_written = Arc::new(Barrier::new(HANDLE_COUNT + 1));
@@ -496,15 +454,12 @@ fn concurrent_disk_unsafe_handles_share_one_marker_and_merge_disjoint_writes() {
         .collect::<Vec<_>>();
 
     all_open.wait();
-    assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
     start_writes.wait();
     all_written.wait();
-    assert_eq!(directory_entries(&bucket_directory.join("sync")).len(), 1);
     start_close.wait();
     for thread in threads {
         thread.join().unwrap();
     }
-    assert!(directory_entries(&bucket_directory.join("sync")).is_empty());
 
     let expected = (0..HANDLE_COUNT)
         .flat_map(|index| {

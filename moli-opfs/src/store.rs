@@ -23,9 +23,7 @@ use crate::{
         WritableMode, WritableSession,
     },
     staging::{WritableStaging, cleanup_staging_directory, prepare_staging_directory},
-    sync_backing::{
-        SyncBacking, cleanup_sync_directory, prepare_sync_directory, read_sync_recovery_markers,
-    },
+    sync_backing::SyncBacking,
     validate_name,
 };
 
@@ -33,7 +31,6 @@ const CATALOG_FILE_NAME: &str = "catalog.json";
 const CONTENTS_DIR_NAME: &str = "contents";
 const MAX_SYNC_FILE_OFFSET: u64 = i64::MAX as u64;
 const MAX_SYNC_WRITE_SIZE: u64 = i32::MAX as u64;
-const SYNC_VERSION_RESERVATION_SIZE: u64 = 4096;
 
 /// One entry returned by directory iteration.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -949,11 +946,7 @@ impl Opfs {
         let next = bucket.catalog.cleared(now_ms());
         bucket.persist_catalog(&next)?;
         bucket.catalog = next;
-        if let Err(error) = bucket.discard_sync_backings()
-            && cleanup_error.is_none()
-        {
-            cleanup_error = Some(error);
-        }
+        bucket.sync_backings.clear();
         bucket.memory_contents.clear();
         for backing_id in old_backing_ids {
             if let Err(error) = bucket.delete_content(backing_id)
@@ -1157,10 +1150,12 @@ impl Bucket {
             OpfsError::io("create bucket contents directory", &contents_dir, source)
         })?;
         prepare_staging_directory(&disk_dir)?;
-        prepare_sync_directory(&disk_dir)?;
         let _ = cleanup_staging_directory(&disk_dir);
         let catalog_path = disk_dir.join(CATALOG_FILE_NAME);
-        let mut catalog = if catalog_path.exists() {
+        let catalog = if catalog_path
+            .try_exists()
+            .map_err(|source| OpfsError::io("inspect catalog", &catalog_path, source))?
+        {
             let bytes = fs::read(&catalog_path)
                 .map_err(|source| OpfsError::io("read catalog", &catalog_path, source))?;
             Catalog::from_bytes(&bytes)?
@@ -1169,32 +1164,13 @@ impl Bucket {
             persist_catalog_to_disk(&disk_dir, &catalog)?;
             catalog
         };
-        let mut recovered_sync_mutation = false;
-        for marker in read_sync_recovery_markers(&disk_dir)? {
-            let Ok(entry) = catalog.entry(marker.entry_id) else {
-                continue;
-            };
-            if entry.kind != EntryKind::File || entry.backing_id != Some(marker.backing_id) {
-                continue;
-            }
-            let path = backing_path(&disk_dir, marker.backing_id);
-            let size = fs::metadata(&path)
-                .map_err(|source| OpfsError::io("stat sync recovery backing", &path, source))?
-                .len();
-            catalog.record_in_place_mutation(marker.entry_id, size, now_ms())?;
-            recovered_sync_mutation = true;
-        }
-        if recovered_sync_mutation {
-            persist_catalog_to_disk(&disk_dir, &catalog)?;
-        }
-        cleanup_sync_directory(&disk_dir)?;
-        let bucket = Self {
+        let mut bucket = Self {
             disk_dir: Some(disk_dir),
             catalog,
             memory_contents: BTreeMap::new(),
             sync_backings: BTreeMap::new(),
         };
-        bucket.validate_disk_contents()?;
+        bucket.reconcile_disk_contents()?;
         let _ = bucket.garbage_collect_disk_contents();
         Ok(bucket)
     }
@@ -1309,13 +1285,7 @@ impl Bucket {
         }
 
         let backing = if let Some(disk_dir) = &self.disk_dir {
-            SyncBacking::disk(
-                disk_dir,
-                backing_path(disk_dir, backing_id),
-                entry_id,
-                backing_id,
-                writable,
-            )?
+            SyncBacking::disk(backing_path(disk_dir, backing_id), backing_id, writable)?
         } else {
             let bytes = self.memory_contents.remove(&backing_id).ok_or_else(|| {
                 OpfsError::CorruptCatalog(format!("missing memory backing id {backing_id}"))
@@ -1324,11 +1294,9 @@ impl Bucket {
         };
         let actual_size = backing.len()?;
         if actual_size != expected_size {
-            let (memory, cleanup) = backing.finish();
-            if let Some((id, bytes)) = memory {
+            if let Some((id, bytes)) = backing.finish() {
                 self.memory_contents.insert(id, bytes);
             }
-            cleanup?;
             return Err(OpfsError::CorruptCatalog(format!(
                 "backing id {backing_id} has size {actual_size}, expected {expected_size}"
             )));
@@ -1345,33 +1313,7 @@ impl Bucket {
         if self.catalog.entry(entry_id)?.backing_id != Some(backing_id) {
             return Err(OpfsError::InvalidState);
         }
-        if let Some(version_id) = self
-            .sync_backings
-            .get_mut(&backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .take_reserved_version_id()
-        {
-            self.sync_backings
-                .get_mut(&backing_id)
-                .ok_or(OpfsError::InvalidState)?
-                .prepare_mutation()?;
-            return Ok(version_id);
-        }
-
-        let mut next = self.catalog.clone();
-        let (start, end) = next.reserve_version_ids(SYNC_VERSION_RESERVATION_SIZE)?;
-        self.persist_catalog(&next)?;
-        self.catalog = next;
-        let backing = self
-            .sync_backings
-            .get_mut(&backing_id)
-            .ok_or(OpfsError::InvalidState)?;
-        backing.install_version_reservation(start, end)?;
-        let version_id = backing
-            .take_reserved_version_id()
-            .ok_or(OpfsError::InvalidState)?;
-        backing.prepare_mutation()?;
-        Ok(version_id)
+        self.catalog.take_version_id()
     }
 
     fn sync_backing_len(&self, backing_id: u64) -> OpfsResult<u64> {
@@ -1423,7 +1365,7 @@ impl Bucket {
             return Err(OpfsError::InvalidState);
         }
         self.catalog
-            .record_reserved_in_place_mutation(entry_id, version_id, size, now_ms())?;
+            .apply_in_place_mutation(entry_id, version_id, size, now_ms())?;
         self.sync_backings
             .get_mut(&backing_id)
             .ok_or(OpfsError::InvalidState)?
@@ -1449,7 +1391,8 @@ impl Bucket {
         self.sync_backings
             .get_mut(&backing_id)
             .ok_or(OpfsError::InvalidState)?
-            .complete_checkpoint()
+            .mark_clean();
+        Ok(())
     }
 
     fn close_sync_backing(&mut self, backing_id: u64) -> OpfsResult<()> {
@@ -1461,39 +1404,23 @@ impl Bucket {
         if !last_handle {
             return Ok(());
         }
-        if self
-            .sync_backings
-            .get(&backing_id)
-            .is_some_and(SyncBacking::is_dirty)
-        {
-            self.flush_sync_backing(backing_id)?;
-        }
         let backing = self
             .sync_backings
             .remove(&backing_id)
             .ok_or(OpfsError::InvalidState)?;
-        let (memory, cleanup) = backing.finish();
-        if let Some((id, bytes)) = memory
+        let result = if backing.is_dirty() {
+            self.persist_catalog(&self.catalog)
+        } else {
+            Ok(())
+        };
+        if let Some((id, bytes)) = backing.finish()
             && self.memory_contents.insert(id, bytes).is_some()
         {
             return Err(OpfsError::CorruptCatalog(format!(
                 "duplicate memory backing id {id} after sync close"
             )));
         }
-        cleanup
-    }
-
-    fn discard_sync_backings(&mut self) -> OpfsResult<()> {
-        let mut first_error = None;
-        for (_, backing) in std::mem::take(&mut self.sync_backings) {
-            let (_, cleanup) = backing.finish();
-            if let Err(error) = cleanup
-                && first_error.is_none()
-            {
-                first_error = Some(error);
-            }
-        }
-        first_error.map_or(Ok(()), Err)
+        result
     }
 
     fn write_new_content(&mut self, backing_id: u64, bytes: &[u8]) -> OpfsResult<()> {
@@ -1540,10 +1467,11 @@ impl Bucket {
         Ok(())
     }
 
-    fn validate_disk_contents(&self) -> OpfsResult<()> {
+    fn reconcile_disk_contents(&mut self) -> OpfsResult<()> {
         let Some(disk_dir) = &self.disk_dir else {
             return Ok(());
         };
+        let mut changed = false;
         for id in self.catalog.subtree_ids(ROOT_ENTRY_ID) {
             let entry = self.catalog.entry(id)?;
             let Some(backing_id) = entry.backing_id else {
@@ -1553,12 +1481,13 @@ impl Bucket {
             let metadata = fs::metadata(&path)
                 .map_err(|source| OpfsError::io("stat file content", &path, source))?;
             if metadata.len() != entry.size {
-                return Err(OpfsError::CorruptCatalog(format!(
-                    "content id {backing_id} has size {}, expected {}",
-                    metadata.len(),
-                    entry.size
-                )));
+                self.catalog
+                    .record_in_place_mutation(id, metadata.len(), now_ms())?;
+                changed = true;
             }
+        }
+        if changed {
+            self.persist_catalog(&self.catalog)?;
         }
         Ok(())
     }

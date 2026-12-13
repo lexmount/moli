@@ -1,31 +1,21 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
-use crate::{
-    OpfsError, OpfsResult,
-    disk_io::{sync_directory, sync_directory_all, sync_file_data},
-};
-
-pub(crate) const SYNC_DIR_NAME: &str = "sync";
+use crate::{OpfsError, OpfsResult, disk_io::sync_file_data};
 
 /// One live byte store shared by every compatible sync handle for a file.
 ///
 /// The catalog owns the stable backing ID and observable version. This object
-/// owns only the open host file or in-memory bytes, reference count, and the
-/// recovery marker required while a disk backing can be modified in place.
+/// owns the open host file or memory bytes until the last handle closes.
 #[derive(Debug)]
 pub(crate) struct SyncBacking {
     backing_id: u64,
     open_handles: usize,
     writable: bool,
     dirty: bool,
-    next_version_id: u64,
-    version_id_limit: u64,
-    marker_identity: Option<(PathBuf, u64, u64)>,
-    marker_path: Option<PathBuf>,
     storage: SyncBackingStorage,
 }
 
@@ -42,40 +32,21 @@ impl SyncBacking {
             open_handles: 1,
             writable,
             dirty: false,
-            next_version_id: 0,
-            version_id_limit: 0,
-            marker_identity: None,
-            marker_path: None,
             storage: SyncBackingStorage::Memory(bytes),
         }
     }
 
-    pub(crate) fn disk(
-        bucket_dir: &Path,
-        backing_path: PathBuf,
-        entry_id: u64,
-        backing_id: u64,
-        writable: bool,
-    ) -> OpfsResult<Self> {
+    pub(crate) fn disk(backing_path: PathBuf, backing_id: u64, writable: bool) -> OpfsResult<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(writable)
             .open(&backing_path)
             .map_err(|source| OpfsError::io("open sync backing file", &backing_path, source))?;
-        let marker_identity = if writable {
-            Some((bucket_dir.to_owned(), entry_id, backing_id))
-        } else {
-            None
-        };
         Ok(Self {
             backing_id,
             open_handles: 1,
             writable,
             dirty: false,
-            next_version_id: 0,
-            version_id_limit: 0,
-            marker_identity,
-            marker_path: None,
             storage: SyncBackingStorage::Disk {
                 path: backing_path,
                 file,
@@ -91,44 +62,8 @@ impl SyncBacking {
         self.dirty = true;
     }
 
-    pub(crate) fn prepare_mutation(&mut self) -> OpfsResult<()> {
-        if !self.writable {
-            return Err(OpfsError::InvalidState);
-        }
-        if self.marker_path.is_none()
-            && let Some((bucket_dir, entry_id, backing_id)) = &self.marker_identity
-        {
-            self.marker_path = Some(create_sync_marker(bucket_dir, *entry_id, *backing_id)?);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn complete_checkpoint(&mut self) -> OpfsResult<()> {
-        self.remove_marker()?;
+    pub(crate) fn mark_clean(&mut self) {
         self.dirty = false;
-        Ok(())
-    }
-
-    pub(crate) fn take_reserved_version_id(&mut self) -> Option<u64> {
-        if self.next_version_id >= self.version_id_limit {
-            return None;
-        }
-        let version_id = self.next_version_id;
-        self.next_version_id += 1;
-        Some(version_id)
-    }
-
-    pub(crate) fn install_version_reservation(&mut self, start: u64, end: u64) -> OpfsResult<()> {
-        if !self.writable
-            || start == 0
-            || start >= end
-            || self.next_version_id < self.version_id_limit
-        {
-            return Err(OpfsError::InvalidState);
-        }
-        self.next_version_id = start;
-        self.version_id_limit = end;
-        Ok(())
     }
 
     pub(crate) fn add_handle(&mut self, writable: bool) -> OpfsResult<()> {
@@ -260,26 +195,11 @@ impl SyncBacking {
         }
     }
 
-    /// Close the backing, remove its recovery marker, and return memory bytes.
-    pub(crate) fn finish(mut self) -> (Option<(u64, Vec<u8>)>, OpfsResult<()>) {
-        let memory =
-            match std::mem::replace(&mut self.storage, SyncBackingStorage::Memory(Vec::new())) {
-                SyncBackingStorage::Memory(bytes) => Some((self.backing_id, bytes)),
-                SyncBackingStorage::Disk { .. } => None,
-            };
-        let cleanup = self.remove_marker();
-        (memory, cleanup)
-    }
-
-    fn remove_marker(&mut self) -> OpfsResult<()> {
-        let Some(path) = self.marker_path.take() else {
-            return Ok(());
-        };
-        remove_file_if_exists(&path, "remove sync recovery marker")?;
-        if let Some(parent) = path.parent() {
-            sync_directory(parent)?;
+    pub(crate) fn finish(self) -> Option<(u64, Vec<u8>)> {
+        match self.storage {
+            SyncBackingStorage::Memory(bytes) => Some((self.backing_id, bytes)),
+            SyncBackingStorage::Disk { .. } => None,
         }
-        Ok(())
     }
 }
 
@@ -293,108 +213,6 @@ fn write_all_sync_backing_file(
         .map_err(|source| OpfsError::io("write sync backing file", path, source))?;
     Ok(data.len())
 }
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SyncRecoveryMarker {
-    pub entry_id: u64,
-    pub backing_id: u64,
-}
-
-pub(crate) fn prepare_sync_directory(bucket_dir: &Path) -> OpfsResult<PathBuf> {
-    let directory = bucket_dir.join(SYNC_DIR_NAME);
-    fs::create_dir_all(&directory)
-        .map_err(|source| OpfsError::io("create sync marker directory", &directory, source))?;
-    Ok(directory)
-}
-
-pub(crate) fn read_sync_recovery_markers(bucket_dir: &Path) -> OpfsResult<Vec<SyncRecoveryMarker>> {
-    let directory = prepare_sync_directory(bucket_dir)?;
-    let mut markers = Vec::new();
-    for entry in fs::read_dir(&directory)
-        .map_err(|source| OpfsError::io("scan sync marker directory", &directory, source))?
-    {
-        let entry = entry.map_err(|source| {
-            OpfsError::io("read sync marker directory entry", &directory, source)
-        })?;
-        let file_type = entry
-            .file_type()
-            .map_err(|source| OpfsError::io("inspect sync marker", entry.path(), source))?;
-        if !file_type.is_file() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if let Some(marker) = parse_marker_name(&name) {
-            markers.push(marker);
-        }
-    }
-    markers.sort_by_key(|marker| (marker.entry_id, marker.backing_id));
-    markers.dedup();
-    Ok(markers)
-}
-
-pub(crate) fn cleanup_sync_directory(bucket_dir: &Path) -> OpfsResult<()> {
-    let directory = prepare_sync_directory(bucket_dir)?;
-    let mut changed = false;
-    for entry in fs::read_dir(&directory)
-        .map_err(|source| OpfsError::io("scan sync marker directory", &directory, source))?
-    {
-        let entry = entry.map_err(|source| {
-            OpfsError::io("read sync marker directory entry", &directory, source)
-        })?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .map_err(|source| OpfsError::io("inspect sync marker", &path, source))?;
-        if file_type.is_dir() {
-            fs::remove_dir_all(&path).map_err(|source| {
-                OpfsError::io("remove orphan sync marker directory", &path, source)
-            })?;
-        } else {
-            fs::remove_file(&path)
-                .map_err(|source| OpfsError::io("remove orphan sync marker", &path, source))?;
-        }
-        changed = true;
-    }
-    if changed {
-        sync_directory(&directory)?;
-    }
-    Ok(())
-}
-
-fn create_sync_marker(bucket_dir: &Path, entry_id: u64, backing_id: u64) -> OpfsResult<PathBuf> {
-    let directory = prepare_sync_directory(bucket_dir)?;
-    let path = directory.join(marker_name(entry_id, backing_id));
-    let file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&path)
-        .map_err(|source| OpfsError::io("create sync recovery marker", &path, source))?;
-    // Recovery needs the marker's directory entry before mutating the backing in place.
-    file.sync_all()
-        .map_err(|source| OpfsError::io("sync recovery marker", &path, source))?;
-    sync_directory_all(&directory)?;
-    Ok(path)
-}
-
-fn marker_name(entry_id: u64, backing_id: u64) -> String {
-    format!("entry-{entry_id:016x}-backing-{backing_id:016x}.active")
-}
-
-fn parse_marker_name(name: &str) -> Option<SyncRecoveryMarker> {
-    let name = name.strip_prefix("entry-")?.strip_suffix(".active")?;
-    let (entry_id, backing_id) = name.split_once("-backing-")?;
-    if entry_id.len() != 16 || backing_id.len() != 16 {
-        return None;
-    }
-    Some(SyncRecoveryMarker {
-        entry_id: u64::from_str_radix(entry_id, 16).ok()?,
-        backing_id: u64::from_str_radix(backing_id, 16).ok()?,
-    })
-}
-
-use crate::store::remove_file_if_exists;
 
 #[cfg(test)]
 mod tests {
