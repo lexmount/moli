@@ -208,11 +208,11 @@ impl Catalog {
         modified_ms: u64,
     ) -> OpfsResult<u64> {
         let version_id = self.take_version_id()?;
-        self.record_reserved_in_place_mutation(entry_id, version_id, size, modified_ms)?;
+        self.apply_in_place_mutation(entry_id, version_id, size, modified_ms)?;
         Ok(version_id)
     }
 
-    pub(crate) fn record_reserved_in_place_mutation(
+    pub(crate) fn apply_in_place_mutation(
         &mut self,
         entry_id: u64,
         version_id: u64,
@@ -241,20 +241,6 @@ impl Catalog {
         entry.size = size;
         entry.modified_ms = modified_ms;
         Ok(())
-    }
-
-    pub(crate) fn reserve_version_ids(&mut self, count: u64) -> OpfsResult<(u64, u64)> {
-        if count == 0 {
-            return Err(OpfsError::CorruptCatalog(
-                "cannot reserve an empty version ID range".to_owned(),
-            ));
-        }
-        let start = self.next_version_id.max(1);
-        let end = start
-            .checked_add(count)
-            .ok_or_else(|| OpfsError::CorruptCatalog("version ID space is exhausted".to_owned()))?;
-        self.next_version_id = end;
-        Ok((start, end))
     }
 
     pub(crate) fn subtree_ids(&self, root_id: u64) -> Vec<u64> {
@@ -436,7 +422,7 @@ impl Catalog {
         Ok(id)
     }
 
-    fn take_version_id(&mut self) -> OpfsResult<u64> {
+    pub(crate) fn take_version_id(&mut self) -> OpfsResult<u64> {
         let id = self.next_version_id.max(1);
         self.next_version_id = id
             .checked_add(1)
@@ -491,24 +477,6 @@ mod tests {
             Catalog::from_bytes(&serde_json::to_vec(&json).unwrap()),
             Err(OpfsError::CatalogJson(_))
         ));
-    }
-
-    #[test]
-    fn reserved_sync_versions_are_never_reused_by_recovery_allocation() {
-        let mut catalog = Catalog::new(1);
-        let (entry_id, _) = catalog
-            .create_entry(super::ROOT_ENTRY_ID, "file".to_owned(), EntryKind::File, 1)
-            .unwrap();
-        let (start, end) = catalog.reserve_version_ids(4).unwrap();
-        assert_eq!(end - start, 4);
-        catalog
-            .record_reserved_in_place_mutation(entry_id, start, 1, 2)
-            .unwrap();
-
-        let recovered_version = catalog.record_in_place_mutation(entry_id, 2, 3).unwrap();
-        assert_eq!(recovered_version, end);
-        catalog.validate().unwrap();
-        Catalog::from_bytes(&catalog.to_bytes().unwrap()).unwrap();
     }
 
     #[test]

@@ -32,11 +32,6 @@ pub(crate) fn sync_directory(path: &Path) -> OpfsResult<()> {
     sync_directory_with(path, sync)
 }
 
-/// Fully synchronize the directory entry for a recovery marker before writes.
-pub(crate) fn sync_directory_all(path: &Path) -> OpfsResult<()> {
-    sync_directory_with(path, File::sync_all)
-}
-
 fn sync_directory_with(path: &Path, sync: fn(&File) -> io::Result<()>) -> OpfsResult<()> {
     open_directory(path)
         .and_then(|directory| sync(&directory))
