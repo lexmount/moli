@@ -575,6 +575,59 @@ fn adjacent_line_content(
     }
 }
 
+pub(super) fn starts_line(runtime: &PageScriptHost, block: DomHandle, node: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    let Some(before) = super::boundary_of_node(dom, node, false) else {
+        return false;
+    };
+    adjacent_line_content(runtime, block, before.container, before.offset, false).is_none_or(
+        |previous| {
+            dom.is_html_element_named(previous, "br")
+                || ends_in_preserved_newline(runtime, previous)
+        },
+    )
+}
+
+// A preserved newline can hold open the last empty line of a text node.
+// Include only its UTF-16 units in the edit so ranges in the prefix survive.
+pub(super) fn padding_newline(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: SelectionBoundarySnapshot,
+) -> Option<[SelectionBoundarySnapshot; 2]> {
+    let dom = runtime.dom_host();
+    let (container, offset) = if is_text(runtime, point.container) {
+        (point.container, point.offset)
+    } else {
+        (super::adjacent_child(dom, point, true)?, 0)
+    };
+    if !is_text(runtime, container) {
+        return None;
+    }
+    let data = dom.node(container)?.character_data_value()?;
+    if !data.as_str_lossy().ends_with(['\n', '\r']) {
+        return None;
+    }
+    let units = data.utf16_units();
+    let (before, after) = units.split_at_checked(offset as usize)?;
+    if !matches!(after, [0x0a | 0x0d] | [0x0d, 0x0a])
+        || !preserves_newlines(runtime, dom.parent_node(container)?)
+    {
+        return None;
+    }
+    let block = super::deletion::editing_block(runtime, host, container);
+    let empty_line = match before.last() {
+        None => starts_line(runtime, block, container),
+        Some(0x0d) => after[0] != 0x0a,
+        Some(unit) => *unit == 0x0a,
+    };
+    if !empty_line {
+        return None;
+    }
+    after_typing_break(runtime, block, container)?;
+    Some([offset, units.len() as u32].map(|offset| SelectionBoundarySnapshot { container, offset }))
+}
+
 pub(super) enum AfterTypingBreak {
     End,
     Block(DomHandle),
@@ -588,10 +641,11 @@ pub(super) fn after_typing_break(
     line_break: DomHandle,
 ) -> Option<AfterTypingBreak> {
     let dom = runtime.dom_host();
-    if ComputedStyleRead::new(runtime, line_break)
-        .rendered_style_facts()?
-        .display
-        != ComputedDisplayKind::Inline
+    if !is_text(runtime, line_break)
+        && ComputedStyleRead::new(runtime, line_break)
+            .rendered_style_facts()?
+            .display
+            != ComputedDisplayKind::Inline
     {
         return None;
     }

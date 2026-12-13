@@ -994,7 +994,7 @@ impl EditingInlineStyleOverrides {
     }
 }
 
-pub(crate) fn editing_styles_at_caret(
+pub(super) fn editing_styles_at_caret(
     runtime: &PageScriptHost,
     document: DomHandle,
     host: DomHandle,

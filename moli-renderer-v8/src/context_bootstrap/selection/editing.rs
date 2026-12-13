@@ -48,8 +48,8 @@ pub(crate) use indentation::indent_editable_selection;
 pub(crate) use inline_style::{
     EditingInlineProperty, EditingInlineStyle, EditingInlineStyleOverrides,
     EditingInlineStyleState, EditingInlineValueState, editable_selection_inline_style_state,
-    editable_selection_inline_value_state, editing_styles_at_caret,
-    set_editable_selection_inline_value, toggle_editable_selection_inline_style,
+    editable_selection_inline_value_state, set_editable_selection_inline_value,
+    toggle_editable_selection_inline_style,
 };
 use inline_style::{insert_text_with_editing_styles, typing_style_changes};
 pub(crate) use line_break::replace_editable_selection_line_break;
@@ -62,6 +62,39 @@ pub(crate) use paragraph_break::replace_editable_selection_paragraph;
 use paragraphs::normalize_fragment_for_fixed_paragraph;
 use preceding_lines::PrecedingLines;
 pub(crate) use remove_format::remove_editable_selection_formatting;
+
+// Ordinary character input into a text run must preserve the original
+// DOM whitespace around the caret, including a collapsed prefix on focus.
+pub(crate) fn needs_rich_typing(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    selection: DocumentSelectionSnapshot,
+    replacement: &str,
+) -> bool {
+    let point = selection.start;
+    if point != selection.end
+        || replacement.contains([' ', '\u{a0}'])
+        || inline_style::editing_styles_at_caret(runtime, document, host).is_some()
+    {
+        return true;
+    }
+    let Some(text) = runtime
+        .dom_host()
+        .node(point.container)
+        .and_then(Node::as_text)
+    else {
+        return true;
+    };
+    // A non-breaking space keeping the previous line end visible can
+    // become a regular space once text is inserted after it.
+    let follows_nbsp = text.data().contains('\u{a0}')
+        && point
+            .offset
+            .checked_sub(1)
+            .is_some_and(|index| text.data().encode_utf16().nth(index as usize) == Some(0xa0));
+    follows_nbsp || line_break::padding_newline(runtime, host, point).is_some()
+}
 
 pub(crate) fn replace_editable_selection_text(
     scope: &mut v8::PinScope<'_, '_>,
@@ -93,7 +126,7 @@ pub(crate) fn replace_editable_selection_text(
     let [start, end] = if let Some(host) = typing_host.filter(|_| !replacement.is_empty()) {
         let [start, end] = if order.is_eq() {
             let point = typing_point(runtime, host, start, &insertion_point_is_editable)?;
-            [point, point]
+            line_break::padding_newline(runtime, host, point).unwrap_or([point, point])
         } else {
             [start, end]
         };
@@ -120,7 +153,11 @@ pub(crate) fn replace_editable_selection_text(
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
 
+    // A range expanded over a padding newline already covers the entire
+    // placeholder. Keep the preceding line break when inserting styled text.
+    let replacing_newline = order.is_eq() && start != end;
     let at_placeholder = order.is_eq()
+        && !replacing_newline
         && !units.is_empty()
         && typing_host.is_some_and(|host| typing_placeholder(runtime, host, start).is_some());
     let text_span = if styles.is_some() || at_placeholder {
@@ -161,7 +198,9 @@ pub(crate) fn replace_editable_selection_text(
             return None;
         }
         let dom = runtime.dom_host();
-        let placeholder = if let Some(host) = typing_host.filter(|_| !units.is_empty()) {
+        let placeholder = if replacing_newline {
+            None
+        } else if let Some(host) = typing_host.filter(|_| !units.is_empty()) {
             typing_placeholder(
                 runtime,
                 host,
@@ -403,12 +442,18 @@ fn typing_placeholder(
         .into_iter()
         .find_map(|forward| {
             let node = adjacent_plain_break(dom, block, point, forward)?;
+            // A BR following visible content can be an author marker.
+            // Only consume it from the front when it holds an empty line.
+            if forward {
+                return (line_break::starts_line(runtime, block, node)
+                    && line_break::after_typing_break(runtime, block, node).is_some())
+                .then_some(node);
+            }
             (deletion::terminal_break(runtime, host, node)
-                || (!forward
-                    && matches!(
-                        line_break::after_typing_break(runtime, block, node),
-                        Some(line_break::AfterTypingBreak::End)
-                    )))
+                || matches!(
+                    line_break::after_typing_break(runtime, block, node),
+                    Some(line_break::AfterTypingBreak::End)
+                ))
             .then_some(node)
         })
         .or_else(|| lone_editor_break_with(dom, point.container, |_| false))
