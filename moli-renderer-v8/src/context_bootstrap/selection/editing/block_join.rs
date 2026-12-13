@@ -18,12 +18,19 @@ struct BlockStyle {
     declaration: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlockStylePolicy {
+    KeepOnBlock,
+    MoveToContent,
+}
+
 pub(super) fn preserve_sibling_block_formatting(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     left: DomHandle,
     right: DomHandle,
+    policy: BlockStylePolicy,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<()> {
     let runtime = unsafe { &*runtime_ptr };
@@ -34,7 +41,10 @@ pub(super) fn preserve_sibling_block_formatting(
     {
         return Some(());
     }
-    let can_transfer_left_style = block_style_can_follow_content(runtime, left, is_editable);
+    // A keyboard join keeps the original block's attributes. Restore the
+    // incoming text's inherited values on that text instead.
+    let can_transfer_left_style = policy == BlockStylePolicy::MoveToContent
+        && block_style_can_follow_content(runtime, left, is_editable);
     let mut left_styles = Vec::new();
     let mut right_styles = Vec::new();
     for property in [
@@ -105,8 +115,6 @@ pub(super) fn preserve_sibling_block_formatting(
             && !decoration
             && !right_value.is_empty()
         {
-            // Leave the inherited formatting of protected blocks in place.
-            // Restore the moved text's original value under that declaration.
             right_styles.push(BlockStyle {
                 property,
                 value: right_value,
