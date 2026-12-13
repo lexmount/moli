@@ -1287,7 +1287,11 @@ pub(crate) fn select_all_in_document(
     };
     if starts_selection {
         // Canceling the default action still counts as handling the command.
-        if !dispatch_selectstart(scope, runtime_ptr, target) {
+        let event_target = runtime
+            .dom_host()
+            .author_shadow_root_host(target)
+            .unwrap_or(target);
+        if !dispatch_selectstart(scope, runtime_ptr, event_target) {
             return true;
         }
         // Listeners can change focus, detach the editor or replace its contents.
@@ -1342,20 +1346,25 @@ fn select_all_target(runtime: &PageScriptHost, document_handle: DomHandle) -> Op
     let dom = runtime.dom_host();
     let active_modal_dialog = dom.active_modal_dialog_for_document(document_handle);
     // Focus can be in a different frame from the command's document.
-    if let Some(active) = runtime.active_element_handle()
-        && dom.owner_document_handle(active) == Some(document_handle)
+    let active = runtime
+        .active_element_handle()
+        .filter(|&node| dom.owner_document_handle(node) == Some(document_handle));
+    let target = active
+        .filter(|&node| runtime.text_control_has_selection_editor(node))
+        .or_else(|| {
+            // A selection wholly inside an author shadow tree has its own
+            // Select All scope, even when the document is in designMode.
+            let selection = runtime.document_editing_selection(document_handle)?;
+            let start = selection.start.container;
+            let root = dom.containing_shadow_root(start)?;
+            dom.author_shadow_root_host(root)?;
+            contenteditable_editing_host(runtime, start).or(Some(root))
+        })
+        .or_else(|| active.and_then(|node| contenteditable_editing_host(runtime, node)));
+    if let Some(target) = target
+        && active_modal_dialog.is_none_or(|dialog| dom.shadow_including_contains(dialog, target))
     {
-        let target = if runtime.text_control_has_selection_editor(active) {
-            Some(active)
-        } else {
-            contenteditable_editing_host(runtime, active)
-        };
-        if let Some(target) = target
-            && active_modal_dialog
-                .is_none_or(|dialog| dom_descendant_or_self(runtime, dialog, target))
-        {
-            return Some(target);
-        }
+        return Some(target);
     }
     if let Some(dialog) = active_modal_dialog {
         return Some(dialog);
@@ -1397,19 +1406,4 @@ fn editing_command_insert_html_value<'s>(
         "Document execCommand",
         "execCommand",
     )
-}
-
-fn dom_descendant_or_self(
-    runtime: &PageScriptHost,
-    ancestor: DomHandle,
-    handle: DomHandle,
-) -> bool {
-    let mut current = Some(handle);
-    while let Some(handle) = current {
-        if handle == ancestor {
-            return true;
-        }
-        current = runtime.dom_host().parent_node(handle);
-    }
-    false
 }
