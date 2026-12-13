@@ -723,6 +723,7 @@ fn queued_unregister_coalesces_repeated_callbacks() {
         kind: ServiceWorkerLifecycleEventKind::Install,
         result: Ok(()),
     });
+    service.drain_registration_writes_for_test();
 
     let register_completion = pop_register_completion(&mut register_queue);
     assert_eq!(register_completion.request_id, request_id_for_test(11));
@@ -843,6 +844,7 @@ fn queued_unregister_preserves_fifo_before_later_register() {
         kind: ServiceWorkerLifecycleEventKind::Install,
         result: Ok(()),
     });
+    service.drain_registration_writes_for_test();
 
     let first_completion = pop_register_completion(&mut first_queue);
     assert_eq!(first_completion.request_id, request_id_for_test(11));
@@ -1390,6 +1392,7 @@ fn devtools_unregister_scope_uses_owner_unregistration_path() {
         Ok(true),
         "DevTools unregister should accept an existing registration"
     );
+    service.drain_registration_writes_for_test();
 
     let state = service.inner.state.lock();
     assert!(!state.registrations.contains_key(&registration_id));
@@ -1748,6 +1751,7 @@ fn update_job_queued_after_unregister_rejects_even_with_controlled_client() {
         kind: ServiceWorkerLifecycleEventKind::Install,
         result: Ok(()),
     });
+    service.drain_registration_writes_for_test();
 
     assert!(pop_register_completion(&mut register_queue).result.is_ok());
     assert_eq!(
@@ -2137,6 +2141,7 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
             kind: ServiceWorkerLifecycleEventKind::Install,
             result: Ok(()),
         });
+        service.drain_registration_writes_for_test();
         assert!(pop_register_completion(&mut register_queue).result.is_ok());
         assert_eq!(
             pop_unregister_completion(&mut unregister_queue).result,
@@ -2465,6 +2470,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
                 change: ServiceWorkerScriptUpdateCheckChange::Identical,
             }),
         );
+        service.drain_registration_writes_for_test();
 
         let first_completion = pop_register_completion(&mut first_update_queue);
         assert_eq!(first_completion.request_id, request_id_for_test(200));
@@ -2583,6 +2589,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             kind: ServiceWorkerLifecycleEventKind::Install,
             result: Ok(()),
         });
+        service.drain_registration_writes_for_test();
         assert!(
             pop_register_completion(&mut first_register_queue)
                 .result
@@ -2765,6 +2772,7 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
             change: ServiceWorkerScriptUpdateCheckChange::Identical,
         }),
     );
+    service.drain_registration_writes_for_test();
     match worker_rx.try_recv() {
         Ok(crate::worker::WorkerMessage::ServiceWorkerRegistrationUpdateResult(result)) => {
             assert_eq!(result.request_id, request_id_for_test(301));

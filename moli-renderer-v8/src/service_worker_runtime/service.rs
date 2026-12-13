@@ -1,3 +1,4 @@
+use super::{NavigationPreloadChange, resource_store::RegistrationWrite};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, atomic::Ordering},

@@ -26,6 +26,21 @@ impl Default for ServiceWorkerNavigationPreloadState {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum NavigationPreloadChange {
+    Enabled(bool),
+    Header(String),
+}
+
+impl NavigationPreloadChange {
+    pub(super) fn apply(self, state: &mut ServiceWorkerNavigationPreloadState) {
+        match self {
+            Self::Enabled(enabled) => state.enabled = enabled,
+            Self::Header(value) => state.header_value = value,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ServiceWorkerNavigationPreloadStateError {
     InvalidState,

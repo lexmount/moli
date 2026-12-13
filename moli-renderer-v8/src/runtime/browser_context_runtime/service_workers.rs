@@ -12,10 +12,9 @@ use crate::service_worker_runtime::{
     ServiceWorkerClientFrameType, ServiceWorkerClientId, ServiceWorkerClientType,
     ServiceWorkerControlState, ServiceWorkerDirectFetchResponse, ServiceWorkerDirectFetchResult,
     ServiceWorkerFetchDispatch, ServiceWorkerFetchRequest, ServiceWorkerNavigationPreloadState,
-    ServiceWorkerNavigationPreloadStateError, ServiceWorkerNotificationAction,
-    ServiceWorkerNotificationMetadata, ServiceWorkerPushSubscriptionSnapshot,
-    ServiceWorkerRequestDestination, ServiceWorkerUnregisterStart, ServiceWorkerVersionId,
-    service_worker_fetch_request_metadata,
+    ServiceWorkerNotificationAction, ServiceWorkerNotificationMetadata,
+    ServiceWorkerPushSubscriptionSnapshot, ServiceWorkerRequestDestination,
+    ServiceWorkerUnregisterStart, ServiceWorkerVersionId, service_worker_fetch_request_metadata,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::{AsyncSubresourceNetworkContext, SubresourceResourceType};
@@ -556,24 +555,6 @@ impl RendererBrowserContextRuntime {
     ) -> Option<ServiceWorkerNavigationPreloadState> {
         self.service_worker_runtime()
             .navigation_preload_state_for_registration(registration_id)
-    }
-
-    pub(crate) fn set_service_worker_navigation_preload_enabled(
-        &self,
-        registration_id: crate::runtime::ServiceWorkerRegistrationId,
-        enabled: bool,
-    ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
-        self.service_worker_runtime()
-            .set_navigation_preload_enabled_for_registration(registration_id, enabled)
-    }
-
-    pub(crate) fn set_service_worker_navigation_preload_header_value(
-        &self,
-        registration_id: crate::runtime::ServiceWorkerRegistrationId,
-        header_value: String,
-    ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
-        self.service_worker_runtime()
-            .set_navigation_preload_header_value_for_registration(registration_id, header_value)
     }
 
     pub(crate) fn watch_service_worker_ready_registration(
