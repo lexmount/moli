@@ -5047,6 +5047,83 @@ fn keyboard_typing_distinguishes_empty_lines_from_author_breaks() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_caret_extends_and_reverses_ranges_from_the_anchor() {
+    let mut vm = new_parsed_test_vm(
+        "https://extend-selection.test/",
+        "<!doctype html><div contenteditable>ab😀c</div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div"), sel = getSelection();
+        host.focus();
+        const text = host.firstChild;
+        sel.collapse(text, 4);
+        let starts = 0;
+        text.addEventListener("selectstart", () => starts++);
+        const report = () => [sel.anchorOffset, sel.focusOffset, sel.direction, sel.toString(), starts].join();
+        "#,
+    ).unwrap();
+    for (key, expected) in [
+        ("ArrowLeft", "4,2,backward,😀,1"),
+        ("ArrowLeft", "4,1,backward,b😀,1"),
+        ("ArrowRight", "4,2,backward,😀,1"),
+        ("ArrowRight", "4,4,none,,1"),
+        ("ArrowRight", "4,5,forward,c,2"),
+        ("Home", "4,0,backward,ab😀,2"),
+        ("End", "4,5,forward,c,2"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", 8, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("report()").unwrap(), expected, "Shift+{key}");
+    }
+
+    vm.eval(r#"host.innerHTML = "<p>wor<i>l</i>d</p>"; sel.collapse(host.querySelector("i").firstChild, 0)"#).unwrap();
+    for _ in 0..2 {
+        vm.dispatch_key_event("keydown", "ArrowLeft", "ArrowLeft", "", 8, false, false)
+            .unwrap();
+    }
+    assert_eq!(vm.eval("sel.toString()").unwrap(), "or");
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("host.innerHTML").unwrap(), "<p>w<i>l</i>d</p>");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_caret_rechecks_selection_after_selectstart() {
+    let mut vm = new_parsed_test_vm(
+        "https://extend-selection-listeners.test/",
+        "<!doctype html><div contenteditable>abcd</div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div"), sel = getSelection(), text = host.firstChild;
+        host.focus();
+        sel.collapse(text, 0);
+        const events = [];
+        document.addEventListener("selectstart", event => {
+          events.push(event.target === text && event.isTrusted && event.cancelable && !event.composed);
+          if (events.length === 1) event.preventDefault();
+          if (events.length === 2) sel.collapse(text, 2);
+          if (events.length === 3) text.data = "z";
+        });
+        const report = () => [events.length, events.every(Boolean), sel.isCollapsed, sel.focusOffset].join();
+        "#,
+    ).unwrap();
+    for (key, expected) in [
+        ("ArrowLeft", "0,true,true,0"),
+        ("ArrowRight", "1,true,true,0"),
+        ("ArrowRight", "2,true,true,2"),
+        ("ArrowRight", "3,true,true,0"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", 8, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("report()").unwrap(), expected);
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_caret_collapses_the_live_selection_before_typing() {
     let mut vm = new_parsed_test_vm(
         "https://keyboard-selection-edge.test/",

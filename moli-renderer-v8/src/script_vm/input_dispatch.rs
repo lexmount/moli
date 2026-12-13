@@ -61,8 +61,8 @@ use crate::native_bridge::element::{
     construct_sampled_pointer_event_for_target, construct_simple_event,
     construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_click_event, dispatch_public_event,
-    drag_start_frame_input_surface_hit_test, draggable_source_at_point, input_surface_hit_test,
-    is_disabled_form_control, light_dismiss_dialogs_for_pointer_event,
+    dispatch_selectstart, drag_start_frame_input_surface_hit_test, draggable_source_at_point,
+    input_surface_hit_test, is_disabled_form_control, light_dismiss_dialogs_for_pointer_event,
     light_dismiss_popovers_for_pointer_event, observable_caret_position, observable_input_hit_test,
     perform_auxiliary_link_default_action, perform_clipboard_key_default_action,
     perform_drop_default_action, perform_implicit_submission_from_control,
@@ -621,6 +621,71 @@ fn native_drag_source(
         source,
         super::native_drag_data::element_drag_data(runtime, source),
     ))
+}
+
+fn update_editing_selection_for_keyboard(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    key: &str,
+    extend: bool,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let host = editing_host_for_input(runtime, handle)?;
+    let document = runtime.dom_host().owner_document_handle(host)?;
+    let current = runtime.document_editing_selection(document)?;
+    let next_focus = |runtime: &PageScriptHost| {
+        crate::context_bootstrap::keyboard_editing_caret(
+            runtime, document, host, current, key, extend,
+        )
+    };
+    let focus = next_focus(runtime)?;
+    let anchor = if !extend {
+        focus
+    } else if runtime.document_selection_is_backward(document) {
+        current.end
+    } else {
+        current.start
+    };
+    if extend && current.start == current.end {
+        let focused = runtime.focused_document_and_element();
+        if !dispatch_selectstart(scope, runtime_ptr, anchor.container) {
+            return Some(());
+        }
+        // The listener may replace the text, change selection or leave this editor.
+        let runtime = unsafe { &*runtime_ptr };
+        if runtime.document_editing_selection(document) != Some(current)
+            || runtime.focused_document_and_element() != focused
+            || next_focus(runtime) != Some(focus)
+        {
+            return Some(());
+        }
+    }
+    let backward = anchor != focus
+        && crate::range_boundary::point_order_in_dom(
+            unsafe { &*runtime_ptr }.dom_host(),
+            anchor.container,
+            anchor.offset,
+            focus.container,
+            focus.offset,
+        )?
+        .is_gt();
+    let (start, end) = if backward {
+        (focus, anchor)
+    } else {
+        (anchor, focus)
+    };
+    let context = node_owner_document_relevant_context(scope, runtime_ptr, host)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    crate::context_bootstrap::restore_editing_selection(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        DocumentSelectionSnapshot { start, end },
+        backward,
+    );
+    Some(())
 }
 
 enum MouseSelectionAction {
@@ -4215,32 +4280,23 @@ impl ScriptVm {
                 )));
             }
 
-            if modifiers == 0
+            if !alt
+                && !ctrl
+                && !meta
                 && !target.is_text_control
                 && matches!(
                     key_lower.as_str(),
                     "arrowleft" | "left" | "arrowright" | "right" | "home" | "end"
                 )
-                && let Some(host) = editing_host_for_input(runtime, handle)
-                && let Some(document) = runtime.dom_host().owner_document_handle(host)
-                && let Some(caret) = crate::context_bootstrap::keyboard_editing_caret(
-                    runtime, document, host, &key_lower,
-                )
-                && let Some(context) =
-                    node_owner_document_relevant_context(scope, runtime_ptr, host)
-            {
-                let scope = &mut v8::ContextScope::new(scope, context);
-                crate::context_bootstrap::restore_editing_selection(
+                && update_editing_selection_for_keyboard(
                     scope,
                     runtime_ptr,
-                    document,
-                    host,
-                    DocumentSelectionSnapshot {
-                        start: caret,
-                        end: caret,
-                    },
-                    false,
-                );
+                    handle,
+                    &key_lower,
+                    shift,
+                )
+                .is_some()
+            {
                 return Ok(input_dispatch_outcome(true));
             }
 
