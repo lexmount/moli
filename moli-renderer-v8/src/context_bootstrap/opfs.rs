@@ -101,6 +101,7 @@ pub(crate) struct FileSystemHandleClonePayload {
 /// paths to script or extending the partition lifetime.
 #[derive(Clone, Debug)]
 pub(crate) struct FileSystemFileSnapshotClonePayload {
+    _bucket: Option<std::sync::Arc<moli_storage_service::StorageBucketLease>>,
     state: FileSystemFileSnapshotState,
     storage_service: std::sync::Weak<StorageService>,
 }
@@ -612,7 +613,7 @@ pub(in crate::context_bootstrap) fn resolve_opfs_root<'s>(
             return;
         }
     };
-    let handle_access = current_handle_access_context(scope, locator.storage_key());
+    let handle_access = current_handle_access_context(scope, &locator);
     dispatch_opfs_task(
         scope,
         resolver,
@@ -723,10 +724,7 @@ pub(crate) fn build_file_system_handle_from_clone_payload<'s>(
     }
     service_for_locator_with_storage_key(scope, &payload.locator, payload.locator.storage_key())
         .ok()?;
-    let handle_access = Some(current_clone_access_context(
-        scope,
-        payload.locator.storage_key(),
-    )?);
+    let handle_access = Some(current_handle_access_context(scope, &payload.locator)?);
     build_handle_object(
         scope,
         &payload.locator,
@@ -743,6 +741,7 @@ pub(crate) fn file_system_file_snapshot_clone_payload_from_object<'s>(
     let state = file_system_file_snapshot_state(scope, object)?;
     let storage_service = current_storage_bucket_service(scope)?;
     Some(FileSystemFileSnapshotClonePayload {
+        _bucket: storage_service.retain_opfs_bucket(&state.locator),
         state,
         storage_service: std::sync::Arc::downgrade(&storage_service),
     })
@@ -808,7 +807,7 @@ pub(crate) fn build_file_system_handle_from_durable_payload<'s>(
     // bucket lookup reports that its persistent bucket was deleted. Keep the
     // old locator on the wrapper; every observable operation rechecks bucket
     // liveness and therefore cannot bind it to a same-name replacement.
-    let handle_access = current_handle_access_context(scope, locator.storage_key());
+    let handle_access = current_handle_access_context(scope, &locator);
     build_handle_object(scope, &locator, &path, payload.kind, handle_access)
 }
 
@@ -914,6 +913,12 @@ fn attach_file_system_file_snapshot_state<'s>(
 ) -> Option<()> {
     let state_json = serde_json::to_string(state).ok()?;
     let state_json = v8_string(scope, &state_json)?;
+    if !state.locator.is_default()
+        && let Some(bucket) =
+            current_storage_bucket_service(scope)?.retain_opfs_bucket(&state.locator)
+    {
+        crate::v8_finalizer::track_context_owned_v8_finalizer(scope, object, move || drop(bucket));
+    }
     set_private_value(
         scope,
         object,
@@ -965,35 +970,22 @@ fn service_for_locator(
 
 fn current_handle_access_context(
     scope: &mut v8::PinScope<'_, '_>,
-    storage_key: &str,
+    locator: &StorageBucketLocator,
 ) -> Option<OpfsHandleAccessContext> {
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    // SAFETY: handle construction runs synchronously in the current live V8
-    // context and stores only a copyable execution-context identity.
-    let identity =
-        unsafe { &*host_ptr }.current_runtime_window_execution_context_identity(scope)?;
-    Some(OpfsHandleAccessContext::window(
-        identity,
-        storage_key.to_owned(),
-    ))
-}
-
-fn current_clone_access_context(
-    scope: &mut v8::PinScope<'_, '_>,
-    storage_key: &str,
-) -> Option<OpfsHandleAccessContext> {
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        // SAFETY: clone deserialization runs synchronously in the receiving
-        // live V8 context and stores only its execution-context identity.
+    let storage_key = locator.storage_key().to_owned();
+    let mut access = if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+        // SAFETY: handle construction runs in the receiving live context.
         let identity =
             unsafe { &*host_ptr }.current_runtime_window_execution_context_identity(scope)?;
-        return Some(OpfsHandleAccessContext::window(
-            identity,
-            storage_key.to_owned(),
-        ));
+        OpfsHandleAccessContext::window(identity, storage_key)
+    } else {
+        crate::worker::worker_storage_key(scope)?;
+        OpfsHandleAccessContext::worker(storage_key)
+    };
+    if !locator.is_default() {
+        access.bucket = current_storage_bucket_service(scope)?.retain_opfs_bucket(locator);
     }
-    crate::worker::worker_storage_key(scope)?;
-    Some(OpfsHandleAccessContext::worker(storage_key.to_owned()))
+    Some(access)
 }
 
 fn serialized_storage_key_origin(storage_key: &str) -> Option<String> {

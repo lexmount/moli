@@ -16,6 +16,7 @@ const CHUNK_SIZE: usize = 256 * 1024;
 
 #[derive(Clone)]
 enum CacheBinding {
+    StorageBucket(super::StorageBucketIdentity),
     Bucket(CacheStorageBucket),
     Cache(CacheStorageCache),
     Put(Rc<RefCell<CachePutOperation>>),
@@ -67,6 +68,24 @@ fn cache_binding<'s>(
 ) -> Option<CacheBinding> {
     let id = binding_id(scope, object)?;
     BINDINGS.with_borrow(|bindings| bindings.get(&id).cloned())
+}
+
+pub(super) fn bind_storage_bucket<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    handle: super::StorageBucketIdentity,
+) {
+    bind_cache_object(scope, object, CacheBinding::StorageBucket(handle));
+}
+
+pub(super) fn storage_bucket_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<super::StorageBucketIdentity> {
+    match cache_binding(scope, object)? {
+        CacheBinding::StorageBucket(handle) => Some(handle),
+        _ => None,
+    }
 }
 
 pub(super) fn build_cache_storage_object<'s>(

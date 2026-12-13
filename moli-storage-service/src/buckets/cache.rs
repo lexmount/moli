@@ -60,16 +60,12 @@ impl CacheStorageBucket {
 
     fn prepare(&self, registry: &mut super::StorageBucketRegistry) -> Result<()> {
         if let Some(identity) = self.identity.get() {
-            let (current, record) = registry
+            let (_, record) = registry
                 .database
                 .by_id(identity.bucket_id())?
                 .filter(|(current, record)| current == identity && record.is_live())
                 .context("CacheStorage bucket no longer exists")?;
-            registry
-                .storage_service
-                .active_buckets
-                .lock()
-                .insert(identity.bucket_id(), (current, record));
+            registry.storage_service.activate(identity, record);
         } else {
             let identity =
                 registry.open_bucket(&self.storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)?;

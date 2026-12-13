@@ -458,3 +458,39 @@ fn active_bucket_and_cache_advance_on_independent_fifos() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn active_records_follow_live_handles_and_can_be_reauthorized_by_id() -> Result<()> {
+    let root = Root::new("resident");
+    let store = root.open();
+    let service = store.storage_service();
+    let mut registry = store.lock();
+    let held = registry.open_bucket("owner", "held")?;
+    let reopened = registry.open_bucket("owner", "held")?;
+    let locator = held.locator();
+    drop(held);
+    for index in 0..64 {
+        let other = registry.open_bucket("owner", &format!("other-{index}"))?;
+        assert!(service.bucket_identity_is_live(&other));
+    }
+    assert_eq!(service.active_buckets.lock().len(), 1);
+    assert!(service.bucket_identity_is_live(&reopened));
+    let cache = CacheStorageBucket::named(reopened);
+    assert!(service.opfs_bucket_is_active(&locator));
+    drop(cache);
+    assert!(service.active_buckets.lock().is_empty());
+    let restored = service.retain_opfs_bucket(&locator).unwrap();
+    // A wrapper alone cannot authorize an unknown locator. Once the first
+    // read completes, the wrapper must outlive the operation's own lease.
+    assert!(!service.opfs_bucket_is_active(&locator));
+    drop(registry.activate_opfs_bucket(&locator)?.unwrap());
+    assert!(service.opfs_bucket_is_active(&locator));
+    let deleted = registry.delete_bucket("owner", "held")?.unwrap();
+    assert!(registry.finish_bucket_deletion(&deleted)?);
+    assert!(!service.opfs_bucket_is_active(&locator));
+    let replacement = registry.open_bucket("owner", "held")?;
+    drop(restored);
+    assert!(service.bucket_identity_is_live(&replacement));
+    assert_ne!(replacement.locator(), locator);
+    Ok(())
+}

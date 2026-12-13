@@ -14,9 +14,9 @@ mod opfs_leases;
 mod quota;
 
 pub use buckets::{
-    CacheStorageBucket, CacheStorageCache, CacheStorageClient, CacheStorageOperation,
-    CacheStorageRequest, CacheStorageResponse, CacheStorageResult, CacheStorageWrite,
-    DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME,
+    BucketLease as StorageBucketLease, CacheStorageBucket, CacheStorageCache, CacheStorageClient,
+    CacheStorageOperation, CacheStorageRequest, CacheStorageResponse, CacheStorageResult,
+    CacheStorageWrite, DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME,
     SharedStorageBucketIndexedDbManager, SharedStorageBucketRegistry, SharedStorageBucketStore,
     SqlBucketDeletion, SqlBucketDeletionResult, SqlBucketMaintenance, SqlBucketOperation,
     SqlBucketOperationResult, SqlBucketOperationValue, StorageBucketCacheId,
@@ -62,8 +62,7 @@ pub struct StorageService {
     coordination: tokio_util::task::TaskTracker,
     cache_pending_write_bytes: Arc<std::sync::atomic::AtomicUsize>,
     quota_coordinator: quota::BucketOrder,
-    active_buckets:
-        Arc<Mutex<HashMap<StorageBucketId, (StorageBucketIdentity, buckets::BucketRecord)>>>,
+    active_buckets: Arc<buckets::ActiveBuckets>,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
 }
 
@@ -210,8 +209,8 @@ impl StorageService {
         self.active_buckets
             .lock()
             .get(&bucket_id)
-            .filter(|(identity, _)| identity.storage_key() == storage_key)
-            .map(|(_, record)| *record)
+            .filter(|entry| entry.storage_key == storage_key)
+            .and_then(|entry| entry.metadata.as_ref().map(|(_, record)| *record))
     }
 
     /// Submit only owned backend data. Dropping the receipt does not cancel

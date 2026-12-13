@@ -52,10 +52,6 @@ pub(in crate::context_bootstrap) use legacy_storage_quota::{
 const VIBRATION_PATTERN_LENGTH_MAX: usize = 99;
 const VIBRATION_DURATION_MS_MAX: u32 = 10_000;
 const STORAGE_BUCKET_CACHES_OBJECT_SLOT: &str = "__moliStorageBucketCachesObject";
-const STORAGE_BUCKET_ID_SLOT: &str = "__moliStorageBucketId";
-const STORAGE_BUCKET_NAME_SLOT: &str = "__moliStorageBucketName";
-const STORAGE_BUCKET_ORIGIN_SLOT: &str = "__moliStorageBucketOrigin";
-const STORAGE_BUCKET_STORAGE_KEY_SLOT: &str = "__moliStorageBucketStorageKey";
 const GLOBAL_CACHE_STORAGE_SLOT: &str = "__moliGlobalCacheStorage";
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CacheStorage)]
@@ -176,12 +172,6 @@ struct NavigatorBatteryStatusObjectDeclaration {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::StorageBucket)]
 struct StorageBucketObjectDeclaration {}
-
-#[derive(Debug)]
-struct StorageBucketHandle {
-    identity: StorageBucketIdentity,
-    indexed_db_storage_key: String,
-}
 
 #[derive(Debug)]
 struct CacheRequestInfo {
@@ -825,9 +815,11 @@ pub(in crate::context_bootstrap) fn storage_bucket_name_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), STORAGE_BUCKET_NAME_SLOT)
-        .unwrap_or_else(|| v8str(scope, "").into());
-    rv.set(value);
+    if let Some(handle) = storage_bucket_handle(scope, args.this())
+        && let Some(name) = v8_string(scope, handle.name())
+    {
+        rv.set(name.into());
+    }
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_indexed_db_getter_callback<'s>(
@@ -839,7 +831,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_indexed_db_getter_callback<'s
         rv.set_undefined();
         return;
     };
-    let value = scoped_storage_bucket_indexed_db_factory(scope, &handle.identity)
+    let value = scoped_storage_bucket_indexed_db_factory(scope, &handle)
         .map(Into::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
@@ -858,8 +850,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_caches_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let cache_storage =
-        build_cache_storage_object(scope, CacheStorageBucket::named(handle.identity));
+    let cache_storage = build_cache_storage_object(scope, CacheStorageBucket::named(handle));
     set_private_value(
         scope,
         args.this(),
@@ -951,12 +942,12 @@ pub(in crate::context_bootstrap) fn storage_bucket_persisted_callback<'s>(
 
 fn storage_bucket_persisted_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    handle: &StorageBucketHandle,
+    handle: &StorageBucketIdentity,
     resolver: v8::Local<'s, v8::PromiseResolver>,
     method: &'static str,
 ) -> Option<bool> {
     let persisted = current_storage_bucket_service(scope)
-        .map(|service| service.bucket_persisted_for_identity(&handle.identity));
+        .map(|service| service.bucket_persisted_for_identity(handle));
     match persisted {
         Some(Some(persisted)) => Some(persisted),
         Some(None) => {
@@ -986,7 +977,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_estimate_callback<'s>(
     dispatch_cache_operation(
         scope,
         resolver,
-        CacheStorageOperation::Estimate(handle.identity.locator()),
+        CacheStorageOperation::Estimate(handle.locator()),
     );
 }
 
@@ -1271,7 +1262,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_durability_callback<'s>(
         return;
     };
     let durability = current_storage_bucket_service(scope)
-        .map(|service| service.bucket_durability_for_identity(&handle.identity));
+        .map(|service| service.bucket_durability_for_identity(&handle));
     let value = match durability {
         Some(Some(durability)) => v8str(scope, durability.as_str()).into(),
         Some(None) => {
@@ -1326,7 +1317,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_set_expires_callback<'s>(
         scope,
         resolver,
         SqlBucketOperation::SetExpires {
-            identity: handle.identity,
+            identity: handle,
             expires,
         },
         "StorageBucket.setExpires",
@@ -1351,7 +1342,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_expires_callback<'s>(
         return;
     };
     let expires = current_storage_bucket_service(scope)
-        .map(|service| service.bucket_expires_for_identity(&handle.identity));
+        .map(|service| service.bucket_expires_for_identity(&handle));
     let value = match expires {
         Some(Some(expires)) => expires
             .map(|expires| v8::Number::new(scope, expires).into())
@@ -1390,7 +1381,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_get_directory_callback<'s>(
         return;
     };
     let locator = current_storage_bucket_service(scope)
-        .and_then(|service| service.bucket_locator_for_identity(&handle.identity));
+        .and_then(|service| service.bucket_locator_for_identity(&handle));
     let Some(locator) = locator else {
         reject_storage_bucket_unknown_error(scope, resolver, "getDirectory");
         return;
@@ -1419,35 +1410,8 @@ fn build_storage_bucket_object<'s>(
     let bucket = StorageBucketObjectDeclaration::new()
         .bind(scope)
         .expect("StorageBucket declaration should bind");
-    let handle = StorageBucketHandle {
-        indexed_db_storage_key: identity.indexed_db_storage_key(),
-        identity,
-    };
-    set_storage_bucket_handle_slots(scope, bucket, &handle);
+    cache_runtime::bind_storage_bucket(scope, bucket, identity);
     bucket
-}
-
-fn set_storage_bucket_handle_slots<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    handle: &StorageBucketHandle,
-) {
-    let origin =
-        v8_string(scope, handle.identity.storage_key()).unwrap_or_else(|| v8str(scope, ""));
-    set_private_value(scope, object, STORAGE_BUCKET_ORIGIN_SLOT, origin.into());
-    let storage_key =
-        v8_string(scope, &handle.indexed_db_storage_key).unwrap_or_else(|| v8str(scope, ""));
-    set_private_value(
-        scope,
-        object,
-        STORAGE_BUCKET_STORAGE_KEY_SLOT,
-        storage_key.into(),
-    );
-    let name = v8_string(scope, handle.identity.name()).unwrap_or_else(|| v8str(scope, ""));
-    set_private_value(scope, object, STORAGE_BUCKET_NAME_SLOT, name.into());
-    let bucket_id = v8_string(scope, &handle.identity.bucket_id().get().to_string())
-        .unwrap_or_else(|| v8str(scope, "0"));
-    set_private_value(scope, object, STORAGE_BUCKET_ID_SLOT, bucket_id.into());
 }
 
 fn storage_bucket_live_handle<'s>(
@@ -1456,7 +1420,7 @@ fn storage_bucket_live_handle<'s>(
     resolver: v8::Local<'s, v8::PromiseResolver>,
     method: &'static str,
     stale_error: StorageBucketStaleError,
-) -> Option<StorageBucketHandle> {
+) -> Option<StorageBucketIdentity> {
     let Some(handle) = storage_bucket_handle(scope, bucket) else {
         let message = format!("StorageBucket.{method} bucket handle is unavailable.");
         reject_type_error(scope, resolver, &message);
@@ -1539,14 +1503,14 @@ enum StorageBucketStaleError {
 
 fn storage_bucket_handle_is_current<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    handle: &StorageBucketHandle,
+    handle: &StorageBucketIdentity,
     resolver: v8::Local<'s, v8::PromiseResolver>,
     method: &'static str,
     stale_error: StorageBucketStaleError,
 ) -> bool {
     let now_ms = storage_bucket_now_ms();
     let Some(expiration) = current_storage_bucket_service(scope)
-        .map(|service| service.bucket_expires_for_identity(&handle.identity))
+        .map(|service| service.bucket_expires_for_identity(handle))
     else {
         let message = format!("StorageBucket.{method} storage bucket store is unavailable.");
         reject_type_error(scope, resolver, &message);
@@ -1559,7 +1523,7 @@ fn storage_bucket_handle_is_current<'s>(
     if expiration.is_none_or(|expires| expires > now_ms) {
         return true;
     }
-    match expire_storage_bucket_handle(scope, &handle.identity) {
+    match expire_storage_bucket_handle(scope, handle) {
         Ok(true) => true,
         Ok(false) => {
             reject_storage_bucket_stale_error(scope, resolver, method, stale_error);
@@ -1575,50 +1539,8 @@ fn storage_bucket_handle_is_current<'s>(
 fn storage_bucket_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     bucket: v8::Local<'s, v8::Object>,
-) -> Option<StorageBucketHandle> {
-    let origin = storage_bucket_origin(scope, bucket)?;
-    let name = storage_bucket_name(scope, bucket)?;
-    Some(StorageBucketHandle {
-        identity: StorageBucketIdentity::new(&origin, &name, storage_bucket_id(scope, bucket)?),
-        indexed_db_storage_key: storage_bucket_storage_key(scope, bucket)?,
-    })
-}
-
-fn storage_bucket_origin<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    bucket: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    get_private_value(scope, bucket, STORAGE_BUCKET_ORIGIN_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
-fn storage_bucket_storage_key<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    bucket: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    get_private_value(scope, bucket, STORAGE_BUCKET_STORAGE_KEY_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
-fn storage_bucket_name<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    bucket: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    get_private_value(scope, bucket, STORAGE_BUCKET_NAME_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
-fn storage_bucket_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    bucket: v8::Local<'s, v8::Object>,
-) -> Option<moli_storage_service::StorageBucketId> {
-    get_private_value(scope, bucket, STORAGE_BUCKET_ID_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .and_then(|value| value.to_rust_string_lossy(scope).parse::<u64>().ok())
-        .and_then(moli_storage_service::StorageBucketId::new)
+) -> Option<StorageBucketIdentity> {
+    cache_runtime::storage_bucket_handle(scope, bucket)
 }
 
 fn storage_bucket_now_ms() -> f64 {
