@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::HashSet,
     fs,
     future::pending,
     path::PathBuf,
@@ -11,10 +12,9 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use moli_core::{
-    LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity, RendererOutputItem,
-    RendererOutputTransportMessage, RendererOwnerAction, RendererViewportEdit,
-    RendererViewportEditor, RendererViewportNavigation, RendererViewportPointerInput,
-    RendererViewportWheelInput,
+    LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity,
+    RendererOwnerAction, RendererViewportEdit, RendererViewportEditor, RendererViewportNavigation,
+    RendererViewportPointerInput, RendererViewportWheelInput,
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
         RendererDraggedFile, RendererPageWindowIdentity, RendererPopupActivationParts,
@@ -22,6 +22,9 @@ use moli_core::{
     },
     protocol_types::{DocumentActivity, ViewportSurface},
     runtime::{Browser, BrowserConfig},
+};
+use moli_protocol_server::protocol_server::desktop::{
+    DesktopDevTools, DesktopEvent, DesktopTargets,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -32,12 +35,17 @@ use crate::downloads::{DownloadClient, Downloads};
 
 pub struct BrowserHost {
     tabs: mpsc::UnboundedSender<OpenTab>,
+    inspect: mpsc::UnboundedSender<(String, crate::devtools::Action)>,
     follow_display: bool,
     pub downloads: DownloadClient,
     worker: RefCell<Option<(oneshot::Sender<()>, thread::JoinHandle<()>)>>,
 }
 
 pub enum BrowserEvent {
+    DevToolsError(String),
+    OpenTarget(String, RendererPageWindowIdentity, bool),
+    ActivateTarget(String),
+    CloseTarget(String),
     Popup(Box<RendererPopupActivationParts>),
     ClosePopup(RendererAuxiliaryWindow),
 }
@@ -52,6 +60,7 @@ pub struct TabConnection {
 
 #[derive(Clone, Default)]
 pub struct TabState {
+    pub target_id: Option<String>,
     pub navigation: Option<RendererViewportNavigation>,
     pub document: Option<RendererDocumentLifecycleIdentity>,
     pub favicon: Option<Arc<gpui::RenderImage>>,
@@ -150,29 +159,54 @@ struct OpenTab {
 }
 
 enum TabPage {
+    Target(String, RendererPageWindowIdentity),
     New(RendererPageWindowIdentity),
     Popup(Box<RendererPopupActivationParts>),
 }
 
 impl BrowserHost {
+    #[cfg(test)]
     pub fn start(
         profile: Option<PathBuf>,
         max_fps: Option<u32>,
         quit_on_signal: Option<oneshot::Sender<()>>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
+        Self::start_with_debugging(profile, max_fps, quit_on_signal, None)
+    }
+
+    pub fn start_with_debugging(
+        profile: Option<PathBuf>,
+        max_fps: Option<u32>,
+        quit_on_signal: Option<oneshot::Sender<()>>,
+        debugging_port: Option<u16>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let directory = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
             .unwrap_or_else(|| std::env::temp_dir().join("molio-downloads"));
-        Self::start_with_download_directory(profile, directory, max_fps, quit_on_signal)
+        Self::start_host(profile, directory, max_fps, quit_on_signal, debugging_port)
     }
 
+    #[cfg(test)]
     fn start_with_download_directory(
         profile: Option<PathBuf>,
         directory: PathBuf,
         max_fps: Option<u32>,
         quit_on_signal: Option<oneshot::Sender<()>>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
+        Self::start_host(profile, directory, max_fps, quit_on_signal, None)
+    }
+
+    fn start_host(
+        profile: Option<PathBuf>,
+        directory: PathBuf,
+        max_fps: Option<u32>,
+        quit_on_signal: Option<oneshot::Sender<()>>,
+        debugging_port: Option<u16>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let (sender, mut requests) = mpsc::unbounded_channel::<OpenTab>();
+        let (startup, started) = std::sync::mpsc::channel::<Result<()>>();
+        let (inspect, mut inspections) =
+            mpsc::unbounded_channel::<(String, crate::devtools::Action)>();
         let (events, event_rx) = mpsc::unbounded_channel();
         let (client, mut download_commands, download_entries) =
             DownloadClient::channel(directory.clone());
@@ -186,22 +220,12 @@ impl BrowserHost {
                 let runtime = match result {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        eprintln!("Could not start browser host: {error}");
+                        let _ = startup.send(Err(error.into()));
                         return;
                     }
                 };
                 let tabs = LocalSet::new();
                 tabs.block_on(&runtime, async move {
-                    if let Some(quit_on_signal) = quit_on_signal {
-                        tokio::task::spawn_local(async move {
-                            match wait_for_quit_signal().await {
-                                Ok(()) => {
-                                    let _ = quit_on_signal.send(());
-                                }
-                                Err(error) => eprintln!("Could not listen for quit signals: {error}"),
-                            }
-                        });
-                    }
                     let mut resources =
                         OptionalResourceFetchMask::IMAGE | OptionalResourceFetchMask::FONT;
                     if cfg!(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64")) {
@@ -209,28 +233,50 @@ impl BrowserHost {
                     }
                     let mut config = BrowserConfig::default()
                         .with_layout_policy(LayoutPolicy::Realtime)
+                        .with_debugger_enabled(true)
                         .with_optional_resource_fetch_mask(resources);
                     config.fetch_mut().enable_tls_certificate_exceptions();
                     if let Some(max_fps) = max_fps {
                         config.set_realtime_max_fps(max_fps);
                     }
                     config.set_profile_dir(profile.clone());
-                    let browser = match Browser::new(config) {
-                        Ok(browser) => browser,
+                    let setup = async {
+                        let browser = Browser::new(config)?;
+                        let (mut tools, events) = DesktopDevTools::start(&browser)?;
+                        let active_port = crate::devtools::ActivePort::listen(
+                            &mut tools, debugging_port, profile.as_deref(),
+                        ).await?;
+                        Ok((browser, tools, events, active_port))
+                    }.await;
+                    let (browser, mut tools, mut desktop_events, _active_port) = match setup {
+                        Ok(state) => state,
                         Err(error) => {
-                            loop {
-                                tokio::select! {
-                                    _ = &mut stopping => break,
-                                    tab = requests.recv() => {
-                                        let Some(tab) = tab else { break };
-                                        tab.state.send_modify(|state| state.error = Some(TabError::Failed(error.to_string())));
-                                    }
-                                }
-                            }
+                            let _ = startup.send(Err(error));
                             return;
                         }
                     };
-                    let mut renderer_output = browser.subscribe_viewport_actions();
+                    let _ = startup.send(Ok(()));
+                    if let Some(quit_on_signal) = quit_on_signal {
+                        let control = tools.control();
+                        tokio::task::spawn_local(async move {
+                            tokio::select! {
+                                result = wait_for_quit_signal() => {
+                                    if let Err(error) = result {
+                                        eprintln!("Could not listen for quit signals: {error}");
+                                        control.shutdown_requested().await;
+                                    }
+                                }
+                                _ = control.shutdown_requested() => {}
+                            }
+                            let _ = quit_on_signal.send(());
+                        });
+                    }
+                    let targets = tools.targets();
+                    // Native tabs already have a UI. Creation events for them only
+                    // register the target for subsequent activation and teardown.
+                    let native_tabs = Rc::new(RefCell::new(HashSet::new()));
+                    let mut opened = HashSet::new();
+                    let mut frontends = crate::devtools::Frontends::default();
                     let downloads = Downloads::new(
                         browser.resource_request_client(), download_entries, directory, profile.as_deref(),
                     );
@@ -239,32 +285,61 @@ impl BrowserHost {
                             _ = &mut stopping => break,
                             tab = requests.recv() => {
                                 let Some(tab) = tab else { break };
-                                tokio::task::spawn_local(run_tab(browser.clone(), Rc::clone(&downloads), tab));
+                                tokio::task::spawn_local(run_tab(
+                                    browser.clone(), Rc::clone(&downloads), tab,
+                                    targets.clone(), Rc::clone(&native_tabs),
+                                ));
                             }
                             action = download_commands.recv(), if !download_commands.is_closed() => {
                                 if let Some(action) = action { downloads.command(action); }
                             }
-                            message = renderer_output.recv(), if !renderer_output.is_closed() => {
-                                if let Some(RendererOutputTransportMessage::Publication(output)) = message {
-                                    for record in output.into_records() {
-                                        match record.into_parts().1 {
-                                            RendererOutputItem::OwnerAction(RendererOwnerAction::Download(activation)) => {
-                                                downloads.start(activation);
-                                            }
-                                            RendererOutputItem::OwnerAction(RendererOwnerAction::Popup(activation)) => {
-                                                let _ = events.send(BrowserEvent::Popup(Box::new(activation.into_parts())));
-                                            }
-                                            RendererOutputItem::OwnerAction(RendererOwnerAction::CloseAuxiliaryWindow(window)) => {
-                                                let _ = events.send(BrowserEvent::ClosePopup(window));
-                                            }
-                                            _ => {}
+                            Some((id, action)) = inspections.recv() => {
+                                match tools.listen(None).await {
+                                    Ok(addr) => frontends.request(
+                                        addr, &id, tools.frontend_url(&id), action, events.clone(),
+                                    ),
+                                    Err(error) => {
+                                        let _ = events.send(BrowserEvent::DevToolsError(format!("{error:#}")));
+                                    }
+                                }
+                            }
+                            event = desktop_events.recv() => {
+                                let Some(event) = event else { break };
+                                match event {
+                                    DesktopEvent::Action(action) => match *action {
+                                        RendererOwnerAction::Download(activation) => downloads.start(activation),
+                                        RendererOwnerAction::Popup(activation) => {
+                                            let _ = events.send(BrowserEvent::Popup(Box::new(activation.into_parts())));
+                                        }
+                                        RendererOwnerAction::CloseAuxiliaryWindow(window) => {
+                                            let _ = events.send(BrowserEvent::ClosePopup(window));
+                                        }
+                                        _ => {}
+                                    },
+                                    DesktopEvent::Created { target_id, activate } => {
+                                        opened.insert(target_id.clone());
+                                        if !native_tabs.borrow_mut().remove(&target_id)
+                                            && let Ok((_, window)) = targets.viewport(&target_id) {
+                                            let _ = events.send(BrowserEvent::OpenTarget(target_id, window, activate));
+                                        }
+                                    }
+                                    DesktopEvent::Activated(id) => {
+                                        if opened.contains(&id) {
+                                            let _ = events.send(BrowserEvent::ActivateTarget(id));
+                                        }
+                                    }
+                                    DesktopEvent::Destroyed(id) => {
+                                        frontends.close(&id);
+                                        if opened.remove(&id) {
+                                            let _ = events.send(BrowserEvent::CloseTarget(id));
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    drop(renderer_output);
+                    frontends.shutdown().await;
+                    tools.shutdown().await;
                     download_commands.close();
                     while let Ok(command) = download_commands.try_recv() {
                         downloads.command(command);
@@ -273,9 +348,13 @@ impl BrowserHost {
                 });
             })
             .context("start browser host thread")?;
+        started
+            .recv()
+            .context("browser host stopped during startup")??;
         Ok((
             Self {
                 tabs: sender,
+                inspect,
                 follow_display: max_fps.is_none(),
                 downloads: client,
                 worker: RefCell::new(Some((shutdown, worker))),
@@ -294,6 +373,18 @@ impl BrowserHost {
         }
     }
 
+    pub fn open_devtools(&self, id: String, action: crate::devtools::Action) {
+        let _ = self.inspect.send((id, action));
+    }
+
+    pub fn attach_target(
+        &self,
+        id: String,
+        window: RendererPageWindowIdentity,
+    ) -> Result<TabConnection> {
+        self.open_viewport(TabPage::Target(id, window))
+    }
+
     pub fn open_tab(&self) -> Result<TabConnection> {
         self.open_viewport(TabPage::New(RendererPageWindowIdentity::default()))
     }
@@ -304,13 +395,17 @@ impl BrowserHost {
 
     fn open_viewport(&self, page: TabPage) -> Result<TabConnection> {
         let window_identity = match &page {
-            TabPage::New(identity) => identity.clone(),
+            TabPage::New(identity) | TabPage::Target(_, identity) => identity.clone(),
             TabPage::Popup(popup) => popup
                 .window_identity()
                 .context("popup has no Window identity")?,
         };
         let (commands, request_rx) = mpsc::unbounded_channel();
-        let (state_tx, state) = watch::channel(TabState::default());
+        let mut initial = TabState::default();
+        if let TabPage::Target(id, _) = &page {
+            initial.target_id = Some(id.clone());
+        }
+        let (state_tx, state) = watch::channel(initial);
         let viewport = Arc::new(ViewportOutput::default());
         let (display_ticks, display_rx) = if self.follow_display {
             let (tx, rx) = watch::channel((0, Instant::now()));
@@ -397,17 +492,34 @@ fn start_favicon_load(
     }))
 }
 
-async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
+async fn run_tab(
+    browser: Browser,
+    downloads: Rc<Downloads>,
+    mut tab: OpenTab,
+    targets: DesktopTargets,
+    native_tabs: Rc<RefCell<HashSet<String>>>,
+) {
     let initial = tokio::time::timeout(Duration::from_secs(20), async {
-        match tab.page {
-            TabPage::New(identity) => browser.create_viewport_page(identity).await,
-            TabPage::Popup(popup) => browser.adopt_viewport_page(&popup).await,
-        }
+        let id = match tab.page {
+            TabPage::Target(id, _) => return targets.viewport(&id).map(|(page, _)| (id, page)),
+            TabPage::New(identity) => targets.open(identity, None).await?,
+            TabPage::Popup(popup) => {
+                targets
+                    .open(
+                        popup.window_identity().context("missing popup window")?,
+                        Some(popup),
+                    )
+                    .await?
+            }
+        };
+        let (viewport, _) = targets.viewport(&id)?;
+        native_tabs.borrow_mut().insert(id.clone());
+        Ok((id, viewport))
     })
     .await
     .context("opening the tab timed out")
     .and_then(|result| result);
-    let mut page = match initial {
+    let (target_id, mut page) = match initial {
         Ok(page) => page,
         Err(error) => {
             tab.state
@@ -415,6 +527,8 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
             return;
         }
     };
+    tab.state
+        .send_modify(|state| state.target_id = Some(target_id.clone()));
     let mut surface = None;
     let mut capture = None;
     let mut navigation = None;
@@ -427,6 +541,7 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
         Err(error) => {
             tab.state
                 .send_modify(|state| state.error = Some(TabError::Failed(format!("{error:#}"))));
+            let _ = targets.close(target_id).await;
             return;
         }
     };
@@ -434,8 +549,12 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
 
     loop {
         tokio::select! {
-            Ok(()) = navigation_updates.changed() => {
+            changed = navigation_updates.changed() => {
+                // A CDP client can destroy the Page before GPUI drops its tab.
+                // The renderer owns this sender for the lifetime of the Page.
+                if changed.is_err() { break; }
                 let Some(next) = navigation_updates.borrow_and_update().clone() else { continue };
+                targets.navigated(&target_id, &next);
                 tab.state.send_modify(|state| {
                     let document_changed = state.document != Some(next.document);
                     if document_changed
@@ -595,6 +714,9 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
                     TabCommand::Activity(next) => {
                         let visibility_changed = activity.visible != next.visible;
                         activity = next;
+                        if visibility_changed && next.visible {
+                            let _ = targets.activate(target_id.clone()).await;
+                        }
                         if !next.visible {
                             capture = None;
                         }
@@ -693,6 +815,7 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
                     _ => Ok(()),
                 };
                 if let Err(error) = result {
+                    if navigation_updates.has_changed().is_err() { break; }
                     eprintln!("Browser command failed: {error:#}");
                 }
             }
@@ -704,6 +827,7 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
     if let Some(task) = favicon_task {
         task.abort();
     }
+    let _ = targets.close(target_id).await;
 }
 
 fn start_navigation(
@@ -805,6 +929,7 @@ async fn refresh_capture(
 
 #[cfg(test)]
 mod tests {
+    mod devtools;
     use super::*;
     use crate::downloads::{Download, DownloadCommand, DownloadState};
     use moli_core::RendererViewportCursorKind;
@@ -1571,7 +1696,7 @@ mod tests {
             loop {
                 match events.recv().await {
                     Some(BrowserEvent::ClosePopup(window)) => break Ok(window),
-                    Some(BrowserEvent::Popup(_)) => {}
+                    Some(_) => {}
                     None => {
                         break Err(anyhow::anyhow!(
                             "browser host closed before the script's close request"

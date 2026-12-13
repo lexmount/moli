@@ -25,6 +25,8 @@ actions!(
         ReopenTab,
         FocusAddress,
         ShowDownloads,
+        ToggleDevTools,
+        InspectElement,
         Reload,
         GoBack,
         GoForward,
@@ -231,6 +233,35 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         match event {
+            BrowserEvent::DevToolsError(message) => {
+                drop(window.prompt(
+                    gpui::PromptLevel::Warning,
+                    "Could not open Developer Tools",
+                    Some(&message),
+                    &["OK"],
+                    cx,
+                ));
+            }
+            BrowserEvent::OpenTarget(id, identity, activate) => {
+                let disposition = if activate {
+                    RendererPopupDisposition::Foreground
+                } else {
+                    RendererPopupDisposition::Background
+                };
+                if let Ok(connection) = self.host.attach_target(id, identity) {
+                    self.attach_tab(connection, disposition, false, window, cx);
+                }
+            }
+            BrowserEvent::ActivateTarget(id) => {
+                if let Some(tab) = self.tab_for_target(&id) {
+                    self.select_tab(tab, window, cx);
+                }
+            }
+            BrowserEvent::CloseTarget(id) => {
+                if let Some(tab) = self.tab_for_target(&id) {
+                    self.close_tab(tab, window, cx);
+                }
+            }
             BrowserEvent::Popup(popup) => {
                 if popup
                     .auxiliary_window
@@ -272,6 +303,23 @@ impl BrowserWindow {
                 }
             }
         }
+    }
+
+    fn tab_for_target(&self, id: &str) -> Option<TabId> {
+        self.tabs.iter().find_map(|tab| {
+            (tab.connection.as_ref()?.state.borrow().target_id.as_deref() == Some(id))
+                .then_some(tab.id)
+        })
+    }
+
+    fn devtools(&mut self, action: crate::devtools::Action, cx: &mut Context<Self>) {
+        if let Some(connection) = self.current().and_then(|tab| tab.connection.as_ref())
+            && let Some(id) = connection.state.borrow().target_id.clone()
+        {
+            self.host.open_devtools(id, action);
+        }
+        self.popup = None;
+        cx.notify();
     }
 
     fn attach_tab(
@@ -876,6 +924,21 @@ impl BrowserWindow {
                         cx.listener(|view, _, window, cx| view.show_downloads(window, cx)),
                     ),
                 )
+                .when(
+                    self.current().is_some_and(|tab| tab.connection.is_some()),
+                    |panel| {
+                        panel.child(
+                            menu_row("developer-tools", "Developer tools", colors)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_color(colors.muted).child("F12"))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.devtools(crate::devtools::Action::Toggle, cx)
+                                })),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .flex()
@@ -1097,6 +1160,12 @@ impl Render for BrowserWindow {
                 cx.listener(|view, _: &FocusAddress, window, cx| view.focus_address(window, cx)),
             )
             .on_action(cx.listener(|view, _: &Reload, _, _| view.reload_or_stop()))
+            .on_action(cx.listener(|view, _: &InspectElement, _, cx| {
+                view.devtools(crate::devtools::Action::InspectElement, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ToggleDevTools, _, cx| {
+                view.devtools(crate::devtools::Action::Toggle, cx)
+            }))
             .on_action(cx.listener(|view, _: &GoBack, _, _| view.send(TabCommand::History(-1))))
             .on_action(cx.listener(|view, _: &GoForward, _, _| view.send(TabCommand::History(1))))
             .on_action(cx.listener(|view, _: &NextTab, window, cx| view.cycle_tabs(1, window, cx)))
@@ -1191,6 +1260,17 @@ pub fn bind_keys(cx: &mut App) {
         "ctrl"
     };
     cx.bind_keys([
+        KeyBinding::new("f12", ToggleDevTools, None),
+        KeyBinding::new(&format!("{modifier}-shift-c"), InspectElement, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-i"
+            } else {
+                "ctrl-shift-i"
+            },
+            ToggleDevTools,
+            None,
+        ),
         KeyBinding::new(&format!("{modifier}-t"), NewTab, None),
         KeyBinding::new(&format!("{modifier}-w"), CloseTab, None),
         KeyBinding::new(&format!("{modifier}-shift-t"), ReopenTab, None),
@@ -1209,6 +1289,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![Menu::new("molio").items([
         MenuItem::action("Downloads", ShowDownloads),
+        MenuItem::action("Developer Tools", ToggleDevTools),
+        MenuItem::action("Inspect Element", InspectElement),
         MenuItem::action("Quit molio", Quit),
     ])]);
 }
