@@ -103,14 +103,15 @@ fn completion_starts_queued_job(per_origin: bool) {
         owner_waker: multi.waker(),
         shutdown_requested: shutdown_requested.clone(),
     };
+    let partition = moli_dns_resolver::DnsCachePartition::fresh();
     let mut owner = CurlRuntimeOwner {
         command_rx,
         shutdown_requested,
         closed: false,
         poll_interval: config.poll_interval,
         diagnostics: Diagnostics::from_env(),
-        http: HttpRegistry::new(config, completion_tx, None),
-        websockets: WebSocketRegistry::new(websocket_rx),
+        http: HttpRegistry::new(partition, config, completion_tx, None),
+        websockets: WebSocketRegistry::new(partition, websocket_rx),
         multi,
     };
 

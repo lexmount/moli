@@ -90,7 +90,15 @@ impl CurlWebSocketConnector {
         self
     }
 
-    pub fn connect(&self, request: CurlWebSocketRequest) -> Result<CurlWebSocketConnection> {
+    pub fn connect(&self, mut request: CurlWebSocketRequest) -> Result<CurlWebSocketConnection> {
+        if self.doh.is_some() {
+            let route = match request.proxy.as_deref() {
+                None | Some("") => ProxyRoute::Direct,
+                Some(url) => ProxyRoute::from_proxy_url(url)?,
+            };
+            let entries = std::mem::take(&mut request.resolve_entries);
+            return self.connect_on_route(request, &route, &entries);
+        }
         self.submit(request, |request| {
             self.apply_network_address_policy(request)
         })
@@ -120,7 +128,7 @@ impl CurlWebSocketConnector {
                 &url,
                 host_resolve,
                 self.network_address_policy.clone(),
-                self.doh.as_ref(),
+                self.doh.as_ref().map(|d| (d, &request.tls)),
             )?;
             // Give curl the same host spelling used to derive the resolve key.
             request.url = url.into();

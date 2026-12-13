@@ -6,8 +6,8 @@ use moli_dns_resolver::DnsTarget;
 use url::{Host, Position, Url};
 
 use crate::{
-    CurlDnsResolution, DnsOverHttps, EchMode, HostResolveOverrides, NetworkAddressPolicy,
-    dns_adapter::curl_resolve_entry,
+    CurlDnsResolution, CurlTlsConfig, DnsOverHttps, EchMode, HostResolveOverrides,
+    NetworkAddressPolicy, dns_adapter::curl_resolve_entry, doh::DohLookup,
 };
 
 /// How an accepted proxy resolves the request target hostname.
@@ -262,7 +262,7 @@ impl ProxyRoute {
         request_url: &Url,
         host_resolve: &HostResolveOverrides,
         address_policy: NetworkAddressPolicy,
-        doh: Option<&DnsOverHttps>,
+        doh: Option<(&DnsOverHttps, &CurlTlsConfig)>,
     ) -> Result<ConnectionResolution> {
         let request_host = request_url
             .host_str()
@@ -320,28 +320,24 @@ impl ProxyRoute {
             }
         }
 
-        let ech = doh.map_or(EchMode::Disabled, |d| d.ech_for_url(request_url));
+        let ech = doh.map_or(EchMode::Disabled, |(d, _)| d.ech_for_url(request_url));
         if ech == EchMode::Required && (literal_ip.is_some() || self.is_proxy()) {
             bail!("--ech hard requires a direct TLS connection to a hostname");
         }
-        // An address pin supplies A/AAAA but leaves HTTPS record discovery
-        // to the configured resolver when ECH is enabled.
-        let dns_resolution = if let Some(resolver) = doh
-            && !self.is_proxy()
-            && literal_ip.is_none()
-            && (addresses.is_none() || ech != EchMode::Disabled)
+        let selected_doh = doh.filter(|_| !self.is_proxy());
+        let needs_https_record = selected_doh.is_some() && ech != EchMode::Disabled;
+        let dns_resolution = if literal_ip.is_none() && (addresses.is_none() || needs_https_record)
         {
-            // Native DoH does not expose the complete answer for admission
-            // before connecting. Never silently bypass an address policy.
-            if address_policy.is_enforced() {
-                bail!("--doh-url cannot be used with --block-private-networks or --block-cidrs");
-            }
-            CurlDnsResolution::over_https(resolver, host_resolve)
-        } else if addresses.is_none() && literal_ip.is_none() {
             let mut shared =
                 CurlDnsResolution::resolve_endpoint(DnsTarget::new(host, port), Vec::new());
             if !self.is_proxy() && address_policy.is_enforced() {
                 shared.set_network_address_policy(address_policy, request_url.as_str());
+            }
+            if let Some((resolver, tls)) = selected_doh {
+                // A fixed address replaces A/AAAA only. ECH can still need
+                // an HTTPS record, resolved under the same runtime partition.
+                shared =
+                    shared.with_doh(DohLookup::new(resolver, host_resolve, tls, addresses, ech));
             }
             shared
         } else {
@@ -833,8 +829,13 @@ mod tests {
                     DnsTarget::new(proxy.endpoint_host(), port),
                     Vec::new(),
                 );
-                dns.install(&mut easy, &[IpAddr::from([127, 0, 0, 1])])
-                    .unwrap();
+                dns.install(
+                    &mut easy,
+                    &moli_dns_resolver::DnsAnswer::from_addresses(std::sync::Arc::from([
+                        IpAddr::from([127, 0, 0, 1]),
+                    ])),
+                )
+                .unwrap();
 
                 // Let the linked libcurl interpret both URLs. Only the
                 // expected port has a DNS pin for this reserved hostname, so

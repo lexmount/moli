@@ -4,18 +4,21 @@ use std::{
     fmt::Write,
     hash::Hash,
     net::{IpAddr, Ipv6Addr},
+    sync::Arc,
     time::Instant,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use crossbeam_channel::{Receiver, Sender};
 use curl::{
     easy::{Easy2, Handler, List},
     multi::MultiWaker,
 };
-use moli_dns_resolver::{DnsCachePartition, DnsLookupResult, DnsResolverService, DnsTarget};
+use moli_dns_resolver::{
+    DnsAnswer, DnsAnswerResult, DnsCachePartition, DnsResolverService, DnsTarget,
+};
 
-use crate::{CurlTlsConfig, DnsOverHttps, HostResolveOverrides, NetworkAddressPolicy};
+use crate::{NetworkAddressPolicy, doh::DohLookup};
 
 /// Format the selected endpoint and its admitted addresses for CURLOPT_RESOLVE.
 pub(crate) fn curl_resolve_entry(host: &str, port: u16, addresses: &[IpAddr]) -> String {
@@ -62,20 +65,11 @@ fn curl_ipv6_host(host: &str) -> Cow<'_, str> {
 /// Only shared resolution waits in [`CurlDnsOwnerResidence`]. Once its
 /// checked answer is installed, a requeued transfer cannot resolve twice.
 #[derive(Debug)]
-pub struct CurlDnsResolution(Resolution);
+pub struct CurlDnsResolution(Option<Arc<CurlDnsEndpointResolution>>);
 
-#[derive(Debug)]
-enum Resolution {
-    Ready,
-    Shared(Box<CurlDnsEndpointResolution>),
-    Https {
-        resolver: DnsOverHttps,
-        bootstrap: Option<String>,
-    },
-}
-
-#[derive(Debug)]
-struct CurlDnsEndpointResolution {
+#[derive(Clone, Debug)]
+pub(crate) struct CurlDnsEndpointResolution {
+    doh: Option<DohLookup>,
     target: DnsTarget,
     /// Existing caller-provided `CURLOPT_RESOLVE` entries that must remain
     /// installed when the generated endpoint answer is added.
@@ -91,36 +85,26 @@ impl CurlDnsResolution {
     /// preconfigure `CURLOPT_RESOLVE`, delegate the target to a proxy, or retain
     /// libcurl's resolver behavior.
     pub fn no_shared_resolution() -> Self {
-        Self(Resolution::Ready)
+        Self(None)
     }
 
-    pub(crate) fn over_https(resolver: &DnsOverHttps, overrides: &HostResolveOverrides) -> Self {
-        Self(Resolution::Https {
-            resolver: resolver.clone(),
-            bootstrap: resolver.bootstrap(overrides),
-        })
+    pub(crate) fn lookup(&self) -> Option<Arc<CurlDnsEndpointResolution>> {
+        self.0.clone()
     }
 
-    /// Configure only the selected endpoint and any explicit resolver bootstrap.
-    /// Loading unrelated overrides would change the entire multi's DNS cache.
+    /// Install static entries only. Pending lookups install their complete
+    /// admitted list on the owner thread immediately before admission.
     pub fn configure<'a, H: Handler>(
-        &'a self,
+        &self,
         easy: &mut Easy2<H>,
-        url: &url::Url,
-        tls: &CurlTlsConfig,
         entries: impl IntoIterator<Item = &'a String>,
     ) -> Result<()> {
-        let bootstrap = if let Resolution::Https {
-            resolver,
-            bootstrap,
-        } = &self.0
-        {
-            resolver.configure(easy, url, tls)?;
-            bootstrap.as_ref()
-        } else {
-            None
-        };
-        let mut entries = entries.into_iter().chain(bootstrap).peekable();
+        if self.0.is_some() {
+            // install() builds the complete list after admission, including
+            // any pinned endpoint that still needs a DNS HTTPS record.
+            return Ok(());
+        }
+        let mut entries = entries.into_iter().peekable();
         if entries.peek().is_some() {
             let mut list = List::new();
             for entry in entries {
@@ -143,7 +127,8 @@ impl CurlDnsResolution {
 
     pub fn resolve_endpoint(target: DnsTarget, static_entries: Vec<String>) -> Self {
         let policy_target = format!("{}:{}", target.host(), target.port());
-        Self(Resolution::Shared(Box::new(CurlDnsEndpointResolution {
+        Self(Some(Arc::new(CurlDnsEndpointResolution {
+            doh: None,
             target,
             static_entries,
             address_policy: NetworkAddressPolicy::default(),
@@ -172,31 +157,50 @@ impl CurlDnsResolution {
         address_policy: NetworkAddressPolicy,
         policy_target: impl Into<String>,
     ) {
-        if let Resolution::Shared(resolution) = &mut self.0 {
+        if let Some(resolution) = &mut self.0 {
+            let resolution = Arc::make_mut(resolution);
             resolution.address_policy = address_policy;
             resolution.policy_target = policy_target.into();
         }
     }
 
+    pub(crate) fn with_doh(mut self, doh: DohLookup) -> Self {
+        Arc::make_mut(self.0.as_mut().expect("pending endpoint")).doh = Some(doh);
+        self
+    }
+
     pub fn target(&self) -> Option<&DnsTarget> {
-        match &self.0 {
-            Resolution::Shared(resolution) => Some(&resolution.target),
-            Resolution::Ready | Resolution::Https { .. } => None,
+        self.0.as_ref().map(|r| &r.target)
+    }
+
+    /// Keep resolver TLS failures classified as DNS failures. They must
+    /// never be treated as certificate challenges for the requested origin.
+    pub(crate) fn lookup_failure(&self, message: &str) -> anyhow::Error {
+        if self.0.as_ref().is_some_and(|r| r.doh.is_some()) {
+            let mut error = curl::Error::new(curl_sys::CURLE_COULDNT_RESOLVE_HOST);
+            error.set_extra(message.to_owned());
+            return error.into();
         }
+        anyhow!(message.to_owned())
     }
 
     /// Installs a successful shared-resolver answer and consumes that policy.
     pub(crate) fn install<H: Handler>(
         &mut self,
         easy: &mut Easy2<H>,
-        addresses: &[IpAddr],
+        answer: &DnsAnswer,
     ) -> Result<()> {
-        let Resolution::Shared(resolution) = &self.0 else {
+        let Some(resolution) = &self.0 else {
             return Ok(());
         };
+        let addresses = &answer.addresses;
+        ensure!(!addresses.is_empty(), "DNS returned no addresses");
         resolution
             .address_policy
             .check_addresses(addresses, &resolution.policy_target)?;
+        if let Some(doh) = &resolution.doh {
+            doh.install_ech(easy, answer.ech_config.as_deref())?;
+        }
         // Preserve the complete checked answer. Filtering forbidden addresses
         // would change curl's selection/fallback semantics, while resolving a
         // second time would reopen the DNS-rebinding TOCTOU window.
@@ -219,19 +223,19 @@ impl CurlDnsResolution {
         // CURLOPT_RESOLVE entries without `+` are permanent for this easy
         // handle. Consuming the endpoint also prevents a requeued job from
         // issuing a second lookup before it enters curl.
-        self.0 = Resolution::Ready;
+        self.0 = None;
         Ok(())
     }
 }
 
 pub(crate) struct CurlDnsOwnerCompletion<I> {
     request_id: I,
-    result: DnsLookupResult,
+    result: DnsAnswerResult,
 }
 
 pub(crate) struct CurlDnsReady<P> {
     pub(crate) pending: P,
-    pub(crate) result: DnsLookupResult,
+    pub(crate) result: DnsAnswerResult,
 }
 
 /// Curl-owner residence for transfers parked on shared DNS resolution.
@@ -247,11 +251,11 @@ pub(crate) struct CurlDnsOwnerResidence<I, P> {
     waiting: HashMap<I, P>,
 }
 
-impl<I, P> Default for CurlDnsOwnerResidence<I, P> {
-    fn default() -> Self {
+impl<I, P> CurlDnsOwnerResidence<I, P> {
+    pub(crate) fn new(partition: DnsCachePartition) -> Self {
         let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
         Self {
-            partition: DnsCachePartition::fresh(),
+            partition,
             completion_tx,
             completion_rx,
             waiting: HashMap::new(),
@@ -275,7 +279,7 @@ where
         &mut self,
         request_id: I,
         pending: P,
-        target: DnsTarget,
+        endpoint: Arc<CurlDnsEndpointResolution>,
         owner_waker: MultiWaker,
     ) {
         let previous = self.waiting.insert(request_id, pending);
@@ -285,18 +289,27 @@ where
         );
 
         let completion_tx = self.completion_tx.clone();
-        match DnsResolverService::shared() {
-            Ok(service) => service.resolve(self.partition, target, move |result| {
-                let _ = completion_tx.send(CurlDnsOwnerCompletion { request_id, result });
-                let _ = owner_waker.wakeup();
-            }),
-            Err(error) => {
-                let _ = self.completion_tx.send(CurlDnsOwnerCompletion {
-                    request_id,
-                    result: Err(error),
-                });
-                let _ = owner_waker.wakeup();
-            }
+        let complete = move |result| {
+            let _ = completion_tx.send(CurlDnsOwnerCompletion { request_id, result });
+            let _ = owner_waker.wakeup();
+        };
+        let service = match DnsResolverService::shared() {
+            Ok(service) => service,
+            Err(error) => return complete(Err(error)),
+        };
+        let target = endpoint.target.clone();
+        if let Some(doh) = &endpoint.doh {
+            doh.resolve(
+                service,
+                self.partition,
+                target,
+                endpoint.address_policy.clone(),
+                complete,
+            );
+        } else {
+            service.resolve(self.partition, target, move |result| {
+                complete(result.map(DnsAnswer::from_addresses))
+            });
         }
     }
 
@@ -383,8 +396,10 @@ mod tests {
 
     impl Handler for TestHandler {}
 
-    fn test_result() -> DnsLookupResult {
-        Ok(Arc::from([IpAddr::from([127, 0, 0, 1])]))
+    fn test_result() -> DnsAnswerResult {
+        Ok(DnsAnswer::from_addresses(Arc::from([IpAddr::from([
+            127, 0, 0, 1,
+        ])])))
     }
 
     #[test]
@@ -395,7 +410,7 @@ mod tests {
 
         assert_eq!(policy.target(), Some(&target));
         policy
-            .install(&mut easy, &[IpAddr::from([127, 0, 0, 1])])
+            .install(&mut easy, &test_result().unwrap())
             .expect("resolved endpoint should install on curl");
         assert_eq!(policy.target(), None);
     }
@@ -413,10 +428,10 @@ mod tests {
         let error = resolution
             .install(
                 &mut easy,
-                &[
+                &DnsAnswer::from_addresses(Arc::from([
                     IpAddr::from([93, 184, 216, 34]),
                     IpAddr::from([127, 0, 0, 1]),
-                ],
+                ])),
             )
             .expect_err("one private answer must reject the complete DNS result");
 
@@ -430,7 +445,7 @@ mod tests {
 
     #[test]
     fn exact_completion_can_be_claimed_only_once() {
-        let mut residence = CurlDnsOwnerResidence::<u64, _>::default();
+        let mut residence = CurlDnsOwnerResidence::<u64, _>::new(DnsCachePartition::fresh());
         let request_id = 7;
         residence.waiting.insert(request_id, "pending");
 
@@ -454,7 +469,7 @@ mod tests {
 
     #[test]
     fn expired_dns_residence_rejects_a_late_completion() {
-        let mut residence = CurlDnsOwnerResidence::<u64, _>::default();
+        let mut residence = CurlDnsOwnerResidence::<u64, _>::new(DnsCachePartition::fresh());
         let request_id = 11;
         let now = Instant::now();
         residence.waiting.insert(request_id, ("pending", Some(now)));
@@ -477,7 +492,7 @@ mod tests {
 
     #[test]
     fn queued_stale_completion_does_not_hide_next_ready_request() {
-        let mut residence = CurlDnsOwnerResidence::<u64, _>::default();
+        let mut residence = CurlDnsOwnerResidence::<u64, _>::new(DnsCachePartition::fresh());
         let stale_id = 3;
         let ready_id = 4;
         residence.waiting.insert(ready_id, "ready");

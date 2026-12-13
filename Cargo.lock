@@ -1821,7 +1821,7 @@ dependencies = [
 [[package]]
 name = "curl"
 version = "0.4.51"
-source = "git+https://github.com/lexmount/curl-rust?rev=2a567df564f6cbe4166fa985b72587220f606b90#2a567df564f6cbe4166fa985b72587220f606b90"
+source = "git+https://github.com/lexmount/curl-rust?rev=9001bf8ca19e78e7169af36d15a67d6321b40c57#9001bf8ca19e78e7169af36d15a67d6321b40c57"
 dependencies = [
  "curl-sys",
  "libc",
@@ -1835,7 +1835,7 @@ dependencies = [
 [[package]]
 name = "curl-sys"
 version = "0.4.91+curl-8.23.0"
-source = "git+https://github.com/lexmount/curl-rust?rev=2a567df564f6cbe4166fa985b72587220f606b90#2a567df564f6cbe4166fa985b72587220f606b90"
+source = "git+https://github.com/lexmount/curl-rust?rev=9001bf8ca19e78e7169af36d15a67d6321b40c57#9001bf8ca19e78e7169af36d15a67d6321b40c57"
 dependencies = [
  "brotlic-sys",
  "cc",
@@ -5151,6 +5151,7 @@ name = "moli-curl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "cidr",
  "crossbeam-channel",
  "curl",

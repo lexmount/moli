@@ -32,7 +32,7 @@ fn connection_resolution(
         url,
         config.host_resolve_config().overrides(),
         config.network_address_policy(),
-        config.dns_over_https(),
+        config.dns_over_https().map(|d| (d, config.tls_config())),
     )
 }
 
@@ -160,15 +160,23 @@ mod tests {
         let url = "https://origin.test/path";
         assert_eq!(
             admission(&config, url, &direct),
-            FetchCurlDnsAdmission::NoSharedResolution
+            direct_target("origin.test", 443)
         );
         let proxy = proxy_route("http://proxy.test:8080");
         assert_eq!(
             admission(&config, url, &proxy),
             proxy_endpoint("proxy.test", 8080)
         );
+        config.set_http_host_resolve(vec!["proxy.test:8080:127.0.0.1".into()])?;
+        assert_eq!(
+            admission(&config, url, &proxy),
+            FetchCurlDnsAdmission::NoSharedResolution
+        );
         config.set_network_blocking(true, Vec::new());
-        assert!(admission_result(&config, url, &direct).is_err());
+        assert_eq!(
+            admission(&config, url, &direct),
+            direct_target("origin.test", 443)
+        );
         assert!(admission_result(&config, "https://127.0.0.1/", &direct).is_err());
         config.set_http_host_resolve(vec!["origin.test:443:127.0.0.1".into()])?;
         assert!(

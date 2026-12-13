@@ -38,6 +38,7 @@ pub(crate) struct HttpRegistry<H: Handler, C> {
 
 impl<H: Handler, C> HttpRegistry<H, C> {
     pub(crate) fn new(
+        partition: moli_dns_resolver::DnsCachePartition,
         config: CurlMultiRuntimeConfig,
         completion_tx: Sender<CurlMultiCompletion<H, C>>,
         resume_write: Option<fn(&mut H) -> bool>,
@@ -48,7 +49,7 @@ impl<H: Handler, C> HttpRegistry<H, C> {
             closed: false,
             resume_write,
             pending: VecDeque::new(),
-            dns: CurlDnsOwnerResidence::default(),
+            dns: CurlDnsOwnerResidence::new(partition),
             active: HashMap::new(),
         }
     }
@@ -214,7 +215,7 @@ impl<H: Handler, C> HttpRegistry<H, C> {
                 .pending
                 .remove(index)
                 .expect("pending curl job index should exist");
-            let dns_target = pending.job.dns_resolution.target().cloned();
+            let dns_target = pending.job.dns_resolution.lookup();
             match dns_target {
                 Some(target) => self
                     .dns
@@ -259,11 +260,11 @@ impl<H: Handler, C> HttpRegistry<H, C> {
             return;
         }
         match ready.result {
-            Ok(addresses) => {
+            Ok(answer) => {
                 if let Err(error) = pending
                     .job
                     .dns_resolution
-                    .install(&mut pending.job.easy, addresses.as_ref())
+                    .install(&mut pending.job.easy, &answer)
                 {
                     let CurlPendingJob {
                         transfer_id, job, ..
@@ -289,7 +290,7 @@ impl<H: Handler, C> HttpRegistry<H, C> {
                     transfer_id,
                     easy: Some(job.easy),
                     context: job.context,
-                    result: Err(anyhow!(error.to_string())),
+                    result: Err(job.dns_resolution.lookup_failure(&error)),
                 });
             }
         }
@@ -568,7 +569,12 @@ mod tests {
         };
         let (completion_tx, _completed) = crossbeam_channel::unbounded();
         let mut multi = Multi::new();
-        let mut registry = HttpRegistry::new(config, completion_tx, None);
+        let mut registry = HttpRegistry::new(
+            moli_dns_resolver::DnsCachePartition::fresh(),
+            config,
+            completion_tx,
+            None,
+        );
         let origin = |host: &str| CurlOriginKey {
             scheme: "https".to_owned(),
             host: host.to_owned(),
@@ -625,8 +631,12 @@ mod tests {
         enqueue_pending_job(&mut pending, test_transfer_id(1), later_job);
         enqueue_pending_job(&mut pending, test_transfer_id(2), earlier_job);
         let (completion_tx, _) = crossbeam_channel::unbounded();
-        let mut registry =
-            HttpRegistry::new(CurlMultiRuntimeConfig::default(), completion_tx, None);
+        let mut registry = HttpRegistry::new(
+            moli_dns_resolver::DnsCachePartition::fresh(),
+            CurlMultiRuntimeConfig::default(),
+            completion_tx,
+            None,
+        );
         registry.pending = pending;
 
         assert_eq!(registry.next_deadline(), Some(earlier));

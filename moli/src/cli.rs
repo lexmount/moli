@@ -606,7 +606,8 @@ pub struct CommonArgs {
 
     /// Resolve direct HTTP(S) and WebSocket hostnames over HTTPS. The resolver
     /// itself uses system DNS unless pinned with --http-host-resolve.
-    #[arg(long, value_name = "HTTPS_URL", conflicts_with_all = ["block_private_networks", "block_cidrs"])]
+    /// Network address restrictions apply to both the resolver and the destination.
+    #[arg(long, value_name = "HTTPS_URL")]
     pub doh_url: Option<url::Url>,
 
     /// Use TLS Encrypted Client Hello with --doh-url. Defaults to true on Unix
