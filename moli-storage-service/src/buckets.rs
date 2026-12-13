@@ -1371,7 +1371,7 @@ impl StorageBucketRegistry {
         Some(
             self.cache
                 .database
-                .cache_request_keys(cache)
+                .cache_request_keys(cache, &mut Vec::new())
                 .ok()?
                 .into_iter()
                 .map(|request| request.url)
