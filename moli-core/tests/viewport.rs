@@ -2161,3 +2161,55 @@ async fn viewport_file_drop_and_link_activation_use_the_current_document() -> Re
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<input type=search id=field value='A😀中B'>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async("field.focus(); field.setSelectionRange(1,4)")
+        .await?;
+    let original = page.viewport_editor().await?.context("search field")?;
+    let (reply, text) = tokio::sync::oneshot::channel();
+    let result = page
+        .edit_viewport(RendererViewportEdit {
+            document,
+            target: original.target,
+            revision: original.revision,
+            sequence: 1,
+            previous: None,
+            action: RendererViewportEditAction::Cut { reply },
+        })
+        .await?;
+    assert!(result.applied);
+    assert_eq!(text.await?.as_deref(), Some("😀中"));
+    assert_eq!(result.editor.unwrap().text, "AB");
+    page.evaluate_runtime_expression_async(
+        "field.addEventListener('beforeinput', e => e.preventDefault(), {once:true})",
+    )
+    .await?;
+    for (modifiers, value, range) in [(2, "AB", 1..1), (4, "A😀中B", 1..4), (12, "AB", 1..1)] {
+        page.dispatch_key_event_with_outcome_async(
+            "keydown", "z", "KeyZ", "", modifiers, false, false,
+        )
+        .await?;
+        let editor = page.viewport_editor().await?.context("after shortcut")?;
+        assert_eq!(editor.text, value);
+        assert_eq!(editor.selection, range);
+    }
+    page.evaluate_runtime_expression_async("field.value = 'new'")
+        .await?;
+    page.dispatch_key_event_with_outcome_async("keydown", "z", "KeyZ", "", 2, false, false)
+        .await?;
+    assert_eq!(page.viewport_editor().await?.unwrap().text, "new");
+    Ok(())
+}

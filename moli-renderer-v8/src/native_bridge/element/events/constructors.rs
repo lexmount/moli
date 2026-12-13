@@ -65,6 +65,12 @@ pub(crate) enum TextEditInputType {
     InsertFromDrop,
     #[cfg(feature = "molio")]
     InsertFromPaste,
+    #[cfg(feature = "molio")]
+    HistoryRedo,
+    #[cfg(feature = "molio")]
+    HistoryUndo,
+    #[cfg(feature = "molio")]
+    DeleteByCut,
     #[cfg(feature = "devtools")]
     DeleteContentBackward,
     #[cfg(feature = "devtools")]
@@ -86,6 +92,12 @@ impl TextEditInputType {
             Self::InsertFromDrop => "insertFromDrop",
             #[cfg(feature = "molio")]
             Self::InsertFromPaste => "insertFromPaste",
+            #[cfg(feature = "molio")]
+            Self::HistoryRedo => "historyRedo",
+            #[cfg(feature = "molio")]
+            Self::HistoryUndo => "historyUndo",
+            #[cfg(feature = "molio")]
+            Self::DeleteByCut => "deleteByCut",
             #[cfg(feature = "devtools")]
             Self::DeleteContentBackward => "deleteContentBackward",
             #[cfg(feature = "devtools")]
@@ -100,6 +112,8 @@ impl TextEditInputType {
             Self::InsertCompositionText | Self::InsertFromPaste => Some(text),
             #[cfg(feature = "devtools")]
             Self::InsertFromDrop => Some(text),
+            #[cfg(feature = "molio")]
+            Self::DeleteByCut | Self::HistoryUndo | Self::HistoryRedo => None,
             Self::None => None,
             #[cfg(feature = "devtools")]
             Self::InsertLineBreak

@@ -79,6 +79,12 @@ impl MoliTextInputBridge {
                 editor.reversed = false;
                 editor.marked = None;
             }
+            RendererViewportEditAction::Cut { .. } => {
+                let range = editor.selection.clone();
+                update_text(editor, &range, "");
+                editor.selection = range.start..range.start;
+                editor.reversed = false;
+            }
             RendererViewportEditAction::Paste { text } => {
                 let replacement = replacement_range(editor, &None);
                 update_text(editor, &replacement, text);

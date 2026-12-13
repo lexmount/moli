@@ -29,6 +29,9 @@ use crate::{
     util::node_wrapper_from_handle,
 };
 
+mod history;
+pub(crate) use history::ControlHistory;
+
 #[derive(Default)]
 pub(crate) struct ViewportEditing {
     composition: Option<Composition>,
@@ -387,6 +390,28 @@ impl ViewportEditing {
                         if applied { &text } else { "" },
                     );
                 }
+                applied
+            }
+            RendererViewportEditAction::Cut { reply } => {
+                // Capture and remove the same selection in a single validated
+                // edit. Never copy a password or a stale/cancelled edit.
+                if editor.password
+                    || editor.selection.is_empty()
+                    || existing.is_some()
+                    || reply.is_closed()
+                {
+                    return false;
+                }
+                let applied = replace_range(
+                    scope,
+                    host_ptr,
+                    &editor,
+                    revision,
+                    &editor.selection,
+                    "",
+                    TextEditInputType::DeleteByCut,
+                );
+                let _ = reply.send(applied.then(|| text_at(&editor.text, &editor.selection)));
                 applied
             }
             RendererViewportEditAction::Paste { text } => {

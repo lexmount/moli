@@ -3214,6 +3214,18 @@ impl ScriptVm {
                 return Ok(input_dispatch_outcome(true));
             }
 
+            #[cfg(feature = "molio")]
+            if target.is_text_control && (ctrl || meta) && !alt && key_lower == "z" {
+                return Ok(input_dispatch_outcome(
+                    crate::context_bootstrap::viewport_edit::ControlHistory::step(
+                        scope,
+                        runtime_ptr,
+                        handle,
+                        shift,
+                    ),
+                ));
+            }
+
             if target.is_text_control && matches!(key_lower.as_str(), "backspace" | "delete") {
                 return Ok(input_dispatch_outcome(replace_text_control_selection(
                     scope,
