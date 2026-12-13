@@ -1,6 +1,55 @@
 use super::*;
 
 #[tokio::test]
+async fn setting_identical_srcdoc_reloads_the_child_after_navigation_commit() {
+    let mut vm = new_storage_test_vm("https://srcdoc-reload.test/");
+    vm.eval(
+        r#"
+        globalThis.child = document.createElement("iframe");
+        globalThis.loads = 0;
+        child.onload = () => loads++;
+        child.srcdoc = "<p>initial</p>";
+        (document.body || document.documentElement || document).appendChild(child);
+        "#,
+    )
+    .unwrap();
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "initial srcdoc").await;
+    assert_eq!(vm.eval("loads").unwrap(), "1");
+
+    vm.eval("child.id = 'updated'; child.src = 'about:blank';")
+        .unwrap();
+    assert!(!vm.has_pending_child_navigation_commit_for_test());
+
+    for (assignment, expected) in [
+        ("child.srcdoc = child.srcdoc", "true|initial|2"),
+        (
+            "child.setAttribute('srcdoc', child.srcdoc)",
+            "true|initial|3",
+        ),
+    ] {
+        vm.eval(
+            "globalThis.previous = child.contentDocument; previous.body.textContent = 'edited';",
+        )
+        .unwrap();
+        vm.eval(assignment).unwrap();
+        assert_eq!(
+            vm.eval("child.contentDocument === previous && previous.body.textContent === 'edited'")
+                .unwrap(),
+            "true"
+        );
+        run_child_navigation_commit_and_host_load_for_test(&mut vm, assignment).await;
+        assert_eq!(
+            vm.eval(
+                "[child.contentDocument !== previous, child.contentDocument.body.textContent, loads].join('|')",
+            )
+            .unwrap(),
+            expected
+        );
+        assert!(!vm.has_pending_child_navigation_commit_for_test());
+    }
+}
+
+#[tokio::test]
 async fn element_matches_delegates_loaded_child_document_elements() {
     let mut vm = new_storage_test_vm("https://matches-loaded-child.test/#parent");
     vm.eval(
