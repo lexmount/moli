@@ -70,6 +70,11 @@ struct WorkerGlobalScopePrototypeMembersDeclaration {
         getter = worker_global_cross_origin_isolated_getter
     )]
     cross_origin_isolated: (),
+    #[webapi(
+        accessor_property = "trustedTypes",
+        getter = crate::context_bootstrap::trusted_types_factory_getter
+    )]
+    trusted_types: (),
     #[webapi(method = "reportError", callback = worker_report_error_callback, length = 1)]
     report_error: (),
     #[webapi(
@@ -169,7 +174,7 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     if secure_context {
         crate::context_bootstrap::install_worker_caches_accessor(scope, worker_prototype)?;
     }
-    crate::context_bootstrap::install_trusted_types_runtime_state(scope, global, worker_prototype)?;
+    crate::context_bootstrap::install_trusted_types_runtime_state(scope, global)?;
     // V8 bypasses the callback for primitive strings unless this fast path is disabled.
     let has_string_code_generation_policy = {
         let state = state.borrow();
@@ -378,6 +383,16 @@ fn worker_report_error_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    if args.length() < 1 {
+        webidl::throw_error(
+            scope,
+            &webidl::WebIdlError::missing_required(webidl::Context::argument(
+                "WorkerGlobalScope.reportError",
+                1,
+            )),
+        );
+        return;
+    }
     let exception = args.get(0);
     let message = v8::Exception::create_message(scope, exception);
     let report = crate::exception_reporting::build_exception_report_without_stack(

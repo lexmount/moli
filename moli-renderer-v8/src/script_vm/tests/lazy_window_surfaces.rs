@@ -494,6 +494,55 @@ fn css_namespace_and_highlights_materialize_in_independent_shared_cohorts() {
 }
 
 #[test]
+fn borrowed_trusted_types_getter_uses_the_receiver_realm() {
+    let mut vm = new_storage_test_vm("https://borrowed-trusted-types.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+            const frame = document.createElement("iframe");
+            (document.body || document.documentElement || document).appendChild(frame);
+            const child = frame.contentWindow;
+            const getter = Object.getOwnPropertyDescriptor(window, "trustedTypes").get;
+            const fromParent = getter.call(child);
+            String(fromParent === child.trustedTypes && fromParent.createPolicy instanceof child.Function)
+            "#,
+        )
+        .expect("the parent getter should materialize the child's factory"),
+        "true"
+    );
+    assert!(!default_trusted_types_materialized(&mut vm));
+    assert_eq!(
+        vm.eval(
+            r#"
+            const childGetter = Object.getOwnPropertyDescriptor(child, "trustedTypes").get;
+            const fromChild = childGetter.call(window);
+            String(fromChild === window.trustedTypes && fromChild !== fromParent &&
+                   fromChild.createPolicy instanceof Function)
+            "#,
+        )
+        .expect("the child getter should materialize the parent's factory"),
+        "true"
+    );
+    assert!(default_trusted_types_materialized(&mut vm));
+    vm.eval(r#"frame.src = "data:text/html,<title>opaque</title>""#)
+        .expect("navigate the iframe cross-origin");
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval(
+            r#"
+            function receiverError(receiver) {
+              try { getter.call(receiver); } catch (error) { return error.name; }
+              return "no error";
+            }
+            [receiverError({}), receiverError(frame.contentWindow)].join(",")
+            "#,
+        )
+        .expect("the borrowed getter should reject invalid and cross-origin receivers"),
+        "TypeError,SecurityError"
+    );
+}
+
+#[test]
 fn trusted_types_globals_share_one_lazy_native_realm_state() {
     let mut vm = new_storage_test_vm("https://lazy-trusted-types.test/");
     assert!(!default_trusted_types_materialized(&mut vm));
