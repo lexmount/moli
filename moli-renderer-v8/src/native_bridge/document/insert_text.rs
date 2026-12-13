@@ -5,7 +5,7 @@ use crate::context_bootstrap::{
     replace_editable_selection_paragraph, replace_editable_selection_text,
 };
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{ContentEditableState, NodeType};
+use crate::dom::native::NodeType;
 use crate::native_bridge::element::{
     TextEditInputType, construct_input_event, dispatch_public_event, is_text_control_user_editable,
     replace_text_control_selection_with_input_event,
@@ -43,6 +43,26 @@ pub(super) fn editing_insertion_target(
         .then_some(EditingInsertionTarget::EditingHost(host))
 }
 
+/// In design mode the key event may be delivered to the body while
+/// the selection belongs to the document element. Only edit a selection
+/// contained in a single host, as for document commands.
+#[cfg(feature = "devtools")]
+pub(crate) fn editing_host_for_input(
+    runtime: &PageScriptHost,
+    target: DomHandle,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let host = dom.dom().contenteditable_editing_host(target)?;
+    let document = dom.owner_document_handle(target)?;
+    if !runtime.document_design_mode_enabled(document) {
+        return Some(host);
+    }
+    match editing_insertion_target(runtime, document)? {
+        EditingInsertionTarget::EditingHost(host) => Some(host),
+        EditingInsertionTarget::TextControl(_) => None,
+    }
+}
+
 pub(super) fn rich_editing_host_for_selection(
     runtime: &PageScriptHost,
     document: DomHandle,
@@ -66,25 +86,6 @@ pub(super) fn editing_host_at_boundary(
     let dom = runtime.dom_host();
     if dom.owner_document_handle(node) != Some(document) || !dom.is_connected(node) {
         return None;
-    }
-    if runtime.document_design_mode_enabled(document) {
-        let document_node = dom.node(document)?.as_document()?;
-        let body = document_node
-            .body_handle(dom.dom(), document)
-            .or_else(|| document_node.document_element_handle(dom.dom(), document));
-        let mut current = Some(node);
-        while let Some(handle) = current {
-            let ancestor = dom.node(handle)?;
-            if ancestor.as_element().is_some_and(|element| {
-                element.content_editable_state() == ContentEditableState::False
-            }) {
-                break;
-            }
-            if Some(handle) == body {
-                return Some(handle);
-            }
-            current = ancestor.parent_node_id();
-        }
     }
     dom.dom().contenteditable_editing_host(node)
 }

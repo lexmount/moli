@@ -45,6 +45,7 @@ use crate::dom::{
     forms::InputType,
     native::{ContentEditableState, Node, SelectedFile},
 };
+use crate::native_bridge::document::editing_host_for_input;
 use crate::native_bridge::element::{
     ClickEventSource, InputEventCoordinates, InputHit, InputHitTestMode, InputHitTestPolicy,
     InputSurfaceHit, NodePublicEventDispatchOutcome, TextEditInputType, TextInputSource,
@@ -3861,7 +3862,7 @@ impl ScriptVm {
                     return Ok(outcome);
                 }
                 if is_character_phase
-                    && let Some(editing_host) = contenteditable_editing_host(runtime, handle)
+                    && let Some(editing_host) = editing_host_for_input(runtime, handle)
                 {
                     let plaintext = runtime
                         .dom_host()
@@ -3901,8 +3902,7 @@ impl ScriptVm {
                 {
                     return Ok(input_dispatch_outcome(true));
                 }
-                if target.is_text_control || contenteditable_editing_host(runtime, handle).is_some()
-                {
+                if target.is_text_control || editing_host_for_input(runtime, handle).is_some() {
                     return Ok(input_dispatch_outcome(perform_text_input(
                         scope,
                         runtime_ptr,
@@ -4064,7 +4064,7 @@ impl ScriptVm {
             }
 
             if matches!(key_lower.as_str(), "backspace" | "delete")
-                && let Some(editing_host) = contenteditable_editing_host(runtime, handle)
+                && let Some(editing_host) = editing_host_for_input(runtime, handle)
             {
                 return Ok(input_dispatch_outcome(replace_contenteditable_selection(
                     scope,

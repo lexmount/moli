@@ -1582,11 +1582,15 @@ fn default_sequential_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> 
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return -1;
     };
-    if (runtime.dom_host().dom().has_default_focus_behavior(handle)
-        && !element.is_html_element("dialog"))
-        || runtime.dom_host().dom().is_contenteditable_host(handle)
-        || element_is_scrollable(runtime, handle)
-    {
+    let dom = runtime.dom_host().dom();
+    // A dialog can receive focus on show without being a Tab stop. Its
+    // editing host participates in sequential focus like any other editor.
+    let default_tab_stop = if element.is_html_element("dialog") {
+        dom.contenteditable_editing_host(handle) == Some(handle)
+    } else {
+        dom.has_default_focus_behavior(handle)
+    };
+    if default_tab_stop || element_is_scrollable(runtime, handle) {
         0
     } else {
         -1
