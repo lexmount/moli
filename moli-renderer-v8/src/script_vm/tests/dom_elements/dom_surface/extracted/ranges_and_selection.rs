@@ -2929,6 +2929,54 @@ fn exec_command_insert_html_places_list_items_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_insert_html_keeps_the_final_inline_run_as_the_typing_style() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-insert-inline.test/",
+        "<!doctype html><div contenteditable><i>ac</i></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = document.getSelection();
+  const state = name => document.queryCommandState(name);
+  const paste = html => document.execCommand("insertHTML", false, html);
+  selection.collapse(editor.firstChild.firstChild, 1);
+  paste("<s><u>b</u></s>");
+  const first = editor.innerHTML === "<i>a</i><s><u>b</u></s><i>c</i>"
+    && selection.anchorNode === editor && selection.anchorOffset === 2
+    && state("strikeThrough") && state("underline") && !state("italic");
+
+  selection.collapse(editor.lastChild.firstChild, 1);
+  const reset = !state("strikeThrough") && !state("underline") && state("italic");
+  paste('<font color="#0000ff" size="5"><sup>X</sup></font>');
+  // The superscript makes the last text run smaller than its size-5 parent.
+  const font = state("superscript") && !state("subscript")
+    && document.queryCommandValue("fontSize") === "4"
+    && document.queryCommandValue("foreColor") === "rgb(0, 0, 255)";
+
+  editor.textContent = "";
+  selection.collapse(editor, 0);
+  paste("<i>X</i><b>Y</b>");
+  const tail = state("bold") && !state("italic");
+  document.execCommand("insertText", false, "Z");
+  const typed = editor.textContent === "XYZ" && state("bold");
+  editor.textContent = "";
+  selection.collapse(editor, 0);
+  paste("<b>X</b>Y");
+  return JSON.stringify({first, reset, font, tail, typed, plain: !state("bold")});
+})()
+"##,
+        )
+        .expect("inserted text should contribute only its final inline formatting");
+    assert_eq!(
+        result,
+        r#"{"first":true,"reset":true,"font":true,"tail":true,"typed":true,"plain":true}"#
+    );
+}
+
+#[test]
 fn exec_command_create_link_preserves_native_ranges_and_dispatches_input() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-link.test/",

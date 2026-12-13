@@ -494,7 +494,7 @@ pub(crate) fn replace_editable_selection_fragment(
         return None;
     }
 
-    let (caret, offset) = if let Some(last) = last_child {
+    let (caret, offset, styles) = if let Some(last) = last_child {
         let mut start = SelectionBoundarySnapshot {
             container: start.container,
             offset: start.offset,
@@ -548,16 +548,31 @@ pub(crate) fn replace_editable_selection_fragment(
         let container = node_wrapper_from_handle(scope, insertion_node)?;
         let fragment_node = node_wrapper_from_handle(scope, fragment)?;
         range_insert_node_at_boundary(scope, range, container, offset, fragment_node)?;
-        let dom = unsafe { &*runtime_ptr }.dom_host();
+        let runtime = unsafe { &*runtime_ptr };
+        let dom = runtime.dom_host();
         let parent = dom.parent_node(last)?;
-        (parent, dom.child_index(parent, last)? as u32 + 1)
+        let styles = rich_editing_host.and_then(|host| {
+            EditingInlineStyleOverrides::for_inserted_inline(runtime, document, host, last)
+        });
+        (parent, dom.child_index(parent, last)? as u32 + 1, styles)
     } else {
-        (start.container, start.offset)
+        (start.container, start.offset, None)
     };
     if !insertion_point_is_editable(unsafe { &*runtime_ptr }, caret) {
         return None;
     }
-    collapse_editing_selection(scope, selection, caret, offset)
+    collapse_editing_selection(scope, selection, caret, offset)?;
+    if let Some(styles) = styles {
+        styles.restore_at_caret(
+            unsafe { &mut *runtime_ptr },
+            document,
+            SelectionBoundarySnapshot {
+                container: caret,
+                offset,
+            },
+        );
+    }
+    Some(())
 }
 
 fn placeholder_for_fragment(
