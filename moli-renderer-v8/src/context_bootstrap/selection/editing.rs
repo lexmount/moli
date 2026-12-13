@@ -89,10 +89,8 @@ pub(crate) fn replace_editable_selection_text(
         [start, end]
     };
     let [start, end] = if let Some(host) = typing_host.filter(|_| !replacement.is_empty()) {
-        let [start, end] = if order.is_eq()
-            && let Some(point) =
-                typing_point_after_break(runtime, host, start, &insertion_point_is_editable)
-        {
+        let [start, end] = if order.is_eq() {
+            let point = typing_point(runtime, host, start, &insertion_point_is_editable)?;
             [point, point]
         } else {
             [start, end]
@@ -316,6 +314,39 @@ fn typing_selection_start(
         return boundary_of_node(dom, start.container, true).unwrap_or(start);
     }
     start
+}
+
+fn typing_point(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: SelectionBoundarySnapshot,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<SelectionBoundarySnapshot> {
+    let dom = runtime.dom_host();
+    let node = dom.node(point.container)?;
+    if !node
+        .as_element()
+        .is_some_and(|element| element.is_html_void_element())
+    {
+        return Some(typing_point_after_break(runtime, host, point, is_editable).unwrap_or(point));
+    }
+
+    // A DOM selection can be inside a void element, but text inserted
+    // there would be invisible. Use the caret immediately before it.
+    let before = boundary_of_node(dom, point.container, false)?;
+    if point.container == host || !is_editable(runtime, before.container) {
+        return None;
+    }
+    // Prefer the end of the preceding inline run at an equivalent caret.
+    // Block separators such as HR have their own distinct boundary.
+    if !is_prohibited_paragraph_child(node)
+        && let Some((container, offset)) =
+            text_boundary(dom, before.container, before.offset, RangeBoundarySide::End)
+        && is_editable(runtime, container)
+    {
+        return Some(SelectionBoundarySnapshot { container, offset });
+    }
+    Some(before)
 }
 
 fn typing_point_after_break(

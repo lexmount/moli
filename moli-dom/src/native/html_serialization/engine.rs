@@ -291,31 +291,6 @@ fn serialize_cdata_section<S: HtmlSerializationSink, const EMBEDDED: bool>(
     }
 }
 
-pub(super) fn is_void_html_element(namespace: &str, local_name: &str) -> bool {
-    namespace == "http://www.w3.org/1999/xhtml"
-        && matches!(
-            local_name,
-            "area"
-                | "base"
-                | "basefont"
-                | "bgsound"
-                | "br"
-                | "col"
-                | "embed"
-                | "frame"
-                | "hr"
-                | "img"
-                | "input"
-                | "keygen"
-                | "link"
-                | "meta"
-                | "param"
-                | "source"
-                | "track"
-                | "wbr"
-        )
-}
-
 // There is one fixed writer. Depth is data, never another generic sink type.
 struct HtmlEscapingWriter<'a, S, const EMBEDDED: bool> {
     sink: &'a mut S,
@@ -809,7 +784,7 @@ impl<'dom, S: HtmlSerializationSink, const EMBEDDED: bool, const POLICY: bool>
         element: &'dom super::super::element::Element,
     ) {
         self.out.push('>');
-        if !is_void_html_element(element.namespace(), element.local_name()) {
+        if !element.is_html_void_element() {
             self.stack
                 .push(HtmlSerializationFrame::CloseElement(element.local_name()));
             self.stack.push(HtmlSerializationFrame::Children(id));
@@ -961,9 +936,7 @@ fn serialize_html_in_mode<
         return Ok(false);
     };
     if options.target == HtmlSerializationTarget::ChildrenOnly
-        && node
-            .as_element()
-            .is_some_and(|e| is_void_html_element(e.namespace(), e.local_name()))
+        && node.as_element().is_some_and(|e| e.is_html_void_element())
     {
         return Ok(true);
     }
