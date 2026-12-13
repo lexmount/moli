@@ -1,4 +1,4 @@
-use super::block_join::preserve_sibling_block_formatting;
+use super::block_join::{BlockStylePolicy, preserve_sibling_block_formatting};
 use super::deletion::{exclude_line_placeholder, is_editing_block_display};
 use super::inline_style::EditingInlineStyleOverrides;
 use super::{
@@ -186,14 +186,13 @@ pub(super) fn delete_before_insertion<'s>(
         kind == InsertionKind::Text,
         is_editable,
     )?;
-    if let Some((left, right, parent)) = blocks {
+    if let Some(blocks) = blocks {
         merge_sibling_blocks(
             scope,
             runtime_ptr,
             document,
-            left,
-            right,
-            parent,
+            blocks,
+            BlockStylePolicy::MoveToContent,
             is_editable,
         )?;
     }
@@ -371,9 +370,8 @@ pub(super) fn merge_sibling_blocks(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
-    left: DomHandle,
-    right: DomHandle,
-    parent: DomHandle,
+    (left, right, parent): (DomHandle, DomHandle, DomHandle),
+    policy: BlockStylePolicy,
     insertion_point_is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<()> {
     let adjacent = |runtime: &PageScriptHost| {
@@ -393,6 +391,7 @@ pub(super) fn merge_sibling_blocks(
         document,
         left,
         right,
+        policy,
         insertion_point_is_editable,
     )?;
     let runtime = unsafe { &*runtime_ptr };

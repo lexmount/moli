@@ -1266,6 +1266,106 @@ fn mouse_caret_tracks_the_hit_text_in_the_focused_editor() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_backspace_joins_list_items_at_the_reported_boundary() {
+    let mut vm = new_parsed_test_vm(
+        "https://list-backspace.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const log = [];
+        function prepare(html) {
+          log.length = 0;
+          editor.innerHTML = html;
+          getSelection().collapse(editor.querySelectorAll("li, dt, dd")[1].firstChild, 0);
+        }
+        editor.onbeforeinput = e => {
+          const [r] = e.getTargetRanges();
+          log.push([e.inputType, r.startContainer.data, r.startOffset,
+                    r.endContainer.data, r.endOffset].join('/'));
+        };
+        editor.oninput = e => log.push(e.inputType);
+        "#,
+    )
+    .unwrap();
+    let mut backspace = |setup: &str| {
+        vm.eval(setup).unwrap();
+        vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+            .unwrap();
+        vm.eval("[...log, editor.innerHTML].join('|')").unwrap()
+    };
+    assert_eq!(
+        backspace("prepare('<ol><li>a😀</li><li>bc</li></ol>')"),
+        "deleteContentBackward/a😀/3/bc/0|deleteContentBackward|<ol><li>a😀bc</li></ol>"
+    );
+    assert_eq!(
+        backspace("prepare('<dl><dt>a</dt></dl><dl><dd>bc</dd></dl>')"),
+        "deleteContentBackward/a/1/bc/0|deleteContentBackward|<dl><dt>abc</dt></dl>"
+    );
+    assert_eq!(
+        backspace("prepare('<ul><li>a</li></ul><dl><dt>bc</dt><dd>d</dd></dl>')"),
+        "deleteContentBackward/a/1/bc/0|deleteContentBackward|<ul><li>abc</li></ul><dl><dd>d</dd></dl>"
+    );
+    assert_eq!(
+        backspace(
+            "prepare('<ul><li>a</li><li>bc</li></ul>'); editor.addEventListener('beforeinput', e => e.preventDefault(), { once: true })"
+        ),
+        "deleteContentBackward/a/1/bc/0|<ul><li>a</li><li>bc</li></ul>"
+    );
+    assert_eq!(
+        backspace(
+            "editor.addEventListener('beforeinput', () => getSelection().collapse(editor.lastChild.lastChild.firstChild, 2), { once: true }); log.length = 0"
+        ),
+        "deleteContentBackward/a/1/bc/0|deleteContentBackward|<ul><li>a</li><li>b</li></ul>"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_deletion_keeps_block_attributes_when_joining_items() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://list-attributes.test/",
+            r#"<!doctype html><ul contenteditable><li style="font-size:10px">a</li><li style="font-weight:bold">b</li></ul>"#,
+        );
+        vm.eval(
+            r#"
+            const editor = document.querySelector("ul");
+            const [left, right] = editor.children;
+            const attrs = [left, right].map(item => item.getAttribute("style"));
+            const text = right.firstChild;
+            const size = getComputedStyle(right).fontSize;
+            editor.focus();
+            "#,
+        )
+        .unwrap();
+        vm.eval(if key == "Backspace" {
+            "getSelection().collapse(text, 0)"
+        } else {
+            "getSelection().collapse(left.firstChild, 1)"
+        })
+        .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval(
+                r#"
+                left.isConnected && !right.isConnected && left.textContent === "ab" &&
+                [left, right].every((item,i) => item.getAttribute("style") === attrs[i]) &&
+                getComputedStyle(text.parentNode).fontSize === size
+                "#,
+            )
+            .unwrap(),
+            "true",
+            "{key}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_word_deletion_keeps_ranges_and_input_types_in_sync() {
     let mut vm = new_parsed_test_vm(
         "https://word-deletion.test/",

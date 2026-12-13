@@ -1,4 +1,4 @@
-use super::block_join::{blocks_to_join, child_within, join_blocks};
+use super::block_join::{BlockStylePolicy, blocks_to_join, child_within, join_blocks};
 use super::indentation::{
     BackspaceEdit, allows_list_item, apply_backspace_edit, backspace_at_block_start,
 };
@@ -22,7 +22,8 @@ use crate::context_bootstrap::selection_value_for_window;
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
 use crate::dom::native::{DomHost, NodeType};
-use crate::native_bridge::element::ComputedStyleRead;
+use crate::native_bridge::document::DeletionSource;
+use crate::native_bridge::element::{ComputedStyleRead, TextEditInputType};
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::range_boundary::point_order_in_dom;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
@@ -41,10 +42,11 @@ pub(crate) fn delete_editable_selection(
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     host: DomHandle,
-    forward: bool,
-    by_word: bool,
+    input_type: TextEditInputType,
+    source: DeletionSource,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
+    let forward = input_type.deletion_direction()?;
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     let selection = runtime.document_editing_selection(document)?;
@@ -54,7 +56,7 @@ pub(crate) fn delete_editable_selection(
     }
     // Recompute after beforeinput. The listener may have moved the
     // caret or selected a different range.
-    let [start, end] = if by_word && start == end {
+    let [start, end] = if input_type.deletes_word() && start == end {
         word_deletion_range(runtime, host, start, forward, &is_editable).unwrap_or([start, end])
     } else {
         [start, end]
@@ -82,7 +84,8 @@ pub(crate) fn delete_editable_selection(
     let mut whitespace_changed = false;
     let mut start = start;
     let bounds = if order.is_eq() {
-        let Some(mut action) = adjacent_deletion(runtime, host, start, forward, &is_editable)
+        let Some(mut action) =
+            adjacent_deletion(runtime, host, start, forward, source, &is_editable)
         else {
             return Some(false);
         };
@@ -98,7 +101,8 @@ pub(crate) fn delete_editable_selection(
         whitespace_changed = changed;
         if changed {
             let runtime = unsafe { &*runtime_ptr };
-            let Some(normalized) = adjacent_deletion(runtime, host, start, forward, &is_editable)
+            let Some(normalized) =
+                adjacent_deletion(runtime, host, start, forward, source, &is_editable)
             else {
                 return Some(true);
             };
@@ -253,16 +257,12 @@ pub(crate) fn delete_editable_selection(
             || runtime.dom_host().first_child(right).is_none()
             || has_inline_before_child_block(runtime, host, right)
     });
-    if let Some((left, right, parent)) = siblings {
-        join_sibling_blocks(
-            scope,
-            runtime_ptr,
-            document,
-            left,
-            right,
-            parent,
-            &is_editable,
-        );
+    if let Some(blocks) = siblings {
+        let policy = match source {
+            DeletionSource::Keyboard => BlockStylePolicy::KeepOnBlock,
+            DeletionSource::ExecCommand => BlockStylePolicy::MoveToContent,
+        };
+        join_sibling_blocks(scope, runtime_ptr, document, blocks, policy, &is_editable);
     } else if let Some([left, right]) = other_blocks {
         let runtime = unsafe { &*runtime_ptr };
         if let Some(line_break) =
@@ -383,9 +383,14 @@ fn word_deletion_range(
     let mut text = Vec::new();
     let mut in_word = false;
     let is_space = |unit: u16| char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace);
-    while let Some(AdjacentDeletion::Contents([from, to])) =
-        adjacent_deletion(runtime, host, point, forward, is_editable)
-    {
+    while let Some(AdjacentDeletion::Contents([from, to])) = adjacent_deletion(
+        runtime,
+        host,
+        point,
+        forward,
+        DeletionSource::Keyboard,
+        is_editable,
+    ) {
         let node = from.container;
         if node != to.container
             || from.offset >= to.offset
@@ -499,7 +504,14 @@ pub(super) fn deletion_target_range(
     {
         return Some(bounds);
     }
-    match adjacent_deletion(runtime, host, caret, forward, is_editable)? {
+    match adjacent_deletion(
+        runtime,
+        host,
+        caret,
+        forward,
+        DeletionSource::Keyboard,
+        is_editable,
+    )? {
         AdjacentDeletion::Contents(bounds) => Some(bounds),
         AdjacentDeletion::SelectTable(_) | AdjacentDeletion::Backspace(_) => None,
     }
@@ -510,6 +522,7 @@ fn adjacent_deletion(
     host: DomHandle,
     caret: Boundary,
     forward: bool,
+    source: DeletionSource,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<AdjacentDeletion> {
     let dom = runtime.dom_host();
@@ -522,6 +535,20 @@ fn adjacent_deletion(
             && point.offset == 0
             && let Some(action) = backspace_at_block_start(runtime, host, block, is_editable)
         {
+            // At the start of a second list, a key press joins the two
+            // adjacent items before considering an outdent.
+            if source == DeletionSource::Keyboard
+                && let BackspaceEdit::LiftFirstItem(item) = action
+                && let Some(previous) = dom
+                    .parent_node(item)
+                    .and_then(|list| dom.previous_sibling(list))
+                && is_rendered_block(runtime, previous)
+                && let Some(edge) = block_edge_boundary(runtime, previous, false, is_editable)
+                && allows_list_item(dom, previous, edge.container)
+                && let Some(join) = block_boundary_deletion(runtime, host, [edge, caret])
+            {
+                return Some(join);
+            }
             return Some(AdjacentDeletion::Backspace(action));
         }
         let node = dom.node(point.container)?;
@@ -636,7 +663,10 @@ fn adjacent_deletion(
                     return style.visibility_visible.then(atom);
                 }
                 if is_editing_block_display(style.display) {
+                    // Only legacy delete preserves a line break between items.
+                    // Keyboard Backspace joins the same block edges as Delete.
                     if !forward
+                        && source == DeletionSource::ExecCommand
                         && allows_list_item(dom, point.container, child)
                         && let Some(item) = adjacent_child(dom, point, true)
                         && allows_list_item(dom, point.container, item)
@@ -1082,13 +1112,13 @@ fn join_sibling_blocks(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
-    left: DomHandle,
-    right: DomHandle,
-    parent: DomHandle,
+    blocks: (DomHandle, DomHandle, DomHandle),
+    policy: BlockStylePolicy,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) {
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
+    let (left, right, parent) = blocks;
     if dom.parent_node(left) != Some(parent)
         || dom.next_sibling(left) != Some(right)
         || !is_editable(runtime, left)
@@ -1106,15 +1136,7 @@ fn join_sibling_blocks(
     if let Some(line_break) = redundant_break {
         remove_joining_break(scope, runtime_ptr, block, line_break, is_editable);
     }
-    let _ = merge_sibling_blocks(
-        scope,
-        runtime_ptr,
-        document,
-        left,
-        right,
-        parent,
-        is_editable,
-    );
+    let _ = merge_sibling_blocks(scope, runtime_ptr, document, blocks, policy, is_editable);
 }
 
 fn remove_joining_break(
