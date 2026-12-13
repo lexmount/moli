@@ -3,14 +3,16 @@ use std::{num::NonZeroUsize, sync::Arc, thread, time::Duration};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 
-use crate::{identity::DnsLookupKey, lookup::DnsLookup, state::DnsResolverState};
+use crate::{DnsAnswerResult, DnsTarget, identity::DnsLookupKey, state::DnsResolverState};
+
+pub(crate) type Work = Box<dyn FnOnce(&DnsTarget) -> DnsAnswerResult + Send>;
 
 enum DnsWorkerCommand {
-    Resolve(DnsLookupKey),
+    Resolve(DnsLookupKey, Work),
     Shutdown,
 }
 
-/// Fixed worker residence for blocking system resolver calls.
+/// Fixed worker residence for system lookups and bounded DoH exchanges.
 ///
 /// The queue owns admission pressure; one lookup cannot create a new OS thread.
 /// Dropping a non-global test instance shuts down and joins every worker.
@@ -23,7 +25,6 @@ impl DnsWorkerPool {
     pub(crate) fn start(
         worker_count: NonZeroUsize,
         state: Arc<Mutex<DnsResolverState>>,
-        lookup: Arc<DnsLookup>,
         positive_cache_ttl: Duration,
     ) -> std::io::Result<Self> {
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
@@ -32,11 +33,10 @@ impl DnsWorkerPool {
         for worker_index in 0..worker_count.get() {
             let state = Arc::clone(&state);
             let command_rx = command_rx.clone();
-            let lookup = Arc::clone(&lookup);
             let thread_name = format!("lm-dns-{}", worker_index + 1);
             let worker_handle = match thread::Builder::new()
                 .name(thread_name)
-                .spawn(move || run_worker(command_rx, state, lookup, positive_cache_ttl))
+                .spawn(move || run_worker(command_rx, state, positive_cache_ttl))
             {
                 Ok(worker_handle) => worker_handle,
                 Err(error) => {
@@ -55,11 +55,12 @@ impl DnsWorkerPool {
     pub(crate) fn resolve(
         &self,
         key: DnsLookupKey,
+        work: Work,
     ) -> Result<(), crossbeam_channel::SendError<DnsLookupKey>> {
         self.command_tx
-            .send(DnsWorkerCommand::Resolve(key))
+            .send(DnsWorkerCommand::Resolve(key, work))
             .map_err(|error| match error.into_inner() {
-                DnsWorkerCommand::Resolve(key) => crossbeam_channel::SendError(key),
+                DnsWorkerCommand::Resolve(key, _) => crossbeam_channel::SendError(key),
                 DnsWorkerCommand::Shutdown => {
                     unreachable!("resolve never submits a shutdown command")
                 }
@@ -88,13 +89,12 @@ fn stop_workers(
 fn run_worker(
     command_rx: Receiver<DnsWorkerCommand>,
     state: Arc<Mutex<DnsResolverState>>,
-    lookup: Arc<DnsLookup>,
     positive_cache_ttl: Duration,
 ) {
     while let Ok(command) = command_rx.recv() {
         match command {
-            DnsWorkerCommand::Resolve(key) => {
-                let result = lookup(&key.target);
+            DnsWorkerCommand::Resolve(key, work) => {
+                let result = work(&key.target);
                 publish_lookup_result(&state, key, result, positive_cache_ttl);
             }
             DnsWorkerCommand::Shutdown => return,
@@ -105,13 +105,15 @@ fn run_worker(
 pub(crate) fn publish_lookup_result(
     state: &Mutex<DnsResolverState>,
     key: DnsLookupKey,
-    result: crate::DnsLookupResult,
+    result: DnsAnswerResult,
     positive_cache_ttl: Duration,
 ) {
-    let completions =
-        state
-            .lock()
-            .finish(key, &result, std::time::Instant::now() + positive_cache_ttl);
+    let ttl = result
+        .as_ref()
+        .map_or(Duration::ZERO, |answer| answer.ttl.min(positive_cache_ttl));
+    let completions = state
+        .lock()
+        .finish(key, &result, std::time::Instant::now() + ttl);
     for completion in completions {
         completion(result.clone());
     }

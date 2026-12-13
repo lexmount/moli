@@ -57,8 +57,9 @@ impl DnsTarget {
 /// The runtime partition is part of the key even when two runtimes resolve the
 /// same endpoint, so neither cached answers nor in-flight subscribers can
 /// cross their network ownership boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DnsLookupKey {
     pub(crate) partition: DnsCachePartition,
     pub(crate) target: DnsTarget,
+    pub(crate) doh: Option<Arc<crate::DohQuery>>,
 }

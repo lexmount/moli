@@ -5,6 +5,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow = "1"
+hickory-proto = "0.26.4"
 crossbeam-channel = "0.5.15"
 parking_lot = "0.12"
 

@@ -1,8 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{collections::HashMap, time::Instant};
 
-use crate::{DnsLookupResult, identity::DnsLookupKey, positive_cache::DnsPositiveCache};
+use crate::{DnsAnswerResult, identity::DnsLookupKey, positive_cache::DnsPositiveCache};
 
-pub(crate) type DnsCompletion = Box<dyn FnOnce(DnsLookupResult) + Send + 'static>;
+pub(crate) type DnsCompletion = Box<dyn FnOnce(DnsAnswerResult) + Send + 'static>;
 
 #[derive(Default)]
 pub(crate) struct DnsResolverState {
@@ -12,7 +12,7 @@ pub(crate) struct DnsResolverState {
 
 pub(crate) enum DnsLookupAdmission {
     CompleteCached {
-        addresses: Arc<[std::net::IpAddr]>,
+        answer: crate::DnsAnswer,
         completion: DnsCompletion,
     },
     Coalesced,
@@ -31,11 +31,8 @@ impl DnsResolverState {
         completion: DnsCompletion,
         now: Instant,
     ) -> DnsLookupAdmission {
-        if let Some(addresses) = self.cache.get(&key, now) {
-            return DnsLookupAdmission::CompleteCached {
-                addresses,
-                completion,
-            };
+        if let Some(answer) = self.cache.get(&key, now) {
+            return DnsLookupAdmission::CompleteCached { answer, completion };
         }
         if let Some(completions) = self.in_flight.get_mut(&key) {
             completions.push(completion);
@@ -52,12 +49,14 @@ impl DnsResolverState {
     pub(crate) fn finish(
         &mut self,
         key: DnsLookupKey,
-        result: &DnsLookupResult,
+        result: &DnsAnswerResult,
         expires_at: Instant,
     ) -> Vec<DnsCompletion> {
         let completions = self.in_flight.remove(&key).unwrap_or_default();
-        if let Ok(addresses) = result {
-            self.cache.insert(key, Arc::clone(addresses), expires_at);
+        if let Ok(answer) = result
+            && !answer.ttl.is_zero()
+        {
+            self.cache.insert(key, answer.clone(), expires_at);
         }
         completions
     }

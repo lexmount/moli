@@ -1,14 +1,12 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    net::IpAddr,
-    sync::Arc,
     time::Instant,
 };
 
-use crate::identity::DnsLookupKey;
+use crate::{DnsAnswer, identity::DnsLookupKey};
 
 struct DnsCachedAnswer {
-    addresses: Arc<[IpAddr]>,
+    answer: DnsAnswer,
     expires_at: Instant,
 }
 
@@ -29,31 +27,21 @@ impl DnsPositiveCache {
     ///
     /// The work is proportional to entries that have expired since the last
     /// admission rather than to every live answer across every partition.
-    pub(crate) fn get(&mut self, key: &DnsLookupKey, now: Instant) -> Option<Arc<[IpAddr]>> {
+    pub(crate) fn get(&mut self, key: &DnsLookupKey, now: Instant) -> Option<DnsAnswer> {
         self.retire_expired(now);
-        let answer = self.answers.get(key)?;
-        if answer.expires_at <= now {
+        let cached = self.answers.get(key)?;
+        if cached.expires_at <= now {
             // This exact-key guard keeps stale answers impossible even if an
             // indexing defect ever leaves an entry outside its expiry bucket.
             self.answers.remove(key);
             return None;
         }
-        Some(Arc::clone(&answer.addresses))
+        Some(cached.answer.clone())
     }
 
-    pub(crate) fn insert(
-        &mut self,
-        key: DnsLookupKey,
-        addresses: Arc<[IpAddr]>,
-        expires_at: Instant,
-    ) {
-        self.answers.insert(
-            key.clone(),
-            DnsCachedAnswer {
-                addresses,
-                expires_at,
-            },
-        );
+    pub(crate) fn insert(&mut self, key: DnsLookupKey, answer: DnsAnswer, expires_at: Instant) {
+        self.answers
+            .insert(key.clone(), DnsCachedAnswer { answer, expires_at });
         self.expirations.entry(expires_at).or_default().push(key);
     }
 
@@ -78,7 +66,7 @@ impl DnsPositiveCache {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{net::IpAddr, sync::Arc, time::Duration};
 
     use super::*;
     use crate::{DnsCachePartition, DnsTarget};
@@ -87,11 +75,12 @@ mod tests {
         DnsLookupKey {
             partition: DnsCachePartition::fresh(),
             target: DnsTarget::new(host, 443),
+            doh: None,
         }
     }
 
-    fn addresses(last_octet: u8) -> Arc<[IpAddr]> {
-        Arc::from([IpAddr::from([127, 0, 0, last_octet])])
+    fn addresses(last_octet: u8) -> DnsAnswer {
+        DnsAnswer::from_addresses(Arc::from([IpAddr::from([127, 0, 0, last_octet])]))
     }
 
     #[test]
@@ -108,7 +97,7 @@ mod tests {
         );
         cache.insert(
             live_key.clone(),
-            Arc::clone(&live_addresses),
+            live_addresses.clone(),
             now + Duration::from_secs(10),
         );
 
@@ -130,7 +119,7 @@ mod tests {
         cache.insert(key.clone(), addresses(1), now + Duration::from_secs(1));
         cache.insert(
             key.clone(),
-            Arc::clone(&refreshed_addresses),
+            refreshed_addresses.clone(),
             now + Duration::from_secs(10),
         );
 
