@@ -1592,7 +1592,7 @@ fn seed_initial_cookies_keeps_store_available_after_lock_holder_panic() {
 fn browser_context_clears_origin_site_data_through_partition_owner() {
     use super::browser_context::SiteDataClearOptions;
 
-    let mut context = BrowserContext::new("CTX-site-data".to_owned());
+    let context = BrowserContext::new("CTX-site-data".to_owned());
     let origin = Url::parse("https://app.example.com/page").unwrap();
     let storage_key = moli_storage_key::MoliStorageKey::first_party_from_url(&origin, None)
         .serialized_storage_key();
@@ -1621,8 +1621,10 @@ fn browser_context_clears_origin_site_data_through_partition_owner() {
     }
 
     context
-        .clear_site_data_for_origin(
+        .storage_partition_handles()
+        .clear_site_data(
             &origin,
+            None,
             SiteDataClearOptions {
                 cookies: true,
                 local_storage: true,
@@ -1630,6 +1632,7 @@ fn browser_context_clears_origin_site_data_through_partition_owner() {
                 storage_buckets: false,
                 http_cache: false,
             },
+            None,
         )
         .expect("site data clear should succeed");
 

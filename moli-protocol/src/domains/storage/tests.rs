@@ -4145,3 +4145,59 @@ fn usage_query_does_not_need_a_protocol_blocking_thread() {
         assert_eq!(messages[0]["result"]["usage"].as_f64(), Some(0.0));
     });
 }
+
+#[tokio::test]
+async fn storage_clears_release_connection_but_reply_only_after_catalog_completion() {
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    let origin = "https://clear.example";
+    let key = first_party_storage_key_for_origin(origin);
+    for (method, params) in [
+        (
+            "Storage.clearDataForOrigin",
+            json!({"origin":origin, "storageTypes":"storage_buckets"}),
+        ),
+        (
+            "Storage.clearDataForStorageKey",
+            json!({"storageKey":key,"storageTypes":"storage_buckets"}),
+        ),
+    ] {
+        let mut ctx = TestContext::new();
+        let context = BrowserContext::new_with_page_for_test("BID-clear", "TID-clear");
+        let store = context.storage_bucket_store_for_test().clone();
+        let mut catalog = store.lock();
+        let first = catalog.open_bucket(&key, "example").unwrap();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let held = std::thread::spawn(move || {
+            let signal = resume.recv_timeout(TIMEOUT);
+            drop(catalog);
+            signal.expect("connection blocked by storage clear");
+        });
+        ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(context));
+        let raw = json!({"id": 12931, "method":method, "params":params}).to_string();
+        let pending = ctx
+            .with_fixture(|conn| conn.try_start_pending_command_dispatch(&raw))
+            .unwrap();
+        let completed = tokio::time::timeout(TIMEOUT, async {
+            let mut clear = Box::pin(pending.wait());
+            assert!(futures_util::poll!(&mut clear).is_pending());
+            ctx.process_async(
+                json!({"id":12932, "method":"Storage.overrideQuotaForOrigin",
+                "params":{"origin":origin}}),
+            )
+            .await;
+            ctx.expect_result(12932, json!({}), None);
+            assert!(futures_util::poll!(&mut clear).is_pending());
+            release.send(()).unwrap();
+            clear.await
+        })
+        .await
+        .unwrap();
+        held.join().unwrap();
+        let (messages, _) = ctx.with_fixture(|conn| {
+            conn.complete_command_dispatch_with_context(completed, &mut Default::default())
+                .into_parts()
+        });
+        assert_eq!(messages, vec![json!({"id":12931,"result":{}})]);
+        assert_ne!(store.lock().open_bucket(&key, "example").unwrap(), first);
+    }
+}

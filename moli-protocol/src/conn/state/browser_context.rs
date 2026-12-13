@@ -11,9 +11,7 @@ use moli_core::runtime::{
     RendererBrowserContextRuntimeOwnerAccess, RendererSharedWorkerRuntimeDiagnostics,
     storage_partition::StoragePartitionState,
 };
-use moli_core::storage::{
-    SharedIndexedDbManager, SharedStorageBucketStore, StorageBucketIdentity, WeakIndexedDbManager,
-};
+use moli_core::storage::{SharedIndexedDbManager, SharedStorageBucketStore, WeakIndexedDbManager};
 use moli_shared_worker::SharedWorkerInstanceId;
 use serde_json::{Value, json};
 
@@ -198,14 +196,17 @@ impl BrowserContextStoragePartition {
         &self.handles.cookie_store
     }
 
+    #[cfg(test)]
     fn web_storage_store(&self) -> &SharedWebStorageStore {
         &self.handles.web_storage_store
     }
 
+    #[cfg(test)]
     fn indexed_db_manager(&self) -> &SharedIndexedDbManager {
         &self.handles.indexed_db_manager
     }
 
+    #[cfg(test)]
     fn storage_bucket_store(&self) -> &SharedStorageBucketStore {
         &self.handles.storage_bucket_store
     }
@@ -252,6 +253,63 @@ impl BrowserContextStoragePartitionIdentity {
 }
 
 impl BrowserContextStoragePartitionHandles {
+    pub(crate) fn clear_site_data(
+        &self,
+        origin: &url::Url,
+        exact_key: Option<&str>,
+        options: SiteDataClearOptions,
+        http_cache: Option<&moli_fetch::HttpCacheStore>,
+    ) -> Result<(), String> {
+        if options.cookies
+            && let Some(host) = origin.host_str().map(str::to_ascii_lowercase)
+        {
+            self.cookie_store
+                .lock()
+                .map_err(|error| error.to_string())?
+                .delete_cookies(None, None, None, Some(&host));
+        }
+        let serialized = origin.origin().ascii_serialization();
+        if options.local_storage {
+            let store = &self.web_storage_store;
+            match exact_key {
+                Some(key) => store.try_clear_origin(key),
+                None => store.try_clear_origin_areas(&serialized),
+            }
+            .map_err(|error| format!("FailedToClearLocalStorage: {error}"))?;
+        }
+        if options.indexed_db {
+            match exact_key {
+                Some(key) => {
+                    moli_core::storage::clear_indexed_db_origin(&self.indexed_db_manager, key)
+                }
+                None => moli_core::storage::clear_indexed_db_origins_with_prefix(
+                    &self.indexed_db_manager,
+                    &moli_storage_key::storage_key_prefix_for_origin(&serialized),
+                ),
+            }?;
+        }
+        if options.storage_buckets {
+            let store = &self.storage_bucket_store;
+            let cleanups = match exact_key {
+                Some(key) => store.clear_origin(key),
+                None => store.clear_origin_areas(&serialized),
+            }
+            .map_err(|error| format!("FailedToClearStorageBuckets: {error}"))?;
+            for cleanup in cleanups {
+                moli_core::storage::complete_storage_bucket_deletion(store, &cleanup)
+                    .map_err(|error| format!("FailedToCompleteStorageBucketDeletion: {error}"))?;
+            }
+        }
+        if options.http_cache
+            && let Some(cache) = http_cache
+        {
+            cache
+                .remove_entries_for_origin(origin)
+                .map_err(|error| format!("FailedToClearHttpCache: {error}"))?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn storage_usage_for_origin(
         &self,
         serialized_origin: &str,
@@ -792,18 +850,6 @@ impl BrowserContext {
 
     pub(crate) fn clear_storage_quota_override(&mut self, origin: &str) {
         self.storage_quota_overrides.remove(origin);
-    }
-
-    fn complete_storage_bucket_deletions(
-        &self,
-        cleanups: Vec<StorageBucketIdentity>,
-    ) -> Result<(), String> {
-        let bucket_store = self.storage_partition.storage_bucket_store();
-        for cleanup in cleanups {
-            moli_core::storage::complete_storage_bucket_deletion(bucket_store, &cleanup)
-                .map_err(|error| format!("FailedToCompleteStorageBucketDeletion: {error}"))?;
-        }
-        Ok(())
     }
 
     fn configure_auxiliary_navigation(&self) {
@@ -1355,123 +1401,12 @@ impl BrowserContext {
             .clear_document_navigation_state();
     }
 
-    pub(crate) fn clear_indexed_db_origin(&self, origin: &str) -> Result<(), String> {
-        moli_core::storage::clear_indexed_db_origin(
-            self.storage_partition.indexed_db_manager(),
-            origin,
-        )
-    }
-
-    pub(crate) fn clear_site_data_for_origin(
-        &mut self,
-        origin: &url::Url,
-        options: SiteDataClearOptions,
-    ) -> Result<(), String> {
-        if options.cookies
-            && let Some(host) = origin.host_str().map(str::to_ascii_lowercase)
-        {
-            let mut cookie_store = self
-                .storage_partition
-                .cookie_store()
-                .lock()
-                .map_err(|error| error.to_string())?;
-            cookie_store.delete_cookies(None, None, None, Some(host.as_str()));
-        }
-
-        let serialized_origin = origin.origin().ascii_serialization();
-        if options.local_storage {
-            let store = self.storage_partition.web_storage_store();
-            store
-                .try_clear_origin_areas(&serialized_origin)
-                .map_err(|error| format!("FailedToClearLocalStorage: {error}"))?;
-        }
-
-        if options.indexed_db {
-            moli_core::storage::clear_indexed_db_origins_with_prefix(
-                self.storage_partition.indexed_db_manager(),
-                &moli_storage_key::storage_key_prefix_for_origin(&serialized_origin),
-            )?;
-        }
-
-        if options.storage_buckets {
-            let store = self.storage_partition.storage_bucket_store();
-            let cleanups = store
-                .clear_origin_areas(&serialized_origin)
-                .map_err(|error| format!("FailedToClearStorageBuckets: {error}"))?;
-            self.complete_storage_bucket_deletions(cleanups)?;
-        }
-
-        if options.http_cache {
-            self.clear_http_cache_for_origin(origin)?;
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn clear_site_data_for_storage_key(
-        &mut self,
-        storage_key: &moli_storage_key::MoliStorageKey,
-        options: SiteDataClearOptions,
-    ) -> Result<(), String> {
-        let origin = url::Url::parse(storage_key.origin())
-            .map_err(|error| format!("UnableToDeserializeStorageKeyOrigin: {error}"))?;
-        if origin.origin().ascii_serialization() != storage_key.origin() {
-            return Err("UnableToDeserializeStorageKeyOrigin".to_owned());
-        }
-
-        if options.cookies
-            && let Some(host) = origin.host_str().map(str::to_ascii_lowercase)
-        {
-            let mut cookie_store = self
-                .storage_partition
-                .cookie_store()
-                .lock()
-                .map_err(|error| error.to_string())?;
-            cookie_store.delete_cookies(None, None, None, Some(host.as_str()));
-        }
-
-        let serialized_storage_key = storage_key.serialized_storage_key();
-        if options.local_storage {
-            let store = self.storage_partition.web_storage_store();
-            store
-                .try_clear_origin(&serialized_storage_key)
-                .map_err(|error| format!("FailedToClearLocalStorage: {error}"))?;
-        }
-
-        if options.indexed_db {
-            self.clear_indexed_db_origin(&serialized_storage_key)?;
-        }
-
-        if options.storage_buckets {
-            let store = self.storage_partition.storage_bucket_store();
-            let cleanups = store
-                .clear_origin(&serialized_storage_key)
-                .map_err(|error| format!("FailedToClearStorageBuckets: {error}"))?;
-            self.complete_storage_bucket_deletions(cleanups)?;
-        }
-
-        if options.http_cache {
-            self.clear_http_cache_for_origin(&origin)?;
-        }
-
-        Ok(())
-    }
-
     pub(crate) fn clear_http_cache(&self) -> Result<(), String> {
         let Some(cache) = &self.http_cache else {
             return Ok(());
         };
         cache
             .clear()
-            .map_err(|error| format!("FailedToClearHttpCache: {error}"))
-    }
-
-    pub(crate) fn clear_http_cache_for_origin(&self, origin: &url::Url) -> Result<usize, String> {
-        let Some(cache) = &self.http_cache else {
-            return Ok(0);
-        };
-        cache
-            .remove_entries_for_origin(origin)
             .map_err(|error| format!("FailedToClearHttpCache: {error}"))
     }
 

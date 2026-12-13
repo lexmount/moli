@@ -43,15 +43,15 @@ enum ClearDataStorageType {
 
 enum StorageWork<P, U> {
     Page(PendingStorageCommandKind, P),
-    Usage(U),
+    Partition(U),
 }
 
-type UsageQuery = std::pin::Pin<Box<dyn Future<Output = CommandOutputPlan> + Send>>;
+type PartitionTask = std::pin::Pin<Box<dyn Future<Output = CommandOutputPlan> + Send>>;
 
 pub(crate) struct PendingStorageCommandDispatch {
     command_id: Option<u64>,
     session_id: Option<String>,
-    work: StorageWork<PendingPageCommand, UsageQuery>,
+    work: StorageWork<PendingPageCommand, PartitionTask>,
 }
 
 pub(crate) struct CompletedStorageCommandDispatch {
@@ -92,7 +92,7 @@ impl PendingStorageCommandDispatch {
             session_id: self.session_id,
             work: match self.work {
                 StorageWork::Page(kind, pending) => StorageWork::Page(kind, pending.wait().await),
-                StorageWork::Usage(read) => StorageWork::Usage(read.await),
+                StorageWork::Partition(read) => StorageWork::Partition(read.await),
             },
         }
     }
@@ -113,12 +113,11 @@ pub(crate) fn try_start_storage_command_dispatch(
     cmd: &Cmd<'_>,
 ) -> StorageCommandTaskStep {
     match cmd.parse_action::<StorageAction>() {
-        Some(StorageAction::ClearDataForOrigin) => {
-            StorageCommandTaskStep::Complete(clear_data_for_origin_command_output_plan(conn, cmd))
+        Some(
+            action @ (StorageAction::ClearDataForOrigin | StorageAction::ClearDataForStorageKey),
+        ) => {
+            start_storage_clear(conn, cmd, action).unwrap_or_else(StorageCommandTaskStep::Complete)
         }
-        Some(StorageAction::ClearDataForStorageKey) => StorageCommandTaskStep::Complete(
-            clear_data_for_storage_key_command_output_plan(conn, cmd),
-        ),
         Some(StorageAction::GetUsageAndQuota) => {
             start_get_usage_and_quota(conn, cmd).unwrap_or_else(StorageCommandTaskStep::Complete)
         }
@@ -309,88 +308,75 @@ pub(crate) fn build_cdp_storage_delete_cookies_command(
     })
 }
 
-fn clear_data_for_origin_command_output_plan(
+fn start_storage_clear(
     conn: &mut CdpConnection,
     cmd: &Cmd<'_>,
-) -> CommandOutputPlan {
-    let params: ClearDataForOriginParams = match cmd.get_params() {
-        Ok(Some(params)) => params,
-        _ => {
-            return CommandOutputPlan::error(-32602, "InvalidParams");
+    action: StorageAction,
+) -> Result<StorageCommandTaskStep, CommandOutputPlan> {
+    let invalid = || CommandOutputPlan::error(-32602, "InvalidParams");
+    let (origin, exact_key, context, types) = if matches!(action, StorageAction::ClearDataForOrigin)
+    {
+        let params: ClearDataForOriginParams =
+            cmd.get_params().ok().flatten().ok_or_else(invalid)?;
+        (
+            Url::parse(&params.origin).map_err(|_| invalid())?,
+            None,
+            params.browser_context_id,
+            params.storage_types,
+        )
+    } else {
+        let params: ClearDataForStorageKeyParams =
+            cmd.get_params().ok().flatten().ok_or_else(invalid)?;
+        let key = moli_storage_key::deserialize_serialized_storage_key(&params.storage_key)
+            .ok_or_else(|| CommandOutputPlan::error(-32602, "UnableToDeserializeStorageKey"))?;
+        let serialized = key.serialized_storage_key();
+        if moli_storage_key::serialized_storage_key_has_opaque_origin(&serialized) {
+            return Err(CommandOutputPlan::error(-32602, "UnsupportedStorageKey"));
         }
-    };
-
-    let origin = match Url::parse(params.origin.as_str()) {
-        Ok(origin) => origin,
-        Err(_) => {
-            return CommandOutputPlan::error(-32602, "InvalidParams");
+        let origin = Url::parse(key.origin()).map_err(|error| {
+            CommandOutputPlan::error(
+                -32000,
+                format!("UnableToDeserializeStorageKeyOrigin: {error}"),
+            )
+        })?;
+        if origin.origin().ascii_serialization() != key.origin() {
+            return Err(CommandOutputPlan::error(
+                -32000,
+                "UnableToDeserializeStorageKeyOrigin",
+            ));
         }
+        (origin, Some(serialized), None, params.storage_types)
     };
-
-    let site_data_options = site_data_clear_options_for_storage_types(&params.storage_types);
-    if site_data_options != SiteDataClearOptions::default() {
-        match browser_context_for_storage_clear(
-            conn,
-            params.browser_context_id.as_deref(),
-            cmd.session_id,
-        ) {
-            Ok(browser_context) => {
-                if let Err(message) =
-                    browser_context.clear_site_data_for_origin(&origin, site_data_options)
+    let options = site_data_clear_options_for_storage_types(&types);
+    if options == SiteDataClearOptions::default() {
+        return Ok(StorageCommandTaskStep::Complete(
+            CommandOutputPlan::success(),
+        ));
+    }
+    let browser = browser_context_for_storage_clear(conn, context.as_deref(), cmd.session_id)
+        .map_err(|(code, message)| CommandOutputPlan::error(code, message))?;
+    // Pin the command's partition before yielding. The native clear also has
+    // synchronous cookie, Web Storage and HTTP cache work. Once started it
+    // must finish even if the protocol client stops awaiting the reply.
+    let handles = browser.storage_partition_handles();
+    let cache = browser.http_cache.clone();
+    Ok(StorageCommandTaskStep::Pending(
+        PendingStorageCommandDispatch {
+            command_id: cmd.id,
+            session_id: cmd.session_id.map(str::to_owned),
+            work: StorageWork::Partition(Box::pin(async move {
+                match tokio::task::spawn_blocking(move || {
+                    handles.clear_site_data(&origin, exact_key.as_deref(), options, cache.as_ref())
+                })
+                .await
                 {
-                    return CommandOutputPlan::error(-32000, message);
+                    Ok(Ok(())) => CommandOutputPlan::success(),
+                    Ok(Err(message)) => CommandOutputPlan::error(-32000, message),
+                    Err(error) => CommandOutputPlan::error(-32000, error.to_string()),
                 }
-            }
-            Err((code, message)) => {
-                return CommandOutputPlan::error(code, message);
-            }
-        }
-    }
-
-    CommandOutputPlan::success()
-}
-
-fn clear_data_for_storage_key_command_output_plan(
-    conn: &mut CdpConnection,
-    cmd: &Cmd<'_>,
-) -> CommandOutputPlan {
-    let params: ClearDataForStorageKeyParams = match cmd.get_params() {
-        Ok(Some(params)) => params,
-        _ => {
-            return CommandOutputPlan::error(-32602, "InvalidParams");
-        }
-    };
-
-    let storage_key =
-        match moli_storage_key::deserialize_serialized_storage_key(&params.storage_key) {
-            Some(storage_key) => storage_key,
-            None => {
-                return CommandOutputPlan::error(-32602, "UnableToDeserializeStorageKey");
-            }
-        };
-    if moli_storage_key::serialized_storage_key_has_opaque_origin(
-        &storage_key.serialized_storage_key(),
-    ) {
-        return CommandOutputPlan::error(-32602, "UnsupportedStorageKey");
-    }
-
-    let site_data_options = site_data_clear_options_for_storage_types(&params.storage_types);
-    if site_data_options != SiteDataClearOptions::default() {
-        match browser_context_for_storage_clear(conn, None, cmd.session_id) {
-            Ok(browser_context) => {
-                if let Err(message) =
-                    browser_context.clear_site_data_for_storage_key(&storage_key, site_data_options)
-                {
-                    return CommandOutputPlan::error(-32000, message);
-                }
-            }
-            Err((code, message)) => {
-                return CommandOutputPlan::error(code, message);
-            }
-        }
-    }
-
-    CommandOutputPlan::success()
+            })),
+        },
+    ))
 }
 
 fn start_get_usage_and_quota(
@@ -413,7 +399,7 @@ fn start_get_usage_and_quota(
         PendingStorageCommandDispatch {
             command_id: cmd.id,
             session_id: cmd.session_id.map(str::to_owned),
-            work: StorageWork::Usage(Box::pin(async move {
+            work: StorageWork::Partition(Box::pin(async move {
                 let usage = match handles.storage_usage_for_origin(&origin).await {
                     Ok(usage) => usage,
                     Err(message) => return CommandOutputPlan::error(-32000, message),
@@ -839,7 +825,7 @@ pub(crate) fn complete_pending_storage_command(
     completed: CompletedStorageCommandDispatch,
 ) -> CommandOutputPlan {
     let (kind, page) = match completed.work {
-        StorageWork::Usage(plan) => return plan,
+        StorageWork::Partition(plan) => return plan,
         StorageWork::Page(kind, page) => (kind, page),
     };
     match kind {
