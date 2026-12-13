@@ -4,12 +4,6 @@ use anyhow::{Context, Result};
 use moli_protocol_server::protocol_server::desktop::DesktopDevTools;
 use std::{collections::HashMap, net::SocketAddr};
 
-pub fn parse_port(value: &str) -> Result<u16> {
-    value
-        .parse()
-        .context("--remote-debugging-port must be an integer from 0 to 65535")
-}
-
 /// Keep discovery scoped to the explicit profile and the lifetime of this
 /// listener. A second browser using the directory may replace its file.
 pub struct ActivePort {
