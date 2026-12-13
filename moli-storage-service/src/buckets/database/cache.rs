@@ -103,6 +103,7 @@ pub(in crate::buckets) struct CacheDatabase {
     sync: CommitSync,
     abandoned_instance: i64,
     abandoned_body: i64,
+    staged_at_open: i64,
 }
 
 impl CacheDatabase {
@@ -145,6 +146,7 @@ impl CacheDatabase {
             sync: CommitSync::Normal,
             abandoned_instance,
             abandoned_body,
+            staged_at_open: abandoned_body,
         })
     }
 
@@ -195,9 +197,10 @@ impl CacheDatabase {
             let id: i64 = self
                 .connection
                 .prepare_cached(
-                    "SELECT coalesce(max(id),0) FROM cache_bodies WHERE state!=1 AND id<=?1",
+                    "SELECT coalesce(max(id),0) FROM cache_bodies WHERE state!=1 AND id<=?1
+                     AND (state=2 OR id<=?2)",
                 )?
-                .query_row([self.abandoned_body], |row| row.get(0))?;
+                .query_row([self.abandoned_body, self.staged_at_open], |row| row.get(0))?;
             self.abandoned_body = id - 1;
             if id > 0 {
                 return Ok(Some(CacheLeaseKey::Body(CacheBodyId(id))));
@@ -286,33 +289,82 @@ impl CacheDatabase {
     ) -> Result<(Vec<CacheBodyId>, bool)> {
         let tx = self.write(CommitSync::Normal)?.transaction()?;
         let key = i64::try_from(id.get())?;
+        let page = Self::reap_detached_page(&tx, key, 8)?;
+        tx.commit()?;
+        Ok(page)
+    }
+
+    /// The catalog has already revoked this identity. Even leased cache
+    /// instances are stale, but outstanding body leases remain readable.
+    pub(crate) fn reap_bucket_page(
+        &mut self,
+        bucket: StorageBucketId,
+        has_reader: impl Fn(CacheBodyId) -> bool,
+    ) -> Result<bool> {
+        let tx = self.write(CommitSync::Normal)?.transaction()?;
+        let key = tx
+            .query_row(
+                "UPDATE cache_instances SET name=NULL
+             WHERE id=(SELECT id FROM cache_instances WHERE bucket_id=?1 LIMIT 1)
+             RETURNING id",
+                [bucket.get().to_be_bytes()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let Some(key) = key else { return Ok(false) };
+        let (mut retired, _) = Self::reap_detached_page(&tx, key, 512)?;
+        // Coalesce small bodies with their page. Keep large bodies, reader
+        // leases and failed reclamation on the incremental reaper's path.
+        let mut budget = 1024 * 1024_i64;
+        {
+            let mut delete = tx.prepare_cached(
+                "DELETE FROM cache_bodies WHERE id=?1 AND state=2 AND byte_length<=?2
+                 RETURNING byte_length",
+            )?;
+            retired.retain(|&body| {
+                if has_reader(body) {
+                    return true;
+                }
+                match delete.query_row([body.0, budget], |row| row.get::<_, i64>(0)) {
+                    Ok(bytes) => {
+                        budget -= bytes;
+                        false
+                    }
+                    Err(_) => true,
+                }
+            });
+        }
+        tx.commit()?;
+        // The partial index is the backlog. Do not retain an in-memory list
+        // proportional to the number of large bodies in a deleted bucket.
+        // Never widen the eligibility of state=0 bodies created this session.
+        if let Some(last) = retired.iter().map(|body| body.0).max() {
+            self.abandoned_body = self.abandoned_body.max(last);
+        }
+        Ok(true)
+    }
+
+    fn reap_detached_page(
+        tx: &Connection,
+        key: i64,
+        size: usize,
+    ) -> Result<(Vec<CacheBodyId>, bool)> {
         let retired = collect_body_ids(
-            &tx,
+            tx,
             "DELETE FROM cache_entries WHERE id IN (
                 SELECT e.id FROM cache_entries e JOIN cache_instances i ON i.id=e.cache_id
-                WHERE i.id=?1 AND i.name IS NULL LIMIT 8
+                WHERE i.id=?1 AND i.name IS NULL LIMIT ?2
              ) RETURNING body_id",
-            [key],
+            params![key, i64::try_from(size)?],
         )?;
-        let more = retired.len() == 8;
+        let more = retired.len() == size;
         if !more {
             tx.execute(
                 "DELETE FROM cache_instances WHERE id=?1 AND name IS NULL",
                 [key],
             )?;
         }
-        tx.commit()?;
         Ok((retired, more))
-    }
-
-    pub(crate) fn cache_delete_bucket(
-        &mut self,
-        bucket: StorageBucketId,
-    ) -> Result<Vec<CacheBodyId>> {
-        let tx = self.write(CommitSync::Normal)?.transaction()?;
-        let bodies = delete_bucket_caches(&tx, bucket)?;
-        tx.commit()?;
-        Ok(bodies)
     }
 
     pub(crate) fn cache_usage(&self, bucket: StorageBucketId) -> Result<u64> {
@@ -605,21 +657,6 @@ fn decode_metadata<T: serde::de::DeserializeOwned>(
         .context("invalid CacheStorage metadata")
 }
 
-pub(super) fn delete_bucket_caches(
-    connection: &Connection,
-    bucket: StorageBucketId,
-) -> Result<Vec<CacheBodyId>> {
-    let key = bucket.get().to_be_bytes();
-    let bodies = collect_body_ids(
-        connection,
-        "SELECT body_id FROM cache_entries JOIN cache_instances AS cache
-         ON cache.id = cache_id WHERE cache.bucket_id = ?1",
-        [key],
-    )?;
-    connection.execute("DELETE FROM cache_instances WHERE bucket_id = ?1", [key])?;
-    Ok(bodies)
-}
-
 fn collect_body_ids(
     connection: &Connection,
     sql: &str,
@@ -708,7 +745,7 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
             check(&db.connection, normal)?;
             assert!(!db.reap_body_step(retired)?);
             check(&db.connection, normal)?;
-            db.cache_delete_bucket(bucket)?;
+            while db.reap_bucket_page(bucket, |_| false)? {}
             check(&db.connection, normal)
         })?;
         store.close()?;
@@ -728,6 +765,44 @@ fn opening_an_existing_cache_keeps_the_autoincrement_sequence_unchanged() -> Res
         assert_eq!(db.cache_open(bucket, "first")?, first);
     }
     assert_eq!(db.cache_open(bucket, "second")?.get(), first.get() + 1);
+    Ok(())
+}
+
+#[test]
+fn bucket_reaping_yields_and_does_not_collect_in_progress_writes() -> Result<()> {
+    let mut db = CacheDatabase::open(
+        moli_sqlite::open_private_memory(BucketDatabase::CONNECTION_OPTIONS)?,
+        DatabaseLifetime::Temporary,
+    )?;
+    let bucket = StorageBucketId::new(1).unwrap();
+    let other = StorageBucketId::new(2).unwrap();
+    let staged = db.begin_cache_body(other)?;
+    let instance = db.cache_open(bucket, "old")?;
+    db.execute_cache_fault_sql(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<1025)
+         INSERT INTO cache_bodies(id,bucket_id) SELECT i,zeroblob(8) FROM n;
+         INSERT INTO cache_entries(cache_id,request_url,url_without_fragment,url_without_search,
+                                   request,response_head,body_id,usage_bytes,position)
+         SELECT {},'u'||id,'u'||id,'u'||id,x'',x'',id,0,id FROM cache_bodies WHERE id>1;",
+        instance.get(),
+    ))?;
+    let held = CacheBodyId(7);
+    assert!(db.reap_bucket_page(bucket, |id| id == held)?);
+    let remaining: i64 =
+        db.connection
+            .query_row("SELECT count(*) FROM cache_entries", [], |row| row.get(0))?;
+    assert!(remaining > 0 && remaining < 1024);
+    assert!(db.cache_names(bucket)?.is_empty());
+    let live = db.cache_open(other, "unrelated")?;
+    while db.reap_bucket_page(bucket, |id| id == held)? {}
+    assert!(db.cache_exists(other, live)?);
+    assert_eq!(
+        db.next_abandoned()?,
+        Some(crate::buckets::cache::CacheLeaseKey::Body(held))
+    );
+    assert_eq!(db.next_abandoned()?, None);
+    assert_eq!(db.cache_body_length(staged)?, 0);
+    assert_eq!(db.cache_body_length(held)?, 0);
     Ok(())
 }
 
