@@ -60,7 +60,7 @@ mod structure;
 
 pub(crate) use attributes::install_attr_prototype;
 pub(crate) use attributes::install_named_node_map_template_bindings;
-pub(crate) use delete::delete_in_editing_host;
+pub(crate) use delete::{DeletionSource, delete_in_editing_host};
 #[cfg(feature = "devtools")]
 pub(crate) use inline_style::perform_inline_style_shortcut;
 #[cfg(feature = "devtools")]

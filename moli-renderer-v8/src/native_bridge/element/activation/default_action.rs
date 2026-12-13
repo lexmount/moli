@@ -395,6 +395,7 @@ pub(crate) fn replace_contenteditable_selection(
             document,
             handle,
             input_type,
+            crate::native_bridge::document::DeletionSource::Keyboard,
         );
     }
     replace_contenteditable_selection_after_beforeinput(

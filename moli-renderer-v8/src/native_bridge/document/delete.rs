@@ -16,6 +16,12 @@ use crate::util::{
     utf16_next_scalar_boundary, utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeletionSource {
+    ExecCommand,
+    Keyboard,
+}
+
 pub(super) fn exec_command_delete(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -43,6 +49,7 @@ pub(super) fn exec_command_delete(
             document,
             host,
             TextEditInputType::deletion(forward, false),
+            DeletionSource::ExecCommand,
         ),
     }
 }
@@ -53,10 +60,8 @@ pub(crate) fn delete_in_editing_host(
     document: DomHandle,
     host: DomHandle,
     input_type: TextEditInputType,
+    source: DeletionSource,
 ) -> bool {
-    let Some(forward) = input_type.deletion_direction() else {
-        return false;
-    };
     let Some(changed) =
         super::editing_history::record_in_host(scope, runtime_ptr, document, host, |scope| {
             delete_editable_selection(
@@ -64,8 +69,8 @@ pub(crate) fn delete_in_editing_host(
                 runtime_ptr,
                 document,
                 host,
-                forward,
-                input_type.deletes_word(),
+                input_type,
+                source,
                 |runtime, node| {
                     runtime.document_is_fully_active(document)
                         && editing_host_at_boundary(runtime, document, node) == Some(host)
