@@ -225,7 +225,7 @@ pub(super) fn is_editing_link(node: &Node) -> bool {
     })
 }
 
-pub(super) fn fully_selected_start_link(
+pub(super) fn exited_start_link(
     dom: &DomHost,
     host: DomHandle,
     start: Boundary,
@@ -234,18 +234,10 @@ pub(super) fn fully_selected_start_link(
     let anchor = std::iter::successors(Some(start.container), |&node| dom.parent_node(node))
         .take_while(|&node| node != host)
         .find(|&node| dom.node(node).is_some_and(is_editing_link))?;
-    // Replacing text within a link continues it. A selection that consumes
-    // the link and extends beyond it only retains the other inline formatting.
-    (!dom.dom().contains(anchor, end.container)
-        && lift_editing_boundary(dom, anchor, start, false)
-            == (Boundary {
-                container: anchor,
-                offset: 0,
-            }))
-    .then_some(anchor)
+    (!dom.dom().contains(anchor, end.container)).then_some(anchor)
 }
 
-pub(super) fn unlink_replaced_link<'s>(
+pub(super) fn caret_after_link_replacement<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
@@ -269,11 +261,19 @@ pub(super) fn unlink_replaced_link<'s>(
     if !is_editable(runtime, anchor) || !is_editable(runtime, dom.parent_node(anchor)?) {
         return None;
     }
-    let unwrap = element.attributes().len() == 1;
     let point = Boundary {
         container: point.container,
         offset: point.offset,
     };
+    // A replacement extending past the link must not continue it. Keep a
+    // surviving prefix linked and insert immediately after the anchor.
+    let start = lift_editing_boundary(dom, anchor, point, false);
+    if start.container != anchor || start.offset != 0 {
+        let after = super::boundary_of_node(dom, anchor, true)?;
+        return new_editing_range(scope, document, after, after);
+    }
+    // A fully selected link loses its href but keeps other formatting.
+    let unwrap = element.attributes().len() == 1;
     let mut bookmarks = [SelectionBookmark::new(dom, point, false); 2];
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         unlink_element(scope, runtime_ptr, anchor, unwrap, &mut bookmarks)?;

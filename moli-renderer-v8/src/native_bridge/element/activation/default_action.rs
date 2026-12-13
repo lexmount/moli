@@ -421,8 +421,19 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return false;
     };
-    let styled = !replacement_text.is_empty()
-        && editing_styles_at_caret(runtime, document, handle).is_some();
+    let in_rich_host = |runtime: &PageScriptHost, node| {
+        crate::native_bridge::document::node_has_rich_editing_host(runtime, document, handle, node)
+    };
+    // A cross-node replacement needs the editor's insertion point. The
+    // collapsed DOM range can end up outside the surviving paragraph.
+    let rich_edit = !replacement_text.is_empty()
+        && (editing_styles_at_caret(runtime, document, handle).is_some()
+            || runtime
+                .document_editing_selection(document)
+                .is_some_and(|selection| {
+                    let (start, end) = (selection.start.container, selection.end.container);
+                    start != end && in_rich_host(runtime, start) && in_rich_host(runtime, end)
+                }));
     let Some(target) = node_wrapper_from_handle(scope, handle) else {
         return false;
     };
@@ -442,18 +453,14 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
                     matches!(input_type, TextEditInputType::DeleteContentBackward),
                 )
                 .is_some()
-            } else if styled {
+            } else if rich_edit {
                 replace_editable_selection_text(
                     scope,
                     runtime_ptr,
                     document,
                     Some(handle),
                     replacement_text,
-                    |runtime, point| {
-                        crate::native_bridge::document::node_has_rich_editing_host(
-                            runtime, document, handle, point,
-                        )
-                    },
+                    in_rich_host,
                 )
                 .unwrap_or(false)
             } else if let Some(selection) = window_selection(scope) {
