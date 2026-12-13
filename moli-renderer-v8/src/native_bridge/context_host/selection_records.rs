@@ -5,7 +5,7 @@ use crate::dom::native::{DomHost, NodeType};
 use crate::range_boundary::{RangeBoundaryPoint, point_order_in_dom};
 
 mod text_control;
-use text_control::SelectedTextControl;
+use text_control::{ControlHistory, SelectedTextControl};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct SelectionRecordHandle(u64);
@@ -113,6 +113,7 @@ pub(super) struct SelectionRecordRegistry {
     // A text control's selection survives focus moving to another document.
     // Explicit DOM Selection changes supersede it in its own document.
     text_controls: HashMap<DomHandle, SelectedTextControl>,
+    control_history: HashMap<DomHandle, ControlHistory>,
 }
 
 struct SelectionRecord {
@@ -311,6 +312,9 @@ impl SelectionRecordRegistry {
             .and_then(|previous_index| u32::try_from(previous_index + 1).ok())
             .unwrap_or(index);
         if !state_preserving_move {
+            self.control_history.retain(|&control, _| {
+                !shadow_including_descendant_or_self(dom, control, removed_child)
+            });
             self.text_controls.retain(|_, selected| {
                 !shadow_including_descendant_or_self(dom, selected.control, removed_child)
             });
@@ -352,6 +356,7 @@ impl SelectionRecordRegistry {
             next_id: 1,
             records: HashMap::new(),
             text_controls: HashMap::new(),
+            control_history: HashMap::new(),
         }
     }
 
