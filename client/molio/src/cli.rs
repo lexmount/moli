@@ -21,6 +21,10 @@ pub struct Cli {
     #[arg(long, value_name = "PORT")]
     pub remote_debugging_port: Option<u16>,
 
+    /// Initial Developer Tools placement. Change it in the DevTools menu.
+    #[arg(long, value_enum, default_value = "right")]
+    pub devtools_dock: crate::devtools::DockSide,
+
     /// URL or search terms to open in the first tab.
     pub url: Option<String>,
 }
@@ -50,6 +54,26 @@ mod tests {
         assert_eq!(cli.url.as_deref(), Some("example.org"));
         assert_eq!(cli.max_fps, Some(0));
         assert_eq!(cli.remote_debugging_port, Some(0));
+    }
+
+    #[test]
+    fn devtools_placement_is_independent_of_remote_debugging() {
+        use crate::devtools::DockSide;
+        let default = Cli::try_parse_from(["molio"]).unwrap();
+        assert_eq!(default.devtools_dock, DockSide::Right);
+        for side in [
+            DockSide::Left,
+            DockSide::Bottom,
+            DockSide::Right,
+            DockSide::Undocked,
+        ] {
+            let name = serde_json::to_value(side).unwrap();
+            let cli =
+                Cli::try_parse_from(["molio", "--devtools-dock", name.as_str().unwrap()]).unwrap();
+            assert_eq!(cli.devtools_dock, side);
+            assert_eq!(cli.remote_debugging_port, None);
+        }
+        assert!(Cli::try_parse_from(["molio", "--devtools-dock=top"]).is_err());
     }
 
     #[test]

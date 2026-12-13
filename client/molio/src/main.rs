@@ -68,7 +68,9 @@ fn main() -> anyhow::Result<()> {
                 ..Default::default()
             },
             move |window, cx| {
-                cx.new(|cx| BrowserWindow::new(host, host_events, cli.url, window, cx))
+                cx.new(|cx| {
+                    BrowserWindow::new(host, host_events, cli.url, cli.devtools_dock, window, cx)
+                })
             },
         )
         .expect("open browser window");

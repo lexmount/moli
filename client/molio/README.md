@@ -18,18 +18,33 @@ macOS uses GPUI-CE's Metal backend. Debian and Ubuntu workspace builds need `pkg
 
 ## Developer Tools
 
-Press **F12** or choose **Developer Tools** from the browser menu. Each tab has its own undocked DevTools window. Press the shortcut again in molio to close it.
+Press **F12** or choose **Developer Tools** from the browser menu. DevTools opens on the right of the current tab by default. In DevTools, open **⋮ → Dock side** to move the panel to the left, bottom, right or a separate window. Drag the divider to resize the page. Changing sides keeps the same DevTools session, including the selected element and Console history. Press **F12** again to close it.
+
+Use `--devtools-dock` to choose the initial placement (`right`, `bottom`, `left` or `undocked`). This option does not open DevTools on startup. New panels use the last placement selected in this molio session.
+
+```sh
+cargo run --locked -p molio -- --devtools-dock=bottom https://example.org
+```
 
 | Action | Linux | macOS |
 | --- | --- | --- |
 | Toggle Developer Tools | Ctrl+Shift+I | Cmd+Option+I |
 | Inspect an element | Ctrl+Shift+C | Cmd+Shift+C |
+| Switch to the previous dock side | Ctrl+Shift+D | Cmd+Shift+D |
 
 Hover over a node in Elements to see its box highlighted in molio. Use the picker to select an element on the page, then try `$0` in Console. Press Escape to cancel picking.
 
-The window uses the DevTools frontend bundled with an installed Chrome or Chromium. Set `MOLIO_CHROMIUM` to the browser executable if automatic discovery fails. Set `MOLIO_DEVTOOLS_LOG=1` to include frontend process logs on stderr. The frontend runs with a temporary profile. The inspected page, JavaScript and rendering stay in molio.
+Each inspected tab uses the DevTools frontend bundled with an installed Chrome or Chromium. Set `MOLIO_CHROMIUM` to the browser executable if automatic discovery fails. Set `MOLIO_DEVTOOLS_LOG=1` to include frontend process logs on stderr.
+
+The frontend runs in a headless Chromium process with a temporary profile. Its built-in split view reports the page bounds to molio. GPUI displays the frontend frames and places the live Moli surface in that rectangle. The inspected document, its JavaScript and rendering stay in molio. Background tabs stop streaming docked frontend frames. No `--remote-debugging-port` option is required for local inspection.
 
 The available panels and commands depend on Moli's CDP support. Use **Computed** and **Show all** to inspect resolved styles. The Styles pane can display inline styles, but Moli does not yet report the full list of matching stylesheet rules. To record the main document request in Network, reload through DevTools. Navigation from the desktop address bar uses the native loading path.
+
+To check compatibility with your installed Chromium, run the live docking test. It starts with a detached frontend, switches to a docked panel and verifies the new frame size. The regular desktop test suite exercises placement and input routing without launching Chromium.
+
+```sh
+cargo nextest run --locked -p molio --run-ignored ignored-only chromium_docks
+```
 
 ## Remote debugging
 
