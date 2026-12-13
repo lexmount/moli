@@ -129,6 +129,9 @@ struct SelectionRecord {
     composed_start: Option<SelectionBoundarySnapshot>,
     composed_end: Option<SelectionBoundarySnapshot>,
     editing_style_overrides: Option<EditingInlineStyleOverrides>,
+    // A replacement ending at the link's edge continues the link until the
+    // user or script moves the selection.
+    typing_link: Option<DomHandle>,
 }
 
 pub(super) struct SelectionRangeBoundaryLink {
@@ -244,6 +247,7 @@ impl SelectionRecordRegistry {
                 .flatten()
             {
                 if point.container == target {
+                    record.typing_link = None;
                     point.update_text_boundary(dom, |boundary| {
                         boundary.update_for_character_data_edit(
                             dom,
@@ -445,6 +449,7 @@ impl SelectionRecordRegistry {
             || record.composed_end != Some(composed_end)
         {
             record.editing_style_overrides = None;
+            record.typing_link = None;
         }
         record.associated_range = associated_range;
         record.set_boundary(dom_host, SelectionBoundaryRole::Anchor, anchor);
@@ -551,6 +556,7 @@ impl SelectionRecord {
             composed_start: None,
             composed_end: None,
             editing_style_overrides: None,
+            typing_link: None,
         }
     }
 
@@ -759,6 +765,19 @@ impl PageScriptHost {
         document: DomHandle,
     ) -> Option<DocumentSelectionSnapshot> {
         self.selection_record_registry.document_snapshot(document)
+    }
+
+    pub(crate) fn document_typing_link(&self, document: DomHandle) -> Option<DomHandle> {
+        self.selection_record_registry
+            .document_record(document)?
+            .typing_link
+    }
+
+    pub(crate) fn set_document_typing_link(&mut self, document: DomHandle, link: DomHandle) {
+        let registry = &mut self.selection_record_registry;
+        if let Some(handle) = registry.document_record_handle(document) {
+            registry.record_mut(handle).typing_link = Some(link);
+        }
     }
 
     pub(crate) fn document_editing_style_overrides(

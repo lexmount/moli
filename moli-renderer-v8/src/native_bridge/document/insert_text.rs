@@ -2,7 +2,7 @@ use smallvec::SmallVec;
 
 use super::{PageScriptHost, insert_html::plaintext_insertion};
 use crate::context_bootstrap::{
-    replace_editable_selection_paragraph, replace_editable_selection_text,
+    TextInsertion, replace_editable_selection_paragraph, replace_editable_selection_text,
 };
 use crate::document_runtime::DomHandle;
 use crate::dom::native::NodeType;
@@ -192,7 +192,7 @@ fn insert_text_step(
             scope,
             runtime_ptr,
             document,
-            Some(host),
+            TextInsertion::InsertText(host),
             line,
             is_editable,
         ),

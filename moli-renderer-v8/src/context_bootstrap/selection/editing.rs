@@ -63,49 +63,74 @@ use paragraphs::normalize_fragment_for_fixed_paragraph;
 use preceding_lines::PrecedingLines;
 pub(crate) use remove_format::remove_editable_selection_formatting;
 
-// Ordinary character input into a text run must preserve the original
-// DOM whitespace around the caret, including a collapsed prefix on focus.
-pub(crate) fn needs_rich_typing(
-    runtime: &PageScriptHost,
-    document: DomHandle,
-    host: DomHandle,
-    selection: DocumentSelectionSnapshot,
-    replacement: &str,
-) -> bool {
-    let point = selection.start;
-    if point != selection.end
-        || replacement.contains([' ', '\u{a0}'])
-        || inline_style::editing_styles_at_caret(runtime, document, host).is_some()
-    {
-        return true;
+// Native typing may leave an anchor at its edge. Script commands insert
+// at the specified DOM boundary, including the end of linked text.
+#[derive(Clone, Copy)]
+pub(crate) enum TextInsertion {
+    Typing(DomHandle),
+    InsertText(DomHandle),
+    InsertHtml,
+}
+
+impl TextInsertion {
+    fn text_host(self) -> Option<DomHandle> {
+        match self {
+            Self::Typing(host) | Self::InsertText(host) => Some(host),
+            Self::InsertHtml => None,
+        }
     }
-    let Some(text) = runtime
-        .dom_host()
-        .node(point.container)
-        .and_then(Node::as_text)
-    else {
-        return true;
-    };
-    // A non-breaking space keeping the previous line end visible can
-    // become a regular space once text is inserted after it.
-    let follows_nbsp = text.data().contains('\u{a0}')
-        && point
-            .offset
-            .checked_sub(1)
-            .is_some_and(|index| text.data().encode_utf16().nth(index as usize) == Some(0xa0));
-    follows_nbsp || line_break::padding_newline(runtime, host, point).is_some()
+
+    // Ordinary character input into a text run must preserve the original
+    // DOM whitespace around the caret, including a collapsed prefix on focus.
+    pub(crate) fn needs_rich_typing(
+        self,
+        runtime: &PageScriptHost,
+        document: DomHandle,
+        selection: DocumentSelectionSnapshot,
+        replacement: &str,
+    ) -> bool {
+        let Some(host) = self.text_host() else {
+            return false;
+        };
+        let point = selection.start;
+        if point != selection.end
+            || replacement.contains([' ', '\u{a0}'])
+            || inline_style::editing_styles_at_caret(runtime, document, host).is_some()
+        {
+            return true;
+        }
+        let Some(text) = runtime
+            .dom_host()
+            .node(point.container)
+            .and_then(Node::as_text)
+        else {
+            return true;
+        };
+        // A non-breaking space keeping the previous line end visible can
+        // become a regular space once text is inserted after it.
+        let follows_nbsp = text.data().contains('\u{a0}')
+            && point
+                .offset
+                .checked_sub(1)
+                .is_some_and(|index| text.data().encode_utf16().nth(index as usize) == Some(0xa0));
+        follows_nbsp
+            || line_break::padding_newline(runtime, host, point).is_some()
+            || (matches!(self, Self::Typing(_))
+                && link::enclosing_link(runtime.dom_host(), host, point.container).is_some())
+    }
 }
 
 pub(crate) fn replace_editable_selection_text(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
-    typing_host: Option<DomHandle>,
+    insertion: TextInsertion,
     replacement: &str,
     insertion_point_is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
     let runtime = unsafe { &*runtime_ptr };
     let snapshot = runtime.document_editing_selection(document)?;
+    let typing_host = insertion.text_host();
     let (start, end) = (snapshot.start, snapshot.end);
     let dom = runtime.dom_host();
     let order = crate::range_boundary::point_order_in_dom(
@@ -126,6 +151,19 @@ pub(crate) fn replace_editable_selection_text(
     let [start, end] = if let Some(host) = typing_host.filter(|_| !replacement.is_empty()) {
         let [start, end] = if order.is_eq() {
             let point = typing_point(runtime, host, start, &insertion_point_is_editable)?;
+            let point = if matches!(insertion, TextInsertion::Typing(_)) {
+                link::keyboard_typing_point(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    host,
+                    point,
+                    &insertion_point_is_editable,
+                )?
+            } else {
+                point
+            };
+            let runtime = unsafe { &*runtime_ptr };
             line_break::padding_newline(runtime, host, point).unwrap_or([point, point])
         } else {
             [start, end]
@@ -177,12 +215,12 @@ pub(crate) fn replace_editable_selection_text(
     let (caret, offset) = if let Some((text, offsets)) = text_span {
         replace_text_span(scope, runtime_ptr, text, offsets, &units)?
     } else {
-        let range = if let Some(host) = typing_host.filter(|_| !order.is_eq()) {
+        let range = if typing_host.is_some() && !order.is_eq() {
             delete_selection_for_typing(
                 scope,
                 runtime_ptr,
                 document,
-                host,
+                insertion,
                 [start, end],
                 &insertion_point_is_editable,
             )?
@@ -275,6 +313,11 @@ pub(crate) fn replace_editable_selection_text(
         );
     }
     collapse_editing_selection(scope, selection, caret, offset)?;
+    if let TextInsertion::Typing(host) = insertion
+        && let Some(anchor) = link::enclosing_link(unsafe { &*runtime_ptr }.dom_host(), host, caret)
+    {
+        unsafe { &mut *runtime_ptr }.set_document_typing_link(document, anchor);
+    }
     Some(true)
 }
 
@@ -282,10 +325,11 @@ fn delete_selection_for_typing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
-    host: DomHandle,
+    insertion: TextInsertion,
     bounds: [SelectionBoundarySnapshot; 2],
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let host = insertion.text_host()?;
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     let [start, end] = line_break::table::selection_boundaries(runtime, bounds, is_editable)
@@ -305,7 +349,15 @@ fn delete_selection_for_typing<'s>(
         is_editable,
     )?;
     if let Some(link) = link {
-        link::caret_after_link_replacement(scope, runtime_ptr, document, link, caret, is_editable)
+        link::caret_after_link_replacement(
+            scope,
+            runtime_ptr,
+            document,
+            link,
+            caret,
+            matches!(insertion, TextInsertion::Typing(_)),
+            is_editable,
+        )
     } else {
         Some(caret)
     }
