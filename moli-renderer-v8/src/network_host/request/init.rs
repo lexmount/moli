@@ -37,7 +37,7 @@ pub(crate) fn convert_fetch_arguments<'s, T>(
 pub(crate) struct ParsedFetchInit {
     pub(crate) method: String,
     pub(crate) method_present: bool,
-    pub(crate) body: Option<bytes::Bytes>,
+    pub(crate) body: Option<moli_fetch::UploadBody>,
     pub(crate) body_present: bool,
     pub(crate) body_content_type: Option<String>,
     pub(crate) headers: Vec<(String, String)>,
@@ -117,17 +117,15 @@ pub(crate) fn parse_fetch_init<'s>(
         .map(|body| body_init(scope, body, webidl::Context::member("RequestInit", "body")))
         .transpose()?
         .flatten();
-    let body = prepared_body
-        .as_ref()
-        .map(|body| match &body.source {
-            PreparedBodySource::Bytes(bytes) => Ok(bytes.clone()),
-            PreparedBodySource::Blob(_) => body.source.clone().into_buffered_bytes(scope),
-            PreparedBodySource::Stream(_) => Ok(bytes::Bytes::new()),
-        })
-        .transpose()?;
     let body_content_type = prepared_body
         .as_ref()
         .and_then(|body| body.content_type.clone());
+    let body = prepared_body
+        .map(|body| match body.source {
+            PreparedBodySource::Stream(_) => Ok(moli_fetch::UploadBody::Bytes(bytes::Bytes::new())),
+            other => other.into_upload(scope),
+        })
+        .transpose()?;
     let headers_present = init.headers.is_some();
     let mut extra_headers = init.headers.unwrap_or_default();
     append_default_body_content_type(&mut extra_headers, body_content_type.as_deref());

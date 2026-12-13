@@ -254,7 +254,7 @@ impl SubresourceRequestDispatch {
                     request_url.clone(),
                     request_method.clone(),
                     request_headers.clone(),
-                    request.body.clone(),
+                    request.upload_body(),
                     self.destination,
                     request.request_mode,
                     request.credentials_mode,

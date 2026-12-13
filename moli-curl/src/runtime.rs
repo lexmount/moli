@@ -33,6 +33,14 @@ pub(crate) enum CurlRuntimeCommand<H: Handler, C> {
     Shutdown,
 }
 
+/// Readiness checks run on the multi owner. Producers wake it through
+/// MultiWaker after making data available. No callback may block on I/O.
+pub struct CurlHttpCallbacks<H> {
+    pub before_start: fn(&H) -> std::task::Poll<Result<()>>,
+    pub resume_read: fn(&mut H) -> bool,
+    pub resume_write: fn(&mut H) -> bool,
+}
+
 /// Owns one native thread. Request handles cannot extend its lifetime or join it.
 #[derive(Debug)]
 pub struct CurlMultiRuntime<H: Handler + Send + 'static, C: Send + 'static> {
@@ -55,6 +63,20 @@ impl<H: Handler + Send + 'static, C: Send + 'static> CurlMultiRuntime<H, C> {
         config: CurlMultiRuntimeConfig,
         resume_write: Option<fn(&mut H) -> bool>,
     ) -> Result<(Self, Receiver<CurlMultiCompletion<H, C>>)> {
+        Self::new_with_io(
+            config,
+            resume_write.map(|resume_write| CurlHttpCallbacks {
+                before_start: |_| std::task::Poll::Ready(Ok(())),
+                resume_read: |_| false,
+                resume_write,
+            }),
+        )
+    }
+
+    pub fn new_with_io(
+        config: CurlMultiRuntimeConfig,
+        callbacks: Option<CurlHttpCallbacks<H>>,
+    ) -> Result<(Self, Receiver<CurlMultiCompletion<H, C>>)> {
         config.validate()?;
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
@@ -72,7 +94,7 @@ impl<H: Handler + Send + 'static, C: Send + 'static> CurlMultiRuntime<H, C> {
             .spawn(move || {
                 CurlRuntimeOwner::run(
                     config,
-                    resume_write,
+                    callbacks,
                     command_rx,
                     completion_tx,
                     waker_tx,

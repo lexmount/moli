@@ -27,7 +27,7 @@ pub(super) struct PreparedXhrSendRequest {
     pub(super) method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
     pub(super) cors_preflight_request_headers: Vec<(String, String)>,
-    pub(super) send_body: Option<bytes::Bytes>,
+    pub(super) send_body: Option<moli_fetch::UploadBody>,
     pub(super) credentials_mode: moli_fetch::RequestCredentialsMode,
     pub(super) use_cors_preflight: bool,
     pub(super) initiator_url: String,
@@ -40,10 +40,11 @@ impl PreparedXhrSendRequest {
         moli_fetch::Request::new_bytes(
             &self.method,
             self.resolved_url.as_str(),
-            self.send_body.clone(),
+            None,
             self.request_headers.clone(),
         )
         .expect("xhr request url was already resolved")
+        .with_upload_body(self.send_body.clone())
         .with_fetch_referrer(self.referrer_source.as_ref().map_or("", url::Url::as_str))
         .expect("XHR referrer source is a captured Document URL")
         .with_initiator_url(&self.document_url)
@@ -145,7 +146,7 @@ pub(super) fn prepare_xhr_send_request<'s>(
 }
 
 pub(crate) struct PreparedXhrSendBody {
-    pub(crate) body: Option<bytes::Bytes>,
+    pub(crate) body: Option<moli_fetch::UploadBody>,
     pub(crate) default_content_type: Option<String>,
     rewrite_content_type_charset: bool,
 }
@@ -186,7 +187,7 @@ impl PreparedXhrSendBody {
 
     fn new(body: Vec<u8>, default_content_type: Option<String>) -> Self {
         Self {
-            body: Some(body.into()),
+            body: Some(moli_fetch::UploadBody::Bytes(body.into())),
             default_content_type,
             rewrite_content_type_charset: false,
         }
@@ -194,7 +195,7 @@ impl PreparedXhrSendBody {
 
     fn utf8_text(body: Vec<u8>, content_type: &str) -> Self {
         Self {
-            body: Some(body.into()),
+            body: Some(moli_fetch::UploadBody::Bytes(body.into())),
             default_content_type: Some(content_type.to_owned()),
             rewrite_content_type_charset: true,
         }
@@ -222,7 +223,7 @@ pub(crate) fn prepare_xhr_send_body<'s>(
         }
         if let Some(body) = crate::network_host::body::object_body_init(scope, object)? {
             return Ok(PreparedXhrSendBody {
-                body: Some(body.source.into_buffered_bytes(scope)?),
+                body: Some(body.source.into_upload(scope)?),
                 default_content_type: body.content_type,
                 rewrite_content_type_charset: false,
             });

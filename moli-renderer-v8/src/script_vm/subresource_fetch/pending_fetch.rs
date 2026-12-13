@@ -44,25 +44,38 @@ pub(super) fn request_for_pending_subresource(
         request.cookie_context = request
             .cookie_context
             .recompute_site_context_for_request(request_url);
-        request.set_body(
-            request_body_bytes,
-            pending
-                .info
-                .request_body
-                .as_deref()
-                .map(std::sync::Arc::from),
-        );
+        // An absent inspector byte view is normal for a lazy upload.
+        // Explicit body overrides are applied to this request afterwards.
+        if request_body_bytes.is_some() || request.body.is_some() {
+            request.set_body(
+                request_body_bytes,
+                pending
+                    .info
+                    .request_body
+                    .as_deref()
+                    .map(std::sync::Arc::from),
+            );
+        }
         request.request_headers = request_headers;
         return request.with_redirect_headers(pending.redirect_headers.clone());
     }
 
+    let upload = request_body_bytes
+        .map(moli_fetch::UploadBody::Bytes)
+        .or_else(|| {
+            pending
+                .blob_upload
+                .clone()
+                .map(moli_fetch::UploadBody::Blob)
+        });
     let request = moli_fetch::Request::new_browser(
         request_method,
         request_url.clone(),
-        request_body_bytes,
+        None,
         request_headers,
         pending.request_origin.clone(),
     )
+    .with_upload_body(upload)
     .with_body_text(
         pending
             .info
@@ -181,6 +194,13 @@ impl PendingSubresourceFetchState {
             }
             PendingSubresourceContinuation::ChildDocument(fetch) => {
                 fetch.update_intercepted_request(request, &self.info);
+            }
+            PendingSubresourceContinuation::Xhr { .. } | PendingSubresourceContinuation::Beacon => {
+                self.blob_upload = request
+                    .upload_body()
+                    .as_ref()
+                    .and_then(moli_fetch::UploadBody::blob)
+                    .cloned();
             }
             _ => {}
         }

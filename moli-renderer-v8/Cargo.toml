@@ -156,6 +156,7 @@ v8 = { version = "152.2.0", features = ["v8_enable_pointer_compression"] }
 v8 = "152.2.0"
 
 [dev-dependencies]
+moli-file-api = { path = "../moli-file-api", features = ["test-support"] }
 moli-indexeddb = { path = "../moli-indexeddb", features = ["test-support"] }
 moli-sqlite = { path = "../moli-sqlite", features = ["test-support"] }
 moli-storage-service = { path = "../moli-storage-service", features = ["test-support"] }

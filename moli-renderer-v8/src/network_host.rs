@@ -55,8 +55,6 @@ pub(in crate::network_host) use self::body::{
     readable_body_stream_unusable,
 };
 pub(crate) use self::body_source::consume_response_body_into_sink;
-#[cfg(test)]
-pub(crate) use self::body_source::pending_network_body_source_buffered_len_for_test;
 pub(crate) use self::body_source::{
     BodyChunkSink, PendingNetworkBodySourceState, ServiceWorkerNativeBody,
     announce_pending_network_body_bytes, bind_pending_network_body_capture,
@@ -74,7 +72,11 @@ pub(in crate::network_host) use self::body_source::{
     network_body_stream_from_response_body, set_filtered_response_internal_body_from_blob,
     set_filtered_response_internal_body_from_pending_stream,
     set_filtered_response_internal_body_from_response_body, set_network_body_owned_bytes,
-    take_network_body_bytes_from_object, try_network_body_bytes_from_object,
+    take_network_body_bytes_from_object,
+};
+#[cfg(test)]
+pub(crate) use self::body_source::{
+    pending_network_body_source_buffered_len_for_test, try_network_body_bytes_from_object,
 };
 pub(crate) use self::browser_response::{
     LocalUrlError, local_url_response, local_url_response_result,

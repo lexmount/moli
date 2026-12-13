@@ -188,7 +188,7 @@ async fn service_worker_fetch_request_native_byte_bodies_and_header_clones_are_i
     for id in [934, 935] {
         let mut request = service_worker_fetch_request_for_test();
         request.method = "POST".into();
-        request.body = Some(bytes.clone());
+        request.body = Some(moli_fetch::UploadBody::Bytes(bytes.clone()));
         let completion =
             dispatch_service_worker_fetch_event_with_request_for_test(&mut handle, id, request)
                 .await;

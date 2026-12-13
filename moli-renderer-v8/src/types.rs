@@ -566,6 +566,9 @@ impl PendingSubresourceExecutionContext {
 }
 
 pub(super) struct PendingSubresourceFetchState {
+    // Standalone XHR and beacon pauses lack a captured Request. Keep their
+    // lazy payload out of protocol snapshots, which only own resident bytes.
+    pub(super) blob_upload: Option<moli_file_api::BlobData>,
     // Element and CSS loads retain the original request and SW client across
     // interception; resuming must not reconstruct them from the current Page.
     pub(super) dispatch: Option<Box<crate::network_host::SubresourceRequestDispatch>>,

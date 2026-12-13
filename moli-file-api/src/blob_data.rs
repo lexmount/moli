@@ -176,12 +176,17 @@ impl BlobData {
     /// Share a contiguous in-memory view without materializing a disk range
     /// or copying a slice into a new allocation.
     pub fn memory_bytes(&self) -> Option<Bytes> {
-        let bytes = match &*self.backing {
-            Backing::Memory(bytes, _) => bytes.clone(),
-            Backing::Shared(bytes, _) => Bytes::from_owner(bytes.clone()),
-            _ => return None,
-        };
-        Some(bytes.slice(self.offset..self.offset + self.length))
+        // A transport or inspector can outlive the JS Blob. Keep the
+        // reservation with its bytes, including for a tiny range of a large
+        // allocation. Dropping the last Bytes releases the backing.
+        struct Resident(BlobData);
+        impl AsRef<[u8]> for Resident {
+            fn as_ref(&self) -> &[u8] {
+                self.0.as_bytes().expect("resident Blob")
+            }
+        }
+        self.as_bytes()?;
+        Some(Bytes::from_owner(Resident(self.clone())))
     }
 
     pub fn shared_bytes(&self) -> Option<Arc<[u8]>> {

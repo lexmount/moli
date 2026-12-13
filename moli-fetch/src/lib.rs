@@ -92,7 +92,7 @@ pub use request::{
     RequestHeaderOverride, RequestLoadMetadata, RequestMode, RequestOverrides,
     RequestPriorityHints, RequestRedirectHandling, RequestRedirectMode, RequestRedirectPolicy,
     RequestResourceType, ResourceLoadPriority, ScriptFetchRequestMetadata,
-    ScriptFetchSchedulerPriority, SubresourceRequestMetadata,
+    ScriptFetchSchedulerPriority, SubresourceRequestMetadata, UploadBody,
 };
 pub use request_policy::{is_bad_port, should_request_be_blocked_due_to_bad_port};
 pub use response::{

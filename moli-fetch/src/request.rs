@@ -42,6 +42,55 @@ pub enum CookieHeaderPolicy {
     PreserveExplicit,
 }
 
+/// Replayable request payload. Only resident bytes have a synchronous
+/// protocol view. A lazy source stays attached through redirects and retries.
+#[derive(Clone, Debug)]
+pub enum UploadBody {
+    Bytes(bytes::Bytes),
+    Blob(moli_file_api::BlobData),
+}
+
+impl From<moli_file_api::BlobData> for UploadBody {
+    fn from(blob: moli_file_api::BlobData) -> Self {
+        match blob.memory_bytes() {
+            Some(bytes) => Self::Bytes(bytes),
+            None => Self::Blob(blob),
+        }
+    }
+}
+
+impl UploadBody {
+    pub fn blob(&self) -> Option<&moli_file_api::BlobData> {
+        match self {
+            Self::Blob(data) => Some(data),
+            Self::Bytes(_) => None,
+        }
+    }
+
+    pub fn buffered(&self) -> Option<&bytes::Bytes> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Blob(_) => None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Blob(blob) => blob.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn text(&self) -> Option<String> {
+        self.buffered()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Request {
     pub url: Url,
@@ -49,6 +98,7 @@ pub struct Request {
     /// Immutable upload bytes, shared when a request is cloned or redirected.
     /// Use `set_body` when replacing an upload that has a separate text view.
     pub body: Option<bytes::Bytes>,
+    blob_body: Option<moli_file_api::BlobData>,
     /// Optional protocol view supplied by the body serializer (e.g. multipart
     /// with file contents omitted). Never used as the transport upload.
     body_text: Option<std::sync::Arc<str>>,
@@ -634,6 +684,7 @@ impl Request {
             url,
             method: "GET".to_owned(),
             body: None,
+            blob_body: None,
             body_text: None,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
@@ -676,6 +727,7 @@ impl Request {
             url,
             method: "GET".to_owned(),
             body: None,
+            blob_body: None,
             body_text: None,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
@@ -751,6 +803,7 @@ impl Request {
             url,
             method: method.to_owned(),
             body,
+            blob_body: None,
             body_text: None,
             request_headers: request_headers.into(),
             redirect_headers: None,
@@ -1292,7 +1345,7 @@ impl Request {
                 .any(|(name, _)| name.eq_ignore_ascii_case("content-length"))
             {
                 // Content-Length can be synthesized only at transport dispatch.
-                let length = self.body.as_ref().map_or(0, bytes::Bytes::len);
+                let length = self.upload_len().unwrap_or(0);
                 self.removed_redirect_headers
                     .push(("Content-Length".to_owned(), length.to_string().into_bytes()));
             }
@@ -1302,8 +1355,7 @@ impl Request {
         }
         if rewrites_method {
             self.method = "GET".to_owned();
-            self.body = None;
-            self.body_text = None;
+            self.set_body(None, None);
             self.request_headers
                 .retain(|(name, _)| !is_request_body_header_name(name));
         }
@@ -1398,6 +1450,31 @@ impl Request {
         })
     }
 
+    /// Keep a lazy Blob source replayable through redirects and retries.
+    pub fn with_upload_body(mut self, body: Option<UploadBody>) -> Self {
+        self.set_body(None, None);
+        match body {
+            Some(UploadBody::Bytes(bytes)) => self.body = Some(bytes),
+            Some(UploadBody::Blob(data)) => self.blob_body = Some(data),
+            None => {}
+        }
+        self
+    }
+
+    pub fn upload_body(&self) -> Option<UploadBody> {
+        self.body
+            .clone()
+            .map(UploadBody::Bytes)
+            .or_else(|| self.blob_body.clone().map(UploadBody::Blob))
+    }
+
+    pub fn upload_len(&self) -> Option<usize> {
+        self.body
+            .as_ref()
+            .map(bytes::Bytes::len)
+            .or_else(|| self.blob_body.as_ref().map(moli_file_api::BlobData::len))
+    }
+
     /// Attach the serializer's text view without decoding the upload bytes.
     pub fn with_body_text(mut self, text: Option<std::sync::Arc<str>>) -> Self {
         self.body_text = text;
@@ -1408,6 +1485,7 @@ impl Request {
     /// `None` uses the replacement bytes' ordinary UTF-8 lossy text view.
     pub fn set_body(&mut self, body: Option<bytes::Bytes>, text: Option<std::sync::Arc<str>>) {
         self.body = body;
+        self.blob_body = None;
         self.body_text = text;
     }
 

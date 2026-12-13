@@ -67,7 +67,7 @@ impl BlobSource for Overflow {
 }
 
 impl BlobData {
-    pub(super) fn from_memory(bytes: Bytes, retained: usize) -> Self {
+    pub(crate) fn from_memory(bytes: Bytes, retained: usize) -> Self {
         let length = bytes.len();
         let Some(reservation) = Reservation::acquire(retained) else {
             return Self::from_source(Arc::new(Overflow::new(bytes)), length);
@@ -89,6 +89,14 @@ impl BlobData {
             offset: 0,
             length,
         }
+    }
+
+    /// Simulate a slow disk while the overflow backing is being updated.
+    #[cfg(feature = "test-support")]
+    pub fn hold_overflow_for_test(&self, hold: impl FnOnce()) {
+        let (source, _) = self.source_range::<Overflow>().expect("overflow Blob");
+        let _guard = source.0.lock();
+        hold();
     }
 
     /// Take a long-lived reference on a blocking-capable worker. Apply
@@ -132,7 +140,11 @@ mod tests {
         assert!(std::ptr::eq(backing, other));
         assert!(backing.0.lock().bytes().is_none());
         assert_eq!(another.read_blocking().unwrap(), [3; 5]);
+        let upload = slice.memory_bytes().unwrap();
+        assert_eq!(slice.as_bytes().unwrap().as_ptr(), upload.as_ptr());
         drop(slice);
+        assert!(Reservation::acquire(MEMORY_LIMIT / 2).is_none());
+        drop(upload);
         assert!(Reservation::acquire(MEMORY_LIMIT / 2).is_some());
         assert_eq!(stored.read_blocking().unwrap(), vec![3; 1024]);
     }

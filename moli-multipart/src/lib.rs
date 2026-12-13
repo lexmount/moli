@@ -5,6 +5,7 @@ mod types;
 pub use parse::parse_multipart_form_data;
 pub use serialize::{
     serialize_multipart_form_data_with_encoding, serialize_multipart_form_data_with_prefix,
+    serialize_multipart_segments,
 };
 pub use types::{
     DEFAULT_MULTIPART_BLOB_CONTENT_TYPE, DEFAULT_MULTIPART_PARSED_FILE_CONTENT_TYPE,

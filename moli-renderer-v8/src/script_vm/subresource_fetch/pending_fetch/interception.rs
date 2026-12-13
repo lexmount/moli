@@ -259,7 +259,7 @@ impl ScriptVm {
                 request.url.clone(),
                 request.method.clone(),
                 request.request_headers.clone(),
-                request.body.clone(),
+                request.upload_body(),
                 crate::service_worker_runtime::ServiceWorkerRequestDestination::Report,
                 request.request_mode,
                 request.credentials_mode,

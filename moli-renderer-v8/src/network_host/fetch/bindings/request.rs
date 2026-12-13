@@ -18,7 +18,7 @@ pub(super) struct PreparedWindowFetchRequest {
     pub(super) method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
     pub(super) cors_preflight_request_headers: Vec<(String, String)>,
-    pub(super) body: Option<bytes::Bytes>,
+    pub(super) body: Option<moli_fetch::UploadBody>,
     pub(super) request_mode: moli_fetch::RequestMode,
     pub(super) credentials_mode: moli_fetch::RequestCredentialsMode,
     pub(super) redirect_mode: moli_fetch::RequestRedirectMode,

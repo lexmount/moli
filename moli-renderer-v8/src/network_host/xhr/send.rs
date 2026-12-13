@@ -3,7 +3,7 @@ mod request;
 
 use self::paths::{
     dispatch_service_worker_xhr, queue_local_xhr_response, record_compatibility_intercepted_xhr,
-    record_xhr_response_success, request_body_text, spawn_network_xhr_fetch,
+    record_xhr_response_success, spawn_network_xhr_fetch,
 };
 #[cfg(test)]
 pub(crate) use self::request::prepare_xhr_send_body;
@@ -98,10 +98,12 @@ pub(super) fn xhr_send_callback<'s>(
     let open_generation =
         xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
     if async_request {
-        if !dispatch_xhr_loadstart(scope, xhr, prepared.send_body.as_deref()) {
+        if !dispatch_xhr_loadstart(scope, xhr, prepared.send_body.as_ref()) {
             return;
         }
-        dispatch_xhr_upload_complete(scope, xhr, prepared.send_body.as_deref());
+        if matches!(prepared.send_body, Some(moli_fetch::UploadBody::Bytes(_))) {
+            dispatch_xhr_upload_complete(scope, xhr);
+        }
         if xhr_is_aborted(scope, xhr) || xhr_open_generation_changed(scope, xhr, open_generation) {
             return;
         }
@@ -251,12 +253,19 @@ pub(crate) fn capture_xhr_upload_listener_flag(
 pub(crate) fn dispatch_xhr_loadstart(
     scope: &mut v8::PinScope<'_, '_>,
     xhr: v8::Local<'_, v8::Object>,
-    send_body: Option<&[u8]>,
+    send_body: Option<&moli_fetch::UploadBody>,
 ) -> bool {
     let open_generation =
         xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
     // The XHR loadstart listener can abort before upload.loadstart runs.
-    set_xhr_state_bool(scope, xhr, XHR_UPLOAD_IN_PROGRESS_SLOT, send_body.is_some());
+    if let Some(body) = send_body {
+        set_xhr_state_number(
+            scope,
+            xhr,
+            XHR_PENDING_UPLOAD_LENGTH_SLOT,
+            body.len() as f64,
+        );
+    }
     xhr_dispatch_progress_event(scope, xhr, "loadstart", 0.0, 0.0);
     if xhr_is_aborted(scope, xhr) || xhr_open_generation_changed(scope, xhr, open_generation) {
         return false;
@@ -267,23 +276,41 @@ pub(crate) fn dispatch_xhr_loadstart(
     !xhr_is_aborted(scope, xhr) && !xhr_open_generation_changed(scope, xhr, open_generation)
 }
 
+// A lazy upload may still fail after send() returns. Only report success
+// once a response arrives. Error, abort and timeout consume the same slot.
+fn take_pending_upload_length(
+    scope: &mut v8::PinScope<'_, '_>,
+    xhr: v8::Local<'_, v8::Object>,
+) -> Option<f64> {
+    let value = xhr_state_value(scope, xhr, XHR_PENDING_UPLOAD_LENGTH_SLOT)?;
+    let total = v8::Local::<v8::Number>::try_from(value).ok()?.value();
+    set_xhr_state_value(
+        scope,
+        xhr,
+        XHR_PENDING_UPLOAD_LENGTH_SLOT,
+        v8::null(scope).into(),
+    );
+    Some(total)
+}
+
 pub(crate) fn dispatch_xhr_upload_complete(
     scope: &mut v8::PinScope<'_, '_>,
     xhr: v8::Local<'_, v8::Object>,
-    send_body: Option<&[u8]>,
-) {
-    let Some(send_body) = send_body else {
-        return;
+) -> bool {
+    let Some(total) = take_pending_upload_length(scope, xhr) else {
+        return true;
     };
-    let total = send_body.len() as f64;
+    let generation = xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
     for event_type in ["progress", "load", "loadend"] {
-        if xhr_is_aborted(scope, xhr) {
-            set_xhr_state_bool(scope, xhr, XHR_UPLOAD_IN_PROGRESS_SLOT, false);
-            return;
-        }
         xhr_dispatch_upload_progress_event(scope, xhr, event_type, total, total);
+        if scope.is_execution_terminating()
+            || xhr_is_aborted(scope, xhr)
+            || xhr_open_generation_changed(scope, xhr, generation)
+        {
+            return false;
+        }
     }
-    set_xhr_state_bool(scope, xhr, XHR_UPLOAD_IN_PROGRESS_SLOT, false);
+    true
 }
 
 pub(super) fn dispatch_xhr_upload_error_if_in_progress(
@@ -291,12 +318,11 @@ pub(super) fn dispatch_xhr_upload_error_if_in_progress(
     xhr: v8::Local<'_, v8::Object>,
     event_type: &str,
 ) {
-    if !xhr_state_bool_property(scope, xhr, XHR_UPLOAD_IN_PROGRESS_SLOT).unwrap_or(false) {
+    if take_pending_upload_length(scope, xhr).is_none() {
         return;
     }
     let open_generation =
         xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
-    set_xhr_state_bool(scope, xhr, XHR_UPLOAD_IN_PROGRESS_SLOT, false);
     xhr_dispatch_upload_progress_event(scope, xhr, event_type, 0.0, 0.0);
     if !scope.is_execution_terminating()
         && !xhr_open_generation_changed(scope, xhr, open_generation)
@@ -325,7 +351,10 @@ fn send_synchronous_network_xhr(
     let request_url = prepared.resolved_url.clone();
     let request_method = prepared.method.clone();
     let request_headers = prepared.request_headers.clone();
-    let request_body = request_body_text(&prepared.send_body);
+    let request_body = prepared
+        .send_body
+        .as_ref()
+        .and_then(moli_fetch::UploadBody::text);
     let preflight_headers = prepared.cors_preflight_request_headers.clone();
     let cancel_handle = FetchCancelHandle::new();
     let xhr_timeout = synchronous_xhr_timeout(scope, xhr);
@@ -376,7 +405,11 @@ fn send_synchronous_network_xhr(
         method: prepared.method.clone(),
         request_headers: prepared.request_headers.clone(),
         request_body: request_body.clone(),
-        request_body_bytes: prepared.send_body.clone(),
+        request_body_bytes: prepared
+            .send_body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::buffered)
+            .cloned(),
         resource_type: SubresourceResourceType::Xhr,
         request_cookie_report: request_cookie_report.clone(),
     };
@@ -526,7 +559,10 @@ fn record_xhr_failure(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.send_body),
+        prepared
+            .send_body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::text),
         SubresourceResourceType::Xhr,
         error_text,
     ));

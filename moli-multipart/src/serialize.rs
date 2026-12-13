@@ -26,6 +26,20 @@ pub(crate) fn serialize_multipart_form_data_body(
     boundary: &str,
     encoding: &'static Encoding,
 ) -> Vec<u8> {
+    serialize_multipart_segments(parts, boundary, encoding, |bytes, file| {
+        bytes.extend_from_slice(file);
+    })
+}
+
+/// Emit framing and text with the same escaping as buffered submissions.
+/// At each file the consumer may flush the bytes so far and append a source
+/// handle instead of copying the file. Returns the final framing bytes.
+pub fn serialize_multipart_segments<T>(
+    parts: &[MultipartFormDataPart<T>],
+    boundary: &str,
+    encoding: &'static Encoding,
+    mut append_file: impl FnMut(&mut Vec<u8>, &T),
+) -> Vec<u8> {
     let mut body = Vec::new();
     for part in parts {
         body.extend_from_slice(b"--");
@@ -60,7 +74,7 @@ pub(crate) fn serialize_multipart_form_data_body(
                 body.extend_from_slice(b"\r\nContent-Type: ");
                 body.extend_from_slice(content_type.as_bytes());
                 body.extend_from_slice(b"\r\n\r\n");
-                body.extend_from_slice(value);
+                append_file(&mut body, value);
             }
         }
         body.extend_from_slice(b"\r\n");

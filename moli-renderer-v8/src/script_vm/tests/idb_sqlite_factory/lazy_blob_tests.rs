@@ -5,6 +5,7 @@ use std::{fmt, io, ops::Range, sync::Arc};
 mod body_tests;
 mod clipboard_tests;
 mod opfs_tests;
+mod upload_tests;
 mod websocket_tests;
 
 struct ControlledSource {

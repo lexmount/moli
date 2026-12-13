@@ -1263,7 +1263,11 @@ fn xml_http_request_serializes_document_bodies_and_limits_charset_rewriting_to_t
                     .unwrap()
                     .to_rust_string_lossy(scope);
                 assert_eq!(
-                    prepared.body.as_deref(),
+                    prepared
+                        .body
+                        .as_ref()
+                        .and_then(moli_fetch::UploadBody::buffered)
+                        .map(AsRef::as_ref),
                     Some(expected.as_bytes()),
                     "case {index}"
                 );
@@ -1317,7 +1321,14 @@ fn xml_http_request_send_body_applies_webidl_conversion() {
                 v8::String::new(scope, "payload").expect("body string should allocate");
             let prepared = crate::network_host::prepare_xhr_send_body(scope, string_body.into())
                 .expect("string body should convert");
-            assert_eq!(prepared.body.as_deref(), Some(b"payload".as_slice()));
+            assert_eq!(
+                prepared
+                    .body
+                    .as_ref()
+                    .and_then(moli_fetch::UploadBody::buffered)
+                    .map(AsRef::as_ref),
+                Some(b"payload".as_slice())
+            );
             assert_eq!(
                 prepared.default_content_type.as_deref(),
                 Some("text/plain;charset=UTF-8")
@@ -2555,6 +2566,7 @@ async fn streaming_subresource_finish_preserves_response_head_cache_state() {
                     .record_streaming_subresource_fetch(super::StreamingSubresourceFetchState {
                         response_filter: None,
                         pending: super::PendingSubresourceFetchState {
+                            blob_upload: None,
                             dispatch: None,
                             redirect_headers: None,
                             request_origin: moli_url::WebOrigin::from_url(&document_url),
@@ -2716,6 +2728,7 @@ async fn async_subresource_failure_network_error_override_preserves_fetch_reject
 
                 context_host.borrow_mut().restore_pending_subresource_fetch(
                     super::PendingSubresourceFetchState {
+                        blob_upload: None,
                         dispatch: None,
                         redirect_headers: None,
                         request_origin: moli_url::WebOrigin::from_url(&document_url),
@@ -2855,6 +2868,7 @@ async fn streaming_fetch_body_error_records_response_started_then_body_failed() 
                     .record_streaming_subresource_fetch(super::StreamingSubresourceFetchState {
                         response_filter: None,
                         pending: super::PendingSubresourceFetchState {
+                            blob_upload: None,
                             dispatch: None,
                             redirect_headers: None,
                             request_origin: moli_url::WebOrigin::from_url(
@@ -3034,6 +3048,7 @@ fn install_streaming_fetch_response_fixture(
                 .record_streaming_subresource_fetch(super::StreamingSubresourceFetchState {
                     response_filter: None,
                     pending: super::PendingSubresourceFetchState {
+                        blob_upload: None,
                         dispatch: None,
                         redirect_headers: None,
                         request_origin,
@@ -3130,6 +3145,7 @@ async fn streaming_fetch_body_cancel_aborts_streaming_subresource() {
                     .record_streaming_subresource_fetch(super::StreamingSubresourceFetchState {
                         response_filter: None,
                         pending: super::PendingSubresourceFetchState {
+                            blob_upload: None,
                             dispatch: None,
                             redirect_headers: None,
                             request_origin: moli_url::WebOrigin::from_url(
@@ -3787,6 +3803,7 @@ async fn streaming_xhr_materialization_failure_errors_body_source_before_close()
                 .record_streaming_subresource_fetch(super::StreamingSubresourceFetchState {
                     response_filter: None,
                     pending: super::PendingSubresourceFetchState {
+                        blob_upload: None,
                         dispatch: None,
                         redirect_headers: None,
                         request_origin: moli_url::WebOrigin::from_url(
@@ -4636,7 +4653,11 @@ fn xml_http_request_rewrites_only_utf8_text_body_charsets() {
                     .unwrap()
                     .to_rust_string_lossy(scope);
                 assert_eq!(
-                    prepared.body.as_deref(),
+                    prepared
+                        .body
+                        .as_ref()
+                        .and_then(moli_fetch::UploadBody::buffered)
+                        .map(AsRef::as_ref),
                     Some(expected.as_bytes()),
                     "case {index}"
                 );
@@ -4745,7 +4766,11 @@ fn xml_http_request_serializes_native_document_bodies_without_public_properties(
                     .unwrap()
                     .to_rust_string_lossy(scope);
                 assert_eq!(
-                    prepared.body.as_deref(),
+                    prepared
+                        .body
+                        .as_ref()
+                        .and_then(moli_fetch::UploadBody::buffered)
+                        .map(AsRef::as_ref),
                     Some(expected.as_bytes()),
                     "case {index}"
                 );

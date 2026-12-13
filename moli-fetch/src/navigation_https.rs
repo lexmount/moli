@@ -46,7 +46,7 @@ impl Request {
     ) -> Option<RedirectInfo> {
         let upgrade = self.redirect_chain().last()?;
         if !self.is_safe_top_level_navigation()
-            || self.body.is_some()
+            || self.upload_len().is_some()
             || !is_https_upgrade(upgrade)
             || &upgrade.from_url != original
             || upgrade.to_url != self.url

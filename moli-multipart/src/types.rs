@@ -2,18 +2,18 @@ pub const DEFAULT_MULTIPART_BLOB_CONTENT_TYPE: &str = "application/octet-stream"
 pub const DEFAULT_MULTIPART_PARSED_FILE_CONTENT_TYPE: &str = "text/plain";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MultipartFormDataPart {
+pub struct MultipartFormDataPart<T = Vec<u8>> {
     pub name: String,
-    pub value: MultipartFormDataPartValue,
+    pub value: MultipartFormDataPartValue<T>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MultipartFormDataPartValue {
+pub enum MultipartFormDataPartValue<T = Vec<u8>> {
     Text(String),
     Blob {
         filename: String,
         content_type: String,
-        body: Vec<u8>,
+        body: T,
     },
 }
 

@@ -255,11 +255,12 @@ impl ServiceWorkerRuntimeService {
             moli_fetch::Request::new_browser(
                 &request.method,
                 request.url.clone(),
-                request.body.clone(),
+                None,
                 moli_fetch::RequestHeaders::from_byte_strings(&request.headers)
                     .expect("service worker request headers are ByteStrings"),
                 origin,
             )
+            .with_upload_body(request.body.clone())
             .with_initiator_url(&dispatch.network_context.document_url)
             .with_request_mode(request.request_mode)
             .with_credentials_mode(request.credentials_mode)

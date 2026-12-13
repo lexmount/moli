@@ -382,6 +382,9 @@ pub(crate) fn apply_xhr_streaming_response_head(
     if !super::progress::xhr_stream_is_current(scope, xhr, internal_id) {
         return false;
     }
+    if !dispatch_xhr_upload_complete(scope, xhr) {
+        return false;
+    }
     set_xhr_response_head(scope, xhr, head, None);
     super::super::events::xhr_fire_readystatechange(scope, xhr, XhrReadyState::HeadersReceived);
     !scope.is_execution_terminating()
@@ -434,12 +437,12 @@ fn prepare_xhr_response(
     {
         return None;
     }
+    if xhr_is_aborted(scope, xhr) || !dispatch_xhr_upload_complete(scope, xhr) {
+        return None;
+    }
     super::cancel_xhr_timeout(scope, xhr);
     super::clear_xhr_timeout_start(scope, xhr);
     clear_xhr_active_request(scope, xhr);
-    if xhr_is_aborted(scope, xhr) {
-        return None;
-    }
     if matches!(mode, XhrResponseDeliveryMode::Buffered) {
         set_xhr_response_head(scope, xhr, head, status_text);
     }
