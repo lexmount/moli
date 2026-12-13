@@ -6637,6 +6637,128 @@ fn keyboard_typing_past_a_link_preserves_only_the_linked_prefix() {
 }
 
 #[test]
+fn editing_history_restores_text_control_values_and_directional_selections() {
+    let mut vm = new_parsed_test_vm(
+        "https://control-history.test/",
+        "<!doctype html><input><input type=password><textarea></textarea>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        [...document.querySelectorAll("input,textarea")].map(control => {
+          const events = [];
+          control.focus();
+          control.value = "a😀bc";
+          control.setSelectionRange(1, 3, "backward");
+          control.onbeforeinput = () => events.push("beforeinput");
+          control.oninput = e => {
+            events.push([e.inputType, e.target === control, e.data === null,
+                         control.value, control.selectionStart, control.selectionEnd,
+                         control.selectionDirection].join("/"));
+          };
+          const exec = name => document.queryCommandEnabled(name) && document.execCommand(name);
+          if (!exec("delete") || !exec("undo") || !exec("redo") ||
+              document.queryCommandEnabled("redo")) return "unexpected history state";
+          return events.join("|");
+        }).join(",")
+    "#,
+        )
+        .unwrap();
+    let expected = concat!(
+        "deleteContentBackward/true/true/abc/1/1/none|",
+        "historyUndo/true/true/a😀bc/1/3/backward|",
+        "historyRedo/true/true/abc/1/1/none"
+    );
+    assert_eq!(result, [expected; 3].join(","));
+}
+
+#[test]
+fn editing_history_keeps_controls_independent_and_discards_obsolete_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://control-history-branches.test/",
+        "<!doctype html><form><input value=aaa><textarea>xy</textarea></form>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const first = document.querySelector("input");
+          const second = document.querySelector("textarea");
+          const exec = (command, value) => document.execCommand(command, false, value);
+          const empty = name => !document.queryCommandEnabled(name) && !exec(name);
+          first.focus();
+          first.setSelectionRange(1, 1);
+          const tail = first.createValueRange(2, 3);
+          if (!exec("insertText", "a") || tail.startOffset !== 3 ||
+              !exec("undo") || first.value !== "aaa" || tail.startOffset !== 2 ||
+              !exec("redo") || tail.startOffset !== 3) return "live range";
+          second.focus();
+          if (!empty("undo") || !empty("redo")) return "other field";
+          second.setSelectionRange(1, 1);
+          if (!exec("insertLineBreak") || !exec("insertText", "Z") ||
+              !exec("undo") || second.value !== "x\ny" ||
+              !exec("undo") || second.value !== "xy" ||
+              !exec("redo") || second.value !== "x\ny") return "multiline";
+          if (!exec("insertText", "!") || !empty("redo")) return "new branch";
+          first.focus();
+          if (!exec("undo") || first.value !== "aaa") return "refocus";
+          first.value = "changed";
+          if (!empty("redo") || !empty("undo")) return "script";
+          second.focus();
+          second.readOnly = true;
+          if (!empty("undo")) return "readonly";
+          second.readOnly = false;
+          if (!exec("undo") || second.value !== "x\ny") return "editable again";
+          first.form.reset();
+          if (!empty("undo") || !empty("redo")) return "reset";
+          first.focus();
+          first.oninput = () => { first.value = "listener"; };
+          if (!exec("insertText", "a") || first.value !== "listener" ||
+              !empty("undo") || !empty("redo")) return "input handler";
+          return "ok";
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn editing_history_isolates_control_edits_from_the_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://control-history-focus.test/",
+        "<!doctype html><div contenteditable>abc</div><input>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const editor = document.querySelector("div");
+          const field = document.querySelector("input");
+          const insert = text => document.execCommand("insertText", false, text);
+          const undo = () => document.execCommand("undo");
+          editor.focus();
+          getSelection().collapse(editor.firstChild, 3);
+          if (!insert("!") || editor.textContent !== "abc!") return "rich edit";
+          field.focus();
+          if (document.queryCommandEnabled("undo") || undo()) return "wrong editor";
+          if (!insert("x") || !undo() || field.value !== "") return "control undo";
+          field.remove();
+          document.body.append(field);
+          field.focus();
+          if (document.queryCommandEnabled("redo") || document.execCommand("redo"))
+            return "stale edit";
+          editor.focus();
+          if (!undo() || editor.textContent !== "abc") return "document undo";
+          return "ok";
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn editing_commands_do_not_target_another_documents_focused_control() {
     let mut vm = new_parsed_test_vm(
         "https://editing.test/",
