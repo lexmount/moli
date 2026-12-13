@@ -1215,6 +1215,71 @@ fn keyboard_deletion_keeps_block_attributes_when_joining_items() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_replaces_only_the_empty_nested_list() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://empty-list.test/",
+            "<!doctype html><ol contenteditable><li>one</li><li><ul><li><br></li></ul></li><li>two</li></ol>",
+        );
+        vm.eval(
+            r#"
+            const host = document.querySelector("ol");
+            const list = host.querySelector("ul");
+            const parent = list.parentNode;
+            const events = [];
+            host.focus();
+            getSelection().collapse(list.firstChild, 0);
+            host.onbeforeinput = e => {
+              const [target] = e.getTargetRanges();
+              events.push(target.startContainer === parent && target.startOffset === 0 &&
+                          target.endContainer === parent && target.endOffset === 1);
+            };
+            host.oninput = () => events.push("input");
+            host.addEventListener("beforeinput", e => e.preventDefault(), { once: true });
+            "#,
+        )
+        .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("list.isConnected && events.join()").unwrap(),
+            "true"
+        );
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval(
+                r#"
+                [events.join(), host.innerHTML, getSelection().anchorNode === parent,
+                 getSelection().anchorOffset].join("|")
+                "#,
+            )
+            .unwrap(),
+            "true,true,input|<li>one</li><li><br></li><li>two</li>|true|0",
+            "{key}"
+        );
+        vm.eval("host.innerHTML = '<dl><dd></dd></dl>'; getSelection().collapse(host.querySelector('dd'), 0)")
+            .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("host.isConnected && getSelection().anchorNode === host.firstChild && host.innerHTML").unwrap(),
+            "<li><br></li>",
+            "{key}"
+        );
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("host.isConnected && host.firstChild.localName")
+                .unwrap(),
+            "li",
+            "{key}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_word_deletion_keeps_ranges_and_input_types_in_sync() {
     let mut vm = new_parsed_test_vm(
         "https://word-deletion.test/",

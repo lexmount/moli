@@ -1,6 +1,8 @@
 use super::block_join::{BlockStylePolicy, blocks_to_join, child_within, join_blocks};
+use super::block_selection::node_edges;
 use super::indentation::{
     BackspaceEdit, allows_list_item, apply_backspace_edit, backspace_at_block_start,
+    ignorable_list_spacing,
 };
 use super::inline_style::EditingInlineStyleOverrides;
 use super::line_break::{
@@ -10,15 +12,16 @@ use super::line_break::{
 use super::list::{EditingListKind, matching_following_list, merge_adjacent_lists};
 use super::{
     RangeBoundarySide, adjacent_child, boundary_of_node, collapse_editing_selection,
-    editing_boundary_length, expand_rich_replacement_boundary, is_inline_formatting, is_text, link,
-    lone_editor_break_with, new_editing_range, node_wrapper_from_handle, range, text_boundary,
-    whitespace,
+    create_editing_element, editing_boundary_length, expand_rich_replacement_boundary,
+    is_inline_formatting, is_text, link, lone_editor_break_with, new_editing_range,
+    node_wrapper_from_handle, range, text_boundary, whitespace,
 };
 use crate::context_bootstrap::selection::editing_caret::{
     adjacent_inline_content, is_replaced_element,
 };
 use crate::context_bootstrap::selection::{selection_dispatch_change, selection_store};
 use crate::context_bootstrap::selection_value_for_window;
+use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
 use crate::dom::native::{DomHost, NodeType};
@@ -34,6 +37,7 @@ type Boundary = SelectionBoundarySnapshot;
 enum AdjacentDeletion {
     Contents([Boundary; 2]),
     SelectTable([Boundary; 2]),
+    EmptyList(DomHandle),
     Backspace(BackspaceEdit),
 }
 
@@ -110,6 +114,17 @@ pub(crate) fn delete_editable_selection(
         }
         match action {
             AdjacentDeletion::Contents(bounds) => bounds,
+            AdjacentDeletion::EmptyList(list) => {
+                let placeholder = replace_empty_list(scope, runtime_ptr, document, list)?;
+                let runtime = unsafe { &*runtime_ptr };
+                if let Some(point) = boundary_of_node(runtime.dom_host(), placeholder, false)
+                    && is_editable(runtime, point.container)
+                {
+                    let _ =
+                        collapse_editing_selection(scope, selection, point.container, point.offset);
+                }
+                return Some(true);
+            }
             AdjacentDeletion::Backspace(action) => {
                 return apply_backspace_edit(
                     scope,
@@ -513,8 +528,79 @@ pub(super) fn deletion_target_range(
         is_editable,
     )? {
         AdjacentDeletion::Contents(bounds) => Some(bounds),
+        AdjacentDeletion::EmptyList(list) => {
+            let (start, end) = node_edges(runtime.dom_host(), list)?;
+            Some([start, end])
+        }
         AdjacentDeletion::SelectTable(_) | AdjacentDeletion::Backspace(_) => None,
     }
+}
+
+// Both deletion keys remove only the innermost list when its sole item
+// is empty. The editing host itself must remain in the document.
+fn empty_list_at_caret(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    item: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let list = dom.parent_node(item)?;
+    (list != host
+        && allows_list_item(dom, list, item)
+        && is_editable(runtime, list)
+        && is_editable(runtime, dom.parent_node(list)?)
+        && (dom
+            .child_handles(item)
+            .all(|node| is_empty_or_comment(dom, node))
+            || lone_editor_break_with(dom, item, is_inline_formatting).is_some())
+        && dom
+            .child_handles(list)
+            .all(|node| node == item || ignorable_list_spacing(runtime, list, node)))
+    .then_some(list)
+}
+
+fn replace_empty_list(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    list: DomHandle,
+) -> Option<DomHandle> {
+    with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        let runtime = unsafe { &mut *runtime_ptr };
+        let dom = runtime.dom_host();
+        let parent = dom.parent_node(list)?;
+        // A list nested directly in another list needs an item around
+        // the placeholder. Otherwise keep the existing containing block.
+        let tag = if dom.is_html_element_named(parent, "dl") {
+            Some("dd")
+        } else {
+            EditingListKind::at(dom, parent).map(|_| "li")
+        };
+        let placeholder = create_break(runtime, document);
+        let replacement = if let Some(tag) = tag {
+            let item = create_editing_element(runtime, document, tag);
+            runtime
+                .append_child_appending_to_current_reaction_queue(
+                    scope,
+                    runtime_ptr,
+                    item,
+                    placeholder,
+                )
+                .then_some(item)?
+        } else {
+            placeholder
+        };
+        runtime
+            .replace_child_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                parent,
+                replacement,
+                list,
+            )
+            .then_some(placeholder)
+    })
 }
 
 fn adjacent_deletion(
@@ -530,6 +616,13 @@ fn adjacent_deletion(
     let mut point = caret;
     let mut hidden_edge = None;
     loop {
+        if source == DeletionSource::Keyboard
+            && point.container == block
+            && point.offset == 0
+            && let Some(list) = empty_list_at_caret(runtime, host, block, is_editable)
+        {
+            return Some(AdjacentDeletion::EmptyList(list));
+        }
         if !forward
             && point.container == block
             && point.offset == 0
