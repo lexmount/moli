@@ -4,7 +4,7 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, mpsc},
+    sync::{Arc, Weak, mpsc},
 };
 
 use parking_lot::Mutex;
@@ -60,7 +60,7 @@ struct Tasks {
 /// before shutdown; shutdown joins every accepted async task and its blocking
 /// work. Cloneable handles do not own the Tokio runtime.
 pub struct Runtime {
-    runtime: Option<tokio::runtime::Runtime>,
+    runtime: Option<Arc<tokio::runtime::Runtime>>,
     handle: RuntimeHandle,
 }
 
@@ -72,20 +72,45 @@ pub struct RuntimeHandle {
 
 impl Runtime {
     pub fn new() -> Result<Self, RuntimeError> {
-        let runtime = Builder::new_multi_thread()
+        Ok(Self::on_scheduler(Self::scheduler()?))
+    }
+
+    /// Browser partitions share scheduling infrastructure only. Admission,
+    /// join sets and failure delivery stay local to each partition. The weak
+    /// reference keeps no threads alive after the last partition shuts down.
+    pub fn for_partition() -> Result<Self, RuntimeError> {
+        static SHARED: Mutex<Weak<tokio::runtime::Runtime>> = Mutex::new(Weak::new());
+        let mut slot = SHARED.lock();
+        let scheduler = match slot.upgrade() {
+            Some(runtime) => runtime,
+            None => {
+                let runtime = Self::scheduler()?;
+                *slot = Arc::downgrade(&runtime);
+                runtime
+            }
+        };
+        Ok(Self::on_scheduler(scheduler))
+    }
+
+    fn scheduler() -> Result<Arc<tokio::runtime::Runtime>, RuntimeError> {
+        Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("moli-sqlite")
             .enable_time()
             .build()
-            .map_err(RuntimeError::Start)?;
+            .map(Arc::new)
+            .map_err(RuntimeError::Start)
+    }
+
+    fn on_scheduler(runtime: Arc<tokio::runtime::Runtime>) -> Self {
         let handle = RuntimeHandle {
             handle: runtime.handle().clone(),
             tasks: Arc::new(Mutex::new(Tasks::default())),
         };
-        Ok(Self {
+        Self {
             runtime: Some(runtime),
             handle,
-        })
+        }
     }
 
     pub fn handle(&self) -> RuntimeHandle {
@@ -123,6 +148,9 @@ impl Runtime {
             .runtime
             .take()
             .expect("runtime is present until shutdown");
+        let Some(runtime) = Arc::into_inner(runtime) else {
+            return result;
+        };
         if Handle::try_current().is_ok() {
             // All accepted async tasks (and their awaited blocking work) have
             // already joined. Only empty runtime infrastructure remains. Do
