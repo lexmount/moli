@@ -314,6 +314,119 @@ fn selection_collapses_to_removed_editing_host_position() {
     );
 }
 #[test]
+fn design_mode_commands_use_the_document_root_outside_the_body() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-commands.test/",
+        "<!doctype html><head style='display:block'></head><body><p>ab</p></body>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const root = document.documentElement;
+  const selection = getSelection();
+  const events = [];
+  document.addEventListener("input", e => events.push(e.target));
+  document.designMode = "on";
+  function typeIn(element, host) {
+    element.textContent = "ab";
+    selection.collapse(element.firstChild, 1);
+    const changed = document.execCommand("insertText", false, "X");
+    if (changed !== Boolean(host) || element.textContent !== (host ? "aXb" : "ab") ||
+        events.length !== (host ? 1 : 0) || (host && events.pop() !== host)) {
+      throw new Error(element.outerHTML + " inputs: " + events.length);
+    }
+  }
+  const inHead = document.head.appendChild(document.createElement("div"));
+  const after = root.appendChild(document.createElement("div"));
+  typeIn(inHead, root);
+  typeIn(after, root);
+  typeIn(document.body.firstChild, document.body);
+  const readonly = root.appendChild(document.createElement("div"));
+  readonly.contentEditable = "false";
+  typeIn(readonly, null);
+  const nested = readonly.appendChild(document.createElement("div"));
+  nested.contentEditable = "true";
+  typeIn(nested, nested);
+  document.designMode = "off";
+  typeIn(after, null);
+})()
+"#,
+    )
+    .expect("commands must respect the document editing host and non-editable islands");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn design_mode_keyboard_edits_follow_the_selection_outside_the_body() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-keys.test/",
+        "<!doctype html><body><p>unchanged</p></body>",
+    );
+    vm.eval(
+        r#"
+        document.designMode = "on";
+        const block = document.createElement("div");
+        block.textContent = "abcd";
+        document.documentElement.appendChild(block);
+        document.body.focus();
+        const range = document.createRange();
+        range.setStart(block.firstChild, 2);
+        range.collapse(true);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("document.documentElement.innerHTML").unwrap(),
+        "<head></head><body><p>unchanged</p></body><div>ab</div><div>cd</div>"
+    );
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("document.documentElement.innerHTML").unwrap(),
+        "<head></head><body><p>unchanged</p></body><div>abcd</div>"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn design_mode_typing_does_not_replace_the_body_for_a_noneditable_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-typing.test/",
+        "<!doctype html><body><div></div><p contenteditable=false>read only</p></body>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const shadow = host.attachShadow({mode:"open"});
+        shadow.textContent = "outside";
+        const original = document.body.innerHTML;
+        document.designMode = "on";
+        document.body.focus();
+        getSelection().collapse(shadow.firstChild, 1);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("host.isConnected && shadow.textContent === 'outside' && document.body.innerHTML === original").unwrap(),
+        "true"
+    );
+    vm.eval("getSelection().collapse(document.querySelector('p').firstChild, 1);")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("document.body.innerHTML === original").unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn selection_collapse_focuses_contenteditable_editing_host() {
     let mut vm = new_storage_test_vm("https://selection-contenteditable-collapse.test/");
 
