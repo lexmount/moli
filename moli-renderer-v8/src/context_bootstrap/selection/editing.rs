@@ -1170,6 +1170,83 @@ fn editing_boundary_length(dom: &DomHost, node: &Node, handle: DomHandle) -> usi
     )
 }
 
+/// Compute the prospective edit before the first beforeinput listener. The
+/// default action reads the live selection again after event dispatch.
+pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    input_type: crate::native_bridge::element::TextEditInputType,
+) -> Option<v8::Local<'s, v8::Object>> {
+    use crate::native_bridge::element::TextEditInputType;
+    if matches!(
+        input_type,
+        TextEditInputType::HistoryUndo | TextEditInputType::HistoryRedo
+    ) || runtime.text_control_has_selection_editor(host)
+    {
+        return None;
+    }
+    let dom = runtime.dom_host();
+    let document = dom.owner_document_handle(host)?;
+    let selection = runtime.document_editing_selection(document)?;
+    let is_editable = |runtime: &PageScriptHost, node| {
+        runtime.dom_host().dom().contenteditable_editing_host(node) == Some(host)
+    };
+    let (a, b) = (selection.start, selection.end);
+    if !is_editable(runtime, a.container) || !is_editable(runtime, b.container) {
+        return None;
+    }
+    let order = boundary_order(dom, a, b)?;
+    let [mut start, mut end] = if order.is_gt() { [b, a] } else { [a, b] };
+    if order.is_eq()
+        && matches!(
+            input_type,
+            TextEditInputType::DeleteContentBackward | TextEditInputType::DeleteContentForward
+        )
+    {
+        let forward = matches!(input_type, TextEditInputType::DeleteContentForward);
+        if let Some(bounds) =
+            deletion::deletion_target_range(runtime, host, start, forward, &is_editable)
+        {
+            [start, end] = bounds;
+        }
+    }
+    if order.is_eq()
+        && matches!(input_type, TextEditInputType::InsertText)
+        && let Some((container, offset)) =
+            adjacent_text_insertion_point(runtime, start.container, start.offset)
+    {
+        // A caret between children may insert into an adjacent text node.
+        start = SelectionBoundarySnapshot { container, offset };
+        end = start;
+    } else if start != end {
+        // Express selected text using its own UTF-16 boundaries. At a
+        // paragraph join the affected text is outside the block boundary.
+        let normalize = |point: SelectionBoundarySnapshot, side| {
+            if is_text(runtime, point.container) {
+                return point;
+            }
+            text_boundary(dom, point.container, point.offset, side)
+                .filter(|&(node, _)| is_editable(runtime, node))
+                .map_or(point, |(container, offset)| SelectionBoundarySnapshot {
+                    container,
+                    offset,
+                })
+        };
+        let (first, last) = if order.is_eq() && start.container != end.container {
+            (RangeBoundarySide::End, RangeBoundarySide::Start)
+        } else {
+            (RangeBoundarySide::Start, RangeBoundarySide::End)
+        };
+        let from = normalize(start, first);
+        let to = normalize(end, last);
+        if boundary_order(dom, from, to).is_some_and(|order| order.is_lt()) {
+            [start, end] = [from, to];
+        }
+    }
+    new_editing_range(scope, document, start, end)
+}
+
 fn new_editing_range<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: DomHandle,

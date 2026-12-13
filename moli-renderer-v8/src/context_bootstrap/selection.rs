@@ -10,6 +10,7 @@ mod values;
 
 pub(super) use composed::selection_composed_boundary_order;
 pub(super) use dispatch::{boundary_order, selection_dispatch_change};
+pub(super) use editing::beforeinput_target_range;
 pub(crate) use editing::{
     EditingAlignment, EditingAlignmentState, EditingInlineProperty, EditingInlineStyle,
     EditingInlineStyleOverrides, EditingInlineStyleState, EditingInlineValueState, EditingListKind,

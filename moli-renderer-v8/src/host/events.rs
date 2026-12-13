@@ -1106,6 +1106,9 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         .transpose()?;
     let post_dispatch_target =
         post_dispatch_retargeted_target(host_ptr, original_target, propagation_path);
+    if post_dispatch_target.is_some_and(|target| target != original_target) {
+        crate::context_bootstrap::bind_input_event_range_target(scope, event, target_object);
+    }
     // Clearing a shadow-scoped target also clears relatedTarget, including
     // non-Node EventTargets that do not have a DOM propagation handle. Read the
     // private state so an author's relatedTarget getter is never invoked.
