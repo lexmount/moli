@@ -178,7 +178,6 @@ async fn idb_sqlite_bucket_delete_persists_new_identity_and_preserves_other_buck
         let storage = moli_storage_service::StorageService::on_disk(root.join("opfs")).unwrap();
         let store = moli_storage_service::new_test_sqlite_storage_bucket_store(
             root.join("buckets.json"),
-            Some(&root.join("cache")),
             Some(&manager),
             storage,
         )

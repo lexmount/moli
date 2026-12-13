@@ -72,10 +72,6 @@ impl<'a> BrowserProfilePartition<'a> {
         &self.paths.service_worker_resources_path
     }
 
-    pub fn cache_storage_root(&self) -> &'a Path {
-        &self.paths.cache_storage_root
-    }
-
     pub fn opfs_root(&self) -> &'a Path {
         &self.paths.opfs_root
     }
@@ -152,10 +148,6 @@ mod tests {
         assert_eq!(
             partition.service_worker_resources_path(),
             paths.service_worker_resources_path.as_path()
-        );
-        assert_eq!(
-            partition.cache_storage_root(),
-            paths.cache_storage_root.as_path()
         );
         assert_eq!(partition.opfs_root(), paths.opfs_root.as_path());
         assert_eq!(partition.indexed_db_root(), paths.indexeddb_root.as_path());

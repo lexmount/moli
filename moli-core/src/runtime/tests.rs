@@ -1473,7 +1473,6 @@ fn open_bucket_metadata_for_test(
     moli_storage_service::new_test_sqlite_storage_bucket_store(
         path,
         None,
-        None,
         moli_storage_service::StorageService::in_memory_for_test(),
     )
 }
@@ -1798,7 +1797,6 @@ async fn browser_profile_dir_persists_storage_bucket_cache_entries() -> Result<(
         profile_paths.storage_buckets_path.is_file(),
         "StorageBucket CacheStorage should use the profile's SQLite database"
     );
-    assert!(!profile_paths.cache_storage_root.exists());
 
     let browser = Browser::new(config)?;
     let mut page = browser.fetch(&page_url).await?;
