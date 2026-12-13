@@ -1,5 +1,9 @@
 use anyhow::Result;
-use std::pin::pin;
+use std::{
+    cell::RefCell,
+    pin::pin,
+    rc::{Rc, Weak},
+};
 
 use super::{InspectorWindowDispatchTarget, ScriptVm, inspector::wrap_remote_object};
 use crate::document_runtime::DomHandle;
@@ -15,9 +19,37 @@ use crate::runtime::{
     RendererRuntimeRemoteObject, RendererRuntimeRemoteObjectResolution,
 };
 
-/// V8 owns the console's $0 … $4 history per inspector session. Never
-/// expose a wrapper through a different document or isolated world.
-struct InspectedNode(v8::Global<v8::Object>);
+/// V8 owns the history per session. A native handle is scoped to its host,
+/// while its JavaScript wrapper belongs to the world reading $0 … $4.
+struct InspectedNode {
+    host: Weak<RefCell<PageScriptHost>>,
+    handle: DomHandle,
+}
+
+impl InspectedNode {
+    fn resolve<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let host = self.host.upgrade()?;
+        if crate::util::context_host_ptr_from_context_slot(context)? != host.as_ptr() {
+            return None;
+        }
+        {
+            let host = host.try_borrow().ok()?;
+            let caller = host.window_execution_context_identity_for_access_check(context)?;
+            // Adoption can change the owning Window or leave the node with
+            // no Window at all, even if its creator is still accessible.
+            let owner = host.owner_dispatch_scope_for_node(self.handle)?;
+            if !host.window_execution_context_can_access_dispatch_scope(caller, owner) {
+                return None;
+            }
+        }
+        let scope = &mut v8::ContextScope::new(scope, context);
+        wrap_live_inspector_node(scope, &host, self.handle)
+    }
+}
 
 impl v8::inspector::InspectableImpl for InspectedNode {
     fn get<'s>(
@@ -25,13 +57,20 @@ impl v8::inspector::InspectableImpl for InspectedNode {
         scope: &mut v8::PinScope<'s, '_>,
         context: v8::Local<'s, v8::Context>,
     ) -> v8::Local<'s, v8::Value> {
-        let node = v8::Local::new(scope, &self.0);
-        if node.get_creation_context(scope) == Some(context) {
-            node.into()
-        } else {
-            v8::undefined(scope).into()
-        }
+        self.resolve(scope, context)
+            .map_or_else(|| v8::null(scope).into(), Into::into)
     }
+}
+
+fn wrap_live_inspector_node<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host: &RefCell<PageScriptHost>,
+    handle: DomHandle,
+) -> Option<v8::Local<'s, v8::Object>> {
+    host.try_borrow_mut()
+        .ok()?
+        .native_bridge_mut()
+        .wrap_handle(scope, host.as_ptr(), handle)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -566,6 +605,30 @@ impl ScriptVm {
         self.finish_devtools_live_dom_command(body)
     }
 
+    pub(crate) fn set_inspected_node(
+        &mut self,
+        session_id: Option<&str>,
+        handle: DomHandle,
+    ) -> Result<()> {
+        self.ensure_main_world()?;
+        let node = InspectedNode {
+            host: Rc::downgrade(&self._context_host),
+            handle,
+        };
+        self.renderer_document_isolate
+            .with_entered_renderer_document_isolate_and_inspector_mut(|_, inspector| {
+                self.page_inspector.with_native_frontend_session(
+                    inspector,
+                    session_id,
+                    |session| {
+                        session
+                            .add_inspected_object(v8::inspector::Inspectable::new(Box::new(node)));
+                    },
+                );
+                Ok(())
+            })
+    }
+
     pub(crate) fn wrap_dom_node_for_inspector(
         &mut self,
         inspector_session_id: Option<&str>,
@@ -573,42 +636,6 @@ impl ScriptVm {
         execution_context_id: Option<i64>,
         object_group: &str,
     ) -> Result<Option<RendererRuntimeRemoteObject>> {
-        self.with_inspector_node(
-            inspector_session_id,
-            handle,
-            execution_context_id,
-            |scope, session, context, node| {
-                wrap_remote_object(scope, session, context, node.into(), object_group)
-                    .and_then(RendererRuntimeRemoteObject::from_protocol_value)
-            },
-        )
-    }
-
-    pub(crate) fn set_inspected_node(
-        &mut self,
-        session_id: Option<&str>,
-        handle: DomHandle,
-    ) -> Result<()> {
-        self.with_inspector_node(session_id, handle, None, |scope, session, _, node| {
-            let object = InspectedNode(v8::Global::new(scope, node));
-            session.add_inspected_object(v8::inspector::Inspectable::new(Box::new(object)));
-            Some(())
-        })?
-        .ok_or_else(|| anyhow::anyhow!("Could not find node with given id"))
-    }
-
-    fn with_inspector_node<T>(
-        &mut self,
-        inspector_session_id: Option<&str>,
-        handle: DomHandle,
-        execution_context_id: Option<i64>,
-        visit: impl for<'s> FnOnce(
-            &mut v8::PinScope<'s, '_>,
-            &v8::inspector::V8InspectorSession,
-            v8::Local<'s, v8::Context>,
-            v8::Local<'s, v8::Object>,
-        ) -> Option<T>,
-    ) -> Result<Option<T>> {
         self.ensure_main_world()?;
         let detached_document = self.document_id_for_live_node_handle(handle).is_none();
         let target = execution_context_id
@@ -627,24 +654,26 @@ impl ScriptVm {
                 // this ScriptVm, which cannot change during this operation.
                 let context = unsafe { v8::Local::new(scope, &*owner.context_ptr) };
                 let scope = &mut v8::ContextScope::new(scope, context);
-                let host_ptr = context_host.as_ptr();
-                let host = unsafe { &mut *host_ptr };
                 let node = if detached_document {
                     crate::native_bridge::document::detached_native_object_for_handle(
-                        scope, host_ptr, handle,
+                        scope,
+                        context_host.as_ptr(),
+                        handle,
                     )
                 } else {
-                    host.native_bridge_mut()
-                        .wrap_handle(scope, host_ptr, handle)
+                    wrap_live_inspector_node(scope, &context_host, handle)
                 };
                 let Some(node) = node else {
                     return Ok(None);
                 };
-                Ok(page_inspector.with_native_frontend_session(
+                let remote = page_inspector.with_native_frontend_session(
                     inspector,
                     inspector_session_id,
-                    |session| visit(scope, session, context, node),
-                ))
+                    |session| {
+                        wrap_remote_object(scope, session, context, node.into(), object_group)
+                    },
+                );
+                Ok(remote.and_then(RendererRuntimeRemoteObject::from_protocol_value))
             })
     }
 
