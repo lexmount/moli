@@ -1522,7 +1522,7 @@ impl InlineStyleEdit<'_, '_, '_> {
                 } else {
                     element
                 };
-                self.retain_nearest_script_wrapper(outside)?;
+                self.simplify_split_script_wrapper(outside)?;
             }
             if element == ancestor {
                 return Some(true);
@@ -1530,7 +1530,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         }
     }
 
-    fn retain_nearest_script_wrapper(&mut self, node: DomHandle) -> Option<()> {
+    fn simplify_split_script_wrapper(&mut self, node: DomHandle) -> Option<()> {
         let wrapper = self.dom().node(node)?.as_element()?;
         let Some(child) = self
             .dom()
@@ -1539,17 +1539,21 @@ impl InlineStyleEdit<'_, '_, '_> {
         else {
             return Some(());
         };
+        // A nested script keeps its own position. A lone placeholder after
+        // text has no content left to format, unlike a break between lines.
+        let nested_script = self
+            .dom()
+            .node(child)
+            .and_then(ScriptPosition::specified)
+            .is_some();
+        let trailing_placeholder = self.dom().is_html_element_named(child, "br")
+            && super::deletion::terminal_break(self.runtime(), self.host, child)
+            && !super::line_break::starts_line(self.runtime(), self.host, child);
         if wrapper.attributes().is_empty()
-            && self
-                .dom()
-                .node(child)
-                .and_then(ScriptPosition::specified)
-                .is_some()
+            && (nested_script || trailing_placeholder)
             && is_inline_node(self.runtime(), child)
             && self.subtree_is_editable(node)
         {
-            // This split side has its own script wrapper. Keep that position
-            // when pushing the outer wrapper away from the selected text.
             unwrap_editing_element(self.scope, self.runtime_ptr, node, self.bookmarks)?;
         }
         Some(())

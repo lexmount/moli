@@ -3114,6 +3114,50 @@ fn exec_command_font_size_formats_selection_and_typing() {
 }
 
 #[test]
+fn exec_command_scripts_leave_a_trailing_placeholder_outside_the_split_wrapper() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-script-break.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  for (const [command, tag] of [["superscript", "sup"], ["subscript", "sub"]]) {
+    for (const css of [true, false]) {
+      document.execCommand("styleWithCSS", false, css);
+      const wrap = html => "<" + tag + ">" + html + "</" + tag + ">";
+      for (const [tail, suffix, expected] of [
+        ["<br>", "", "<br>"],
+        ["<br>", "next", wrap("<br>") + "next"],
+        ["<br><br>", "", wrap("<br><br>")],
+        ['<br contenteditable="false">', "", wrap('<br contenteditable="false">')],
+      ]) {
+        editor.innerHTML = "foo" + wrap("bar" + tail) + suffix;
+        const text = editor.firstElementChild.firstChild;
+        const br = editor.querySelector("br");
+        selection.setBaseAndExtent(text, 3, text, 0);
+        const range = selection.getRangeAt(0);
+        if (!document.execCommand(command) ||
+            editor.innerHTML !== "foobar" + expected ||
+            editor.querySelector("br") !== br || selection.getRangeAt(0) !== range ||
+            selection.toString() !== "bar" || selection.direction !== "backward") {
+          return [command, css, tail, suffix, editor.innerHTML, selection.toString()].join("|");
+        }
+      }
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("script position changes should preserve line breaks and the live selection");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_scripts_switch_positions_and_preserve_unselected_formatting() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-script-position.test/",
