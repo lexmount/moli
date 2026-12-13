@@ -4209,6 +4209,43 @@ fn exec_command_indentation_preserves_one_editing_range_and_list_items() {
 }
 
 #[test]
+fn exec_command_delete_across_tables_clears_cells_without_removing_the_grid() {
+    let mut vm = new_storage_html_test_vm("https://edit-across-tables.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const host = document.createElement("div");
+          host.contentEditable = "true";
+          document.body.append(host);
+          host.focus();
+          const selection = getSelection();
+          return ["delete", "forwardDelete", "insertText"].every(command => {
+            host.innerHTML = "<table><tr><td>abc</td><td>def</td></tr>" +
+              "<tr><td>row</td><td contenteditable=false>keep</td></tr></table>" +
+              "<p>between</p><table><thead><tr><th>head</th></tr></thead>" +
+              "<tbody><tr><td>ghi</td><td>jkl</td></tr></tbody></table>";
+            const grid = () => [...host.querySelectorAll("table,thead,tbody,tr,th,td")];
+            const before = grid();
+            const cells = host.querySelectorAll("td, th");
+            const start = cells[0].firstChild, end = cells[6].firstChild;
+            selection.setBaseAndExtent(end, 1, start, 2);
+            if (!document.execCommand(command, false, "X")) return false;
+            const after = grid();
+            const prefix = command === "insertText" ? "abX" : "ab";
+            return before.length === after.length && after.every((node, i) => node === before[i]) &&
+              !host.querySelector("p") && selection.isCollapsed && selection.anchorNode === start &&
+              selection.anchorOffset === prefix.length &&
+              [...cells].map(cell => cell.textContent).join("|") === prefix + "|||keep|||kl";
+          });
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_breaks_preserve_grids_when_replacing_a_table_edge_selection() {
     let mut vm = new_storage_html_test_vm("https://exec-command-break-table-edges.test/");
     let result = vm
