@@ -5,14 +5,13 @@ use super::*;
 mod layout;
 #[cfg(test)]
 pub(super) use layout::Boundary;
-pub(super) use layout::DiskCatalog;
 use layout::io_error;
+pub(super) use layout::{DiskCatalog, hash_database_name};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DatabaseSummary {
     pub name: crate::IndexedDbName,
     pub version: u64,
-    pub usage: u64,
 }
 
 pub type CatalogSnapshot = Vec<DatabaseSummary>;
@@ -23,18 +22,7 @@ pub type CatalogSnapshot = Vec<DatabaseSummary>;
 pub(super) struct OwnerIndex {
     pub(super) gate: Arc<tokio::sync::Mutex<()>>,
     complete: bool,
-    cold: BTreeMap<crate::IndexedDbName, Header>,
-    // A wide sum lets individual opens move their charge to an active
-    // client without scanning the remaining names or losing overflow.
-    usage: u128,
-}
-
-impl OwnerIndex {
-    pub(super) fn take(&mut self, name: &crate::IndexedDbName) {
-        if let Some(header) = self.cold.remove(name) {
-            self.usage -= u128::from(header.values.usage);
-        }
-    }
+    pub(super) cold: BTreeMap<crate::IndexedDbName, Header>,
 }
 
 pub(super) struct CatalogRecovery {
@@ -65,7 +53,7 @@ impl Registry {
             .ok_or_else(|| IndexedDbError::InvalidState("IndexedDB catalog was cleared".into()))
     }
 
-    fn check_access(&self, owner: &[u8]) -> Result<(), IndexedDbError> {
+    pub(super) fn check_access(&self, owner: &[u8]) -> Result<(), IndexedDbError> {
         if self.closed {
             return Err(IndexedDbError::InvalidState(
                 "IndexedDB service is closed".into(),
@@ -98,14 +86,14 @@ impl Registry {
         });
     }
 
-    pub(super) fn discovered_values(
+    pub(super) fn discovered_version(
         &self,
         key: &(Vec<u8>, crate::IndexedDbName),
         generation: [u8; 16],
-    ) -> Option<CatalogValues> {
+    ) -> Option<u64> {
         self.header(&key.0, &key.1)
             .filter(|header| header.generation == generation)
-            .map(|header| header.values)
+            .map(|header| header.version)
             .or_else(|| {
                 self.entries
                     .get(key)
@@ -173,6 +161,10 @@ impl ServiceClient {
         self.catalog
             .as_ref()
             .is_none_or(|catalog| catalog.ready.initialized())
+    }
+
+    pub(super) fn initially_empty(&self) -> bool {
+        self.catalog.as_ref().is_none_or(|c| c.fresh)
     }
 
     fn owner_discovered(&self, owner: &[u8]) -> bool {
@@ -282,7 +274,7 @@ impl ServiceClient {
             let mut registry = self.registry.lock();
             registry.check_access(&owner)?;
             let index = registry.discovered.entry(owner.clone()).or_default();
-            if self.catalog.as_ref().is_some_and(|c| c.fresh) {
+            if self.initially_empty() {
                 index.complete = true;
             }
             if registry.covers(&owner, name.as_ref()) {
@@ -329,24 +321,27 @@ impl ServiceClient {
                     .map(|name| catalog.name_path(&owner, name))
                     .collect();
                 let mut found = BTreeMap::new();
-                let mut usage = 0u128;
                 let mut opened = None;
                 for dir in catalog.owners(Some(&owner))? {
                     for path in DiskCatalog::names(&dir, name.as_ref())? {
-                        if !skip.contains(&path)
-                            && let Some(probe) = catalog.read_name(&path, options)?
-                        {
-                            usage += u128::from(probe.values.usage);
+                        if skip.contains(&path) {
+                            continue;
+                        }
+                        if let Some(probe) = inspect_header(&path, options, &catalog, true)? {
                             found.insert(
                                 probe.identity.name,
                                 Header {
                                     generation: probe.identity.generation,
-                                    values: probe.values,
+                                    version: probe.version,
                                 },
                             );
                             if name.is_some() {
                                 opened = Some(probe.connection);
                             }
+                        } else if let Some(usage) = registry.lock().usage.get(&owner) {
+                            usage
+                                .lock()
+                                .set(path.file_stem().unwrap().to_str().unwrap(), 0);
                         }
                     }
                 }
@@ -358,7 +353,6 @@ impl ServiceClient {
                     .discovered
                     .get_mut(&owner)
                     .expect("fenced discovery");
-                index.usage += usage;
                 if index.cold.is_empty() {
                     index.cold = found;
                 } else {
@@ -530,7 +524,7 @@ impl ServiceClient {
         };
         let location = match &catalog {
             Some(catalog) => Location::Disk {
-                path: catalog.path(&key.0, &key.1, generation),
+                path: catalog.name_path(&key.0, &key.1),
                 mode,
             },
             #[cfg(any(test, feature = "test-support"))]
@@ -565,17 +559,15 @@ impl ServiceClient {
             databases.extend(registry.complete_index(owner_key)?.cold.iter().map(
                 |(name, header)| DatabaseSummary {
                     name: name.clone(),
-                    version: header.values.version,
-                    usage: header.values.usage,
+                    version: header.version,
                 },
             ));
         }
         for client in registry.owner_clients(owner_key) {
-            if let Some(metadata) = client.catalog_values()? {
+            if let Some(version) = client.catalog_version()? {
                 databases.push(DatabaseSummary {
                     name: client.identity.name.clone(),
-                    version: metadata.version,
-                    usage: metadata.usage,
+                    version,
                 });
             }
         }
@@ -602,55 +594,14 @@ impl ServiceClient {
         registry.check_access(owner_key)?;
         let client = registry.entries.get(&(owner_key.to_vec(), name.clone()));
         let Some(client) = client else {
-            return Ok(registry.header(owner_key, name).map(|h| h.values.version));
+            return Ok(registry.header(owner_key, name).map(|h| h.version));
         };
-        Ok(client.catalog_values()?.map(|metadata| metadata.version))
-    }
-
-    /// Recover off the caller's thread, then sample the committed in-memory view.
-    pub async fn owner_usage_bytes_async(&self, owner_key: &[u8]) -> Result<u64, IndexedDbError> {
-        // A protocol query can be dropped mid-scan. Let the partition own
-        // recovery through publication so cancellation cannot restart it.
-        if !self.owner_discovered(owner_key) {
-            let (send, ready) = tokio::sync::oneshot::channel();
-            self.request_discovery(owner_key.to_vec(), move |result| {
-                let _ = send.send(result);
-            })
-            .map_err(|error| IndexedDbError::Io(error.to_string()))?;
-            ready
-                .await
-                .map_err(|error| IndexedDbError::Io(error.to_string()))??;
-        }
-        self.discovered_usage(owner_key)
-    }
-
-    /// The shared committed view used by bucket quota coordination. Creating
-    /// and durably deleted generations contribute no usage; storage failures
-    /// remain errors rather than looking like an empty owner.
-    pub fn owner_usage_bytes(&self, owner_key: &[u8]) -> Result<u64, IndexedDbError> {
-        self.ensure_discovered(owner_key, None)?;
-        self.discovered_usage(owner_key)
-    }
-
-    fn discovered_usage(&self, owner_key: &[u8]) -> Result<u64, IndexedDbError> {
-        let registry = self.registry.lock();
-        registry.check_access(owner_key)?;
-        let mut usage = if self.catalog.is_some() {
-            registry.complete_index(owner_key)?.usage
-        } else {
-            0
-        };
-        for client in registry.owner_clients(owner_key) {
-            if let Some(metadata) = client.catalog_values()? {
-                usage += u128::from(metadata.usage);
-            }
-        }
-        u64::try_from(usage).map_err(|_| corruption("IndexedDB aggregate usage overflow"))
+        client.catalog_version()
     }
 }
 
 impl DatabaseClient {
-    fn catalog_values(&self) -> Result<Option<CatalogValues>, IndexedDbError> {
+    fn catalog_version(&self) -> Result<Option<u64>, IndexedDbError> {
         if self.state.deleted.load(Ordering::Acquire) {
             return Ok(None);
         }
@@ -664,10 +615,7 @@ impl DatabaseClient {
             return Ok(None);
         }
         match self.committed() {
-            Some(data) => Ok((data.version != 0).then_some(CatalogValues {
-                version: data.version,
-                usage: data.usage,
-            })),
+            Some(data) => Ok((data.version != 0).then_some(data.version)),
             None => Ok(self.state.discovered),
         }
     }
@@ -680,71 +628,30 @@ pub(super) fn dispatch_error(error: DispatchError) -> IndexedDbError {
     }
 }
 
-struct Header {
+pub(super) struct Header {
     generation: [u8; 16],
-    values: CatalogValues,
+    version: u64,
 }
 
 pub(super) struct Probe {
     pub(super) identity: DatabaseIdentity,
-    values: CatalogValues,
+    version: u64,
     connection: Connection,
 }
 
 impl DiskCatalog {
-    // At most one committed generation can own a name. Never choose a
-    // winner if an interrupted or inconsistent directory contains several.
-    fn read_name(
-        &self,
-        dir: &Path,
-        options: ConnectionOptions,
-    ) -> Result<Option<Probe>, IndexedDbError> {
-        let mut found: Option<Probe> = None;
-        let mut duplicate = false;
-        for generation in Self::generations(dir)? {
-            let path = generation.join("db.sqlite");
-            let Some(probe) = inspect_header(&path, options, self, true)? else {
-                continue;
-            };
-            if let Some(previous) = found.take() {
-                let first = &previous.identity;
-                let original = self.path(&first.owner_key, &first.name, first.generation);
-                drop(previous);
-                self.retire(&original)?;
-                duplicate = true;
-            }
-            if duplicate {
-                drop(probe);
-                self.retire(&path)?;
-            } else {
-                found = Some(probe);
-            }
-        }
-        Ok(found)
-    }
-
     pub(super) fn read_owner(
         &self,
         dir: &Path,
         options: ConnectionOptions,
     ) -> Result<Option<Vec<u8>>, IndexedDbError> {
-        for name in Self::names(dir, None)? {
-            for generation in Self::generations(&name)? {
-                if let Some(probe) =
-                    inspect_header(&generation.join("db.sqlite"), options, self, false)?
-                {
-                    return Ok(Some(probe.identity.owner_key));
-                }
+        for path in Self::names(dir, None)? {
+            if let Some(probe) = inspect_header(&path, options, self, false)? {
+                return Ok(Some(probe.identity.owner_key));
             }
         }
         Ok(None)
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct CatalogValues {
-    version: u64,
-    usage: u64,
 }
 
 pub(super) fn inspect_header(
@@ -755,9 +662,6 @@ pub(super) fn inspect_header(
 ) -> Result<Option<Probe>, IndexedDbError> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if discard_invalid {
-                catalog.retire(path)?;
-            }
             return Ok(None);
         }
         Err(error) => return Err(io_error("inspect generation", path, error)),
@@ -799,7 +703,7 @@ pub(super) fn inspect_header(
         // is left untouched. A missing metadata row on our own database
         // yields NULL fields and is handled as corruption below.
         let mut statement = connection.prepare(
-            "SELECT i.owner_key, m.name, m.generation, m.state, m.version, m.usage
+            "SELECT i.owner_key, m.name, m.generation, m.state, m.version
              FROM database_info i LEFT JOIN database_metadata m ON m.singleton=i.singleton
              WHERE i.singleton=1 AND i.backend='indexeddb' AND i.identity_format=1",
         )?;
@@ -831,12 +735,11 @@ pub(super) fn inspect_header(
             .as_str()
             .map_err(|_| corruption("invalid IndexedDB state"))?;
         let version: i64 = row.get(4)?;
-        let usage: i64 = row.get(5)?;
         catalog.verify(&identity, path)?;
         if state == "creating" && version == 0 {
             return Ok(None);
         }
-        if state != "live" || version <= 0 || usage < 0 {
+        if state != "live" || version <= 0 {
             return Err(corruption("invalid IndexedDB database metadata"));
         }
         drop(rows);
@@ -844,10 +747,7 @@ pub(super) fn inspect_header(
         Ok(Some(Probe {
             identity,
             connection,
-            values: CatalogValues {
-                version: version as u64,
-                usage: usage as u64,
-            },
+            version: version as u64,
         }))
     };
     match probe() {

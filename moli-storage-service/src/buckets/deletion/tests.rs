@@ -77,7 +77,6 @@ impl Fixture {
                 value: b"kept".to_vec().into(),
                 indexes: vec![],
                 add_only: false,
-                quota: None,
             },
         );
         execute(

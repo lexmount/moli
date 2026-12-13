@@ -178,7 +178,6 @@ fn retained_ids_do_not_follow_reused_store_or_index_names() {
                 keys: vec!["key".into()],
             }],
             add_only: false,
-            quota: None,
         },
     )
     .unwrap();
@@ -221,7 +220,6 @@ fn retained_ids_do_not_follow_reused_store_or_index_names() {
             value: b"replacement".to_vec().into(),
             indexes: vec![],
             add_only: false,
-            quota: None,
         },
     )
     .unwrap();

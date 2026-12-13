@@ -13,14 +13,6 @@ impl IndexedDbName {
     pub fn as_utf16(&self) -> &[u16] {
         &self.0
     }
-
-    pub fn usage_bytes(&self) -> u64 {
-        // Retain UTF-8 accounting for existing names, using three bytes for
-        // each unpaired surrogate as in WTF-8.
-        char::decode_utf16(self.0.iter().copied())
-            .map(|value| value.map_or(3, char::len_utf8) as u64)
-            .sum()
-    }
 }
 
 impl From<&str> for IndexedDbName {
@@ -100,20 +92,9 @@ mod tests {
     }
 
     #[test]
-    fn native_names_use_code_unit_order_and_wtf8_usage_accounting() {
+    fn native_names_use_code_unit_order() {
         let astral = IndexedDbName::from("\u{10000}");
         let bmp = IndexedDbName::from("\u{e000}");
         assert!(astral < bmp);
-        for (units, bytes) in [
-            (vec![], 0),
-            (vec![0], 1),
-            (vec![0x7f], 1),
-            (vec![0x80], 2),
-            (vec![0xe000], 3),
-            (vec![0xd800, 0xdc00], 4),
-            (vec![0xd800, 0x61, 0xdc00], 7),
-        ] {
-            assert_eq!(IndexedDbName::from_utf16(units).usage_bytes(), bytes);
-        }
     }
 }

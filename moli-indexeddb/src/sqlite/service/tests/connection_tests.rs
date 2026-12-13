@@ -120,7 +120,6 @@ fn put(client: &DatabaseClient, transaction: TransactionHandle) {
             value: crate::IndexedDbValue::from(vec![5, 6, 7]),
             indexes: vec![],
             add_only: false,
-            quota: None,
         },
     )
     .unwrap();
@@ -340,7 +339,6 @@ fn retiring_an_idle_connection_preserves_another_connections_active_savepoint() 
             request: prepared.id,
             value: crate::IndexedDbValue::from(vec![7]),
             indexes: vec![],
-            quota: None,
         },
     )
     .unwrap();
@@ -352,7 +350,12 @@ fn retiring_an_idle_connection_preserves_another_connections_active_savepoint() 
         },
     )
     .unwrap();
-    assert!(client.committed().unwrap().usage > 0);
+    assert!(
+        service
+            .owner_usage_bytes(&client.identity().owner_key)
+            .unwrap()
+            > 0
+    );
     close(&second).unwrap();
 }
 
@@ -409,7 +412,9 @@ fn connection_drop_rolls_back_before_forcing_close() {
     let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "cleanup-capacity", Location::Memory);
     initialize(&client);
-    let committed_usage = client.committed().unwrap().usage;
+    let committed_usage = service
+        .owner_usage_bytes(&client.identity().owner_key)
+        .unwrap();
     let (sender, receiver) = mpsc::channel();
     let connection = client
         .open_connection_for_test(Arc::new(move || {
@@ -438,7 +443,12 @@ fn connection_drop_rolls_back_before_forcing_close() {
     assert!(!client.has_open_connections());
 
     barrier(&client);
-    assert_eq!(client.committed().unwrap().usage, committed_usage);
+    assert_eq!(
+        service
+            .owner_usage_bytes(&client.identity().owner_key)
+            .unwrap(),
+        committed_usage
+    );
 }
 
 #[test]

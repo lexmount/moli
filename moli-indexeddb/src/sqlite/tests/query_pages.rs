@@ -58,7 +58,6 @@ fn query_pages_preserve_index_tuples_direction_uniqueness_range_and_count() {
                 index: index_id,
                 keys: vec![if id <= 2001 { "duplicate" } else { "tail" }.into()],
             }],
-            None,
         )
         .unwrap();
     }
@@ -114,10 +113,9 @@ fn query_page_soft_targets_deliver_large_rows_and_key_pages_skip_corrupt_bodies(
         Some(1.into()),
         &vec![1; 2 * 1024 * 1024],
         vec![],
-        None,
     )
     .unwrap();
-    put(&mut database, Some(2.into()), &[2], vec![], None).unwrap();
+    put(&mut database, Some(2.into()), &[2], vec![]).unwrap();
     database.commit(TX).unwrap();
     begin(&mut database, TransactionMode::ReadOnly);
     let query = Query {

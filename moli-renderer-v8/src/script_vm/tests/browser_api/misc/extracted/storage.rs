@@ -1155,21 +1155,14 @@ fn storage_bucket_indexeddb_put_enforces_bucket_quota() {
             };
             const tx = db.transaction("kv", "readwrite");
             const request = tx.objectStore("kv").put(value, key);
-            request.onerror = () => finish({
-              kind: "request",
-              name: request.error && request.error.name,
-              quota: request.error && request.error.quota,
-              requestedGreater: request.error && request.error.requested > request.error.quota,
-              dom: request.error instanceof DOMException,
-              quotaError: request.error instanceof QuotaExceededError
-            });
-            tx.onerror = () => finish({
-              kind: "transaction-error",
-              name: tx.error && tx.error.name
-            });
+            request.onerror = () => finish({kind:"request",name:request.error.name});
             tx.onabort = () => finish({
               kind: "abort",
-              name: tx.error && tx.error.name
+              name: tx.error.name,
+              quota: tx.error.quota,
+              requestedGreater: tx.error.requested > tx.error.quota,
+              dom: tx.error instanceof DOMException,
+              quotaError: tx.error instanceof QuotaExceededError
             });
             tx.oncomplete = () => finish({ kind: "complete" });
           });
@@ -1181,12 +1174,12 @@ fn storage_bucket_indexeddb_put_enforces_bucket_quota() {
           });
 
           const bucket = await navigator.storageBuckets.open("quota-idb", {
-            quota: 2048
+            quota: 131072
           });
           const db = await openDb(bucket.indexedDB);
           const small = await putOutcome(db, "small", "ok");
           const beforeLarge = await bucket.estimate();
-          const rejected = await putOutcome(db, "large", "x".repeat(8192));
+          const rejected = await putOutcome(db, "large", "x".repeat(262144));
           const afterRejected = await bucket.estimate();
           const smallValue = await getValue(db, "small");
           const largeValue = await getValue(db, "large");
@@ -1219,7 +1212,7 @@ fn storage_bucket_indexeddb_put_enforces_bucket_quota() {
 
     assert_eq!(
         result,
-        r#"{"quota":2048,"small":"complete","usagePositive":true,"rejected":{"kind":"request","name":"QuotaExceededError","quota":2048,"requestedGreater":true,"dom":true,"quotaError":true},"usageUnchanged":true,"indexedDbUsageUnchanged":true,"smallValue":"ok","largeValue":null}"#
+        r#"{"quota":131072,"small":"complete","usagePositive":true,"rejected":{"kind":"abort","name":"QuotaExceededError","quota":131072,"requestedGreater":true,"dom":true,"quotaError":true},"usageUnchanged":true,"indexedDbUsageUnchanged":true,"smallValue":"ok","largeValue":null}"#
     );
 }
 #[test]
@@ -1277,28 +1270,30 @@ fn storage_bucket_quota_is_aggregated_across_indexeddb_cache_and_opfs() {
           });
 
           const idbBucket = await navigator.storageBuckets.open("idb-opfs", {
-            quota: 10000
+            quota: 1048576
           });
+          const db = await openDb(idbBucket.indexedDB);
+          const initial = (await idbBucket.estimate()).usage;
+          await navigator.storageBuckets.open("idb-opfs", {quota:initial + 98304});
           const idbRoot = await idbBucket.getDirectory();
           const idbFile = await idbRoot.getFileHandle("data", { create: true });
           const activeWriter = await idbFile.createWritable();
-          await activeWriter.write(new Uint8Array(6000));
-          const db = await openDb(idbBucket.indexedDB);
+          await activeWriter.write(new Uint8Array(65536));
           const blockedByActiveOpfs = await putOutcome(
             db,
             "blocked",
-            new Uint8Array(5000)
+            new Uint8Array(65536)
           );
           await activeWriter.abort();
           const storedAfterAbort = await putOutcome(
             db,
             "stored",
-            new Uint8Array(5000)
+            new Uint8Array(65536)
           );
           const storedValue = await getValue(db, "stored");
           const blockedOpfsWriter = await idbFile.createWritable();
           const blockedByIndexedDb = await outcome(
-            blockedOpfsWriter.write(new Uint8Array(6000))
+            blockedOpfsWriter.write(new Uint8Array(65536))
           );
           const idbFileSize = (await idbFile.getFile()).size;
           db.close();
@@ -1363,7 +1358,7 @@ fn storage_bucket_quota_is_aggregated_across_indexeddb_cache_and_opfs() {
 
     assert_eq!(
         result,
-        r#"{"blockedByActiveOpfs":{"kind":"request","name":"QuotaExceededError"},"storedAfterAbort":{"kind":"complete"},"storedByteLength":5000,"blockedByIndexedDb":"QuotaExceededError","idbFileSize":0,"blockedByCommittedOpfs":"QuotaExceededError","absentAfterReject":"undefined","storedAfterOpfsRemove":"resolved","blockedByCache":"QuotaExceededError","cachedTextLength":6000,"cacheBackedFileSize":0}"#
+        r#"{"blockedByActiveOpfs":{"kind":"abort","name":"QuotaExceededError"},"storedAfterAbort":{"kind":"complete"},"storedByteLength":65536,"blockedByIndexedDb":"QuotaExceededError","idbFileSize":0,"blockedByCommittedOpfs":"QuotaExceededError","absentAfterReject":"undefined","storedAfterOpfsRemove":"resolved","blockedByCache":"QuotaExceededError","cachedTextLength":6000,"cacheBackedFileSize":0}"#
     );
 }
 #[test]

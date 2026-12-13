@@ -84,14 +84,7 @@ fn all_key_types_survive_sqlite_reopen_and_remain_distinct() {
         begin(&mut database, TransactionMode::ReadWrite);
         for (index, key) in keys.iter().enumerate() {
             assert_eq!(
-                put(
-                    &mut database,
-                    Some(key.clone()),
-                    &[index as u8],
-                    vec![],
-                    None
-                )
-                .unwrap(),
+                put(&mut database, Some(key.clone()), &[index as u8], vec![]).unwrap(),
                 *key
             );
         }
@@ -156,38 +149,35 @@ fn overdeep_keys_do_not_poison_sqlite_requests_generator_or_reopen() {
             invalid = Key::Array(vec![invalid]);
         }
         for add_only in [false, true] {
-            for quota in [None, Some(u64::MAX)] {
-                let outcome = database.write(
-                    TX,
-                    database.lookup_store_id("a").unwrap(),
-                    RecordWrite {
-                        key: Some(invalid.clone()),
-                        value: vec![1].into(),
-                        indexes: vec![],
-                        add_only,
-                        quota,
-                    },
-                );
-                assert!(
-                    matches!(outcome, Err(IndexedDbError::Data(_))),
-                    "{outcome:?}"
-                );
-                assert_eq!(
-                    database
-                        .count(TX, database.lookup_store_id("a").unwrap())
-                        .unwrap(),
-                    0
-                );
-            }
+            let outcome = database.write(
+                TX,
+                database.lookup_store_id("a").unwrap(),
+                RecordWrite {
+                    key: Some(invalid.clone()),
+                    value: vec![1].into(),
+                    indexes: vec![],
+                    add_only,
+                },
+            );
+            assert!(
+                matches!(outcome, Err(IndexedDbError::Data(_))),
+                "{outcome:?}"
+            );
+            assert_eq!(
+                database
+                    .count(TX, database.lookup_store_id("a").unwrap())
+                    .unwrap(),
+                0
+            );
         }
         assert_eq!(
-            put(&mut database, None, &[2], vec![], None).unwrap(),
+            put(&mut database, None, &[2], vec![]).unwrap(),
             Key::from(1)
         );
         database.commit(TX).unwrap();
         begin(&mut database, TransactionMode::ReadWrite);
         assert_eq!(
-            put(&mut database, None, &[3], vec![], None).unwrap(),
+            put(&mut database, None, &[3], vec![]).unwrap(),
             Key::from(2)
         );
         database.commit(TX).unwrap();

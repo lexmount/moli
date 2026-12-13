@@ -2773,7 +2773,7 @@ fn navigator_storage_estimate_usage_tracks_current_origin_storage() {
       const db = await openDb();
       const afterEmptyIndexedDb = await navigator.storage.estimate();
       const tx = db.transaction("kv", "readwrite");
-      tx.objectStore("kv").put("hello indexeddb", "record");
+      tx.objectStore("kv").put("hello indexeddb".repeat(4096), "record");
       await waitForTransaction(tx);
       const afterIndexedDb = await navigator.storage.estimate();
       db.close();
@@ -2948,7 +2948,7 @@ opening.onsuccess = () => { globalThis.db = opening.result; dbReady = true; };
     .serialized_storage_key();
     let initial_usage = manager.lock().origin_usage_bytes(&storage_key).unwrap();
     let cache_usage =
-        moli_storage_service::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES - initial_usage - 1600;
+        moli_storage_service::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES - initial_usage - 98304;
     {
         let mut store = buckets.lock();
         let identity = store
@@ -2989,14 +2989,14 @@ opening.onsuccess = () => { globalThis.db = opening.result; dbReady = true; };
         );
     }
     // A single SQL connection starts one transaction at a time, including
-    // disjoint scopes. The second request must see the first committed usage;
+    // disjoint scopes. The second commit must see the first committed usage;
     // cross-database COMMIT races have separate SQL factory coverage.
     for (page, store) in [(&mut first, "a"), (&mut second, "b")] {
         page.eval(&format!(
             r#"
 globalThis.trace = [];
 globalThis.writer = db.transaction({store:?}, "readwrite");
-globalThis.write = writer.objectStore({store:?}).put("x".repeat(1024), 1);
+globalThis.write = writer.objectStore({store:?}).put(new Uint8Array(65536), 1);
 write.onsuccess = () => trace.push("request-success");
 write.onerror = () => trace.push("request-error");
 writer.onerror = () => trace.push("transaction-error");
@@ -3030,7 +3030,7 @@ successor.onabort = () => successorTrace.push("abort");
                 "JSON.stringify({trace, successorTrace, error: writer.error.name})"
             )
             .unwrap(),
-        r#"{"trace":["request-error","transaction-error","abort:QuotaExceededError"],"successorTrace":["success","complete"],"error":"QuotaExceededError"}"#
+        r#"{"trace":["request-success","abort:QuotaExceededError"],"successorTrace":["success","complete"],"error":"QuotaExceededError"}"#
     );
     first
         .eval(
@@ -3047,7 +3047,7 @@ read.objectStore("b").get(2).onsuccess = e => rows.push(e.target.result);
         first
             .eval_after_selected_page_tasks("JSON.stringify(rows)")
             .unwrap(),
-        r#"[1024,true,"ok"]"#
+        r#"[65536,true,"ok"]"#
     );
 }
 
@@ -3132,9 +3132,12 @@ globalThis.__defaultAggregateQuotaResult = "pending";
 
   const opfs = await outcome(writable.write(new Uint8Array(2 * 1024 * 1024)));
   const transaction = db.transaction("values", "readwrite");
-  const indexedDbResult = await outcome(request(
-    transaction.objectStore("values").put(new Uint8Array(2 * 1024 * 1024), "large")
-  ));
+  const committed = new Promise((resolve, reject) => {
+    transaction.onabort = () => reject(transaction.error);
+    transaction.oncomplete = () => resolve();
+  });
+  await request(transaction.objectStore("values").put(new Uint8Array(2 * 1024 * 1024), "large"));
+  const indexedDbResult = await outcome(committed);
   db.close();
 
   const cachesResult = await outcome(

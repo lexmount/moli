@@ -33,7 +33,7 @@ pub use identity::{IndexId, StoreId};
 pub use query::{Query, QuerySource, RecordPage, Seek};
 pub use records::RecordWrite;
 
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 pub const CHUNK_BYTES: usize = 256 * 1024;
 const REQUEST_SAVEPOINT: &str = "SAVEPOINT idb_request";
 
@@ -41,17 +41,16 @@ const REQUEST_SAVEPOINT: &str = "SAVEPOINT idb_request";
 #[derive(Clone, Copy, Debug)]
 pub struct QuotaCheck {
     pub quota: u64,
-    /// Committed bytes in other databases and storage backends in this bucket.
-    pub other_usage: u64,
+    /// Committed bytes across all storage backends in this bucket.
+    pub committed_usage: u64,
 }
 
 impl QuotaCheck {
-    pub fn database_limit(self) -> u64 {
-        self.quota.saturating_sub(self.other_usage)
-    }
-
-    fn check(self, database_usage: u64) -> Result<(), IndexedDbError> {
-        let requested = self.other_usage.checked_add(database_usage);
+    fn check(self, growth: u64) -> Result<(), IndexedDbError> {
+        if growth == 0 {
+            return Ok(());
+        }
+        let requested = self.committed_usage.checked_add(growth);
         if requested.is_none_or(|requested| requested > self.quota) {
             let requested = requested.unwrap_or(u64::MAX);
             return Err(IndexedDbError::QuotaExceeded {
@@ -85,23 +84,12 @@ pub struct StoreMetadata {
 
 pub type StoreDefinitions = BTreeMap<crate::IndexedDbName, StoreMetadata>;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct DatabaseMetadata {
     pub name: crate::IndexedDbName,
     pub version: u64,
-    pub usage: u64,
     pub stores: Arc<StoreDefinitions>,
 }
-
-impl PartialEq for DatabaseMetadata {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.version == other.version
-            && self.usage == other.usage
-            && self.stores == other.stores
-    }
-}
-impl Eq for DatabaseMetadata {}
 
 impl DatabaseMetadata {
     fn check_stores(&self, requested: &BTreeSet<StoreId>) -> Result<(), IndexedDbError> {
@@ -150,11 +138,22 @@ pub struct IndexKeys {
     pub keys: Vec<Key>,
 }
 
+fn used_page_bytes(connection: &Connection) -> Result<u64, IndexedDbError> {
+    let bytes: i64 = connection
+        .prepare_cached(
+            "SELECT (page_count - freelist_count) * page_size
+         FROM pragma_page_count, pragma_freelist_count, pragma_page_size",
+        )?
+        .query_row([], |row| row.get(0))?;
+    u64::try_from(bytes).map_err(|_| corruption("invalid IndexedDB page counts"))
+}
+
 pub struct Database {
     schema_ids: Arc<SchemaIds>,
     connection: Connection,
     identity: Arc<DatabaseIdentity>,
     committed: Arc<DatabaseMetadata>,
+    committed_bytes: u64,
     active: Option<ActiveTransaction>,
     readers: BTreeMap<TransactionHandle, ActiveTransaction>,
     next_request: u64,
@@ -195,8 +194,8 @@ impl Database {
                 [&identity.owner_key],
             )?;
             transaction.execute(
-                "INSERT INTO database_metadata(singleton, name, generation, version, state, key_format, key_path_format, value_format, usage) VALUES(1, ?1, ?2, 0, 'creating', 1, 1, 1, ?3)",
-                rusqlite::params![names::encode(&identity.name)?, identity.generation.as_slice(), sql_integer(identity.name.usage_bytes() + 8)?],
+                "INSERT INTO database_metadata(singleton, name, generation, version, state, key_format, key_path_format, value_format) VALUES(1, ?1, ?2, 0, 'creating', 1, 1, 1)",
+                rusqlite::params![names::encode(&identity.name)?, identity.generation.as_slice()],
             )?;
             transaction.commit()?;
         }
@@ -250,11 +249,17 @@ impl Database {
     ) -> Result<Self, IndexedDbError> {
         let committed = schema::read_metadata(&connection)?;
         schema_ids.observe(&connection)?;
+        let committed_bytes = if committed.version == 0 {
+            0
+        } else {
+            used_page_bytes(&connection)?
+        };
         Ok(Self {
             schema_ids,
             connection,
             identity,
             committed,
+            committed_bytes,
             active: None,
             readers: BTreeMap::new(),
             next_request: 1,
@@ -386,26 +391,11 @@ impl Database {
         &self,
         transaction: TransactionHandle,
     ) -> Result<Arc<DatabaseMetadata>, IndexedDbError> {
-        let mode = self.transaction(transaction)?.mode;
-        if mode == TransactionMode::ReadOnly {
-            return Ok(self.committed.clone());
+        if self.transaction(transaction)?.mode == TransactionMode::VersionChange {
+            schema::read_metadata(&self.connection)
+        } else {
+            Ok(self.committed.clone())
         }
-        if mode == TransactionMode::VersionChange {
-            return schema::read_metadata(&self.connection);
-        }
-        let usage: Option<i64> = self.connection.query_row(
-            "SELECT usage FROM database_metadata WHERE singleton=1 AND name=?1 AND version=?2 AND state='live' AND key_format=1 AND key_path_format=1 AND value_format=1",
-            rusqlite::params![names::encode(&self.committed.name)?, sql_integer(self.committed.version)?],
-            |row| row.get(0),
-        ).optional()?;
-        let usage = usage
-            .filter(|usage| *usage >= 0)
-            .ok_or_else(|| corruption("invalid IndexedDB committed metadata"))?
-            as u64;
-        if usage == self.committed.usage {
-            return Ok(self.committed.clone());
-        }
-        self.committed.with_usage(usage)
     }
 
     pub fn commit(
@@ -425,19 +415,17 @@ impl Database {
             return Ok(self.committed.clone());
         }
         // Everything needed for publication is prepared before irreversible COMMIT.
-        let candidate = match self.candidate_metadata(transaction) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                self.rollback_after_failure();
-                return Err(error);
+        let candidate: Result<_, IndexedDbError> = (|| {
+            let metadata = self.candidate_metadata(transaction)?;
+            // SQLite sees this transaction's pages, including indexes, Blob
+            // chunks and page reuse. No size is published before COMMIT.
+            let bytes = used_page_bytes(&self.connection)?;
+            if let Some(quota) = quota {
+                quota.check(bytes.saturating_sub(self.committed_bytes))?;
             }
-        };
-        if let Some(quota) = quota
-            && let Err(error) = quota.check(candidate.usage)
-        {
-            self.rollback_after_failure();
-            return Err(error);
-        }
+            Ok((metadata, bytes))
+        })();
+        let (candidate, bytes) = candidate.inspect_err(|_| self.rollback_after_failure())?;
         if let Err(error) = self.connection.execute_batch("COMMIT") {
             let failure = error.into();
             self.rollback_after_failure();
@@ -445,6 +433,7 @@ impl Database {
         }
         self.active = None;
         self.committed = candidate;
+        self.committed_bytes = bytes;
         Ok(self.committed.clone())
     }
 
@@ -579,23 +568,6 @@ impl Database {
             let _ = self.connection.execute_batch("ROLLBACK");
         }
         self.active = None;
-    }
-
-    fn adjust_usage(&self, delta: i128) -> Result<(), IndexedDbError> {
-        let current: i64 = self.connection.query_row(
-            "SELECT usage FROM database_metadata WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )?;
-        let next = i64::try_from(i128::from(current) + delta)
-            .ok()
-            .filter(|value| *value >= 0)
-            .ok_or_else(|| corruption("IndexedDB logical usage overflow"))?;
-        self.connection.execute(
-            "UPDATE database_metadata SET usage=?1 WHERE singleton=1",
-            [next],
-        )?;
-        Ok(())
     }
 
     fn next_id(&self, column: &'static str) -> Result<i64, IndexedDbError> {

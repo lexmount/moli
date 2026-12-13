@@ -270,7 +270,6 @@ fn write(client: &DatabaseClient, bytes: &[u8]) {
                 value: bytes.to_vec().into(),
                 indexes: vec![],
                 add_only: false,
-                quota: None,
             }
         )
         .unwrap(),
@@ -320,7 +319,6 @@ fn delivered_query_value_survives_commit_and_shutdown() {
             value: large_value(),
             indexes: vec![],
             add_only: false,
-            quota: None,
         },
     )
     .unwrap();
@@ -519,25 +517,33 @@ fn commit_publishes_usage_before_waking_successor_even_without_a_result_receiver
     let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "publication", Location::Memory);
     initialize(&client);
-    let initial = client.committed().unwrap().usage;
+    let initial = service
+        .owner_usage_bytes(&client.identity().owner_key)
+        .unwrap();
     let first = queue(&client, "a", TransactionMode::ReadWrite);
     start(&client, "a", TransactionMode::ReadWrite, &first);
     let first_handle = first.handle().clone();
     drop(first);
     let (sender, receiver) = mpsc::channel();
-    let observer = client.clone();
+    let observer = service.client.clone();
+    let key = client.identity().owner_key.clone();
     let second = client
         .queue_transaction_start(
             DatabaseHandle::from_raw(8),
             &[store_by_name(&client, "a")],
             TransactionMode::ReadOnly,
             Arc::new(move || {
-                let _ = sender.send(observer.committed().unwrap().usage);
+                let _ = sender.send(observer.owner_usage_bytes(&key).unwrap());
             }),
         )
         .unwrap();
-    write(&client, b"published even if the initiating realm is gone");
-    assert_eq!(client.committed().unwrap().usage, initial);
+    write(&client, &[7; 16384]);
+    assert_eq!(
+        service
+            .owner_usage_bytes(&client.identity().owner_key)
+            .unwrap(),
+        initial
+    );
     assert_eq!(first_handle.status(), TransactionRequestStatus::Started);
     client
         .submit(
@@ -550,17 +556,15 @@ fn commit_publishes_usage_before_waking_successor_even_without_a_result_receiver
         .unwrap();
     let published = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(published > initial);
-    assert_eq!(client.committed().unwrap().usage, published);
+    assert_eq!(
+        service
+            .owner_usage_bytes(&client.identity().owner_key)
+            .unwrap(),
+        published
+    );
     assert!(second.handle().is_ready());
     start(&client, "a", TransactionMode::ReadOnly, &second);
-    assert_eq!(
-        query(&client)[0].value,
-        Some(
-            b"published even if the initiating realm is gone"
-                .to_vec()
-                .into()
-        )
-    );
+    assert_eq!(query(&client)[0].value, Some(vec![7; 16384].into()));
     execute(
         &client,
         Command::Commit {
@@ -767,7 +771,9 @@ fn inline_key_round_trip_publishes_usage_only_after_commit() {
     let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "inline", Location::Memory);
     initialize(&client);
-    let initial = client.committed().unwrap().usage;
+    let initial = service
+        .owner_usage_bytes(&client.identity().owner_key)
+        .unwrap();
     let lease = queue(&client, "a", TransactionMode::ReadWrite);
     start(&client, "a", TransactionMode::ReadWrite, &lease);
 
@@ -796,9 +802,8 @@ fn inline_key_round_trip_publishes_usage_only_after_commit() {
             Command::FinishWrite {
                 transaction: TX,
                 request: write.id,
-                value: b"final inline snapshot".to_vec().into(),
+                value: vec![7; 16384].into(),
                 indexes: vec![],
-                quota: None,
             },
             move |reply| {
                 let _ = sender.send(reply);
@@ -808,7 +813,12 @@ fn inline_key_round_trip_publishes_usage_only_after_commit() {
     let result = receive(&receiver);
     assert!(matches!(result.result, Ok(CommandResult::Key(_))));
 
-    assert_eq!(client.committed().unwrap().usage, initial);
+    assert_eq!(
+        service
+            .owner_usage_bytes(&client.identity().owner_key)
+            .unwrap(),
+        initial
+    );
     execute(
         &client,
         Command::Commit {
@@ -817,7 +827,12 @@ fn inline_key_round_trip_publishes_usage_only_after_commit() {
         },
     )
     .unwrap();
-    assert!(client.committed().unwrap().usage > initial);
+    assert!(
+        service
+            .owner_usage_bytes(&client.identity().owner_key)
+            .unwrap()
+            > initial
+    );
     drop(result);
 }
 
@@ -990,7 +1005,9 @@ fn recoverable_write_failure_and_inline_cancellation_keep_transaction_admission(
     let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "request-rollback", Location::Memory);
     initialize(&client);
-    let initial = client.committed().unwrap().usage;
+    let initial = service
+        .owner_usage_bytes(&client.identity().owner_key)
+        .unwrap();
     let first = queue(&client, "a", TransactionMode::ReadWrite);
     start(&client, "a", TransactionMode::ReadWrite, &first);
     let successor = queue(&client, "a", TransactionMode::ReadOnly);
@@ -999,14 +1016,16 @@ fn recoverable_write_failure_and_inline_cancellation_keep_transaction_admission(
         Command::Write {
             transaction: TX,
             store: store_by_name(&client, "a"),
-            key: None,
-            value: b"fails quota".to_vec().into(),
+            key: Some(
+                (0..=crate::MAX_KEY_DEPTH)
+                    .fold(crate::Key::from(1), |key, _| crate::Key::Array(vec![key])),
+            ),
+            value: b"invalid key".to_vec().into(),
             indexes: vec![],
             add_only: false,
-            quota: Some(0),
         },
     );
-    assert!(matches!(failed, Err(IndexedDbError::QuotaExceeded { .. })));
+    assert!(matches!(failed, Err(IndexedDbError::Data(_))));
     assert!(query(&client).is_empty());
     assert_eq!(first.handle().status(), TransactionRequestStatus::Started);
     assert_eq!(
@@ -1038,7 +1057,12 @@ fn recoverable_write_failure_and_inline_cancellation_keep_transaction_admission(
         TransactionRequestStatus::Pending
     );
     write(&client, b"survives");
-    assert_eq!(client.committed().unwrap().usage, initial);
+    assert_eq!(
+        service
+            .owner_usage_bytes(&client.identity().owner_key)
+            .unwrap(),
+        initial
+    );
     execute(
         &client,
         Command::Commit {
@@ -1103,7 +1127,6 @@ fn completion_reports_a_recoverable_request_error_with_its_live_sql_owner() {
             value: b"duplicate".to_vec().into(),
             indexes: vec![],
             add_only: true,
-            quota: None,
         },
     );
     assert!(matches!(
@@ -1166,7 +1189,6 @@ fn lost_read_transaction_clears_the_rust_owner_before_releasing_admission() {
             value: b"new".to_vec().into(),
             indexes: vec![],
             add_only: false,
-            quota: None,
         },
     );
     assert!(matches!(value.result, Ok(CommandResult::Key(key)) if key == 1.into()));
@@ -1351,7 +1373,6 @@ fn stale_request_receipt_identifies_but_does_not_end_the_successor_sql_owner() {
             value: b"successor".to_vec().into(),
             indexes: vec![],
             add_only: false,
-            quota: None,
         },
     )
     .unwrap();

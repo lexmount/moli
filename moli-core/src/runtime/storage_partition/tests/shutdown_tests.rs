@@ -346,7 +346,7 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_opfs_read() {
 }
 
 #[test]
-fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
+fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
     use moli_file_api::{BlobData, BlobReadCompletion, BlobSource};
     use moli_indexeddb::{
         DatabaseHandle, IndexedDbExternalObject, IndexedDbName, IndexedDbValue,
@@ -392,7 +392,6 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
             ),
             indexes: Vec::new(),
             add_only: false,
-            quota: None,
         }
     }
 
@@ -508,6 +507,32 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
         .unwrap();
     let complete_blob_read = receive(&waiting);
 
+    // Blob preparation and commit are independent admissions. Hold a second
+    // transaction at the quota gate so the cold bucket recovery only starts
+    // after shutdown has sealed new submissions.
+    let other = "https://commit.test";
+    let pending = database(&service, other.as_bytes());
+    upgrade(&pending, 1, "committed");
+    let other_quota = storage_bucket_quota_owner(
+        &store,
+        &moli_storage_service::StorageBucketLocator::default_bucket(other),
+    )
+    .unwrap();
+    let held_quota = other_quota.reserve_commit();
+    let (published, committed) = mpsc::channel();
+    other_quota
+        .dispatch_indexed_db(
+            pending,
+            Command::Commit {
+                transaction: TX,
+                quota: None,
+            },
+            move |reply| {
+                published.send(reply).unwrap();
+            },
+        )
+        .unwrap();
+
     let (done, finished) = mpsc::channel();
     let closing_service = service.clone();
     let closing_storage = storage.clone();
@@ -539,6 +564,12 @@ fn shutdown_drains_bucket_recovery_admitted_by_a_cold_blob_write() {
         Err(mpsc::TryRecvError::Empty)
     ));
     complete_blob_read();
+    assert!(matches!(
+        committed.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    drop(held_quota);
+    receive(&committed).unwrap().result.unwrap();
     assert!(matches!(
         receive(&completed).unwrap().result.unwrap(),
         CommandResult::Key(_)
@@ -656,9 +687,9 @@ fn first_indexed_db_use_rejects_corrupt_sql_without_replacing_legacy_data() {
     let legacy = paths.partition_root.join("indexeddb");
     fs::write(&legacy, b"legacy IDB must remain untouched").unwrap();
     drop(partition);
-    fs::create_dir_all(&paths.indexeddb_root).unwrap();
+    fs::create_dir_all(paths.indexeddb_root.join("flat")).unwrap();
     fs::write(
-        paths.indexeddb_root.join("format.json"),
+        paths.indexeddb_root.join("flat/format.json"),
         b"corrupt SQL marker",
     )
     .unwrap();
@@ -676,7 +707,7 @@ fn first_indexed_db_use_rejects_corrupt_sql_without_replacing_legacy_data() {
         b"legacy IDB must remain untouched"
     );
     assert_eq!(
-        fs::read(paths.indexeddb_root.join("format.json")).unwrap(),
+        fs::read(paths.indexeddb_root.join("flat/format.json")).unwrap(),
         b"corrupt SQL marker"
     );
     let _profile = BrowserProfile::open(&root.path).unwrap();

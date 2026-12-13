@@ -16,8 +16,8 @@ fn database() -> Connection {
         .execute(
             "INSERT INTO database_metadata
              (singleton, name, generation, version, state,
-              key_format, key_path_format, value_format, usage)
-             VALUES (1, ?1, zeroblob(16), 0, 'creating', 1, 1, 1, 0)",
+              key_format, key_path_format, value_format)
+             VALUES (1, ?1, zeroblob(16), 0, 'creating', 1, 1, 1)",
             ["database"
                 .encode_utf16()
                 .flat_map(u16::to_be_bytes)
@@ -63,8 +63,8 @@ fn schema_uses_eleven_strict_without_rowid_tables_and_explicit_ids() {
         "INSERT INTO object_stores(name, auto_increment, generator) VALUES (X'00730074006f00720065', 0, 0)",
         "INSERT INTO indexes(store_id, name, key_path, is_unique, multi_entry)
          VALUES (1, X'0069006e006400650078', X'00', 0, 0)",
-        "INSERT INTO records(store_id, key_sort, key_value, wire_size, usage)
-         VALUES (1, X'10', X'10', 0, 0)",
+        "INSERT INTO records(store_id, key_sort, key_value, wire_size)
+         VALUES (1, X'10', X'10', 0)",
         "INSERT INTO external_objects(kind, size, mime_type) VALUES ('blob', 0, '')",
     ] {
         assert!(connection.execute(statement, []).is_err(), "{statement}");

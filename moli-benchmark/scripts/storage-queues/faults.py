@@ -143,7 +143,7 @@ def run(binary, root, url, second):
         "bucket": "storage-buckets-v4.sqlite",
         "cache": "storage-buckets-v4.cache.sqlite",
         "opfs": "catalog.sqlite",
-        "db": "db.sqlite",
+        "db": "idb-lite/flat/live/*/*.sqlite",
     }
     targets = {
         key: next(

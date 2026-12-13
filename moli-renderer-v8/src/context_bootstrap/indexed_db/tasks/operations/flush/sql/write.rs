@@ -226,7 +226,6 @@ impl Write {
                 request: prepared.id,
                 value,
                 indexes,
-                quota: None,
             },
             None => Command::Write {
                 transaction: self.transaction,
@@ -235,7 +234,6 @@ impl Write {
                 value,
                 indexes,
                 add_only: self.add_only,
-                quota: None,
             },
         })
     }

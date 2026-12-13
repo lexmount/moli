@@ -47,12 +47,6 @@ pub struct ObjectStoreInfo {
     pub index_names: Vec<crate::IndexedDbName>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IndexedDbQuotaCheck {
-    pub quota: u64,
-    pub non_indexed_db_usage: u64,
-}
-
 /// A renderer-neutral structured-clone value stored in an IndexedDB record.
 ///
 /// Like Chromium's `IDBValue`, the V8 wire bytes and external Blob/File

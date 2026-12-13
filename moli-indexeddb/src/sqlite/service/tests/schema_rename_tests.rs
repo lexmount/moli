@@ -88,7 +88,6 @@ fn queued_schema_operations_keep_reserved_ids_without_owner_roundtrips() {
                 keys: vec!["alpha".into()],
             }],
             add_only: true,
-            quota: None,
         },
         Command::RenameStore {
             transaction: TX,
@@ -111,7 +110,6 @@ fn queued_schema_operations_keep_reserved_ids_without_owner_roundtrips() {
                 keys: vec!["beta".into()],
             }],
             add_only: true,
-            quota: None,
         },
         Command::Query {
             transaction: TX,
@@ -211,7 +209,6 @@ fn renamed_schema_and_data_survive_disk_restart_and_a_later_aborted_rename() {
                 keys: vec!["alpha".into()],
             }],
             add_only: true,
-            quota: None,
         },
     )
     .unwrap();
@@ -320,7 +317,6 @@ fn renamed_schema_and_data_survive_disk_restart_and_a_later_aborted_rename() {
                 keys: vec![],
             }],
             add_only: true,
-            quota: None,
         },
     )
     .unwrap() else {

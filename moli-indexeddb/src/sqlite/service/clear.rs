@@ -273,7 +273,7 @@ impl OwnerClear {
                             .is_some_and(|key| scope.matches(&key))
                     };
                     if matches {
-                        catalog.retire_dir(&dir)?;
+                        catalog.move_to_trash(&dir)?;
                     }
                 }
                 Ok(())
@@ -314,6 +314,9 @@ impl OwnerClear {
                 .retain_clients(|client| !self.targets.scope.matches(&client.identity.owner_key));
             registry
                 .discovered
+                .retain(|owner, _| !self.targets.scope.matches(owner));
+            registry
+                .usage
                 .retain(|owner, _| !self.targets.scope.matches(owner));
             registry.clearing.remove(&self.targets.scope);
         } else {

@@ -41,12 +41,3 @@ pub(super) fn read_name(
             .map_err(|_| corruption("invalid IndexedDB database name column"))?,
     )
 }
-
-pub(super) fn copy(name: &IndexedDbName) -> Result<IndexedDbName, IndexedDbError> {
-    let mut units = Vec::new();
-    units
-        .try_reserve_exact(name.as_utf16().len())
-        .map_err(|_| IndexedDbError::Resource("Unable to allocate IndexedDB name".into()))?;
-    units.extend_from_slice(name.as_utf16());
-    Ok(IndexedDbName::from_utf16(units))
-}

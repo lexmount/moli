@@ -31,7 +31,6 @@ fn indexed() -> Database {
                 index: index_id,
                 keys: vec![key.into()],
             }],
-            None,
         )
         .unwrap();
     }
@@ -148,7 +147,7 @@ fn primary_range_and_count_preserve_all_key_types_and_open_boundaries() {
         Key::Array(vec![1.into(), "x".into()]),
     ];
     for key in keys.iter().rev() {
-        put(&mut owner, Some(key.clone()), b"value", vec![], None).unwrap();
+        put(&mut owner, Some(key.clone()), b"value", vec![]).unwrap();
     }
     keys.sort();
     let mut options = Query {
@@ -188,7 +187,7 @@ fn cursor_seek_observes_same_transaction_insert_delete_and_value_update() {
     let mut owner = database();
     begin(&mut owner, TransactionMode::ReadWrite);
     for key in [1, 2, 3] {
-        put(&mut owner, Some(key.into()), b"old", vec![], None).unwrap();
+        put(&mut owner, Some(key.into()), b"old", vec![]).unwrap();
     }
     let mut options = Query::default();
     let first = owner
@@ -198,7 +197,7 @@ fn cursor_seek_observes_same_transaction_insert_delete_and_value_update() {
         .unwrap();
     assert_eq!(first.primary_key, Key::from(1));
     let between = Key::number(1.5).unwrap();
-    put(&mut owner, Some(between.clone()), b"inserted", vec![], None).unwrap();
+    put(&mut owner, Some(between.clone()), b"inserted", vec![]).unwrap();
     options.seek = Some(Seek {
         key: first.key,
         primary_key: Some(first.primary_key),
@@ -214,7 +213,7 @@ fn cursor_seek_observes_same_transaction_insert_delete_and_value_update() {
     owner
         .delete(TX, owner.lookup_store_id("a").unwrap(), &2.into())
         .unwrap();
-    put(&mut owner, Some(3.into()), b"updated", vec![], None).unwrap();
+    put(&mut owner, Some(3.into()), b"updated", vec![]).unwrap();
     options.seek = Some(Seek {
         key: between,
         primary_key: None,
@@ -360,7 +359,7 @@ fn seek_queries_use_btree_search_without_a_temp_sort() {
 #[test]
 fn range_delete_removes_only_selected_records_and_their_index_entries() {
     let mut owner = indexed();
-    let initial_usage = owner.candidate_metadata(TX).unwrap().usage;
+    let initial_usage = super::super::used_page_bytes(&owner.connection).unwrap();
     owner
         .delete_range(
             TX,
@@ -383,10 +382,7 @@ fn range_delete_removes_only_selected_records_and_their_index_entries() {
         primary_keys(&owner, &query(&owner, CursorDirection::Next)),
         [1, 5].map(Key::from)
     );
-    assert_eq!(
-        owner.candidate_metadata(TX).unwrap().usage,
-        initial_usage - 3 * (8 + 1)
-    );
+    assert!(super::super::used_page_bytes(&owner.connection).unwrap() <= initial_usage);
     assert_eq!(
         owner
             .connection

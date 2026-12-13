@@ -31,7 +31,6 @@ pub use transaction_queue::{
     TransactionRequestStatus, TransactionRequestWake,
 };
 mod types;
-mod usage;
 
 pub use cursor::{
     apply_collection_direction, apply_cursor_direction_by_key, compare_cursor_direction,
@@ -48,7 +47,6 @@ pub use options::{
 };
 pub use types::{
     DatabaseHandle, IndexInfo, IndexOptions, IndexedDbExternalObject,
-    IndexedDbFileSystemHandleBucket, IndexedDbFileSystemHandleKind, IndexedDbQuotaCheck,
-    IndexedDbValue, ObjectStoreInfo, ObjectStoreOptions, RecordSnapshot, TransactionHandle,
-    TransactionMode,
+    IndexedDbFileSystemHandleBucket, IndexedDbFileSystemHandleKind, IndexedDbValue,
+    ObjectStoreInfo, ObjectStoreOptions, RecordSnapshot, TransactionHandle, TransactionMode,
 };

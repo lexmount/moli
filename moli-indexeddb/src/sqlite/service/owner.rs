@@ -325,6 +325,7 @@ impl DatabaseOwner {
             let state = entry.state.clone();
             let catalog = entry.catalog.clone();
             let location = entry.location.clone();
+            let charge = entry.charge.clone();
             let result = self.close().and_then(|()| {
                 if deleting
                     && let (Some(catalog), Location::Disk { path, .. }) = (catalog, location)
@@ -335,7 +336,10 @@ impl DatabaseOwner {
             });
             if deleting {
                 match &result {
-                    Ok(()) => state.deleted.store(true, Ordering::Release),
+                    Ok(()) => {
+                        charge.set(0);
+                        state.deleted.store(true, Ordering::Release);
+                    }
                     Err(error) => *state.failure.lock() = Some(error.clone()),
                 }
             }

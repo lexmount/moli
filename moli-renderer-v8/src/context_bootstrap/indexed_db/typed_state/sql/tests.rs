@@ -219,7 +219,6 @@ impl Backend {
                 keys: vec![Key::from("group-key")],
             }],
             add_only: false,
-            quota: None,
         });
     }
 
@@ -536,7 +535,7 @@ fn quota_requires_a_logical_connection_in_the_transport_fixture() {
 }
 
 #[test]
-fn transport_writes_enforce_real_bucket_quota_and_restore_generated_keys() {
+fn transport_writes_are_provisional_until_the_bucket_commit_check() {
     crate::ensure_v8_for_test();
     let backend = Backend::with_store_quota(
         ObjectStoreOptions {
@@ -570,21 +569,41 @@ fn transport_writes_enforce_real_bucket_quota_and_restore_generated_keys() {
         requests.push(request);
     }
     assert_eq!(drain_sql(scope, &backend), 2);
-    let error = request_value(scope, requests[0], IndexedDbRequestValue::PendingError)
-        .unwrap()
-        .to_object(scope)
-        .unwrap();
-    // Bare transport contexts do not install DOMException's JS prototype.
-    // The clone helper checks the native QuotaExceededError brand and fields.
-    let (_, quota, requested) =
-        crate::context_bootstrap::quota_exceeded_error_clone_fields(scope, error)
-            .expect("the request contains a branded quota error");
-    assert_eq!(quota, Some(1024.0));
-    assert!(requested.is_some_and(|requested| requested > 1024.0));
-    assert_eq!(result(scope, requests[1]).number_value(scope), Some(1.0));
+    assert_eq!(result(scope, requests[0]).number_value(scope), Some(1.0));
+    assert_eq!(result(scope, requests[1]).number_value(scope), Some(2.0));
     assert!(matches!(
         backend.execute(backend.count()),
-        CommandResult::Count(1)
+        CommandResult::Count(2)
+    ));
+    let quota = super::super::super::storage_bucket::sql_quota_owner(scope, transaction)
+        .unwrap()
+        .unwrap();
+    let (send, ready) = mpsc::channel();
+    quota
+        .dispatch_indexed_db(
+            backend.client.clone(),
+            Command::Commit {
+                transaction: TX,
+                quota: None,
+            },
+            move |reply| {
+                send.send(reply).unwrap();
+            },
+        )
+        .unwrap();
+    let reply = ready
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        reply.result,
+        Err(IndexedDbError::QuotaExceeded { quota: 1024, .. })
+    ));
+    assert!(reply.active_transaction.is_none());
+    backend.begin(TX);
+    assert!(matches!(
+        backend.execute(backend.count()),
+        CommandResult::Count(0)
     ));
 }
 
@@ -1571,7 +1590,6 @@ fn discarded_inline_prepare_aborts_native_transaction() {
         value,
         indexes: Vec::new(),
         add_only: false,
-        quota: None,
     }) else {
         panic!("generated key after rollback")
     };
@@ -1818,7 +1836,6 @@ fn sql_collection_batches_keep_one_operation_in_flight_until_the_whole_result_is
             value,
             indexes: Vec::new(),
             add_only: false,
-            quota: None,
         });
     }
     let (transaction, store) = write_store(scope, &backend, true);

@@ -68,7 +68,6 @@ fn write(store: StoreId, transaction: TransactionHandle, key: Key, byte: u8) -> 
         value: vec![byte; 128].into(),
         indexes: vec![],
         add_only: false,
-        quota: None,
     }
 }
 

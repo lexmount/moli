@@ -71,6 +71,7 @@ impl Entry {
                         && matches!(mode, OpenMode::Create)
                     {
                         catalog.prepare(path, &entry.identity)?;
+                        entry.charge.set(0);
                     }
                     let mode = if entry.initialized {
                         OpenMode::Existing
@@ -115,6 +116,7 @@ impl Entry {
                     // Reopening a file does not change its published schema.
                     database.committed = previous.clone();
                 }
+                entry.charge.set(database.committed_bytes);
                 database.blobs = Some(entry.blobs.clone());
                 entry.database = Some(database);
                 if entry.location.disk_path().is_some() {
@@ -126,7 +128,7 @@ impl Entry {
             }
             Err(error) => {
                 // The owner will retire this generation in the current turn.
-                // Keep its header charge visible until removal succeeds.
+                // Keep charging its file until retirement succeeds.
                 if matches!(error, IndexedDbError::Corruption(_)) && entry.is_cold_generation() {
                     return Err(error);
                 }
@@ -304,7 +306,6 @@ impl Entry {
                 value,
                 indexes,
                 add_only,
-                quota,
             } => database
                 .write(
                     transaction,
@@ -314,7 +315,6 @@ impl Entry {
                         value,
                         indexes,
                         add_only,
-                        quota,
                     },
                 )
                 .map(CommandResult::Key),
@@ -323,9 +323,8 @@ impl Entry {
                 request,
                 value,
                 indexes,
-                quota,
             } => database
-                .finish_write(transaction, request, value, indexes, quota)
+                .finish_write(transaction, request, value, indexes)
                 .map(CommandResult::Key),
             Command::CancelWrite {
                 transaction,
@@ -372,9 +371,13 @@ impl Entry {
                 .delete_range(transaction, store, &range)
                 .map(|_| CommandResult::Unit),
             Command::Commit { transaction, quota } => {
+                let before = database.committed_bytes;
                 let result = database
                     .commit_with_quota(transaction, quota)
                     .map(|_| CommandResult::Unit);
+                if result.is_ok() && before != database.committed_bytes {
+                    entry.charge.set(database.committed_bytes);
+                }
                 if result.is_err() && database.is_transaction_active() {
                     let _ = database.abort(transaction);
                 }

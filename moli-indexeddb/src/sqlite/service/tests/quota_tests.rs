@@ -24,7 +24,6 @@ fn write(store: StoreId) -> Command {
         value: b"kept".to_vec().into(),
         indexes: vec![],
         add_only: false,
-        quota: None,
     }
 }
 
@@ -62,7 +61,6 @@ fn quota_preflight_failure_reconciles_prepared_and_atomic_requests_and_commit() 
             request: prepared.id,
             value: b"discarded".to_vec().into(),
             indexes: vec![],
-            quota: None,
         },
     );
     assert!(matches!(

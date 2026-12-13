@@ -1,4 +1,4 @@
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 
 CREATE TABLE database_info (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -16,7 +16,6 @@ CREATE TABLE database_metadata (
     key_format INTEGER NOT NULL CHECK (key_format = 1),
     key_path_format INTEGER NOT NULL CHECK (key_path_format = 1),
     value_format INTEGER NOT NULL CHECK (value_format = 1),
-    usage INTEGER NOT NULL CHECK (usage >= 0),
     next_store_id INTEGER NOT NULL DEFAULT 1 CHECK (next_store_id > 0),
     next_index_id INTEGER NOT NULL DEFAULT 1 CHECK (next_index_id > 0),
     next_record_id INTEGER NOT NULL DEFAULT 1 CHECK (next_record_id > 0),
@@ -51,7 +50,6 @@ CREATE TABLE records (
     key_sort BLOB NOT NULL CHECK (length(key_sort) > 0),
     key_value BLOB NOT NULL CHECK (length(key_value) > 0),
     wire_size INTEGER NOT NULL CHECK (wire_size >= 0),
-    usage INTEGER NOT NULL CHECK (usage >= 0),
     UNIQUE (store_id, key_sort)
 ) STRICT, WITHOUT ROWID;
 
