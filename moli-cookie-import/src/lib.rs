@@ -173,9 +173,14 @@ pub fn import_session_state(request: &ImportRequest<'_>) -> Result<ImportSummary
     let cookies = if imported_cookies.is_empty() {
         None
     } else {
+        let path = partition.cookies_path();
         Some(moli_cookie_db::CookieDatabase::open(
-            partition.cookies_path().to_owned(),
-            moli_sqlite::OpenMode::Create,
+            path.to_owned(),
+            if path.try_exists()? {
+                moli_sqlite::OpenMode::Existing
+            } else {
+                moli_sqlite::OpenMode::Create
+            },
             runtime.handle(),
         )?)
     };
