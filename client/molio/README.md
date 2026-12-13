@@ -40,10 +40,10 @@ The frontend runs in a headless Chromium process with a temporary profile. Its b
 
 The available panels and commands depend on Moli's CDP support. Use **Computed** and **Show all** to inspect resolved styles. The Styles pane can display inline styles, but Moli does not yet report the full list of matching stylesheet rules. To record the main document request in Network, reload through DevTools. Navigation from the desktop address bar uses the native loading path.
 
-To check compatibility with your installed Chromium, run the live docking test. It starts with a detached frontend, switches to a docked panel and verifies the new frame size. The regular desktop test suite exercises placement and input routing without launching Chromium.
+To check compatibility with your installed Chromium, run the live frontend tests. They exercise docking, resizing, frontend zoom, soft menus and Console editing through GPUI's text input and clipboard callbacks. To check a platform input method, open Console with that input method active, start composing, cancel once and then commit a candidate. The candidate window should follow the caret and the committed text should appear once.
 
 ```sh
-cargo nextest run --locked -p molio --run-ignored ignored-only chromium_docks
+cargo nextest run --locked -p molio --run-ignored ignored-only chromium_
 ```
 
 ## Remote debugging

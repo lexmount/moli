@@ -48,19 +48,7 @@ impl MoliTextInputBridge {
 
     pub fn text(&self, range: Range<usize>, actual: &mut Option<Range<usize>>) -> Option<String> {
         let editor = self.editor()?;
-        if range.end < editor.text_start
-            || range.start > editor.text_start + editor.text.encode_utf16().count()
-        {
-            return None;
-        }
-        let bytes = utf8_range(
-            &editor.text,
-            range.start.saturating_sub(editor.text_start)
-                ..range.end.saturating_sub(editor.text_start),
-        );
-        let units = utf16_range(&editor.text, bytes.clone());
-        *actual = Some(editor.text_start + units.start..editor.text_start + units.end);
-        Some(editor.text[bytes].to_owned())
+        text_for_range(&editor.text, editor.text_start, range, actual)
     }
 
     pub fn edit(&mut self, action: RendererViewportEditAction) -> Option<RendererViewportEdit> {
@@ -105,6 +93,26 @@ impl MoliTextInputBridge {
         }
         Some(edit)
     }
+}
+
+/// Platform ranges use UTF-16 offsets into the editor, even when the
+/// renderer only supplies a slice of text around the caret.
+pub fn text_for_range(
+    text: &str,
+    offset: usize,
+    range: Range<usize>,
+    actual: &mut Option<Range<usize>>,
+) -> Option<String> {
+    if range.end < offset || range.start > offset + text.encode_utf16().count() {
+        return None;
+    }
+    let bytes = utf8_range(
+        text,
+        range.start.saturating_sub(offset)..range.end.saturating_sub(offset),
+    );
+    let units = utf16_range(text, bytes.clone());
+    *actual = Some(offset + units.start..offset + units.end);
+    Some(text[bytes].to_owned())
 }
 
 fn replacement_range(

@@ -2,6 +2,7 @@
 //! connection, independently of whether it is docked or in a separate window.
 #[cfg(unix)]
 mod frontend;
+mod ime;
 mod pane;
 
 pub use pane::Pane;
@@ -111,6 +112,8 @@ pub enum Event {
 enum Update {
     Copy(String),
     Cursor(String),
+    Zoom(f32),
+    Editor(Option<ime::Editor>),
     #[serde(skip)]
     Frame(Arc<gpui::RenderImage>),
     #[serde(untagged)]

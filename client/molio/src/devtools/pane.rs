@@ -8,17 +8,20 @@ use gpui::{
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use super::{DockSide, Event, Frontend, Update, Viewport};
+use super::{DockSide, Event, Frontend, Update, Viewport, ime::Editor};
 use crate::surface::{dom_key, modifiers, mouse_button};
 
 /// The same entity can be hosted in the tab or a separate GPUI window.
 /// Its input pipe and the inspected target stay attached across reparenting.
 pub struct Pane {
     pub focus: FocusHandle,
-    input: mpsc::UnboundedSender<(&'static str, Value)>,
+    pub(super) input: mpsc::UnboundedSender<(&'static str, Value)>,
     viewport: watch::Sender<Viewport>,
     image: Option<Arc<RenderImage>>,
-    origin: Point<Pixels>,
+    pub(super) origin: Point<Pixels>,
+    pub(super) zoom: f32,
+    pub(super) editor: Option<Editor>,
+    last_caret: Option<gpui::Bounds<Pixels>>,
     buttons: i32,
     cursor: CursorStyle,
     _inbox: gpui::Task<()>,
@@ -53,6 +56,16 @@ impl Pane {
                             cx.notify();
                         }
                         Update::Layout(event) => cx.emit(event),
+                        Update::Editor(editor) => {
+                            pane.update_editor(editor);
+                            cx.notify();
+                        }
+                        Update::Zoom(zoom) => {
+                            if zoom.is_finite() && zoom > 0. {
+                                pane.zoom = zoom;
+                                cx.notify();
+                            }
+                        }
                         Update::Cursor(cursor) => {
                             pane.cursor = match cursor.as_str() {
                                 "pointer" => CursorStyle::PointingHand,
@@ -81,6 +94,9 @@ impl Pane {
                 viewport,
                 image: None,
                 origin: Point::default(),
+                zoom: 1.,
+                editor: None,
+                last_caret: None,
                 buttons: 0,
                 cursor: CursorStyle::Arrow,
                 _inbox: inbox,
@@ -104,6 +120,8 @@ impl Pane {
     }
 
     pub fn hide(&mut self) {
+        self.last_caret = None;
+        self.finish_composition();
         self.leave();
         self.viewport.send_modify(|v| v.visible = false);
         self.buttons = 0;
@@ -115,6 +133,12 @@ impl Pane {
         }
     }
 
+    // GPUI supplies logical pixels. Only the frontend's browser zoom
+    // changes their relationship to CDP's CSS pixel coordinates.
+    fn css_position(&self, position: Point<Pixels>) -> Point<Pixels> {
+        (position - self.origin) / self.zoom
+    }
+
     fn mouse(
         &self,
         kind: &str,
@@ -123,7 +147,7 @@ impl Pane {
         button: Option<MouseButton>,
         clicks: usize,
     ) {
-        let pos = position - self.origin;
+        let pos = self.css_position(position);
         let button = match button {
             Some(MouseButton::Left) => "left",
             Some(MouseButton::Middle) => "middle",
@@ -171,6 +195,15 @@ impl Pane {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        if self.composing() {
+            // Return unhandled keys to the platform input context. Sending
+            // printable key events here would duplicate the IME's commit.
+            if stroke.key == "escape" {
+                self.compose(None, "", None);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let primary = if cfg!(target_os = "macos") {
             stroke.modifiers.platform
         } else {
@@ -235,8 +268,12 @@ fn virtual_key(key: &str) -> u8 {
 }
 
 impl Render for Pane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.composing() && (!self.focus.is_focused(window) || !window.is_window_active()) {
+            self.finish_composition();
+        }
         let view = cx.entity();
+        let focus = self.focus.clone();
         let moving = view.clone();
         let releasing = view.clone();
         let mut pane = div()
@@ -264,7 +301,7 @@ impl Render for Pane {
                 cx.listener(|pane, _: &crate::browser::InspectElement, _, _| pane.shortcut('C')),
             )
             .on_scroll_wheel(cx.listener(|pane, e: &ScrollWheelEvent, _, cx| {
-                let pos = e.position - pane.origin;
+                let pos = pane.css_position(e.position);
                 let delta = e.delta.pixel_delta(px(40.));
                 let _ = pane.input.send((
                     "Input.dispatchMouseEvent",
@@ -312,6 +349,7 @@ impl Render for Pane {
             pane = pane.on_mouse_down(
                 button,
                 cx.listener(|pane, e: &MouseDownEvent, window, cx| {
+                    pane.finish_composition();
                     pane.focus.focus(window, cx);
                     pane.buttons |= mouse_button(e.button).1;
                     pane.mouse(
@@ -338,8 +376,20 @@ impl Render for Pane {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
+                    window.handle_input(
+                        &focus,
+                        gpui::ElementInputHandler::new(bounds, view.clone()),
+                        cx,
+                    );
                     view.update(cx, |pane, _| {
                         pane.origin = bounds.origin;
+                        // IMEs can position the candidate window before sending
+                        // any preedit. Refresh the spot only when it moves.
+                        let caret = pane.caret_bounds().filter(|_| focus.is_focused(window));
+                        if pane.last_caret != caret {
+                            pane.last_caret = caret;
+                            window.invalidate_character_coordinates();
+                        }
                         let view = Viewport {
                             width: f32::from(bounds.size.width).round().max(1.) as u32,
                             height: f32::from(bounds.size.height).round().max(1.) as u32,
