@@ -1773,6 +1773,43 @@ fn opfs_directory_move_reparents_subtrees_and_enforces_hierarchical_locks() {
     );
 }
 #[test]
+fn opfs_stale_root_cannot_clear_replacement_tree() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://opfs-root-remove.test/");
+    vm.exec(
+        r#"
+        globalThis.rootRemoval = "pending";
+        (async () => {
+          const oldRoot = await navigator.storage.getDirectory();
+          await oldRoot.getFileHandle("entry", { create: true });
+          await oldRoot.remove({ recursive: true });
+
+          const root = await navigator.storage.getDirectory();
+          const file = await root.getFileHandle("entry", { create: true });
+          const writer = await file.createWritable();
+          await writer.write("replacement");
+          await writer.close();
+
+          const result = await oldRoot.remove({ recursive: true }).then(
+            () => "resolved", error => error.name
+          );
+          const current = await root.getFileHandle("entry");
+          return [result, await new Response(await current.getFile()).text()];
+        })().then(
+          result => { globalThis.rootRemoval = JSON.stringify(result); },
+          error => { globalThis.rootRemoval = error.name; }
+        );
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("globalThis.rootRemoval")
+            .unwrap(),
+        r#"["NotFoundError","replacement"]"#
+    );
+}
+
+#[test]
 fn storage_bucket_delete_revokes_opfs_sessions_and_isolates_same_name_recreate() {
     let mut vm = new_storage_page_task_executor_test_vm("https://opfs-bucket-delete.test/");
 

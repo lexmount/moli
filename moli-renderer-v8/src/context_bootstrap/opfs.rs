@@ -1327,6 +1327,8 @@ fn file_system_handle_remove_callback<'s>(
         move |opfs| {
             let path = path.current();
             if path.is_root() {
+                // A root clear changes the catalog instance but keeps the bucket key.
+                opfs.entry_kind(&key, &path)?;
                 opfs.clear_bucket(&key)?;
                 Ok(None)
             } else {
