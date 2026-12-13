@@ -1,9 +1,11 @@
 use crate::dom::native::DomHost;
+use crate::network::ResourceRequestClient;
 use crate::parser::HtmlParser;
-use crate::script_vm::{ScriptVmDefaultWorldBootstrap, StandaloneScriptVmHarness};
+use crate::runtime::{PageDomManipulationTestFamily, PageVmTaskExecutorTestHarness};
+use crate::script_vm::{ScriptVm, ScriptVmDefaultWorldBootstrap, StandaloneScriptVmHarness};
 use url::Url;
 
-fn handle(vm: &StandaloneScriptVmHarness, id: &str) -> crate::dom::NodeId {
+fn handle(vm: &ScriptVm, id: &str) -> crate::dom::NodeId {
     vm._context_host
         .borrow()
         .dom_host()
@@ -157,15 +159,23 @@ fn explicit_submit_does_not_click_a_default_button_and_enter_keeps_implicit_rule
     }
 }
 
-#[test]
-fn explicit_submit_reuses_validation_and_submitter_overrides() {
-    let mut vm = new_parsed_test_vm(
-        "https://submit.test/",
-        "<form id=f action='/default'><input required name=q><button id=send name=button value=send formaction='/override' formnovalidate>send</button></form>",
+#[tokio::test]
+async fn explicit_submit_reuses_validation_and_submitter_overrides() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let document = HtmlParser::SCRIPTING_ENABLED.parse(
+        Url::parse("https://submit.test/").unwrap(),
+        "<form id=f action='/default'><input required name=q><button id=send name=button value=send formaction='/override' formnovalidate>send</button></form>".to_owned(),
     );
+    let mut vm =
+        PageVmTaskExecutorTestHarness::new_with_dom_host(DomHost::from_dom(document), &loader);
     vm.eval("globalThis.events = []; const f=document.getElementById('f'); f.addEventListener('click', ()=>events.push('click')); f.addEventListener('submit', e=>events.push(e.submitter.id))").unwrap();
     let form = handle(&vm, "f");
     vm.submit_control_form(form).unwrap();
+    assert!(
+        !vm.has_ready_dom_manipulation_family_for_test(
+            PageDomManipulationTestFamily::FormNavigation
+        )
+    );
     assert!(
         vm.take_pending_location_navigation_with_seed().is_none(),
         "invalid form is not submitted"
@@ -174,6 +184,12 @@ fn explicit_submit_reuses_validation_and_submitter_overrides() {
     let button = handle(&vm, "send");
     vm.submit_control_form(button).unwrap();
     assert_eq!(vm.eval("JSON.stringify(events)").unwrap(), r#"["send"]"#);
+    assert!(vm.take_pending_location_navigation_with_seed().is_none());
+    assert!(
+        vm.run_one_dom_manipulation_body_for_test(PageDomManipulationTestFamily::FormNavigation)
+            .await
+            .unwrap()
+    );
     let pending = vm
         .take_pending_location_navigation_with_seed()
         .expect("submitter skips validation and chooses action");
