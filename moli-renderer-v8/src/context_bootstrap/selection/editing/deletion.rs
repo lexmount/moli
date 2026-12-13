@@ -1043,7 +1043,7 @@ fn trailing_break(dom: &DomHost, mut node: DomHandle) -> Option<DomHandle> {
     }
 }
 
-fn adjacent_text_span(
+pub(super) fn adjacent_text_span(
     runtime: &PageScriptHost,
     node: DomHandle,
     parent: DomHandle,

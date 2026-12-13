@@ -4154,6 +4154,35 @@ impl ScriptVm {
                 )));
             }
 
+            if modifiers == 0
+                && !target.is_text_control
+                && matches!(
+                    key_lower.as_str(),
+                    "arrowleft" | "left" | "arrowright" | "right" | "home" | "end"
+                )
+                && let Some(host) = editing_host_for_input(runtime, handle)
+                && let Some(document) = runtime.dom_host().owner_document_handle(host)
+                && let Some(caret) = crate::context_bootstrap::keyboard_editing_caret(
+                    runtime, document, host, &key_lower,
+                )
+                && let Some(context) =
+                    node_owner_document_relevant_context(scope, runtime_ptr, host)
+            {
+                let scope = &mut v8::ContextScope::new(scope, context);
+                crate::context_bootstrap::restore_editing_selection(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    host,
+                    DocumentSelectionSnapshot {
+                        start: caret,
+                        end: caret,
+                    },
+                    false,
+                );
+                return Ok(input_dispatch_outcome(true));
+            }
+
             if target.is_text_control {
                 text_control_selection::move_text_control_selection(
                     scope,
