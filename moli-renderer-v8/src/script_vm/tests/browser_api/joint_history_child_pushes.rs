@@ -45,7 +45,7 @@ fn joint_history_refresh_and_resync_prune_disconnected_frames_only() {
                 if resync {
                     host.resync_child_browsing_contexts(scope);
                 } else {
-                    host.refresh_child_browsing_context(scope, frame);
+                    host.refresh_child_browsing_context_and_queue_ready_work(scope, frame, false);
                 }
                 Ok(())
             })

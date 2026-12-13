@@ -265,10 +265,11 @@ impl PageScriptHost {
             .is_some_and(|entry| entry.retirement.is_some())
     }
 
-    pub(crate) fn refresh_child_browsing_context(
+    fn refresh_child_browsing_context(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
+        srcdoc_set: bool,
     ) -> Option<FrameDocumentClassicScriptSchedulerWork> {
         // Reinsertion from a cancellation or unload handler creates a new
         // Window. Dismiss a prepared sibling before installing its successor.
@@ -356,9 +357,16 @@ impl PageScriptHost {
                 };
                 let initial_attribute_navigation_ignored =
                     is_new && ignored_attribute_bootstrap.is_some();
-                let attribute_bootstrap_changed = existing
-                    .as_ref()
-                    .is_some_and(|entry| entry.attribute_bootstrap_changed(&attribute_bootstrap));
+                // Setting srcdoc navigates even if its markup is unchanged. Rediscovering
+                // the same frame or refreshing its name must keep the live Document.
+                let is_srcdoc = matches!(
+                    attribute_bootstrap,
+                    ChildBrowsingContextBootstrap::Srcdoc { .. }
+                );
+                let attribute_bootstrap_changed = existing.as_ref().is_some_and(|entry| {
+                    (srcdoc_set && is_srcdoc)
+                        || entry.attribute_bootstrap_changed(&attribute_bootstrap)
+                });
                 // Keep an existing document while hidden. Rediscovery starts
                 // the latest requested navigation once the owner has a box.
                 if (is_new || attribute_bootstrap_changed)
@@ -376,11 +384,7 @@ impl PageScriptHost {
                     .unwrap_or_else(|| {
                         Self::child_browsing_context_initial_live_bootstrap(&attribute_bootstrap)
                     });
-                let srcdoc_attribute_changed = attribute_bootstrap_changed
-                    && matches!(
-                        attribute_bootstrap,
-                        ChildBrowsingContextBootstrap::Srcdoc { .. }
-                    );
+                let srcdoc_attribute_changed = attribute_bootstrap_changed && is_srcdoc;
                 let attribute_pushes_history = srcdoc_attribute_changed
                     && Self::child_browsing_context_navigation_entry_url(&attribute_bootstrap)
                         .is_some_and(|url| {
@@ -1016,7 +1020,7 @@ impl PageScriptHost {
         }
         let ready_work = handles
             .into_iter()
-            .filter_map(|handle| self.refresh_child_browsing_context(scope, handle))
+            .filter_map(|handle| self.refresh_child_browsing_context(scope, handle, false))
             .collect();
         (true, ready_work)
     }
@@ -1398,7 +1402,7 @@ impl PageScriptHost {
         live_handles
             .iter()
             .copied()
-            .filter_map(|handle| self.refresh_child_browsing_context(scope, handle))
+            .filter_map(|handle| self.refresh_child_browsing_context(scope, handle, false))
             .collect()
     }
 
@@ -1406,8 +1410,9 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
+        srcdoc_set: bool,
     ) {
-        if let Some(work) = self.refresh_child_browsing_context(scope, handle) {
+        if let Some(work) = self.refresh_child_browsing_context(scope, handle, srcdoc_set) {
             self.push_child_document_script_ready_input(work);
         }
     }
