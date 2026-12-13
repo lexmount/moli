@@ -344,6 +344,21 @@ impl CacheStorageClient {
         operation: CacheStorageOperation,
     ) -> Result<CacheStorageResult> {
         registry.retry_cache_reclamation();
+        let mut invalid = Vec::new();
+        let result = self.execute_checked(registry, operation, &mut invalid)?;
+        if !invalid.is_empty() {
+            let retired = registry.database.delete_cache_entries(invalid)?;
+            registry.reclaim_cache_bodies_after_commit(retired);
+        }
+        Ok(result)
+    }
+
+    fn execute_checked(
+        &self,
+        registry: &mut CacheRegistry,
+        operation: CacheStorageOperation,
+        invalid: &mut Vec<i64>,
+    ) -> Result<CacheStorageResult> {
         match operation {
             CacheStorageOperation::Open(bucket, name) => {
                 let bucket = bucket.resolve(registry)?;
@@ -389,7 +404,7 @@ impl CacheStorageClient {
                     let Some(id) = registry.database.cache_named(bucket.bucket_id(), &name)? else {
                         continue;
                     };
-                    let entries = select_entries(registry, id, Some(&query), 1)?;
+                    let entries = scan_entries(registry, id, Some(&query), 1, invalid)?;
                     if !entries.is_empty() {
                         return Ok(CacheStorageResult::Responses(
                             self.responses(registry, entries),
@@ -401,7 +416,7 @@ impl CacheStorageClient {
             CacheStorageOperation::Match(cache, query, all) => {
                 registry.check_cache(&cache)?;
                 let limit = if all { usize::MAX } else { 1 };
-                let entries = select_entries(registry, cache.id, query.as_ref(), limit)?;
+                let entries = scan_entries(registry, cache.id, query.as_ref(), limit, invalid)?;
                 Ok(CacheStorageResult::Responses(
                     self.responses(registry, entries),
                 ))
@@ -410,10 +425,11 @@ impl CacheStorageClient {
                 registry.check_cache(&cache)?;
                 if query.is_none() {
                     return Ok(CacheStorageResult::Requests(
-                        registry.database.cache_request_keys(cache.id)?,
+                        registry.database.cache_request_keys(cache.id, invalid)?,
                     ));
                 }
-                let entries = select_entries(registry, cache.id, query.as_ref(), usize::MAX)?;
+                let entries =
+                    scan_entries(registry, cache.id, query.as_ref(), usize::MAX, invalid)?;
                 let keys = entries
                     .into_iter()
                     .map(|entry| CacheStorageRequest {
@@ -425,7 +441,7 @@ impl CacheStorageClient {
             }
             CacheStorageOperation::DeleteEntries(cache, query) => {
                 registry.check_cache(&cache)?;
-                let entries = select_entries(registry, cache.id, Some(&query), usize::MAX)?;
+                let entries = scan_entries(registry, cache.id, Some(&query), usize::MAX, invalid)?;
                 let ids = entries.into_iter().map(|entry| entry.id);
                 let retired = registry.database.delete_cache_entries(ids)?;
                 let deleted = !retired.is_empty();
@@ -867,11 +883,22 @@ fn cache_quota_locator(bucket: &StorageBucketIdentity) -> StorageBucketLocator {
     }
 }
 
+#[cfg(test)]
 pub(super) fn select_entries(
     registry: &CacheRegistry,
     id: StorageBucketCacheId,
     query: Option<&StorageBucketCacheQuery>,
     limit: usize,
+) -> Result<Vec<StoredCacheEntry>> {
+    scan_entries(registry, id, query, limit, &mut Vec::new())
+}
+
+fn scan_entries(
+    registry: &CacheRegistry,
+    id: StorageBucketCacheId,
+    query: Option<&StorageBucketCacheQuery>,
+    limit: usize,
+    invalid: &mut Vec<i64>,
 ) -> Result<Vec<StoredCacheEntry>> {
     if query.is_some_and(|query| !query.ignore_method && !query.method.eq_ignore_ascii_case("GET"))
     {
@@ -898,6 +925,7 @@ pub(super) fn select_entries(
                 .then_some(entry))
         },
         limit,
+        invalid,
     )
 }
 
