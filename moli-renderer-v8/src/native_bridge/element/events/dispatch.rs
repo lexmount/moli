@@ -20,6 +20,13 @@ pub(crate) fn dispatch_beforeinput(
     let Some(event) = construct_input_event(scope, "beforeinput", input_type, data) else {
         return false;
     };
+    crate::context_bootstrap::set_beforeinput_target_range(
+        scope,
+        unsafe { &*runtime_ptr },
+        event,
+        target,
+        input_type,
+    );
     dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
 }
 

@@ -6,6 +6,45 @@ use moli_webapi::events::subclasses::InputEventInit;
 
 const INPUT_EVENT_TARGET_RANGES_SLOT: &str = "__moliInputEventTargetRanges";
 
+const INPUT_EVENT_RANGE_TARGET_SLOT: &str = "__moliInputEventRangeTarget";
+
+/// Restrict the ranges to listeners seeing the original dispatch target.
+/// Keep the target with the ranges so Node dispatch releases both together.
+pub(crate) fn bind_input_event_range_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+    target: v8::Local<'s, v8::Object>,
+) {
+    let event = event_backing(scope, event);
+    if let Some(ranges) = get_private_value(scope, event, INPUT_EVENT_TARGET_RANGES_SLOT)
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+    {
+        set_private_value(
+            scope,
+            ranges.into(),
+            INPUT_EVENT_RANGE_TARGET_SLOT,
+            target.into(),
+        );
+    }
+}
+
+pub(crate) fn set_beforeinput_target_range<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &crate::native_bridge::PageScriptHost,
+    event: v8::Local<'s, v8::Object>,
+    host: crate::document_runtime::DomHandle,
+    input_type: crate::native_bridge::element::TextEditInputType,
+) {
+    let Some(range) = crate::context_bootstrap::selection::beforeinput_target_range(
+        scope, runtime, host, input_type,
+    ) else {
+        return;
+    };
+    let event = event_backing(scope, event);
+    let ranges = v8::Array::new_with_elements(scope, &[range.into()]);
+    set_private_value(scope, event, INPUT_EVENT_TARGET_RANGES_SLOT, ranges.into());
+}
+
 pub(crate) fn clear_input_event_target_ranges<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
@@ -53,6 +92,14 @@ pub(in crate::context_bootstrap) fn input_event_get_target_ranges_callback<'s>(
     if let Some(ranges) = get_private_value(scope, event, INPUT_EVENT_TARGET_RANGES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     {
+        if let Some(original) =
+            get_private_value(scope, ranges.into(), INPUT_EVENT_RANGE_TARGET_SLOT)
+            && !event_attribute(scope, event, "target")
+                .is_some_and(|target| target.strict_equals(original))
+        {
+            rv.set(v8::Array::new(scope, 0).into());
+            return;
+        }
         snapshots.reserve(ranges.length() as usize);
         for index in 0..ranges.length() {
             let Some(range) = ranges

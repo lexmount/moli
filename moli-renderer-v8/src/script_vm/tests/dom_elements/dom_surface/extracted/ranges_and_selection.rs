@@ -1152,6 +1152,117 @@ fn exec_command_delete_includes_hidden_nodes_between_caret_and_content() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn beforeinput_ranges_describe_the_edit_before_listeners_change_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://beforeinput-ranges.test/",
+        "<!doctype html><div contenteditable><p>abcd</p></div><input value=abc>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        const p = editor.firstChild;
+        const text = p.firstChild;
+        const selection = getSelection();
+        editor.focus();
+        selection.collapse(text, 2);
+        const events = [];
+        const record = e => {
+          const ranges = e.getTargetRanges();
+          const r = ranges[0];
+          events.push([e.type, ranges.length, r ? [
+            r instanceof StaticRange && r.startContainer === text && r.endContainer === text,
+            r.startOffset, r.endOffset
+          ].join(":") : ""].join("/"));
+        };
+        document.addEventListener("beforeinput", e => {
+          globalThis.savedEvent = e;
+          if (e.inputType === "deleteContentBackward") selection.collapse(text, 3);
+          record(e);
+          if (e.inputType === "insertText") e.preventDefault();
+        });
+        document.addEventListener("input", record);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[text.data, ...events, savedEvent.getTargetRanges().length].join('|')")
+            .unwrap(),
+        "abd|beforeinput/1/true:1:2|input/0/|0"
+    );
+    vm.eval("events.length = 0; selection.setBaseAndExtent(p, 1, p, 0);")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[p.textContent, ...events, savedEvent.getTargetRanges().length].join('|')")
+            .unwrap(),
+        "abd|beforeinput/1/true:0:3|0"
+    );
+    vm.eval("events.length = 0; selection.collapse(p, 1);")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[...events, p.innerHTML].join('|')").unwrap(),
+        "beforeinput/1/true:3:3|abd"
+    );
+    vm.eval("events.length = 0; text.data = 'x😀y'; selection.collapse(text, 1);")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[text.data, ...events].join('|')").unwrap(),
+        "xy|beforeinput/1/true:1:3|input/0/"
+    );
+    vm.eval(
+        "events.length = 0; selection.selectAllChildren(p); editor.addEventListener('beforeinput', e => e.preventDefault(), { once: true });",
+    )
+    .unwrap();
+    let accelerator = if cfg!(target_os = "macos") { 4 } else { 2 };
+    vm.dispatch_key_event("keydown", "b", "KeyB", "", accelerator, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[savedEvent.inputType, ...events, p.innerHTML].join('|')")
+            .unwrap(),
+        "formatBold|beforeinput/1/true:0:2|xy"
+    );
+    vm.eval("events.length = 0; document.querySelector('input').focus();")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("events.join('|')").unwrap(), "beforeinput/0/");
+}
+
+#[test]
+fn input_event_ranges_follow_the_original_target_during_shadow_dispatch() {
+    let mut vm = new_storage_html_test_vm("https://input-ranges-shadow.test/");
+    vm.eval(
+        r#"
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const root = host.attachShadow({mode:'open'});
+        const text = root.appendChild(document.createTextNode('test'));
+        const range = new StaticRange({
+          startContainer: text, startOffset: 1, endContainer: text, endOffset: 2
+        });
+        const event = new InputEvent('input', {composed:true, bubbles:true, targetRanges:[range]});
+        const counts = [];
+        const record = e => counts.push(e.getTargetRanges().length);
+        document.addEventListener('input', record, true);
+        root.addEventListener('input', record);
+        host.addEventListener('input', record);
+        text.dispatchEvent(event);
+        record(event);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("counts.join(',')").unwrap(), "0,1,0,0");
+}
+
 #[test]
 fn exec_command_delete_joins_nested_editable_blocks() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-nested-blocks.test/");
