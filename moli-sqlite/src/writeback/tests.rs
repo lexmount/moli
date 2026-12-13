@@ -193,7 +193,7 @@ fn deferred_initialization_errors_reach_queries_flush_and_close() {
 }
 
 #[test]
-fn first_write_is_retained_across_failed_open_and_precedes_newer_writes() {
+fn retained_writes_survive_open_and_commit_failures_in_order() {
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::new().unwrap();
     let mut fail = true;
@@ -215,9 +215,27 @@ fn first_write_is_retained_across_failed_open_and_precedes_newer_writes() {
     let control = Arc::new(Control::default());
     client.record(Batch::put(1, 1, &control)).unwrap();
     client.record(Batch::put(2, 2, &control)).unwrap();
-    assert!(client.flush().is_err());
+    assert_eq!(
+        client.flush().unwrap_err().to_string(),
+        "temporary open error"
+    );
     client.record(Batch::put(1, 3, &control)).unwrap();
+    control.fail.store(true, Ordering::Release);
+    let snapshot = client
+        .submit_after_writes::<()>(|_| panic!("failed write must skip query"))
+        .unwrap();
+    assert_eq!(
+        snapshot.recv().unwrap().unwrap_err().to_string(),
+        "injected failure"
+    );
+    assert_eq!(control.commits.load(Ordering::Acquire), 0);
+
+    // Ordinary reads do not replay writes. The next barrier retries both
+    // batches together, with the newer value winning on the same key.
+    client.query(|_| Ok(())).unwrap();
+    assert_eq!(control.attempts.load(Ordering::Acquire), 1);
     client.flush().unwrap();
+    assert_eq!(control.commits.load(Ordering::Acquire), 1);
     assert_eq!(value(&client, 1), 3);
     assert_eq!(value(&client, 2), 2);
     owner.close().unwrap();

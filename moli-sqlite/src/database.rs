@@ -9,13 +9,24 @@ use tokio::sync::{oneshot, watch};
 
 type Open<E, S> = Box<dyn FnMut(OpenMode) -> Result<Option<S>, E> + Send>;
 
-enum Slot<E, S> {
+pub(crate) enum Slot<E, S> {
     Deferred { absent: bool, open: Open<E, S> },
     Open(S),
 }
 
 impl<E, S> Slot<E, S> {
-    fn run<T>(
+    pub(crate) fn lazy(mut open: impl FnMut() -> Result<S, E> + Send + 'static) -> Self {
+        Self::Deferred {
+            absent: true,
+            open: Box::new(move |_| open().map(Some)),
+        }
+    }
+
+    pub(crate) fn is_absent(&self) -> bool {
+        matches!(self, Self::Deferred { absent: true, .. })
+    }
+
+    pub(crate) fn run<T>(
         &mut self,
         if_absent: Option<T>,
         operation: impl FnOnce(&mut S) -> Result<T, E>,
@@ -190,21 +201,6 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
         )
     }
 
-    /// An empty barrier skips an unused writer. Failed initialization
-    /// leaves its configuration available to the next FIFO turn.
-    pub(crate) fn lazy(
-        runtime: RuntimeHandle,
-        mut open: impl FnMut() -> Result<S, E> + Send + 'static,
-    ) -> Self {
-        Self::new(
-            runtime,
-            Slot::Deferred {
-                absent: true,
-                open: Box::new(move |_| open().map(Some)),
-            },
-        )
-    }
-
     /// Adopt a state that already owns its connection policy. For example an
     /// IndexedDB generation may evict its physical connection while idle.
     pub fn from_state(runtime: RuntimeHandle, state: S) -> Self {
@@ -296,7 +292,7 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
                 };
                 if let Some(result) = skip(state) {
                     Ok((slot, Ok(result)))
-                } else if matches!(slot, Slot::Deferred { absent: true, .. })
+                } else if slot.is_absent()
                     && let Some(empty) = if_absent
                 {
                     Ok((slot, Ok(empty)))

@@ -46,24 +46,22 @@ impl BrowserCookieStoreHandle {
         // Join the current attempt, including its error. A caller arriving
         // after failure may start a fresh attempt with the same client.
         let attempt = self.attempt.lock().clone();
-        let result = attempt.get_or_init(|| {
-            let mut initialize = self.initialize.lock();
-            if let Some(open) = initialize.as_mut() {
-                let jar = open()?;
+        attempt
+            .get_or_init(|| {
+                let mut initialize = self.initialize.lock();
+                let open = initialize.as_mut().expect("unpublished cookie jar");
+                let jar = open().inspect_err(|_| {
+                    // Only the initializer advances the attempt. Waiters still
+                    // observe this error even if the next attempt succeeds.
+                    *self.attempt.lock() = Default::default();
+                })?;
                 self.store
                     .set(Mutex::new(jar))
                     .expect("initializer is serialized");
                 *initialize = None;
-            }
-            Ok(())
-        });
-        if let Err(error) = result {
-            let mut current = self.attempt.lock();
-            if Arc::ptr_eq(&attempt, &current) {
-                *current = Default::default();
-            }
-            return Err(error.clone());
-        }
+                Ok(())
+            })
+            .clone()?;
         Ok(self.store.get().expect("published cookie jar").lock())
     }
     /// Metadata-only inspection must not trigger a database load.
@@ -131,6 +129,7 @@ fn concurrent_cookie_restore_shares_one_attempt_then_retries() {
     for caller in [first, second] {
         assert_eq!(caller.join().unwrap().as_deref(), Some("first attempt"));
     }
+    assert!(jar.lock_if_initialized().is_none());
     assert!(jar.lock().is_ok());
     assert!(jar.lock_if_initialized().unwrap().is_ok());
 }

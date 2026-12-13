@@ -3,7 +3,7 @@
 //! an immutable commit, so its acknowledgement cannot clear newer changes.
 use crate::{
     CloseReceipt, ConnectionError, ConnectionOptions, Database, DatabaseLifetime, OpenMode,
-    RuntimeError, RuntimeHandle,
+    RuntimeError, RuntimeHandle, database::Slot,
 };
 use parking_lot::Mutex;
 use rusqlite::Connection;
@@ -84,7 +84,7 @@ struct Pending<B> {
 // Only the SQL FIFO touches failed edits. Their order relative to a new
 // batch or a snapshot follows directly from admission to that FIFO.
 struct Writer<B> {
-    connection: Connection,
+    connection: Slot<WritebackError, Connection>,
     retained: Option<B>,
 }
 impl<B: WriteBatch> Writer<B> {
@@ -97,9 +97,12 @@ impl<B: WriteBatch> Writer<B> {
             None => newer,
         };
         if batch.is_empty() {
-            return Ok(());
+            // A previous read may have failed to initialize the connection.
+            return self.connection.run(None, |_| Ok(()));
         }
-        let result = batch.write(&mut self.connection);
+        let result = self
+            .connection
+            .run(None, |connection| batch.write(connection));
         if let Err(error) = &result {
             // Keep the accepted edits ahead of newer ones. The next batch,
             // ordered query, flush or close retries them without an idle loop.
@@ -109,33 +112,8 @@ impl<B: WriteBatch> Writer<B> {
         result
     }
 }
-// An initializer can fail before the FIFO invokes the commit closure. The
-// closure is dropped before the next turn receives the unopened slot. Keep
-// its batch in that slot's initializer until the first successful open.
-struct Sealed<B: WriteBatch> {
-    batch: Option<B>,
-    unopened: Arc<Mutex<Option<B>>>,
-}
-impl<B: WriteBatch> Sealed<B> {
-    fn commit(mut self, writer: &mut Writer<B>) -> Result<()> {
-        writer.commit(self.batch.take().expect("commit once"))
-    }
-}
-impl<B: WriteBatch> Drop for Sealed<B> {
-    fn drop(&mut self) {
-        if let Some(batch) = self.batch.take()
-            && !batch.is_empty()
-        {
-            self.unopened
-                .lock()
-                .get_or_insert_with(B::default)
-                .merge(batch);
-        }
-    }
-}
 
 struct Shared<B> {
-    unopened: Arc<Mutex<Option<B>>>,
     pending: Mutex<Pending<B>>,
     database: Database<WritebackError, Writer<B>>,
 }
@@ -273,19 +251,17 @@ impl<B: WriteBatch> WritebackClient<B> {
 
     fn pair(
         runtime: RuntimeHandle,
-        mut open: impl FnMut() -> Result<Connection> + Send + 'static,
+        open: impl FnMut() -> Result<Connection> + Send + 'static,
     ) -> (Self, async_mpsc::Receiver<()>) {
         let (wake, receiver) = async_mpsc::channel(1);
-        let unopened = Arc::new(Mutex::new(None));
-        let retry = unopened.clone();
-        let database = Database::lazy(runtime.clone(), move || {
-            Ok(Writer {
-                connection: open()?,
-                retained: retry.lock().take(),
-            })
-        });
+        let database = Database::from_state(
+            runtime.clone(),
+            Writer {
+                connection: Slot::lazy(open),
+                retained: None,
+            },
+        );
         let shared = Arc::new(Shared {
-            unopened,
             pending: Mutex::new(Pending {
                 batch: B::default(),
                 operations: 0,
@@ -391,16 +367,16 @@ impl<B: WriteBatch> WritebackClient<B> {
         if pending.closed {
             return Err(WritebackError::new("database is closed"));
         }
-        let writes = include_writes.then(|| self.shared.seal(&mut pending));
+        let writes = include_writes.then(|| take_batch(&mut pending));
         // Seal and submit under one lock so a timer or another snapshot
         // cannot overtake the accepted edits. The query shares the SQL turn.
         self.shared.database.submit(
             None,
             move |writer| {
                 if let Some(batch) = writes {
-                    batch.commit(writer)?;
+                    writer.commit(batch)?;
                 }
-                query(&mut writer.connection)
+                writer.connection.run(None, query)
             },
             move |result| {
                 let _ = reply.send(result);
@@ -425,28 +401,18 @@ fn take_batch<B: WriteBatch>(pending: &mut Pending<B>) -> B {
 }
 
 impl<B: WriteBatch> Shared<B> {
-    fn seal(&self, pending: &mut Pending<B>) -> Sealed<B> {
-        Sealed {
-            batch: Some(take_batch(pending)),
-            unopened: self.unopened.clone(),
-        }
-    }
-
     fn commit(
         &self,
         pending: &mut Pending<B>,
         reply: impl FnOnce(Result<()>) + Send + 'static,
     ) -> Result<()> {
-        let batch = self.seal(pending);
-        // An empty barrier still reports earlier errors and retries retained
-        // writes, but it never opens a completely unused file.
-        self.database.submit(
-            batch
-                .batch
-                .as_ref()
-                .is_none_or(WriteBatch::is_empty)
-                .then_some(()),
-            move |writer| batch.commit(writer),
+        let batch = take_batch(pending);
+        let dirty = !batch.is_empty();
+        // Check in FIFO order. Only a completely unused store can skip an
+        // empty barrier, since an earlier turn may have failed to open it.
+        self.database.maintain(
+            move |writer| dirty || !writer.connection.is_absent(),
+            move |writer| writer.commit(batch),
             reply,
         )?;
         Ok(())
@@ -486,7 +452,10 @@ async fn run_timer<B: WriteBatch>(
         if closing {
             let closed = shared
                 .database
-                .retire(|writer| writer.connection.close().map_err(|(_, e)| e.into()))
+                .retire(|writer| match writer.connection {
+                    Slot::Open(connection) => connection.close().map_err(|(_, e)| e.into()),
+                    Slot::Deferred { .. } => Ok(()),
+                })
                 .wait()
                 .await
                 .map_err(WritebackError::from);
