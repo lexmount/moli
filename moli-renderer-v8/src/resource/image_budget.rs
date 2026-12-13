@@ -3,7 +3,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 const MAX_QUEUED_IMAGE_DECODE_JOBS: usize = 64;
-const MAX_QUEUED_IMAGE_ENCODED_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_QUEUED_IMAGE_ENCODED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_RETAINED_IMAGE_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Default)]
@@ -26,14 +26,20 @@ pub(crate) enum ImageResourceBudgetError {
 }
 
 impl SharedImageResourceBudget {
-    pub(crate) fn admit_job(
-        &self,
-        encoded_bytes: usize,
-    ) -> Result<ImageDecodeJobPermit, ImageResourceBudgetError> {
+    pub(crate) fn admit_job(&self) -> Result<ImageDecodeJobPermit, ImageResourceBudgetError> {
         let mut state = self.state.lock();
         if state.jobs >= MAX_QUEUED_IMAGE_DECODE_JOBS {
             return Err(ImageResourceBudgetError::JobLimit);
         }
+        state.jobs += 1;
+        Ok(ImageDecodeJobPermit(self.clone()))
+    }
+
+    pub(crate) fn reserve_encoded(
+        &self,
+        encoded_bytes: usize,
+    ) -> Result<ImageEncodedBytesPermit, ImageResourceBudgetError> {
+        let mut state = self.state.lock();
         let next_encoded = state
             .encoded_bytes
             .checked_add(encoded_bytes)
@@ -41,9 +47,8 @@ impl SharedImageResourceBudget {
         if next_encoded > MAX_QUEUED_IMAGE_ENCODED_BYTES {
             return Err(ImageResourceBudgetError::EncodedByteLimit);
         }
-        state.jobs += 1;
         state.encoded_bytes = next_encoded;
-        Ok(ImageDecodeJobPermit {
+        Ok(ImageEncodedBytesPermit {
             budget: self.clone(),
             encoded_bytes,
         })
@@ -68,27 +73,22 @@ impl SharedImageResourceBudget {
     }
 }
 
-pub(crate) struct ImageDecodeJobPermit {
+pub(crate) struct ImageDecodeJobPermit(SharedImageResourceBudget);
+
+impl Drop for ImageDecodeJobPermit {
+    fn drop(&mut self) {
+        self.0.state.lock().jobs -= 1;
+    }
+}
+
+pub(crate) struct ImageEncodedBytesPermit {
     budget: SharedImageResourceBudget,
     encoded_bytes: usize,
 }
 
-impl ImageDecodeJobPermit {
-    pub(crate) fn release_encoded_bytes(&mut self) {
-        if self.encoded_bytes == 0 {
-            return;
-        }
-        let mut state = self.budget.state.lock();
-        state.encoded_bytes = state.encoded_bytes.saturating_sub(self.encoded_bytes);
-        self.encoded_bytes = 0;
-    }
-}
-
-impl Drop for ImageDecodeJobPermit {
+impl Drop for ImageEncodedBytesPermit {
     fn drop(&mut self) {
-        let mut state = self.budget.state.lock();
-        state.jobs = state.jobs.saturating_sub(1);
-        state.encoded_bytes = state.encoded_bytes.saturating_sub(self.encoded_bytes);
+        self.budget.state.lock().encoded_bytes -= self.encoded_bytes;
     }
 }
 
@@ -134,20 +134,20 @@ mod tests {
     fn queue_admission_is_bounded_and_drop_releases_every_charge() {
         let budget = SharedImageResourceBudget::default();
         let permits = (0..MAX_QUEUED_IMAGE_DECODE_JOBS)
-            .map(|_| budget.admit_job(0).expect("job within the bound"))
+            .map(|_| budget.admit_job().expect("job within the bound"))
             .collect::<Vec<_>>();
         assert!(matches!(
-            budget.admit_job(0),
+            budget.admit_job(),
             Err(ImageResourceBudgetError::JobLimit)
         ));
         assert_eq!(budget.counters(), (MAX_QUEUED_IMAGE_DECODE_JOBS, 0, 0));
         drop(permits);
 
         let encoded = budget
-            .admit_job(MAX_QUEUED_IMAGE_ENCODED_BYTES)
+            .reserve_encoded(MAX_QUEUED_IMAGE_ENCODED_BYTES)
             .expect("the exact encoded-byte bound is admitted");
         assert!(matches!(
-            budget.admit_job(1),
+            budget.reserve_encoded(1),
             Err(ImageResourceBudgetError::EncodedByteLimit)
         ));
         drop(encoded);
