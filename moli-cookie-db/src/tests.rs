@@ -43,6 +43,43 @@ fn put(store: &SharedBrowserCookieStore, cookie: StoredCookie) {
 }
 
 #[test]
+fn profile_restore_discards_only_malformed_cookie_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("cookies.sqlite");
+    let runtime = Runtime::new().unwrap();
+    let (store, owner) = open(root.path(), &runtime);
+    for name in ["codec", "policy", "healthy"] {
+        put(&store, cookie(name));
+    }
+    owner.close().unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA ignore_check_constraints=ON;
+         UPDATE cookies SET same_site=77 WHERE name='codec';
+         UPDATE cookies SET domain='invalid host.test' WHERE name='policy';",
+        )
+        .unwrap();
+    assert!(CookieDatabase::open(path.clone(), OpenMode::Existing, runtime.handle()).is_err());
+    let (store, owner) = CookieDatabase::deferred(
+        path,
+        OpenMode::Create,
+        DatabaseLifetime::Persistent,
+        runtime.handle(),
+    )
+    .unwrap();
+    let cookies = store.lock().unwrap().cookies();
+    assert_eq!(cookies.len(), 1);
+    assert_eq!(cookies[0].name, "healthy");
+    // Upserting the same identity replaces its undecodable value.
+    put(&store, cookie("codec"));
+    owner.close().unwrap();
+    let (store, owner) = open(root.path(), &runtime);
+    assert_eq!(store.lock().unwrap().cookies().len(), 2);
+    owner.close().unwrap();
+}
+
+#[test]
 fn unused_cookie_handles_flush_and_close_without_creating_files() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("cookies.sqlite");

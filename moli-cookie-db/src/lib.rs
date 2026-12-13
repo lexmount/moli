@@ -117,7 +117,8 @@ impl CookieDatabase {
         mode: OpenMode,
         runtime: RuntimeHandle,
     ) -> Result<(SharedBrowserCookieStore, Self), WritebackError> {
-        let (store, database) = Self::deferred(path, mode, DatabaseLifetime::Persistent, runtime)?;
+        let (store, database) =
+            Self::attach(path, mode, DatabaseLifetime::Persistent, runtime, false)?;
         drop(store.lock().map_err(WritebackError::new)?);
         Ok((store, database))
     }
@@ -128,6 +129,22 @@ impl CookieDatabase {
         mode: OpenMode,
         lifetime: DatabaseLifetime,
         runtime: RuntimeHandle,
+    ) -> Result<(SharedBrowserCookieStore, Self), WritebackError> {
+        Self::attach(
+            path,
+            mode,
+            lifetime,
+            runtime,
+            matches!(mode, OpenMode::Create),
+        )
+    }
+
+    fn attach(
+        path: PathBuf,
+        mode: OpenMode,
+        lifetime: DatabaseLifetime,
+        runtime: RuntimeHandle,
+        discard_invalid: bool,
     ) -> Result<(SharedBrowserCookieStore, Self), WritebackError> {
         let owner = WritebackOwner::deferred(
             path,
@@ -142,7 +159,7 @@ impl CookieDatabase {
         )?;
         let client = owner.client();
         let store = BrowserCookieStoreHandle::deferred(move || {
-            restore(client.clone()).map_err(CookieStoreError::new)
+            restore(client.clone(), discard_invalid).map_err(CookieStoreError::new)
         });
         Ok((store, Self { owner }))
     }
@@ -154,16 +171,26 @@ impl CookieDatabase {
     }
 }
 
-fn restore(client: WritebackClient<Batch>) -> Result<BrowserCookieStore, WritebackError> {
-    let rows = client.query(codec::read)?;
-    let (obsolete, live): (Vec<_>, Vec<_>) = rows.into_iter().partition(|cookie| {
+fn restore(
+    client: WritebackClient<Batch>,
+    discard_invalid: bool,
+) -> Result<BrowserCookieStore, WritebackError> {
+    let rows = client.query(move |connection| codec::read_rows(connection, discard_invalid))?;
+    let (mut obsolete, live): (Vec<_>, Vec<_>) = rows.into_iter().partition(|cookie| {
         cookie.is_expired()
             || matches!(
                 cookie.partition_key,
                 Some(StoredCookiePartitionKey::Opaque { .. })
             )
     });
-    let mut jar = BrowserCookieStore::from_persisted(live).map_err(WritebackError::new)?;
+    let mut jar = BrowserCookieStore::from_persisted_with_rejection(live, |cookie, error| {
+        if !discard_invalid {
+            return Err(error);
+        }
+        obsolete.push(cookie);
+        Ok(())
+    })
+    .map_err(WritebackError::new)?;
     jar.set_persistence_observer(Arc::new(Writer(client.clone())));
     let mut cleanup = Batch::default();
     for cookie in obsolete {

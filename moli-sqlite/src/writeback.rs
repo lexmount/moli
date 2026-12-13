@@ -16,21 +16,30 @@ use std::{
 use tokio::sync::{mpsc as async_mpsc, oneshot};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WritebackError(Arc<str>);
+pub struct WritebackError {
+    message: Arc<str>,
+    corruption: bool,
+}
 impl WritebackError {
     pub fn new(message: impl fmt::Display) -> Self {
-        Self(message.to_string().into())
+        Self {
+            message: message.to_string().into(),
+            corruption: false,
+        }
     }
 }
 impl fmt::Display for WritebackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 impl std::error::Error for WritebackError {}
 impl From<rusqlite::Error> for WritebackError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::new(error)
+        Self {
+            corruption: crate::classify_error(&error) == crate::ErrorClass::Corruption,
+            ..Self::new(error)
+        }
     }
 }
 impl From<RuntimeError> for WritebackError {
@@ -40,7 +49,10 @@ impl From<RuntimeError> for WritebackError {
 }
 impl From<ConnectionError> for WritebackError {
     fn from(error: ConnectionError) -> Self {
-        Self::new(error)
+        match error {
+            ConnectionError::Sqlite(error) => Self::from(error),
+            other => Self::new(other),
+        }
     }
 }
 impl From<std::io::Error> for WritebackError {
@@ -181,15 +193,21 @@ impl<B: WriteBatch> WritebackOwner<B> {
                 lifetime,
                 ..Default::default()
             };
-            let mut connection = match mode {
-                OpenMode::Create => {
-                    crate::database::open_owned::<WritebackError>(&path, mode, options)?
-                        .expect("create opens a database")
-                }
-                OpenMode::Existing => crate::open_disk(&path, mode, options)?,
+            let mut prepare = |mut connection: Connection| {
+                initialize(&mut connection)?;
+                Ok(connection)
             };
-            initialize(&mut connection)?;
-            Ok(connection)
+            match mode {
+                OpenMode::Create => Ok(crate::database::open_owned(
+                    &path,
+                    mode,
+                    options,
+                    prepare,
+                    |error: &WritebackError| error.corruption,
+                )?
+                .expect("create opens a database")),
+                OpenMode::Existing => prepare(crate::open_disk(&path, mode, options)?),
+            }
         })?;
         Ok(Self { client, finished })
     }

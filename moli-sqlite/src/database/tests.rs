@@ -82,6 +82,57 @@ async fn admission_orders_clones_even_when_futures_are_ignored_or_polled_backwar
 }
 
 #[test]
+fn cold_initialization_rebuilds_once_only_for_sqlite_corruption() {
+    use rusqlite::ffi;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::new().unwrap();
+    for code in [
+        ffi::SQLITE_BUSY,
+        ffi::SQLITE_FULL,
+        ffi::SQLITE_IOERR,
+        ffi::SQLITE_READONLY,
+        ffi::SQLITE_CORRUPT,
+    ] {
+        let path = dir.path().join(code.to_string());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let db = TestDb::deferred(
+            runtime.handle(),
+            path.clone(),
+            Default::default(),
+            false,
+            move |conn| {
+                let attempt = count.fetch_add(1, Ordering::SeqCst);
+                conn.execute_batch("CREATE TABLE sentinel(attempt INTEGER)")?;
+                conn.execute("INSERT INTO sentinel VALUES(?1)", [attempt as i64])?;
+                Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into())
+            },
+        );
+        let result = db.execute_blocking(None::<()>, |_| panic!("failed state was published"));
+        let error = result.unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error()
+                .unwrap()
+                .extended_code,
+            code
+        );
+        db.close().unwrap();
+        let expected = usize::from(code == ffi::SQLITE_CORRUPT);
+        assert_eq!(attempts.load(Ordering::SeqCst), expected + 1);
+        let db = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT attempt FROM sentinel", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            expected as i64
+        );
+    }
+}
+
+#[test]
 fn missing_reads_and_close_stay_cold_and_failed_initialization_retries() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new/db");
