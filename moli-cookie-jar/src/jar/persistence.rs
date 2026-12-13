@@ -65,30 +65,24 @@ impl BrowserCookieStore {
     /// writes or allocating fresh creation/access indices. JSON imports use
     /// the ordinary canonical insertion path before producing this snapshot.
     pub fn from_persisted(cookies: impl IntoIterator<Item = StoredCookie>) -> Result<Self, String> {
+        Self::from_persisted_with_rejection(cookies, |_, error| Err(error))
+    }
+
+    /// Allow a profile owner to discard a malformed row. The complete
+    /// snapshot must still satisfy identity and quota constraints.
+    pub fn from_persisted_with_rejection(
+        cookies: impl IntoIterator<Item = StoredCookie>,
+        mut rejected: impl FnMut(StoredCookie, String) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let mut store = Self::default();
         let mut restored = 0;
         for cookie in cookies {
             if cookie.is_expired() {
                 continue;
             }
-            let (input, mut url) = canonical_cookie_input_from_stored_cookie(&cookie, None)
-                .ok_or_else(|| "invalid persisted cookie identity".to_owned())?;
-            // Source-scheme metadata can differ from the HTTPS request that
-            // originally admitted a Secure cookie. Validate over HTTPS while
-            // retaining that metadata in the canonical input.
-            if cookie.secure {
-                url.set_scheme("https")
-                    .map_err(|()| "invalid persisted cookie URL scheme".to_owned())?;
-            }
-            let native = cookie_store::Cookie::try_from_canonical_input(input, &url)
-                .map_err(|error| error.to_string())?
-                .with_persistent_ordering(cookie.creation_index, cookie.last_access_index);
-            if !store
-                .full_core
-                .restore_with_context(native, &insert_context(&url, CookieSource::Cdp))
-                .is_accepted()
-            {
-                return Err("persisted cookie rejected by canonical policy".into());
+            if let Err(error) = store.restore_cookie(&cookie) {
+                rejected(cookie, error)?;
+                continue;
             }
             restored += 1;
         }
@@ -96,6 +90,29 @@ impl BrowserCookieStore {
             return Err("persisted cookie identities or quotas are inconsistent".into());
         }
         Ok(store)
+    }
+
+    fn restore_cookie(&mut self, cookie: &StoredCookie) -> Result<(), String> {
+        let (input, mut url) = canonical_cookie_input_from_stored_cookie(cookie, None)
+            .ok_or_else(|| "invalid persisted cookie identity".to_owned())?;
+        // Source-scheme metadata can differ from the HTTPS request that
+        // originally admitted a Secure cookie. Validate over HTTPS while
+        // retaining that metadata in the canonical input.
+        if cookie.secure {
+            url.set_scheme("https")
+                .map_err(|()| "invalid persisted cookie URL scheme".to_owned())?;
+        }
+        let native = cookie_store::Cookie::try_from_canonical_input(input, &url)
+            .map_err(|error| error.to_string())?
+            .with_persistent_ordering(cookie.creation_index, cookie.last_access_index);
+        if !self
+            .full_core
+            .restore_with_context(native, &insert_context(&url, CookieSource::Cdp))
+            .is_accepted()
+        {
+            return Err("persisted cookie rejected by canonical policy".into());
+        }
+        Ok(())
     }
 }
 
