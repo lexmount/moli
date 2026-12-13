@@ -8,11 +8,12 @@ use std::{
 use parking_lot::Mutex;
 
 use crate::{
-    DnsCachePartition, DnsLookupResult, DnsTarget,
+    DnsAnswer, DnsAnswerResult, DnsCachePartition, DnsLookupResult, DnsTarget, DohQuery,
+    DohResponse,
     identity::DnsLookupKey,
     lookup::{DnsLookup, system_dns_lookup},
     state::{DnsLookupAdmission, DnsResolverState},
-    worker_pool::{DnsWorkerPool, publish_lookup_result},
+    worker_pool::{DnsWorkerPool, Work, publish_lookup_result},
 };
 
 const MAX_SHARED_DNS_WORKERS: usize = 4;
@@ -21,12 +22,13 @@ const DEFAULT_POSITIVE_CACHE_TTL: Duration = Duration::from_secs(60);
 /// Process-level residence for bounded blocking DNS resolution.
 ///
 /// Identical in-flight lookups within one cache partition share one worker
-/// command. Positive results are cached for a short fixed lifetime. Completion
-/// may run immediately on the caller for a cache hit or on a resolver worker
-/// after a system lookup; it must therefore remain cheap and thread-safe.
+/// command. Positive results are cached for at most 60s and respect shorter
+/// DoH TTLs. Completion may run immediately on the caller for a cache hit
+/// or on a resolver worker. It must remain cheap and thread-safe.
 pub struct DnsResolverService {
     state: Arc<Mutex<DnsResolverState>>,
     worker_pool: DnsWorkerPool,
+    lookup: Arc<DnsLookup>,
     positive_cache_ttl: Duration,
 }
 
@@ -64,19 +66,63 @@ impl DnsResolverService {
             ))));
             return;
         }
-        let key = DnsLookupKey { partition, target };
+        let lookup = Arc::clone(&self.lookup);
+        self.submit(
+            DnsLookupKey {
+                partition,
+                target,
+                doh: None,
+            },
+            Box::new(move |target| lookup(target).map(DnsAnswer::from_addresses)),
+            move |result| completion(result.map(|answer| answer.addresses)),
+        );
+    }
+
+    /// The caller supplies only the HTTPS exchange, run on the same bounded
+    /// workers as system lookups. Cache hits and duplicate queries do no I/O.
+    pub fn resolve_doh(
+        &self,
+        partition: DnsCachePartition,
+        target: DnsTarget,
+        query: DohQuery,
+        exchange: impl FnMut(&[u8]) -> anyhow::Result<DohResponse> + Send + 'static,
+        completion: impl FnOnce(DnsAnswerResult) + Send + 'static,
+    ) {
+        let query = Arc::new(query);
+        self.submit(
+            DnsLookupKey {
+                partition,
+                target,
+                doh: Some(query.clone()),
+            },
+            Box::new(move |target| {
+                query.resolve(target, exchange).map_err(|err| {
+                    Arc::from(format!(
+                        "failed to resolve {}:{} over HTTPS: {err:#}",
+                        target.host(),
+                        target.port()
+                    ))
+                })
+            }),
+            completion,
+        );
+    }
+
+    fn submit(
+        &self,
+        key: DnsLookupKey,
+        work: Work,
+        completion: impl FnOnce(DnsAnswerResult) + Send + 'static,
+    ) {
         let admission = {
             let mut state = self.state.lock();
             state.admit(key, Box::new(completion), Instant::now())
         };
         match admission {
-            DnsLookupAdmission::CompleteCached {
-                addresses,
-                completion,
-            } => completion(Ok(addresses)),
+            DnsLookupAdmission::CompleteCached { answer, completion } => completion(Ok(answer)),
             DnsLookupAdmission::Coalesced => {}
             DnsLookupAdmission::Start(key) => {
-                if let Err(error) = self.worker_pool.resolve(key) {
+                if let Err(error) = self.worker_pool.resolve(key, work) {
                     publish_lookup_result(
                         &self.state,
                         error.0,
@@ -95,10 +141,11 @@ impl DnsResolverService {
     ) -> std::io::Result<Self> {
         let state = Arc::new(Mutex::new(DnsResolverState::default()));
         let worker_pool =
-            DnsWorkerPool::start(worker_count, Arc::clone(&state), lookup, positive_cache_ttl)?;
+            DnsWorkerPool::start(worker_count, Arc::clone(&state), positive_cache_ttl)?;
         Ok(Self {
             state,
             worker_pool,
+            lookup,
             positive_cache_ttl,
         })
     }
