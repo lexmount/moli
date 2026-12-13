@@ -2,17 +2,16 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use crate::{OpfsError, OpfsResult, disk_io::sync_file_data};
 
 /// One live byte store shared by every compatible sync handle for a file.
 ///
-/// The catalog owns the stable backing ID and observable version. This object
-/// owns the open host file or memory bytes until the last handle closes.
+/// Owns the open host file or memory bytes until the last handle closes.
 #[derive(Debug)]
 pub(crate) struct SyncBacking {
-    backing_id: u64,
     open_handles: usize,
     writable: bool,
     storage: SyncBackingStorage,
@@ -20,28 +19,43 @@ pub(crate) struct SyncBacking {
 
 #[derive(Debug)]
 enum SyncBackingStorage {
-    Memory(Vec<u8>),
+    Memory(MemoryFile),
     Disk { path: PathBuf, file: File },
 }
 
+/// The test backend has no filesystem to supply the modification time.
+#[derive(Debug)]
+pub(crate) struct MemoryFile {
+    pub bytes: Vec<u8>,
+    pub modified: SystemTime,
+}
+
 impl SyncBacking {
-    pub(crate) fn memory(backing_id: u64, bytes: Vec<u8>, writable: bool) -> Self {
-        Self {
-            backing_id,
-            open_handles: 1,
-            writable,
-            storage: SyncBackingStorage::Memory(bytes),
+    pub(crate) fn attributes(&self) -> OpfsResult<(u64, SystemTime)> {
+        match &self.storage {
+            SyncBackingStorage::Memory(file) => Ok((file.bytes.len() as u64, file.modified)),
+            SyncBackingStorage::Disk { path, file } => file
+                .metadata()
+                .and_then(|meta| Ok((meta.len(), meta.modified()?)))
+                .map_err(|error| OpfsError::io("inspect sync backing", path, error)),
         }
     }
 
-    pub(crate) fn disk(backing_path: PathBuf, backing_id: u64, writable: bool) -> OpfsResult<Self> {
+    pub(crate) fn memory(file: MemoryFile, writable: bool) -> Self {
+        Self {
+            open_handles: 1,
+            writable,
+            storage: SyncBackingStorage::Memory(file),
+        }
+    }
+
+    pub(crate) fn disk(backing_path: PathBuf, writable: bool) -> OpfsResult<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(writable)
             .open(&backing_path)
             .map_err(|source| OpfsError::io("open sync backing file", &backing_path, source))?;
         Ok(Self {
-            backing_id,
             open_handles: 1,
             writable,
             storage: SyncBackingStorage::Disk {
@@ -73,7 +87,9 @@ impl SyncBacking {
 
     pub(crate) fn len(&self) -> OpfsResult<u64> {
         match &self.storage {
-            SyncBackingStorage::Memory(bytes) => Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
+            SyncBackingStorage::Memory(file) => {
+                Ok(u64::try_from(file.bytes.len()).unwrap_or(u64::MAX))
+            }
             SyncBackingStorage::Disk { path, file } => file
                 .metadata()
                 .map(|metadata| metadata.len())
@@ -83,7 +99,7 @@ impl SyncBacking {
 
     pub(crate) fn read(&mut self, offset: u64, length: usize) -> OpfsResult<Vec<u8>> {
         match &mut self.storage {
-            SyncBackingStorage::Memory(bytes) => {
+            SyncBackingStorage::Memory(MemoryFile { bytes, .. }) => {
                 let start = usize::try_from(offset).map_err(|_| {
                     OpfsError::InvalidModification("sync read offset exceeds usize".to_owned())
                 })?;
@@ -125,12 +141,12 @@ impl SyncBacking {
         self.read(0, len)
     }
 
-    pub(crate) fn write(&mut self, offset: u64, data: &[u8]) -> OpfsResult<usize> {
+    pub(crate) fn write_all(&mut self, offset: u64, data: &[u8]) -> OpfsResult<()> {
         if !self.writable {
             return Err(OpfsError::InvalidState);
         }
         match &mut self.storage {
-            SyncBackingStorage::Memory(bytes) => {
+            SyncBackingStorage::Memory(MemoryFile { bytes, modified }) => {
                 let start = usize::try_from(offset).map_err(|_| {
                     OpfsError::InvalidModification("sync write offset exceeds usize".to_owned())
                 })?;
@@ -142,8 +158,9 @@ impl SyncBacking {
                 }
                 if !data.is_empty() {
                     bytes[start..end].copy_from_slice(data);
+                    *modified = SystemTime::now();
                 }
-                Ok(data.len())
+                Ok(())
             }
             SyncBackingStorage::Disk { path, file } => {
                 file.seek(SeekFrom::Start(offset)).map_err(|source| {
@@ -159,11 +176,12 @@ impl SyncBacking {
             return Err(OpfsError::InvalidState);
         }
         match &mut self.storage {
-            SyncBackingStorage::Memory(bytes) => {
+            SyncBackingStorage::Memory(MemoryFile { bytes, modified }) => {
                 let size = usize::try_from(size).map_err(|_| {
                     OpfsError::InvalidModification("sync truncate size exceeds usize".to_owned())
                 })?;
                 bytes.resize(size, 0);
+                *modified = SystemTime::now();
                 Ok(())
             }
             SyncBackingStorage::Disk { path, file } => file
@@ -180,9 +198,9 @@ impl SyncBacking {
         }
     }
 
-    pub(crate) fn finish(self) -> Option<(u64, Vec<u8>)> {
+    pub(crate) fn finish(self) -> Option<MemoryFile> {
         match self.storage {
-            SyncBackingStorage::Memory(bytes) => Some((self.backing_id, bytes)),
+            SyncBackingStorage::Memory(file) => Some(file),
             SyncBackingStorage::Disk { .. } => None,
         }
     }
@@ -192,11 +210,10 @@ fn write_all_sync_backing_file(
     writer: &mut impl Write,
     path: &Path,
     data: &[u8],
-) -> OpfsResult<usize> {
+) -> OpfsResult<()> {
     writer
         .write_all(data)
-        .map_err(|source| OpfsError::io("write sync backing file", path, source))?;
-    Ok(data.len())
+        .map_err(|source| OpfsError::io("write sync backing file", path, source))
 }
 
 #[cfg(test)]
@@ -227,11 +244,9 @@ mod tests {
         let mut writer = ShortWriter::default();
         let data = b"complete sync access handle write";
 
-        let written =
-            write_all_sync_backing_file(&mut writer, Path::new("synthetic-sync-backing"), data)
-                .expect("short writes should be retried");
+        write_all_sync_backing_file(&mut writer, Path::new("synthetic-sync-backing"), data)
+            .expect("short writes should be retried");
 
-        assert_eq!(written, data.len());
         assert_eq!(writer.bytes, data);
         assert!(writer.calls > 1, "fixture must exercise a short write");
     }

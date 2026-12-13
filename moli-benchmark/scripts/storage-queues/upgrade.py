@@ -9,7 +9,7 @@ from pathlib import Path
 from pipe import Browser, server
 
 SETUP = """
-async (phase) => {
+async (phase,keepBuckets) => {
  let assert = (v,m)=>{if(!v)throw Error(m)};
  let db = (source,name) => new Promise((ok,no)=>{
    let r = source.open(name,1);
@@ -53,8 +53,13 @@ async (phase) => {
    assert(await saved.blob.text()==='kept blob','blob');
    assert(await saved.file.text()==='kept file','file');
    if(phase===1){
-     assert(!(await caches.keys()).length,'default CacheStorage');
-     assert(!(await navigator.storageBuckets.keys()).length,'old named bucket');
+     if(keepBuckets){
+       assert(await (await caches.match('/key')).text()==='old default','existing default cache');
+       assert((await navigator.storageBuckets.keys()).includes('named'),'existing bucket');
+     }else{
+       assert(!(await caches.keys()).length,'default CacheStorage');
+       assert(!(await navigator.storageBuckets.keys()).length,'old named bucket');
+     }
      try{await root.getFileHandle(path);throw Error('reused path')}catch(e){assert(e.name==='NotFoundError','old file')}
      let f=await root.getFileHandle(path,{create:true});await content(f,'current');
      await tx(d,s=>s.put(f,'current'));
@@ -62,8 +67,17 @@ async (phase) => {
    }
    let b=await navigator.storageBuckets.open('named');
    if(phase===1){
-     assert(!(await b.indexedDB.databases()).length,'old IDB');
-     assert(!(await b.caches.keys()).length,'old named cache');
+     if(keepBuckets){
+       assert(await (await b.caches.match('/key')).text()==='old named','existing named cache');
+       const existing=await db(b.indexedDB,'private');
+       assert(await tx(existing,s=>s.get('record'))==='abandoned','existing named IDB');
+       existing.close();
+     }else{
+       assert(!(await b.indexedDB.databases()).length,'old IDB');
+       assert(!(await b.caches.keys()).length,'old named cache');
+     }
+     const nr=await b.getDirectory();
+     assert(await nr.getFileHandle(path).then(()=>false,e=>e.name==='NotFoundError'),'old named file');
      await (await b.caches.open('private')).put('/key',new Response('new named'));
      let named=await db(b.indexedDB,'private');
      await tx(named,s=>s.put('new data','record'));
@@ -94,7 +108,7 @@ def legacy_files(profile):
             "storage-buckets.sqlite",
             "storage-buckets.cache.sqlite",
         } or (
-            "opfs" in p.parts and not any(part.startswith("v2-") for part in p.parts)
+            "opfs" in p.parts and not any(part.startswith("v3-") for part in p.parts)
         ):
             yield p
 
@@ -103,10 +117,12 @@ def run(root, binaries):
     s, url = server()
     profile = root / "profile"
     outputs = []
+    keep_buckets = False
     for phase, binary in enumerate(("main", "candidate", "candidate")):
         with Browser(binaries / binary, profile, root) as b:
             b.navigate(url + ("/offline" if phase else "/"))
-            result = b.evaluate("(" + SETUP + ")(" + str(phase) + ")")
+            args = json.dumps([phase, keep_buckets])
+            result = b.evaluate(f"({SETUP})(...{args})")
             if phase:
                 assert result["title"] == "restored", result
             outputs.append(result)
@@ -115,7 +131,8 @@ def run(root, binaries):
                 p: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
                 for p in legacy_files(profile)
             }
-            assert len(old) >= 4
+            assert any("opfs" in p.parts for p in old)
+            keep_buckets = any(profile.rglob("storage-buckets-v4.sqlite"))
         else:
             for p, digest in old.items():
                 assert (

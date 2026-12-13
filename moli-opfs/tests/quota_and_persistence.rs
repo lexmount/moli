@@ -87,7 +87,7 @@ fn disk_backend_reopens_data_under_an_opaque_bucket_directory() {
     assert!(
         host_names
             .iter()
-            .any(|name| name.starts_with("v2-") && name.len() == 67)
+            .any(|name| name.starts_with("v3-") && name.len() == 67)
     );
     assert!(host_names.iter().all(|name| !name.contains("app.example")));
 }

@@ -164,6 +164,91 @@ fn referenced_backing_size_mismatch_updates_usage_only_on_access() {
 }
 
 #[test]
+fn equal_length_overwrite_invalidates_a_snapshot_even_with_identical_disk_times() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let temp = TempRoot::new("disk-snapshot-time");
+    let key = disk_bucket("snapshot-time");
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    let root = opfs.ensure_root(&key).unwrap();
+    let file = opfs.get_file(&key, &root, "before", true).unwrap();
+    opfs.write_file(&key, &file, b"old", None).unwrap();
+    let contents = temp.only_bucket_directory().join("contents");
+    let backing = directory_entries(&contents).pop().unwrap();
+    let stamp = 1_600_000_000_000;
+    let set_time = || {
+        fs::File::options()
+            .write(true)
+            .open(&backing)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(stamp))
+            .unwrap();
+    };
+    set_time();
+    let first = opfs.read_file(&key, &file).unwrap();
+    assert_eq!(first.modified_ms, stamp);
+    let handle = opfs
+        .create_sync_access_handle(&key, &file, SyncAccessMode::Readwrite)
+        .unwrap();
+    opfs.sync_write(handle, b"new", None, None).unwrap();
+    let live = opfs.read_file(&key, &file).unwrap();
+    assert_eq!(live.bytes, b"new");
+    assert_ne!(first.identity, live.identity);
+    opfs.close_sync(handle, None).unwrap();
+    set_time();
+    let moved = opfs
+        .move_entry(
+            &key,
+            &file,
+            moli_opfs::EntryKind::File,
+            &root,
+            "after",
+            None,
+        )
+        .unwrap();
+    assert!(!opfs.release_idle(Duration::ZERO));
+    let after = opfs.read_file(&key, &moved).unwrap();
+    assert_eq!(after.modified_ms, first.modified_ms);
+    assert_eq!(after.identity, live.identity);
+    assert!(matches!(
+        opfs.validate_file_snapshot(&key, &moved, first.identity),
+        Err(OpfsError::NotFound(_))
+    ));
+}
+
+#[test]
+fn old_bucket_directory_is_ignored_and_left_intact() {
+    let temp = TempRoot::new("disk-old-layout");
+    let key = disk_bucket("old-layout");
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    let root = opfs.ensure_root(&key).unwrap();
+    let file = opfs.get_file(&key, &root, "file", true).unwrap();
+    opfs.write_file(&key, &file, b"previous", None).unwrap();
+    drop(opfs);
+    let dir = temp.only_bucket_directory();
+    let old = temp.path().join(
+        dir.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replacen("v3-", "v2-", 1),
+    );
+    fs::rename(dir, &old).unwrap();
+    let opfs = Opfs::on_disk(temp.path()).unwrap();
+    let current = opfs.ensure_root(&key).unwrap();
+    assert!(opfs.read_directory(&key, &current).unwrap().is_empty());
+    assert!(matches!(
+        opfs.entry_kind(&key, &file),
+        Err(OpfsError::NotFound(_))
+    ));
+    opfs.clear_bucket(&key).unwrap();
+    assert_eq!(
+        fs::read(&directory_entries(&old.join("contents"))[0]).unwrap(),
+        b"previous"
+    );
+}
+
+#[test]
 fn unrecognized_catalog_is_preserved_and_can_be_retried() {
     let temp = TempRoot::new("disk-unknown");
     let key = disk_bucket("unknown");
@@ -189,7 +274,7 @@ fn unrecognized_catalog_is_preserved_and_can_be_retried() {
         .pragma_query_value(None, "application_id", |r| r.get(0))
         .unwrap();
     let opfs = Opfs::on_disk(temp.path()).unwrap();
-    for (field, original) in [("application_id", application), ("user_version", 1)] {
+    for (field, original) in [("application_id", application), ("user_version", 2)] {
         set(field, 1234);
         assert!(opfs.ensure_root(&key).is_err());
         assert_eq!(fs::read(&foreign).unwrap(), b"keep");
