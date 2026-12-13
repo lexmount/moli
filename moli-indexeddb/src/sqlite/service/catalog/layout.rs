@@ -65,13 +65,34 @@ impl DiskCatalog {
                 File::open(&format)
                     .and_then(|file| file.take(4097).read_to_end(&mut data))
                     .map_err(|error| io_error("read format", &format, error))?;
-                if data != FORMAT {
+                // This hint is not the authority for a generation. A torn
+                // marker need not make every healthy database inaccessible.
+                // Keep foreign roots and explicit format changes untouched.
+                if data != FORMAT
+                    && let Ok(marker) = serde_json::from_slice::<serde_json::Value>(&data)
+                    && (marker.get("backend").is_some_and(|v| v != "indexeddb")
+                        || marker.get("layout").is_some_and(|v| v != 1))
+                {
                     return Err(corruption("unsupported IndexedDB root format"));
                 }
                 require_directory(&root.join("live"))?;
                 require_directory(&root.join("trash"))?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Reuse an existing layout without scanning its owners or
+                // requiring a write to replace the missing hint.
+                let live = root.join("live");
+                let trash = root.join("trash");
+                if live
+                    .try_exists()
+                    .map_err(|e| io_error("inspect live", &live, e))?
+                    && trash
+                        .try_exists()
+                        .map_err(|e| io_error("inspect trash", &trash, e))?
+                {
+                    require_directory(&live)?;
+                    return require_directory(&trash);
+                }
                 for entry in read_directory(root)? {
                     let entry =
                         entry.map_err(|error| io_error("inspect unformatted root", root, error))?;
@@ -92,11 +113,6 @@ impl DiskCatalog {
                 for name in ["live", "trash"] {
                     let directory = root.join(name);
                     ensure_directory(&directory)?;
-                    if read_directory(&directory)?.next().is_some() {
-                        return Err(corruption(
-                            "IndexedDB root format is missing from nonempty storage",
-                        ));
-                    }
                 }
                 let temporary = root.join(format!(".format-{}.tmp", token()?));
                 let mut file = OpenOptions::new()
