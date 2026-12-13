@@ -739,7 +739,7 @@ impl DocumentRuntime {
         host.note_style_subtree_context_change(handle);
     }
 
-    fn queue_image_loads_after_owner_document_change(
+    pub(super) fn queue_image_loads_after_owner_document_change(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
