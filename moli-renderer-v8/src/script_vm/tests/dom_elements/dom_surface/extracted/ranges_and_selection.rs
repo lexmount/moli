@@ -661,6 +661,86 @@ fn selection_modify_skips_contenteditable_false_islands() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn select_all_start_in_shadow_tree_is_cancelable_at_the_host() {
+    for mode in ["open", "closed"] {
+        let mut vm = new_parsed_test_vm(
+            "https://select-all-shadow.test/",
+            &format!("<!doctype html><p>outside</p><div data-mode={mode}></div>"),
+        );
+        vm.eval(
+            r#"
+            document.designMode = "on";
+            const host = document.querySelector("div");
+            const root = host.attachShadow({mode: host.getAttribute("data-mode")});
+            root.innerHTML = "<span>first</span><p tabindex=0>last</p>";
+            const p = root.lastChild, sel = getSelection();
+            p.focus();
+            sel.collapse(p.firstChild, 1);
+            let starts = 0;
+            host.addEventListener("selectstart", event => {
+              if (event.target === host && ++starts === 1) event.preventDefault();
+            });
+            "#,
+        )
+        .unwrap();
+        vm.dispatch_key_event("keydown", "a", "KeyA", "", 2, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("starts === 1 && sel.isCollapsed && sel.anchorNode === p.firstChild && sel.anchorOffset === 1").unwrap(),
+            "true",
+            "{mode}"
+        );
+        vm.dispatch_key_event("keydown", "a", "KeyA", "", 2, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("starts === 2 && sel.anchorNode === root && sel.anchorOffset === 0 && sel.focusNode === root && sel.focusOffset === 2").unwrap(),
+            "true",
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn exec_command_select_all_uses_the_shadow_selection_not_focus_alone() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-shadow-scope.test/",
+        "<!doctype html><p>outside</p><div></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const root = host.attachShadow({mode:"open"});
+        root.innerHTML = "<p tabindex=0>inside</p><div contenteditable>edit</div><input value=abc>";
+        const [p, editor, input] = root.children;
+        const sel = getSelection();
+        const select = () => document.execCommand("selectAll");
+        const covers = node => sel.anchorNode === node && sel.anchorOffset === 0 &&
+          sel.focusNode === node && sel.focusOffset === node.childNodes.length;
+        p.focus();
+        sel.collapse(document.querySelector("p").firstChild, 1);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("select() && covers(document.body)").unwrap(),
+        "true"
+    );
+    vm.eval("p.focus(); sel.collapse(p.firstChild, 1)").unwrap();
+    assert_eq!(vm.eval("select() && covers(root)").unwrap(), "true");
+    vm.eval("editor.focus(); sel.collapse(editor.firstChild, 1)")
+        .unwrap();
+    assert_eq!(vm.eval("select() && covers(editor)").unwrap(), "true");
+    vm.eval("input.focus(); input.setSelectionRange(1, 1)")
+        .unwrap();
+    assert_eq!(
+        vm.eval("select() && input.selectionStart === 0 && input.selectionEnd === 3")
+            .unwrap(),
+        "true"
+    );
+}
+
 #[test]
 fn exec_command_select_all_uses_the_focused_control_in_its_document() {
     let mut vm = new_parsed_test_vm(
