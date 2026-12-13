@@ -1,6 +1,63 @@
 use super::*;
 
 #[test]
+fn svg_image_negative_dimensions_leave_the_css_size_auto() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-negative-size.test/",
+        r#"<!doctype html><svg width="200" height="100">
+            <image width="-10" height="20"/>
+            <image width="10" height="-20"/>
+            <image width="0" height="20"/>
+        </svg>"#,
+    );
+    let sizes = vm
+        .eval(
+            r#"
+        Array.from(document.querySelectorAll('image'), image => {
+            const style = getComputedStyle(image);
+            return [style.width, style.height].join(',');
+        }).join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(sizes, "auto,20px|10px,auto|0px,20px");
+}
+
+#[test]
+fn svg_embedded_elements_have_empty_bounds_until_both_dimensions_are_positive() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-empty-bounds.test/",
+        r#"<!doctype html><svg width="200" height="100">
+            <image x="7" y="13" width="0" height="40"/>
+            <foreignObject x="7" y="13" width="30" height="-1"/>
+        </svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const svg = document.querySelector('svg');
+            const boxes = () => Array.from(svg.children, child => {
+                const {x, y, width, height} = child.getBBox();
+                return [x, y, width, height].join(',');
+            }).join('|');
+            const first = boxes();
+            svg.getBoundingClientRect();
+            const afterLayout = boxes();
+            svg.firstElementChild.setAttribute('width', '30');
+            svg.lastElementChild.setAttribute('height', '40');
+            return [first, afterLayout, boxes()].join('/');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "0,0,0,0|0,0,0,0/0,0,0,0|0,0,0,0/7,13,30,40|7,13,30,40"
+    );
+}
+
+#[test]
 fn svg_shape_geometry_reads_css_used_lengths_without_writing_base_values() {
     let mut vm = new_parsed_test_vm(
         "https://svg-used-lengths.test/",

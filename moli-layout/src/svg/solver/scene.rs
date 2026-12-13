@@ -104,9 +104,13 @@ pub fn svg_element_bounds<S: SvgLayoutSource>(
             };
             super::super::svg_transformed_children_bounds(&instance.children, placement)
         }
-        Image | ForeignObject => Some(rect_bounds(embedded_rect(
-            source, element, computed, viewport,
-        )?)),
+        Image | ForeignObject => {
+            let rect = embedded_rect(source, element, computed, viewport)?;
+            match kind {
+                SvgBoundsKind::Object => embedded_object_bounds(rect),
+                SvgBoundsKind::TransformReference => Some(rect_bounds(rect)),
+            }
+        }
         _ => None,
     }
 }
@@ -118,6 +122,12 @@ fn rect_bounds(rect: LayoutRect) -> SvgGeometryBox {
         width: rect.width.into(),
         height: rect.height.into(),
     }
+}
+
+// A zero-sized viewport has no object geometry. Keep the positioning
+// rectangle for transform resolution, including its nonzero origin.
+fn embedded_object_bounds(rect: LayoutRect) -> Option<SvgGeometryBox> {
+    (rect.width > 0.0 && rect.height > 0.0).then(|| rect_bounds(rect))
 }
 
 fn embedded_rect<S: SvgLayoutSource>(
@@ -717,7 +727,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             self.record_dom_metrics(
                 element_index,
                 SvgDomMetrics {
-                    object_bounds: Some(rect_bounds(bounds)),
+                    object_bounds: embedded_object_bounds(bounds),
                     local_transform: Some(local),
                     ..Default::default()
                 },
@@ -1051,7 +1061,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         self.record_dom_metrics(
             element_index,
             SvgDomMetrics {
-                object_bounds: Some(object_bounds),
+                object_bounds: embedded_object_bounds(region),
                 local_transform: Some(local),
                 ..Default::default()
             },
