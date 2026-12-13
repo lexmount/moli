@@ -94,7 +94,8 @@ pub(super) fn prepare_break<'s>(
     let selection = selection_value_for_window(scope, window)?;
     let mut typing_styles = None;
     let range = if order.is_eq() {
-        new_editing_range(scope, document, start, end)?
+        let point = super::outside_void_element(runtime, host, start, insertion_point_is_editable)?;
+        new_editing_range(scope, document, point, point)?
     } else {
         let bounds = [start, end];
         let mut bounds = table::selection_boundaries(runtime, bounds, insertion_point_is_editable)
