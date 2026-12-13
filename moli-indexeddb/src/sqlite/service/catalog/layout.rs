@@ -1,4 +1,4 @@
-//! Generation directories. The profile owns the process lock; runtime
+//! One file per database. The profile owns the process lock; runtime
 //! generation preparation and retirement run on the assigned SQL worker.
 use super::*;
 use std::{
@@ -40,9 +40,13 @@ impl DiskCatalog {
                 .join(root)
         };
         ensure_directory(&root)?;
+        // The unreleased generation-directory layout stays outside discovery,
+        // quota sampling, trash cleanup and all owner clears.
+        let root = root.join("flat");
+        ensure_directory(&root)?;
         // Rust's filesystem APIs support long Windows paths implicitly, but
         // SQLite's Win32 VFS needs the verbatim prefix. Resolve the existing
-        // root once so generation paths and recovery use the same identity.
+        // root once so database paths and recovery use the same identity.
         #[cfg(windows)]
         let root =
             fs::canonicalize(&root).map_err(|error| io_error("canonicalize root", &root, error))?;
@@ -134,27 +138,16 @@ impl DiskCatalog {
         Ok(())
     }
 
-    pub(super) fn path(
-        &self,
-        owner: &[u8],
-        name: &crate::IndexedDbName,
-        generation: [u8; 16],
-    ) -> PathBuf {
-        self.name_path(owner, name)
-            .join(hex(&generation))
-            .join("db.sqlite")
-    }
-
     pub(super) fn verify(
         &self,
         identity: &DatabaseIdentity,
         path: &Path,
     ) -> Result<(), IndexedDbError> {
         if identity.owner_key.is_empty()
-            || path != self.path(&identity.owner_key, &identity.name, identity.generation)
+            || path != self.name_path(&identity.owner_key, &identity.name)
         {
             return Err(corruption(
-                "IndexedDB generation path does not match its identity",
+                "IndexedDB file path does not match its identity",
             ));
         }
         Ok(())
@@ -166,22 +159,34 @@ impl DiskCatalog {
         identity: &DatabaseIdentity,
     ) -> Result<(), IndexedDbError> {
         self.verify(identity, path)?;
-        let generation = path.parent().expect("generation path");
-        let name = generation.parent().expect("name path");
-        let owner = name.parent().expect("owner path");
-        ensure_directory(owner)?;
-        ensure_directory(name)?;
-        ensure_directory(generation)?;
+        ensure_directory(path.parent().expect("owner directory"))?;
+        match fs::symlink_metadata(path) {
+            // SQLite may have created an empty main file before an earlier
+            // attempt ran out of file descriptors. This FIFO still owns it.
+            Ok(meta) if meta.is_file() && meta.len() == 0 => {}
+            Ok(_) => {
+                return Err(IndexedDbError::InvalidState(
+                    "IndexedDB path is occupied".into(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error("check new database", path, error)),
+        }
+        // Never attach a previous generation's WAL to a new main file.
+        remove_sidecars(path)?;
         self.boundary(Boundary::Allocated)
     }
 
     pub(in crate::sqlite::service) fn retire(&self, path: &Path) -> Result<(), IndexedDbError> {
-        self.retire_dir(path.parent().expect("generation directory"))
+        // The owner has closed SQLite and holds the name until this returns.
+        // Only the uniquely named trash payload can outlive that fence.
+        self.move_to_trash(path)?;
+        remove_sidecars(path)
     }
 
-    pub(in crate::sqlite::service) fn retire_dir(
+    pub(in crate::sqlite::service) fn move_to_trash(
         &self,
-        directory: &Path,
+        path: &Path,
     ) -> Result<(), IndexedDbError> {
         self.boundary(Boundary::Retiring)?;
         let trash = self.root.join("trash");
@@ -189,8 +194,8 @@ impl DiskCatalog {
         fs::create_dir(&slot).map_err(|error| io_error("allocate trash slot", &slot, error))?;
         // A newly allocated private parent makes payload an unused destination,
         // avoiding rename's overwrite behavior on existing empty directories.
-        fs::rename(directory, slot.join("payload"))
-            .map_err(|error| io_error("retire directory", directory, error))?;
+        fs::rename(path, slot.join("payload"))
+            .map_err(|error| io_error("retire database or owner", path, error))?;
         self.boundary(Boundary::Renamed)?;
         let _ = fs::remove_dir_all(&slot);
         Ok(())
@@ -201,7 +206,9 @@ impl DiskCatalog {
     }
 
     pub(super) fn name_path(&self, owner: &[u8], name: &crate::IndexedDbName) -> PathBuf {
-        self.owner_path(owner).join(hash_database_name(name))
+        self.owner_path(owner)
+            .join(hash_database_name(name))
+            .with_extension("sqlite")
     }
 
     pub(in crate::sqlite::service) fn owners(
@@ -218,16 +225,30 @@ impl DiskCatalog {
         owner: &Path,
         name: Option<&crate::IndexedDbName>,
     ) -> Result<Vec<PathBuf>, IndexedDbError> {
-        match name {
-            Some(name) => existing(owner.join(hash_database_name(name))),
-            None => directories(owner, 64),
+        if let Some(name) = name {
+            let path = owner
+                .join(hash_database_name(name))
+                .with_extension("sqlite");
+            return match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => Ok(vec![path]),
+                Ok(_) => Err(corruption("invalid IndexedDB database file")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+                Err(error) => Err(io_error("inspect database", &path, error)),
+            };
         }
-    }
-
-    pub(in crate::sqlite::service) fn generations(
-        name: &Path,
-    ) -> Result<Vec<PathBuf>, IndexedDbError> {
-        directories(name, 32)
+        let mut files = Vec::new();
+        for entry in read_directory(owner)? {
+            let entry = entry.map_err(|error| io_error("read database entry", owner, error))?;
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".sqlite"))
+                .is_some_and(|s| is_hex(s, 64))
+            {
+                files.push(entry.path());
+            }
+        }
+        Ok(files)
     }
 
     pub(super) fn cleanup_trash(&self) {
@@ -283,6 +304,18 @@ impl DiskCatalog {
     ) {
         *self.hook.lock() = Some((point, Box::new(hook)));
     }
+}
+
+fn remove_sidecars(path: &Path) -> Result<(), IndexedDbError> {
+    for extension in ["sqlite-wal", "sqlite-shm", "sqlite-journal"] {
+        let sidecar = path.with_extension(extension);
+        match fs::remove_file(&sidecar) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error("remove sidecar", &sidecar, error)),
+        }
+    }
+    Ok(())
 }
 
 fn is_hex(name: &str, length: usize) -> bool {
@@ -377,29 +410,11 @@ pub(super) fn io_error(action: &str, path: &Path, error: std::io::Error) -> Inde
     IndexedDbError::Io(format!("IndexedDB {action} `{}`: {error}", path.display()))
 }
 
-/// Keep every schema-v1 Unicode name in its original generation directory.
-/// Canonical WTF-8 extends the same hash domain to unpaired surrogates without
-/// projecting distinct DOMStrings onto the same replacement character.
-fn hash_database_name(name: &crate::IndexedDbName) -> String {
+/// Hash DOMString code units directly, including unpaired surrogates.
+pub(in crate::sqlite::service) fn hash_database_name(name: &crate::IndexedDbName) -> String {
     let mut hash = moli_crypto::Sha256Context::new();
-    hash.update(b"moli-indexeddb-path-v1\0");
-    hash.update([2]);
-    hash.update(name.usage_bytes().to_be_bytes());
-    for character in char::decode_utf16(name.as_utf16().iter().copied()) {
-        match character {
-            Ok(character) => {
-                let mut bytes = [0; 4];
-                hash.update(character.encode_utf8(&mut bytes).as_bytes());
-            }
-            Err(error) => {
-                let surrogate = error.unpaired_surrogate();
-                hash.update([
-                    0xe0 | (surrogate >> 12) as u8,
-                    0x80 | ((surrogate >> 6) & 0x3f) as u8,
-                    0x80 | (surrogate & 0x3f) as u8,
-                ]);
-            }
-        }
+    for unit in name.as_utf16() {
+        hash.update(unit.to_be_bytes());
     }
     hex(&hash.finish())
 }
@@ -409,17 +424,7 @@ mod database_name_tests {
     use super::*;
 
     #[test]
-    fn database_name_paths_keep_legacy_unicode_hashes_and_distinguish_surrogates() {
-        for text in [
-            "",
-            "\0",
-            "ordinary",
-            "\u{1f4be}",
-            "\u{e000}",
-            "legacy-\0-数据库-\u{1f4be}",
-        ] {
-            assert_eq!(hash_database_name(&text.into()), hash(2, text.as_bytes()));
-        }
+    fn database_name_paths_distinguish_surrogates() {
         let names = [
             vec![0xd800],
             vec![0xd801],

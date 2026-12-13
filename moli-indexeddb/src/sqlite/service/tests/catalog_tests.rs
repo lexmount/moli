@@ -20,6 +20,15 @@ fn resolve(service: &Service, owner: &[u8], name: &str) -> DatabaseClient {
     client
 }
 
+fn pages(client: &DatabaseClient) -> u64 {
+    let (tx, rx) = mpsc::channel();
+    with_database(client, move |database| {
+        tx.send(used_page_bytes(&database.connection).unwrap())
+            .unwrap()
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap()
+}
+
 fn path(client: &DatabaseClient) -> PathBuf {
     match &client.location {
         Location::Disk { path, .. } => path.clone(),
@@ -109,7 +118,7 @@ fn deferred_catalog_recovers_after_a_transient_io_failure() {
 
     let reopened = open().unwrap();
     assert!(reopened.databases(OWNER).unwrap().is_empty());
-    assert!(root.join("format.json").is_file());
+    assert!(root.join("flat").join("format.json").is_file());
 }
 
 #[test]
@@ -259,6 +268,103 @@ fn catalog_lists_committed_metadata_and_snapshots_survive_upgrade_and_shutdown()
 }
 
 #[test]
+fn cold_quota_stats_main_and_wal_without_discovery_and_clear_invalidates_it() {
+    let directory = Directory::new();
+    let root = directory.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let db = resolve(&service, OWNER, "cold");
+    seed(&db);
+    let file = path(&db);
+    service.shutdown().unwrap();
+
+    let writer = rusqlite::Connection::open(&file).unwrap();
+    writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA locking_mode=EXCLUSIVE; UPDATE database_metadata SET version=2").unwrap();
+    let wal = fs::metadata(file.with_extension("sqlite-wal"))
+        .unwrap()
+        .len();
+    assert!(wal > 0);
+    let service = Service::on_disk(root, config()).unwrap();
+    let bytes = fs::metadata(&file).unwrap().len() + wal;
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), bytes);
+    assert!(service.registry.lock().entries.is_empty());
+    assert!(service.registry.lock().discovered[OWNER].cold.is_empty());
+    drop(writer);
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), bytes);
+    let active = resolve(&service, OWNER, "cold");
+    assert_eq!(active.committed().unwrap().version, 2);
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), pages(&active));
+    service
+        .prepare_clear_owner(OWNER.to_vec())
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), 0);
+}
+
+#[test]
+fn legacy_generations_are_untouched_by_create_reopen_and_clear() {
+    let directory = Directory::new();
+    let root = directory.0.join("idb-lite");
+    let legacy_hash = |tag: u8, value: &[u8]| {
+        let mut hash = moli_crypto::Sha256Context::new();
+        hash.update(b"moli-indexeddb-path-v1\0");
+        hash.update([tag]);
+        hash.update((value.len() as u64).to_be_bytes());
+        hash.update(value);
+        hash.finish()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let original = root
+        .join("live")
+        .join(legacy_hash(1, OWNER))
+        .join(legacy_hash(2, b"same"))
+        .join("c".repeat(32));
+    fs::create_dir_all(&original).unwrap();
+    let legacy = original.join("db.sqlite");
+    fs::write(&legacy, b"legacy generation").unwrap();
+    fs::write(root.join("format.json"), b"legacy layout").unwrap();
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    assert!(service.databases(OWNER).unwrap().is_empty());
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), 0);
+    seed(&resolve(&service, OWNER, "same"));
+    service.shutdown().unwrap();
+    let service = Service::on_disk(root.clone(), config()).unwrap();
+    verify_record(&resolve(&service, OWNER, "same"));
+    service
+        .prepare_clear_owner(OWNER.to_vec())
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(fs::read(&legacy).unwrap(), b"legacy generation");
+    assert_eq!(
+        fs::read(root.join("format.json")).unwrap(),
+        b"legacy layout"
+    );
+}
+
+#[test]
+fn new_generation_discards_stranded_sidecars_before_open() {
+    let directory = Directory::new();
+    let service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
+    let old = resolve(&service, OWNER, "same");
+    seed(&old);
+    let file = path(&old);
+    execute(&old, Command::DeleteDatabase).unwrap();
+    for suffix in ["sqlite-wal", "sqlite-shm", "sqlite-journal"] {
+        fs::write(file.with_extension(suffix), b"previous generation").unwrap();
+    }
+    let next = resolve(&service, OWNER, "same");
+    assert_eq!(file, path(&next));
+    assert_ne!(old.identity().generation, next.identity().generation);
+    assert_eq!(next.committed().unwrap().version, 0);
+    assert!(!file.with_extension("sqlite-journal").exists());
+    seed(&next);
+    verify_record(&next);
+}
+
+#[test]
 fn catalog_disk_restart_retains_generation_records_and_never_reads_legacy_storage() {
     let directory = Directory::new();
     let root = directory.0.join("idb-lite");
@@ -273,9 +379,9 @@ fn catalog_disk_restart_retains_generation_records_and_never_reads_legacy_storag
     assert_eq!(client.committed().unwrap().version, 0);
     assert!(service.databases(&owner).unwrap().is_empty());
     let file = path(&client);
-    assert_eq!(file.file_name().unwrap(), "db.sqlite");
+    assert_eq!(file.extension().unwrap(), "sqlite");
     let parts = file
-        .strip_prefix(root.join("live"))
+        .strip_prefix(root.join("flat").join("live"))
         .unwrap()
         .components()
         .collect::<Vec<_>>();
@@ -284,7 +390,7 @@ fn catalog_disk_restart_retains_generation_records_and_never_reads_legacy_storag
             .iter()
             .map(|part| part.as_os_str().len())
             .collect::<Vec<_>>(),
-        [64, 64, 32, 9]
+        [64, 71]
     );
     assert_eq!(
         fs::read_dir(file.parent().unwrap().parent().unwrap())
@@ -337,7 +443,7 @@ fn catalog_missing_published_file_is_an_error_and_is_never_replaced_with_an_empt
     assert!(receive(&receiver).result.is_err());
     assert!(service.database_version(OWNER, "lost").is_err());
     assert!(service.databases(OWNER).is_err());
-    assert!(service.owner_usage_bytes(OWNER).is_err());
+    assert!(service.owner_usage_bytes(OWNER).unwrap() > 0);
     assert!(matches!(
         service.resolve(OWNER.to_vec(), "lost".into(), |_| {}),
         Err(DispatchError::Storage(_))
@@ -350,7 +456,6 @@ fn catalog_missing_published_file_is_an_error_and_is_never_replaced_with_an_empt
             .unwrap()
             .is_empty()
     );
-    assert!(!file.parent().unwrap().exists());
     assert!(!file.exists());
 }
 
@@ -406,9 +511,12 @@ fn catalog_delete_publishes_before_reply_and_same_name_gets_a_new_generation() {
         assert!(service.databases(OWNER).unwrap().is_empty());
         assert_eq!(snapshot[0].version, 1);
         if disk {
-            assert!(!path(&old).parent().unwrap().exists());
+            assert!(!path(&old).exists());
         }
         let next = resolve(&service, OWNER, "recreated");
+        if disk {
+            assert_eq!(path(&old), path(&next));
+        }
         assert_ne!(old.id(), next.id());
         assert_ne!(old.identity().generation, next.identity().generation);
         assert_eq!(next.committed().unwrap().version, 0);
@@ -443,7 +551,7 @@ fn catalog_failed_trash_move_preserves_data_and_blocks_recreation_until_recovery
     let old = resolve(&service, OWNER, "kept");
     seed(&old);
     let file = path(&old);
-    let trash = root.join("trash");
+    let trash = root.join("flat").join("trash");
     fs::remove_dir(&trash).unwrap();
     fs::write(&trash, b"blocked").unwrap();
     assert!(execute(&old, Command::DeleteDatabase).is_err());
@@ -472,7 +580,7 @@ fn catalog_uncertain_delete_never_recreates_in_process_and_restart_uses_live_tra
         seed(&old);
         service.catalog_for_test().interrupt_at(boundary);
         assert!(execute(&old, Command::DeleteDatabase).is_err());
-        assert!(!path(&old).parent().unwrap().exists());
+        assert!(!path(&old).exists());
         assert!(service.databases(OWNER).is_err());
         assert!(service.database_version(OWNER, "uncertain").is_err());
         assert!(
@@ -480,18 +588,28 @@ fn catalog_uncertain_delete_never_recreates_in_process_and_restart_uses_live_tra
                 .resolve(OWNER.to_vec(), "uncertain".into(), |_| {})
                 .is_err()
         );
-        assert_eq!(fs::read_dir(root.join("trash")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(root.join("flat").join("trash"))
+                .unwrap()
+                .count(),
+            1
+        );
         service.shutdown().unwrap();
         let recovered = Service::on_disk(root.clone(), config()).unwrap();
         assert!(recovered.databases(OWNER).unwrap().is_empty());
-        assert_eq!(fs::read_dir(root.join("trash")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(root.join("flat").join("trash"))
+                .unwrap()
+                .count(),
+            0
+        );
         let next = resolve(&recovered, OWNER, "uncertain");
         assert_ne!(next.identity().generation, old.identity().generation);
     }
 }
 
 #[test]
-fn catalog_recovery_rejects_duplicates_unknown_formats_and_path_identity_mismatches() {
+fn catalog_recovery_rejects_unknown_formats_and_path_identity_mismatches() {
     let directory = Directory::new();
     let root = directory.0.join("idb-lite");
     let mut service = Service::on_disk(root.clone(), config()).unwrap();
@@ -505,37 +623,17 @@ fn catalog_recovery_rejects_duplicates_unknown_formats_and_path_identity_mismatc
     let mut restored = Service::on_disk(root.clone(), config()).unwrap();
     assert_eq!(restored.databases(OWNER).unwrap().len(), 2);
     restored.shutdown().unwrap();
-    let format = root.join("format.json");
+    let format = root.join("flat").join("format.json");
     let bytes = fs::read(&format).unwrap();
     fs::write(&format, b"{\"backend\":\"indexeddb\",\"layout\":2}\n").unwrap();
     assert!(Service::on_disk(root.clone(), config()).is_err());
     fs::write(&format, bytes).unwrap();
-    let copied = file
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("07070707070707070707070707070707");
-    fs::create_dir(&copied).unwrap();
-    fs::copy(&file, copied.join("db.sqlite")).unwrap();
-    let connection = moli_sqlite::open_disk(
-        &copied.join("db.sqlite"),
-        OpenMode::Existing,
-        config().connection,
-    )
-    .unwrap();
-    connection
-        .execute(
-            "UPDATE database_metadata SET generation=?1",
-            [&[7_u8; 16][..]],
-        )
-        .unwrap();
-    connection.close().unwrap();
+    fs::copy(path(&second), &file).unwrap();
     let restored = Service::on_disk(root, config()).unwrap();
     assert_eq!(restored.database_version(OWNER, "first").unwrap(), None);
     assert_eq!(restored.database_version(OWNER, "second").unwrap(), Some(1));
     verify_record(&resolve(&restored, OWNER, "second"));
-    assert!(!file.exists() && !copied.join("db.sqlite").exists());
+    assert!(!file.exists());
 }
 
 #[test]
@@ -647,13 +745,10 @@ fn catalog_usage_includes_only_committed_live_databases_for_the_exact_owner() {
         initialize(client);
     }
     let before = service.owner_usage_bytes(OWNER).unwrap();
-    assert_eq!(
-        before,
-        first.committed().unwrap().usage + second.committed().unwrap().usage
-    );
+    assert_eq!(before, pages(&first) + pages(&second));
     assert_eq!(
         service.owner_usage_bytes(b"different-bucket").unwrap(),
-        foreign.committed().unwrap().usage
+        pages(&foreign)
     );
     let lease = queue(&first, "a", TransactionMode::ReadWrite);
     start(&first, "a", TransactionMode::ReadWrite, &lease);
@@ -674,10 +769,7 @@ fn catalog_usage_includes_only_committed_live_databases_for_the_exact_owner() {
     .unwrap();
     assert!(service.owner_usage_bytes(OWNER).unwrap() > before);
     execute(&first, Command::DeleteDatabase).unwrap();
-    assert_eq!(
-        service.owner_usage_bytes(OWNER).unwrap(),
-        second.committed().unwrap().usage
-    );
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), pages(&second));
     assert_eq!(service.owner_usage_bytes(b"missing").unwrap(), 0);
 }
 
@@ -690,7 +782,7 @@ fn missing_or_truncated_layout_hint_does_not_hide_current_generations() {
     seed(&first);
     seed(&resolve(&service, OWNER, "second"));
     service.shutdown().unwrap();
-    let marker = root.join("format.json");
+    let marker = root.join("flat").join("format.json");
     fs::remove_file(&marker).unwrap();
     for damaged in [
         None,
@@ -723,32 +815,33 @@ fn catalog_root_initialization_is_retryable_but_never_fills_holes_in_published_o
     let directory = Directory::new();
     let root = directory.0.join("idb-lite");
     fs::create_dir(&root).unwrap();
-    fs::create_dir(root.join("live")).unwrap();
+    fs::create_dir_all(root.join("flat").join("live")).unwrap();
     fs::write(
-        root.join(".format-00000000000000000000000000000000.tmp"),
+        root.join("flat")
+            .join(".format-00000000000000000000000000000000.tmp"),
         b"partial",
     )
     .unwrap();
     let mut recovered = Service::on_disk(root.clone(), config()).unwrap();
     assert!(recovered.databases(OWNER).unwrap().is_empty());
     recovered.shutdown().unwrap();
-    fs::remove_dir(root.join("live")).unwrap();
+    fs::remove_dir(root.join("flat").join("live")).unwrap();
     assert!(Service::on_disk(root.clone(), config()).is_err());
-    assert!(!root.join("live").exists());
+    assert!(!root.join("flat").join("live").exists());
     let unknown = directory.0.join("future");
-    fs::create_dir(&unknown).unwrap();
-    let marker = unknown.join("format.json");
+    fs::create_dir_all(unknown.join("flat")).unwrap();
+    let marker = unknown.join("flat").join("format.json");
     fs::write(&marker, b"{\"backend\":\"indexeddb\",\"layout\":2}").unwrap();
     assert!(Service::on_disk(unknown.clone(), config()).is_err());
-    assert_eq!(fs::read_dir(&unknown).unwrap().count(), 1);
-    assert!(!unknown.join("live").exists());
+    assert_eq!(fs::read_dir(unknown.join("flat")).unwrap().count(), 1);
+    assert!(!unknown.join("flat").join("live").exists());
     let old = directory.0.join("not-our-root");
-    fs::create_dir(&old).unwrap();
-    fs::write(old.join("owner.json"), b"legacy or foreign").unwrap();
+    fs::create_dir_all(old.join("flat")).unwrap();
+    fs::write(old.join("flat").join("owner.json"), b"legacy or foreign").unwrap();
     assert!(Service::on_disk(old.clone(), config()).is_err());
-    assert!(!old.join("format.json").exists());
+    assert!(!old.join("flat").join("format.json").exists());
     assert_eq!(
-        fs::read(old.join("owner.json")).unwrap(),
+        fs::read(old.join("flat").join("owner.json")).unwrap(),
         b"legacy or foreign"
     );
 }
@@ -911,7 +1004,8 @@ fn utf16_database_name_quota_rollback_preserves_other_database_versions_and_usag
         .unwrap();
         client
     });
-    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), 33);
+    let initial = service.owner_usage_bytes(OWNER).unwrap();
+    assert_eq!(initial, 3 * pages(&clients[0]));
     let client = &clients[0];
     execute(
         client,
@@ -929,7 +1023,7 @@ fn utf16_database_name_quota_rollback_preserves_other_database_versions_and_usag
         Command::CreateStore {
             transaction: TX,
             store: client.allocate_store_id().unwrap(),
-            name: "new".into(),
+            name: "new".repeat(4096).into(),
             options: Default::default(),
         },
     )
@@ -940,14 +1034,14 @@ fn utf16_database_name_quota_rollback_preserves_other_database_versions_and_usag
             Command::Commit {
                 transaction: TX,
                 quota: Some(QuotaCheck {
-                    quota: 33,
-                    other_usage: 22
+                    quota: initial,
+                    committed_usage: initial
                 })
             }
         ),
         Err(IndexedDbError::QuotaExceeded { .. })
     ));
-    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), 33);
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), initial);
     assert!(
         service
             .databases(OWNER)
@@ -983,7 +1077,7 @@ fn corrupt_generation_does_not_hide_healthy_siblings() {
 }
 
 #[test]
-fn discovered_usage_survives_pending_and_busy_open_and_is_replaced_once() {
+fn file_estimate_survives_pending_and_busy_open_and_is_replaced_once() {
     let dir = Directory::new();
     let root = dir.0.join("idb-lite");
     let mut service = Service::on_disk(root.clone(), config()).unwrap();
@@ -1026,9 +1120,8 @@ fn discovered_usage_survives_pending_and_busy_open_and_is_replaced_once() {
     check();
     let lease = queue(&sibling, "a", TransactionMode::ReadWrite);
     start(&sibling, "a", TransactionMode::ReadWrite, &lease);
-    write(&sibling, b"more");
-    let other_usage =
-        service.owner_usage_bytes(OWNER).unwrap() - sibling.committed().unwrap().usage;
+    write(&sibling, &[7; 65536]);
+    let committed_usage = service.owner_usage_bytes(OWNER).unwrap();
     assert!(matches!(
         execute(
             &sibling,
@@ -1036,7 +1129,7 @@ fn discovered_usage_survives_pending_and_busy_open_and_is_replaced_once() {
                 transaction: TX,
                 quota: Some(QuotaCheck {
                     quota: total,
-                    other_usage
+                    committed_usage
                 })
             }
         ),
@@ -1048,10 +1141,7 @@ fn discovered_usage_survives_pending_and_busy_open_and_is_replaced_once() {
     check();
     verify_record(&active);
     execute(&active, Command::DeleteDatabase).unwrap();
-    assert_eq!(
-        service.owner_usage_bytes(OWNER).unwrap(),
-        sibling.committed().unwrap().usage
-    );
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), pages(&sibling));
     assert_eq!(service.database_version(OWNER, "first").unwrap(), None);
 }
 
@@ -1083,10 +1173,7 @@ fn cold_schema_corruption_retires_only_the_damaged_generation() {
     assert!(!file.exists());
     assert_eq!(service.databases(OWNER).unwrap().len(), 1);
     assert_eq!(service.database_version(OWNER, "broken").unwrap(), None);
-    assert_eq!(
-        service.owner_usage_bytes(OWNER).unwrap(),
-        sibling.committed().unwrap().usage
-    );
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), pages(&sibling));
     verify_record(&sibling);
     let replacement = resolve(&service, OWNER, "broken");
     assert_ne!(
@@ -1102,7 +1189,7 @@ fn cold_schema_corruption_retires_only_the_damaged_generation() {
 }
 
 #[test]
-fn point_open_reuses_the_probed_connection_and_keeps_cold_usage_exact() {
+fn point_open_reuses_the_probed_connection_and_avoids_double_charging() {
     let dir = Directory::new();
     let root = dir.0.join("idb-lite");
     let mut service = Service::on_disk(root.clone(), config()).unwrap();
@@ -1119,8 +1206,12 @@ fn point_open_reuses_the_probed_connection_and_keeps_cold_usage_exact() {
     verify_record(&first);
     assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), total);
     assert_eq!(service.databases(OWNER).unwrap(), expected);
+    let first_bytes = pages(&first);
     execute(&first, Command::DeleteDatabase).unwrap();
-    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), expected[1].usage);
+    assert_eq!(
+        service.owner_usage_bytes(OWNER).unwrap(),
+        total - first_bytes
+    );
 }
 
 #[test]
@@ -1155,7 +1246,12 @@ fn cancelled_discovery_cannot_create_a_database_for_an_abandoned_request() {
     resume.send(()).unwrap();
     assert!(reply.recv_timeout(timeout).unwrap());
     assert!(service.registry.lock().entries.is_empty());
-    assert_eq!(fs::read_dir(root.join("live")).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_dir(root.join("flat").join("live"))
+            .unwrap()
+            .count(),
+        0
+    );
     seed(&resolve(&service, OWNER, "unused"));
 }
 

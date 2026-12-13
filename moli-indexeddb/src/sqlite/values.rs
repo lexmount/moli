@@ -335,11 +335,6 @@ impl Database {
         selection: &str,
         parameters: &[rusqlite::types::Value],
     ) -> Result<(), IndexedDbError> {
-        let usage: i64 = self.connection.query_row(
-            &format!("SELECT coalesce(sum(r.usage), 0){selection}"),
-            rusqlite::params_from_iter(parameters.iter()),
-            |row| row.get(0),
-        )?;
         let records = format!("SELECT r.record_id{selection}");
         self.preserve_selected_blobs(
             &format!("SELECT object_id FROM record_objects WHERE record_id IN ({records})"),
@@ -358,7 +353,7 @@ impl Database {
             &format!("DELETE FROM records WHERE record_id IN ({records})"),
             rusqlite::params_from_iter(parameters.iter()),
         )?;
-        self.adjust_usage(-i128::from(usage))
+        Ok(())
     }
 }
 

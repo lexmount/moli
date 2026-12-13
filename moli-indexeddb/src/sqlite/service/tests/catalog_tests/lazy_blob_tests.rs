@@ -23,7 +23,6 @@ fn put_blob(client: &DatabaseClient, bytes: Vec<u8>) {
             value: blob_value(bytes),
             indexes: Vec::new(),
             add_only: false,
-            quota: None,
         },
     )
     .unwrap();
@@ -70,6 +69,36 @@ fn replace_chunk_for_test(client: &DatabaseClient, bytes: Vec<u8>) {
             .execute("UPDATE blob_chunks SET bytes=?1", [bytes])
             .unwrap();
     });
+}
+
+#[test]
+fn blob_survives_delete_and_reuse_of_the_same_sqlite_path() {
+    let directory = Directory::new();
+    let service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
+    let mut retained = Vec::new();
+    for byte in [3, 5] {
+        let client = resolve(&service, OWNER, "same");
+        initialize(&client);
+        let write = queue(&client, "a", TransactionMode::ReadWrite);
+        start(&client, "a", TransactionMode::ReadWrite, &write);
+        put_blob(&client, vec![byte; 2 * CHUNK_BYTES]);
+        commit(&client);
+        let read = queue(&client, "a", TransactionMode::ReadOnly);
+        start(&client, "a", TransactionMode::ReadOnly, &read);
+        retained.push(read_blob(&client));
+        commit(&client);
+        if byte == 3 {
+            execute(&client, Command::DeleteDatabase).unwrap();
+        }
+    }
+    assert_eq!(
+        retained[0].read_blocking().unwrap(),
+        vec![3; 2 * CHUNK_BYTES]
+    );
+    assert_eq!(
+        retained[1].read_blocking().unwrap(),
+        vec![5; 2 * CHUNK_BYTES]
+    );
 }
 
 #[test]

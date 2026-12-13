@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    IndexedDbValue,
-    usage::{indexed_db_value_usage_bytes, key_usage_bytes},
-};
+use crate::IndexedDbValue;
 
 /// A complete write that does not need to return to V8 for inline-key injection.
 #[derive(Debug)]
@@ -11,7 +8,6 @@ pub struct RecordWrite {
     pub value: IndexedDbValue,
     pub indexes: Vec<IndexKeys>,
     pub add_only: bool,
-    pub quota: Option<u64>,
 }
 
 impl Database {
@@ -25,7 +21,7 @@ impl Database {
         let store_id = self.validate_store(transaction, store)?;
         self.request(transaction, |request| {
             let key = request.prepare_key(store_id, write.key, write.add_only)?;
-            request.write_record(store_id, key, write.value, write.indexes, write.quota)
+            request.write_record(store_id, key, write.value, write.indexes)
         })
     }
 
@@ -74,7 +70,6 @@ impl Database {
         request: u64,
         value: IndexedDbValue,
         indexes: Vec<IndexKeys>,
-        quota: Option<u64>,
     ) -> Result<Key, IndexedDbError> {
         self.pending_write(transaction, request)?;
         let pending = self
@@ -84,7 +79,7 @@ impl Database {
             .pending
             .take()
             .expect("validated request");
-        let outcome = self.write_record(pending.store_id, pending.key, value, indexes, quota);
+        let outcome = self.write_record(pending.store_id, pending.key, value, indexes);
         self.finish_request(outcome)
     }
 
@@ -177,48 +172,29 @@ impl Database {
         key: Key,
         value: IndexedDbValue,
         indexes: Vec<IndexKeys>,
-        quota: Option<u64>,
     ) -> Result<Key, IndexedDbError> {
         let sort = key.encode_ordered()?;
-        let old: Option<(i64, Vec<u8>, i64)> = self
+        let old: Option<(i64, Vec<u8>)> = self
             .connection
             .query_row(
-                "SELECT record_id, key_value, usage FROM records WHERE store_id=?1 AND key_sort=?2",
+                "SELECT record_id, key_value FROM records WHERE store_id=?1 AND key_sort=?2",
                 rusqlite::params![store_id, sort],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let (record, key_value, old_usage) = if let Some((record, key, usage)) = old {
+        let (record, key_value) = if let Some((record, key)) = old {
             self.remove_record_contents(record)?;
-            (record, key, usage)
+            (record, key)
         } else {
-            (self.next_id("next_record_id")?, key.encode_value()?, 0)
+            (self.next_id("next_record_id")?, key.encode_value()?)
         };
         // Equivalent keys retain the original record representative, including -0.
-        let primary_key = Key::decode_value(&key_value)?;
-        let usage = sql_integer(
-            key_usage_bytes(&primary_key).saturating_add(indexed_db_value_usage_bytes(&value)),
-        )?;
         self.connection.execute(
-            "INSERT INTO records(record_id, store_id, key_sort, key_value, wire_size, usage) VALUES(?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(record_id) DO UPDATE SET wire_size=excluded.wire_size, usage=excluded.usage",
-            rusqlite::params![record, store_id, sort, key_value, sql_integer(value.wire_bytes().len() as u64)?, usage],
+            "INSERT INTO records(record_id, store_id, key_sort, key_value, wire_size) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(record_id) DO UPDATE SET wire_size=excluded.wire_size",
+            rusqlite::params![record, store_id, sort, key_value, sql_integer(value.wire_bytes().len() as u64)?],
         )?;
         self.write_value(record, &value)?;
         self.write_indexes(store_id, record, &sort, indexes)?;
-        self.adjust_usage(i128::from(usage) - i128::from(old_usage))?;
-        if let Some(quota) = quota {
-            let requested: i64 = self.connection.query_row(
-                "SELECT usage FROM database_metadata WHERE singleton=1",
-                [],
-                |row| row.get(0),
-            )?;
-            if requested as u64 > quota {
-                return Err(IndexedDbError::QuotaExceeded {
-                    quota,
-                    requested: requested as u64,
-                });
-            }
-        }
         Ok(key)
     }
 
@@ -404,20 +380,19 @@ impl Database {
         let store = self.validate_store(transaction, store)?;
         let sort = key.encode_ordered()?;
         self.request(transaction, |owner| {
-            let old: Option<(i64, i64)> = owner
+            let old: Option<i64> = owner
                 .connection
                 .query_row(
-                    "SELECT record_id, usage FROM records WHERE store_id=?1 AND key_sort=?2",
+                    "SELECT record_id FROM records WHERE store_id=?1 AND key_sort=?2",
                     rusqlite::params![store, sort],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| row.get(0),
                 )
                 .optional()?;
-            if let Some((record, usage)) = old {
+            if let Some(record) = old {
                 owner.remove_record_contents(record)?;
                 owner
                     .connection
                     .execute("DELETE FROM records WHERE record_id=?1", [record])?;
-                owner.adjust_usage(-i128::from(usage))?;
             }
             Ok(())
         })

@@ -290,7 +290,6 @@ async fn idb_sqlite_key_cursor_never_decodes_wire_and_value_cursor_propagates_de
             keys: vec!["g".into()],
         }],
         add_only: false,
-        quota: None,
     });
     backend.execute(Command::Commit {
         transaction: handle,

@@ -131,7 +131,7 @@ fn crash_child(root: PathBuf, case: &str) {
         }
     }
     let generation = moli_crypto::sha256_hex(client.identity().generation);
-    let usage = client.committed().map_or(0, |metadata| metadata.usage);
+    let usage = service.owner_usage_bytes(OWNER).unwrap();
     let mut output = std::io::stdout().lock();
     writeln!(output, "{READY}{generation} {usage}").unwrap();
     output.flush().unwrap();
@@ -244,7 +244,6 @@ fn catalog_recovers_after_forced_process_exit() {
                     value: b"next".to_vec().into(),
                     indexes: vec![],
                     add_only: true,
-                    quota: None,
                 },
             )
             .unwrap();
@@ -260,6 +259,11 @@ fn catalog_recovers_after_forced_process_exit() {
             seed(&client);
             verify_record(&client);
         }
-        assert_eq!(fs::read_dir(root.join("trash")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(root.join("flat").join("trash"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }

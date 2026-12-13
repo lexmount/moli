@@ -73,7 +73,6 @@ fn database_versions_preserve_the_webidl_range_and_rollback() {
             Some(1.into()),
             &version.to_be_bytes(),
             vec![],
-            None,
         )
         .unwrap();
         assert_eq!(database.candidate_metadata(TX).unwrap().version, version);
@@ -95,20 +94,27 @@ fn database_versions_preserve_the_webidl_range_and_rollback() {
 fn commit_quota_failure_rolls_back_records_generator_and_usage() {
     let mut database = database();
     let original = database.committed().clone();
-    for other_usage in [4096, u64::MAX] {
+    let baseline = database.committed_bytes;
+    for committed_usage in [baseline, u64::MAX] {
         begin(&mut database, TransactionMode::ReadWrite);
         assert_eq!(
-            put(&mut database, None, b"pending", vec![], None).unwrap(),
+            put(&mut database, None, &[5; 65536], vec![]).unwrap(),
             1.into()
         );
-        let candidate = database.candidate_metadata(TX).unwrap().usage;
-        let quota = if other_usage == u64::MAX {
+        let candidate = used_page_bytes(&database.connection).unwrap();
+        let quota = if committed_usage == u64::MAX {
             u64::MAX
         } else {
-            other_usage + candidate - 1
+            candidate - 1
         };
         assert!(matches!(
-            database.commit_with_quota(TX, Some(QuotaCheck { quota, other_usage })),
+            database.commit_with_quota(
+                TX,
+                Some(QuotaCheck {
+                    quota,
+                    committed_usage
+                })
+            ),
             Err(IndexedDbError::QuotaExceeded { .. })
         ));
         assert_eq!(database.committed(), &original);
@@ -123,21 +129,18 @@ fn commit_quota_failure_rolls_back_records_generator_and_usage() {
         database.commit(TX).unwrap();
     }
     begin(&mut database, TransactionMode::ReadWrite);
-    assert_eq!(
-        put(&mut database, None, b"kept", vec![], None).unwrap(),
-        1.into()
-    );
-    let candidate = database.candidate_metadata(TX).unwrap().usage;
+    assert_eq!(put(&mut database, None, b"kept", vec![]).unwrap(), 1.into());
+    let candidate = used_page_bytes(&database.connection).unwrap();
     database
         .commit_with_quota(
             TX,
             Some(QuotaCheck {
-                quota: 4096 + candidate,
-                other_usage: 4096,
+                quota: candidate,
+                committed_usage: baseline,
             }),
         )
         .unwrap();
-    assert_eq!(database.committed().usage, candidate);
+    assert_eq!(database.committed_bytes, candidate);
 }
 
 pub(super) fn database() -> Database {
@@ -205,7 +208,6 @@ pub(super) fn put(
     key: Option<Key>,
     bytes: &[u8],
     indexes: Vec<IndexKeys>,
-    quota: Option<u64>,
 ) -> Result<Key, IndexedDbError> {
     database.write(
         TX,
@@ -215,7 +217,6 @@ pub(super) fn put(
             value: bytes.to_vec().into(),
             indexes,
             add_only: false,
-            quota,
         },
     )
 }
@@ -254,7 +255,7 @@ fn add_unique_index(database: &mut Database) -> IndexId {
 fn committed_schema_and_usage_publish_only_after_commit_while_readers_overlap() {
     let mut database = empty();
     assert_eq!(database.committed().version, 0);
-    assert_eq!(database.committed().usage, 0);
+    assert_eq!(database.committed_bytes, 0);
     database
         .begin(TX, TransactionMode::VersionChange, BTreeSet::new(), Some(1))
         .unwrap();
@@ -268,10 +269,7 @@ fn committed_schema_and_usage_publish_only_after_commit_while_readers_overlap() 
         .unwrap();
     assert_eq!(database.committed().version, 0);
     assert!(database.committed().stores.is_empty());
-    assert_eq!(
-        database.candidate_metadata(TX).unwrap().usage,
-        8 + 8 + 1 + 9
-    );
+    assert!(used_page_bytes(&database.connection).unwrap() > 0);
     database.commit(TX).unwrap();
     let committed = database.committed().clone();
     assert_eq!(committed.version, 1);
@@ -338,29 +336,26 @@ fn readonly_scope_and_transaction_identity_are_enforced_before_sql() {
 }
 
 #[test]
-fn quota_failure_rolls_back_generated_key_value_and_usage_but_allows_next_request() {
+fn replacing_in_place_and_freeing_pages_do_not_need_more_quota() {
     let mut database = database();
-    let initial = database.committed().usage;
     begin(&mut database, TransactionMode::ReadWrite);
-    assert!(matches!(
-        put(&mut database, None, &[1; 100], vec![], Some(initial)),
-        Err(IndexedDbError::QuotaExceeded { .. })
-    ));
-    assert!(database.is_transaction_active());
-    assert_eq!(
-        database
-            .count(TX, database.lookup_store_id("a").unwrap())
-            .unwrap(),
-        0
-    );
-    assert_eq!(database.candidate_metadata(TX).unwrap().usage, initial);
-    assert_eq!(
-        put(&mut database, None, b"saved", vec![], None).unwrap(),
-        Key::from(1)
-    );
-    assert_eq!(database.committed().usage, initial);
+    put(&mut database, None, &[1; 65536], vec![]).unwrap();
     database.commit(TX).unwrap();
-    assert_eq!(database.committed().usage, initial + 8 + 5);
+    let initial = database.committed_bytes;
+    let check = Some(QuotaCheck {
+        quota: 0,
+        committed_usage: initial,
+    });
+    begin(&mut database, TransactionMode::ReadWrite);
+    put(&mut database, Some(1.into()), &[2; 65536], vec![]).unwrap();
+    database.commit_with_quota(TX, check).unwrap();
+    assert_eq!(database.committed_bytes, initial);
+    begin(&mut database, TransactionMode::ReadWrite);
+    database
+        .clear(TX, database.lookup_store_id("a").unwrap())
+        .unwrap();
+    database.commit_with_quota(TX, check).unwrap();
+    assert!(database.committed_bytes < initial);
 }
 
 #[test]
@@ -384,7 +379,6 @@ fn unique_conflict_restores_old_external_objects_indexes_and_id_counters() {
             first.id,
             value.clone(),
             index_keys(unique_index, "first"),
-            None,
         )
         .unwrap();
     put(
@@ -392,10 +386,9 @@ fn unique_conflict_restores_old_external_objects_indexes_and_id_counters() {
         None,
         b"second",
         index_keys(unique_index, "second"),
-        None,
     )
     .unwrap();
-    let usage = database.candidate_metadata(TX).unwrap().usage;
+    let usage = used_page_bytes(&database.connection).unwrap();
     let next_object: i64 = database
         .connection
         .query_row("SELECT next_object_id FROM database_metadata", [], |row| {
@@ -424,8 +417,7 @@ fn unique_conflict_restores_old_external_objects_indexes_and_id_counters() {
             TX,
             replacement.id,
             other,
-            index_keys(unique_index, "second"),
-            None
+            index_keys(unique_index, "second")
         ),
         Err(IndexedDbError::Constraint(_))
     ));
@@ -435,7 +427,7 @@ fn unique_conflict_restores_old_external_objects_indexes_and_id_counters() {
             .unwrap(),
         Some(value)
     );
-    assert_eq!(database.candidate_metadata(TX).unwrap().usage, usage);
+    assert_eq!(used_page_bytes(&database.connection).unwrap(), usage);
     assert_eq!(
         database
             .connection
@@ -458,8 +450,7 @@ fn unique_conflict_restores_old_external_objects_indexes_and_id_counters() {
             &mut database,
             None,
             b"third",
-            index_keys(unique_index, "third"),
-            None
+            index_keys(unique_index, "third")
         )
         .unwrap(),
         Key::from(3)
@@ -477,7 +468,6 @@ fn failed_generated_unique_write_and_owner_cancellation_reuse_the_key() {
         None,
         b"one",
         index_keys(unique_index, "same"),
-        None,
     )
     .unwrap();
     assert!(matches!(
@@ -485,8 +475,7 @@ fn failed_generated_unique_write_and_owner_cancellation_reuse_the_key() {
             &mut database,
             None,
             b"bad",
-            index_keys(unique_index, "same"),
-            None
+            index_keys(unique_index, "same")
         ),
         Err(IndexedDbError::Constraint(_))
     ));
@@ -510,8 +499,7 @@ fn failed_generated_unique_write_and_owner_cancellation_reuse_the_key() {
             TX,
             canceled.id,
             vec![0].into(),
-            index_keys(unique_index, "new"),
-            None
+            index_keys(unique_index, "new")
         ),
         Err(IndexedDbError::InvalidState(_))
     ));
@@ -521,7 +509,6 @@ fn failed_generated_unique_write_and_owner_cancellation_reuse_the_key() {
             current.id,
             vec![2].into(),
             index_keys(unique_index, "new"),
-            None,
         )
         .unwrap();
     database.commit(TX).unwrap();
@@ -531,19 +518,20 @@ fn failed_generated_unique_write_and_owner_cancellation_reuse_the_key() {
 fn explicit_key_advancement_and_generator_boundary_rollback_are_atomic() {
     let mut database = database();
     begin(&mut database, TransactionMode::ReadWrite);
-    let usage = database.committed().usage;
-    assert!(
-        put(
-            &mut database,
-            Some(999.into()),
-            b"too large",
-            vec![],
-            Some(usage)
-        )
-        .is_err()
-    );
+    put(&mut database, Some(999.into()), &[0; 65536], vec![]).unwrap();
+    assert!(matches!(
+        database.commit_with_quota(
+            TX,
+            Some(QuotaCheck {
+                quota: 0,
+                committed_usage: 0
+            })
+        ),
+        Err(IndexedDbError::QuotaExceeded { .. })
+    ));
+    begin(&mut database, TransactionMode::ReadWrite);
     assert_eq!(
-        put(&mut database, None, b"one", vec![], None).unwrap(),
+        put(&mut database, None, b"one", vec![]).unwrap(),
         Key::from(1)
     );
     assert_eq!(
@@ -565,7 +553,7 @@ fn explicit_key_advancement_and_generator_boundary_rollback_are_atomic() {
     assert_eq!(request.key, Key::from(MAX_AUTO_INCREMENT_KEY as i64));
     database.cancel_write(TX, request.id).unwrap();
     assert_eq!(
-        put(&mut database, None, b"last", vec![], None).unwrap(),
+        put(&mut database, None, b"last", vec![]).unwrap(),
         Key::from(MAX_AUTO_INCREMENT_KEY as i64)
     );
     assert!(matches!(
@@ -576,7 +564,7 @@ fn explicit_key_advancement_and_generator_boundary_rollback_are_atomic() {
     database.abort(TX).unwrap();
     begin(&mut database, TransactionMode::ReadWrite);
     assert_eq!(
-        put(&mut database, None, b"one again", vec![], None).unwrap(),
+        put(&mut database, None, b"one again", vec![]).unwrap(),
         Key::from(1)
     );
     database.commit(TX).unwrap();
@@ -588,15 +576,8 @@ fn equal_zero_keys_preserve_record_representation_until_delete() {
     begin(&mut database, TransactionMode::ReadWrite);
     let negative = Key::number(-0.0).unwrap();
     let positive = Key::number(0.0).unwrap();
-    put(&mut database, Some(negative), b"first", vec![], None).unwrap();
-    let returned = put(
-        &mut database,
-        Some(positive.clone()),
-        b"second",
-        vec![],
-        None,
-    )
-    .unwrap();
+    put(&mut database, Some(negative), b"first", vec![]).unwrap();
+    let returned = put(&mut database, Some(positive.clone()), b"second", vec![]).unwrap();
     let Key::Number(returned) = returned else {
         panic!()
     };
@@ -612,14 +593,7 @@ fn equal_zero_keys_preserve_record_representation_until_delete() {
     database
         .delete(TX, database.lookup_store_id("a").unwrap(), &positive)
         .unwrap();
-    put(
-        &mut database,
-        Some(positive.clone()),
-        b"third",
-        vec![],
-        None,
-    )
-    .unwrap();
+    put(&mut database, Some(positive.clone()), b"third", vec![]).unwrap();
     let Key::Number(stored) = database
         .get_key(TX, database.lookup_store_id("a").unwrap(), &positive)
         .unwrap()
@@ -635,7 +609,7 @@ fn equal_zero_keys_preserve_record_representation_until_delete() {
 fn upgrade_abort_restores_schema_data_generator_and_committed_usage() {
     let mut database = database();
     begin(&mut database, TransactionMode::ReadWrite);
-    put(&mut database, None, b"original", vec![], None).unwrap();
+    put(&mut database, None, b"original", vec![]).unwrap();
     database.commit(TX).unwrap();
     let original = database.committed().clone();
     database
@@ -655,7 +629,7 @@ fn upgrade_abort_restores_schema_data_generator_and_committed_usage() {
             },
         )
         .unwrap();
-    put(&mut database, None, b"replacement", vec![], None).unwrap();
+    put(&mut database, None, b"replacement", vec![]).unwrap();
     database.abort(TX).unwrap();
     assert_eq!(database.committed(), &original);
     begin(&mut database, TransactionMode::ReadWrite);
@@ -668,7 +642,7 @@ fn upgrade_abort_restores_schema_data_generator_and_committed_usage() {
         b"original"
     );
     assert_eq!(
-        put(&mut database, None, b"next", vec![], None).unwrap(),
+        put(&mut database, None, b"next", vec![]).unwrap(),
         Key::from(2)
     );
     database.commit(TX).unwrap();
@@ -682,9 +656,9 @@ fn sqlite_automatic_rollback_is_fatal_instead_of_a_recoverable_request_error() {
     database.connection.execute_batch("CREATE TEMP TRIGGER fail_write BEFORE INSERT ON main.record_chunks BEGIN SELECT RAISE(ROLLBACK, 'injected transaction rollback'); END").unwrap();
     begin(&mut database, TransactionMode::ReadWrite);
     // A zero-length value has no record_chunks row and precedes the fault.
-    put(&mut database, None, b"", vec![], None).unwrap();
+    put(&mut database, None, b"", vec![]).unwrap();
     assert!(matches!(
-        put(&mut database, None, b"failure", vec![], None),
+        put(&mut database, None, b"failure", vec![]),
         Err(IndexedDbError::TransactionInactive(_))
     ));
     assert!(!database.is_transaction_active());
@@ -704,7 +678,7 @@ fn sqlite_automatic_rollback_is_fatal_instead_of_a_recoverable_request_error() {
         0
     );
     assert_eq!(
-        put(&mut database, None, b"fresh", vec![], None).unwrap(),
+        put(&mut database, None, b"fresh", vec![]).unwrap(),
         Key::from(1)
     );
     database.commit(TX).unwrap();
@@ -731,7 +705,6 @@ fn failed_single_command_restores_deleted_values_indexes_and_usage() {
             request.id,
             value.clone(),
             index_keys(unique_index, "first"),
-            None,
         )
         .unwrap();
     database.commit(TX).unwrap();
@@ -743,10 +716,9 @@ fn failed_single_command_restores_deleted_values_indexes_and_usage() {
         None,
         b"second",
         index_keys(unique_index, "second"),
-        None,
     )
     .unwrap();
-    let usage = database.candidate_metadata(TX).unwrap().usage;
+    let usage = used_page_bytes(&database.connection).unwrap();
     let range = crate::KeyRange {
         lower: Some(1.into()),
         upper: Some(1.into()),
@@ -757,7 +729,7 @@ fn failed_single_command_restores_deleted_values_indexes_and_usage() {
         Err(IndexedDbError::Constraint(_))
     ));
     assert!(database.is_transaction_active());
-    assert_eq!(database.candidate_metadata(TX).unwrap().usage, usage);
+    assert_eq!(used_page_bytes(&database.connection).unwrap(), usage);
     assert_eq!(
         database
             .get(TX, database.lookup_store_id("a").unwrap(), &1.into())
@@ -815,7 +787,7 @@ fn single_command_automatic_rollback_aborts_prior_requests() {
     let mut database = database();
     database.connection.execute_batch("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON main.records BEGIN SELECT RAISE(ROLLBACK, 'injected transaction rollback'); END").unwrap();
     begin(&mut database, TransactionMode::ReadWrite);
-    put(&mut database, None, b"first", vec![], None).unwrap();
+    put(&mut database, None, b"first", vec![]).unwrap();
     assert!(matches!(
         database.clear(TX, database.lookup_store_id("a").unwrap()),
         Err(IndexedDbError::TransactionInactive(_))
@@ -833,7 +805,7 @@ fn single_command_automatic_rollback_aborts_prior_requests() {
         0
     );
     assert_eq!(
-        put(&mut database, None, b"fresh", vec![], None).unwrap(),
+        put(&mut database, None, b"fresh", vec![]).unwrap(),
         1.into()
     );
     database.commit(TX).unwrap();
@@ -844,7 +816,7 @@ fn lost_cross_command_savepoint_aborts_on_release_or_rollback_failure() {
     for cancel in [false, true] {
         let mut database = database();
         begin(&mut database, TransactionMode::ReadWrite);
-        put(&mut database, None, b"first", vec![], None).unwrap();
+        put(&mut database, None, b"first", vec![]).unwrap();
         let request = database
             .prepare_write(TX, database.lookup_store_id("a").unwrap(), None, false)
             .unwrap();
@@ -857,7 +829,7 @@ fn lost_cross_command_savepoint_aborts_on_release_or_rollback_failure() {
             database.cancel_write(TX, request.id)
         } else {
             database
-                .finish_write(TX, request.id, b"second".to_vec().into(), vec![], None)
+                .finish_write(TX, request.id, b"second".to_vec().into(), vec![])
                 .map(|_| ())
         };
         assert!(matches!(
@@ -873,7 +845,7 @@ fn lost_cross_command_savepoint_aborts_on_release_or_rollback_failure() {
             0
         );
         assert_eq!(
-            put(&mut database, None, b"fresh", vec![], None).unwrap(),
+            put(&mut database, None, b"fresh", vec![]).unwrap(),
             1.into()
         );
         database.commit(TX).unwrap();
@@ -908,7 +880,7 @@ fn chunked_values_roundtrip_and_delivered_bytes_survive_abort_and_close() {
         .prepare_write(TX, database.lookup_store_id("a").unwrap(), None, false)
         .unwrap();
     database
-        .finish_write(TX, request.id, value.clone(), vec![], None)
+        .finish_write(TX, request.id, value.clone(), vec![])
         .unwrap();
     let delivered = database
         .get(TX, database.lookup_store_id("a").unwrap(), &1.into())
@@ -944,7 +916,7 @@ fn chunked_values_roundtrip_and_delivered_bytes_survive_abort_and_close() {
 fn key_only_queries_do_not_decode_corrupt_wire_chunks() {
     let mut database = database();
     begin(&mut database, TransactionMode::ReadWrite);
-    put(&mut database, None, b"payload", vec![], None).unwrap();
+    put(&mut database, None, b"payload", vec![]).unwrap();
     database
         .connection
         .execute("DELETE FROM record_chunks", [])
@@ -972,7 +944,7 @@ fn key_only_queries_do_not_decode_corrupt_wire_chunks() {
 fn clearing_records_reclaims_chunks_slots_and_indexes_without_resetting_generator() {
     let mut database = database();
     let unique_index = add_unique_index(&mut database);
-    let base_usage = database.committed().usage;
+    let base_usage = database.committed_bytes;
     begin(&mut database, TransactionMode::ReadWrite);
     let request = database
         .prepare_write(TX, database.lookup_store_id("a").unwrap(), None, false)
@@ -989,7 +961,6 @@ fn clearing_records_reclaims_chunks_slots_and_indexes_without_resetting_generato
                 }],
             ),
             index_keys(unique_index, "saved"),
-            None,
         )
         .unwrap();
     database
@@ -1014,16 +985,9 @@ fn clearing_records_reclaims_chunks_slots_and_indexes_without_resetting_generato
             "{table}"
         );
     }
-    assert_eq!(database.candidate_metadata(TX).unwrap().usage, base_usage);
+    assert_eq!(used_page_bytes(&database.connection).unwrap(), base_usage);
     assert_eq!(
-        put(
-            &mut database,
-            None,
-            b"two",
-            index_keys(unique_index, "new"),
-            None
-        )
-        .unwrap(),
+        put(&mut database, None, b"two", index_keys(unique_index, "new")).unwrap(),
         Key::from(2)
     );
     database.commit(TX).unwrap();
@@ -1033,8 +997,8 @@ fn clearing_records_reclaims_chunks_slots_and_indexes_without_resetting_generato
 fn index_backfill_checks_uniqueness_and_upgrade_abort_removes_partial_index() {
     let mut database = database();
     begin(&mut database, TransactionMode::ReadWrite);
-    put(&mut database, None, b"one", vec![], None).unwrap();
-    put(&mut database, None, b"two", vec![], None).unwrap();
+    put(&mut database, None, b"one", vec![]).unwrap();
+    put(&mut database, None, b"two", vec![]).unwrap();
     database.commit(TX).unwrap();
     let original = database.committed().clone();
     database
@@ -1153,7 +1117,7 @@ fn multi_entry_deduplication_uses_key_equality_and_caller_cannot_disable_uniquen
             ],
         }]
     };
-    put(&mut database, None, b"one", keys(), None).unwrap();
+    put(&mut database, None, b"one", keys()).unwrap();
     assert_eq!(
         database
             .connection
@@ -1163,7 +1127,7 @@ fn multi_entry_deduplication_uses_key_equality_and_caller_cannot_disable_uniquen
         2
     );
     assert!(matches!(
-        put(&mut database, None, b"two", keys(), None),
+        put(&mut database, None, b"two", keys()),
         Err(IndexedDbError::Constraint(_))
     ));
     assert_eq!(
@@ -1194,7 +1158,6 @@ fn missing_external_slots_and_noncontiguous_chunks_are_reported_as_corruption() 
                 }],
             ),
             vec![],
-            None,
         )
         .unwrap();
     database.commit(TX).unwrap();
@@ -1249,11 +1212,11 @@ fn disk_owner_recovers_committed_schema_values_and_high_water_mark() {
             },
         )
         .unwrap();
-    put(&mut database, None, b"persisted", vec![], None).unwrap();
+    put(&mut database, None, b"persisted", vec![]).unwrap();
     database.commit(TX).unwrap();
     let original = database.committed().clone();
     begin(&mut database, TransactionMode::ReadWrite);
-    put(&mut database, None, b"abandoned", vec![], None).unwrap();
+    put(&mut database, None, b"abandoned", vec![]).unwrap();
     database.close().unwrap();
     let connection =
         moli_sqlite::open_disk(&path, moli_sqlite::OpenMode::Existing, Default::default()).unwrap();
@@ -1275,7 +1238,7 @@ fn disk_owner_recovers_committed_schema_values_and_high_water_mark() {
         b"persisted"
     );
     assert_eq!(
-        put(&mut database, None, b"next", vec![], None).unwrap(),
+        put(&mut database, None, b"next", vec![]).unwrap(),
         Key::from(2)
     );
     database.commit(TX).unwrap();
@@ -1291,6 +1254,6 @@ fn disk_owner_recovers_committed_schema_values_and_high_water_mark() {
     let connection =
         moli_sqlite::open_disk(&path, moli_sqlite::OpenMode::Existing, Default::default()).unwrap();
     let database = Database::open(connection, identity()).unwrap();
-    assert_eq!(database.committed().usage, original.usage + 8 + 4);
+    assert_eq!(database.committed(), &original);
     database.close().unwrap();
 }

@@ -38,6 +38,17 @@ ENUM = """(async () => {
     if (!list.every(x => x.version === 1)) throw Error('wrong version');
     return {count: list.length, enum_ms: performance.now() - start};
 })()"""
+QUOTA = """(async () => {
+    const start = performance.now();
+    const first = await navigator.storage.estimate();
+    const first_ms = performance.now() - start;
+    const usage = first.usageDetails.indexedDB;
+    const again = performance.now();
+    const warm = await navigator.storage.estimate();
+    if (!(usage > 0) || usage !== warm.usageDetails.indexedDB)
+        throw Error('unstable or missing IDB usage');
+    return {first_ms, warm_ms: performance.now() - again, usage};
+})()"""
 OPFS = """async seed => {
     const t = performance.now();
     const root = await navigator.storage.getDirectory();
@@ -67,23 +78,31 @@ def component(tag, data):
 
 
 def populate_idb(profile, count, siblings):
-    db = next(profile.rglob("db.sqlite"))
-    live = db.parents[3]
+    db = next(profile.rglob("idb-lite/flat/live/*/*.sqlite"), None)
+    flat = db is not None
+    if not flat:
+        db = next(profile.rglob("db.sqlite"))
+    live = db.parents[1 if flat else 3]
     assert live.name == "live"
     connection = sqlite3.connect(db)
     owner = connection.execute("SELECT owner_key FROM database_info").fetchone()[0]
     connection.close()
-    assert db.parents[2].name == component(1, owner)
-    assert db.parents[1].name == component(2, b"target")
+    def filename(key, name, generation):
+        base = live / component(1, key)
+        if flat:
+            return base / (hashlib.sha256(name.encode("utf-16be")).hexdigest() + ".sqlite")
+        return base / component(2, name.encode()) / generation / "db.sqlite"
+
+    assert db == filename(owner, "target", db.parent.name)
     for number in range(1, count + 1):
-        # Keep names ASCII and the same length so logical usage is unchanged.
         name = f"n{number:05d}" if siblings else "target"
         key = owner if siblings else re.sub(rb":\d+;", f":{number};".encode(), owner)
         assert siblings or key != owner
         generation = number.to_bytes(16, "big")
-        dest = live / component(1, key) / component(2, name.encode()) / generation.hex()
-        dest.mkdir(parents=True)
-        copy = shutil.copyfile(db, dest / "db.sqlite")
+        dest = filename(key, name, generation.hex())
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        assert not dest.exists()
+        copy = shutil.copyfile(db, dest)
         connection = sqlite3.connect(copy)
         with connection:
             connection.execute("PRAGMA synchronous=OFF")
@@ -93,6 +112,7 @@ def populate_idb(profile, count, siblings):
                 (name.encode("utf-16be"), generation),
             )
         connection.close()
+    return flat
 
 
 def populate_opfs(profile, count):
@@ -156,7 +176,12 @@ def trace_wrapper(root, binary):
 def opened(root):
     # Exclude WAL and SHM, and count distinct main database files only.
     return len(
-        set(re.findall(r'"([^"]*/db\.sqlite)"', (root / "files.log").read_text()))
+        set(
+            re.findall(
+                r'"([^"]*/idb-lite/(?:flat/)?live/[^"]+\.sqlite)"',
+                (root / "files.log").read_text(),
+            )
+        )
     )
 
 
@@ -171,14 +196,23 @@ def measure(root, binary, url, kind, n, trace):
         directory = populate_opfs(profile, n)
         assert count_files(directory) == n
     else:
-        populate_idb(profile, n, kind == "siblings")
+        flat = populate_idb(profile, n, kind in ("siblings", "quota"))
     with Browser(trace_wrapper(root, binary) if trace else binary, profile, root) as b:
         b.navigate(url + "/")
-        result = b.evaluate(f"({js})(false)")
-        if not opfs:
+        if kind == "quota":
+            result = b.evaluate(QUOTA)
+            if trace:
+                result["files_first"] = opened(root)
+                if flat:
+                    assert result["files_first"] == 0, result
+        else:
+            result = b.evaluate(f"({js})(false)")
+        if not opfs and kind != "quota":
             result = {"first_ms": result}
             if trace:
                 result["files_first"] = opened(root)
+                if flat:
+                    assert result["files_first"] == 1, result
             else:
                 b.memory()
                 result["first_pss_kib"] = b.out["pss_kib"]
@@ -186,6 +220,8 @@ def measure(root, binary, url, kind, n, trace):
             assert result["count"] == (n + 1 if kind == "siblings" else 1)
             if trace:
                 result["files_total"] = opened(root)
+                if flat:
+                    assert result["files_total"] == result["count"], result
         if not trace:
             b.memory()
     if opfs:
@@ -206,6 +242,7 @@ if __name__ == "__main__":
             for case, sizes in [
                 ("owners", (0, 100, 1000)),
                 ("siblings", (100, 1000)),
+                ("quota", (100, 1000)),
                 ("opfs", () if args.trace else (100, 1000, 10000)),
             ]:
                 for n in (10,) if args.smoke and sizes else sizes:

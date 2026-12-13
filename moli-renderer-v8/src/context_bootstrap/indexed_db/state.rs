@@ -175,7 +175,6 @@ mod tests {
                 value: b"first".to_vec().into(),
                 indexes: vec![],
                 add_only: false,
-                quota: None,
             });
             assert_eq!(indexed_db_origin_usage_bytes(&manager, origin).unwrap(), 0);
             execute(Command::Commit {

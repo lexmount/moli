@@ -1025,14 +1025,16 @@ async fn worker_named_bucket_uses_injected_indexeddb_quota_owner() {
                     transaction.onabort = transaction.onerror = () => reject(transaction.error);
                 });
                 const bucket = await navigator.storageBuckets.open("manager-only", {
-                    quota: 10000
+                    quota: 1048576
                 });
                 const open = bucket.indexedDB.open("quota", 1);
                 open.onupgradeneeded = () => open.result.createObjectStore("kv");
                 const db = await request(open);
+                const initial = (await bucket.estimate()).usage;
+                await navigator.storageBuckets.open("manager-only", {quota:initial + 98304});
                 const tx = db.transaction("kv", "readwrite");
                 const committed = transaction(tx);
-                tx.objectStore("kv").put(new Uint8Array(5000), "stored");
+                tx.objectStore("kv").put(new Uint8Array(65536), "stored");
                 await committed;
                 const usage = await bucket.estimate();
                 const root = await bucket.getDirectory();
@@ -1040,7 +1042,7 @@ async fn worker_named_bucket_uses_injected_indexeddb_quota_owner() {
                 const writer = await file.createWritable();
                 let blocked;
                 try {
-                    await writer.write(new Uint8Array(6000));
+                    await writer.write(new Uint8Array(65536));
                     blocked = "resolved";
                 } catch (error) {
                     blocked = error && error.name;

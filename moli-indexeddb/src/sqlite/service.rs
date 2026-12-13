@@ -6,6 +6,7 @@ mod command;
 mod entry;
 mod maintenance;
 mod owner;
+mod usage;
 pub use command::Command;
 use owner::{DatabaseOwner, Owner};
 mod catalog;
@@ -51,7 +52,7 @@ impl From<ConnectionOptions> for ServiceConfig {
 pub enum Location {
     #[cfg(any(test, feature = "test-support"))]
     Memory,
-    /// Create is used only inside an exclusively allocated generation directory.
+    /// Create is reserved for a vacant name owned by the database FIFO.
     Disk { path: PathBuf, mode: OpenMode },
 }
 
@@ -131,7 +132,7 @@ struct Published {
     admission_gate: Mutex<()>,
     // Transfer the committed header with the client under the registry
     // lock. Opening the full schema is asynchronous and may need a retry.
-    discovered: Option<catalog::CatalogValues>,
+    discovered: Option<u64>,
     metadata: RwLock<Option<Arc<DatabaseMetadata>>>,
     connections: Mutex<BTreeMap<crate::DatabaseHandle, connections::ConnectionRecord>>,
     notifications: crate::ConnectionNotifications,
@@ -159,6 +160,7 @@ struct Registration {
 struct Entry {
     // Moved directly from a point lookup into the first FIFO command.
     probed: Option<Connection>,
+    charge: usage::Charge,
     identity: Arc<DatabaseIdentity>,
     location: Location,
     state: Arc<Published>,
@@ -302,6 +304,7 @@ struct Registry {
     entries: BTreeMap<(Vec<u8>, crate::IndexedDbName), DatabaseClient>,
     paths: BTreeSet<PathBuf>,
     discovered: BTreeMap<Vec<u8>, catalog::OwnerIndex>,
+    usage: BTreeMap<Vec<u8>, Arc<Mutex<usage::OwnerUsage>>>,
     candidates: Arc<maintenance::Candidates>,
     clearing: BTreeMap<clear::ClearScope, clear::ClearingOwner>,
 }
@@ -464,11 +467,12 @@ impl ServiceClient {
             |client| (client.committed(), client.state.schema_ids.clone()),
         );
         let state = Arc::new(Published {
-            discovered: registry.discovered_values(&key, generation),
+            discovered: registry.discovered_version(&key, generation),
             metadata: RwLock::new(previous),
             schema_ids,
             ..Default::default()
         });
+        let charge = usage::Charge::new(registry, &key, self.initially_empty());
         let owner = Owner::start(
             self.runtime.clone(),
             id,
@@ -476,6 +480,7 @@ impl ServiceClient {
             state.clone(),
             |owner| Entry {
                 probed: connection,
+                charge,
                 identity: identity.clone(),
                 location: location.clone(),
                 state: state.clone(),
@@ -507,7 +512,7 @@ impl ServiceClient {
         };
         client.submit_metadata(completion)?;
         if let Some(index) = registry.discovered.get_mut(&key.0) {
-            index.take(&key.1);
+            index.cold.remove(&key.1);
         }
         if let Some(previous) = registry.entries.insert(key, client.clone())
             && let Some(path) = previous.location.disk_path()

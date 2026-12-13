@@ -1,5 +1,5 @@
 use super::*;
-use crate::{usage::key_path_usage_bytes, validate_index_options, validate_object_store_options};
+use crate::{validate_index_options, validate_object_store_options};
 
 mod rename;
 
@@ -7,16 +7,15 @@ pub(super) fn read_metadata(
     connection: &Connection,
 ) -> Result<Arc<DatabaseMetadata>, IndexedDbError> {
     let mut statement = connection.prepare_cached(
-        "SELECT name, version, state, usage FROM database_metadata WHERE singleton=1 AND key_format=1 AND key_path_format=1 AND value_format=1",
+        "SELECT name, version, state FROM database_metadata WHERE singleton=1 AND key_format=1 AND key_path_format=1 AND value_format=1",
     )?;
     let mut rows = statement.query([])?;
     let row = rows
         .next()?
         .ok_or_else(|| corruption("missing IndexedDB database metadata"))?;
     let version: i64 = row.get(1)?;
-    let usage: i64 = row.get(3)?;
     let state = text(row, 2)?;
-    if version < 0 || usage < 0 || !matches!((state, version), ("creating", 0) | ("live", 1..)) {
+    if version < 0 || !matches!((state, version), ("creating", 0) | ("live", 1..)) {
         return Err(corruption("invalid IndexedDB database metadata"));
     }
     let name = names::read_name(row, 0)?;
@@ -91,35 +90,14 @@ pub(super) fn read_metadata(
     Ok(Arc::new(DatabaseMetadata {
         name,
         version: version as u64,
-        usage: if version == 0 { 0 } else { usage as u64 },
         stores: Arc::new(stores),
     }))
-}
-
-impl DatabaseMetadata {
-    pub(super) fn with_usage(&self, usage: u64) -> Result<Arc<Self>, IndexedDbError> {
-        let name = names::copy(&self.name)?;
-        Ok(Arc::new(Self {
-            name,
-            usage,
-            version: self.version,
-            stores: self.stores.clone(),
-        }))
-    }
 }
 
 fn text<'a>(row: &'a rusqlite::Row<'_>, column: usize) -> Result<&'a str, IndexedDbError> {
     row.get_ref(column)?
         .as_str()
         .map_err(|_| corruption("invalid schema text column"))
-}
-
-pub(super) fn store_usage(name: &crate::IndexedDbName, options: &ObjectStoreOptions) -> u64 {
-    name.usage_bytes() + 9 + options.key_path.as_ref().map_or(0, key_path_usage_bytes)
-}
-
-pub(super) fn index_usage(name: &crate::IndexedDbName, options: &IndexOptions) -> u64 {
-    name.usage_bytes() + 2 + key_path_usage_bytes(&options.key_path)
 }
 
 impl Database {
@@ -180,7 +158,7 @@ impl Database {
                 "INSERT INTO object_stores VALUES(?1, ?2, ?3, ?4, 0)",
                 rusqlite::params![id, names::encode(&name)?, key_path, options.auto_increment],
             )?;
-            owner.adjust_usage(i128::from(store_usage(&name, &options)))
+            Ok(())
         })
     }
 
@@ -192,15 +170,11 @@ impl Database {
         self.versionchange(transaction)?;
         self.validate_store(transaction, store)?;
         self.request(transaction, |owner| {
-            let metadata = read_metadata(&owner.connection)?;
-            let (name, metadata) = metadata.stores.iter().find(|(_, candidate)| candidate.id == store)
-                .ok_or_else(|| corruption("missing store metadata"))?;
-            let definitions = store_usage(name, &metadata.options) + metadata.indexes.iter().map(|(name, index)| index_usage(name, &index.options)).sum::<u64>();
             owner.remove_store_records(store)?;
             owner.connection.execute("DELETE FROM index_entries WHERE index_id IN (SELECT index_id FROM indexes WHERE store_id=?1)", [store])?;
             owner.connection.execute("DELETE FROM indexes WHERE store_id=?1", [store])?;
             owner.connection.execute("DELETE FROM object_stores WHERE store_id=?1", [store])?;
-            owner.adjust_usage(-i128::from(definitions))
+            Ok(())
         })
     }
 
@@ -249,7 +223,6 @@ impl Database {
                     options.multi_entry
                 ],
             )?;
-            owner.adjust_usage(i128::from(index_usage(&name, &options)))?;
             Ok(IndexMetadata { id, options })
         })
     }
@@ -263,26 +236,19 @@ impl Database {
         self.versionchange(transaction)?;
         self.validate_store(transaction, store)?;
         self.request(transaction, |owner| {
-            let metadata = read_metadata(&owner.connection)?;
-            let (name, metadata) = metadata
-                .stores
-                .values()
-                .find(|candidate| candidate.id == store)
-                .and_then(|store| {
-                    store
-                        .indexes
-                        .iter()
-                        .find(|(_, candidate)| candidate.id == index)
-                })
-                .ok_or_else(|| IndexedDbError::NotFound(format!("index {index} was not found")))?;
             owner
                 .connection
                 .execute("DELETE FROM index_entries WHERE index_id=?1", [index])?;
-            owner.connection.execute(
+            if owner.connection.execute(
                 "DELETE FROM indexes WHERE store_id=?1 AND index_id=?2",
                 rusqlite::params![store, index],
-            )?;
-            owner.adjust_usage(-i128::from(index_usage(name, &metadata.options)))
+            )? == 0
+            {
+                return Err(IndexedDbError::NotFound(format!(
+                    "index {index} was not found"
+                )));
+            }
+            Ok(())
         })
     }
 }

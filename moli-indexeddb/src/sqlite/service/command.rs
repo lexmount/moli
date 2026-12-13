@@ -59,14 +59,12 @@ pub enum Command {
         value: IndexedDbValue,
         indexes: Vec<IndexKeys>,
         add_only: bool,
-        quota: Option<u64>,
     },
     FinishWrite {
         transaction: TransactionHandle,
         request: u64,
         value: IndexedDbValue,
         indexes: Vec<IndexKeys>,
-        quota: Option<u64>,
     },
     CancelWrite {
         transaction: TransactionHandle,
@@ -135,7 +133,6 @@ impl Command {
                 value,
                 indexes,
                 add_only,
-                quota,
             } => {
                 value.prepare_blob_bytes(move |value, result| {
                     complete(
@@ -146,7 +143,6 @@ impl Command {
                             value,
                             indexes,
                             add_only,
-                            quota,
                         },
                         result,
                     )
@@ -157,7 +153,6 @@ impl Command {
                 request,
                 value,
                 indexes,
-                quota,
             } => {
                 value.prepare_blob_bytes(move |value, result| {
                     complete(
@@ -166,7 +161,6 @@ impl Command {
                             request,
                             value,
                             indexes,
-                            quota,
                         },
                         result,
                     )

@@ -31,7 +31,6 @@ fn seeded() -> Database {
             index: index_id,
             keys: vec!["alpha".into()],
         }],
-        None,
     )
     .unwrap();
     database.commit(TX).unwrap();
@@ -87,7 +86,6 @@ fn schema_rename_keeps_ids_records_index_entries_and_key_generator() {
             .id,
         index_id
     );
-    assert_eq!(candidate.usage, before.usage + 7);
     let records = database
         .query(
             TX,
@@ -124,7 +122,6 @@ fn schema_rename_keeps_ids_records_index_entries_and_key_generator() {
                         keys: vec!["beta".into()],
                     }],
                     add_only: false,
-                    quota: None,
                 }
             )
             .unwrap(),
@@ -224,7 +221,7 @@ fn schema_rename_constraint_errors_leave_the_upgrade_usable() {
             "",
         )
         .unwrap();
-    let usage = database.candidate_metadata(TX).unwrap().usage;
+    let usage = used_page_bytes(&database.connection).unwrap();
     database
         .rename_object_store(TX, database.lookup_store_id("").unwrap(), "")
         .unwrap();
@@ -238,7 +235,7 @@ fn schema_rename_constraint_errors_leave_the_upgrade_usable() {
             "",
         )
         .unwrap();
-    assert_eq!(database.candidate_metadata(TX).unwrap().usage, usage);
+    assert_eq!(used_page_bytes(&database.connection).unwrap(), usage);
     database.commit(TX).unwrap();
     assert_eq!(
         database.committed().stores[&crate::IndexedDbName::from("")].id,
@@ -258,7 +255,7 @@ fn schema_rename_abort_and_commit_quota_failure_restore_the_original_names() {
     let before = database.committed().clone();
     for quota_failure in [false, true] {
         upgrade(&mut database);
-        let new_name = "long".repeat(64);
+        let new_name = "long".repeat(4096);
         database
             .rename_object_store(TX, database.lookup_store_id("a").unwrap(), &new_name)
             .unwrap();
@@ -277,8 +274,8 @@ fn schema_rename_abort_and_commit_quota_failure_restore_the_original_names() {
                 database.commit_with_quota(
                     TX,
                     Some(QuotaCheck {
-                        quota: before.usage,
-                        other_usage: 0,
+                        quota: 0,
+                        committed_usage: 0,
                     })
                 ),
                 Err(IndexedDbError::QuotaExceeded { .. })

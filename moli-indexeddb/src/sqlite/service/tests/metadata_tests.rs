@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn metadata_snapshots_share_definitions_and_release_old_versions() {
+fn ordinary_commits_reuse_the_published_schema() {
     let service = Service::in_memory_for_test(config()).unwrap();
     let client = open(&service, "shared-schema", Location::Memory);
     initialize(&client);
@@ -20,15 +20,14 @@ fn metadata_snapshots_share_definitions_and_release_old_versions() {
     .unwrap() else {
         panic!("commit publishes its snapshot");
     };
-    assert!(!Arc::ptr_eq(&before, &after));
+    assert!(Arc::ptr_eq(&before, &after));
     assert!(Arc::ptr_eq(&before.stores, &after.stores));
-    assert!(after.usage > before.usage);
     let observer = after.clone();
     with_database(&client, move |database| {
         assert!(Arc::ptr_eq(database.committed(), &observer))
     });
     drop(before);
-    assert!(old.upgrade().is_none());
+    assert!(old.upgrade().is_some());
     let lease = queue(&client, "a", TransactionMode::ReadOnly);
     start(&client, "a", TransactionMode::ReadOnly, &lease);
     let CommandResult::Metadata(unchanged) = execute(
@@ -161,7 +160,10 @@ fn retaining_old_snapshots_does_not_reject_new_commits() {
     );
     let first = Arc::downgrade(&retained[0]);
     drop(retained);
-    assert!(first.upgrade().is_none());
+    assert!(Arc::ptr_eq(
+        &first.upgrade().unwrap(),
+        &client.committed().unwrap()
+    ));
     let reader = queue(&client, "a", TransactionMode::ReadOnly);
     start(&client, "a", TransactionMode::ReadOnly, &reader);
     assert!(matches!(

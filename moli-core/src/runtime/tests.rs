@@ -536,7 +536,7 @@ async fn browser_version_five_profile_starts_sql_and_reopens_new_data_without_re
         drop(page);
         drop(browser);
     }
-    assert!(paths.indexeddb_root.join("format.json").is_file());
+    assert!(paths.indexeddb_root.join("flat/format.json").is_file());
     assert_eq!(
         fs::read(&legacy)?,
         b"this is deliberately not readable IDB JSON"

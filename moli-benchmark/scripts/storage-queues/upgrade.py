@@ -9,7 +9,7 @@ from pathlib import Path
 from pipe import Browser, server
 
 SETUP = """
-async (phase,keepBuckets) => {
+async (phase, keepBuckets, keepFiles) => {
  let assert = (v,m)=>{if(!v)throw Error(m)};
  let db = (source,name) => new Promise((ok,no)=>{
    let r = source.open(name,1);
@@ -25,6 +25,7 @@ async (phase,keepBuckets) => {
  let content=async (file,text)=>{
    let w=await file.createWritable();await w.write(text);await w.close();
  };
+ if(phase===1)assert(!(await indexedDB.databases()).length,'old default IDB');
  let d=await db(indexedDB,'objects');
  let root=await navigator.storage.getDirectory(), path='same.txt';
  if(phase===0){
@@ -49,9 +50,7 @@ async (phase,keepBuckets) => {
    assert(localStorage.test==='persisted','local');
    assert(sessionStorage.test===undefined,'session');
    assert((await navigator.serviceWorker.ready).active,'service worker');
-   let saved=await tx(d,s=>s.get('old'));
-   assert(await saved.blob.text()==='kept blob','blob');
-   assert(await saved.file.text()==='kept file','file');
+   assert(await tx(d,s=>s.get('old'))===undefined,'legacy record');
    if(phase===1){
      if(keepBuckets){
        assert(await (await caches.match('/key')).text()==='old default','existing default cache');
@@ -60,24 +59,28 @@ async (phase,keepBuckets) => {
        assert(!(await caches.keys()).length,'default CacheStorage');
        assert(!(await navigator.storageBuckets.keys()).length,'old named bucket');
      }
-     try{await root.getFileHandle(path);throw Error('reused path')}catch(e){assert(e.name==='NotFoundError','old file')}
+     if(keepFiles){
+       const file=await root.getFileHandle(path);
+       assert(await (await file.getFile()).text()==='abandoned','existing file');
+     }else{
+       try{await root.getFileHandle(path);throw Error('reused path')}catch(e){assert(e.name==='NotFoundError','old file')}
+     }
      let f=await root.getFileHandle(path,{create:true});await content(f,'current');
-     await tx(d,s=>s.put(f,'current'));
+     await tx(d,s=>s.put({ref:f,blob:new Blob(['kept blob']),file:new File(['kept file'],'copy')},'current'));
      await (await caches.open('default')).put('/key',new Response('new default'));
    }
    let b=await navigator.storageBuckets.open('named');
    if(phase===1){
-     if(keepBuckets){
-       assert(await (await b.caches.match('/key')).text()==='old named','existing named cache');
-       const existing=await db(b.indexedDB,'private');
-       assert(await tx(existing,s=>s.get('record'))==='abandoned','existing named IDB');
-       existing.close();
-     }else{
-       assert(!(await b.indexedDB.databases()).length,'old IDB');
-       assert(!(await b.caches.keys()).length,'old named cache');
-     }
+     assert(!(await b.indexedDB.databases()).length,'old IDB');
+     if(keepBuckets)assert(await (await b.caches.match('/key')).text()==='old named','existing named cache');
+     else assert(!(await b.caches.keys()).length,'old named cache');
      const nr=await b.getDirectory();
-     assert(await nr.getFileHandle(path).then(()=>false,e=>e.name==='NotFoundError'),'old named file');
+     if(keepBuckets && keepFiles){
+       const file=await nr.getFileHandle(path);
+       assert(await (await file.getFile()).text()==='named','existing named file');
+     }else{
+       assert(await nr.getFileHandle(path).then(()=>false,e=>e.name==='NotFoundError'),'old named file');
+     }
      await (await b.caches.open('private')).put('/key',new Response('new named'));
      let named=await db(b.indexedDB,'private');
      await tx(named,s=>s.put('new data','record'));
@@ -88,10 +91,10 @@ async (phase,keepBuckets) => {
    named.close();
    assert(await (await b.caches.match('/key')).text()==='new named','named CacheStorage');
    assert(await (await caches.match('/key')).text()==='new default','default contents');
-   let h=await tx(d,s=>s.get('current'));
-   assert(await (await h.getFile()).text()==='current','new handle');
-   let rejected=await saved.ref.getFile().then(()=>false,e=>e.name==='NotFoundError');
-   assert(rejected,'old handle reached replacement');
+   let saved=await tx(d,s=>s.get('current'));
+   assert(await saved.blob.text()==='kept blob','blob');
+   assert(await saved.file.text()==='kept file','file');
+   assert(await (await saved.ref.getFile()).text()==='current','new handle');
  }
  d.close();
  return {phase,cookie:document.cookie,buckets:await navigator.storageBuckets.keys(),caches:await caches.keys(),title:document.title};
@@ -103,7 +106,7 @@ def legacy_files(profile):
     for p in profile.rglob("*"):
         if not p.is_file():
             continue
-        if p.name in {
+        if "idb-lite" in p.parts or p.name in {
             "profile.json",
             "storage-buckets.sqlite",
             "storage-buckets.cache.sqlite",
@@ -117,11 +120,11 @@ def run(root, binaries):
     s, url = server()
     profile = root / "profile"
     outputs = []
-    keep_buckets = False
+    keep_buckets = keep_files = False
     for phase, binary in enumerate(("main", "candidate", "candidate")):
         with Browser(binaries / binary, profile, root) as b:
             b.navigate(url + ("/offline" if phase else "/"))
-            args = json.dumps([phase, keep_buckets])
+            args = json.dumps([phase, keep_buckets, keep_files])
             result = b.evaluate(f"({SETUP})(...{args})")
             if phase:
                 assert result["title"] == "restored", result
@@ -131,8 +134,11 @@ def run(root, binaries):
                 p: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
                 for p in legacy_files(profile)
             }
-            assert any("opfs" in p.parts for p in old)
+            assert any(p.name == "db.sqlite" for p in old)
             keep_buckets = any(profile.rglob("storage-buckets-v4.sqlite"))
+            keep_files = any(profile.glob("**/opfs/v3-*/catalog.sqlite"))
+            if not keep_files:
+                assert any("opfs" in p.parts for p in old)
         else:
             for p, digest in old.items():
                 assert (

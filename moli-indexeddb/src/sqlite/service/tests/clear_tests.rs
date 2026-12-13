@@ -357,7 +357,12 @@ fn clearing_an_unregistered_owner_cancels_fifo_without_creating_a_database() {
         .unwrap();
     assert!(!first.handle().is_active() && !second.handle().is_active());
     assert!(service.databases(OWNER).unwrap().is_empty());
-    assert_eq!(std::fs::read_dir(root.join("live")).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(root.join("flat").join("live"))
+            .unwrap()
+            .count(),
+        0
+    );
     let fresh = service
         .queue_connection_request(OWNER, "unknown", Arc::new(|| {}))
         .unwrap();

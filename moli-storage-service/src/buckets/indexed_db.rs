@@ -33,9 +33,9 @@ impl StorageBucketQuotaOwner {
         command: Command,
         completion: impl FnOnce(IndexedDbReply) + Send + 'static,
     ) -> Result<(), crate::StorageServiceDispatchError> {
-        if client.is_closed() {
+        if client.is_closed() || client.identity().owner_key != self.indexed_db_key().as_bytes() {
             completion(Err(IndexedDbError::InvalidState(
-                "IndexedDB database is closed".into(),
+                "IndexedDB database is closed or belongs to another bucket".into(),
             )));
             return Ok(());
         }
@@ -45,31 +45,18 @@ impl StorageBucketQuotaOwner {
             completion(reply);
         };
         let completion = Arc::new(Mutex::new(Some(completion)));
-        if !command.has_deferred_blob_bytes() {
-            return self.dispatch_prepared_indexed_db(client, command, completion);
-        }
-
-        let owner = self.clone();
-        // Read a lazy attachment before taking quota or submitting a write
-        // to the destination SQL owner. The submission is already tracked.
-        command.prepare_blob_bytes(move |command, prepared| {
-            if let Err(error) = prepared {
-                submit_indexed_db_checked(client, command, None, Err(error), completion);
-            } else if let Err(error) =
-                owner.dispatch_prepared_indexed_db(client, command, completion.clone())
-            {
-                complete_indexed_db(&completion, Err(IndexedDbError::Io(error.to_string())));
+        let Command::Commit { transaction, .. } = command else {
+            // The SQL transaction is still private. Resolve Blob inputs now,
+            // then perform a single cross-backend check at commit.
+            if command.has_deferred_blob_bytes() {
+                command.prepare_blob_bytes(move |command, prepared| {
+                    submit_indexed_db_checked(client, command, None, prepared, completion);
+                });
+            } else {
+                submit_indexed_db_checked(client, command, None, Ok(()), completion);
             }
-        });
-        Ok(())
-    }
-
-    fn dispatch_prepared_indexed_db(
-        &self,
-        client: DatabaseClient,
-        command: Command,
-        completion: SharedIndexedDbCompletion<impl FnOnce(IndexedDbReply) + Send + 'static>,
-    ) -> Result<(), crate::StorageServiceDispatchError> {
+            return Ok(());
+        };
         let quota = self
             .storage_service
             .reserve_quota_commit_async(self.locator.clone());
@@ -79,7 +66,12 @@ impl StorageBucketQuotaOwner {
                 Ok(token) => (Some(token), owner.indexed_db_quota_check(&client).await),
                 Err(error) => (None, Err(IndexedDbError::Io(error.to_string()))),
             };
-            submit_indexed_db_checked(client, command, reservation, check, completion);
+            let preflight = check.as_ref().map(|_| ()).map_err(Clone::clone);
+            let command = Command::Commit {
+                transaction,
+                quota: check.ok(),
+            };
+            submit_indexed_db_checked(client, command, reservation, preflight, completion);
         })
     }
 
@@ -92,12 +84,6 @@ impl StorageBucketQuotaOwner {
                 "IndexedDB database is closed".into(),
             ));
         }
-        let storage_key = self.indexed_db_key();
-        if client.identity().owner_key != storage_key.as_bytes() {
-            return Err(IndexedDbError::InvalidState(
-                "IndexedDB quota owner belongs to another bucket".into(),
-            ));
-        }
         let (quota, other_backends) = self
             .quota_and_non_indexed_db_usage()
             .await
@@ -106,55 +92,24 @@ impl StorageBucketQuotaOwner {
             .indexed_db_usage()
             .await
             .map_err(|error| IndexedDbError::InvalidState(error.to_string()))?;
-        let own = client
-            .committed()
-            .ok_or_else(|| {
-                IndexedDbError::InvalidState("IndexedDB committed usage is unavailable".into())
-            })?
-            .usage;
-        let other_databases = all_databases.checked_sub(own).ok_or_else(|| {
-            IndexedDbError::Corruption(
-                "IndexedDB aggregate usage is smaller than this database".into(),
-            )
-        })?;
         Ok(QuotaCheck {
             quota,
-            other_usage: other_backends.saturating_add(other_databases),
+            committed_usage: other_backends.saturating_add(all_databases),
         })
     }
 }
 
 fn submit_indexed_db_checked(
     client: DatabaseClient,
-    mut command: Command,
+    command: Command,
     reservation: Option<crate::StorageQuotaReservation>,
-    check: Result<QuotaCheck, IndexedDbError>,
+    preflight: Result<(), IndexedDbError>,
     completion: SharedIndexedDbCompletion<impl FnOnce(IndexedDbReply) + Send + 'static>,
 ) {
-    let is_write = matches!(command, Command::Write { .. } | Command::FinishWrite { .. });
-    if let Ok(check) = &check {
-        match &mut command {
-            Command::Write { quota, .. } | Command::FinishWrite { quota, .. } => {
-                *quota = Some(check.database_limit());
-            }
-            Command::Commit { quota, .. } => *quota = Some(*check),
-            _ => {}
-        }
-    }
-    let preflight = check.as_ref().map(|_| ()).map_err(Clone::clone);
     // A submit failure has no SQL rollback receipt. Keep it separate from
     // a preflight failure that the SQL owner has reconciled.
     let delivered = completion.clone();
-    let submitted = client.submit_checked(command, preflight, move |mut reply| {
-        if is_write
-            && let Ok(check) = check
-            && let Err(IndexedDbError::QuotaExceeded { requested, .. }) = &reply.result
-        {
-            reply.result = Err(IndexedDbError::QuotaExceeded {
-                quota: check.quota,
-                requested: check.other_usage.saturating_add(*requested),
-            });
-        }
+    let submitted = client.submit_checked(command, preflight, move |reply| {
         // Native metadata and admission have been published. Release quota
         // and the submission before waking the renderer owner.
         drop(reservation);

@@ -212,7 +212,6 @@ fn seed_indexed_db_usage(
             value: b"value".to_vec().into(),
             indexes: vec![],
             add_only: false,
-            quota: None,
         },
     )
     .unwrap();

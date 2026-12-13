@@ -24,7 +24,7 @@ impl Database {
                 "UPDATE object_stores SET name=?1 WHERE store_id=?2",
                 rusqlite::params![names::encode(&new_name)?, store],
             )?;
-            owner.adjust_usage(i128::from(new_name.usage_bytes()) - i128::from(name.usage_bytes()))
+            Ok(())
         })
     }
 
@@ -56,7 +56,7 @@ impl Database {
                 "UPDATE indexes SET name=?1 WHERE index_id=?2 AND store_id=?3",
                 rusqlite::params![names::encode(&new_name)?, index, store],
             )?;
-            owner.adjust_usage(i128::from(new_name.usage_bytes()) - i128::from(name.usage_bytes()))
+            Ok(())
         })
     }
 }

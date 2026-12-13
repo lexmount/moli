@@ -100,7 +100,6 @@ fn seed_partial_blob_collection(vm: &mut ScriptVm, backend: &SqlBackend, blob_si
                 keys: vec![moli_indexeddb::Key::from(format!("g{id}"))],
             }],
             add_only: false,
-            quota: None,
         });
     }
     backend.execute(Command::Commit {

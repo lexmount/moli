@@ -352,7 +352,7 @@ async fn idb_sqlite_lifecycle_waits_for_events_microtasks_and_queued_transaction
         vm.eval("JSON.stringify(events)").unwrap(),
         r#"["put:1","microtask","event","last","committed","1:first,2:event,3:microtask","read-complete"]"#
     );
-    assert!(backend.client.committed().unwrap().usage > 0);
+    assert!(backend.client.committed().unwrap().version > 0);
 }
 
 #[tokio::test]
@@ -737,7 +737,6 @@ async fn idb_sqlite_schema_corrupt_wire_aborts_backfill_instead_of_skipping_a_ro
             keys: vec!["g".into()],
         }],
         add_only: false,
-        quota: None,
     });
     backend.execute(Command::Commit {
         transaction: handle,

@@ -97,7 +97,6 @@ fn lossless_store_and_index_names_preserve_separate_records_across_disk_restart(
                         })
                         .collect(),
                     add_only: true,
-                    quota: None,
                 },
             )
             .unwrap();

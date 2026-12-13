@@ -1664,7 +1664,6 @@ mod tests {
                 value: b"record".to_vec().into(),
                 indexes: vec![],
                 add_only: false,
-                quota: None,
             },
         )?;
         execute(

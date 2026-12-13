@@ -3,6 +3,27 @@ use rusqlite::{params_from_iter, types::Value};
 use super::*;
 use crate::{CursorDirection, KeyRange, RecordSnapshot};
 
+// Limit the buffers delivered per page independently of disk quota. A
+// lazy Blob reference doesn't allocate the body in the result batch.
+fn delivery_bytes(value: &crate::IndexedDbValue) -> u64 {
+    use crate::IndexedDbExternalObject::*;
+    let mut total = value.wire_bytes().len() as u64;
+    for object in value.external_objects() {
+        let size = match object {
+            Blob { bytes, mime_type } => mime_type.len() + bytes.as_bytes().map_or(0, |b| b.len()),
+            File {
+                bytes,
+                mime_type,
+                name,
+                ..
+            } => mime_type.len() + name.len() + bytes.as_bytes().map_or(0, |b| b.len()),
+            FileSystemHandle { path, .. } => path.iter().map(String::len).sum(),
+        };
+        total = total.saturating_add(size as u64);
+    }
+    total
+}
+
 #[derive(Debug, Clone, Default)]
 pub enum QuerySource {
     #[default]
@@ -201,7 +222,7 @@ impl Database {
             ("r.key_value", "0")
         };
         selection.sql = format!(
-            "SELECT {key}, r.key_value, r.record_id, {wire}, {unique}, r.usage{}",
+            "SELECT {key}, r.key_value, r.record_id, {wire}, {unique}{}",
             selection.sql
         );
         Ok(selection)
@@ -279,40 +300,24 @@ impl Database {
             let record = record
                 .filter(|id| *id > 0)
                 .ok_or_else(|| corruption("index entry has no matching record"))?;
-            let payload = if paged {
-                if query.keys_only {
-                    let key = row
-                        .get_ref(0)?
-                        .as_blob()
-                        .map_err(|_| corruption("query key is not a BLOB"))?;
-                    let primary = row
-                        .get_ref(1)?
-                        .as_blob()
-                        .map_err(|_| corruption("primary key is not a BLOB"))?;
-                    (key.len() as u64).saturating_add(primary.len() as u64)
-                } else {
-                    u64::try_from(row.get::<_, i64>(5)?)
-                        .map_err(|_| corruption("negative record usage"))?
-                }
-            } else {
-                0
-            };
             if output.len() == output.capacity() {
                 let slots = output.capacity().max(4).min(limit as usize - output.len());
                 output.try_reserve_exact(slots).map_err(|_| {
                     IndexedDbError::Io("unable to allocate IndexedDB query results".into())
                 })?;
             }
-            let key = Key::decode_value(
-                row.get_ref(0)?
+            let mut decode_key = |column| {
+                let key = row
+                    .get_ref(column)?
                     .as_blob()
-                    .map_err(|_| corruption("query key is not a BLOB"))?,
-            )?;
-            let primary_key = Key::decode_value(
-                row.get_ref(1)?
-                    .as_blob()
-                    .map_err(|_| corruption("primary key is not a BLOB"))?,
-            )?;
+                    .map_err(|_| corruption("query key is not a BLOB"))?;
+                if paged {
+                    bytes = bytes.saturating_add(key.len() as u64);
+                }
+                Key::decode_value(key)
+            };
+            let key = decode_key(0)?;
+            let primary_key = decode_key(1)?;
             let value = if query.keys_only {
                 None
             } else {
@@ -322,23 +327,9 @@ impl Database {
                 }
                 Some(self.read_value(record, wire as u64, query.blob_references)?)
             };
-            // Deferred Blob bodies have not been allocated by this query.
-            // Keep the batch target about delivered buffers, not logical quota.
-            let deferred = value.as_ref().map_or(0, |value| {
-                value
-                    .external_objects()
-                    .iter()
-                    .fold(0u64, |total, object| match object {
-                        crate::IndexedDbExternalObject::Blob { bytes, .. }
-                        | crate::IndexedDbExternalObject::File { bytes, .. }
-                            if bytes.as_bytes().is_none() =>
-                        {
-                            total.saturating_add(bytes.len() as u64)
-                        }
-                        _ => total,
-                    })
-            });
-            bytes = bytes.saturating_add(payload.saturating_sub(deferred));
+            if paged && let Some(value) = &value {
+                bytes = bytes.saturating_add(delivery_bytes(value));
+            }
             output.push(RecordSnapshot {
                 key,
                 primary_key,
