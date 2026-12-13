@@ -6954,7 +6954,8 @@ globalThis.databaseNameProfile = 'pending';
         let mut ordered = units.clone();
         ordered.sort();
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+            serde_json::from_str::<serde_json::Value>(&actual)
+                .unwrap_or_else(|e| panic!("profile write={write}, result={actual:?}, {e}")),
             serde_json::json!({"records":(0..units.len()).collect::<Vec<_>>(),"listed":ordered}),
             "profile write: {write}"
         );

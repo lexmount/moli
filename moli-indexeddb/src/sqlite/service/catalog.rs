@@ -13,7 +13,7 @@ pub type CatalogSnapshot = Vec<Arc<DatabaseMetadata>>;
 pub(super) struct CatalogRecovery {
     root: PathBuf,
     fresh: bool,
-    ready: tokio::sync::OnceCell<Result<Arc<DiskCatalog>, IndexedDbError>>,
+    ready: tokio::sync::OnceCell<Arc<DiskCatalog>>,
 }
 
 impl Registry {
@@ -68,8 +68,7 @@ impl Service {
 
     /// Partition construction publishes a handle before filesystem recovery.
     /// The first factory task or native storage operation requests recovery.
-    /// A failed recovery makes the catalog unavailable for this service's
-    /// lifetime. Reopening the partition starts recovery with an empty registry.
+    /// An unsuccessful attempt never publishes a partial namespace.
     pub fn deferred_on_disk(
         root: PathBuf,
         config: ServiceConfig,
@@ -97,7 +96,7 @@ impl ServiceClient {
         self.ready_catalog().unwrap().expect("disk catalog")
     }
 
-    /// Whether recovery has settled, including a terminal error.
+    /// Whether the directory is ready for use.
     pub fn catalog_recovered(&self) -> bool {
         self.catalog
             .as_ref()
@@ -108,13 +107,14 @@ impl ServiceClient {
     /// has been published, including when recovery reports corruption.
     pub fn request_catalog_recovery(
         &self,
-        wake: impl FnOnce() + Send + 'static,
+        wake: impl FnOnce(Result<(), IndexedDbError>) + Send + 'static,
     ) -> Result<(), DispatchError> {
-        if !self.catalog_recovered() {
+        if self.catalog_recovered() {
+            wake(Ok(()));
+        } else {
             let client = self.clone();
             self.runtime.spawn(async move {
-                let _ = client.recover_catalog().await;
-                wake();
+                wake(client.recover_catalog().await);
             })?;
         }
         Ok(())
@@ -129,8 +129,8 @@ impl ServiceClient {
                     .get()
                     .ok_or_else(|| {
                         IndexedDbError::InvalidState("IndexedDB catalog is recovering".into())
-                    })?
-                    .clone()
+                    })
+                    .cloned()
             })
             .transpose()
     }
@@ -149,15 +149,11 @@ impl ServiceClient {
         let Some(recovery) = &self.catalog else {
             return Ok(());
         };
-        // Recovery can fail after publishing part of the catalog. Keep the
-        // failure for all callers until a new service can rebuild from disk.
         recovery
             .ready
-            .get_or_init(|| self.read_catalog(recovery.root.clone(), recovery.fresh))
-            .await
-            .as_ref()
-            .map(|_| ())
-            .map_err(Clone::clone)
+            .get_or_try_init(|| self.read_catalog(recovery.root.clone(), recovery.fresh))
+            .await?;
+        Ok(())
     }
 
     async fn read_catalog(
@@ -169,28 +165,49 @@ impl ServiceClient {
         let (catalog, headers) = self
             .runtime
             .blocking(move || {
-                let catalog = Arc::new(DiskCatalog::open(root, options.lifetime)?);
-                let mut headers = Vec::new();
+                let catalog = Arc::new(DiskCatalog::open(root)?);
+                let mut headers = BTreeMap::<_, Option<Header>>::new();
                 if !fresh {
-                    catalog.visit(|path, preparing| {
-                        if let Some(header) = inspect_header(path, preparing, options, &catalog)? {
-                            catalog.verify(&header.identity, &header.path)?;
-                            headers.push(header);
+                    catalog.visit(|path| {
+                        if let Some(header) = inspect_header(path, options, &catalog)? {
+                            let key = (
+                                header.identity.owner_key.clone(),
+                                header.identity.name.clone(),
+                            );
+                            let slot = headers.entry(key);
+                            match slot {
+                                std::collections::btree_map::Entry::Vacant(slot) => {
+                                    slot.insert(Some(header));
+                                }
+                                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                                    if let Some(old) = slot.get_mut().take() {
+                                        catalog.retire(&old.path)?;
+                                    }
+                                    catalog.retire(&header.path)?;
+                                }
+                            }
                         }
                         Ok(())
                     })?;
                     catalog.cleanup_trash();
                 }
-                Ok::<_, IndexedDbError>((catalog, headers))
+                Ok::<_, IndexedDbError>((catalog, headers.into_values().flatten()))
             })
             .await
             .map_err(|error| IndexedDbError::Io(error.to_string()))??;
-        let mut registry = self.registry.lock();
-        if registry.closed {
+        let mut current = self.registry.lock();
+        if current.closed {
             return Err(IndexedDbError::InvalidState(
                 "IndexedDB service is closed".into(),
             ));
         }
+        // Build detached clients. A failed initialization must not reserve
+        // identities or publish a partial snapshot to the next attempt.
+        let mut registry = Registry {
+            next_id: current.next_id,
+            candidates: current.candidates.clone(),
+            ..Registry::default()
+        };
         for Header {
             identity,
             path,
@@ -216,6 +233,9 @@ impl ServiceClient {
             )
             .map_err(dispatch_error)?;
         }
+        current.entries = registry.entries;
+        current.paths = registry.paths;
+        current.next_id = registry.next_id;
         Ok(catalog)
     }
 }
@@ -367,13 +387,13 @@ impl ServiceClient {
         // recovery through publication so cancellation cannot restart it.
         if !self.catalog_recovered() {
             let (send, ready) = tokio::sync::oneshot::channel();
-            self.request_catalog_recovery(move || {
-                let _ = send.send(());
+            self.request_catalog_recovery(move |result| {
+                let _ = send.send(result);
             })
             .map_err(|error| IndexedDbError::Io(error.to_string()))?;
-            // A racing publication skips the callback. Check the same
-            // catalog result in either case before sampling.
-            let _ = ready.await;
+            ready
+                .await
+                .map_err(|error| IndexedDbError::Io(error.to_string()))??;
             self.ready_catalog()?;
         }
         self.owner_usage_bytes(owner_key)
@@ -437,83 +457,110 @@ struct Header {
 
 fn inspect_header(
     path: PathBuf,
-    preparing: bool,
     options: ConnectionOptions,
     catalog: &DiskCatalog,
 ) -> Result<Option<Header>, IndexedDbError> {
-    if preparing
-        && !path
-            .try_exists()
-            .map_err(|error| io_error("inspect generation", &path, error))?
-    {
-        catalog.discard_preparing(&path)?;
-        return Ok(None);
-    }
-    let connection = moli_sqlite::open_disk(&path, OpenMode::Existing, options)
-        .map_err(|error| IndexedDbError::Io(error.to_string()))?;
-    if preparing {
-        let has_metadata: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='database_metadata' AND type='table')", [], |row| row.get(0))?;
-        if has_metadata {
-            let version: i64 = connection.query_row(
-                "SELECT version FROM database_metadata WHERE singleton=1",
-                [],
-                |row| row.get(0),
-            )?;
-            if version != 0 {
-                return Err(corruption("published IndexedDB has a preparation marker"));
-            }
-        }
-        if !has_metadata {
-            connection
-                .close()
-                .map_err(|(_, error)| IndexedDbError::from(error))?;
-            catalog.discard_preparing(&path)?;
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            catalog.retire(&path)?;
             return Ok(None);
         }
+        Err(error) => return Err(io_error("inspect generation", &path, error)),
+        Ok(meta) if !meta.is_file() => {
+            return Err(corruption("IndexedDB database is not a regular file"));
+        }
+        _ => {}
     }
-    let version = names::schema_version(&connection)?;
-    let mut statement = connection.prepare("SELECT i.owner_key, m.name, m.generation FROM database_info i JOIN database_metadata m ON m.singleton=i.singleton WHERE i.singleton=1 AND i.backend='indexeddb' AND i.identity_format=1")?;
-    let mut rows = statement.query([])?;
-    let row = rows
-        .next()?
-        .ok_or_else(|| corruption("missing IndexedDB identity"))?;
-    let owner = row
-        .get_ref(0)?
-        .as_blob()
-        .map_err(|_| corruption("invalid IndexedDB owner"))?;
-    let name = names::read_name(row, 1, version)?;
-    let generation: [u8; 16] = row
-        .get_ref(2)?
-        .as_blob()
-        .map_err(|_| corruption("invalid IndexedDB generation"))?
-        .try_into()
-        .map_err(|_| corruption("invalid IndexedDB generation length"))?;
-    let identity = DatabaseIdentity {
-        owner_key: owner.to_vec(),
-        name,
-        generation,
-    };
-    drop(rows);
-    drop(statement);
-    if preparing {
-        connection
-            .close()
-            .map_err(|(_, error)| IndexedDbError::from(error))?;
+    let probe = || {
+        let connection = moli_sqlite::open_disk(&path, OpenMode::Existing, options).map_err(
+            |error| match error {
+                moli_sqlite::ConnectionError::Sqlite(error) => IndexedDbError::from(error),
+                other => IndexedDbError::Io(other.to_string()),
+            },
+        )?;
+        // Current and retired IDB generations use database_info for
+        // identity and have never claimed a SQLite application id.
+        let application: i32 =
+            connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        if application != 0 {
+            return Err(IndexedDbError::InvalidState(
+                "unknown IndexedDB application id".into(),
+            ));
+        }
+        let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0
+            && !connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+                r.get::<_, bool>(0)
+            })?
+        {
+            return Ok(None);
+        }
+        if !(1..=SCHEMA_VERSION).contains(&version) {
+            return Err(IndexedDbError::InvalidState(
+                "unsupported IndexedDB SQL schema version".into(),
+            ));
+        }
+        let recognized: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM database_info
+              WHERE singleton=1 AND backend='indexeddb' AND identity_format=1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !recognized {
+            return Err(IndexedDbError::InvalidState(
+                "unknown IndexedDB identity format".into(),
+            ));
+        }
+        if version < SCHEMA_VERSION {
+            return Ok(None);
+        }
+        let mut statement = connection.prepare("SELECT i.owner_key, m.name, m.generation FROM database_info i JOIN database_metadata m ON m.singleton=i.singleton WHERE i.singleton=1 AND i.backend='indexeddb' AND i.identity_format=1")?;
+        let mut rows = statement.query([])?;
+        let row = rows
+            .next()?
+            .ok_or_else(|| corruption("missing IndexedDB identity"))?;
+        let owner = row
+            .get_ref(0)?
+            .as_blob()
+            .map_err(|_| corruption("invalid IndexedDB owner"))?;
+        let name = names::read_name(row, 1)?;
+        let generation: [u8; 16] = row
+            .get_ref(2)?
+            .as_blob()
+            .map_err(|_| corruption("invalid IndexedDB generation"))?
+            .try_into()
+            .map_err(|_| corruption("invalid IndexedDB generation length"))?;
+        let identity = DatabaseIdentity {
+            owner_key: owner.to_vec(),
+            name,
+            generation,
+        };
+        drop(rows);
+        drop(statement);
         catalog.verify(&identity, &path)?;
-        catalog.discard_preparing(&path)?;
-        return Ok(None);
+        // Validate and detach the committed snapshot while this temporary probe is
+        // open. Recovered owners start with no physical connection, even when the
+        // entire profile is inspected before the first maintenance round.
+        let database =
+            Database::open_shared(connection, Arc::new(identity.clone()), Arc::default())?;
+        let metadata = database.committed().clone();
+        let schema_ids = database.schema_ids.clone();
+        database.close()?;
+        if metadata.version == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Header {
+            identity,
+            path: path.clone(),
+            metadata,
+            schema_ids,
+        }))
+    };
+    match probe() {
+        Ok(None) | Err(IndexedDbError::Corruption(_)) => {
+            catalog.retire(&path)?;
+            Ok(None)
+        }
+        result => result,
     }
-    // Validate and detach the committed snapshot while this temporary probe is
-    // open. Recovered owners start with no physical connection, even when the
-    // entire profile is inspected before the first maintenance round.
-    let database = Database::open_shared(connection, Arc::new(identity.clone()), Arc::default())?;
-    let metadata = database.committed().clone();
-    let schema_ids = database.schema_ids.clone();
-    database.close()?;
-    Ok(Some(Header {
-        identity,
-        path,
-        metadata,
-        schema_ids,
-    }))
 }

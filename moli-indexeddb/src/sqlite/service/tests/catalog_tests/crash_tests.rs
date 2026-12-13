@@ -20,9 +20,7 @@ fn report_progress(stage: &str) {
 
 fn preparation_boundary(case: &str) -> Option<Boundary> {
     match case {
-        "marker" => Some(Boundary::MarkerSynced),
         "allocated" => Some(Boundary::Allocated),
-        "creating-synced" => Some(Boundary::CreatingSynced),
         _ => None,
     }
 }
@@ -108,10 +106,9 @@ fn crash_child(root: PathBuf, case: &str) {
                 )
                 .unwrap();
             }
-            "deleted" | "renamed" | "source-synced" => {
+            "deleted" | "renamed" => {
                 let boundary = match case {
                     "renamed" => Some(Boundary::Renamed),
-                    "source-synced" => Some(Boundary::SourceSynced),
                     _ => None,
                 };
                 if let Some(boundary) = boundary {
@@ -209,12 +206,9 @@ fn catalog_recovers_after_forced_process_exit() {
         "prepared-write",
         "upgrade",
         "unpublished",
-        "marker",
         "allocated",
-        "creating-synced",
         "deleted",
         "renamed",
-        "source-synced",
     ] {
         let directory = Directory::new();
         let root = directory.0.join("idb-lite");
@@ -262,7 +256,7 @@ fn catalog_recovers_after_forced_process_exit() {
             let client = resolve(&service, OWNER, NAME);
             assert_eq!(client.committed().unwrap().version, 0);
             let recovered = moli_crypto::sha256_hex(client.identity().generation);
-            assert_eq!(recovered == generation, case == "unpublished");
+            assert_ne!(recovered, generation);
             seed(&client);
             verify_record(&client);
         }

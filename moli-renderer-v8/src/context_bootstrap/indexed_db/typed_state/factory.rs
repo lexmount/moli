@@ -15,7 +15,7 @@ pub(in crate::context_bootstrap::indexed_db) enum FactoryOperation {
 }
 
 enum Stage {
-    Queued,
+    Queued(Discovery),
     Waiting,
     Ready,
     Notifying {
@@ -45,7 +45,12 @@ pub(super) struct FactoryRequest {
 
 #[cfg(test)]
 impl FactoryRequest {
-    pub(super) fn has_native_close_receipt_for_test(&self) -> bool {
+    pub(super) fn has_pending_native_work_for_test(&self) -> bool {
+        // Cold discovery has a wake outstanding before the factory task
+        // becomes runnable, even when no SQL command has been submitted.
+        if let Stage::Queued(ready) = &self.stage {
+            return ready.get().is_none();
+        }
         // Unregistration can precede the notification acknowledgement and its
         // owner wake. A requesting realm must not be considered idle in between.
         matches!(self.stage, Stage::Notifying { .. })
@@ -98,7 +103,14 @@ pub(in crate::context_bootstrap::indexed_db) fn enqueue_sql_factory_request<'s>(
         }
     };
     let recover_wake = wake.clone();
-    if let Err(error) = service.request_catalog_recovery(move || {
+    let ready = Discovery::default();
+    let result = ready.clone();
+    // Enqueuing the factory request already posts a task. Only a
+    // pending discovery needs an additional wake.
+    if service.catalog_recovered() {
+        let _ = ready.set(Ok(()));
+    } else if let Err(error) = service.request_catalog_recovery(move |outcome| {
+        let _ = result.set(outcome);
         recover_wake();
     }) {
         unregister_indexed_db_task(scope, task);
@@ -114,7 +126,7 @@ pub(in crate::context_bootstrap::indexed_db) fn enqueue_sql_factory_request<'s>(
         name,
         operation,
         client: None,
-        stage: Stage::Queued,
+        stage: Stage::Queued(ready),
         wake,
     };
     let table = indexed_db_runtime_state_table_for_object(scope, task);
@@ -144,7 +156,7 @@ pub(in crate::context_bootstrap::indexed_db) fn factory_task_is_ready(
         return false;
     }
     match &payload.stage {
-        Stage::Queued => payload.service.catalog_recovered(),
+        Stage::Queued(ready) => ready.get().is_some(),
         Stage::Ready | Stage::Failed(_) => true,
         Stage::Waiting => false,
         Stage::Notifying { batch, blocked, .. } => match batch.blocked_event_required() {
@@ -215,7 +227,11 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_factory_task<'s>(
     }
     let stage = std::mem::replace(&mut payload.borrow_mut().stage, Stage::Waiting);
     let result = match stage {
-        Stage::Queued => resolve(scope, request, &payload),
+        Stage::Queued(ready) => ready
+            .get()
+            .expect("ready factory request")
+            .clone()
+            .and_then(|()| resolve(scope, request, &payload)),
         Stage::Ready => ready(scope, request, &payload, &table, id),
         Stage::Notifying {
             old_version,

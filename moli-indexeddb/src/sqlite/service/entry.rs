@@ -52,10 +52,10 @@ impl Entry {
                 }
                 Location::Disk { path, mode } => {
                     if let Some(catalog) = &entry.catalog
-                        && !entry.prepared
+                        && !entry.initialized
+                        && matches!(mode, OpenMode::Create)
                     {
                         catalog.prepare(path, &entry.identity)?;
-                        entry.prepared = true;
                     }
                     let mode = if entry.initialized {
                         OpenMode::Existing
@@ -79,14 +79,6 @@ impl Entry {
                 if entry.location.disk_path().is_some() {
                     entry.initialized = true;
                 }
-            }
-            // SQL initialization can succeed before filesystem publication
-            // fails. Resume that publication without recreating the schema.
-            if entry.state.metadata.read().is_none()
-                && let (Some(catalog), Location::Disk { path, .. }) =
-                    (&entry.catalog, &entry.location)
-            {
-                catalog.finish_preparation(path, &connection)?;
             }
             Database::open_shared(
                 connection,
