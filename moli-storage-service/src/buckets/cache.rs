@@ -600,13 +600,14 @@ impl CacheRegistry {
         )
     }
 
-    pub(super) fn remove_retired_cache_storage(
-        &mut self,
-        identity: &StorageBucketIdentity,
-    ) -> Result<()> {
-        let retired = self.database.cache_delete_bucket(identity.bucket_id())?;
-        self.reclaim_cache_bodies_after_commit(retired);
-        Ok(())
+    pub(super) fn reap_bucket_page(&mut self, bucket: super::StorageBucketId) -> Result<bool> {
+        let more = self.database.reap_bucket_page(bucket, |body| {
+            self.cache_leases
+                .get(&CacheLeaseKey::Body(body))
+                .is_some_and(|lease| lease.strong_count() != 0)
+        })?;
+        self.retry_cache_reclamation();
+        Ok(more)
     }
 
     pub(super) fn publish_cache_entry_with_quota(
@@ -668,6 +669,7 @@ impl CacheRegistry {
                 },
             };
             if self.has_cache_lease(key) {
+                progress = true;
                 continue;
             }
             self.cache_leases.remove(&key);
