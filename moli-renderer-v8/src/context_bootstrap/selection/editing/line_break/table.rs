@@ -62,8 +62,6 @@ pub(in crate::context_bootstrap::selection::editing) fn selection_boundaries(
     .then_some([start, end])
 }
 
-// A range entering the first cell or leaving the last one can delete
-// contents on both sides of the table edge without removing grid nodes.
 pub(in crate::context_bootstrap::selection::editing) fn spans_partial_table_edges(
     dom: &DomHost,
     [start, end]: [SelectionBoundarySnapshot; 2],
@@ -76,6 +74,12 @@ pub(in crate::context_bootstrap::selection::editing) fn spans_partial_table_edge
         };
         if enclosing_table(dom, parent).is_some() {
             return false;
+        }
+        // Between two tables both endpoint cells survive and the selected
+        // cells in between are cleared in place. If one endpoint is outside
+        // a table, retain the first/last-cell restriction for that edge.
+        if first.is_some() && last.is_some() {
+            return enclosing_cell(dom, point.container).is_some();
         }
         let mut cells = cells_in_table(dom, table);
         let edge_cell = if trailing {
@@ -106,7 +110,7 @@ pub(in crate::context_bootstrap::selection::editing) fn delete_contents<'s>(
         if !spans_partial_table_edges(dom, bounds) {
             return range_delete_contents(scope, range);
         }
-        return delete_across_table_edges(scope, runtime_ptr, document, range, bounds);
+        return delete_across_table_edges(scope, runtime_ptr, document, range, bounds, is_editable);
     };
     // Keep the table grid intact. Range.deleteContents on the original
     // endpoints would remove fully selected cells and rows.
@@ -230,8 +234,10 @@ fn delete_across_table_edges<'s>(
     document: DomHandle,
     range: v8::Local<'s, v8::Object>,
     [start, end]: [SelectionBoundarySnapshot; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<()> {
-    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
     let tables = [start, end].map(|point| enclosing_table(dom, point.container));
     let mut ranges = Vec::new();
     let mut from = start;
@@ -251,9 +257,28 @@ fn delete_across_table_edges<'s>(
             }
             let before = boundary_of_node(dom, node, false)?;
             let after = boundary_of_node(dom, node, true)?;
-            if boundary_order(dom, from, before)?.is_le()
-                && boundary_order(dom, after, end)?.is_le()
+            if boundary_order(dom, after, end)?.is_gt() {
+                continue;
+            }
+            // Skipping a complete section or row below also skips all its
+            // descendants. Clear the selected cells independently, using
+            // the original start even after the grid boundary has advanced.
+            if is_cell(dom, node)
+                && boundary_order(dom, start, before)?.is_le()
+                && is_editable(runtime, node)
+                && dom.first_child(node).is_some()
             {
+                let first = SelectionBoundarySnapshot {
+                    container: node,
+                    offset: 0,
+                };
+                let last = SelectionBoundarySnapshot {
+                    container: node,
+                    offset: dom.child_handles(node).count() as u32,
+                };
+                ranges.push(new_editing_range(scope, document, first, last)?);
+            }
+            if boundary_order(dom, from, before)?.is_le() {
                 if from != before {
                     ranges.push(new_editing_range(scope, document, from, before)?);
                 }
