@@ -117,6 +117,10 @@ impl BrowserWindow {
             let (pane, frontend) = Pane::new(self.devtools_side, cx);
             if action == Action::InspectElement {
                 pane.shortcut('C');
+            } else if self.devtools_side != DockSide::Undocked {
+                // Focus on open. An initial dock event can arrive after the
+                // user has already moved focus back to the page.
+                pane.focus.focus(window, cx);
             }
             self.host.open_devtools(target, frontend);
             pane
