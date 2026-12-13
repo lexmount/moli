@@ -232,7 +232,6 @@ pub enum StorageBucketCachePutOutcome {
 #[derive(Debug)]
 pub struct StorageBucketRegistry {
     database: BucketDatabase,
-    reopening: Vec<(StorageBucketIdentity, tokio::sync::oneshot::Receiver<()>)>,
     #[cfg(any(test, feature = "test-support"))]
     cache: testing::FixtureCache,
     storage_service: SharedStorageService,
@@ -653,7 +652,7 @@ fn bucket_store(
                         params![storage_bucket_current_unix_ms()],
                     )?;
                     if store.indexed_db_manager.is_some() {
-                        store.schedule_recovery(registry.pending_deletions_checked()?)?;
+                        store.schedule_cleanup(registry.pending_deletions_checked()?)?;
                     }
                 }
                 Ok(registry)
@@ -675,12 +674,12 @@ fn bucket_store(
 impl StorageBucketRegistryHandle {
     // Cleanup can require quota, OPFS and IndexedDB. Never wait for those
     // services while the SQL initializer owns the connection.
-    fn schedule_recovery(self: &Arc<Self>, pending: Vec<StorageBucketIdentity>) -> Result<()> {
+    fn schedule_cleanup(self: &Arc<Self>, pending: Vec<StorageBucketIdentity>) -> Result<()> {
         for identity in pending {
             let store = self.clone();
             let cleanup = self.service.coordination.track_future(async move {
                 if let Err(error) = store.complete_deletion(identity, None).await {
-                    tracing::warn!(%error, "could not finish a recovered storage bucket deletion");
+                    tracing::warn!(%error, "could not finish storage bucket deletion");
                 }
             });
             self.spawn(cleanup)?;
@@ -938,7 +937,6 @@ impl StorageBucketRegistry {
     fn new(database: BucketDatabase, storage_service: SharedStorageService) -> Self {
         Self {
             database,
-            reopening: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             cache: Default::default(),
             storage_service,
@@ -1046,7 +1044,7 @@ impl StorageBucketRegistry {
         quota: Option<u64>,
         persisted: Option<bool>,
     ) -> Result<StorageBucketIdentity> {
-        let (identity, record) = self.database.open_bucket(
+        self.open_or_replace(
             origin,
             name,
             BucketOptions {
@@ -1055,9 +1053,25 @@ impl StorageBucketRegistry {
                 quota,
                 persisted,
             },
-        )?;
+        )
+        .map(|(id, _)| id)
+    }
+
+    fn open_or_replace(
+        &mut self,
+        origin: &str,
+        name: &str,
+        options: BucketOptions,
+    ) -> Result<(StorageBucketIdentity, Option<StorageBucketIdentity>)> {
+        let (identity, record, retired) = self.database.open_bucket(origin, name, options)?;
+        if let Some(old) = &retired {
+            self.storage_service
+                .active_buckets
+                .lock()
+                .remove(&old.bucket_id());
+        }
         self.storage_service.activate(&identity, record);
-        Ok(identity)
+        Ok((identity, retired))
     }
 
     pub fn keys(&self, origin: &str) -> Vec<String> {
@@ -1113,7 +1127,7 @@ impl StorageBucketRegistry {
     ) -> Result<Option<StorageBucketIdentity>> {
         Ok(self
             .revoke(
-                "storage_key = ?1 AND name = ?2 AND (deleted = 1 OR expires <= ?3)",
+                "storage_key = ?1 AND name = ?2 AND deleted = 0 AND expires <= ?3",
                 params![origin, name, now_ms],
             )?
             .into_iter()
@@ -1126,7 +1140,7 @@ impl StorageBucketRegistry {
         now_ms: f64,
     ) -> Result<Vec<StorageBucketIdentity>> {
         self.revoke(
-            "storage_key = ?1 AND (deleted = 1 OR expires <= ?2)",
+            "storage_key = ?1 AND deleted = 0 AND expires <= ?2",
             params![origin, now_ms],
         )
     }
@@ -1137,7 +1151,10 @@ impl StorageBucketRegistry {
         name: &str,
     ) -> Result<Option<StorageBucketIdentity>> {
         let identity = self
-            .revoke("storage_key = ?1 AND name = ?2", params![origin, name])?
+            .revoke(
+                "storage_key = ?1 AND name = ?2 AND deleted = 0",
+                params![origin, name],
+            )?
             .into_iter()
             .next();
         #[cfg(test)]
@@ -2001,16 +2018,8 @@ mod tests {
             .expect("deleted bucket should produce cleanup identity");
         assert!(!store.storage_service.bucket_identity_is_live(&first));
         assert_eq!(store.bucket_locator("https://a.test", "bucket"), None);
-        assert!(
-            store
-                .open_bucket("https://a.test", "bucket")
-                .unwrap_err()
-                .to_string()
-                .contains("deletion is still pending")
-        );
-        assert!(store.finish_bucket_deletion(&cleanup)?);
-
         let recreated = store.open_bucket("https://a.test", "bucket")?;
+        assert!(store.finish_bucket_deletion(&cleanup)?);
         let recreated_id = store.bucket_id("https://a.test", "bucket").unwrap();
         assert_ne!(recreated, first);
         assert_ne!(recreated_id, first_id);
@@ -2765,7 +2774,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_pending_bucket_deletion_recovers_idb_and_opfs_before_same_name_recreate() -> Result<()>
+    fn sqlite_pending_bucket_deletion_recovers_idb_and_opfs_after_same_name_recreate() -> Result<()>
     {
         let temp = TempStorePath::new("pending-delete-recovery");
         let indexed_db_manager =
@@ -2799,28 +2808,15 @@ mod tests {
                 .expect("delete should capture cleanup identity");
             assert_eq!(cleanup, identity);
             assert!(store.activate_opfs_bucket(&locator)?.is_none());
-            assert!(
-                store
-                    .open_bucket(storage_key, "bucket")
-                    .unwrap_err()
-                    .to_string()
-                    .contains("deletion is still pending")
-            );
             identity
         };
 
-        {
+        let replacement = {
             let partial_store = temp.open()?;
-            let mut partial_store = partial_store.lock();
-            assert_eq!(partial_store.pending_deletions().len(), 1);
-            assert!(
-                partial_store
-                    .open_bucket(storage_key, "bucket")
-                    .unwrap_err()
-                    .to_string()
-                    .contains("deletion is still pending")
-            );
-        }
+            let mut registry = partial_store.lock();
+            assert_eq!(registry.pending_deletions().len(), 1);
+            registry.open_bucket(storage_key, "bucket")?
+        };
         let store = new_test_sqlite_storage_bucket_store(
             &temp.path,
             Some(&indexed_db_manager),
@@ -2841,6 +2837,7 @@ mod tests {
         let recreated = store
             .bucket_identity(storage_key, "bucket")
             .expect("recreated bucket should have identity");
+        assert_eq!(recreated, replacement);
         assert_ne!(recreated.bucket_id(), first_identity.bucket_id());
         assert_eq!(
             indexed_db_usage(&indexed_db_manager, &recreated.indexed_db_storage_key())?,

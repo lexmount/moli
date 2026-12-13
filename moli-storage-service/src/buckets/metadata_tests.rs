@@ -203,11 +203,11 @@ fn bucket_revocation_orders_cache_access_before_physical_cleanup() -> Result<()>
     // physical deletion is still waiting for quota.
     assert!(old.recv_timeout(Duration::from_secs(5))?.is_err());
     assert_eq!(store.lock().pending_deletions(), [bucket]);
-    assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    drop(gate);
     result
         .recv_timeout(Duration::from_secs(5))?
         .map_err(anyhow::Error::msg)?;
+    drop(gate);
+    store.wait_for_cleanup()?;
     assert!(store.lock().pending_deletions().is_empty());
     Ok(())
 }

@@ -97,20 +97,32 @@ impl BucketDatabase {
         storage_key: &str,
         name: &str,
         options: BucketOptions,
-    ) -> Result<(StorageBucketIdentity, BucketRecord)> {
+    ) -> Result<(
+        StorageBucketIdentity,
+        BucketRecord,
+        Option<StorageBucketIdentity>,
+    )> {
         let tx = self.connection.transaction()?;
-        let existing = tx
+        let mut existing = tx
             .query_row(
-                "SELECT id, expires, strict_durability, quota, persisted, deleted
-                 FROM buckets WHERE storage_key = ?1 AND name = ?2",
+                "SELECT id, expires, strict_durability, quota, persisted
+                 FROM buckets WHERE storage_key = ?1 AND name = ?2 AND deleted = 0",
                 params![storage_key, name],
-                |row| Ok((bucket_id(row, 0)?, record(row, 1)?, row.get::<_, bool>(5)?)),
+                |row| Ok((bucket_id(row, 0)?, record(row, 1)?)),
             )
             .optional()?;
-        let result = if let Some((id, previous, deleted)) = existing {
-            if deleted {
-                bail!("storage bucket `{name}` deletion is still pending");
-            }
+        let mut retired = None;
+        if let Some((id, record)) = existing
+            && !record.is_live()
+        {
+            tx.execute(
+                "UPDATE buckets SET deleted=1 WHERE id=?1",
+                [id.get().to_be_bytes()],
+            )?;
+            retired = Some(StorageBucketIdentity::new(storage_key, name, id));
+            existing = None;
+        }
+        let result = if let Some((id, previous)) = existing {
             let record = previous.apply(options);
             if record != previous {
                 tx.execute(
@@ -136,7 +148,7 @@ impl BucketDatabase {
             (StorageBucketIdentity::new(storage_key, name, id), record)
         };
         tx.commit()?;
-        Ok(result)
+        Ok((result.0, result.1, retired))
     }
 
     fn allocate(
