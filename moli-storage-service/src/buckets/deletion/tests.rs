@@ -311,12 +311,15 @@ fn closed_service_deletion_keeps_retryable_tombstone() {
         fixture.store.lock().pending_deletions(),
         std::slice::from_ref(&fixture.identity)
     );
-    assert!(
-        fixture
-            .store
-            .lock()
-            .open_bucket(STORAGE_KEY, "remove")
-            .is_err()
+    let replacement = fixture
+        .store
+        .lock()
+        .open_bucket(STORAGE_KEY, "remove")
+        .unwrap();
+    assert_ne!(replacement, fixture.identity);
+    assert_eq!(
+        fixture.store.lock().pending_deletions(),
+        std::slice::from_ref(&fixture.identity)
     );
     // Shutdown retires both SQL clients, but never deletes the other identity.
     assert!(client.is_retired() && foreign.is_retired());

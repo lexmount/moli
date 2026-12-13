@@ -47,7 +47,14 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_transaction_callbac
         scope.throw_exception(error);
         return;
     }
-    if indexed_db_database_is_closed(scope, database) {
+    // Revocation is visible before the asynchronous cleanup closes the SQL connection.
+    use crate::context_bootstrap::indexed_db::{
+        indexed_db_typed_storage_scope, storage_bucket::validate_storage_bucket_scope,
+    };
+    if indexed_db_database_is_closed(scope, database)
+        || indexed_db_typed_storage_scope(scope, database)
+            .is_some_and(|owner| validate_storage_bucket_scope(scope, &owner).is_err())
+    {
         let error = dom_exception_value(
             scope,
             "The database connection is closing.",
