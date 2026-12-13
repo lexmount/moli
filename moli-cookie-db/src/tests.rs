@@ -429,70 +429,44 @@ fn sqlite_cookie_creation_time_preserves_navigation_policy_across_reopen() {
 }
 
 #[test]
-fn version_one_cookie_database_migrates_without_granting_a_new_cookie_age() {
+fn obsolete_cookie_schema_is_empty_and_can_be_reused() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("cookies.sqlite");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection.execute_batch("CREATE TABLE cookies(
-        partition_key BLOB NOT NULL,domain TEXT NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,
-        host_only INTEGER NOT NULL,secure INTEGER NOT NULL,http_only INTEGER NOT NULL,
-        expires_seconds INTEGER,expires_nanos INTEGER,same_site INTEGER NOT NULL,priority INTEGER,
-        source_scheme INTEGER NOT NULL,source_port INTEGER NOT NULL,creation_index BLOB NOT NULL,last_access_index BLOB NOT NULL,
-        PRIMARY KEY(partition_key,domain,path,name)) WITHOUT ROWID;
-        INSERT INTO cookies VALUES(X'00','cookie.test','/','legacy','keep',1,1,0,NULL,NULL,0,NULL,2,443,X'0000000000000011',X'0000000000000022');
-        PRAGMA user_version=1;").unwrap();
+    let connection = Connection::open(path).unwrap();
+    connection.execute_batch("CREATE TABLE cookies(obsolete TEXT); INSERT INTO cookies VALUES ('old'); PRAGMA user_version=1;").unwrap();
     connection
         .pragma_update(None, "application_id", codec::APPLICATION_ID)
         .unwrap();
     drop(connection);
     let runtime = Runtime::new().unwrap();
     let (store, owner) = open(root.path(), &runtime);
-    let legacy = store.lock().unwrap().cookies().pop().unwrap();
-    assert_eq!(legacy.value, "keep");
-    assert_eq!(legacy.creation_index, 17);
-    assert_eq!(legacy.last_access_index, 34);
-    assert_eq!(legacy.creation_time, None);
-    assert_eq!(
-        legacy.effective_same_site(),
-        moli_cookie_jar::StoredCookieEffectiveSameSite::Lax
-    );
-    assert_eq!(
-        owner
-            .owner
-            .client()
-            .query(|connection| {
-                Ok(connection
-                    .pragma_query_value::<i32, _>(None, "user_version", |row| row.get(0))?)
-            })
-            .unwrap(),
-        2
-    );
-    let mut replacement = cookie("legacy");
-    replacement.creation_time = Some(OffsetDateTime::now_utc());
-    put(&store, replacement);
-    let mut fresh = cookie("fresh");
-    fresh.creation_time = Some(
-        OffsetDateTime::now_utc()
-            .replace_nanosecond(123_456_000)
-            .unwrap(),
-    );
-    put(&store, fresh.clone());
+    assert!(store.lock().unwrap().cookies().is_empty());
+    put(&store, cookie("fresh"));
     owner.close().unwrap();
     let (store, owner) = open(root.path(), &runtime);
-    let rows = store.lock().unwrap().cookies();
-    assert_eq!(
-        rows.iter()
-            .find(|row| row.name == "legacy")
-            .unwrap()
-            .creation_time,
-        None
-    );
-    assert_eq!(
-        rows.iter()
-            .find(|row| row.name == "fresh")
-            .unwrap()
-            .creation_time,
-        fresh.creation_time
-    );
+    assert_eq!(store.lock().unwrap().cookies()[0].name, "fresh");
+    owner.close().unwrap();
+}
+
+#[test]
+fn same_cookie_handle_retries_after_directory_becomes_available() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("parent");
+    std::fs::write(&parent, b"blocked").unwrap();
+    let runtime = Runtime::new().unwrap();
+    let (store, owner) = CookieDatabase::deferred(
+        parent.join("cookies.sqlite"),
+        OpenMode::Create,
+        DatabaseLifetime::Persistent,
+        runtime.handle(),
+    )
+    .unwrap();
+    assert!(store.lock().is_err());
+    assert!(store.lock_if_initialized().is_none());
+    std::fs::remove_file(&parent).unwrap();
+    put(&store, cookie("after"));
+    owner.close().unwrap();
+    let (store, owner) = open(&parent, &runtime);
+    assert_eq!(store.lock().unwrap().cookies()[0].name, "after");
     owner.close().unwrap();
 }

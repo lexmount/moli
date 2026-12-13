@@ -232,7 +232,12 @@ pub fn import_sqlite_web_storage(
     runtime: RuntimeHandle,
     areas: BTreeMap<String, Vec<(Vec<u16>, Vec<u16>)>>,
 ) -> Result<()> {
-    let (_store, owner) = new_sqlite_web_storage_store(path, OpenMode::Create, runtime)?;
+    let mode = if path.try_exists()? {
+        OpenMode::Existing
+    } else {
+        OpenMode::Create
+    };
+    let (_store, owner) = new_sqlite_web_storage_store(path, mode, runtime)?;
     let result = owner.owner.client().query(move |connection| {
         let tx = connection.transaction()?;
         for (key, entries) in areas {

@@ -21,23 +21,22 @@ const UPSERT_COOKIE: &str = "INSERT INTO cookies(partition_key,domain,path,name,
 pub(super) fn initialize(connection: &mut Connection) -> Result<(), WritebackError> {
     let application: i32 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: i32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if application == 0 && version == 0 {
+    let obsolete = application == APPLICATION_ID && version == 1;
+    if application == 0 && version == 0 || obsolete {
         let objects: i64 = connection.query_row(
             "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
             [],
             |r| r.get(0),
         )?;
-        if objects != 0 {
+        if objects != 0 && !obsolete {
             return Err(WritebackError::new("unidentified Cookie database"));
         }
         let tx = connection.transaction()?;
+        if obsolete {
+            tx.execute_batch("DROP TABLE IF EXISTS cookies")?;
+        }
         tx.execute_batch(CREATE_COOKIES)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
-    } else if application == APPLICATION_ID && version == 1 {
-        let tx = connection.transaction()?;
-        tx.execute_batch("ALTER TABLE cookies ADD COLUMN creation_unix_micros INTEGER;")?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {

@@ -24,7 +24,7 @@ impl<E, S> Slot<E, S> {
             let mode = if if_absent.is_some() {
                 OpenMode::Existing
             } else {
-                // Even a failed migration may have created the file.
+                // Even a failed initialization may have created the file.
                 *absent = false;
                 OpenMode::Create
             };
@@ -177,36 +177,26 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
                     if matches!(mode, OpenMode::Existing) && !path.try_exists()? {
                         return Ok(None);
                     }
-                    let connection = open_file::<E>(&path, mode, options)?;
+                    let Some(connection) = open_owned::<E>(&path, mode, options)? else {
+                        return Ok(None);
+                    };
                     initialize(connection).map(Some)
                 }),
             },
         )
     }
 
-    /// For one-shot initializers, an empty barrier can skip an unused store.
-    /// After an attempt, every caller observes the same state or open error.
-    pub(crate) fn once(
+    /// An empty barrier skips an unused writer. Failed initialization
+    /// leaves its configuration available to the next FIFO turn.
+    pub(crate) fn lazy(
         runtime: RuntimeHandle,
-        open: impl FnOnce() -> Result<S, E> + Send + 'static,
-    ) -> Self
-    where
-        E: Clone,
-    {
-        let mut open = Some(open);
-        let mut failure = None;
+        mut open: impl FnMut() -> Result<S, E> + Send + 'static,
+    ) -> Self {
         Self::new(
             runtime,
             Slot::Deferred {
                 absent: true,
-                open: Box::new(move |_| {
-                    let Some(open) = open.take() else {
-                        return Err(failure.clone().expect("failed initializer"));
-                    };
-                    open()
-                        .map(Some)
-                        .inspect_err(|error| failure = Some(error.clone()))
-                }),
+                open: Box::new(move |_| open().map(Some)),
             },
         )
     }
@@ -438,17 +428,46 @@ where
     }
 }
 
-pub(crate) fn open_file<E: From<std::io::Error> + From<ConnectionError>>(
+/// Only for an exclusively owned profile file, before publishing any handle.
+/// Import sources and IDB generations use open_disk directly.
+pub(crate) fn open_owned<E: From<std::io::Error> + From<ConnectionError>>(
     path: &std::path::Path,
     mode: OpenMode,
     options: ConnectionOptions,
-) -> Result<Connection, E> {
+) -> Result<Option<Connection>, E> {
     if matches!(mode, OpenMode::Create)
         && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
     {
         std::fs::create_dir_all(parent)?;
     }
-    Ok(open_disk(path, mode, options)?)
+    match open_disk(path, mode, options) {
+        Ok(db) => Ok(Some(db)),
+        Err(ConnectionError::Sqlite(ref e))
+            if crate::classify_error(e) == crate::ErrorClass::Corruption =>
+        {
+            // The failed connection has been dropped. Leave the main file in
+            // place until all sidecars are gone, so a failed reset is retryable.
+            if !std::fs::symlink_metadata(path)?.is_file() {
+                return Err(std::io::Error::other("expected an owned database file").into());
+            }
+            tracing::warn!(path = %path.display(), error = %e, "Discarding corrupt profile database");
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let mut file = path.as_os_str().to_owned();
+                file.push(suffix);
+                if let Err(error) = std::fs::remove_file(file)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(error.into());
+                }
+            }
+            std::fs::remove_file(path)?;
+            match mode {
+                OpenMode::Existing => Ok(None),
+                OpenMode::Create => Ok(Some(open_disk(path, mode, options)?)),
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 // Direct SQL assertions in storage fixtures take the same FIFO position as
