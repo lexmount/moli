@@ -1356,6 +1356,71 @@ fn keyboard_deletion_replaces_only_the_empty_nested_list() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_joins_the_only_empty_paragraph_into_its_host() {
+    let mut vm = new_parsed_test_vm(
+        "https://empty-paragraph.test/",
+        "<!doctype html><div contenteditable><h1>A</h1></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const block = host.firstChild;
+        const selection = getSelection();
+        host.focus();
+        selection.collapse(block.firstChild, 1);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("host.innerHTML").unwrap(), "<h1><br></h1>");
+    vm.eval(
+        r#"
+        const events = [];
+        host.onbeforeinput = event => {
+          const [range] = event.getTargetRanges();
+          events.push(range.startContainer === host && range.startOffset === 0 &&
+                      range.endContainer === block && range.endOffset === 1);
+        };
+        host.oninput = event => events.push(event.inputType);
+        host.addEventListener("beforeinput", event => event.preventDefault(), { once: true });
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("host.innerHTML").unwrap(), "<h1><br></h1>");
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+          host.onbeforeinput = host.oninput = null;
+          [events.join(), host.innerHTML, selection.isCollapsed,
+           selection.anchorNode === host, selection.anchorOffset].join("|")
+        "#
+        )
+        .unwrap(),
+        "true,true,deleteContentBackward|<br>|true|true|0"
+    );
+    for html in [
+        "<p><br></p><p>next</p>",
+        "<p><br><br></p>",
+        "<p>text</p>",
+        r#"<p><br contenteditable="false"></p>"#,
+    ] {
+        vm.eval(&format!(
+            "host.innerHTML = '{html}'; selection.collapse(host.firstChild, 0)"
+        ))
+        .unwrap();
+        vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("host.innerHTML").unwrap(), html);
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_preserves_the_child_after_an_empty_line() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
