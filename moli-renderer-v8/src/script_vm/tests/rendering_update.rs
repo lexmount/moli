@@ -688,6 +688,41 @@ async fn fullscreen_errors_resolve_original_elements_in_one_rendering_update() {
 }
 
 #[test]
+fn fullscreen_reports_only_permissions_policy_denials() {
+    let url = url::Url::parse("https://fullscreen.test/policy").unwrap();
+    let mut vm = new_storage_test_vm(url.as_str());
+    vm.eval(r#"
+        globalThis.reports = new ReportingObserver(() => {}, {types: ['permissions-policy-violation']});
+        reports.observe();
+        globalThis.target = document.createElement('div');
+        (document.documentElement || document.appendChild(document.createElement('html'))).append(target);
+        target.requestFullscreen().catch(() => {});
+    "#).unwrap();
+    assert_eq!(vm.eval("reports.takeRecords().length").unwrap(), "0");
+
+    vm.set_main_navigation_policy_container(
+        crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
+            &[("permissions-policy".into(), b"fullscreen=()".to_vec())],
+            &url,
+        ),
+    );
+    assert_eq!(
+        vm.eval(r#"
+            (() => {
+                document.createElement('div').requestFullscreen().catch(() => {});
+                target.requestFullscreen().catch(() => {});
+                const records = reports.takeRecords();
+                const {type, url, body} = records[0];
+                return [records.length, type, url, body instanceof PermissionsPolicyViolationReportBody,
+                    body instanceof ReportBody, body.featureId, body.disposition, body.toJSON().featureId,
+                    typeof body.lineNumber, typeof body.columnNumber].join('|');
+            })()
+        "#).unwrap(),
+        "1|permissions-policy-violation|https://fullscreen.test/policy|true|true|fullscreen|enforce|fullscreen|number|number"
+    );
+}
+
+#[test]
 fn fullscreen_handlers_are_idl_properties_without_content_handlers() {
     let mut vm = new_storage_test_vm("https://fullscreen.test/");
     assert_eq!(

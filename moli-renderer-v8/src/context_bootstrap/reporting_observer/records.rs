@@ -6,7 +6,7 @@ const REPORT_PROTOTYPE: &str = "__moliReportingReportPrototype";
 const REPORT_URL: &str = "__moliReportingReportUrl";
 const REPORT_BODY: &str = "__moliReportingReportBody";
 const BODY_JSON: &str = "__moliReportingBodyJson";
-const CSP_BODY_FIELDS: &str = "__moliReportingCspBodyFields";
+const BODY_FIELDS: &str = "__moliReportingBodyFields";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Report)]
@@ -35,7 +35,16 @@ struct ReportBodyDeclaration<'s> {
 struct CspViolationReportBodyDeclaration<'s> {
     #[webapi(slot = BODY_JSON)]
     snapshot: v8::Local<'s, v8::String>,
-    #[webapi(slot = CSP_BODY_FIELDS)]
+    #[webapi(slot = BODY_FIELDS)]
+    fields: v8::Local<'s, v8::Object>,
+}
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::PermissionsPolicyViolationReportBody)]
+struct PermissionsPolicyViolationReportBodyDeclaration<'s> {
+    #[webapi(slot = BODY_JSON)]
+    snapshot: v8::Local<'s, v8::String>,
+    #[webapi(slot = BODY_FIELDS)]
     fields: v8::Local<'s, v8::Object>,
 }
 
@@ -74,28 +83,49 @@ struct ReportBodyPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSPViolationReportBody, enumerable)]
 struct CspViolationReportBodyPrototypeDeclaration {
-    #[webapi(accessor_property = "documentURL", getter = csp_body_attribute, data = crate::util::v8str(scope, "documentURL"))]
+    #[webapi(accessor_property = "documentURL", getter = body_attribute, data = crate::util::v8str(scope, "documentURL"))]
     document_url: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "referrer"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "referrer"))]
     referrer: (),
-    #[webapi(accessor_property = "blockedURL", getter = csp_body_attribute, data = crate::util::v8str(scope, "blockedURL"))]
+    #[webapi(accessor_property = "blockedURL", getter = body_attribute, data = crate::util::v8str(scope, "blockedURL"))]
     blocked_url: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "effectiveDirective"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "effectiveDirective"))]
     effective_directive: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "originalPolicy"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "originalPolicy"))]
     original_policy: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "sourceFile"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "sourceFile"))]
     source_file: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "sample"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "sample"))]
     sample: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "disposition"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "disposition"))]
     disposition: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "statusCode"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "statusCode"))]
     status_code: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "lineNumber"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "lineNumber"))]
     line_number: (),
-    #[webapi(accessor_property, getter = csp_body_attribute, data = crate::util::v8str(scope, "columnNumber"))]
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "columnNumber"))]
     column_number: (),
+    #[webapi(method = "toJSON", length = 0, callback = body_to_json)]
+    to_json: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::PermissionsPolicyViolationReportBody, enumerable)]
+struct PermissionsPolicyViolationReportBodyPrototypeDeclaration {
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "featureId"))]
+    feature_id: (),
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "sourceFile"))]
+    source_file: (),
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "lineNumber"))]
+    line_number: (),
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "columnNumber"))]
+    column_number: (),
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "disposition"))]
+    disposition: (),
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "allowAttribute"))]
+    allow_attribute: (),
+    #[webapi(accessor_property, getter = body_attribute, data = crate::util::v8str(scope, "srcAttribute"))]
+    src_attribute: (),
     #[webapi(method = "toJSON", length = 0, callback = body_to_json)]
     to_json: (),
 }
@@ -110,6 +140,11 @@ pub(in crate::context_bootstrap) fn install_body_template<'s>(
         "ReportBody" => ReportBodyPrototypeDeclaration::initialize_prototype_template(scope, proto),
         "CSPViolationReportBody" => {
             CspViolationReportBodyPrototypeDeclaration::initialize_prototype_template(scope, proto);
+        }
+        "PermissionsPolicyViolationReportBody" => {
+            PermissionsPolicyViolationReportBodyPrototypeDeclaration::initialize_prototype_template(
+                scope, proto,
+            );
         }
         _ => unreachable!("unknown report body interface"),
     }
@@ -175,6 +210,14 @@ pub(super) fn expose<'s>(
                 .expect("native CSPViolationReportBody should bind")
                 .into()
         }
+        "permissions-policy-violation" => {
+            let fields = v8::Local::<v8::Object>::try_from(snapshot(scope, record, BODY_JSON))
+                .expect("permissions policy violation fields are a dictionary");
+            PermissionsPolicyViolationReportBodyDeclaration::new(body_json, fields)
+                .bind(scope)
+                .expect("native PermissionsPolicyViolationReportBody should bind")
+                .into()
+        }
         "coep" | "dip" => ReportBodyDeclaration::new(body_json)
             .bind(scope)
             .expect("native ReportBody should bind")
@@ -231,13 +274,14 @@ fn body_to_json<'s>(
     rv.set(snapshot(scope, receiver, BODY_JSON));
 }
 
-fn csp_body_attribute<'s>(
+fn body_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = web_api_object_target(scope, args.this()).expect("branded CSP report receiver");
-    let fields = slot_object(scope, receiver, CSP_BODY_FIELDS);
+    let receiver =
+        web_api_object_target(scope, args.this()).expect("branded violation report receiver");
+    let fields = slot_object(scope, receiver, BODY_FIELDS);
     let key = v8::Local::<v8::Name>::try_from(args.data()).expect("CSP report field name");
     if let Some(value) = fields.get_real_named_property(scope, key) {
         rv.set(value);

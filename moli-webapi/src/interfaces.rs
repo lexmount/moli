@@ -108,6 +108,7 @@ interfaces! {
     Report;
     ReportBody;
     CSPViolationReportBody: ReportBody;
+    PermissionsPolicyViolationReportBody: ReportBody;
     ReportingObserver;
     SpeechSynthesisErrorEvent: SpeechSynthesisEvent;
     SpeechSynthesisEvent: Event;

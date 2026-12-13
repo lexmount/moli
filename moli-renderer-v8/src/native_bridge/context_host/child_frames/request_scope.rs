@@ -770,6 +770,11 @@ impl PageScriptHost {
                 &child_origin,
                 &source_origin,
                 allow.as_deref(),
+                is_iframe
+                    && self
+                        .dom_host()
+                        .get_attribute(handle, "allowfullscreen")
+                        .is_some(),
             )
             .intersect(&response_policy.for_document_origin(&child_origin))
     }

@@ -7,6 +7,8 @@ use url::Url;
 /// container delegation respects the parent response policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DocumentPermissionsPolicy {
+    fullscreen: bool,
+    fullscreen_allowlist: Option<OriginAllowlist>,
     gamepad: bool,
     payment: bool,
     payment_allowlist: Option<OriginAllowlist>,
@@ -17,6 +19,8 @@ pub(crate) struct DocumentPermissionsPolicy {
 impl Default for DocumentPermissionsPolicy {
     fn default() -> Self {
         Self {
+            fullscreen: true,
+            fullscreen_allowlist: None,
             gamepad: true,
             payment: true,
             payment_allowlist: None,
@@ -27,6 +31,10 @@ impl Default for DocumentPermissionsPolicy {
 }
 
 impl DocumentPermissionsPolicy {
+    pub(crate) const fn fullscreen_enabled(&self) -> bool {
+        self.fullscreen
+    }
+
     pub(crate) const fn gamepad_enabled(&self) -> bool {
         self.gamepad
     }
@@ -41,6 +49,8 @@ impl DocumentPermissionsPolicy {
 
     pub(crate) fn intersect(&self, other: &Self) -> Self {
         Self {
+            fullscreen: self.fullscreen && other.fullscreen,
+            fullscreen_allowlist: other.fullscreen_allowlist.clone(),
             gamepad: self.gamepad && other.gamepad,
             payment: self.payment && other.payment,
             payment_allowlist: other.payment_allowlist.clone(),
@@ -62,6 +72,12 @@ impl DocumentPermissionsPolicy {
                 let Some((feature, allowlist)) = directive.split_once('=') else {
                     continue;
                 };
+                if feature.trim().eq_ignore_ascii_case("fullscreen") {
+                    policy.fullscreen_allowlist = response_origin_allowlist(allowlist);
+                    let origin = document_url.origin();
+                    policy.fullscreen =
+                        origin_allowed(&policy.fullscreen_allowlist, &origin, &origin);
+                }
                 if feature.trim().eq_ignore_ascii_case("gamepad") {
                     policy.gamepad = response_allowlist_allows_document(allowlist, document_url);
                 }
@@ -86,8 +102,17 @@ impl DocumentPermissionsPolicy {
         child_origin: &url::Origin,
         source_origin: &url::Origin,
         allow_attribute: Option<&str>,
+        allow_fullscreen: bool,
     ) -> Self {
         let same_origin = parent_origin == child_origin;
+        let fullscreen = iframe_allow_feature(
+            allow_attribute,
+            "fullscreen",
+            parent_origin,
+            child_origin,
+            source_origin,
+        )
+        .unwrap_or(allow_fullscreen || same_origin);
         let gamepad = iframe_allow_feature(
             allow_attribute,
             "gamepad",
@@ -113,6 +138,11 @@ impl DocumentPermissionsPolicy {
         )
         .unwrap_or(same_origin);
         Self {
+            fullscreen: self.fullscreen
+                && origin_allowed(&self.fullscreen_allowlist, parent_origin, parent_origin)
+                && origin_allowed(&self.fullscreen_allowlist, child_origin, parent_origin)
+                && fullscreen,
+            fullscreen_allowlist: None,
             gamepad: self.gamepad && gamepad,
             payment: self.payment
                 && origin_allowed(&self.payment_allowlist, parent_origin, parent_origin)
@@ -129,6 +159,8 @@ impl DocumentPermissionsPolicy {
 
     pub(crate) fn for_document_origin(&self, origin: &url::Origin) -> Self {
         Self {
+            fullscreen: self.fullscreen
+                && origin_allowed(&self.fullscreen_allowlist, origin, origin),
             payment: self.payment && origin_allowed(&self.payment_allowlist, origin, origin),
             tools: self.tools && origin_allowed(&self.tools_allowlist, origin, origin),
             ..self.clone()
@@ -275,12 +307,35 @@ mod tests {
             } else {
                 child.origin()
             };
-            self.delegated_to_child(&parent_origin, &child_origin, &child_origin, allow)
+            self.delegated_to_child(&parent_origin, &child_origin, &child_origin, allow, false)
         }
     }
 
     fn url(value: &str) -> Url {
         Url::parse(value).unwrap()
+    }
+
+    #[test]
+    fn fullscreen_delegation_respects_the_parent_and_explicit_allow_directives() {
+        let parent = url("https://parent.test");
+        let origin = parent.origin();
+        let child = url("https://child.test").origin();
+        let policy = DocumentPermissionsPolicy::default();
+        let delegates = |policy: &DocumentPermissionsPolicy, allow, legacy| {
+            policy
+                .delegated_to_child(&origin, &child, &child, allow, legacy)
+                .fullscreen_enabled()
+        };
+        assert!(!delegates(&policy, None, false));
+        assert!(delegates(&policy, None, true));
+        assert!(delegates(&policy, Some("fullscreen"), false));
+        assert!(!delegates(&policy, Some("fullscreen 'none'"), true));
+        let restricted = DocumentPermissionsPolicy::from_navigation_response_headers(
+            &[("permissions-policy".into(), b"fullscreen=(self)".to_vec())],
+            &parent,
+        );
+        assert!(restricted.fullscreen_enabled());
+        assert!(!delegates(&restricted, Some("fullscreen *"), true));
     }
 
     #[test]
