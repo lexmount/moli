@@ -1973,6 +1973,59 @@ async fn available_image_in_another_document_still_starts_its_own_fetch() {
 }
 
 #[tokio::test]
+async fn implicit_image_adoption_restarts_a_pending_load_in_the_new_document() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://image-adoption.test/parent/page.html",
+        &loader,
+    );
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Image,
+        ),
+    );
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<iframe></iframe>';
+        const child = document.querySelector('iframe').contentDocument;
+        const base = child.createElement('base');
+        base.href = 'https://image-adoption.test/child/';
+        child.head.appendChild(base);
+        const target = child.createElement('body');
+        const image = new Image();
+        globalThis.loads = [];
+        image.onload = () => loads.push(image.currentSrc);
+        image.onerror = () => loads.push('error');
+        image.src = 'moved.gif';
+        document.body.appendChild(image);
+        image.remove();
+        "#,
+    )
+    .unwrap();
+    let original = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].url.path(), "/parent/moved.gif");
+
+    vm.eval("target.appendChild(image)").unwrap();
+    let restarted = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(restarted.len(), 1);
+    assert_eq!(restarted[0].url.path(), "/child/moved.gif");
+    vm.fulfill_pending_subresource_fetch(
+        restarted[0].internal_id,
+        200,
+        vec![("Content-Type".into(), b"image/gif".to_vec())],
+        one_by_one_gif_response_body(),
+    )
+    .unwrap();
+    run_next_image_event_task(&mut vm, &loader, "adopted image load").await;
+    assert_eq!(
+        vm.eval("loads.join('|')").unwrap(),
+        "https://image-adoption.test/child/moved.gif"
+    );
+}
+
+#[tokio::test]
 async fn decoded_scanned_image_publishes_its_original_resource_timing_before_load() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
