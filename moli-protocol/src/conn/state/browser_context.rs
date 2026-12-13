@@ -1391,7 +1391,14 @@ impl BrowserContext {
         Ok(())
     }
 
-    pub(crate) fn clear_http_cache(&self) -> Result<(), String> {
+    pub(crate) fn clear_browser_cache(&mut self) -> Result<(), String> {
+        self.clear_network_body_artifacts();
+        for target in self.page_targets.iter_mut() {
+            target.fetch_owner.drop_active_fetch_response_body_streams();
+        }
+        if let Some(owner) = &self.renderer_runtime_owner {
+            owner.clear_script_code_caches();
+        }
         let Some(cache) = &self.http_cache else {
             return Ok(());
         };

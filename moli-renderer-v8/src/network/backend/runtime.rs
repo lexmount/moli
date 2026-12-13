@@ -149,7 +149,7 @@ struct BrowserResourceRuntimeInner {
     client: FetchClientHandle,
     task_runner: crate::network::RendererResourceTaskRunner,
     memory_cache: Mutex<SharedMemoryResourceCache>,
-    classic_script_cache: std::sync::OnceLock<Arc<crate::classic_script_cache::ClassicScriptCache>>,
+    classic_script_cache: Mutex<Option<Arc<crate::classic_script_cache::ClassicScriptCache>>>,
     disk_pool: Option<DiskPool>,
     parkable_images: ParkableImageManager,
     parkable_image_schedule_notify: Arc<tokio::sync::Notify>,
@@ -307,6 +307,12 @@ impl BrowserResourceRuntime {
         BrowserResourceRuntimeDiagnostics {
             runtime_id: self.runtime_id_for_diagnostics(),
             memory_cache: self.memory_cache_diagnostics(),
+            classic_script_cache_bytes: self
+                .inner
+                .classic_script_cache
+                .lock()
+                .as_ref()
+                .map_or(0, |cache| cache.retained_bytes()),
             disk_pool: self.disk_pool_diagnostics(),
             parkable_images: self.parkable_image_diagnostics(),
             detached_keepalive_loads: self.detached_keepalive_diagnostics(),
@@ -352,7 +358,8 @@ impl BrowserResourceRuntime {
     ) -> Arc<crate::classic_script_cache::ClassicScriptCache> {
         self.inner
             .classic_script_cache
-            .get_or_init(Default::default)
+            .lock()
+            .get_or_insert_with(Default::default)
             .clone()
     }
 
@@ -605,6 +612,16 @@ impl BrowserResourceRuntimeOwnerRoot {
         )
     }
 
+    pub(crate) fn clear_script_code_caches(&self) {
+        // Pages can still hold a replaced runtime. Detach each generation so
+        // outstanding compilations cannot populate a cache after the clear.
+        for owner in &self.inner.borrow().owners {
+            if let Some(runtime) = owner.runtime.upgrade() {
+                runtime.classic_script_cache.lock().take();
+            }
+        }
+    }
+
     pub(crate) fn registrar(&self) -> BrowserResourceRuntimeOwnerRegistrar {
         let root_id = self.inner.borrow().root_id;
         BrowserResourceRuntimeOwnerRegistrar {
@@ -801,6 +818,23 @@ mod tests {
         drop((image, manager, runtime, binding));
         root.shutdown_and_join();
         Ok(())
+    }
+
+    #[test]
+    fn clear_script_code_caches_includes_retired_runtimes_only_in_this_context() {
+        let (root, binding) = BrowserResourceRuntimeOwnerRoot::new(registration());
+        let (other_root, other_binding) = BrowserResourceRuntimeOwnerRoot::new(registration());
+        let old = binding.current();
+        let current = root.registrar().replace_owned(registration()).unwrap();
+        let other = other_binding.current();
+        let generations =
+            [&old, &current, &other].map(|runtime| Arc::downgrade(&runtime.classic_script_cache()));
+        root.clear_script_code_caches();
+        assert!(generations[0].upgrade().is_none());
+        assert!(generations[1].upgrade().is_none());
+        assert!(generations[2].ptr_eq(&Arc::downgrade(&other.classic_script_cache())));
+        root.shutdown_and_join();
+        other_root.shutdown_and_join();
     }
 
     #[test]

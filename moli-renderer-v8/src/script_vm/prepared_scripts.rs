@@ -572,7 +572,6 @@ impl ScriptVm {
     fn classic_cache_request(
         &mut self,
         provenance: &CompiledStringProvenance,
-        nonce: Option<&str>,
         line_offset: i32,
     ) -> Option<crate::classic_script_cache::CacheRequest> {
         let loader = self.current_main_document_resource_loader()?;
@@ -588,11 +587,10 @@ impl ScriptVm {
         let context = self._context_host.borrow().browser_context_runtime().id();
         let storage = self.top_document_storage_key_snapshot();
         Some(crate::classic_script_cache::CacheRequest::new(
-            client.browser_resource_runtime().classic_script_cache(),
+            &client.browser_resource_runtime().classic_script_cache(),
             context,
             &storage,
             provenance,
-            nonce,
             line_offset,
         ))
     }
@@ -625,7 +623,7 @@ impl ScriptVm {
                 let nonce = script.fetch_metadata.nonce.as_deref();
                 let cache = if cacheable_classic && script.source_kind == ScriptSourceKind::External
                 {
-                    self.classic_cache_request(&provenance, nonce, line_offset)
+                    self.classic_cache_request(&provenance, line_offset)
                 } else {
                     None
                 };

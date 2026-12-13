@@ -1,7 +1,10 @@
 //! Process-local compilation metadata for external classic scripts. Fetch,
 //! decoding and request policy checks have already completed at this point.
 //! V8 handles and execution state always belong to the current isolate.
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Weak},
+};
 
 use hashlink::LinkedHashMap;
 use moli_crypto::sha256_digest;
@@ -22,16 +25,14 @@ pub(crate) fn eligible_size(bytes: usize) -> bool {
     (64 * 1024..=1024 * 1024).contains(&bytes)
 }
 
-// Hash variable-length fields separately. No source text, nonce or unbounded
-// URL is retained. The API only accepts the classic, zero-column-offset
-// ScriptOrigin constructed by the main document script runner.
+// The storage partition includes its nonce. The script's CSP nonce belongs
+// to this execution's ScriptOrigin host options, which V8 rebinds on load.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct OriginKey {
     context: RendererBrowserContextRuntimeId,
     storage: [u8; 32],
     url: [u8; 32],
     base: [u8; 32],
-    nonce: Option<[u8; 32]>,
     line_offset: i32,
     version: u32,
 }
@@ -43,25 +44,38 @@ struct Key {
     source: [u8; 32],
 }
 
-/// Each URL can participate in host caching at most once per isolate.
+/// Each URL can participate once per isolate and cache generation.
 /// V8 already caches repeated loads locally. A repeat or a full set only
 /// skips an optimization, so this decision needs no source fingerprint.
 /// All actual bytecode lookups still require a matching full Key.
 #[derive(Default)]
-struct ObservedUrls(HashSet<[u8; 32]>);
+struct ObservedUrls {
+    generation: Weak<ClassicScriptCache>,
+    urls: HashSet<[u8; 32]>,
+}
 
 impl ObservedUrls {
-    fn first_load(scope: &mut v8::PinScope<'_, '_>, url: [u8; 32]) -> bool {
+    fn first_load(
+        scope: &mut v8::PinScope<'_, '_>,
+        cache: &Weak<ClassicScriptCache>,
+        url: [u8; 32],
+    ) -> bool {
         if scope.get_slot::<Self>().is_none() {
             scope.set_slot(Self::default());
         }
-        let urls = &mut scope.get_slot_mut::<Self>().expect("initialized above").0;
-        urls.len() < MAX_ENTRIES && urls.insert(url)
+        let seen = scope.get_slot_mut::<Self>().expect("initialized above");
+        if !seen.generation.ptr_eq(cache) {
+            seen.generation = cache.clone();
+            seen.urls.clear();
+        }
+        seen.urls.len() < MAX_ENTRIES && seen.urls.insert(url)
     }
 }
 
 enum Entry {
-    Seen,
+    // The executing Page owns the reservation. Failed compilation, exceptions
+    // and abandoned turns all release it without a separate cancellation path.
+    Seen(Weak<CacheCandidate>),
     Ready(Arc<[u8]>),
     Oversized,
 }
@@ -74,21 +88,26 @@ struct Entries {
 
 enum Lookup {
     Cold,
-    Produce,
+    Produce(Arc<CacheCandidate>),
     Consume(Arc<[u8]>),
 }
 
 impl Entries {
-    fn lookup(&mut self, key: Key) -> Lookup {
+    fn lookup(&mut self, candidate: &CacheCandidate) -> Lookup {
+        let key = candidate.key;
         match self.lru.to_back(&key) {
             Some(Entry::Ready(data)) => Lookup::Consume(data.clone()),
-            Some(Entry::Seen) => Lookup::Produce,
-            Some(Entry::Oversized) => Lookup::Cold,
+            Some(Entry::Seen(producer)) if producer.strong_count() == 0 => {
+                let ticket = Arc::new(candidate.clone());
+                *producer = Arc::downgrade(&ticket);
+                Lookup::Produce(ticket)
+            }
+            Some(Entry::Seen(_) | Entry::Oversized) => Lookup::Cold,
             None => {
                 if self.lru.len() == MAX_ENTRIES {
                     self.evict();
                 }
-                self.lru.insert(key, Entry::Seen);
+                self.lru.insert(key, Entry::Seen(Weak::new()));
                 Lookup::Cold
             }
         }
@@ -100,16 +119,18 @@ impl Entries {
         }
     }
 
-    fn publish(&mut self, key: Key, bytes: &[u8]) {
-        // Compilation runs without the lock. Other Pages may have populated
-        // or evicted this entry while the script was executing.
-        if !matches!(self.lru.to_back(&key), Some(Entry::Seen)) {
+    fn publish(&mut self, ticket: &Arc<CacheCandidate>, bytes: &[u8]) {
+        let key = ticket.key;
+        // A new observation after eviction may have the same key.
+        if !matches!(self.lru.get(&key), Some(Entry::Seen(owner)) if owner.ptr_eq(&Arc::downgrade(ticket)))
+        {
             return;
         }
         if bytes.len() > MAX_ENTRY_BYTES {
             self.lru.insert(key, Entry::Oversized);
             return;
         }
+        self.lru.to_back(&key);
         while self.bytes + bytes.len() > MAX_BYTES {
             self.evict();
         }
@@ -131,32 +152,31 @@ impl Entries {
 pub(crate) struct ClassicScriptCache(Mutex<Entries>);
 
 pub(crate) struct CacheRequest {
-    cache: Arc<ClassicScriptCache>,
+    cache: Weak<ClassicScriptCache>,
     origin: OriginKey,
 }
 
+#[derive(Clone)]
 pub(crate) struct CacheCandidate {
-    cache: Arc<ClassicScriptCache>,
+    cache: Weak<ClassicScriptCache>,
     key: Key,
 }
 
 impl CacheRequest {
     pub(crate) fn new(
-        cache: Arc<ClassicScriptCache>,
+        cache: &Arc<ClassicScriptCache>,
         context: RendererBrowserContextRuntimeId,
         storage: &str,
         provenance: &CompiledStringProvenance,
-        nonce: Option<&str>,
         line_offset: i32,
     ) -> Self {
         Self {
-            cache,
+            cache: Arc::downgrade(cache),
             origin: OriginKey {
                 context,
                 storage: sha256_digest(storage),
                 url: sha256_digest(provenance.source_url().as_str()),
                 base: sha256_digest(provenance.module_base_url().as_str()),
-                nonce: nonce.map(sha256_digest),
                 line_offset,
                 version: compiler::cached_data_version_tag(),
             },
@@ -176,7 +196,7 @@ impl CacheRequest {
         scope: &mut v8::PinScope<'_, '_>,
         source: &str,
     ) -> Option<CacheCandidate> {
-        ObservedUrls::first_load(scope, self.origin.url).then(|| CacheCandidate {
+        ObservedUrls::first_load(scope, &self.cache, self.origin.url).then(|| CacheCandidate {
             key: self.key(source),
             cache: self.cache,
         })
@@ -184,9 +204,15 @@ impl CacheRequest {
 }
 
 impl CacheCandidate {
-    pub(crate) fn produce(self, scope: &v8::PinScope<'_, '_>, script: v8::Local<v8::Script>) {
-        if let Some(data) = script.get_unbound_script(scope).create_code_cache() {
-            self.cache.0.lock().publish(self.key, &data);
+    pub(crate) fn produce(
+        self: Arc<Self>,
+        scope: &v8::PinScope<'_, '_>,
+        script: v8::Local<v8::Script>,
+    ) {
+        if let Some(cache) = self.cache.upgrade()
+            && let Some(data) = script.get_unbound_script(scope).create_code_cache()
+        {
+            cache.0.lock().publish(&self, &data);
         }
     }
 }
@@ -198,14 +224,17 @@ pub(crate) fn compile<'s>(
     text: v8::Local<'s, v8::String>,
     origin: Option<&v8::ScriptOrigin>,
     request: Option<CacheCandidate>,
-) -> Option<(v8::Local<'s, v8::Script>, Option<CacheCandidate>)> {
+) -> Option<(v8::Local<'s, v8::Script>, Option<Arc<CacheCandidate>>)> {
     let Some(request) = request else {
         return v8::Script::compile(scope, text, origin).map(|script| (script, None));
     };
-    let lookup = request.cache.0.lock().lookup(request.key);
+    let lookup = request
+        .cache
+        .upgrade()
+        .map_or(Lookup::Cold, |cache| cache.0.lock().lookup(&request));
     match lookup {
         Lookup::Cold => Some((v8::Script::compile(scope, text, origin)?, None)),
-        Lookup::Produce => Some((v8::Script::compile(scope, text, origin)?, Some(request))),
+        Lookup::Produce(ticket) => Some((v8::Script::compile(scope, text, origin)?, Some(ticket))),
         Lookup::Consume(bytes) => {
             // The Arc outlives Source, which borrows its buffer. V8 compiles
             // the provided text on rejection in the very same call.
@@ -217,15 +246,16 @@ pub(crate) fn compile<'s>(
                 CompileOptions::ConsumeCodeCache,
                 NoCacheReason::NoReason,
             );
-            if source.get_cached_data().is_some_and(|data| data.rejected()) {
-                request.cache.0.lock().reject(request.key, &bytes);
+            if source.get_cached_data().is_some_and(|data| data.rejected())
+                && let Some(cache) = request.cache.upgrade()
+            {
+                cache.0.lock().reject(request.key, &bytes);
             }
             script.map(|script| (script, None))
         }
     }
 }
 
-#[cfg(test)]
 impl ClassicScriptCache {
     pub(crate) fn retained_bytes(&self) -> usize {
         self.0.lock().bytes
@@ -239,11 +269,10 @@ mod tests {
 
     fn request(cache: &Arc<ClassicScriptCache>) -> CacheRequest {
         CacheRequest::new(
-            cache.clone(),
+            cache,
             RendererBrowserContextRuntimeId::new_for_testing(1),
             "https://example.test",
             &CompiledStringProvenance::at_url(Url::parse("https://example.test/app.js").unwrap()),
-            None,
             0,
         )
     }
@@ -255,42 +284,93 @@ mod tests {
         let url = Url::parse("https://example.test/app.js").unwrap();
         let provenance = CompiledStringProvenance::at_url(url.clone());
         let key = request(&cache).key("one");
-        let change = |id, storage, origin: &CompiledStringProvenance, nonce, offset| {
+        let change = |id, storage, origin: &CompiledStringProvenance, offset| {
             CacheRequest::new(
-                cache.clone(),
+                &cache,
                 RendererBrowserContextRuntimeId::new_for_testing(id),
                 storage,
                 origin,
-                nonce,
                 offset,
             )
             .key("one")
         };
         let storage = "https://example.test";
         assert!(key != request(&cache).key("two"));
-        assert!(key != change(2, storage, &provenance, None, 0));
-        assert!(key != change(1, "other", &provenance, None, 0));
-        assert!(key != change(1, storage, &provenance, Some("nonce"), 0));
-        assert!(key != change(1, storage, &provenance, None, 1));
+        assert!(key != change(2, storage, &provenance, 0));
+        assert!(key != change(1, "other", &provenance, 0));
+        assert!(key != change(1, "https://example.test^partition-nonce", &provenance, 0));
+        assert!(key != change(1, storage, &provenance, 1));
         let other = url.join("other.js").unwrap();
         assert!(
             key != change(
                 1,
                 storage,
                 &CompiledStringProvenance::new(url.clone(), other.clone()),
-                None,
                 0
             )
         );
-        assert!(
-            key != change(
-                1,
-                storage,
-                &CompiledStringProvenance::new(other, url),
-                None,
-                0
-            )
-        );
+        assert!(key != change(1, storage, &CompiledStringProvenance::new(other, url), 0));
+    }
+
+    fn candidate(cache: &Arc<ClassicScriptCache>, source: &str) -> CacheCandidate {
+        CacheCandidate {
+            cache: Arc::downgrade(cache),
+            key: request(cache).key(source),
+        }
+    }
+
+    fn reserve(entries: &mut Entries, request: &CacheCandidate) -> Arc<CacheCandidate> {
+        let Lookup::Produce(ticket) = entries.lookup(request) else {
+            panic!("expected producer");
+        };
+        ticket
+    }
+
+    #[test]
+    fn concurrent_pages_skip_production_and_abandoned_or_evicted_tickets_are_safe() {
+        crate::ensure_v8_for_test();
+        let cache = Arc::default();
+        let script = candidate(&cache, "bundle");
+        let mut entries = Entries::default();
+        assert!(matches!(entries.lookup(&script), Lookup::Cold));
+        let producer = reserve(&mut entries, &script);
+        assert!(matches!(entries.lookup(&script), Lookup::Cold));
+        drop(producer); // e.g. the producing script threw
+        let retry = reserve(&mut entries, &script);
+        entries.evict();
+        assert!(matches!(entries.lookup(&script), Lookup::Cold));
+        let replacement = reserve(&mut entries, &script);
+        entries.publish(&retry, &[1, 2]);
+        assert_eq!(entries.bytes, 0);
+        entries.publish(&replacement, &[3]);
+        assert!(matches!(entries.lookup(&script), Lookup::Consume(bytes) if *bytes == [3]));
+    }
+
+    #[test]
+    fn clearing_during_execution_cannot_publish_into_a_new_observation_of_the_same_script() {
+        crate::ensure_v8_for_test();
+        let owner = crate::runtime::RendererBrowserContextRuntime::new();
+        let runtime = owner.handle().browser_resource_runtime();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let code = "42";
+        let text = v8::String::new(scope, code).unwrap();
+        let old = runtime.classic_script_cache();
+        let pending = request(&old).admit(scope, code).unwrap();
+        assert!(matches!(old.0.lock().lookup(&pending), Lookup::Cold));
+        let (script, producer) = compile(scope, text, None, Some(pending)).unwrap();
+        drop(old);
+        owner.clear_script_code_caches();
+        let fresh = runtime.classic_script_cache();
+        let new = request(&fresh).admit(scope, code).unwrap();
+        assert!(matches!(fresh.0.lock().lookup(&new), Lookup::Cold));
+        script.run(scope).unwrap();
+        producer.unwrap().produce(scope, script);
+        assert_eq!(fresh.retained_bytes(), 0);
+        assert!(matches!(fresh.0.lock().lookup(&new), Lookup::Produce(_)));
     }
 
     #[test]
@@ -298,38 +378,42 @@ mod tests {
         crate::ensure_v8_for_test();
         let cache = Arc::default();
         let mut entries = Entries::default();
-        let keys: Vec<_> = (0..=MAX_ENTRIES)
-            .map(|i| request(&cache).key(&i.to_string()))
+        let scripts: Vec<_> = (0..=MAX_ENTRIES)
+            .map(|i| candidate(&cache, &i.to_string()))
             .collect();
-        for key in &keys {
-            assert!(matches!(entries.lookup(*key), Lookup::Cold));
+        for script in &scripts {
+            assert!(matches!(entries.lookup(script), Lookup::Cold));
         }
         assert_eq!(entries.lru.len(), MAX_ENTRIES);
-        assert!(!entries.lru.contains_key(&keys[0]));
+        assert!(!entries.lru.contains_key(&scripts[0].key));
         let data = vec![0; MAX_ENTRY_BYTES + 1];
-        entries.publish(keys[1], &data);
-        assert!(matches!(entries.lookup(keys[1]), Lookup::Cold));
+        let oversized = reserve(&mut entries, &scripts[1]);
+        entries.publish(&oversized, &data);
+        assert!(matches!(entries.lookup(&scripts[1]), Lookup::Cold));
         assert_eq!(entries.bytes, 0);
         let n = MAX_BYTES / MAX_ENTRY_BYTES;
-        for key in &keys[2..2 + n] {
-            entries.publish(*key, &data[1..]);
+        for script in &scripts[2..2 + n] {
+            let producer = reserve(&mut entries, script);
+            entries.publish(&producer, &data[1..]);
         }
         assert_eq!(entries.bytes, MAX_BYTES);
-        let Lookup::Consume(old) = entries.lookup(keys[2]) else {
+        let Lookup::Consume(old) = entries.lookup(&scripts[2]) else {
             panic!("expected bytes")
         };
         // Add a new key after the cold records so it survives eviction.
-        let new = request(&cache).key("new");
-        entries.lookup(new);
-        entries.publish(new, &data[1..]);
+        let new = candidate(&cache, "new");
+        entries.lookup(&new);
+        let producer = reserve(&mut entries, &new);
+        entries.publish(&producer, &data[1..]);
         assert_eq!(entries.bytes, MAX_BYTES);
-        assert!(entries.lru.contains_key(&keys[2]));
-        assert!(!entries.lru.contains_key(&keys[3]));
-        entries.reject(keys[2], &old);
+        assert!(entries.lru.contains_key(&scripts[2].key));
+        assert!(!entries.lru.contains_key(&scripts[3].key));
+        entries.reject(scripts[2].key, &old);
         assert_eq!(entries.bytes, MAX_BYTES - MAX_ENTRY_BYTES);
-        entries.lookup(keys[2]);
-        entries.publish(keys[2], &[1, 2, 3]);
-        entries.reject(keys[2], &old);
+        entries.lookup(&scripts[2]);
+        let producer = reserve(&mut entries, &scripts[2]);
+        entries.publish(&producer, &[1, 2, 3]);
+        entries.reject(scripts[2].key, &old);
         assert_eq!(entries.bytes, MAX_BYTES - MAX_ENTRY_BYTES + 3);
     }
 
@@ -348,14 +432,22 @@ mod tests {
         for i in 1..MAX_ENTRIES {
             assert!(ObservedUrls::first_load(
                 scope,
+                &Arc::downgrade(&cache),
                 sha256_digest(i.to_le_bytes())
             ));
         }
-        assert!(!ObservedUrls::first_load(scope, sha256_digest("one more")));
+        assert!(!ObservedUrls::first_load(
+            scope,
+            &Arc::downgrade(&cache),
+            sha256_digest("one more")
+        ));
         assert_eq!(
-            scope.get_slot::<ObservedUrls>().unwrap().0.len(),
+            scope.get_slot::<ObservedUrls>().unwrap().urls.len(),
             MAX_ENTRIES
         );
+        let fresh = Arc::default();
+        assert!(request(&fresh).admit(scope, "one").is_some());
+        assert!(request(&fresh).admit(scope, "two").is_none());
     }
 
     #[test]

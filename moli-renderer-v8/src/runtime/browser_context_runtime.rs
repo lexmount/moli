@@ -804,6 +804,12 @@ impl RendererBrowserContextRuntime {
 }
 
 impl RendererBrowserContextRuntimeOwner {
+    pub fn clear_script_code_caches(&self) {
+        if let Some(root) = &self.resource_runtime_owner_root {
+            root.clear_script_code_caches();
+        }
+    }
+
     pub fn handle(&self) -> RendererBrowserContextRuntime {
         self.runtime
             .as_ref()
