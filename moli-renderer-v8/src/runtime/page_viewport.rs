@@ -65,6 +65,9 @@ pub enum RendererViewportEditAction {
         range: Option<std::ops::Range<usize>>,
         text: String,
     },
+    Cut {
+        reply: tokio::sync::oneshot::Sender<Option<String>>,
+    },
     Paste {
         text: String,
     },

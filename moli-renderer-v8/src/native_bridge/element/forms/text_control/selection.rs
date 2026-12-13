@@ -326,6 +326,22 @@ fn replace_text_control_selection_with_events(
     };
     let caret =
         u32::try_from(caret_start.saturating_add(replacement_units.len())).unwrap_or(u32::MAX);
+    #[cfg(feature = "molio")]
+    if changed
+        && !matches!(
+            input_type,
+            TextEditInputType::HistoryUndo | TextEditInputType::HistoryRedo
+        )
+    {
+        crate::context_bootstrap::viewport_edit::ControlHistory::record(
+            runtime,
+            handle,
+            value,
+            start..end,
+            next_value,
+            caret as usize,
+        );
+    }
     let selection_changed =
         text_control_set_selection_range_internal(scope, runtime_ptr, handle, caret, caret);
     if changed
