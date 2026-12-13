@@ -306,6 +306,43 @@ mod tests {
     }
 
     #[test]
+    fn css_text_compacts_redundant_longhands_without_reordering_unaffected_properties() {
+        with_detached_style_context(|context| {
+            let block = CssDeclarationBlock::parse_css_text(
+                "width: 100px; --a: a; all: inherit; --b: b; height: inherit; direction: rtl; unicode-bidi: plaintext;",
+                context,
+            );
+            assert_eq!(
+                block.css_text(),
+                "--a: a; all: inherit; --b: b; direction: rtl; unicode-bidi: plaintext;"
+            );
+            assert_eq!(block.property_value("height").as_deref(), Some("inherit"));
+            let pending = CssDeclarationBlock::parse_css_text(
+                "all: var(--value); height: var(--value);",
+                context,
+            );
+            assert_eq!(
+                pending.css_text(),
+                "all: var(--value); height: var(--value);"
+            );
+        });
+    }
+
+    #[test]
+    fn font_family_round_trip_preserves_literal_generic_names() {
+        with_detached_style_context(|context| {
+            let families = r#""math", "ui-serif", "ui-rounded", serif"#;
+            let mut block = CssDeclarationBlock::default();
+            block.set_property("font-family", families, false);
+            let parsed = CssDeclarationBlock::parse(&block.css_text(), context);
+            assert_eq!(
+                parsed.property_value("font-family").as_deref(),
+                Some(families)
+            );
+        });
+    }
+
+    #[test]
     fn all_is_enumerated_in_author_order_and_excludes_unaffected_properties() {
         with_detached_style_context(|context| {
             let text = "color: red; all: initial; --Token: mask-position-x; direction: rtl;";
