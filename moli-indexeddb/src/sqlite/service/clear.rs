@@ -274,8 +274,7 @@ impl OwnerClear {
         let mut registry = self.service.registry.lock();
         if first_error.is_none() {
             registry
-                .entries
-                .retain(|(owner, _), _| !self.targets.scope.matches(owner));
+                .retain_clients(|client| !self.targets.scope.matches(&client.identity.owner_key));
             registry.clearing.remove(&self.targets.scope);
         } else {
             registry

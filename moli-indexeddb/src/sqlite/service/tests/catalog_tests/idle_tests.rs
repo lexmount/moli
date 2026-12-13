@@ -177,6 +177,7 @@ fn catalog_recovers_eighty_databases_without_retaining_physical_connections() {
     service.shutdown().unwrap();
     let recovered = Service::on_disk(root, config).unwrap();
     assert_eq!(recovered.databases(OWNER).unwrap().len(), 80);
+    assert_eq!(recovered.registry.lock().paths.len(), 80);
     assert_eq!(recovered.owner_usage_bytes(OWNER).unwrap(), usage);
     assert_eq!(physical_connections(&recovered), 0);
     #[cfg(target_os = "linux")]
