@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, anyhow, ensure};
 
-use moli_sqlite::{ConnectionOptions, Database, DatabaseLifetime, RuntimeHandle};
+use moli_sqlite::{CommitSync, ConnectionOptions, Database, DatabaseLifetime, RuntimeHandle};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +76,7 @@ pub struct ServiceWorkerResourceStore {
 
 #[derive(Default)]
 struct StoreState {
+    lifetime: DatabaseLifetime,
     // Failed deletions stay invisible to reads until a later operation
     // succeeds in deleting the retired rows.
     pending_retirements: parking_lot::Mutex<BTreeSet<i64>>,
@@ -89,6 +90,21 @@ impl StoreState {
     fn reap_retired_versions(&self, connection: &mut Connection) -> Result<()> {
         let mut pending = self.pending_retirements.lock();
         while let Some(&version_id) = pending.first() {
+            // Detached resources are also reclaimed on startup. A failed
+            // activation can still occupy the waiting slot and must not return.
+            let waiting: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM versions WHERE version_id=?1 AND slot='waiting')",
+                [version_id],
+                |row| row.get(0),
+            )?;
+            self.lifetime.set_commit_sync(
+                connection,
+                if waiting {
+                    CommitSync::Full
+                } else {
+                    CommitSync::Normal
+                },
+            )?;
             let tx = connection.transaction()?;
             let key = tx
                 .query_row(
@@ -158,6 +174,7 @@ impl ServiceWorkerResourceStore {
     /// migrating the database fails, the next access can retry the open.
     pub fn deferred(path: PathBuf, runtime: RuntimeHandle, lifetime: DatabaseLifetime) -> Self {
         let state = Arc::new(StoreState {
+            lifetime,
             path: Some(path.clone()),
             ..Default::default()
         });
@@ -171,9 +188,6 @@ impl ServiceWorkerResourceStore {
             },
             lifetime == DatabaseLifetime::Temporary,
             move |connection| {
-                if lifetime == DatabaseLifetime::Persistent {
-                    connection.pragma_update(None, "synchronous", "FULL")?;
-                }
                 let next = initialize(connection)?;
                 allocator.next_version_id.store(next, Ordering::Release);
                 Ok(())
@@ -208,6 +222,7 @@ impl ServiceWorkerResourceStore {
             database: Database::from_connection_for_test(runtime.clone(), connection),
             runtime,
             state: Arc::new(StoreState {
+                lifetime: DatabaseLifetime::Temporary,
                 next_version_id: AtomicU64::new(1),
                 ..Default::default()
             }),
@@ -272,13 +287,14 @@ impl ServiceWorkerResourceStore {
 
     fn mutate(
         &self,
+        sync: CommitSync,
         operation: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
     ) -> Result<()> {
-        #[cfg(test)]
         let state = self.state.clone();
         self.query(move |connection| {
             #[cfg(test)]
             state.check_persist_failure()?;
+            state.lifetime.set_commit_sync(connection, sync)?;
             operation(connection)
         })
     }
@@ -304,6 +320,11 @@ impl ServiceWorkerResourceStore {
         move |connection| {
             #[cfg(test)]
             state.check_persist_failure()?;
+            // The registration, version and all script resources share a WAL.
+            // Either complete state is recoverable after a power failure.
+            state
+                .lifetime
+                .set_commit_sync(connection, CommitSync::Normal)?;
             match write {
                 LifecycleWrite::Install(registration) => {
                     let tx = connection.transaction()?;
@@ -380,7 +401,7 @@ impl ServiceWorkerResourceStore {
     ) -> Result<()> {
         let options =
             encode_registration_options(update_via_cache, preload, last_update_check_time_ms)?;
-        self.mutate(move |connection| {
+        self.mutate(CommitSync::Normal, move |connection| {
             connection.execute(
                 "UPDATE registrations SET options = ?3 WHERE storage_key = ?1 AND scope_url = ?2
                  AND unregistered = 0",
@@ -395,7 +416,7 @@ impl ServiceWorkerResourceStore {
         key: ServiceWorkerRegistrationKey,
         unregistered: bool,
     ) -> Result<()> {
-        self.mutate(move |connection| {
+        self.mutate(CommitSync::Full, move |connection| {
             connection.execute(
                 "UPDATE registrations SET unregistered = ?3
                  WHERE storage_key=?1 AND scope_url=?2",
@@ -410,7 +431,7 @@ impl ServiceWorkerResourceStore {
         key: &ServiceWorkerRegistrationKey,
     ) -> Result<()> {
         let key = key.clone();
-        self.mutate(move |connection| {
+        self.mutate(CommitSync::Full, move |connection| {
             connection.execute(
                 "DELETE FROM registrations WHERE storage_key=?1 AND scope_url=?2",
                 params![key.storage_key, key.scope_url.as_str()],
@@ -695,9 +716,9 @@ fn read_installed_source(
 
 #[test]
 fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
-    for (lifetime, journal, level) in [
-        (DatabaseLifetime::Temporary, "memory", 0),
-        (DatabaseLifetime::Persistent, "wal", 2),
+    for (lifetime, journal, normal, full) in [
+        (DatabaseLifetime::Temporary, "memory", 0, 0),
+        (DatabaseLifetime::Persistent, "wal", 1, 2),
     ] {
         let dir = tempfile::tempdir()?;
         let store = ServiceWorkerResourceStore::deferred(
@@ -705,9 +726,30 @@ fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
             super::runtime_for_test(),
             lifetime,
         );
-        let actual =
-            store.query(|connection| Ok(moli_sqlite::journal_settings_for_test(connection)?))?;
-        assert_eq!(actual, (journal.to_owned(), level));
+        let check = |level| -> Result<()> {
+            let actual = store
+                .query(|connection| Ok(moli_sqlite::journal_settings_for_test(connection)?))?;
+            assert_eq!(actual, (journal.to_owned(), level));
+            Ok(())
+        };
+        check(normal)?;
+        let mut waiting = super::tests::stored_registration();
+        waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        let key = super::tests::registration_key_for(&waiting);
+        store.store_installed_version(waiting.clone())?;
+        check(normal)?;
+        store.set_registration_unregistered(key.clone(), true)?;
+        check(full)?;
+        store.set_registration_unregistered(key.clone(), false)?;
+        store.promote_version(
+            key.clone(),
+            waiting.version_id,
+            waiting.fetch_handler_existence,
+            waiting.fetch_handler_type,
+        )?;
+        check(normal)?;
+        store.delete_registration(&key)?;
+        check(full)?;
         store.close()?;
     }
     Ok(())
@@ -771,7 +813,7 @@ fn encode_registration_options(
     })?)
 }
 
-// Slot changes are durable before the owner publishes them. A displaced
+// Slot changes commit before the owner publishes them. A displaced
 // active can still import scripts, and a displaced waiter may be activating.
 // Keep their exact-version resources until the owner retires each version.
 fn detach_previous_version(

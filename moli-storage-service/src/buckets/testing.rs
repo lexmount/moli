@@ -47,6 +47,7 @@ impl StorageBucketRegistry {
                 .append_cache_body(body, std::iter::once(&response.body))?;
             self.cache.publish_cache_entry_with_quota(
                 bucket,
+                record.durability,
                 quota,
                 non_cache_usage_bytes,
                 database::StagedCacheEntry {

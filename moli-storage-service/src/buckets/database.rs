@@ -1,6 +1,6 @@
 use super::{BucketRecord, StorageBucketDurability, StorageBucketId, StorageBucketIdentity};
 use anyhow::{Context, Result, bail};
-use moli_sqlite::{ConnectionOptions, DatabaseLifetime};
+use moli_sqlite::{CommitSync, ConnectionOptions, DatabaseLifetime};
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
 mod cache;
@@ -75,11 +75,9 @@ impl BucketDatabase {
     };
 
     pub(super) fn on_disk(connection: Connection, lifetime: DatabaseLifetime) -> Result<Self> {
-        if lifetime == DatabaseLifetime::Persistent {
-            // Other stores reference an ID or remove its files only after
-            // this commit. The ID allocation or tombstone must survive it.
-            connection.pragma_update(None, "synchronous", "FULL")?;
-        }
+        // Other stores reference an ID or remove its files only after
+        // this commit. The ID allocation or tombstone must survive it.
+        lifetime.set_commit_sync(&connection, CommitSync::Full)?;
         Self::initialize(connection, lifetime == DatabaseLifetime::Temporary)
     }
 
