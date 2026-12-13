@@ -650,3 +650,39 @@ fn reclaiming_a_large_body_yields_after_four_chunks() -> Result<()> {
     assert!(db.cache_body_length(body).is_err());
     Ok(())
 }
+
+// These columns are part of the on-disk contract. Changes to field order,
+// enum tags or serde representations require an explicit schema decision.
+#[test]
+fn version_one_cache_metadata_has_a_stable_wire_format() -> Result<()> {
+    use moli_fetch_types::{FetchResponseMetadata, FetchResponseType};
+    assert_eq!(CACHE_VERSION, 1);
+    let request = StorageBucketCachedRequest {
+        method: "GET".into(),
+        headers: vec![("x".into(), "v".into())],
+    };
+    let response = FetchResponseHead {
+        metadata: FetchResponseMetadata {
+            response_type: FetchResponseType::Opaque,
+            url_list: vec!["https://a/".parse()?],
+            timing_allow_passed: false,
+            redirected: true,
+        },
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("x".into(), vec![0x80, 0xff])],
+    };
+    const REQUEST: &[u8] = b"\x03GET\x01\x01x\x01v";
+    const RESPONSE: &[u8] = b"\x04\x01\x0ahttps://a/\x00\x01\xc8\x01\x02OK\x01\x01x\x02\x80\xff";
+    assert_eq!(postcard::to_allocvec(&request)?, REQUEST);
+    assert_eq!(postcard::to_allocvec(&response)?, RESPONSE);
+    assert_eq!(
+        postcard::from_bytes::<StorageBucketCachedRequest>(REQUEST)?,
+        request
+    );
+    assert_eq!(
+        postcard::from_bytes::<FetchResponseHead>(RESPONSE)?,
+        response
+    );
+    Ok(())
+}

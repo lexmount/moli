@@ -3,6 +3,7 @@ use moli_indexeddb::{
     ObjectStoreOptions, TransactionHandle, TransactionMode,
     sqlite::service::{Command, DatabaseClient, Service, ServiceConfig},
 };
+use std::collections::BTreeSet;
 use std::{
     sync::mpsc,
     time::{Duration, SystemTime, UNIX_EPOCH},
