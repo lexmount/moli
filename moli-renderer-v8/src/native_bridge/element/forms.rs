@@ -235,11 +235,12 @@ pub(crate) use self::text_control::{
     dispatch_text_control_event, is_text_control, is_text_control_user_editable,
     queue_text_control_selection_change_event, replace_text_control_selection_for_insert_html,
     replace_text_control_selection_with_input_event, restore_focused_text_control_selection,
-    text_control_set_selection_range_internal, text_control_value, text_control_value_dom_string,
+    select_text_control_contents, text_control_value, text_control_value_dom_string,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use self::text_control::{
-    replace_text_control_selection, text_control_set_selection_range_with_direction_internal,
+    replace_text_control_selection, text_control_set_selection_range_internal,
+    text_control_set_selection_range_with_direction_internal,
 };
 pub(in crate::native_bridge) use self::text_control::{
     text_control_select_callback, text_control_selection_direction_getter_function,

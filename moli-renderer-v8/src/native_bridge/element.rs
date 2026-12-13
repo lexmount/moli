@@ -456,9 +456,7 @@ pub(super) use forms::{
 };
 pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
 pub(crate) use forms::{
-    dispatch_text_control_event, is_text_control, queue_text_control_selection_change_event,
-    replace_text_control_selection_for_insert_html, restore_focused_text_control_selection,
-    text_control_set_selection_range_internal, text_control_value, text_control_value_dom_string,
+    dispatch_text_control_event, is_text_control, queue_text_control_selection_change_event, replace_text_control_selection_for_insert_html, restore_focused_text_control_selection, select_text_control_contents, text_control_value, text_control_value_dom_string,
 };
 pub(crate) use forms::{form_control_is_effectively_disabled, input_files_for_object};
 pub(crate) use forms::{
@@ -466,7 +464,7 @@ pub(crate) use forms::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use forms::{
-    replace_text_control_selection, text_control_set_selection_range_with_direction_internal,
+    replace_text_control_selection, text_control_set_selection_range_internal, text_control_set_selection_range_with_direction_internal,
 };
 pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,

@@ -867,6 +867,15 @@ fn preserve_selection_position(
     replacement_end
 }
 
+pub(crate) fn select_text_control_contents(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) {
+    // The setter clamps the end to the current UTF-16 value length.
+    text_control_set_selection_range_internal(scope, runtime_ptr, handle, 0, u32::MAX);
+}
+
 pub(in crate::native_bridge) fn text_control_select_callback(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -878,8 +887,7 @@ pub(in crate::native_bridge) fn text_control_select_callback(
         return;
     };
     if unsafe { &*runtime_ptr }.text_control_has_selection_editor(handle) {
-        // Clamp the end to the current UTF-16 value length.
-        text_control_set_selection_range_internal(scope, runtime_ptr, handle, 0, u32::MAX);
+        select_text_control_contents(scope, runtime_ptr, handle);
     }
     crate::native_bridge::element::focus_element_preserving_selection(scope, runtime_ptr, handle);
     // Focus listeners may redirect focus, replace the value, or set a different
