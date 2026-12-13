@@ -3019,6 +3019,62 @@ fn exec_command_insert_text_rejects_selections_outside_the_editing_host() {
 }
 
 #[test]
+fn exec_command_insert_paragraph_splits_before_void_elements_without_cloning_them() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-insert-paragraph.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  function split(html, tag, expected) {
+    editor.innerHTML = html;
+    editor.focus();
+    const atom = editor.querySelector(tag);
+    selection.collapse(atom, 0);
+    if (!document.execCommand("insertParagraph") ||
+        editor.innerHTML !== expected || editor.querySelector(tag) !== atom ||
+        atom.hasChildNodes() || !selection.isCollapsed ||
+        !atom.parentNode.contains(selection.focusNode)) {
+      throw new Error(editor.innerHTML + " at " + selection.focusNode?.nodeName);
+    }
+  }
+  split("<div><hr></div>", "hr", "<div><br></div><div><hr></div>");
+  split("<h1>abc<hr></h1>", "hr", "<h1>abc</h1><h1><hr></h1>");
+  split("<ol><li><hr>abc</li></ol>", "hr",
+        "<ol><li><br></li><li><hr>abc</li></ol>");
+  split("<div>a<img>b</div>", "img", "<div>a</div><div><img>b</div>");
+})()
+"#,
+    )
+    .expect("a paragraph break should move the original void element to the next block");
+}
+
+#[test]
+fn exec_command_insert_line_break_uses_the_boundary_before_a_void_element() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-insert-line-break.test/",
+        "<!doctype html><div contenteditable>a<img>b</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const editor = document.querySelector("div"), img = editor.querySelector("img");
+        editor.focus();
+        const sel = getSelection();
+        sel.collapse(img, 0);
+        const inserted = document.execCommand("insertLineBreak");
+        [inserted, editor.innerHTML, img === editor.querySelector("img"),
+         img.hasChildNodes(), sel.isCollapsed, sel.focusNode === editor, sel.focusOffset].join("|");
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|a<br><img>b|true|false|true|true|2");
+}
+
+#[test]
 fn exec_command_insert_text_places_the_caret_outside_html_void_elements() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-text.test/",

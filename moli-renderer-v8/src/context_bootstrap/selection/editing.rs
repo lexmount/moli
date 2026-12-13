@@ -416,30 +416,41 @@ fn typing_selection_start(
     start
 }
 
-fn typing_point(
+fn outside_void_element(
     runtime: &PageScriptHost,
     host: DomHandle,
     point: SelectionBoundarySnapshot,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<SelectionBoundarySnapshot> {
     let dom = runtime.dom_host();
-    let node = dom.node(point.container)?;
-    if !node
+    if !dom
+        .node(point.container)?
         .as_element()
         .is_some_and(|element| element.is_html_void_element())
     {
+        return Some(point);
+    }
+    // A DOM caret can be inside a void element. Insert before it so edits
+    // neither create invisible children nor split the element itself.
+    let before = boundary_of_node(dom, point.container, false)?;
+    (point.container != host && is_editable(runtime, before.container)).then_some(before)
+}
+
+fn typing_point(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: SelectionBoundarySnapshot,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<SelectionBoundarySnapshot> {
+    let before = outside_void_element(runtime, host, point, is_editable)?;
+    if before == point {
         return Some(typing_point_after_break(runtime, host, point, is_editable).unwrap_or(point));
     }
 
-    // A DOM selection can be inside a void element, but text inserted
-    // there would be invisible. Use the caret immediately before it.
-    let before = boundary_of_node(dom, point.container, false)?;
-    if point.container == host || !is_editable(runtime, before.container) {
-        return None;
-    }
+    let dom = runtime.dom_host();
     // Prefer the end of the preceding inline run at an equivalent caret.
     // Block separators such as HR have their own distinct boundary.
-    if !is_prohibited_paragraph_child(node)
+    if !is_prohibited_paragraph_child(dom.node(point.container)?)
         && let Some((container, offset)) =
             text_boundary(dom, before.container, before.offset, RangeBoundarySide::End)
         && is_editable(runtime, container)
