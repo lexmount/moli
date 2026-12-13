@@ -37,6 +37,8 @@ pub use pointer::{
     construct_native_wheel_event, pointer_event_get_coalesced_events_callback,
     pointer_event_get_predicted_events_callback,
 };
+#[cfg(feature = "molio")]
+pub use values::construct_native_clipboard_event;
 pub use values::{
     construct_native_command_event, construct_native_hash_change_event,
     construct_native_interest_event, construct_native_popstate_event,

@@ -15,6 +15,8 @@ mod install;
 pub(crate) use data_transfer::drag::drag_data_read_count_for_test;
 
 pub(super) use data_transfer::data_transfer_constructor_callback;
+#[cfg(feature = "molio")]
+pub(super) use data_transfer::drag::create_clipboard_data_transfer;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use data_transfer::drag::readonly_data_transfer_for_input;
 #[cfg(feature = "devtools")]

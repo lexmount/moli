@@ -379,10 +379,14 @@ impl PageVm {
                 .navigate_top_level_from_browser(target)
                 .map(RendererPageReply::ViewportNavigation),
             #[cfg(feature = "molio")]
-            RendererPageCommand::ReadViewportEditor => Ok(RendererPageReply::ViewportEditor(self.read_viewport_editor())),
+            RendererPageCommand::ReadViewportEditor => Ok(RendererPageReply::ViewportEditor(self.read_viewport_state())),
             #[cfg(feature = "molio")]
             RendererPageCommand::ReadViewportSelection(document) => self
-                .read_viewport_selection(document)
+                .read_viewport_selection(document, false)
+                .map(RendererPageReply::OptionalString),
+            #[cfg(feature = "molio")]
+            RendererPageCommand::CopyViewportSelection(document) => self
+                .read_viewport_selection(document, true)
                 .map(RendererPageReply::OptionalString),
             #[cfg(feature = "molio")]
             RendererPageCommand::ApplyViewportEdit(edit) => self.apply_viewport_edit(edit).map(RendererPageReply::ViewportEdit),

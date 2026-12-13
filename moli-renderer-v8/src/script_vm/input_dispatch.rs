@@ -949,6 +949,13 @@ impl ScriptVm {
         })
     }
 
+    pub(crate) fn copy_viewport_selection(&mut self) -> Result<Option<String>> {
+        let result = self.with_default_context_scope(|scope, host| {
+            Ok(crate::context_bootstrap::viewport_edit::copy_viewport_selection(scope, host))
+        });
+        self.finish_input_command_checkpoint(result)
+    }
+
     pub(crate) fn viewport_editor_snapshot(
         &mut self,
         editing: &crate::context_bootstrap::viewport_edit::ViewportEditing,

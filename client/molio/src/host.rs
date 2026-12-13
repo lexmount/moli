@@ -18,7 +18,7 @@ use moli_core::{
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
         RendererDraggedFile, RendererPageWindowIdentity, RendererPopupActivationParts,
-        ViewportBuffers, ViewportOutput, ViewportUpdate,
+        ViewportBuffers, ViewportOutput, ViewportState, ViewportUpdate,
     },
     protocol_types::{DocumentActivity, ViewportSurface},
     runtime::{Browser, BrowserConfig},
@@ -464,11 +464,24 @@ async fn wait_for_quit_signal() -> std::io::Result<()> {
     }
 }
 
-async fn next_viewport_update(
-    stream: &mut Option<BufferedViewportFrames>,
-) -> Option<ViewportUpdate> {
+struct ViewportCapture {
+    frames: BufferedViewportFrames,
+    last_editor_frame: u64,
+}
+
+impl ViewportCapture {
+    fn latest_state(&mut self) -> Option<ViewportState> {
+        // A queued frame can arrive after a newer editor read or edit reply.
+        // Frame numbers restart with each viewport subscription.
+        self.frames
+            .latest_state()
+            .filter(|frame| frame.sequence > self.last_editor_frame)
+    }
+}
+
+async fn next_viewport_update(stream: &mut Option<ViewportCapture>) -> Option<ViewportUpdate> {
     match stream {
-        Some(stream) => stream.changed().await.ok(),
+        Some(stream) => stream.frames.changed().await.ok(),
         None => pending().await,
     }
 }
@@ -592,7 +605,7 @@ async fn run_tab(
                     if document_changed {
                         state.editor = capture
                             .as_mut()
-                            .and_then(BufferedViewportFrames::latest_state)
+                            .and_then(ViewportCapture::latest_state)
                             .filter(|frame| frame.document == next.document && activity.focused)
                             .and_then(|frame| frame.editor);
                     }
@@ -651,7 +664,7 @@ async fn run_tab(
             }
             event = next_viewport_update(&mut capture) => match event {
                 Some(ViewportUpdate::StateChanged) => {
-                    let Some(frame) = capture.as_mut().and_then(BufferedViewportFrames::latest_state) else { continue };
+                    let Some(frame) = capture.as_mut().and_then(ViewportCapture::latest_state) else { continue };
                     let editor = frame.editor.filter(|_| activity.focused);
                     tab.state.send_if_modified(|state| {
                         if state.document != Some(frame.document) || state.editor == editor {
@@ -756,7 +769,7 @@ async fn run_tab(
                             }
                             refresh_capture(&mut page, &mut capture, surface, None, &tab.viewport).await
                         } else if next.focused {
-                            refresh_editor(&mut page, &tab.state).await
+                            refresh_editor(&mut page, &mut capture, &tab.state).await
                         } else {
                             Ok(())
                         }
@@ -768,7 +781,7 @@ async fn run_tab(
                                 if let Some(activation) = outcome.pending_download {
                                     downloads.start(activation);
                                 }
-                                if refresh { refresh_editor(&mut page, &tab.state).await } else { Ok(()) }
+                                if refresh { refresh_editor(&mut page, &mut capture, &tab.state).await } else { Ok(()) }
                             }
                             Ok(None) => Ok(()),
                             Err(error) => Err(error),
@@ -796,11 +809,11 @@ async fn run_tab(
                                 downloads.start(activation);
                             }
                         });
-                        if result.is_ok() && input.event == "keydown" { refresh_editor(&mut page, &tab.state).await } else { result }
+                        if result.is_ok() && input.event == "keydown" { refresh_editor(&mut page, &mut capture, &tab.state).await } else { result }
                     }
                     TabCommand::InsertText(text) if activity.focused => {
                         match page.insert_text_into_active_control_async(&text).await {
-                            Ok(_) => refresh_editor(&mut page, &tab.state).await,
+                            Ok(_) => refresh_editor(&mut page, &mut capture, &tab.state).await,
                             Err(error) => Err(error),
                         }
                     }
@@ -808,6 +821,9 @@ async fn run_tab(
                         let sequence = edit.sequence;
                         match page.edit_viewport(edit).await {
                             Ok(reply) => {
+                                if let Some(capture) = &mut capture {
+                                    capture.last_editor_frame = reply.last_frame_sequence;
+                                }
                                 tab.state.send_modify(|state| {
                                     state.editor_ack = Some(sequence);
                                     state.editor = reply.editor;
@@ -824,7 +840,7 @@ async fn run_tab(
                         }
                     }
                     TabCommand::Copy { document, reply } => {
-                        match page.viewport_selected_text(document).await {
+                        match page.copy_viewport_selection(document).await {
                             Ok(text) => { let _ = reply.send(text); Ok(()) }
                             Err(error) => Err(error),
                         }
@@ -907,9 +923,23 @@ async fn drop_files(
     Ok(())
 }
 
-async fn refresh_editor(page: &mut Page, state: &watch::Sender<TabState>) -> Result<()> {
-    let editor = page.viewport_editor().await?;
+async fn refresh_editor(
+    page: &mut Page,
+    capture: &mut Option<ViewportCapture>,
+    state: &watch::Sender<TabState>,
+) -> Result<()> {
+    let ViewportState {
+        document,
+        sequence,
+        editor,
+    } = page.viewport_editor_state().await?;
     state.send_if_modified(|state| {
+        if state.document != Some(document) {
+            return false;
+        }
+        if let Some(capture) = capture {
+            capture.last_editor_frame = sequence;
+        }
         if state.editor == editor {
             return false;
         }
@@ -921,7 +951,7 @@ async fn refresh_editor(page: &mut Page, state: &watch::Sender<TabState>) -> Res
 
 async fn refresh_capture(
     page: &mut Page,
-    capture: &mut Option<BufferedViewportFrames>,
+    capture: &mut Option<ViewportCapture>,
     surface: Option<(ViewportSurface, u64)>,
     pointer_position: Option<(f64, f64)>,
     output: &Arc<ViewportOutput>,
@@ -935,16 +965,18 @@ async fn refresh_capture(
             gpui::BgraImage::reserve_pixels(size)?,
         ];
         let buffers = ViewportBuffers::new(layout, storage)?;
-        *capture = Some(
-            page.subscribe_viewport_buffer_with_pointer(
-                surface,
-                revision,
-                pointer_position,
-                buffers,
-                output.clone(),
-            )
-            .await?,
-        );
+        *capture = Some(ViewportCapture {
+            frames: page
+                .subscribe_viewport_buffer_with_pointer(
+                    surface,
+                    revision,
+                    pointer_position,
+                    buffers,
+                    output.clone(),
+                )
+                .await?,
+            last_editor_frame: 0,
+        });
     }
     Ok(())
 }
