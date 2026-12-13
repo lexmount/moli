@@ -731,6 +731,37 @@ impl CdpScheduler {
         )
     }
 
+    #[cfg(feature = "molio")]
+    pub(crate) fn desktop(
+        browser: &moli_core::runtime::Browser,
+        config: NavigationRuntimeConfig,
+        integration: CdpTargetHostIntegration,
+        events: mpsc::UnboundedSender<moli_protocol::conn::DesktopEvent>,
+    ) -> (
+        Self,
+        CdpSchedulerEventReceivers,
+        moli_protocol::ProtocolStateHandle,
+    ) {
+        let mut conn = CdpConnection::new_with_deferred_navigation_runtime(
+            CdpInitialStoragePartition::from_storage_partition(&browser.viewport_partition()),
+            config,
+        );
+        integration.install(&mut conn);
+        let (sender, receiver) = moli_core::renderer_output_transport_channel();
+        let ui = events.clone();
+        let sender = sender
+            .with_closed_popup_handler(move |action| {
+                let _ = ui.send(moli_protocol::conn::DesktopEvent::Action(Box::new(action)));
+            })
+            .with_desktop_downloads();
+        browser.bind_viewport_actions(sender.clone());
+        conn.bind_desktop(browser, events);
+        let (scheduler, inputs) =
+            Self::from_connection(conn, DEFAULT_SCREENCAST_INTERVAL_MS, (sender, receiver));
+        let state = scheduler.state.handle();
+        (scheduler, inputs, state)
+    }
+
     fn new_with_default_target_runtime_initialization(
         initial_storage_partition: CdpInitialStoragePartition,
         navigation_runtime_config: NavigationRuntimeConfig,
@@ -765,6 +796,21 @@ impl CdpScheduler {
         }
         conn.enable_default_target_on_auto_attach();
 
+        Self::from_connection(
+            conn,
+            page_screencast_interval_ms,
+            moli_core::renderer_output_transport_channel(),
+        )
+    }
+
+    fn from_connection(
+        mut conn: CdpConnection,
+        page_screencast_interval_ms: u32,
+        (renderer_publication_tx, renderer_publication_rx): (
+            moli_core::RendererOutputTransportSender,
+            moli_core::RendererOutputTransportReceiver,
+        ),
+    ) -> (Self, CdpSchedulerEventReceivers) {
         let (protocol_work_completion_tx, protocol_work_completion_rx) = mpsc::unbounded_channel();
 
         let (background_event_tx, background_event_rx) = mpsc::unbounded_channel();
@@ -775,8 +821,6 @@ impl CdpScheduler {
         let (background_navigation_completion_tx, background_navigation_completion_rx) =
             mpsc::unbounded_channel();
         conn.set_background_navigation_completion_sender(background_navigation_completion_tx);
-        let (renderer_publication_tx, renderer_publication_rx) =
-            moli_core::renderer_output_transport_channel();
         conn.set_renderer_publication_sender(renderer_publication_tx);
         let scheduler = Self::new_with_screencast_interval(
             conn,

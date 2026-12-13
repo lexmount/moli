@@ -1051,6 +1051,37 @@ impl TargetRuntimeSlot {
         self.page_slot.clear_document_navigation_state();
     }
 
+    /// Native navigations have already committed in the renderer. They never
+    /// stage a CDP navigation or suspend the channel for a candidate renderer.
+    #[cfg(feature = "molio")]
+    pub(crate) fn adopt_viewport_document(
+        &mut self,
+        id: &str,
+        loader: String,
+        state: &moli_core::RendererPageNavigationState,
+    ) -> Option<()> {
+        if self.has_pending_document_navigation() {
+            return None;
+        }
+        let page = self.page_slot.loaded_page_mut()?;
+        let lifecycle = page.adopt_viewport_document(state)?;
+        self.devtools_renderer_channel
+            .attach_current(page.renderer_devtools_agent_token())
+            .ok()?;
+        page.bind_renderer_agent_attachment(self.devtools_renderer_channel.current()?.id());
+        let token = self
+            .page_slot
+            .start_document_navigation(id.to_owned(), loader.clone());
+        self.commit_pending_document_navigation_if_matches(&token);
+        self.page_slot.bind_renderer_document_lifecycle(
+            lifecycle,
+            Some(token),
+            id.to_owned(),
+            loader,
+        );
+        Some(())
+    }
+
     fn ensure_loaded_page_renderer_attachment(&mut self) {
         let Some(page) = self.page_slot.loaded_page_mut() else {
             return;

@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [features]
+molio = ["moli-protocol/molio"]
 ace-protocol = ["moli-protocol/ace-protocol"]
 
 [dependencies]

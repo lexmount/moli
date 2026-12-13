@@ -33,6 +33,14 @@ use moli_core::{
 pub const DEFAULT_CDP_PAGE_TARGET_ID: &str = "moli-default";
 pub const DEFAULT_CDP_TAB_TARGET_ID: &str = "moli-default-tab";
 
+#[cfg(feature = "molio")]
+pub enum DesktopEvent {
+    Action(Box<moli_core::RendererOwnerAction>),
+    Created { target_id: String, activate: bool },
+    Activated(String),
+    Destroyed(String),
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("NoDocumentLoaded")]
 pub(crate) struct NoDocumentLoaded;
@@ -1177,6 +1185,8 @@ pub struct CdpConnection {
     scheduler_hooks: CdpSchedulerHooks,
     state_access: Option<ProtocolStateHandle>,
     target_host_lifecycle_observer: Option<CdpTargetHostLifecycleObserver>,
+    #[cfg(feature = "molio")]
+    pub(crate) desktop: Option<tokio::sync::mpsc::UnboundedSender<DesktopEvent>>,
 
     // Scheduler-visible queues that are still stored on the connection while
     // source-specific queue ownership is being migrated outward.
@@ -1480,6 +1490,8 @@ impl CdpConnection {
             scheduler_hooks: CdpSchedulerHooks::default(),
             state_access: None,
             target_host_lifecycle_observer: None,
+            #[cfg(feature = "molio")]
+            desktop: None,
             scheduler_state: CdpConnectionSchedulerState::default(),
             standalone_navigation_engine,
         }
@@ -4018,6 +4030,18 @@ impl CdpConnection {
     }
 
     fn notify_target_host_lifecycle(&self, delta: CdpTargetHostLifecycleDelta) {
+        #[cfg(feature = "molio")]
+        if let Some(desktop) = &self.desktop {
+            match &delta {
+                CdpTargetHostLifecycleDelta::Activated { target_id } => {
+                    let _ = desktop.send(DesktopEvent::Activated(target_id.clone()));
+                }
+                CdpTargetHostLifecycleDelta::Destroyed { target_id } => {
+                    let _ = desktop.send(DesktopEvent::Destroyed(target_id.clone()));
+                }
+                _ => {}
+            }
+        }
         if let Some(observer) = self.target_host_lifecycle_observer.as_ref() {
             observer.notify(delta);
         }

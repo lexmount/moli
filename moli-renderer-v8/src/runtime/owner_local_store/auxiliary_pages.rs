@@ -214,6 +214,13 @@ impl RendererOwnerLocalStore {
             if let Some((journal, transport)) = closed_popup_output {
                 // Retirement sequences the final publication and stream close.
                 // Deliver accepted child popups even if the parent never had a tab.
+                #[cfg(feature = "molio")]
+                if let Some(send) = &transport.closed_popup_action {
+                    for action in journal.take_closed_popup_actions() {
+                        send(action);
+                    }
+                    return;
+                }
                 journal.bind_transport(transport);
             }
         }

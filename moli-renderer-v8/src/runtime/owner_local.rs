@@ -71,7 +71,7 @@ impl RendererAttachedPage {
                 render_runtime,
                 token: Some(self.token),
                 devtools_agent_token: self.devtools_agent_token,
-                page_context_cancel_tx: self.page_context_cancel_tx,
+                lifetime: PageLifetime::Owner(self.page_context_cancel_tx),
                 javascript_dialog_broker: self.javascript_dialog_broker,
                 devtools_target: self.devtools_target,
                 #[cfg(feature = "devtools")]
@@ -128,12 +128,31 @@ impl RendererPageReplacementCommit {
     }
 }
 
+/// Only the owner holds the cancellation channel. The desktop viewport
+/// borrows a command destination and cannot tear down its inspected target.
+enum PageLifetime {
+    Owner(RendererPageContextCancelSender),
+    #[cfg(feature = "molio")]
+    Viewport,
+}
+
+impl PageLifetime {
+    #[inline]
+    fn cancellation(&self) -> Option<&RendererPageContextCancelSender> {
+        match self {
+            Self::Owner(sender) => Some(sender),
+            #[cfg(feature = "molio")]
+            Self::Viewport => None,
+        }
+    }
+}
+
 pub struct RendererPageHandle {
     local_executor: JsLocalExecutor,
     render_runtime: RenderRuntimeHandle,
     token: Option<RendererPageToken>,
     devtools_agent_token: RendererDevToolsAgentToken,
-    page_context_cancel_tx: RendererPageContextCancelSender,
+    lifetime: PageLifetime,
     javascript_dialog_broker: RendererJavaScriptDialogBroker,
     devtools_target: crate::devtools::target::RendererDevToolsTargetHandle,
     #[cfg(feature = "devtools")]
@@ -536,7 +555,69 @@ impl Drop for RendererRuntimeInspectorSessionRetirement {
     }
 }
 
+/// Address-bar and history navigations can commit without a Page.navigate
+/// command. Carry the committed endpoints together and reject late delivery
+/// after another VM has taken ownership of the Page slot.
+#[cfg(feature = "molio")]
+pub(super) type ViewportDocumentBinding = Arc<
+    dyn Fn(
+            &mut RendererPageHandle,
+        ) -> Option<(Arc<RendererPageState>, RendererPageCreationArtifacts)>
+        + Send
+        + Sync,
+>;
+
 impl RendererPageHandle {
+    #[cfg(feature = "molio")]
+    pub(super) fn viewport_document_binding(
+        slot: super::RendererPageSlotHandle,
+        vm: &super::PageVm,
+    ) -> ViewportDocumentBinding {
+        let creation_id = vm.creation_id;
+        let agent = vm.devtools_agent_token();
+        let target = vm.devtools_target();
+        let dialogs = vm.javascript_dialog_broker();
+        let lifecycle = vm.take_page_creation_artifacts();
+        Arc::new(move |handle| {
+            let stable = slot.entry();
+            if slot.page_id() != handle.renderer_page_id() || stable.vm_creation_id() != creation_id
+            {
+                return None;
+            }
+            let super::page_state::RendererPageEntryState::Active(page) = stable.state else {
+                return None;
+            };
+            handle.devtools_agent_token = agent;
+            handle.devtools_target = target.clone();
+            handle.javascript_dialog_broker = dialogs.clone();
+            Some((page, lifecycle.clone()))
+        })
+    }
+
+    #[cfg(feature = "molio")]
+    pub fn adopt_viewport_document(
+        &mut self,
+        state: &super::RendererPageNavigationState,
+    ) -> Option<(Arc<RendererPageState>, RendererPageCreationArtifacts)> {
+        (state.binding)(self)
+    }
+
+    #[cfg(feature = "molio")]
+    pub fn viewport_handle(&self) -> Self {
+        Self {
+            local_executor: self.local_executor.clone(),
+            render_runtime: self.render_runtime.clone(),
+            token: Some(self.token()),
+            devtools_agent_token: self.devtools_agent_token,
+            lifetime: PageLifetime::Viewport,
+            javascript_dialog_broker: self.javascript_dialog_broker.clone(),
+            devtools_target: self.devtools_target.clone(),
+            script_execution_control: self.script_execution_control.clone(),
+            committed_document_post_response_continuation: None,
+            _not_send: PhantomData,
+        }
+    }
+
     fn token(&self) -> RendererPageToken {
         self.token
             .expect("renderer page handle should remain open while in use")
@@ -1113,6 +1194,9 @@ impl RendererPageHandle {
     }
 
     pub async fn close_async(&mut self) -> Result<()> {
+        let Some(cancel) = self.lifetime.cancellation() else {
+            anyhow::bail!("only the Page owner can close the renderer");
+        };
         let Some(token) = self.token else {
             return Ok(());
         };
@@ -1120,8 +1204,7 @@ impl RendererPageHandle {
             .devtools_target
             .close("Inspector target closed with its Page handle");
         self.javascript_dialog_broker.dismiss_pending();
-        self.page_context_cancel_tx
-            .cancel(RendererPageContextCancelReason::PageClosed);
+        cancel.cancel(RendererPageContextCancelReason::PageClosed);
         tracing::debug!(
             page_id = token.page_id.as_u64(),
             requested_execution_interrupt,
@@ -1235,14 +1318,16 @@ impl RendererPageCommandPending {
 
 impl Drop for RendererPageHandle {
     fn drop(&mut self) {
+        let Some(cancel) = self.lifetime.cancellation() else {
+            return;
+        };
         let Some(token) = self.token.take() else {
             return;
         };
         self.devtools_target
             .detach_page(token.page_id, "Inspector Page handle was dropped");
         self.javascript_dialog_broker.dismiss_pending();
-        self.page_context_cancel_tx
-            .cancel(RendererPageContextCancelReason::PageClosed);
+        cancel.cancel(RendererPageContextCancelReason::PageClosed);
 
         if is_on_named_owner_execution_lane_for(&self.local_executor)
             && has_current_render_runtime_owner_local_store()

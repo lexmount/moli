@@ -30,6 +30,8 @@ impl PageVm {
         if self.devtools.overlay.captures_pointer()
             && self.inspect_overlay_pointer(event_name, x, y)?
         {
+            #[cfg(feature = "molio")]
+            self.update_viewport_pointer_position(Some((x, y)));
             return Ok(RendererInputDispatchOutcome {
                 handled: true,
                 ..Default::default()

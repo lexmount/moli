@@ -385,6 +385,20 @@ impl RendererTurnOutputJournal {
         true
     }
 
+    #[cfg(feature = "molio")]
+    pub(crate) fn take_closed_popup_actions(&self) -> Vec<super::RendererOwnerAction> {
+        let mut state = self.state.lock();
+        debug_assert!(state.closed);
+        std::mem::take(&mut state.deferred_publications)
+            .into_iter()
+            .flat_map(RendererOutputPublication::into_records)
+            .filter_map(|record| match record.into_parts().1 {
+                super::RendererOutputItem::OwnerAction(action) => Some(action),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Binds the browser-context protocol transport to a stream that may have
     /// produced facts before a CDP connection installed its receiver.
     pub(crate) fn bind_transport(&self, transport: RendererOutputTransportSender) {

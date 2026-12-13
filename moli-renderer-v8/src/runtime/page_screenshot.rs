@@ -128,7 +128,7 @@ impl RendererVisualStateToken {
     }
 
     #[cfg(feature = "devtools")]
-    fn with_overlay_generation(mut self, generation: u64) -> Self {
+    pub(super) fn with_overlay_generation(mut self, generation: u64) -> Self {
         self.overlay_generation = generation;
         self
     }

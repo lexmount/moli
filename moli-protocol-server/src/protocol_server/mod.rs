@@ -37,6 +37,8 @@ mod cdp_owner;
 #[cfg(unix)]
 mod cdp_pipe;
 mod cdp_socket;
+#[cfg(feature = "molio")]
+pub mod desktop;
 mod instance_control;
 mod instance_shutdown;
 mod protocol_local_executor;
@@ -233,13 +235,9 @@ impl ProtocolRoutes for Router<AppState> {
 
 type ProtocolRouter = RequestGuard<trailing_slash::TrailingSlash<Router>>;
 
-fn build_router(app_state: AppState) -> ProtocolRouter {
-    let addr = app_state.addr;
-    let control = app_state.control.clone();
-    let remote_allow_origins = app_state.remote_allow_origins.clone();
+fn cdp_routes(app_state: &AppState) -> Router<AppState> {
     let browser_ws_path = format!("/devtools/browser/{}", app_state.browser_id);
-    let router = Router::new()
-        .protocol_route("/status", get(webdriver_classic::webdriver_classic_status))
+    Router::new()
         .protocol_route(JSON_DISCOVERY_PATH, any(cdp::json_list))
         .protocol_route("/json/list", any(cdp::json_list))
         .protocol_route("/json/version", get(cdp::json_version))
@@ -252,6 +250,11 @@ fn build_router(app_state: AppState) -> ProtocolRouter {
             "/devtools/page/{target_id}",
             get(cdp::ws_target_upgrade_handler),
         )
+}
+
+fn build_router(app_state: AppState) -> ProtocolRouter {
+    let router = cdp_routes(&app_state)
+        .protocol_route("/status", get(webdriver_classic::webdriver_classic_status))
         .protocol_route(
             "/session",
             get(webdriver_bidi::ws_bidi_session_upgrade_handler)
@@ -490,10 +493,18 @@ fn build_router(app_state: AppState) -> ProtocolRouter {
             get(webdriver_classic::webdriver_classic_get_named_cookie)
                 .delete(webdriver_classic::webdriver_classic_delete_cookie),
         )
-        .with_state(app_state)
         .layer(middleware::from_fn(
             classic_webdriver_response_headers_middleware,
-        ))
+        ));
+    guard_routes(router, app_state)
+}
+
+fn guard_routes(router: Router<AppState>, app_state: AppState) -> ProtocolRouter {
+    let addr = app_state.addr;
+    let control = app_state.control.clone();
+    let remote_allow_origins = app_state.remote_allow_origins.clone();
+    let router = router
+        .with_state(app_state)
         .layer(middleware::from_fn_with_state(control, instance_admission));
     // The outer make-service wrapper bypasses Router's own eager finalization.
     let router = router.with_state(());
@@ -564,6 +575,8 @@ struct AppState {
     addr: SocketAddr,
     control: BrowserInstanceControl,
     remote_allow_origins: Vec<String>,
+    #[cfg(feature = "molio")]
+    devtools_frontend: &'static str,
     browser_id: Uuid,
     navigation_runtime_config: NavigationRuntimeConfig,
     browser_ws_url: String,
@@ -618,6 +631,8 @@ impl AppState {
             addr,
             control,
             remote_allow_origins: Vec::new(),
+            #[cfg(feature = "molio")]
+            devtools_frontend: cdp::DEFAULT_FRONTEND,
             browser_id,
             browser_ws_url: format!("ws://{addr}/devtools/browser/{browser_id}"),
             bidi_ws_url: format!("ws://{addr}/session"),

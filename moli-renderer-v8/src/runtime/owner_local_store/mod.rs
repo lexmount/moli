@@ -622,15 +622,27 @@ impl RendererOwnerLocalPageSlot {
             return;
         };
         let page_vm = entry.page_vm();
-        let next = RendererPageNavigationState {
-            document: page_vm.document_lifecycle.identity(),
-            navigation: page_vm.vm().viewport_navigation(),
-        };
+        let document = page_vm.document_lifecycle.identity();
+        let navigation = page_vm.vm().viewport_navigation();
         updates.send_if_modified(|state| {
-            if state.as_ref() == Some(&next) {
+            let current = state.as_ref().filter(|state| state.document == document);
+            if current.is_some_and(|state| state.navigation == navigation) {
                 return false;
             }
-            *state = Some(next);
+            let binding = current.map_or_else(
+                || {
+                    super::RendererPageHandle::viewport_document_binding(
+                        entry.slot.clone(),
+                        page_vm,
+                    )
+                },
+                |state| state.binding.clone(),
+            );
+            *state = Some(RendererPageNavigationState {
+                document,
+                navigation,
+                binding,
+            });
             true
         });
     }

@@ -100,7 +100,7 @@ pub(in crate::domains) fn project_main_document_commit(
 /// Project one frozen commit at the output boundary owned by its navigation.
 /// Ordinary Documents use native ingress; error Documents use the activity
 /// which first publishes their network failure.
-pub(in crate::domains) fn main_document_commit_background_events(
+pub(crate) fn main_document_commit_background_events(
     conn: &CdpConnection,
     owner: &CommandOwnerScope,
     commit: &RendererMainDocumentCommit,
