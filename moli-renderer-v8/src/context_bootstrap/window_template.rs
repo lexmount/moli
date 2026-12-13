@@ -7,6 +7,7 @@ use super::{
         window_history_getter, window_location_getter, window_navigation_getter,
     },
     selection_surface::window_get_selection_callback,
+    trusted_types::trusted_types_factory_getter,
     web_storage::{window_local_storage_getter, window_session_storage_getter},
     window_accessors::*,
     window_events::*,
@@ -310,6 +311,13 @@ struct WindowPostRuntimeAccessorsDeclaration {
         getter = window_cross_origin_isolated_getter
     )]
     cross_origin_isolated: (),
+
+    #[webapi(
+        accessor_property = "trustedTypes",
+        getter = trusted_types_factory_getter,
+        access_policy = require_same_origin_window_receiver
+    )]
+    trusted_types: (),
 
     #[webapi(accessor_property, getter = window_navigator_getter)]
     navigator: (),

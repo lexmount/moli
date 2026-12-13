@@ -227,7 +227,12 @@ promise_test(async function () {
   try {
     worker.postMessage({ mode: "navigator" });
     const message = await next_message(worker);
-    assert_equals(message.data.navigatorOwn, true, "worker should expose navigator");
+    assert_equals(message.data.navigatorOwn, false, "navigator should be inherited");
+    assert_equals(
+      message.data.navigatorFromPrototype,
+      true,
+      "WorkerGlobalScope.prototype getter should return the worker's navigator",
+    );
     assert_equals(message.data.ctorOwn, true, "worker should expose WorkerNavigator");
     assert_equals(message.data.navigatorType, "object", "navigator type");
     assert_equals(message.data.ctorType, "function", "WorkerNavigator type");
@@ -321,7 +326,12 @@ promise_test(async function () {
   try {
     worker.postMessage({ mode: "location" });
     const message = await next_message(worker);
-    assert_equals(message.data.locationOwn, true, "worker should expose location");
+    assert_equals(message.data.locationOwn, false, "location should be inherited");
+    assert_equals(
+      message.data.locationFromPrototype,
+      true,
+      "WorkerGlobalScope.prototype getter should return the worker's location",
+    );
     assert_equals(message.data.ctorOwn, true, "worker should expose WorkerLocation");
     assert_equals(message.data.ctorType, "function", "WorkerLocation type");
     assert_equals(message.data.ctorName, "WorkerLocation", "location constructor name");

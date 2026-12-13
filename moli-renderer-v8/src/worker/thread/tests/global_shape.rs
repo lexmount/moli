@@ -53,10 +53,19 @@ async fn worker_global_scope_members_live_on_the_inherited_prototype() {
         const attributes = ['self', 'location', 'navigator', 'onerror', 'onlanguagechange',
             'onoffline', 'ononline', 'onrejectionhandled', 'onunhandledrejection',
             'isSecureContext', 'crossOriginIsolated', 'trustedTypes'];
-        const operations = ['importScripts', 'reportError', 'btoa', 'atob', 'setTimeout',
-            'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask',
-            'createImageBitmap', 'structuredClone', 'fetch'];
-        for (const name of [...attributes, ...operations]) {
+        // Use valid arguments so a conversion error cannot mask a missing receiver check.
+        const syncOperations = {
+            importScripts: [], reportError: [undefined], btoa: ['a'], atob: ['YQ=='],
+            setTimeout: [() => {}, 0], clearTimeout: [0],
+            setInterval: [() => {}, 0], clearInterval: [0],
+            queueMicrotask: [() => {}], structuredClone: [{}],
+        };
+        const operations = {
+            ...syncOperations,
+            fetch: ['data:,'],
+            createImageBitmap: [new ImageData(1, 1)],
+        };
+        for (const name of [...attributes, ...Object.keys(operations)]) {
             check(!Object.hasOwn(self, name), 'own ' + name);
             const descriptor = Object.getOwnPropertyDescriptor(proto, name);
             check(descriptor && descriptor.enumerable && descriptor.configurable, 'prototype ' + name);
@@ -67,14 +76,25 @@ async fn worker_global_scope_members_live_on_the_inherited_prototype() {
             check(throwsTypeError(() => descriptor.get.call({})), 'getter receiver ' + name);
             check(throwsTypeError(() => descriptor.get.call(proto)), 'prototype receiver ' + name);
         }
-        for (const name of operations) {
+        const rejections = [];
+        for (const [name, args] of Object.entries(operations)) {
             const descriptor = Object.getOwnPropertyDescriptor(proto, name);
             check(typeof descriptor.value === 'function' && descriptor.writable, 'operation ' + name);
+            for (const receiver of [{}, proto]) {
+                const invoke = () => descriptor.value.apply(receiver, args);
+                const label = name + (receiver === proto ? ' on prototype' : ' on plain object');
+                if (Object.hasOwn(syncOperations, name)) {
+                    check(throwsTypeError(invoke), label);
+                    continue;
+                }
+                const result = invoke();
+                check(result instanceof Promise, label + ' should return a Promise');
+                rejections.push(result.then(
+                    () => check(false, label + ' unexpectedly fulfilled'),
+                    error => check(error instanceof TypeError, label + ' rejected with ' + error),
+                ));
+            }
         }
-        check(throwsTypeError(() => proto.atob.call({}, 'YQ==')), 'operation receiver');
-        const rejected = proto.fetch.call({}, 'data:,');
-        rejected.catch(() => {});
-        check(rejected instanceof Promise, 'fetch rejects instead of throwing');
         check(atob('YQ==') === 'a' && self.btoa('a') === 'YQ==', 'base64 through the global');
         check(typeof setTimeout(() => {}, 0) === 'number', 'timers');
         check(self.self === self && navigator === navigator && location === location, 'same objects');
@@ -84,13 +104,20 @@ async fn worker_global_scope_members_live_on_the_inherited_prototype() {
         check(typeof onlanguagechange === 'function', 'onlanguagechange');
         onlanguagechange = null;
 
-        let reported;
+        const reported = [];
         const error = new Error('reported');
-        self.addEventListener('error', event => {
-            reported = event.error;
-            if (event.error === error) event.preventDefault();
-        }, { once: true });
-        check(reportError(error) === undefined && reported === error, 'reportError');
+        function recordError(event) {
+            reported.push(event.error);
+            event.preventDefault();
+        }
+        self.addEventListener('error', recordError);
+        check(throwsTypeError(() => reportError()), 'reportError() should throw TypeError');
+        check(reported.length === 0, 'reportError() should not dispatch an error');
+        check(reportError(undefined) === undefined && reported.length === 1 && reported[0] === undefined,
+            'reportError(undefined)');
+        check(reportError(error) === undefined && reported.length === 2 && reported[1] === error,
+            'reportError(error)');
+        self.removeEventListener('error', recordError);
         check(proto.reportError.length === 1, 'reportError length');
 
         // var declarations shadow the inherited accessor with an own data property.
@@ -117,6 +144,10 @@ async fn worker_global_scope_members_live_on_the_inherited_prototype() {
         } else {
             check(!('requestAnimationFrame' in self) && !('cancelAnimationFrame' in self), 'no rAF');
         }
+        Promise.all(rejections).then(
+            () => console.log('receiver checks passed'),
+            error => console.log(String(error)),
+        );
     "#;
     for (kind, label, name, script_url) in cases {
         let (bootstrap_tx, mut bootstrap_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -125,7 +156,7 @@ async fn worker_global_scope_members_live_on_the_inherited_prototype() {
             serde_json::to_string(label).unwrap(),
             serde_json::to_string(name).unwrap(),
         );
-        let handle = spawn_test_worker_with_options(
+        let mut handle = spawn_test_worker_with_options(
             WorkerSpawnOptions::new(source, script_url.to_owned())
                 .with_global_kind(kind)
                 .with_bootstrap_completion_sender(bootstrap_tx),
@@ -134,9 +165,17 @@ async fn worker_global_scope_members_live_on_the_inherited_prototype() {
             .await
             .expect("shape probe should finish")
             .expect("shape probe should report completion");
-        handle.terminate_and_join();
         bootstrap
             .result
             .unwrap_or_else(|error| panic!("{label} worker shape probe failed: {error:?}"));
+        let message = timeout(TIMEOUT, handle.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{label} worker receiver checks timed out"))
+            .expect("worker should report the Promise results");
+        handle.terminate_and_join();
+        let WorkerToParentMessage::Console(console) = message else {
+            panic!("{label} worker expected receiver checks, got {message:?}");
+        };
+        assert_eq!(console.message, "log: receiver checks passed", "{label}");
     }
 }

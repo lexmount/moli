@@ -1,3 +1,8 @@
+function workerGetterReturns(name, value) {
+  const descriptor = Object.getOwnPropertyDescriptor(WorkerGlobalScope.prototype, name);
+  return typeof descriptor?.get === "function" && descriptor.get.call(self) === value;
+}
+
 self.onmessage = function (event) {
   const mode = event.data && event.data.mode;
 
@@ -88,6 +93,7 @@ self.onmessage = function (event) {
       const architectureHighEntropy = await uaData.getHighEntropyValues(["architecture"]);
       postMessage({
         navigatorOwn: Object.prototype.hasOwnProperty.call(self, "navigator"),
+        navigatorFromPrototype: workerGetterReturns("navigator", navigator),
         ctorOwn: Object.prototype.hasOwnProperty.call(self, "WorkerNavigator"),
         navigatorType: typeof navigator,
         ctorType: typeof WorkerNavigator,
@@ -136,6 +142,7 @@ self.onmessage = function (event) {
     const href = Object.getOwnPropertyDescriptor(proto, "href");
     postMessage({
       locationOwn: Object.prototype.hasOwnProperty.call(self, "location"),
+      locationFromPrototype: workerGetterReturns("location", location),
       ctorOwn: Object.prototype.hasOwnProperty.call(self, "WorkerLocation"),
       ctorType: typeof WorkerLocation,
       ctorName: location.constructor && location.constructor.name,
