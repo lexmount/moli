@@ -104,7 +104,7 @@ impl PageScriptHost {
             for &root in mutation.removed_nodes() {
                 self.mouse_input
                     .presses
-                    .retain(|_, target| !in_shadow_including_subtree(dom, root, *target));
+                    .retain(|_, press| !in_shadow_including_subtree(dom, root, press.target));
                 // Compatibility mouse events often share one pointer's hit.
                 // Reuse that walk without coupling their subsequent transitions.
                 let mouse = self.mouse_origin();
