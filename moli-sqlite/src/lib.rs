@@ -8,12 +8,12 @@ mod connection;
 mod database;
 mod runtime;
 
-#[cfg(any(test, feature = "test-support"))]
-pub use connection::open_private_memory;
 pub use connection::{
-    ConnectionError, ConnectionOptions, ErrorClass, OpenMode, classify_error, open_disk,
-    require_schema_version,
+    ConnectionError, ConnectionOptions, DatabaseLifetime, ErrorClass, OpenMode, classify_error,
+    open_disk, require_schema_version,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use connection::{journal_settings_for_test, open_private_memory};
 
 pub use database::{CloseReceipt, Database};
 pub use runtime::{Runtime, RuntimeError, RuntimeHandle};

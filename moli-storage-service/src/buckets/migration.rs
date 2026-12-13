@@ -62,10 +62,10 @@ pub(super) fn initialize_bucket_database(
     connection: rusqlite::Connection,
     path: &Path,
     root: Option<&Path>,
-    fresh: bool,
+    lifetime: DatabaseLifetime,
 ) -> Result<BucketDatabase> {
-    let mut database = BucketDatabase::on_disk(connection, fresh)?;
-    if fresh {
+    let mut database = BucketDatabase::on_disk(connection, lifetime)?;
+    if lifetime == DatabaseLifetime::Temporary {
         return Ok(database);
     }
 

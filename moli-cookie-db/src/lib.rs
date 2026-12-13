@@ -6,7 +6,7 @@ use moli_cookie_jar::{
     StoredCookieMutation, StoredCookiePartitionKey, StoredCookieSameSite, StoredCookieSourceScheme,
 };
 use moli_sqlite::{
-    OpenMode, RuntimeHandle,
+    DatabaseLifetime, OpenMode, RuntimeHandle,
     writeback::{WriteBatch, WritebackClient, WritebackError, WritebackOwner, WritebackPolicy},
 };
 use rusqlite::{Connection, params};
@@ -117,7 +117,7 @@ impl CookieDatabase {
         mode: OpenMode,
         runtime: RuntimeHandle,
     ) -> Result<(SharedBrowserCookieStore, Self), WritebackError> {
-        let (store, database) = Self::deferred(path, mode, runtime)?;
+        let (store, database) = Self::deferred(path, mode, DatabaseLifetime::Persistent, runtime)?;
         drop(store.lock().map_err(WritebackError::new)?);
         Ok((store, database))
     }
@@ -126,11 +126,13 @@ impl CookieDatabase {
     pub fn deferred(
         path: PathBuf,
         mode: OpenMode,
+        lifetime: DatabaseLifetime,
         runtime: RuntimeHandle,
     ) -> Result<(SharedBrowserCookieStore, Self), WritebackError> {
         let owner = WritebackOwner::deferred(
             path,
             mode,
+            lifetime,
             runtime,
             WritebackPolicy {
                 delay: Duration::from_secs(30),

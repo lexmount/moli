@@ -1844,7 +1844,11 @@ mod tests {
             let store = crate::ServiceWorkerResourceStore::deferred(
                 database,
                 storage.handle(),
-                fresh_partition,
+                if fresh_partition {
+                    moli_sqlite::DatabaseLifetime::Temporary
+                } else {
+                    moli_sqlite::DatabaseLifetime::Persistent
+                },
             );
             let (page_ready, ready) = mpsc::channel();
             let (start, go) = mpsc::channel();

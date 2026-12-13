@@ -1,6 +1,7 @@
 //! Durable directory publication. The profile owns the process lock; runtime
 //! generation preparation and retirement run on the assigned SQL worker.
 use super::*;
+use moli_sqlite::DatabaseLifetime;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -14,6 +15,7 @@ type BoundaryHook = (Boundary, Box<dyn FnOnce() + Send>);
 
 pub(in crate::sqlite::service) struct DiskCatalog {
     root: PathBuf,
+    lifetime: DatabaseLifetime,
     #[cfg(test)]
     fault: Mutex<Option<Boundary>>,
     #[cfg(test)]
@@ -31,7 +33,7 @@ pub(in crate::sqlite::service) enum Boundary {
 }
 
 impl DiskCatalog {
-    pub(super) fn open(root: PathBuf) -> Result<Self, IndexedDbError> {
+    pub(super) fn open(root: PathBuf, lifetime: DatabaseLifetime) -> Result<Self, IndexedDbError> {
         let root = if root.is_absolute() {
             root
         } else {
@@ -46,7 +48,21 @@ impl DiskCatalog {
         #[cfg(windows)]
         let root =
             fs::canonicalize(&root).map_err(|error| io_error("canonicalize root", &root, error))?;
-        sync_directory(
+        let catalog = Self {
+            root,
+            lifetime,
+            #[cfg(test)]
+            fault: Mutex::new(None),
+            #[cfg(test)]
+            hook: Mutex::new(None),
+        };
+        catalog.initialize()?;
+        Ok(catalog)
+    }
+
+    fn initialize(&self) -> Result<(), IndexedDbError> {
+        let root = self.root.as_path();
+        self.sync_directory(
             root.parent()
                 .ok_or_else(|| corruption("IndexedDB root has no parent"))?,
         )?;
@@ -67,9 +83,9 @@ impl DiskCatalog {
                 require_directory(&root.join("trash"))?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                for entry in read_directory(&root)? {
-                    let entry = entry
-                        .map_err(|error| io_error("inspect unformatted root", &root, error))?;
+                for entry in read_directory(root)? {
+                    let entry =
+                        entry.map_err(|error| io_error("inspect unformatted root", root, error))?;
                     let name = entry.file_name();
                     let recognized = name == "live"
                         || name == "trash"
@@ -95,7 +111,7 @@ impl DiskCatalog {
                 }
                 // The marker cannot become authoritative before the empty
                 // live/trash directories are themselves durable.
-                sync_directory(&root)?;
+                self.sync_directory(root)?;
                 let temporary = root.join(format!(".format-{}.tmp", token()?));
                 let mut file = OpenOptions::new()
                     .write(true)
@@ -103,21 +119,41 @@ impl DiskCatalog {
                     .open(&temporary)
                     .map_err(|error| io_error("create format", &temporary, error))?;
                 file.write_all(FORMAT)
-                    .and_then(|()| file.sync_all())
+                    .and_then(|()| self.sync_file(&file))
                     .map_err(|error| io_error("sync format", &temporary, error))?;
                 fs::rename(&temporary, &format)
                     .map_err(|error| io_error("publish format", &format, error))?;
             }
             Err(error) => return Err(io_error("inspect format", &format, error)),
         }
-        sync_directory(&root)?;
-        Ok(Self {
-            root,
-            #[cfg(test)]
-            fault: Mutex::new(None),
-            #[cfg(test)]
-            hook: Mutex::new(None),
-        })
+        self.sync_directory(root)
+    }
+
+    // Keep the generation and marker protocol for in-process retries. Only
+    // persistent catalogs need crash-durable file and directory publication.
+    fn sync_file(&self, file: &File) -> std::io::Result<()> {
+        if self.lifetime == DatabaseLifetime::Persistent {
+            file.sync_all()?;
+        }
+        Ok(())
+    }
+
+    fn sync_directory(&self, path: &Path) -> Result<(), IndexedDbError> {
+        if self.lifetime == DatabaseLifetime::Temporary {
+            return Ok(());
+        }
+        #[cfg(not(windows))]
+        let result = File::open(path).and_then(|file| file.sync_all());
+        #[cfg(windows)]
+        let result = {
+            use std::os::windows::fs::OpenOptionsExt;
+            OpenOptions::new()
+                .access_mode(0x4000_0000)
+                .custom_flags(0x0200_0000)
+                .open(path)
+                .and_then(|file| file.sync_all())
+        };
+        result.map_err(|error| io_error("sync directory", path, error))
     }
 
     pub(super) fn path(
@@ -159,9 +195,9 @@ impl DiskCatalog {
         let name = generation.parent().expect("name path");
         let owner = name.parent().expect("owner path");
         ensure_directory(owner)?;
-        sync_directory(owner.parent().expect("live root"))?;
+        self.sync_directory(owner.parent().expect("live root"))?;
         ensure_directory(name)?;
-        sync_directory(owner)?;
+        self.sync_directory(owner)?;
         // Persist intent before mkdir. An empty unmarked directory then always
         // means missing/corrupt storage, never a safely disposable creation.
         let marker = preparation_marker(generation);
@@ -172,9 +208,9 @@ impl DiskCatalog {
             .open(&marker)
             .map_err(|error| io_error("create preparation marker", &marker, error))?;
         file.write_all(hex(&identity.generation).as_bytes())
-            .and_then(|()| file.sync_all())
+            .and_then(|()| self.sync_file(&file))
             .map_err(|error| io_error("sync preparation marker", &marker, error))?;
-        sync_directory(name)?;
+        self.sync_directory(name)?;
         self.boundary(Boundary::MarkerSynced)?;
         match fs::create_dir(generation) {
             Ok(()) => (),
@@ -186,7 +222,7 @@ impl DiskCatalog {
             }
             Err(error) => return Err(io_error("allocate generation", generation, error)),
         }
-        sync_directory(name)?;
+        self.sync_directory(name)?;
         self.boundary(Boundary::Allocated)
     }
 
@@ -195,26 +231,28 @@ impl DiskCatalog {
         path: &Path,
         connection: &Connection,
     ) -> Result<(), IndexedDbError> {
-        let busy: i64 =
-            connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-        if busy != 0 {
-            return Err(corruption("creating IndexedDB checkpoint is busy"));
+        if self.lifetime == DatabaseLifetime::Persistent {
+            let busy: i64 =
+                connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+            if busy != 0 {
+                return Err(corruption("creating IndexedDB checkpoint is busy"));
+            }
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .and_then(|file| file.sync_all())
+                .map_err(|error| io_error("sync creating database", path, error))?;
         }
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| io_error("sync creating database", path, error))?;
         let generation = path.parent().expect("generation path");
-        sync_directory(generation)?;
+        self.sync_directory(generation)?;
         self.boundary(Boundary::CreatingSynced)?;
         match fs::remove_file(preparation_marker(generation)) {
             Ok(()) => (),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(io_error("remove preparation marker", generation, error)),
         }
-        sync_directory(generation.parent().expect("name path"))
+        self.sync_directory(generation.parent().expect("name path"))
     }
 
     pub(in crate::sqlite::service) fn retire(&self, path: &Path) -> Result<(), IndexedDbError> {
@@ -228,15 +266,15 @@ impl DiskCatalog {
         let trash = self.root.join("trash");
         let slot = trash.join(token()?);
         fs::create_dir(&slot).map_err(|error| io_error("allocate trash slot", &slot, error))?;
-        sync_directory(&trash)?;
+        self.sync_directory(&trash)?;
         // A newly allocated private parent makes payload an unused destination,
         // avoiding rename's overwrite behavior on existing empty directories.
         fs::rename(generation, slot.join("payload"))
             .map_err(|error| io_error("retire generation", generation, error))?;
         self.boundary(Boundary::Renamed)?;
-        sync_directory(parent)?;
+        self.sync_directory(parent)?;
         self.boundary(Boundary::SourceSynced)?;
-        sync_directory(&slot)?;
+        self.sync_directory(&slot)?;
         // Logical deletion is durable. Physical cleanup is retryable.
         let _ = fs::remove_dir_all(&slot);
         Ok(())
@@ -270,7 +308,7 @@ impl DiskCatalog {
                             fs::remove_file(preparation_marker(&directory)).map_err(|error| {
                                 io_error("remove unused preparation marker", &directory, error)
                             })?;
-                            sync_directory(&name)?;
+                            self.sync_directory(&name)?;
                         }
                         continue;
                     }
@@ -300,10 +338,10 @@ impl DiskCatalog {
             .map_err(|error| io_error("discard unpublished generation", generation, error))?;
         // Persist removal before clearing intent, so interrupted recovery
         // cannot resurrect an unmarked empty generation.
-        sync_directory(name)?;
+        self.sync_directory(name)?;
         fs::remove_file(preparation_marker(generation))
             .map_err(|error| io_error("remove preparation marker", generation, error))?;
-        sync_directory(name)
+        self.sync_directory(name)
     }
 
     pub(super) fn cleanup_trash(&self) {
@@ -314,7 +352,7 @@ impl DiskCatalog {
                     let _ = fs::remove_dir_all(path);
                 }
             }
-            let _ = sync_directory(&trash);
+            let _ = self.sync_directory(&trash);
         }
     }
 
@@ -455,21 +493,6 @@ fn require_directory(path: &Path) -> Result<(), IndexedDbError> {
         return Err(corruption("IndexedDB catalog directory is not a directory"));
     }
     Ok(())
-}
-
-fn sync_directory(path: &Path) -> Result<(), IndexedDbError> {
-    #[cfg(not(windows))]
-    let result = File::open(path).and_then(|file| file.sync_all());
-    #[cfg(windows)]
-    let result = {
-        use std::os::windows::fs::OpenOptionsExt;
-        OpenOptions::new()
-            .access_mode(0x4000_0000)
-            .custom_flags(0x0200_0000)
-            .open(path)
-            .and_then(|file| file.sync_all())
-    };
-    result.map_err(|error| io_error("sync directory", path, error))
 }
 
 fn token() -> Result<String, IndexedDbError> {

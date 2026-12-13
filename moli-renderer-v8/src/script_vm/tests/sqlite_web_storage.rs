@@ -43,6 +43,7 @@ fn storage_estimate_does_not_open_local_storage_or_depend_on_its_connection() {
         let (local, owner) = moli_web_storage::new_lazy_sqlite_web_storage_store(
             path.clone(),
             moli_sqlite::OpenMode::Create,
+            moli_sqlite::DatabaseLifetime::Persistent,
             runtime.handle(),
         )
         .unwrap();
@@ -144,6 +145,7 @@ fn sqlite_areas_follow_window_lifetime_without_storage_wrapper_finalizers() {
     let (local, owner) = moli_web_storage::new_lazy_sqlite_web_storage_store(
         directory.path().join("localstorage.sqlite"),
         moli_sqlite::OpenMode::Create,
+        moli_sqlite::DatabaseLifetime::Persistent,
         runtime.handle(),
     )
     .unwrap();
@@ -201,6 +203,7 @@ fn replacing_partition_handles_releases_old_window_area_and_rebinds_storage() {
         let (local, owner) = moli_web_storage::new_lazy_sqlite_web_storage_store(
             directory.path().join(format!("{name}.sqlite")),
             moli_sqlite::OpenMode::Create,
+            moli_sqlite::DatabaseLifetime::Persistent,
             runtime.handle(),
         )
         .unwrap();

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, anyhow, ensure};
 
-use moli_sqlite::{ConnectionOptions, Database, RuntimeHandle};
+use moli_sqlite::{ConnectionOptions, Database, DatabaseLifetime, RuntimeHandle};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -144,18 +144,19 @@ impl ServiceWorkerResourceStore {
     const CONNECTION_OPTIONS: ConnectionOptions = ConnectionOptions {
         cache_kib: 256,
         statement_cache_capacity: 16,
+        lifetime: DatabaseLifetime::Persistent,
     };
 
     pub fn open(path: PathBuf, runtime: RuntimeHandle) -> Result<Self> {
-        let store = Self::deferred(path, runtime, false);
+        let store = Self::deferred(path, runtime, DatabaseLifetime::Persistent);
         store.ensure_open()?;
         Ok(store)
     }
 
-    /// Keep a partition-owned handle without touching SQLite. A fresh
-    /// partition already has an empty registration catalog. If opening or
+    /// Keep a partition-owned handle without touching SQLite. A temporary
+    /// partition starts with an empty registration catalog. If opening or
     /// migrating the database fails, the next access can retry the open.
-    pub fn deferred(path: PathBuf, runtime: RuntimeHandle, fresh_partition: bool) -> Self {
+    pub fn deferred(path: PathBuf, runtime: RuntimeHandle, lifetime: DatabaseLifetime) -> Self {
         let state = Arc::new(StoreState {
             path: Some(path.clone()),
             ..Default::default()
@@ -164,10 +165,15 @@ impl ServiceWorkerResourceStore {
         let database = Database::deferred(
             runtime.clone(),
             path,
-            Self::CONNECTION_OPTIONS,
-            fresh_partition,
+            ConnectionOptions {
+                lifetime,
+                ..Self::CONNECTION_OPTIONS
+            },
+            lifetime == DatabaseLifetime::Temporary,
             move |connection| {
-                connection.pragma_update(None, "synchronous", "FULL")?;
+                if lifetime == DatabaseLifetime::Persistent {
+                    connection.pragma_update(None, "synchronous", "FULL")?;
+                }
                 let next = initialize(connection)?;
                 allocator.next_version_id.store(next, Ordering::Release);
                 Ok(())
@@ -685,6 +691,26 @@ fn read_installed_source(
         "stored Service Worker script does not match its recorded bytes"
     );
     Ok((WorkerScriptResource::new(resource), bytes.into()))
+}
+
+#[test]
+fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
+    for (lifetime, journal, level) in [
+        (DatabaseLifetime::Temporary, "memory", 0),
+        (DatabaseLifetime::Persistent, "wal", 2),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let store = ServiceWorkerResourceStore::deferred(
+            dir.path().join("resources.sqlite"),
+            super::runtime_for_test(),
+            lifetime,
+        );
+        let actual =
+            store.query(|connection| Ok(moli_sqlite::journal_settings_for_test(connection)?))?;
+        assert_eq!(actual, (journal.to_owned(), level));
+        store.close()?;
+    }
+    Ok(())
 }
 
 fn initialize(connection: &mut Connection) -> Result<u64> {

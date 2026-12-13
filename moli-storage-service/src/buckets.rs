@@ -9,6 +9,7 @@ use crate::{SharedStorageService, StorageBucketId, StorageBucketLocator, Storage
 use anyhow::{Context, Result, anyhow, bail};
 use moli_crypto::sha256_hex;
 use moli_indexeddb::IndexedDbManager;
+use moli_sqlite::DatabaseLifetime;
 mod database;
 mod deletion;
 pub(crate) mod indexed_db;
@@ -592,7 +593,7 @@ pub fn new_test_sqlite_storage_bucket_store(
         indexed_db_manager.cloned(),
         storage_service,
         test_runtime(),
-        false,
+        DatabaseLifetime::Persistent,
     );
     // Disk fixtures inspect completed startup cleanup immediately. Cross-store
     // deletion runs asynchronously and may need an initialized registry.
@@ -608,7 +609,7 @@ pub fn new_partition_storage_bucket_store(
     indexed_db_manager: &SharedStorageBucketIndexedDbManager,
     storage_service: SharedStorageService,
     runtime: moli_sqlite::RuntimeHandle,
-    fresh_partition: bool,
+    lifetime: DatabaseLifetime,
 ) -> SharedStorageBucketStore {
     bucket_store(
         path,
@@ -616,7 +617,7 @@ pub fn new_partition_storage_bucket_store(
         Some(indexed_db_manager.clone()),
         storage_service,
         runtime,
-        fresh_partition,
+        lifetime,
     )
 }
 
@@ -626,8 +627,13 @@ fn bucket_store(
     indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
     service: SharedStorageService,
     runtime: moli_sqlite::RuntimeHandle,
-    fresh: bool,
+    lifetime: DatabaseLifetime,
 ) -> SharedStorageBucketStore {
+    let fresh = lifetime == DatabaseLifetime::Temporary;
+    let options = moli_sqlite::ConnectionOptions {
+        lifetime,
+        ..BucketDatabase::CONNECTION_OPTIONS
+    };
     let path = path.with_extension("sqlite");
     let cache_root = cache_storage_root.map(Path::to_path_buf);
     Arc::new_cyclic(|weak: &std::sync::Weak<StorageBucketRegistryHandle>| {
@@ -635,12 +641,12 @@ fn bucket_store(
         let cache = moli_sqlite::Database::deferred_with(
             runtime.clone(),
             path.with_extension("cache.sqlite"),
-            BucketDatabase::CONNECTION_OPTIONS,
+            options,
             fresh,
             move |connection| {
                 let store = owner.upgrade().context("CacheStorage closed during open")?;
                 Ok(cache::CacheRegistry::new(
-                    database::CacheDatabase::open(connection)?,
+                    database::CacheDatabase::open(connection, lifetime)?,
                     store.storage_service(),
                     Arc::downgrade(&store),
                 ))
@@ -650,14 +656,14 @@ fn bucket_store(
         let database = moli_sqlite::Database::deferred_with(
             runtime.clone(),
             path.clone(),
-            BucketDatabase::CONNECTION_OPTIONS,
+            options,
             fresh,
             move |connection| {
                 let store = weak
                     .upgrade()
                     .context("storage bucket store closed during open")?;
                 let database =
-                    initialize_bucket_database(connection, &path, cache_root.as_deref(), fresh)?;
+                    initialize_bucket_database(connection, &path, cache_root.as_deref(), lifetime)?;
                 let mut registry = StorageBucketRegistry::new(database, store.storage_service());
                 if !fresh {
                     registry.revoke(

@@ -4,7 +4,7 @@ use super::{
     updated_storage_size,
 };
 use moli_sqlite::{
-    OpenMode, RuntimeHandle,
+    DatabaseLifetime, OpenMode, RuntimeHandle,
     writeback::{WritebackClient, WritebackError, WritebackOwner, WritebackPolicy},
 };
 use parking_lot::Mutex;
@@ -48,6 +48,7 @@ impl SqliteWebStorageNamespaces {
         let owner = WritebackOwner::deferred(
             path,
             OpenMode::Create,
+            DatabaseLifetime::Temporary,
             runtime,
             SESSION_WRITEBACK,
             initialize,

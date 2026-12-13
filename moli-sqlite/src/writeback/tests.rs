@@ -99,6 +99,7 @@ fn an_unused_deferred_store_never_opens_even_when_flushed_or_closed() {
     let owner = WritebackOwner::<Batch>::deferred(
         path.clone(),
         OpenMode::Create,
+        DatabaseLifetime::Persistent,
         runtime.handle(),
         long_policy(),
         |_| panic!("unused store must not initialize"),
@@ -121,6 +122,7 @@ fn concurrent_first_queries_initialize_one_reused_connection() {
     let owner = WritebackOwner::<Batch>::deferred(
         root.path().join("first.sqlite"),
         OpenMode::Create,
+        DatabaseLifetime::Persistent,
         runtime.handle(),
         long_policy(),
         move |connection| {
@@ -163,6 +165,7 @@ fn deferred_initialization_errors_reach_queries_flush_and_close() {
     let owner = WritebackOwner::<Batch>::deferred(
         root.path().join("broken.sqlite"),
         OpenMode::Create,
+        DatabaseLifetime::Persistent,
         runtime.handle(),
         long_policy(),
         |_| Err(WritebackError::new("injected schema failure")),
@@ -197,6 +200,7 @@ fn a_first_write_opens_and_close_commits_without_a_query() {
     let owner = WritebackOwner::<Batch>::deferred(
         path.clone(),
         OpenMode::Create,
+        DatabaseLifetime::Persistent,
         runtime.handle(),
         long_policy(),
         initialize,
