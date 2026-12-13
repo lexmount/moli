@@ -20,6 +20,7 @@ mod block_selection;
 mod bookmarks;
 mod deletion;
 mod format_block;
+mod fragment_lists;
 mod horizontal_rule;
 mod image;
 mod indentation;
@@ -438,6 +439,7 @@ pub(crate) fn replace_editable_selection_fragment(
     } else {
         (snapshot.start, snapshot.end)
     };
+    let mut block_content = false;
     if let Some(host) = rich_editing_host {
         normalize_fragment_for_fixed_paragraph(
             unsafe { &mut *runtime_ptr },
@@ -446,9 +448,19 @@ pub(crate) fn replace_editable_selection_fragment(
             host,
             fragment,
         )?;
+        block_content =
+            fragment_has_prohibited_children(unsafe { &*runtime_ptr }.dom_host(), fragment);
+        if block_content {
+            fragment_lists::adjust_selection(
+                unsafe { &mut *runtime_ptr },
+                fragment,
+                host,
+                &mut start,
+                &mut end,
+            )?;
+        }
         if !order.is_eq() {
             let dom = unsafe { &*runtime_ptr }.dom_host();
-            let block_content = fragment_has_prohibited_children(dom, fragment);
             let is_wrapper = |node: &Node| {
                 is_inline_formatting(node) || (block_content && is_paragraph_or_heading(node))
             };
@@ -497,9 +509,25 @@ pub(crate) fn replace_editable_selection_fragment(
                 .then_some(())?;
             start = insertion;
         }
+        let (last, list_split) = if let Some(host) = rich_editing_host
+            && block_content
+        {
+            fragment_lists::prepare_insertion(
+                unsafe { &mut *runtime_ptr },
+                document,
+                fragment,
+                last,
+                start.container,
+                host,
+            )?
+        } else {
+            (last, None)
+        };
         let runtime = unsafe { &*runtime_ptr };
-        let split_ancestor = rich_editing_host.and_then(|host| {
-            rich_fragment_split_ancestor(runtime.dom_host(), fragment, start.container, host)
+        let split_ancestor = list_split.or_else(|| {
+            rich_editing_host.and_then(|host| {
+                rich_fragment_split_ancestor(runtime.dom_host(), fragment, start.container, host)
+            })
         });
         let (insertion_node, offset) = if let Some(ancestor) = split_ancestor {
             split_editing_ancestor(
