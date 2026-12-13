@@ -2593,6 +2593,59 @@ fn exec_command_insert_html_keeps_empty_lines_editable() {
 }
 
 #[test]
+fn exec_command_insert_html_restores_formatting_across_a_split_parent() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-split-parent.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = document.getSelection();
+  const paste = html => document.execCommand("insertHTML", false, html);
+  editor.innerHTML = '<nobr id="first">abc</nobr>';
+  const text = editor.firstChild.firstChild;
+  selection.setBaseAndExtent(text, 2, text, 1);
+  paste("<nobr>X</nobr>");
+  const siblings = editor.innerHTML === '<nobr id="first">a</nobr><nobr>X</nobr><nobr>c</nobr>'
+    && selection.anchorNode === editor && selection.anchorOffset === 2;
+
+  document.execCommand("styleWithCSS", false, "false");
+  editor.innerHTML = "<font color=blue>ac</font>";
+  selection.collapse(editor.firstChild.firstChild, 1);
+  paste('<p>b</p><p style="color:red">red</p>');
+  const inherited = editor.children[1].innerHTML === '<font color="#0000ff">b</font>'
+    && editor.children[2].innerHTML === "red" && editor.textContent === "abredc"
+    && selection.anchorNode === editor && selection.anchorOffset === 3;
+
+  document.execCommand("styleWithCSS", false, "true");
+  editor.innerHTML = '<span style="color:blue">c</span>';
+  selection.collapse(editor.firstChild, 0);
+  paste('<p>a<i>b</i><span contenteditable="false">fixed</span><br></p>');
+  const p = editor.firstChild;
+  const css = p.localName === "p" && p.firstChild.localName === "span"
+    && getComputedStyle(p.firstChild).color === "rgb(0, 0, 255)"
+    && p.firstChild.innerHTML === "a<i>b</i>"
+    && p.children[1].textContent === "fixed" && p.lastChild.localName === "br";
+
+  editor.innerHTML = '<font color="blue">ac</font>';
+  selection.collapse(editor.firstChild.firstChild, 1);
+  paste("<i>b</i>");
+  const inline = editor.children[1].outerHTML === "<i>b</i>";
+  return JSON.stringify({siblings, inherited, css, inline});
+})()
+"##,
+        )
+        .expect("pasting a fragment should split incompatible parents and preserve the caret");
+    assert_eq!(
+        result,
+        r#"{"siblings":true,"inherited":true,"css":true,"inline":true}"#
+    );
+}
+
+#[test]
 fn exec_command_create_link_preserves_native_ranges_and_dispatches_input() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-link.test/",
