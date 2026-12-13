@@ -2,6 +2,7 @@ use super::deletion::prune_empty_editor;
 use super::line_break::{
     BreakInsertion, InsertionKind, PreparedBreak, allows_inline_editing_content, collapsed_prefix,
     collapsed_suffix, create_break, insert_line_break_at_range, is_inline_container, prepare_break,
+    requires_text_break,
 };
 use super::{
     collapse_editing_selection, editing_boundary_length, is_inline_formatting,
@@ -192,6 +193,9 @@ fn paragraph_container(
         let style = ComputedStyleRead::new(runtime, handle).rendered_style_facts()?;
         if style.display == ComputedDisplayKind::None || style.hides_contents {
             return None;
+        }
+        if requires_text_break(element) {
+            return Some(ParagraphContainer::LineBreak);
         }
         let html = element.namespace() == XHTML_NS;
         let tag = element.local_name();
