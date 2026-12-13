@@ -6,6 +6,8 @@ use super::service::ServiceWorkerRuntimeService;
 
 // The lane belongs to the runtime. Borrow it at delivery so queued work only
 // owns the payload and cannot keep the runtime alive through a back reference.
+const COMPLETIONS_PER_TURN: usize = 64;
+
 type ServiceWorkerCompletion = Box<dyn FnOnce(&ServiceWorkerRuntimeService) + Send>;
 
 #[derive(Default)]
@@ -45,7 +47,11 @@ impl ServiceWorkerRuntimeService {
                 return None;
             }
             state.draining = true;
-            std::mem::take(&mut state.events)
+            if state.events.len() <= COMPLETIONS_PER_TURN {
+                std::mem::take(&mut state.events)
+            } else {
+                state.events.drain(..COMPLETIONS_PER_TURN).collect()
+            }
         };
         let _drain = ServiceWorkerServiceLaneDrain(lane);
         let count = events.len();
@@ -107,6 +113,36 @@ mod tests {
     use crate::service_worker_runtime::{
         ServiceWorkerRuntimeOwnerWake, service_worker_owner_wake_channel,
     };
+
+    #[test]
+    fn large_batches_yield_without_losing_order_or_the_next_wake() {
+        let service = super::super::service::new_service_worker_runtime_service();
+        let (wake, mut wakes) = service_worker_owner_wake_channel();
+        service.add_owner_wake_sender(wake);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        for index in 0..COMPLETIONS_PER_TURN * 2 + 1 {
+            let order = order.clone();
+            service
+                .service_lane()
+                .enqueue(move |_| order.lock().push(index));
+        }
+        for _ in 0..2 {
+            assert_eq!(service.drain_service_lane(), COMPLETIONS_PER_TURN);
+            assert!(matches!(
+                wakes.try_recv(),
+                Ok(ServiceWorkerRuntimeOwnerWake::ServiceLane)
+            ));
+        }
+        assert_eq!(service.drain_service_lane(), 1);
+        assert!(wakes.try_recv().is_err());
+        assert!(
+            order
+                .lock()
+                .iter()
+                .copied()
+                .eq(0..COMPLETIONS_PER_TURN * 2 + 1)
+        );
+    }
 
     #[test]
     fn concurrent_drains_preserve_service_worker_completion_order() {
