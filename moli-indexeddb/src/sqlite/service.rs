@@ -149,7 +149,16 @@ pub struct DatabaseClient {
     next_connection: Arc<AtomicU64>,
 }
 
+struct Registration {
+    generation: [u8; 16],
+    location: Location,
+    catalog: Option<Arc<catalog::DiskCatalog>>,
+    connection: Option<Connection>,
+}
+
 struct Entry {
+    // Moved directly from a point lookup into the first FIFO command.
+    probed: Option<Connection>,
     identity: Arc<DatabaseIdentity>,
     location: Location,
     state: Arc<Published>,
@@ -402,18 +411,32 @@ impl ServiceClient {
             client.submit_metadata(completion)?;
             return Ok(client);
         }
-        self.register_client(&mut registry, key, generation, location, None, completion)
+        self.register_client(
+            &mut registry,
+            key,
+            Registration {
+                generation,
+                location,
+                catalog: None,
+                connection: None,
+            },
+            completion,
+        )
     }
 
     fn register_client(
         &self,
         registry: &mut Registry,
         key: (Vec<u8>, crate::IndexedDbName),
-        generation: [u8; 16],
-        location: Location,
-        catalog: Option<Arc<catalog::DiskCatalog>>,
+        registration: Registration,
         completion: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<DatabaseClient, DispatchError> {
+        let Registration {
+            generation,
+            location,
+            catalog,
+            connection,
+        } = registration;
         if let Some(path) = location.disk_path()
             && registry.paths.contains(path)
             && registry
@@ -452,6 +475,7 @@ impl ServiceClient {
             self.config,
             state.clone(),
             |owner| Entry {
+                probed: connection,
                 identity: identity.clone(),
                 location: location.clone(),
                 state: state.clone(),
@@ -482,6 +506,9 @@ impl ServiceClient {
             next_connection: self.next_connection.clone(),
         };
         client.submit_metadata(completion)?;
+        if let Some(index) = registry.discovered.get_mut(&key.0) {
+            index.take(&key.1);
+        }
         if let Some(previous) = registry.entries.insert(key, client.clone())
             && let Some(path) = previous.location.disk_path()
         {
@@ -492,6 +519,20 @@ impl ServiceClient {
         }
         Ok(client)
     }
+}
+
+// All FIFOs must already be sealed so a slow owner cannot delay its peers.
+// Wait for every receipt even when one close fails.
+async fn wait_for_retirement(
+    receipts: Vec<moli_sqlite::CloseReceipt>,
+) -> Result<(), IndexedDbError> {
+    let mut failure = None;
+    for receipt in receipts {
+        if let Err(error) = receipt.wait().await {
+            failure.get_or_insert_with(|| IndexedDbError::Io(error.to_string()));
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 impl Service {
@@ -523,15 +564,7 @@ impl Service {
         };
         let receipts = owners.iter().map(|owner| owner.stop()).collect::<Vec<_>>();
         let drained = runtime
-            .wait(async move {
-                let mut failure = None;
-                for receipt in receipts {
-                    if let Err(error) = receipt.wait().await {
-                        failure.get_or_insert_with(|| IndexedDbError::Io(error.to_string()));
-                    }
-                }
-                failure.map_or(Ok(()), Err)
-            })
+            .wait(wait_for_retirement(receipts))
             .map_err(|error| IndexedDbError::Io(error.to_string()))
             .and_then(|result| result);
         let stopped = self.runtime.take().map_or(Ok(()), |mut runtime| {

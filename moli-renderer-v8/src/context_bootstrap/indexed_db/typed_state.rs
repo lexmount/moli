@@ -232,15 +232,13 @@ struct IndexedDbDatabasesSettleTaskPayload {
     settlement: IndexedDbDatabasesSettlement,
 }
 
-pub(super) type Discovery = std::sync::Arc<std::sync::OnceLock<Result<(), IndexedDbError>>>;
+pub(super) type DatabaseList = std::sync::Arc<
+    std::sync::OnceLock<Result<moli_indexeddb::sqlite::service::CatalogSnapshot, IndexedDbError>>,
+>;
 
 pub(super) enum IndexedDbDatabasesSettlement {
-    Ready(RealmValueHandle, bool),
-    AfterRecovery {
-        ready: Discovery,
-        service: moli_indexeddb::sqlite::service::ServiceClient,
-        storage_key: String,
-    },
+    Rejected(RealmValueHandle),
+    List(DatabaseList),
 }
 
 struct IndexedDbRequestDispatchTaskPayload {
@@ -1576,8 +1574,8 @@ fn indexed_db_databases_settle_task_is_ready(
         .databases_settle_tasks
         .get(&id)
         .is_some_and(|task| match &task.settlement {
-            IndexedDbDatabasesSettlement::Ready(..) => true,
-            IndexedDbDatabasesSettlement::AfterRecovery { ready, .. } => ready.get().is_some(),
+            IndexedDbDatabasesSettlement::Rejected(_) => true,
+            IndexedDbDatabasesSettlement::List(ready) => ready.get().is_some(),
         })
 }
 

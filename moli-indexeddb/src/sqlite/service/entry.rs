@@ -43,6 +43,13 @@ impl Entry {
         }
         let entry = self;
         let result = (|| {
+            if let Some(connection) = entry.probed.take() {
+                return Database::from_verified_connection(
+                    connection,
+                    entry.identity.clone(),
+                    entry.state.schema_ids.clone(),
+                );
+            }
             let (connection, create) = match &entry.location {
                 #[cfg(any(test, feature = "test-support"))]
                 Location::Memory if !entry.initialized => {

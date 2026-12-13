@@ -592,6 +592,40 @@ fn prefix_disk_clear_reopens_without_retired_generations_or_a_foreign_owner_loss
 }
 
 #[test]
+fn exact_clear_needs_no_header_and_cold_prefix_clear_checks_ownership() {
+    let directory = Directory::new();
+    let root = directory.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    let exact = resolve(&service, OWNER, "unreadable");
+    seed(&exact);
+    seed(&resolve(&service, b"origin\0bucket", "remove"));
+    seed(&resolve(&service, b"origins\0bucket", "keep"));
+    service.shutdown().unwrap();
+
+    // A future schema cannot be opened, but an explicit clear owns the directory.
+    let path = exact.location.disk_path().unwrap();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
+    let service = Service::on_disk(root, config()).unwrap();
+    assert!(service.databases(OWNER).is_err());
+    service
+        .request_clear_owner(OWNER.to_vec())
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert!(!service.catalog_for_test().owner_path(OWNER).exists());
+    service
+        .prepare_clear_owners_with_prefix(b"origin\0".to_vec())
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert!(service.databases(b"origin\0bucket").unwrap().is_empty());
+    assert_eq!(service.databases(b"origins\0bucket").unwrap().len(), 1);
+}
+
+#[test]
 fn async_owner_clear_recovers_a_cold_catalog_on_its_own_runtime() {
     let directory = Directory::new();
     let root = directory.0.join("cold");

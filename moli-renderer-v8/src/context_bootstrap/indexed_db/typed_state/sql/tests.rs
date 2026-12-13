@@ -978,7 +978,7 @@ fn waiting_sql_tasks_do_not_spin_or_block_ready_owner_tasks() {
     let owner = current_indexed_db_execution_owner(scope);
     let value = v8::undefined(scope).into();
     let value = RealmValueHandle::new(scope, value);
-    let settlement = IndexedDbDatabasesSettlement::Ready(value, false);
+    let settlement = IndexedDbDatabasesSettlement::Rejected(value);
     register_indexed_db_databases_settle_task(scope, task, owner, None, resolver, settlement);
     push_object_to_indexed_db_runtime_array(scope, IndexedDbRuntimeArray::TaskQueue, task);
     assert!(

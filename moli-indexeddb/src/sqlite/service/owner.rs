@@ -188,9 +188,8 @@ impl DatabaseOwner {
         if matches!(result, Err(IndexedDbError::Corruption(_)))
             && entry.is_cold_generation()
             && let (Some(catalog), Location::Disk { path, .. }) = (&entry.catalog, &entry.location)
-            && let Some(header) =
-                catalog::inspect_header(path.clone(), config.connection, catalog, false)?
-            && header.identity == *entry.identity
+            && catalog::inspect_header(path, config.connection, catalog, false)?
+                .is_some_and(|probe| probe.identity == *entry.identity)
         {
             // The failed connection has dropped. Keep the name fenced while
             // the normal delete path retires the exact generation. Queued
