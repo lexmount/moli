@@ -68,6 +68,10 @@ pub(crate) use insert_break::insert_break_in_editing_host;
 #[cfg(feature = "devtools")]
 pub(crate) use insert_text::editing_host_for_input;
 pub(crate) use insert_text::node_has_rich_editing_host;
+#[cfg(feature = "ace-protocol")]
+pub(crate) use lifecycle::select_all_contents;
+#[cfg(feature = "devtools")]
+pub(crate) use lifecycle::select_all_in_document;
 #[cfg(feature = "devtools")]
 pub(crate) use queries::evaluate_live_xpath_search_node_handles;
 
@@ -301,11 +305,7 @@ pub(super) use hit_test::{
     node_document_elements_from_point_callback, node_shadow_root_element_from_point_callback,
     node_shadow_root_elements_from_point_callback,
 };
-#[cfg(feature = "devtools")]
-pub(crate) use lifecycle::exec_command_select_all;
-#[cfg(feature = "ace-protocol")]
-pub(crate) use lifecycle::select_node_contents_in_current_window;
-pub(in crate::native_bridge) use lifecycle::{
+pub(super) use lifecycle::{
     node_document_close_callback, node_document_exec_command_callback, node_document_open_callback,
     node_document_query_command_enabled_callback, node_document_query_command_indeterm_callback,
     node_document_query_command_state_callback, node_document_query_command_supported_callback,

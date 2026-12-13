@@ -1,10 +1,9 @@
 use super::*;
+use crate::native_bridge::document::select_all_contents;
 use crate::native_bridge::element::{
     activate_handle_via_click_with_detail_and_modifiers, form_associated_form_owner,
-    is_valid_submit_button, submit_form_with_submit_event,
-    text_control_set_selection_range_internal, text_control_value,
+    is_valid_submit_button, select_text_control_contents, submit_form_with_submit_event,
 };
-use crate::util::utf16_len;
 use std::collections::HashSet;
 
 #[cfg(test)]
@@ -18,14 +17,7 @@ impl ScriptVm {
             update_focus(scope, runtime_ptr, Some(handle));
             let runtime = unsafe { &*runtime_ptr };
             if crate::native_bridge::element::is_text_control(runtime, handle) {
-                let value_len = utf16_len(&text_control_value(runtime, handle)) as u32;
-                let _ = text_control_set_selection_range_internal(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                    0,
-                    value_len,
-                );
+                select_text_control_contents(scope, runtime_ptr, handle);
                 return Ok(replace_text_control_selection(
                     scope,
                     runtime_ptr,
@@ -57,33 +49,12 @@ impl ScriptVm {
             }
             if contenteditable_editing_host(runtime, handle) != Some(handle)
                 || !runtime.dom_host().is_connected(handle)
+                || !runtime
+                    .dom_host()
+                    .owner_document_handle(handle)
+                    .is_some_and(|document| runtime.document_is_fully_active(document))
+                || !select_all_contents(scope, runtime_ptr, handle)
             {
-                return Ok(false);
-            }
-            let Some(document_handle) = runtime
-                .dom_host()
-                .owner_document_handle(handle)
-                .filter(|&document| runtime.document_is_fully_active(document))
-            else {
-                return Ok(false);
-            };
-            let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
-                scope,
-                runtime_ptr,
-                handle,
-            ) else {
-                return Ok(false);
-            };
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let Some(document) = node_wrapper_from_handle(scope, document_handle) else {
-                return Ok(false);
-            };
-            if !crate::native_bridge::document::select_node_contents_in_current_window(
-                scope,
-                runtime_ptr,
-                document,
-                handle,
-            ) {
                 return Ok(false);
             }
             Ok(replace_contenteditable_selection(
