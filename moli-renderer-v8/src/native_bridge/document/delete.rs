@@ -37,9 +37,13 @@ pub(super) fn exec_command_delete(
         EditingInsertionTarget::TextControl(control) => {
             exec_command_delete_text_control(scope, runtime_ptr, control, forward)
         }
-        EditingInsertionTarget::EditingHost(host) => {
-            delete_in_editing_host(scope, runtime_ptr, document, host, forward)
-        }
+        EditingInsertionTarget::EditingHost(host) => delete_in_editing_host(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            TextEditInputType::deletion(forward, false),
+        ),
     }
 }
 
@@ -48,8 +52,11 @@ pub(crate) fn delete_in_editing_host(
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     host: DomHandle,
-    forward: bool,
+    input_type: TextEditInputType,
 ) -> bool {
+    let Some(forward) = input_type.deletion_direction() else {
+        return false;
+    };
     let Some(changed) =
         super::editing_history::record_in_host(scope, runtime_ptr, document, host, |scope| {
             delete_editable_selection(
@@ -58,6 +65,7 @@ pub(crate) fn delete_in_editing_host(
                 document,
                 host,
                 forward,
+                input_type.deletes_word(),
                 |runtime, node| {
                     runtime.document_is_fully_active(document)
                         && editing_host_at_boundary(runtime, document, node) == Some(host)
@@ -66,11 +74,6 @@ pub(crate) fn delete_in_editing_host(
         })
     else {
         return false;
-    };
-    let input_type = if forward {
-        TextEditInputType::DeleteContentForward
-    } else {
-        TextEditInputType::DeleteContentBackward
     };
     let runtime = unsafe { &*runtime_ptr };
     if changed

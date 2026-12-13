@@ -1003,6 +1003,97 @@ fn exec_command_delete_includes_hidden_nodes_between_caret_and_content() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_word_deletion_keeps_ranges_and_input_types_in_sync() {
+    let mut vm = new_parsed_test_vm(
+        "https://word-deletion.test/",
+        "<!doctype html><p contenteditable>hel<i>lo wo</i><b>rld</b></p>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector('p');
+        const selection = getSelection();
+        const log = [];
+        editor.focus();
+        selection.collapse(editor, 3);
+        editor.addEventListener('beforeinput', e => {
+          const [target] = e.getTargetRanges();
+          log.push([e.inputType, target.startContainer.data, target.startOffset,
+                    target.endContainer.data, target.endOffset].join('/'));
+        });
+        editor.addEventListener('input', e => log.push(e.inputType));
+        "#,
+    )
+    .unwrap();
+    let modifier = if cfg!(target_os = "macos") { 1 } else { 2 };
+    vm.dispatch_key_event(
+        "keydown",
+        "Backspace",
+        "Backspace",
+        "",
+        modifier,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("[...log, editor.innerHTML].join('|')").unwrap(),
+        "deleteWordBackward/lo wo/3/rld/3|deleteWordBackward|hel<i>lo&nbsp;</i>"
+    );
+    for (white_space, end) in [("normal", 10), ("pre", 7)] {
+        vm.eval(&format!(
+            "log.length = 0; editor.style.whiteSpace = '{white_space}'; editor.textContent = 'abc def   '; selection.collapse(editor.firstChild, 4);"
+        ))
+        .unwrap();
+        vm.dispatch_key_event("keydown", "Delete", "Delete", "", modifier, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("log.join('|')").unwrap(),
+            format!("deleteWordForward/abc def   /4/abc def   /{end}|deleteWordForward")
+        );
+    }
+    vm.eval("editor.style.whiteSpace = 'normal';").unwrap();
+    vm.eval(
+        r#"
+        log.length = 0;
+        editor.textContent = 'café house';
+        selection.collapse(editor.firstChild, 0);
+        editor.addEventListener('beforeinput', () => selection.collapse(editor.firstChild, 5), {once:true});
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", modifier, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[...log, editor.textContent.trim()].join('|')")
+            .unwrap(),
+        "deleteWordForward/café house/0/café house/4|deleteWordForward|café"
+    );
+    vm.eval(
+        r#"
+        log.length = 0;
+        editor.textContent = 'words';
+        selection.setBaseAndExtent(editor.firstChild, 3, editor.firstChild, 1);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event(
+        "keydown",
+        "Backspace",
+        "Backspace",
+        "",
+        modifier,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("[...log, editor.textContent].join('|')").unwrap(),
+        "deleteContentBackward/words/1/words/3|deleteContentBackward|wds"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_ranges_describe_the_edit_before_listeners_change_selection() {
     let mut vm = new_parsed_test_vm(
         "https://beforeinput-ranges.test/",

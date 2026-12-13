@@ -4004,16 +4004,20 @@ impl ScriptVm {
             if matches!(key_lower.as_str(), "backspace" | "delete")
                 && let Some(editing_host) = editing_host_for_input(runtime, handle)
             {
+                // A selection is removed as-is even with the word modifier.
+                let word_modifier = if cfg!(target_os = "macos") { 1 } else { 2 };
+                let by_word = modifiers == word_modifier
+                    && runtime
+                        .dom_host()
+                        .owner_document_handle(editing_host)
+                        .and_then(|document| runtime.document_editing_selection(document))
+                        .is_some_and(|selection| selection.start == selection.end);
                 return Ok(input_dispatch_outcome(replace_contenteditable_selection(
                     scope,
                     runtime_ptr,
                     editing_host,
                     "",
-                    if key_lower == "backspace" {
-                        TextEditInputType::DeleteContentBackward
-                    } else {
-                        TextEditInputType::DeleteContentForward
-                    },
+                    TextEditInputType::deletion(key_lower == "delete", by_word),
                 )));
             }
 
