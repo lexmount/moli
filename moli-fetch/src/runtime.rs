@@ -3001,11 +3001,29 @@ fn complete_cached_streaming_raw_job(
     }
 }
 
+const CACHED_BODY_READ_BYTES: usize = 64 * 1024;
+
+const CACHED_BODY_QUEUE_BYTES: usize = 512 * 1024;
+
 async fn send_cached_raw_body_chunks(
     body: moli_file_api::body_data::BodyData,
     body_tx: &mpsc::Sender<Vec<u8>>,
     cancel: &FetchCancelHandle,
 ) -> Result<()> {
+    // Cache hits use the transport channel but read larger blocks. Keep
+    // spare slots out of circulation for this producer's lifetime so an
+    // unread response still queues at most 512 KiB.
+    let spare = body_tx
+        .max_capacity()
+        .saturating_sub(CACHED_BODY_QUEUE_BYTES / CACHED_BODY_READ_BYTES);
+    let _spare_slots = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(crate::FetchCancelled.into()),
+        slots = body_tx.reserve_many(spare) => match slots {
+            Ok(slots) => slots,
+            Err(_) => return Ok(()),
+        },
+    };
     let mut offset = 0;
     while offset < body.len() {
         let permit = tokio::select! {
@@ -3020,7 +3038,7 @@ async fn send_cached_raw_body_chunks(
         let (read_tx, read_rx) = oneshot::channel();
         moli_file_api::body_data::read_body_on_worker(move || {
             if !read_tx.is_closed() {
-                let _ = read_tx.send(backing.read_range(offset, 16 * 1024));
+                let _ = read_tx.send(backing.read_range(offset, CACHED_BODY_READ_BYTES));
             }
         });
         let bytes = tokio::select! {
@@ -3831,7 +3849,7 @@ mod tests {
     async fn cached_raw_response_cancels_with_an_unread_full_queue() -> Result<()> {
         let path =
             std::env::temp_dir().join(format!("moli-full-cached-body-{}", std::process::id()));
-        std::fs::write(&path, vec![b'x'; 64 * 1024])?;
+        std::fs::write(&path, vec![b'x'; CACHED_BODY_QUEUE_BYTES + 1])?;
         let url = "https://example.test/cached";
         let cached = CachedStreamingResponseLookup {
             key: "cache-key".into(),
@@ -3854,7 +3872,7 @@ mod tests {
             cache_state: crate::ResponseCacheState::Local,
         };
         let (started_tx, started_rx) = oneshot::channel();
-        let (body_tx, body_rx) = mpsc::channel(1);
+        let (body_tx, body_rx) = mpsc::channel(32);
         let (completion_tx, completion_rx) = oneshot::channel();
         let cancel = FetchCancelHandle::new();
         let job = StreamingRawRuntimeJob::new(
@@ -3868,7 +3886,7 @@ mod tests {
         let started = started_rx.await??;
         assert!(started.from_cache);
         tokio::time::timeout(Duration::from_secs(2), async {
-            while body_rx.is_empty() {
+            while body_rx.len() < CACHED_BODY_QUEUE_BYTES / CACHED_BODY_READ_BYTES {
                 tokio::task::yield_now().await;
             }
         })
@@ -3881,7 +3899,10 @@ mod tests {
             .context("cancellation must end the producer without draining the queue")??
             .expect_err("the cached response was cancelled");
         assert!(error.is::<crate::FetchCancelled>());
-        assert_eq!(body_rx.len(), 1);
+        assert_eq!(
+            body_rx.len() * CACHED_BODY_READ_BYTES,
+            CACHED_BODY_QUEUE_BYTES
+        );
         drop(started);
         std::fs::remove_file(path)?;
         Ok(())
