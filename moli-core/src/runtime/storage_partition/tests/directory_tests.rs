@@ -1,5 +1,4 @@
 use super::*;
-use moli_browser_profile::{BrowserProfileManifest, ProfileBackendKind, ProfileBackendManifest};
 
 #[test]
 fn cookie_and_local_storage_open_independently_on_first_data_access() -> Result<()> {
@@ -61,20 +60,7 @@ fn profile_switches_to_sqlite_without_importing_old_json() -> Result<()> {
     }))?;
     fs::write(&legacy_local, &local_bytes)?;
     let cookie_bytes = fs::read(&legacy_cookie)?;
-    let mut manifest = BrowserProfileManifest::default_for_paths(&paths);
-    manifest.version = 6;
-    let partition = &mut manifest.partitions[0];
-    for (backend, name) in [
-        (&mut partition.cookies, "cookies.json"),
-        (&mut partition.local_storage, "localstorage.json"),
-    ] {
-        *backend = ProfileBackendManifest {
-            backend: ProfileBackendKind::Json,
-            path: Some(format!("partitions/default/{name}")),
-        };
-    }
-    fs::write(&paths.manifest_path, serde_json::to_vec(&manifest)?)?;
-
+    fs::write(paths.root.join("profile.json"), b"truncated")?;
     {
         let partition = StoragePartitionState::open(Some(&profile.path))?;
         assert!(partition.cookies()?.is_empty());

@@ -1,16 +1,12 @@
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 
-use crate::{
-    BrowserProfileLock, BrowserProfileManifest, BrowserProfilePaths, DEFAULT_PROFILE_PARTITION_ID,
-    ensure_profile_manifest,
-};
+use crate::{BrowserProfileLock, BrowserProfilePaths, DEFAULT_PROFILE_PARTITION_ID};
 
 #[derive(Debug)]
 pub struct BrowserProfile {
     paths: BrowserProfilePaths,
-    manifest: BrowserProfileManifest,
     _lock: BrowserProfileLock,
 }
 
@@ -21,25 +17,14 @@ impl BrowserProfile {
 
     pub fn open_paths(paths: BrowserProfilePaths) -> Result<Self> {
         let profile_lock = BrowserProfileLock::acquire(&paths)?;
-        let manifest = ensure_profile_manifest(&paths).with_context(|| {
-            anyhow!(
-                "failed to initialize browser profile manifest `{}`",
-                paths.manifest_path.display()
-            )
-        })?;
         Ok(Self {
             paths,
-            manifest,
             _lock: profile_lock,
         })
     }
 
     pub fn paths(&self) -> &BrowserProfilePaths {
         &self.paths
-    }
-
-    pub fn manifest(&self) -> &BrowserProfileManifest {
-        &self.manifest
     }
 
     pub fn default_partition(&self) -> BrowserProfilePartition<'_> {
@@ -55,13 +40,12 @@ pub struct BrowserProfilePartition<'a> {
 impl<'a> BrowserProfilePartition<'a> {
     /// Prepare the partition namespace before initializing durable backends.
     pub fn ensure_directory(&self) -> Result<()> {
-        crate::profile_file::create_durable_profile_directory(&self.paths.partition_root)
-            .with_context(|| {
-                format!(
-                    "failed to initialize storage partition `{}`",
-                    self.paths.partition_root.display()
-                )
-            })
+        std::fs::create_dir_all(&self.paths.partition_root).with_context(|| {
+            format!(
+                "failed to initialize storage partition `{}`",
+                self.paths.partition_root.display()
+            )
+        })
     }
 
     pub fn id(&self) -> &'static str {
@@ -116,7 +100,7 @@ mod tests {
     use anyhow::Result;
 
     use super::BrowserProfile;
-    use crate::{BrowserProfilePaths, PROFILE_MANIFEST_VERSION};
+    use crate::BrowserProfilePaths;
 
     struct TempProfileDir {
         path: PathBuf,
@@ -143,16 +127,15 @@ mod tests {
     }
 
     #[test]
-    fn browser_profile_open_acquires_lock_and_ensures_manifest() -> Result<()> {
+    fn browser_profile_open_acquires_lock_without_creating_manifest() -> Result<()> {
         let profile_dir = TempProfileDir::new("open");
         let paths = BrowserProfilePaths::new(&profile_dir.path);
 
         let profile = BrowserProfile::open(&profile_dir.path)?;
 
         assert!(paths.lock_path.exists());
-        assert!(paths.manifest_path.exists());
+        assert!(!paths.root.join("profile.json").exists());
         assert_eq!(profile.paths(), &paths);
-        assert_eq!(profile.manifest().version, PROFILE_MANIFEST_VERSION);
 
         let partition = profile.default_partition();
         assert_eq!(partition.id(), "default");
@@ -179,7 +162,7 @@ mod tests {
         assert_eq!(partition.http_cache_root(), paths.http_cache_root.as_path());
 
         drop(profile);
-        assert!(paths.manifest_path.exists());
+        assert!(!paths.root.join("profile.json").exists());
 
         let _reopened = BrowserProfile::open(&profile_dir.path)?;
         Ok(())
