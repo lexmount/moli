@@ -61,6 +61,32 @@ impl Inspector {
         session.to_owned()
     }
 
+    async fn isolated_world(&mut self, session: &str, frame: &Value) -> i64 {
+        self.call(
+            session,
+            "Page.createIsolatedWorld",
+            json!({"frameId": frame["id"], "worldName": "inspector-test"}),
+        )
+        .await["executionContextId"]
+            .as_i64()
+            .unwrap()
+    }
+
+    async fn console(&mut self, session: &str, world: Option<i64>, expression: &str) -> Value {
+        let mut params = json!({
+            "expression": expression,
+            "includeCommandLineAPI": true,
+            "returnByValue": true,
+            "awaitPromise": true,
+        });
+        if let Some(id) = world {
+            params["contextId"] = json!(id);
+        }
+        let mut reply = self.call(session, "Runtime.evaluate", params).await;
+        assert!(reply.get("exceptionDetails").is_none(), "{reply}");
+        reply["result"]["value"].take()
+    }
+
     async fn sample(&mut self, session: &str) -> [u8; 4] {
         self.id += 1;
         let (width, _, image) = decode_png(&capture_png(&mut self.socket, session, self.id).await);
@@ -160,6 +186,74 @@ async fn websocket_cdp_inspector_history_is_session_local_and_console_only() {
             .await;
         assert_eq!(result["result"]["value"], expected, "{result}");
     }
+    let tree = c.call(session, "Page.getFrameTree", json!({})).await;
+    let world = c.isolated_world(session, &tree["frameTree"]["frame"]).await;
+    let in_world = r#"
+        const nodes = [$0, $1, $2, $3, $4];
+        $0.localMarker = 42;
+        $0.setAttribute("data-shared", "yes");
+        nodes.every((n, i) => n === document.getElementById("fedcb"[i])) &&
+            $0 instanceof HTMLElement && $0.localMarker === 42
+    "#;
+    assert_eq!(c.console(session, Some(world), in_world).await, true);
+    let in_main = r#"
+        $0 === document.getElementById("f") &&
+            $0.localMarker === undefined && $0.getAttribute("data-shared") === "yes"
+    "#;
+    assert_eq!(c.console(session, None, in_main).await, true);
+    let remove = "($0.remove(), [$0.id, $0.localMarker, $0.isConnected])";
+    assert_eq!(
+        c.console(session, Some(world), remove).await,
+        json!(["f", 42, false])
+    );
+    // Removing a node leaves its owner intact. Moving it to a document
+    // without a Window hides the selection until the node comes back.
+    for destination in [
+        "document.implementation.createHTMLDocument('').body",
+        "document.createElement('template').content",
+    ] {
+        let adopt =
+            format!("({destination}.appendChild(nodes[0]), $0 === null && $1 === nodes[1])");
+        assert_eq!(c.console(session, Some(world), &adopt).await, true);
+        assert_eq!(c.console(session, None, "$0 === null").await, true);
+        let restore =
+            "(document.body.appendChild(nodes[0]), $0 === nodes[0] && $0.localMarker === 42)";
+        assert_eq!(c.console(session, Some(world), restore).await, true);
+    }
+    let _ = c.socket.close(None).await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_inspector_does_not_expose_nodes_to_an_unrelated_origin() {
+    let (server, mut c, target) = open_inspector().await;
+    let session = &target.session_id;
+    let root = c.call(session, "DOM.getDocument", json!({})).await;
+    c.call(
+        session,
+        "DOM.setInspectedNode",
+        json!({"nodeId":root["root"]["nodeId"]}),
+    )
+    .await;
+    let create_frame = r#"
+        const selected = $0;
+        new Promise(resolve => {
+            const frame = document.createElement('iframe');
+            frame.onload = () => resolve(selected === document);
+            frame.src = 'data:text/html,<p>other origin</p>';
+            document.body.appendChild(frame);
+        })
+    "#;
+    assert_eq!(c.console(session, None, create_frame).await, true);
+    let tree = c.call(session, "Page.getFrameTree", json!({})).await;
+    let child = &tree["frameTree"]["childFrames"][0]["frame"];
+    let world = c.isolated_world(session, child).await;
+    // Chromium distinguishes an inaccessible selection from an empty slot.
+    let probe = "[window !== top, $0 === null, typeof $1]";
+    assert_eq!(
+        c.console(session, Some(world), probe).await,
+        json!([true, true, "undefined"])
+    );
     let _ = c.socket.close(None).await;
     abort_test_cdp_server(server).await;
 }
