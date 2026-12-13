@@ -526,3 +526,23 @@ fn canvas_path2d_uses_native_brands_across_realms_and_converts_arguments() {
         .expect("Path2D bindings should execute across realms");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn reset_clears_the_bitmap_path_clip_and_saved_drawing_state() {
+    canvas_pixels(
+        r#"
+          ctx.fillRect(0,0,96,96);
+          ctx.translate(10,10);
+          ctx.rect(0,0,20,20);
+          ctx.clip();
+          ctx.save();
+          ctx.reset();
+          ctx.restore();
+          if (ctx.lineWidth !== 1) throw Error('saved state survived reset');
+          ctx.fill();
+          ctx.fillRect(1,1,3,3);
+        "#,
+        &[(2, 2), (12, 12), (40, 40)],
+        &[255, 0, 0],
+    );
+}
