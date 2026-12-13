@@ -5013,6 +5013,118 @@ fn keyboard_typing_distinguishes_empty_lines_from_author_breaks() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_caret_collapses_the_live_selection_before_typing() {
+    let mut vm = new_parsed_test_vm(
+        "https://keyboard-selection-edge.test/",
+        "<!doctype html><div contenteditable><p><a href=x>abc</a></p></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        host.focus();
+        const sel = getSelection(), text = host.querySelector("a").firstChild;
+        const changes = [];
+        for (const type of ["beforeinput", "input"]) {
+          host.addEventListener(type, event => changes.push(event.type));
+        }
+        const report = () => [sel.isCollapsed, sel.focusNode === text, sel.focusOffset, changes.length].join();
+        "#,
+    )
+    .unwrap();
+    let press = |vm: &mut StandaloneScriptVmHarness, key: &str| {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+    };
+    for (key, offset) in [("ArrowLeft", 1), ("ArrowRight", 2), ("Home", 0), ("End", 3)] {
+        for (anchor, focus) in [(1, 2), (2, 1)] {
+            vm.eval(&format!(
+                "sel.setBaseAndExtent(text, {anchor}, text, {focus})"
+            ))
+            .unwrap();
+            press(&mut vm, key);
+            assert_eq!(
+                vm.eval("report()").unwrap(),
+                format!("true,true,{offset},0"),
+                "{key}"
+            );
+        }
+    }
+    vm.eval(
+        r#"
+        sel.setBaseAndExtent(text, 0, text, 3);
+        host.addEventListener("keydown", e => e.preventDefault(), { once: true });
+        "#,
+    )
+    .unwrap();
+    press(&mut vm, "ArrowRight");
+    assert_eq!(vm.eval("sel.toString()").unwrap(), "abc");
+    vm.eval(
+        r#"host.addEventListener("keydown", () => sel.setBaseAndExtent(text, 1, text, 2), { once: true });"#,
+    )
+    .unwrap();
+    press(&mut vm, "ArrowRight");
+    assert_eq!(vm.eval("report()").unwrap(), "true,true,2,0");
+    vm.eval("sel.setBaseAndExtent(text, 0, text, text.length)")
+        .unwrap();
+    assert_eq!(vm.eval("sel.toString()").unwrap(), "abc");
+    press(&mut vm, "ArrowRight");
+    assert_eq!(vm.eval("report()").unwrap(), "true,true,3,0");
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("host.innerHTML + '|' + changes.join()").unwrap(),
+        r#"<p><a href="x">abc</a>x</p>|beforeinput,input"#
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_caret_respects_graphemes_hard_breaks_and_editing_islands() {
+    let mut vm = new_parsed_test_vm(
+        "https://keyboard-editing-caret.test/",
+        "<!doctype html><div contenteditable><p>A😀e\u{301}<b>xy</b><br>z</p><p><i contenteditable=false>skip</i>end</p><pre>one\ntwo</pre></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        host.focus();
+        const sel = getSelection(), [p, q, pre] = host.children;
+        sel.collapse(p.firstChild, 1);
+        const here = () => [sel.focusNode.nodeName, sel.focusNode.textContent, sel.focusOffset].join("|");
+        "#,
+    )
+    .unwrap();
+    let check = |vm: &mut StandaloneScriptVmHarness, key: &str, expected: &str| {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("here()").unwrap(), expected, "{key}");
+    };
+    check(&mut vm, "ArrowRight", "#text|A😀e\u{301}|3");
+    check(&mut vm, "ArrowRight", "#text|A😀e\u{301}|5");
+    check(&mut vm, "ArrowLeft", "#text|A😀e\u{301}|3");
+    check(&mut vm, "End", "#text|xy|2");
+    check(&mut vm, "Home", "#text|A😀e\u{301}|0");
+    check(&mut vm, "End", "#text|xy|2");
+    check(&mut vm, "ArrowRight", "#text|z|0");
+    check(&mut vm, "ArrowRight", "#text|z|1");
+    check(&mut vm, "ArrowRight", "P|skipend|0");
+    check(&mut vm, "ArrowRight", "#text|end|0");
+    check(&mut vm, "ArrowLeft", "P|skipend|0");
+    vm.eval("sel.collapse(pre.firstChild, 5)").unwrap();
+    check(&mut vm, "Home", "#text|one\ntwo|4");
+    check(&mut vm, "ArrowLeft", "#text|one\ntwo|3");
+    check(&mut vm, "End", "#text|one\ntwo|3");
+    vm.eval(
+        r#"host.innerHTML = "<wbr><wbr><span contenteditable=false>island</span><wbr><wbr>";
+           sel.collapse(host, 0);"#,
+    )
+    .unwrap();
+    check(&mut vm, "End", "DIV|island|5");
+    check(&mut vm, "Home", "DIV|island|0");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_typing_at_link_edges_preserves_link_identity_and_continuations() {
     let mut vm = new_parsed_test_vm(
         "https://typing-at-link-edges.test/",

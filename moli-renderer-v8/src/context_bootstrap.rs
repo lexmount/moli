@@ -297,6 +297,8 @@ pub(crate) use navigation_traversal_execution::{
     apply_authorized_history_traversal_task, reject_canceled_history_traversal_results,
     resume_pending_history_traversals,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use selection::keyboard_editing_caret;
 pub(crate) use selection::{
     EditingAlignment, EditingAlignmentState, EditingInlineProperty, EditingInlineStyle,
     EditingInlineStyleOverrides, EditingInlineStyleState, EditingInlineValueState, EditingListKind,
