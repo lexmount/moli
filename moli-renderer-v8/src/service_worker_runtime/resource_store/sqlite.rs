@@ -576,56 +576,27 @@ impl ServiceWorkerResourceStore {
                  ORDER BY registrations.storage_key, registrations.scope_url, versions.slot",
             );
             let mut query = connection.prepare_cached(&sql)?;
-            let candidates = query.query_map(rusqlite::params_from_iter(args), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            })?;
+            let mut rows = query.query(rusqlite::params_from_iter(args))?;
             let pending = state.pending_retirements.lock();
             let mut registrations = Vec::new();
-            let mut invalid = BTreeSet::new();
-            for candidate in candidates {
-                let (storage_key, scope, options, version, version_id, slot) = candidate?;
+            while let Some(row) = rows.next()? {
+                let version_id = row.get(4)?;
+                let slot = row.get_ref(5)?.as_str()?;
                 if slot != "active" && pending.contains(&version_id) {
                     continue;
                 }
-                match read_registration(
+                let registration = read_registration(
                     connection,
-                    &storage_key,
-                    &scope,
-                    &options,
-                    &version,
+                    row.get(0)?,
+                    row.get_ref(1)?.as_str()?,
+                    row.get_ref(2)?.as_str()?,
+                    row.get_ref(3)?.as_str()?,
                     version_id,
-                    &slot,
-                ) {
-                    Ok(value) => registrations.push(value),
-                    Err(error) if error.is::<rusqlite::Error>() => return Err(error),
-                    Err(error) => {
-                        tracing::warn!(%error, "Discarding unreadable Service Worker registration");
-                        invalid.insert((storage_key, scope));
-                    }
-                }
-            }
-            drop(pending);
-            drop(query);
-            if !invalid.is_empty() {
-                let tx = connection.transaction()?;
-                for (key, scope) in invalid {
-                    registrations.retain(|r| r.storage_key != key || r.scope_url.as_str() != scope);
-                    // Keep the installed sources readable by any running version
-                    // until it retires or the store is next opened.
-                    tx.execute("UPDATE registrations SET unregistered = 1 WHERE storage_key=?1 AND scope_url=?2", params![key,scope])?;
-                    tx.execute(
-                        "UPDATE versions SET slot=NULL WHERE storage_key=?1 AND scope_url=?2",
-                        params![key, scope],
-                    )?;
-                }
-                tx.commit()?;
+                    slot,
+                ).inspect_err(|error| {
+                    tracing::debug!(%error, version_id, "could not decode Service Worker registration");
+                })?;
+                registrations.push(registration);
             }
             Ok(registrations)
         }
@@ -924,7 +895,7 @@ fn write_registration(
 
 fn read_registration(
     connection: &Connection,
-    storage_key: &str,
+    storage_key: String,
     scope_url: &str,
     options: &str,
     version: &str,
@@ -950,7 +921,7 @@ fn read_registration(
     }
     Ok(ServiceWorkerStoredRegistration {
         version_id: ServiceWorkerVersionId(u64::try_from(version_id)?),
-        storage_key: storage_key.to_owned(),
+        storage_key,
         scope_url: Url::parse(scope_url)?,
         script_url: version.script_url,
         script_kind: version.script_kind.parse()?,

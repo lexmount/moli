@@ -691,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_registration_does_not_hide_healthy_scopes() -> anyhow::Result<()> {
+    fn malformed_registration_fails_lookup_without_unregistering_the_scope() -> anyhow::Result<()> {
         let temp = TempStorePath::new("bad-version");
         let store = temp.open()?;
         let good = stored_registration();
@@ -699,14 +699,27 @@ mod tests {
         bad.version_id = ServiceWorkerVersionId(2);
         bad.scope_url = good.scope_url.join("broken/")?;
         store.store_installed_version(good.clone())?;
-        store.store_installed_version(bad)?;
+        store.store_installed_version(bad.clone())?;
         store.close()?;
         rusqlite::Connection::open(&temp.path)?
             .execute("UPDATE versions SET properties='{' WHERE version_id=2", [])?;
         let store = temp.open()?;
-        assert_eq!(store.registrations(), vec![good.clone()]);
+        let error = store
+            .query_registrations(StoredRegistrationLookup::All)
+            .unwrap_err();
+        assert!(error.is::<serde_json::Error>());
+        assert_eq!(
+            store.registration_for_key(&registration_key_for(&good)),
+            Some(good.clone())
+        );
         store.close()?;
-        assert_eq!(temp.open()?.registrations(), vec![good]);
+
+        // Restoring just the JSON must make the original registration visible again.
+        rusqlite::Connection::open(&temp.path)?.execute(
+            "UPDATE versions SET properties=(SELECT properties FROM versions WHERE version_id=1) WHERE version_id=2",
+            [],
+        )?;
+        assert_eq!(temp.open()?.registrations(), vec![good, bad]);
         Ok(())
     }
 

@@ -335,21 +335,17 @@ impl CacheDatabase {
     pub(crate) fn cache_request_keys(
         &self,
         cache: StorageBucketCacheId,
-        invalid: &mut Vec<i64>,
     ) -> Result<Vec<super::super::CacheStorageRequest>> {
         let mut query = self.connection.prepare_cached(
-            "SELECT request_url, request, id FROM cache_entries WHERE cache_id = ?1 ORDER BY position, id",
+            "SELECT request_url, request FROM cache_entries WHERE cache_id = ?1 ORDER BY position, id",
         )?;
         let mut rows = query.query([i64::try_from(cache.get())?])?;
         let mut keys = Vec::new();
         while let Some(row) = rows.next()? {
-            match postcard::from_bytes(row.get_ref(1)?.as_blob()?) {
-                Ok(request) => keys.push(super::super::CacheStorageRequest {
-                    url: row.get(0)?,
-                    request,
-                }),
-                Err(_) => invalid.push(row.get(2)?),
-            }
+            keys.push(super::super::CacheStorageRequest {
+                url: row.get(0)?,
+                request: decode_metadata(row, 1)?,
+            });
         }
         Ok(keys)
     }
@@ -544,14 +540,13 @@ impl CacheDatabase {
         Ok(data)
     }
 
-    pub(crate) fn scan_cache_entries<T>(
+    pub(crate) fn scan_cache_entries(
         &self,
         cache: StorageBucketCacheId,
         url: Option<(&str, bool)>,
-        mut select: impl FnMut(StoredCacheEntry) -> Result<Option<T>>,
+        matches: impl Fn(&StoredCacheEntry) -> bool,
         limit: usize,
-        invalid: &mut Vec<i64>,
-    ) -> Result<Vec<T>> {
+    ) -> Result<Vec<StoredCacheEntry>> {
         let select_row = "SELECT id, request_url, request, response_head, body_id,
             (SELECT byte_length FROM cache_bodies AS body WHERE body.id = cache_entries.body_id) AS body_length FROM cache_entries";
         let connection = &self.connection;
@@ -585,27 +580,29 @@ impl CacheDatabase {
         while results.len() < limit
             && let Some(row) = rows.next()?
         {
-            let (Ok(request), Ok(head)) = (
-                postcard::from_bytes(row.get_ref(2)?.as_blob()?),
-                postcard::from_bytes(row.get_ref(3)?.as_blob()?),
-            ) else {
-                invalid.push(row.get(0)?);
-                continue;
-            };
             let entry = StoredCacheEntry {
                 id: row.get(0)?,
                 request_url: row.get(1)?,
-                request,
-                head,
+                request: decode_metadata(row, 2)?,
+                head: decode_metadata(row, 3)?,
                 body: CacheBodyId(row.get(4)?),
                 body_length: row.get::<_, i64>(5)?.try_into()?,
             };
-            if let Some(result) = select(entry)? {
-                results.push(result);
+            if matches(&entry) {
+                results.push(entry);
             }
         }
         Ok(results)
     }
+}
+
+fn decode_metadata<T: serde::de::DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    column: usize,
+) -> Result<T> {
+    postcard::from_bytes(row.get_ref(column)?.as_blob()?)
+        .inspect_err(|error| tracing::warn!(%error, "could not decode CacheStorage metadata"))
+        .context("invalid CacheStorage metadata")
 }
 
 pub(super) fn delete_bucket_caches(
@@ -716,55 +713,6 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
         })?;
         store.close()?;
     }
-    Ok(())
-}
-
-#[test]
-fn invalid_cache_metadata_skips_only_the_bad_entry_and_retires_its_body() -> Result<()> {
-    let mut db = CacheDatabase::open(
-        moli_sqlite::open_private_memory(BucketDatabase::CONNECTION_OPTIONS)?,
-        DatabaseLifetime::Temporary,
-    )?;
-    let bucket = StorageBucketId::new(1).unwrap();
-    let cache = db.cache_open(bucket, "test")?;
-    let request = StorageBucketCachedRequest {
-        method: "GET".into(),
-        headers: vec![],
-    };
-    let head = FetchResponseHead {
-        metadata: Default::default(),
-        status: 200,
-        status_text: "OK".into(),
-        headers: vec![],
-    };
-    let mut bodies = Vec::new();
-    for url in ["https://example.test/bad", "https://example.test/good"] {
-        let body = db.begin_cache_body(bucket)?;
-        db.append_cache_body(body, std::iter::once(b"data"))?;
-        db.publish_cache_entry(
-            StorageBucketDurability::Relaxed,
-            StagedCacheEntry {
-                cache,
-                body,
-                url,
-                url_without_fragment: url,
-                url_without_search: url,
-                request: &request,
-                response_head: &head,
-                usage_bytes: 4,
-            },
-        )?;
-        bodies.push(body);
-    }
-    db.execute_cache_fault_sql(
-        "UPDATE cache_entries SET response_head=x'ff' WHERE request_url='https://example.test/bad'",
-    )?;
-    let mut invalid = Vec::new();
-    let visible = db.scan_cache_entries(cache, None, |e| Ok(Some(e.body)), 1, &mut invalid)?;
-    assert_eq!(visible, &bodies[1..]);
-    assert_eq!(db.delete_cache_entries(invalid)?, &bodies[..1]);
-    assert_eq!(db.cache_usage(bucket)?, 4);
-    assert_eq!(db.read_cache_body(bodies[1], 0..4)?, b"data");
     Ok(())
 }
 
