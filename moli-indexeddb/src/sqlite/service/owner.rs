@@ -181,6 +181,26 @@ impl DatabaseOwner {
             .ok_or_else(|| IndexedDbError::InvalidState("stale IndexedDB database client".into()))
     }
 
+    pub(super) fn load_metadata(&mut self) -> Result<CommandResult, IndexedDbError> {
+        let config = self.config;
+        let entry = self.entry()?;
+        let result = entry.metadata(config);
+        if matches!(result, Err(IndexedDbError::Corruption(_)))
+            && entry.is_cold_generation()
+            && let (Some(catalog), Location::Disk { path, .. }) = (&entry.catalog, &entry.location)
+            && let Some(header) =
+                catalog::inspect_header(path.clone(), config.connection, catalog, false)?
+            && header.identity == *entry.identity
+        {
+            // The failed connection has dropped. Keep the name fenced while
+            // the normal delete path retires the exact generation. Queued
+            // requests on this owner must never open the replacement.
+            entry.state.deleting.store(true, Ordering::Release);
+            self.run_command(Command::DeleteDatabase, None, Ok(()))?;
+        }
+        result
+    }
+
     pub(super) fn close(&mut self) -> Result<(), IndexedDbError> {
         let result = self
             .entry
