@@ -1,33 +1,26 @@
 use super::{BucketRecord, StorageBucketDurability, StorageBucketId, StorageBucketIdentity};
-use anyhow::{Context, Result, bail};
-use moli_sqlite::{CommitSync, ConnectionOptions, DatabaseLifetime};
+use anyhow::{Result, bail};
+use moli_sqlite::{ConnectionOptions, DatabaseLifetime};
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
 mod cache;
 pub(super) use cache::{CacheBodyId, CacheDatabase, StagedCacheEntry, StoredCacheEntry};
 
 const APPLICATION_ID: i32 = 0x4d4c5342; // MLSB
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const SCHEMA: &str = "
-CREATE TABLE registry (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    next_id BLOB NOT NULL CHECK (length(next_id) = 8 AND next_id != zeroblob(8)),
-    imported INTEGER NOT NULL CHECK (imported IN (0, 1)),
-    cache_imported INTEGER NOT NULL CHECK (cache_imported IN (0, 1))
-) STRICT;
-INSERT INTO registry VALUES (1, X'0000000000000001', 0, 0);
-
 CREATE TABLE buckets (
     storage_key TEXT NOT NULL,
     name TEXT NOT NULL,
-    id BLOB NOT NULL UNIQUE CHECK (length(id) = 8 AND id != zeroblob(8)),
+    id BLOB NOT NULL CHECK (length(id) = 8 AND id != zeroblob(8)),
     expires REAL,
     strict_durability INTEGER NOT NULL CHECK (strict_durability IN (0, 1)),
     quota BLOB CHECK (length(quota) = 8),
     persisted INTEGER NOT NULL CHECK (persisted IN (0, 1)),
     deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
-    PRIMARY KEY (storage_key, name)
+    PRIMARY KEY (id)
 ) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX bucket_name ON buckets(storage_key, name) WHERE deleted = 0;
 CREATE INDEX bucket_expiration ON buckets(expires)
     WHERE deleted = 0 AND expires IS NOT NULL;
 CREATE INDEX bucket_tombstones ON buckets(storage_key, name) WHERE deleted = 1;
@@ -74,22 +67,12 @@ impl BucketDatabase {
         lifetime: DatabaseLifetime::Persistent,
     };
 
-    pub(super) fn on_disk(connection: Connection, lifetime: DatabaseLifetime) -> Result<Self> {
-        // Other stores reference an ID or remove its files only after
-        // this commit. The ID allocation or tombstone must survive it.
-        lifetime.set_commit_sync(&connection, CommitSync::Full)?;
-        Self::initialize(connection, lifetime == DatabaseLifetime::Temporary)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn open_memory_for_test() -> Result<Self> {
-        Self::initialize(
-            moli_sqlite::open_private_memory(Self::CONNECTION_OPTIONS)?,
-            false,
-        )
+        Self::on_disk(moli_sqlite::open_private_memory(Self::CONNECTION_OPTIONS)?)
     }
 
-    fn initialize(mut connection: Connection, fresh: bool) -> Result<Self> {
+    pub(super) fn on_disk(mut connection: Connection) -> Result<Self> {
         connection.pragma_update(None, "foreign_keys", true)?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let application: i32 =
@@ -97,9 +80,6 @@ impl BucketDatabase {
         if version == 0 && application == 0 {
             let tx = connection.transaction()?;
             tx.execute_batch(SCHEMA)?;
-            if fresh {
-                tx.execute("UPDATE registry SET imported = 1, cache_imported = 1", [])?;
-            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.commit()?;
@@ -110,47 +90,6 @@ impl BucketDatabase {
             moli_sqlite::require_schema_version(&connection, SCHEMA_VERSION)?;
         }
         Ok(Self { connection })
-    }
-
-    pub(crate) fn needs_cache_import(&self) -> Result<bool> {
-        Ok(self
-            .connection
-            .query_row("SELECT cache_imported = 0 FROM registry", [], |row| {
-                row.get(0)
-            })?)
-    }
-
-    pub(crate) fn finish_cache_import(&self) -> Result<()> {
-        self.connection
-            .execute("UPDATE registry SET cache_imported = 1", [])?;
-        Ok(())
-    }
-
-    pub(super) fn needs_import(&self) -> Result<bool> {
-        Ok(self
-            .connection
-            .query_row("SELECT imported = 0 FROM registry", [], |row| row.get(0))?)
-    }
-
-    pub(super) fn import(
-        &mut self,
-        next_id: u64,
-        live: impl IntoIterator<Item = (StorageBucketIdentity, BucketRecord)>,
-        deleted: impl IntoIterator<Item = StorageBucketIdentity>,
-    ) -> Result<()> {
-        let tx = self.connection.transaction()?;
-        for (identity, record) in live {
-            Self::insert(&tx, &identity, record, false)?;
-        }
-        for identity in deleted {
-            Self::insert(&tx, &identity, BucketRecord::default(), true)?;
-        }
-        tx.execute(
-            "UPDATE registry SET next_id = ?1, imported = 1",
-            [next_id.max(1).to_be_bytes()],
-        )?;
-        tx.commit()?;
-        Ok(())
     }
 
     pub(super) fn open_bucket(
@@ -188,45 +127,50 @@ impl BucketDatabase {
             }
             (StorageBucketIdentity::new(storage_key, name, id), record)
         } else {
-            let bytes: [u8; 8] =
-                tx.query_row("SELECT next_id FROM registry", [], |row| row.get(0))?;
-            let value = u64::from_be_bytes(bytes);
-            let next = value
-                .checked_add(1)
-                .context("storage bucket ID space is exhausted")?;
-            let id = StorageBucketId::new(value).context("storage bucket ID cannot be zero")?;
-            let identity = StorageBucketIdentity::new(storage_key, name, id);
             let record = BucketRecord::default().apply(options);
-            Self::insert(&tx, &identity, record, false)?;
-            tx.execute("UPDATE registry SET next_id = ?1", [next.to_be_bytes()])?;
-            (identity, record)
+            let id = Self::allocate(&tx, storage_key, name, record, || {
+                let mut bytes = [0; 8];
+                moli_crypto::fill_secure_random(&mut bytes)?;
+                Ok(u64::from_be_bytes(bytes))
+            })?;
+            (StorageBucketIdentity::new(storage_key, name, id), record)
         };
         tx.commit()?;
         Ok(result)
     }
 
-    fn insert(
+    fn allocate(
         connection: &Connection,
-        identity: &StorageBucketIdentity,
+        storage_key: &str,
+        name: &str,
         record: BucketRecord,
-        deleted: bool,
-    ) -> Result<()> {
-        connection.execute(
-            "INSERT INTO buckets
-                (storage_key, name, id, expires, strict_durability, quota, persisted, deleted)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                identity.storage_key(),
-                identity.name(),
-                identity.bucket_id().get().to_be_bytes(),
-                record.expires,
-                record.durability == StorageBucketDurability::Strict,
-                record.quota.map(u64::to_be_bytes),
-                record.persisted,
-                deleted,
-            ],
-        )?;
-        Ok(())
+        mut random: impl FnMut() -> Result<u64>,
+    ) -> Result<StorageBucketId> {
+        // Persisted IDB handles use a signed SQLite integer. Only an ID
+        // collision (including a tombstone) can be retried here.
+        for _ in 0..16 {
+            let Some(id) = StorageBucketId::new(random()? & i64::MAX as u64) else {
+                continue;
+            };
+            if connection.execute(
+                "INSERT INTO buckets
+                   (storage_key, name, id, expires, strict_durability, quota, persisted, deleted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0) ON CONFLICT(id) DO NOTHING",
+                params![
+                    storage_key,
+                    name,
+                    id.get().to_be_bytes(),
+                    record.expires,
+                    record.durability == StorageBucketDurability::Strict,
+                    record.quota.map(u64::to_be_bytes),
+                    record.persisted
+                ],
+            )? == 1
+            {
+                return Ok(id);
+            }
+        }
+        bail!("failed to allocate a unique storage bucket ID")
     }
 
     pub(super) fn by_name(
@@ -363,4 +307,30 @@ fn record(row: &Row<'_>, offset: usize) -> rusqlite::Result<BucketRecord> {
             .map(u64::from_be_bytes),
         persisted: row.get(offset + 3)?,
     })
+}
+
+#[test]
+fn bucket_ids_retry_collisions_including_deleted_rows() -> Result<()> {
+    let db = BucketDatabase::open_memory_for_test()?;
+    let create = |name, mut values: std::vec::IntoIter<u64>| {
+        BucketDatabase::allocate(&db.connection, "key", name, BucketRecord::default(), || {
+            values
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("test entropy exhausted"))
+        })
+    };
+    create("old", vec![7].into_iter())?;
+    db.connection.execute("UPDATE buckets SET deleted=1", [])?;
+    create("live", vec![8].into_iter())?;
+    assert_eq!(
+        create("new", vec![0, 7, 8, u64::MAX].into_iter())?.get(),
+        i64::MAX as u64
+    );
+    assert!(
+        create("new", vec![9].into_iter())
+            .unwrap_err()
+            .to_string()
+            .contains("UNIQUE")
+    );
+    Ok(())
 }

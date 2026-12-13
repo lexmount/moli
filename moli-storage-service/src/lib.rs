@@ -182,7 +182,7 @@ impl StorageService {
                 format!("d:{}:{storage_key}", storage_key.len())
             }
             StorageBucketLocator::Named { bucket_id, .. } => {
-                format!("n:{}:{storage_key}:{}", storage_key.len(), bucket_id.get())
+                format!("n2:{}:{storage_key}:{}", storage_key.len(), bucket_id.get())
             }
         };
         OpfsBucketKey::new(serialized)

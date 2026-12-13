@@ -52,7 +52,6 @@ impl Fixture {
     ) -> SharedStorageBucketStore {
         new_test_sqlite_storage_bucket_store(
             root.join("buckets.json"),
-            Some(&root.join("cache")),
             Some(manager),
             StorageService::on_disk(root.join("opfs")).unwrap(),
         )
@@ -482,11 +481,11 @@ fn sql_bucket_startup_replays_durable_tombstones_before_reusing_a_name() {
         0
     );
     assert!(fixture.sql().owner_usage_bytes(b"unrelated").unwrap() > 0);
-    assert!(fixture.open("deleted").bucket_id() > old.bucket_id());
+    assert!(fixture.open("deleted").bucket_id() != old.bucket_id());
 }
 
 #[test]
-fn old_bucket_metadata_can_open_sql_without_importing_old_indexeddb_json() {
+fn legacy_metadata_is_invisible_to_current_sql() {
     let fixture = Fixture::new();
     fixture.store.close().unwrap();
     fs::remove_file(fixture.root.join("buckets.sqlite")).unwrap();
@@ -503,8 +502,8 @@ fn old_bucket_metadata_can_open_sql_without_importing_old_indexeddb_json() {
     )
     .unwrap();
     let store = Fixture::open_store(&fixture.root, &fixture.manager);
-    let identity = store.lock().bucket_identity(OWNER, "old").unwrap();
-    assert_eq!(identity.bucket_id().get(), 17);
+    assert!(store.lock().bucket_identity(OWNER, "old").is_none());
+    let identity = store.lock().open_bucket(OWNER, "old").unwrap();
     assert_eq!(
         fs::read(fixture.root.join("indexeddb")).unwrap(),
         b"unreadable legacy IndexedDB format"

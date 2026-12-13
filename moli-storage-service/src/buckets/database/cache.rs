@@ -1,6 +1,8 @@
 //! CacheStorage owns its own file, connection and FIFO.
 
-use super::{BucketDatabase, Connection, DatabaseLifetime};
+#[cfg(test)]
+use super::BucketDatabase;
+use super::{Connection, DatabaseLifetime};
 use crate::buckets::{
     StorageBucketCacheId, StorageBucketCachedRequest, StorageBucketDurability, StorageBucketId,
 };
@@ -159,17 +161,6 @@ impl CacheDatabase {
     pub(in crate::buckets) fn close(self) -> Result<()> {
         self.connection.close().map_err(|(_, error)| error)?;
         Ok(())
-    }
-
-    pub(in crate::buckets) fn cache_for_import(path: &std::path::Path) -> Result<Self> {
-        Self::open(
-            moli_sqlite::open_disk(
-                &path.with_extension("cache.sqlite"),
-                moli_sqlite::OpenMode::Create,
-                BucketDatabase::CONNECTION_OPTIONS,
-            )?,
-            DatabaseLifetime::Persistent,
-        )
     }
 
     #[cfg(test)]
@@ -438,29 +429,11 @@ impl CacheDatabase {
             StorageBucketDurability::Strict => CommitSync::Full,
         };
         let tx = self.write(sync)?.transaction()?;
-        let position = tx.query_row(
+        let position: i64 = tx.query_row(
             "SELECT coalesce(max(position), 0) + 1 FROM cache_entries WHERE cache_id = ?1",
             [i64::try_from(entry.cache.get())?],
             |row| row.get(0),
         )?;
-        Self::publish_cache_entry_at(tx, entry, position)
-    }
-
-    pub(crate) fn publish_imported_cache_entry(
-        &mut self,
-        entry: StagedCacheEntry<'_>,
-        position: u64,
-    ) -> Result<Option<CacheBodyId>> {
-        let position = i64::try_from(position)?;
-        let tx = self.write(CommitSync::Full)?.transaction()?;
-        Self::publish_cache_entry_at(tx, entry, position)
-    }
-
-    fn publish_cache_entry_at(
-        tx: rusqlite::Transaction<'_>,
-        entry: StagedCacheEntry<'_>,
-        position: i64,
-    ) -> Result<Option<CacheBodyId>> {
         let request = postcard::to_allocvec(entry.request)?;
         let response_head = postcard::to_allocvec(entry.response_head)?;
         let cache_id = i64::try_from(entry.cache.get())?;
@@ -527,6 +500,7 @@ impl CacheDatabase {
         Ok(more)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn reap_cache_body(&mut self, body: CacheBodyId) -> Result<()> {
         while self.reap_body_step(body)? {}
         Ok(())
@@ -673,7 +647,6 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
         let store = bucket_store(
             &dir.path().join("buckets.sqlite"),
             None,
-            None,
             StorageService::in_memory_for_test(),
             test_runtime(),
             lifetime,
@@ -684,7 +657,7 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
             Ok(())
         };
         let bucket = store.execute(move |catalog| {
-            check(&catalog.database.connection, full)?;
+            check(&catalog.database.connection, normal)?;
             Ok(catalog.open_bucket("site", "images")?.bucket_id())
         })?;
         store.cache.execute_blocking(None, move |cache| {
@@ -724,13 +697,13 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
                 db.publish_cache_entry(durability, entry(body))?;
                 check(&db.connection, level)?;
             }
-            let imported = db.begin_cache_body(bucket)?;
+            let replacement = db.begin_cache_body(bucket)?;
             let retired = db
-                .publish_imported_cache_entry(entry(imported), 3)?
+                .publish_cache_entry(StorageBucketDurability::Strict, entry(replacement))?
                 .unwrap();
             check(&db.connection, full)?;
             assert!(
-                db.append_cache_body(imported, std::iter::once(b"bad"))
+                db.append_cache_body(replacement, std::iter::once(b"bad"))
                     .is_err()
             );
             check(&db.connection, normal)?;
