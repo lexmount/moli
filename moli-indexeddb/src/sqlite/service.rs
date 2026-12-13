@@ -19,7 +19,7 @@ mod clear;
 pub use clear::{OwnerClear, OwnerClearRequest};
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     path::{Path, PathBuf},
     sync::{
@@ -281,6 +281,7 @@ struct Registry {
     closed: bool,
     next_id: u64,
     entries: BTreeMap<(Vec<u8>, crate::IndexedDbName), DatabaseClient>,
+    paths: BTreeSet<PathBuf>,
     clearing: BTreeMap<clear::ClearScope, clear::ClearingOwner>,
 }
 
@@ -411,9 +412,12 @@ impl ServiceClient {
         completion: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<DatabaseClient, DispatchError> {
         if let Some(path) = location.disk_path()
-            && registry.entries.iter().any(|(other_key, client)| {
-                other_key != &key && client.location.disk_path() == Some(path)
-            })
+            && registry.paths.contains(path)
+            && registry
+                .entries
+                .get(&key)
+                .and_then(|client| client.location.disk_path())
+                != Some(path)
         {
             return Err(DispatchError::IdentityConflict);
         }
@@ -487,7 +491,14 @@ impl ServiceClient {
         if !initialized {
             client.submit_metadata(completion)?;
         }
-        registry.entries.insert(key, client.clone());
+        if let Some(previous) = registry.entries.insert(key, client.clone())
+            && let Some(path) = previous.location.disk_path()
+        {
+            registry.paths.remove(path);
+        }
+        if let Some(path) = client.location.disk_path() {
+            registry.paths.insert(path.to_owned());
+        }
         Ok(client)
     }
 }

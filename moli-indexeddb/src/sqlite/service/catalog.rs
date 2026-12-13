@@ -17,8 +17,25 @@ pub(super) struct CatalogRecovery {
 }
 
 impl Registry {
-    pub(super) fn reap_closed(&mut self) {
+    fn owner_clients<'a>(&'a self, owner: &'a [u8]) -> impl Iterator<Item = &'a DatabaseClient> {
+        self.entries
+            .range((owner.to_vec(), crate::IndexedDbName::default())..)
+            .take_while(move |((stored, _), _)| stored == owner)
+            .map(|(_, client)| client)
+    }
+
+    pub(super) fn retain_clients(&mut self, keep: impl Fn(&DatabaseClient) -> bool) {
         self.entries.retain(|_, client| {
+            let retained = keep(client);
+            if !retained && let Some(path) = client.location.disk_path() {
+                self.paths.remove(path);
+            }
+            retained
+        });
+    }
+
+    pub(super) fn reap_closed(&mut self) {
+        self.retain_clients(|client| {
             !client.state.closed.load(Ordering::Acquire)
                 || client.state.failure.lock().is_some()
                 || (client.catalog.is_some() && !client.state.deleted.load(Ordering::Acquire))
@@ -181,16 +198,13 @@ impl ServiceClient {
             schema_ids,
         } in headers
         {
-            if registry
-                .entries
-                .keys()
-                .any(|(owner, name)| owner == &identity.owner_key && name == &identity.name)
-            {
+            let key = (identity.owner_key, identity.name);
+            if registry.entries.contains_key(&key) {
                 return Err(corruption("multiple generations for one IndexedDB name"));
             }
             self.register_client(
                 &mut registry,
-                (identity.owner_key, identity.name),
+                key,
                 identity.generation,
                 Location::Disk {
                     path,
@@ -309,10 +323,7 @@ impl ServiceClient {
         }
         registry.check_owner(owner_key)?;
         let mut databases = Vec::new();
-        for ((owner, _), client) in &registry.entries {
-            if owner != owner_key {
-                continue;
-            }
+        for client in registry.owner_clients(owner_key) {
             let Some(metadata) = client.catalog_metadata()? else {
                 continue;
             };
@@ -343,12 +354,7 @@ impl ServiceClient {
             ));
         }
         registry.check_owner(owner_key)?;
-        let client = registry
-            .entries
-            .iter()
-            .find_map(|((owner, stored), client)| {
-                (owner == owner_key && stored == name).then_some(client)
-            });
+        let client = registry.entries.get(&(owner_key.to_vec(), name.clone()));
         let Some(client) = client else {
             return Ok(None);
         };
@@ -386,10 +392,8 @@ impl ServiceClient {
         }
         registry.check_owner(owner_key)?;
         let mut usage = 0_u64;
-        for ((owner, _), client) in &registry.entries {
-            if owner == owner_key
-                && let Some(metadata) = client.catalog_metadata()?
-            {
+        for client in registry.owner_clients(owner_key) {
+            if let Some(metadata) = client.catalog_metadata()? {
                 usage = usage
                     .checked_add(metadata.usage)
                     .ok_or_else(|| corruption("IndexedDB aggregate usage overflow"))?;
