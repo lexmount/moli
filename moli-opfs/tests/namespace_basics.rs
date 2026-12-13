@@ -3,12 +3,12 @@
 pub mod common;
 
 use common::{file_text, memory_fixture};
-use moli_opfs::{DirectoryEntry, EntryKind, OpfsError, OpfsPath};
+use moli_opfs::{DirectoryEntry, EntryKind, OpfsError};
 
 #[test]
 fn first_use_creates_a_nested_tree_and_resolves_handles() {
     let (opfs, bucket, root) = memory_fixture("first-use");
-    assert_eq!(root, OpfsPath::root());
+    assert!(root.is_root() && root.instance().is_some());
     assert_eq!(opfs.ensure_root(&bucket).unwrap(), root);
 
     let projects = opfs

@@ -497,7 +497,11 @@ fn indexed_db_external_object_from_file_system_handle(
     IndexedDbExternalObject::FileSystemHandle {
         kind,
         bucket,
-        path: payload.path,
+        // A slash cannot occur in an OPFS component. Use the existing path
+        // encoding so v3 stores and other external objects keep their format.
+        path: std::iter::once(format!("/opfs2/{:016x}", payload.instance))
+            .chain(payload.path)
+            .collect(),
     }
 }
 
@@ -515,9 +519,19 @@ fn file_system_handle_payload_from_indexed_db_external_object(
         IndexedDbFileSystemHandleBucket::Default => None,
         IndexedDbFileSystemHandleBucket::Named { bucket_id } => Some(*bucket_id),
     };
+    // A legacy handle may share a record with an independent File or Blob.
+    // Preserve the record and bind that handle to an unreachable incarnation.
+    let (instance, path) = match path.split_first() {
+        Some((tag, rest)) if tag.starts_with("/opfs2/") => (
+            u64::from_str_radix(tag.strip_prefix("/opfs2/")?, 16).ok()?,
+            rest,
+        ),
+        _ => (0, path.as_slice()),
+    };
     Some(FileSystemHandleDurablePayload {
         bucket_id,
-        path: path.clone(),
+        instance,
+        path: path.to_vec(),
         kind,
     })
 }

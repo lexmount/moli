@@ -172,14 +172,18 @@ impl StoragePartitionState {
             })?;
             let storage_buckets_path = partition.storage_buckets_path();
             let opfs_root = partition.opfs_root();
-            let storage_service = StorageService::on_disk(opfs_root.to_path_buf())
-                .map_err(|error| anyhow!(error))
-                .with_context(|| {
-                    anyhow!(
-                        "failed to initialize browser profile OPFS `{}`",
-                        opfs_root.display()
-                    )
-                })?;
+            let storage_service = StorageService::on_partition(
+                opfs_root.to_path_buf(),
+                lifetime,
+                sqlite_runtime.handle(),
+            )
+            .map_err(|error| anyhow!(error))
+            .with_context(|| {
+                anyhow!(
+                    "failed to initialize browser profile OPFS `{}`",
+                    opfs_root.display()
+                )
+            })?;
             let storage_bucket_store = new_partition_storage_bucket_store(
                 storage_buckets_path,
                 &indexed_db_manager,
@@ -205,9 +209,10 @@ impl StoragePartitionState {
             )
             .map_err(|error| anyhow!(error))
             .context("failed to initialize temporary IndexedDB")?;
-            let storage_service = StorageService::on_disk(root.join("opfs"))
-                .map_err(|error| anyhow!(error))
-                .context("failed to initialize temporary OPFS")?;
+            let storage_service =
+                StorageService::on_partition(root.join("opfs"), lifetime, sqlite_runtime.handle())
+                    .map_err(|error| anyhow!(error))
+                    .context("failed to initialize temporary OPFS")?;
             let storage_bucket_store = new_partition_storage_bucket_store(
                 &root.join("storage-buckets-v4.sqlite"),
                 &indexed_db_manager,
@@ -608,6 +613,9 @@ mod tests {
             opfs.write_file(&key, &file, b"temporary bytes", None)?;
             Ok::<_, moli_storage_service::OpfsError>(file)
         })?;
+        first
+            .storage_service
+            .with_opfs(|opfs| assert!(!opfs.release_idle(std::time::Duration::ZERO)));
         // A separate backend must see the bytes through the host filesystem,
         // without sharing the first service's in-memory namespace.
         let reopened = moli_storage_service::StorageService::on_disk(root.join("opfs"))?;

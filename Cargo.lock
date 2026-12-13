@@ -5436,11 +5436,12 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "moli-crypto",
+ "moli-opfs",
+ "moli-sqlite",
  "parking_lot",
+ "rusqlite",
  "serde",
- "serde_json",
  "thiserror 2.0.18",
- "typed-num",
 ]
 
 [[package]]
