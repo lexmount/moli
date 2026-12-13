@@ -1,4 +1,4 @@
-//! One service task proposes reclamation through each database's own FIFO.
+//! Only physically open disk connections need idle probes. Recheck in their FIFO.
 
 use std::sync::Weak;
 use tokio::sync::oneshot;
@@ -7,6 +7,49 @@ use super::*;
 
 pub(super) const IDLE_GRACE: Duration = Duration::from_secs(2);
 const ROUND_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+pub(super) struct Candidates {
+    open: Mutex<BTreeMap<DatabaseId, Weak<Owner>>>,
+    changed: tokio::sync::Notify,
+}
+
+// Keep the candidate index independent of the catalog lock. Entries can
+// disappear on idle close, generation retirement or a failed SQL turn.
+pub(super) struct Candidate {
+    set: Arc<Candidates>,
+    id: DatabaseId,
+    owner: Weak<Owner>,
+}
+
+impl Candidate {
+    pub(super) fn new(set: &Arc<Candidates>, id: DatabaseId, owner: Weak<Owner>) -> Self {
+        Self {
+            set: set.clone(),
+            id,
+            owner,
+        }
+    }
+
+    pub(super) fn insert(&self) {
+        let mut open = self.set.open.lock();
+        let wake = open.is_empty();
+        open.insert(self.id, self.owner.clone());
+        if wake {
+            self.set.changed.notify_one();
+        }
+    }
+
+    pub(super) fn remove(&self) {
+        self.set.open.lock().remove(&self.id);
+    }
+}
+
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
 
 pub(super) struct Maintenance {
     stop: oneshot::Sender<()>,
@@ -41,38 +84,54 @@ impl Maintenance {
 
 pub(super) type PendingChecks = BTreeMap<DatabaseId, oneshot::Receiver<Result<(), IndexedDbError>>>;
 
+#[cfg(test)]
 pub(super) fn submit_round(registry: &Mutex<Registry>, now: Instant, pending: &mut PendingChecks) {
-    pending.retain(|_, receipt| {
-        matches!(receipt.try_recv(), Err(oneshot::error::TryRecvError::Empty))
-    });
-    let owners = registry
-        .lock()
-        .entries
-        .values()
-        .filter(|client| client.location.disk_path().is_some() && !client.is_closed())
-        .map(|client| (client.id, client.owner.clone()))
-        .collect::<Vec<_>>();
-    for (id, owner) in owners {
-        if let std::collections::btree_map::Entry::Vacant(slot) = pending.entry(id)
-            && let Ok(receipt) = owner.maintain(now)
-        {
-            slot.insert(receipt);
+    let candidates = registry.lock().candidates.clone();
+    candidates.submit_round(now, pending);
+}
+
+impl Candidates {
+    fn submit_round(&self, now: Instant, pending: &mut PendingChecks) {
+        pending.retain(|_, receipt| {
+            matches!(receipt.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+        });
+        let owners = self
+            .open
+            .lock()
+            .iter()
+            .filter_map(|(&id, owner)| Some((id, owner.upgrade()?)))
+            .collect::<Vec<_>>();
+        for (id, owner) in owners {
+            if let std::collections::btree_map::Entry::Vacant(slot) = pending.entry(id)
+                && let Ok(receipt) = owner.maintain(now)
+            {
+                slot.insert(receipt);
+            }
         }
     }
 }
 
 async fn run(registry: Weak<Mutex<Registry>>, mut stopping: oneshot::Receiver<()>) {
+    let Some(candidates) = registry
+        .upgrade()
+        .map(|registry| registry.lock().candidates.clone())
+    else {
+        return;
+    };
     let mut pending = PendingChecks::new();
     loop {
+        while candidates.open.lock().is_empty() && pending.is_empty() {
+            tokio::select! {
+                _ = &mut stopping => return,
+                _ = candidates.changed.notified() => (),
+            }
+        }
         tokio::select! {
             _ = &mut stopping => return,
             _ = tokio::time::sleep(ROUND_INTERVAL) => (),
         }
-        let Some(registry) = registry.upgrade() else {
-            return;
-        };
         // Keep at most one outstanding check for each owner. A slow database
         // cannot delay new rounds for databases that became idle afterward.
-        submit_round(&registry, Instant::now(), &mut pending);
+        candidates.submit_round(Instant::now(), &mut pending);
     }
 }

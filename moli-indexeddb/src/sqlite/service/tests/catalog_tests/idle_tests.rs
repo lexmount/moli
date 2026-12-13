@@ -177,6 +177,12 @@ fn catalog_recovers_eighty_databases_without_retaining_physical_connections() {
     service.shutdown().unwrap();
     let recovered = Service::on_disk(root, config).unwrap();
     assert_eq!(recovered.databases(OWNER).unwrap().len(), 80);
+    let mut pending = maintenance::PendingChecks::new();
+    maintenance::submit_round(&recovered.registry, Instant::now(), &mut pending);
+    assert!(
+        pending.is_empty(),
+        "recovery must not register idle checks for cold owners"
+    );
     assert_eq!(recovered.registry.lock().paths.len(), 80);
     assert_eq!(recovered.owner_usage_bytes(OWNER).unwrap(), usage);
     assert_eq!(physical_connections(&recovered), 0);
@@ -345,10 +351,22 @@ fn queued_maintenance_observes_a_new_factory_head_before_closing() {
     close(&connection).unwrap();
 }
 
+fn stop_automatic_maintenance(service: &mut Service) {
+    service
+        .maintenance
+        .take()
+        .unwrap()
+        .stop(&service.client.runtime)
+        .unwrap();
+}
+
 #[test]
 fn maintenance_submits_all_databases_before_waiting_for_a_busy_one() {
     let directory = Directory::new();
-    let service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
+    let mut service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
+    // This test drives the maintenance clock explicitly. A slow file open
+    // must not let a real timer evict a candidate before the manual round.
+    stop_automatic_maintenance(&mut service);
     let slow = resolve(&service, OWNER, "a-slow");
     let fast = resolve(&service, OWNER, "b-fast");
     let held = hold_database(&slow);
@@ -435,12 +453,7 @@ fn assert_later_rounds_progress_with_blocked_database(prior_check: bool) {
     // Startup maintenance may already have completed before the hold. Stop
     // that producer, then let the owner's FIFO drain its checks before taking
     // a cumulative baseline and starting the timer for this observation.
-    service
-        .maintenance
-        .take()
-        .unwrap()
-        .stop(&service.client.runtime)
-        .unwrap();
+    stop_automatic_maintenance(&mut service);
     let held = hold_database(&slow);
     let initial_submissions = slow.owner.maintenance_submitted();
     service.maintenance = Some(
@@ -479,4 +492,36 @@ fn assert_later_rounds_progress_with_blocked_database(prior_check: bool) {
         "the held owner must remain live until the test releases it"
     );
     drop(held);
+}
+
+#[test]
+fn idle_candidates_follow_connections_across_reopen_and_retirement() {
+    let directory = Directory::new();
+    let mut service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
+    // This test drives the maintenance clock explicitly. A slow file open
+    // must not let a real timer evict a candidate before the manual round.
+    stop_automatic_maintenance(&mut service);
+    let client = resolve(&service, OWNER, "live");
+    seed(&client);
+    let count = || {
+        let mut pending = maintenance::PendingChecks::new();
+        maintenance::submit_round(&service.registry, Instant::now(), &mut pending);
+        let count = pending.len();
+        for receipt in pending.into_values() {
+            receipt.blocking_recv().unwrap().unwrap();
+        }
+        count
+    };
+    assert_eq!(count(), 1);
+    reap_idle(&service);
+    assert_eq!(count(), 0);
+    verify_record(&client);
+    assert_eq!(count(), 1);
+    service
+        .request_clear_owner(OWNER.to_vec())
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(count(), 0);
+    assert!(service.registry.lock().paths.is_empty());
 }

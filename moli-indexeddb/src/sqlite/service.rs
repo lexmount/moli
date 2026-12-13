@@ -153,6 +153,7 @@ struct Entry {
     catalog: Option<Arc<catalog::DiskCatalog>>,
     prepared: bool,
     idle_since: Option<Instant>,
+    candidate: maintenance::Candidate,
     request_owner: String,
     connection_requests: Arc<crate::ConnectionRequestQueues>,
 }
@@ -215,6 +216,7 @@ impl Entry {
             return Ok(());
         }
         let database = self.database.take().expect("idle physical connection");
+        self.candidate.remove();
         self.idle_since = None;
         let result = database.close();
         if let Err(error) = &result {
@@ -282,6 +284,7 @@ struct Registry {
     next_id: u64,
     entries: BTreeMap<(Vec<u8>, crate::IndexedDbName), DatabaseClient>,
     paths: BTreeSet<PathBuf>,
+    candidates: Arc<maintenance::Candidates>,
     clearing: BTreeMap<clear::ClearScope, clear::ClearingOwner>,
 }
 
@@ -456,6 +459,7 @@ impl ServiceClient {
                 location: location.clone(),
                 state: state.clone(),
                 database: None,
+                candidate: maintenance::Candidate::new(&registry.candidates, id, owner.clone()),
                 blobs: super::blobs::BlobSnapshots::new(Arc::new(blob::DatabaseBlobReader {
                     owner,
                     runtime: self.runtime.clone(),
