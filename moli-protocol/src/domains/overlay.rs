@@ -57,6 +57,37 @@ struct NodeHighlightConfig {
     margin_color: Option<Color>,
 }
 
+impl NodeHighlightConfig {
+    fn colors(self) -> [[u8; 4]; 4] {
+        [
+            rgba(self.content_color),
+            rgba(self.padding_color),
+            rgba(self.border_color),
+            rgba(self.margin_color),
+        ]
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectParams {
+    mode: String,
+    highlight_config: Option<NodeHighlightConfig>,
+}
+
+fn inspect_mode(cmd: &Cmd<'_>) -> Result<Option<[[u8; 4]; 4]>, CommandOutputPlan> {
+    let params = params::<InspectParams>(cmd)?;
+    match params.mode.as_str() {
+        "none" => Ok(None),
+        // The layout hit of generated UA shadow nodes is their live host.
+        "searchForNode" | "searchForUAShadowDOM" => params
+            .highlight_config
+            .map(|config| Some(config.colors()))
+            .ok_or_else(|| CommandOutputPlan::error(-32602, "Missing highlightConfig")),
+        _ => Err(CommandOutputPlan::error(-32602, "Unsupported inspect mode")),
+    }
+}
+
 pub(crate) fn try_start(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> Option<NativeCommandStep> {
     let action = match cmd.method {
         "DOM.highlightNode" => OverlayAction::HighlightNode,
@@ -99,31 +130,75 @@ fn start(conn: &mut CdpConnection, cmd: &Cmd<'_>, action: OverlayAction) -> Nati
     }
 
     let inspector_session_id = conn.target_renderer_runtime_inspector_session_id_for_owner(&owner);
-    let highlight = match action {
-        OverlayAction::HighlightNode => node_highlight(cmd, inspector_session_id.clone()).map(Some),
-        OverlayAction::HighlightRect => rect_highlight(cmd).map(Some),
-        OverlayAction::Disable => {
+    if matches!(
+        action,
+        OverlayAction::Disable | OverlayAction::SetInspectMode
+    ) {
+        let colors = if action == OverlayAction::Disable {
             conn.with_target_devtools_session_state_for_session_mut(cmd.session_id, |state| {
                 state.page_session_state.overlay_enabled = false;
             });
-            Ok(None)
-        }
+            None
+        } else {
+            match inspect_mode(cmd) {
+                Ok(colors) => colors,
+                Err(plan) => return NativeCommandStep::Complete(plan),
+            }
+        };
+        return start_overlay_update(
+            conn,
+            cmd,
+            &owner,
+            enabled,
+            colors.is_some(),
+            RendererDevToolsPageCommand::SetOverlayInspectMode {
+                inspector_session_id,
+                colors,
+            },
+        );
+    }
+    let highlight = match action {
+        OverlayAction::HighlightNode => node_highlight(cmd, inspector_session_id.clone()).map(Some),
+        OverlayAction::HighlightRect => rect_highlight(cmd).map(Some),
         OverlayAction::HideHighlight => Ok(None),
-        OverlayAction::Enable => unreachable!(),
+        OverlayAction::Enable | OverlayAction::Disable | OverlayAction::SetInspectMode => {
+            unreachable!()
+        }
     };
     let highlight = match highlight {
         Ok(highlight) => highlight,
         Err(plan) => return NativeCommandStep::Complete(plan),
     };
-    if highlight.is_some() && !enabled {
+    start_overlay_update(
+        conn,
+        cmd,
+        &owner,
+        enabled,
+        highlight.is_some(),
+        RendererDevToolsPageCommand::SetOverlayHighlight {
+            inspector_session_id,
+            highlight: Ok(highlight),
+        },
+    )
+}
+
+fn start_overlay_update(
+    conn: &mut CdpConnection,
+    cmd: &Cmd<'_>,
+    owner: &CommandOwnerScope,
+    enabled: bool,
+    show: bool,
+    operation: RendererDevToolsPageCommand,
+) -> NativeCommandStep {
+    if show && !enabled {
         return NativeCommandStep::Complete(CommandOutputPlan::error(
             -32600,
             "Overlay must be enabled before a tool can be shown",
         ));
     }
-    if highlight.is_none()
+    if !show
         && conn
-            .target_page_residence_identity_for_owner(&owner)
+            .target_page_residence_identity_for_owner(owner)
             .is_none()
     {
         return NativeCommandStep::Complete(CommandOutputPlan::success());
@@ -132,10 +207,7 @@ fn start(conn: &mut CdpConnection, cmd: &Cmd<'_>, action: OverlayAction) -> Nati
         conn,
         cmd,
         RendererNativeOperation::new(
-            RendererPageCommand::DevTools(RendererDevToolsPageCommand::SetOverlayHighlight {
-                inspector_session_id,
-                highlight: Ok(highlight),
-            }),
+            RendererPageCommand::DevTools(operation),
             native::unit_response,
         ),
     )
@@ -172,12 +244,7 @@ fn node_highlight(
     let config = params.highlight_config;
     Ok(RendererOverlayHighlight::Node {
         target,
-        box_colors: [
-            rgba(config.content_color),
-            rgba(config.padding_color),
-            rgba(config.border_color),
-            rgba(config.margin_color),
-        ],
+        box_colors: config.colors(),
     })
 }
 

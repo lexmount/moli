@@ -178,6 +178,7 @@ impl RendererDevToolsPageCommand {
             | Self::ChildFrameOwnerNodeReference { .. }
             | Self::ChildFrameDocumentRootNodeReference { .. }
             | Self::SetFetchSubresourceInterception { .. }
+            | Self::SetOverlayInspectMode { .. }
             | Self::SetOverlayHighlight { .. } => PageAgent,
             Self::WebMcp { .. }
             | Self::DispatchPreparedElementClick(..)
@@ -196,6 +197,7 @@ impl RendererDevToolsPageCommand {
             | Self::RemoveDefaultRuntimeBinding(..)
             | Self::AddDocumentStartScriptRuntimeActivity { .. }
             | Self::RemoveDocumentStartScriptByRegistryKey(..)
+            | Self::SetInspectedNode { .. }
             | Self::ConnectRuntimeInspectorSession { .. }
             | Self::SetSessionRuntimeBindingState { .. }
             | Self::SetRuntimeBindingState { .. }

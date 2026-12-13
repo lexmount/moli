@@ -121,6 +121,21 @@ fn prepare(
                 },
             ))
         }
+        DomAction::SetInspectedNode => {
+            let node_id = cmd
+                .get_params::<native::NodeReferenceParams>()
+                .ok()
+                .flatten()
+                .and_then(|params| params.node_id)
+                .ok_or_else(StartError::invalid_params)?;
+            Ok(Operation::new(
+                Command::DevTools(RendererDevToolsPageCommand::SetInspectedNode {
+                    inspector_session_id: session,
+                    frontend_node_id: node_id,
+                }),
+                native::unit_response,
+            ))
+        }
         DomAction::GetAttributes => {
             let params = build_cdp_get_attributes_command(conn, cmd)?;
             Ok(Operation::new(

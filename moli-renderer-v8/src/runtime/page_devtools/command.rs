@@ -152,6 +152,10 @@ pub enum RendererDevToolsPageCommand {
     DocumentGeometryForNode {
         reference: RendererDomNodeReference,
     },
+    SetOverlayInspectMode {
+        inspector_session_id: Option<String>,
+        colors: Option<[[u8; 4]; 4]>,
+    },
     SetOverlayHighlight {
         inspector_session_id: Option<String>,
         highlight: Result<Option<RendererOverlayHighlight>, String>,
@@ -288,6 +292,10 @@ pub enum RendererDevToolsPageCommand {
     DocumentBidiNodeSharedIdForBackendNodeId {
         inspector_session_id: Option<String>,
         backend_node_id: u32,
+    },
+    SetInspectedNode {
+        inspector_session_id: Option<String>,
+        frontend_node_id: u32,
     },
     DocumentNodeAttributes {
         reference: RendererDomNodeReference,
@@ -481,6 +489,7 @@ impl RendererDevToolsPageCommand {
             Self::DocumentBidiNodeSharedIdForBackendNodeId { .. } => {
                 Some("DocumentBidiNodeSharedIdForBackendNodeId")
             }
+            Self::SetInspectedNode { .. } => Some("SetInspectedNode"),
             Self::DocumentNodeAttributes { .. } => Some("DocumentNodeAttributes"),
             Self::DocumentNodeText { .. } => Some("DocumentNodeText"),
             Self::DocumentNodeProperty { .. } => Some("DocumentNodeProperty"),
@@ -513,6 +522,7 @@ impl RendererDevToolsPageCommand {
             Self::ScrollNodeIntoViewIfNeeded { .. } => Some("ScrollNodeIntoViewIfNeeded"),
             Self::ClientRectForBackendNodeId { .. } => Some("ClientRectForBackendNodeId"),
             Self::DocumentGeometryForNode { .. } => Some("DocumentGeometryForNode"),
+            Self::SetOverlayInspectMode { .. } => Some("SetOverlayInspectMode"),
             Self::SetOverlayHighlight { .. } => Some("SetOverlayHighlight"),
             Self::DocumentHitTest { .. } => Some("DocumentHitTest"),
             Self::NodeHasGeometryForBackendNodeId { .. } => Some("NodeHasGeometryForBackendNodeId"),

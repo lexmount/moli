@@ -370,6 +370,10 @@ impl PageVm {
                     self.document_geometry_for_node(reference)?,
                 )),
             ),
+            RendererDevToolsPageCommand::SetOverlayInspectMode { inspector_session_id, colors } => {
+                self.set_overlay_inspect_mode(inspector_session_id.as_deref(), colors);
+                Ok(RendererPageReply::Unit)
+            }
             RendererDevToolsPageCommand::SetOverlayHighlight { inspector_session_id, highlight } => {
                 self.set_overlay_highlight(
                     inspector_session_id.as_deref(),
@@ -641,6 +645,13 @@ impl PageVm {
                     backend_node_id,
                 ),
             ))),
+            RendererDevToolsPageCommand::SetInspectedNode { inspector_session_id, frontend_node_id } => {
+                let handle = self.live_handle_for_document_node_reference(crate::runtime::RendererDomNodeReference::FrontendNodeId {
+                    inspector_session_id:inspector_session_id.clone(), frontend_node_id
+                }).ok_or_else(||anyhow::anyhow!("Could not find node with given id"))?;
+                self.vm_mut().set_inspected_node(inspector_session_id.as_deref(),handle)?;
+                Ok(RendererPageReply::Unit)
+            }
             RendererDevToolsPageCommand::DocumentNodeAttributes { reference } => {
                 Ok(RendererPageReply::DevTools(RendererDevToolsPageReply::DocumentNodeAttributesResolution(
                     self.document_node_attributes(reference),

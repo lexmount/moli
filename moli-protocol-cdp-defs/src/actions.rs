@@ -104,6 +104,7 @@ pub enum DomAction {
     GetFrameOwner,
     DescribeNode,
     GetAttributes,
+    SetInspectedNode,
     PushNodesByBackendIdsToFrontend,
     RequestNode,
     ResolveNode,
@@ -167,6 +168,7 @@ pub enum OverlayAction {
     HighlightNode,
     HighlightRect,
     HideHighlight,
+    SetInspectMode,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString, strum::VariantNames)]
