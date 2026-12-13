@@ -211,6 +211,34 @@ enum SvgPurpose {
     Geometry,
 }
 
+fn image_root_background(
+    computed: &ComputedValues,
+    size: LayoutSize,
+    mapping: LayoutTransform2D,
+) -> Option<SvgSceneNode> {
+    use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
+
+    let color = computed_svg_color(computed, computed.clone_background_color(), 1.0);
+    if color.alpha <= 0.0 || computed.clone_visibility() != Visibility::Visible {
+        return None;
+    }
+
+    // The background fills the image viewport, including any viewBox letterboxing.
+    // Cancel only the viewBox mapping so root transforms and effects still apply.
+    let rect = SvgGeometryElement::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: size.width.into(),
+        height: size.height.into(),
+        rx: 0.0,
+        ry: 0.0,
+    };
+    Some(SvgSceneNode::Shape(SvgShapeInput {
+        fill: SvgBrush::Solid(color),
+        ..SvgShapeInput::geometry_only(0, rect, mapping.inverse()?)
+    }))
+}
+
 fn collect_svg_root<S: SvgLayoutSource>(
     reads: &S,
     root: S::NodeId,
@@ -256,6 +284,9 @@ fn collect_svg_root<S: SvgLayoutSource>(
         .filter(|reuse| !reuse.changed.contains(&root))
         .map(SvgReusableBranches::root_children);
     let mut children = collector.children(root, viewport, 1, previous, 0)?;
+    if image && let Some(background) = image_root_background(computed, size, mapping) {
+        children.insert(0, background);
+    }
     let bounds = OnceCell::new();
     let bounds = || *bounds.get_or_init(|| svg_children_bounds(&children));
     let root_mask = if let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice()
