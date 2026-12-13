@@ -1,0 +1,359 @@
+//! Exercise the real loopback transport, renderer and GPUI-facing BGRA buffers.
+use super::*;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+struct Client {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    events: Vec<Value>,
+    next_id: u64,
+}
+
+impl Client {
+    async fn connect(endpoint: &str) -> Result<Self> {
+        let (socket, _) = connect_async(endpoint).await?;
+        Ok(Self {
+            socket,
+            events: vec![],
+            next_id: 0,
+        })
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.next_id += 1;
+        let command = json!({"method":method,"id":self.next_id,"params":params});
+        self.socket
+            .send(Message::Text(command.to_string().into()))
+            .await?;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(message) = self.socket.next().await {
+                let message: Value = serde_json::from_slice(&message?.into_data())?;
+                if message["id"] == self.next_id {
+                    anyhow::ensure!(message.get("error").is_none(), "{method} failed: {message}");
+                    return Ok(message["result"].clone());
+                }
+                self.events.push(message);
+            }
+            anyhow::bail!("closed during {method}")
+        })
+        .await
+        .with_context(|| format!("waiting for {method}"))?
+    }
+
+    async fn eval(&mut self, expression: &str) -> Result<Value> {
+        Ok(self
+            .call(
+                "Runtime.evaluate",
+                json!({"expression":expression,"returnByValue":true}),
+            )
+            .await?["result"]["value"]
+            .clone())
+    }
+}
+
+fn endpoint(profile: &tempfile::TempDir) -> Result<(u16, String)> {
+    let discovery = fs::read_to_string(profile.path().join("DevToolsActivePort"))?;
+    let (port, path) = discovery
+        .split_once('\n')
+        .context("DevToolsActivePort format")?;
+    Ok((port.parse()?, format!("ws://127.0.0.1:{port}{path}")))
+}
+
+async fn wait_for_color(tab: &TabConnection, expected: [u8; 4]) -> Result<()> {
+    let mut frames = tab.viewport.subscribe();
+    // CSS (12, 10) at the 2x scale configured by show_tab.
+    let index = 4 * (20 * 80 + 24);
+    let sample = || {
+        tab.viewport
+            .read(|frame| frame.pixels.map(|pixels| pixels[index..index + 4].to_vec()))
+            .flatten()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sample().as_deref() != Some(&expected) {
+            frames.changed().await?;
+        }
+        Ok::<_, watch::error::RecvError>(())
+    })
+    .await
+    .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) =
+        BrowserHost::start_with_debugging(Some(profile.path().to_owned()), None, None, Some(0))?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    let url = "data:text/html,<title>Inspect</title><style>html{background:red}body{margin:0}div{width:24px;height:20px}</style><div id=probe></div><script>window.clicks=0;probe.onclick=()=>clicks++</script>";
+    navigate(&tab, url)?;
+    let document = show_tab(&mut tab, "Inspect", 1, [0, 0, 255, 255]).await?;
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let url = format!("ws://127.0.0.1:{port}/devtools/page/{target}");
+    let mut client = Client::connect(&url).await?;
+    let frame = client.call("Page.getFrameTree", json!({})).await?;
+    assert_eq!(frame["frameTree"]["frame"]["id"], target);
+    assert!(
+        !frame["frameTree"]["frame"]["loaderId"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(client.eval("document.title").await?, "Inspect");
+    for method in ["DOM.enable", "Overlay.enable"] {
+        client.call(method, json!({})).await?;
+    }
+    let tree = client.call("DOM.getDocument", json!({})).await?;
+    let selected = client
+        .call(
+            "DOM.querySelector",
+            json!({"nodeId":tree["root"]["nodeId"],"selector":"#probe"}),
+        )
+        .await?;
+    let node = &selected["nodeId"];
+    client
+        .call("DOM.setInspectedNode", json!({"nodeId":node}))
+        .await?;
+    let command = json!({
+        "expression":"$0 === document.querySelector('#probe')",
+        "includeCommandLineAPI":true
+    });
+    let selection = client.call("Runtime.evaluate", command).await?;
+    assert_eq!(selection["result"]["value"], true, "{selection}");
+    assert_eq!(client.eval("typeof $0").await?, "undefined");
+    let details = client
+        .call("DOM.describeNode", json!({"nodeId":node}))
+        .await?;
+    let config = json!({"contentColor":{"r":0,"g":255,"b":0,"a":1}});
+    let highlight = json!({"nodeId":node,"highlightConfig":config});
+    client
+        .call("Overlay.highlightNode", highlight.clone())
+        .await?;
+    wait_for_color(&tab, [0, 255, 0, 255]).await?;
+    // Console history and overlay ownership belong to the selecting session.
+    let mut other = Client::connect(&url).await?;
+    let selection = other
+        .call(
+            "Runtime.evaluate",
+            json!({
+                "expression":"typeof $0", "includeCommandLineAPI":true
+            }),
+        )
+        .await?;
+    assert_eq!(selection["result"]["value"], "undefined", "{selection}");
+    other.socket.close(None).await?;
+    assert_eq!(client.eval("document.title").await?, "Inspect");
+    client.call("Overlay.hideHighlight", json!({})).await?;
+    wait_for_color(&tab, [0, 0, 255, 255]).await?;
+
+    let inspect = json!({"mode":"searchForNode","highlightConfig":config});
+    let hover = || {
+        tab.commands
+            .send(TabCommand::Pointer(RendererViewportPointerInput {
+                document,
+                viewport_revision: 1,
+                event: "mousemove",
+                position: (12., 10.),
+                button: -1,
+                buttons: 0,
+                click_count: 0,
+                modifiers: 0,
+            }))
+            .map_err(|_| anyhow::anyhow!("move over page"))
+    };
+    client
+        .call("Overlay.setInspectMode", inspect.clone())
+        .await?;
+    hover()?;
+    wait_for_color(&tab, [0, 255, 0, 255]).await?;
+    tab.commands
+        .send(TabCommand::Key(KeyInput {
+            event: "keydown",
+            key: "Escape".into(),
+            code: "Escape".into(),
+            text: None,
+            modifiers: 0,
+            repeat: false,
+        }))
+        .map_err(|_| anyhow::anyhow!("cancel picker"))?;
+    wait_for_color(&tab, [0, 0, 255, 255]).await?;
+    client.call("Overlay.setInspectMode", inspect).await?;
+    assert!(
+        client
+            .events
+            .iter()
+            .any(|e| e["method"] == "Overlay.inspectModeCanceled")
+    );
+    hover()?;
+    wait_for_color(&tab, [0, 255, 0, 255]).await?;
+    click(&tab, 0)?;
+    wait_for_color(&tab, [0, 0, 255, 255]).await?;
+    assert_eq!(client.eval("window.clicks").await?, 0);
+    assert!(
+        client
+            .events
+            .iter()
+            .any(|e| e["method"] == "Overlay.inspectNodeRequested"
+                && e["params"]["backendNodeId"] == details["node"]["backendNodeId"])
+    );
+    client.eval("probe.style.background='blue'").await?;
+    wait_for_color(&tab, [255, 0, 0, 255]).await?;
+    client.call("Overlay.highlightNode", highlight).await?;
+    wait_for_color(&tab, [0, 255, 0, 255]).await?;
+    client.socket.close(None).await?;
+    wait_for_color(&tab, [255, 0, 0, 255]).await?;
+    drop(tab);
+    host.shutdown();
+    assert!(!profile.path().join("DevToolsActivePort").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_navigation_preserves_the_page_session_and_rebinds_its_inspector() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) =
+        BrowserHost::start_with_debugging(Some(profile.path().to_owned()), None, None, Some(0))?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(
+        &tab,
+        "data:text/html,<title>Before</title><style>body{background:red}</style>",
+    )?;
+    show_tab(&mut tab, "Before", 1, [0, 0, 255, 255]).await?;
+    let id = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client = Client::connect(&format!("ws://127.0.0.1:{port}/devtools/page/{id}")).await?;
+    for method in ["Page.enable", "DOM.enable", "Overlay.enable"] {
+        client.call(method, json!({})).await?;
+    }
+    let before = client.call("Page.getFrameTree", json!({})).await?;
+    client.call("DOM.getDocument", json!({})).await?;
+
+    navigate(
+        &tab,
+        "data:text/html,<title>After</title><style>body{margin:0;background:blue;height:100vh}</style><body>",
+    )?;
+    show_tab(&mut tab, "After", 2, [255, 0, 0, 255]).await?;
+    let after = client.call("Page.getFrameTree", json!({})).await?;
+    let frame = &after["frameTree"]["frame"];
+    assert_eq!(frame["id"], id);
+    assert_ne!(frame["loaderId"], before["frameTree"]["frame"]["loaderId"]);
+    assert_eq!(client.eval("document.title").await?, "After");
+    assert!(
+        client
+            .events
+            .iter()
+            .any(|e| e["method"] == "Page.frameNavigated"
+                && e["params"]["frame"]["loaderId"] == frame["loaderId"])
+    );
+    let tree = client.call("DOM.getDocument", json!({})).await?;
+    let body = client
+        .call(
+            "DOM.querySelector",
+            json!({"nodeId":tree["root"]["nodeId"],"selector":"body"}),
+        )
+        .await?;
+    client
+        .call(
+            "Overlay.highlightNode",
+            json!({
+                "nodeId":body["nodeId"],
+                "highlightConfig":{"contentColor":{"r":0,"g":255,"b":0,"a":1}}
+            }),
+        )
+        .await?;
+    wait_for_color(&tab, [0, 255, 0, 255]).await?;
+    client.socket.close(None).await?;
+    wait_for_color(&tab, [255, 0, 0, 255]).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn browser_discovery_and_target_control_share_the_native_tab_list() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, mut events) =
+        BrowserHost::start_with_debugging(Some(profile.path().to_owned()), None, None, Some(0))?;
+    let (port, ws) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(
+        &tab,
+        "data:text/html,<title>Local</title><style>html{background:red}</style>",
+    )?;
+    show_tab(&mut tab, "Local", 1, [0, 0, 255, 255]).await?;
+    let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    http.write_all(
+        format!("GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .await?;
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(5), http.read_to_string(&mut response)).await??;
+    let targets: Vec<Value> = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1)?;
+    assert_eq!(targets.len(), 1);
+    let id = tab.state.borrow().target_id.clone().unwrap();
+    assert_eq!(targets[0]["id"], id);
+    assert_eq!(targets[0]["title"], "Local");
+    assert_eq!(
+        targets[0]["devtoolsFrontendUrl"],
+        format!(
+            "devtools://devtools/bundled/devtools_app.html?ws=127.0.0.1:{port}/devtools/page/{id}"
+        )
+    );
+    let mut browser = Client::connect(&ws).await?;
+    let url = "data:text/html,<title>Remote</title>";
+    let remote = browser
+        .call("Target.createTarget", json!({"url":url}))
+        .await?;
+    let remote = remote["targetId"].as_str().context("new target")?;
+    let second = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.recv().await {
+            if let BrowserEvent::OpenTarget(target, window, activate) = event {
+                assert!(activate);
+                assert_eq!(target, remote);
+                return host.attach_target(target, window);
+            }
+        }
+        anyhow::bail!("missing tab")
+    })
+    .await??;
+    wait_for_navigation(&second, url, "Remote").await?;
+    browser
+        .call("Target.activateTarget", json!({"targetId":id}))
+        .await?;
+    browser
+        .call("Target.closeTarget", json!({"targetId":remote}))
+        .await?;
+    let mut activated = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.recv().await {
+            match event {
+                BrowserEvent::ActivateTarget(target) if target == id => activated = true,
+                BrowserEvent::CloseTarget(target) if target == remote => return,
+                _ => {}
+            }
+        }
+        panic!("missing target closure");
+    })
+    .await?;
+    assert!(activated);
+    // Hold on to the UI handle. The viewport task must still stop when the
+    // protocol owner drops the target, without waiting for another UI event.
+    tokio::time::timeout(Duration::from_secs(5), second.commands.closed()).await?;
+    let remaining = browser.call("Target.getTargets", json!({})).await?;
+    assert_eq!(remaining["targetInfos"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["targetInfos"][0]["targetId"], id);
+    Ok(())
+}

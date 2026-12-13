@@ -14,4 +14,40 @@ The GPUI-CE window displays software frames from Moli's Realtime renderer. The r
 
 macOS uses GPUI-CE's Metal backend. Debian and Ubuntu workspace builds need `pkg-config`, `libfontconfig1-dev`, `libwayland-dev`, `libxcb1-dev`, `libxkbcommon-dev`, and `libxkbcommon-x11-dev` in addition to the workspace's regular build dependencies.
 
+## Developer Tools
+
+Press **F12** or choose **Developer Tools** from the browser menu. Each tab has its own undocked DevTools window. Press the shortcut again in molio to close it.
+
+| Action | Linux | macOS |
+| --- | --- | --- |
+| Toggle Developer Tools | Ctrl+Shift+I | Cmd+Option+I |
+| Inspect an element | Ctrl+Shift+C | Cmd+Shift+C |
+
+Hover over a node in Elements to see its box highlighted in molio. Use the picker to select an element on the page, then try `$0` in Console. Press Escape to cancel picking.
+
+The window uses the DevTools frontend bundled with an installed Chrome or Chromium. Set `MOLIO_CHROMIUM` to the browser executable if automatic discovery fails. Set `MOLIO_DEVTOOLS_LOG=1` to include frontend process logs on stderr. The frontend runs with a temporary profile. The inspected page, JavaScript and rendering stay in molio.
+
+The available panels and commands depend on Moli's CDP support. Use **Computed** and **Show all** to inspect resolved styles. The Styles pane can display inline styles, but Moli does not yet report the full list of matching stylesheet rules. To record the main document request in Network, reload through DevTools. Navigation from the desktop address bar uses the native loading path.
+
+## Remote debugging
+
+To connect a CDP client directly to the running desktop browser, start molio with an explicit loopback port. This does not require Chrome.
+
+```sh
+cargo run --locked -p molio -- --remote-debugging-port=9222 https://example.org
+```
+
+In another terminal, query the browser endpoint and the list of open tabs.
+
+```sh
+curl http://127.0.0.1:9222/json/version
+curl http://127.0.0.1:9222/json/list
+```
+
+Use the browser's `webSocketDebuggerUrl` for target management or a tab's URL for a direct page session. Local and remote clients share the same live tabs. Use `--remote-debugging-port=0` to choose a free port and read the WebSocket URL from stderr. With `--profile-dir DIRECTORY` and port zero, `DIRECTORY/DevToolsActivePort` also contains the port and browser WebSocket path on separate lines.
+
+Enable the server only for trusted local clients. CDP can run JavaScript in your tabs and close the browser. Without the flag, opening Developer Tools starts a loopback listener for page connections only, with browser and discovery endpoints disabled.
+
+## Implementation
+
 The desktop app currently runs the renderer on a dedicated thread in the same process. Process isolation and native input validation across macOS, Windows, X11, and Wayland are open.
