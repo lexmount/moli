@@ -9,7 +9,7 @@ use super::{
 use moli_sqlite::writeback::{
     WriteBatch, WritebackClient, WritebackError, WritebackOwner, WritebackPolicy,
 };
-use moli_sqlite::{OpenMode, RuntimeHandle};
+use moli_sqlite::{DatabaseLifetime, OpenMode, RuntimeHandle};
 use rusqlite::{Connection, OptionalExtension, params};
 #[cfg(test)]
 use std::path::Path;
@@ -167,7 +167,8 @@ pub fn new_sqlite_web_storage_store(
     mode: OpenMode,
     runtime: RuntimeHandle,
 ) -> Result<(SharedWebStorageStore, SqliteWebStorageOwner)> {
-    let (store, owner) = new_lazy_sqlite_web_storage_store(path, mode, runtime)?;
+    let (store, owner) =
+        new_lazy_sqlite_web_storage_store(path, mode, DatabaseLifetime::Persistent, runtime)?;
     owner.owner.client().query(|_| Ok(()))?;
     Ok((store, owner))
 }
@@ -177,11 +178,13 @@ pub fn new_sqlite_web_storage_store(
 pub fn new_lazy_sqlite_web_storage_store(
     path: PathBuf,
     mode: OpenMode,
+    lifetime: DatabaseLifetime,
     runtime: RuntimeHandle,
 ) -> Result<(SharedWebStorageStore, SqliteWebStorageOwner)> {
     let owner = WritebackOwner::deferred(
         path,
         mode,
+        lifetime,
         runtime,
         WritebackPolicy {
             delay: std::time::Duration::from_secs(5),

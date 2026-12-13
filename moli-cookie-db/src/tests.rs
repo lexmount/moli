@@ -47,8 +47,13 @@ fn unused_cookie_handles_flush_and_close_without_creating_files() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("cookies.sqlite");
     let runtime = Runtime::new().unwrap();
-    let (store, owner) =
-        CookieDatabase::deferred(path.clone(), OpenMode::Create, runtime.handle()).unwrap();
+    let (store, owner) = CookieDatabase::deferred(
+        path.clone(),
+        OpenMode::Create,
+        moli_sqlite::DatabaseLifetime::Persistent,
+        runtime.handle(),
+    )
+    .unwrap();
     let clone = store.clone();
     assert!(clone.lock_if_initialized().is_none());
     owner.flush().unwrap();
@@ -69,8 +74,13 @@ fn concurrent_first_cookie_access_restores_once_before_accepting_mutations() {
     let (store, owner) = open(root.path(), &runtime);
     put(&store, cookie("restored"));
     owner.close().unwrap();
-    let (store, owner) =
-        CookieDatabase::deferred(path, OpenMode::Create, runtime.handle()).unwrap();
+    let (store, owner) = CookieDatabase::deferred(
+        path,
+        OpenMode::Create,
+        moli_sqlite::DatabaseLifetime::Persistent,
+        runtime.handle(),
+    )
+    .unwrap();
     assert!(store.lock_if_initialized().is_none());
     std::thread::scope(|scope| {
         for index in 0..8 {
@@ -105,6 +115,7 @@ fn cookie_open_failure_is_deferred_and_never_becomes_an_empty_jar() {
     let (store, owner) = CookieDatabase::deferred(
         parent.join("cookies.sqlite"),
         OpenMode::Create,
+        moli_sqlite::DatabaseLifetime::Persistent,
         runtime.handle(),
     )
     .unwrap();

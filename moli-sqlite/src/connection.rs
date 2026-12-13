@@ -2,10 +2,21 @@ use std::{fmt, path::Path, time::Duration};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
+/// Lifetime of the backing files, independent of whether this open may
+/// create them. Temporary files can be closed and reopened within a partition
+/// but must be discarded as a unit after a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DatabaseLifetime {
+    #[default]
+    Persistent,
+    Temporary,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionOptions {
     pub cache_kib: u32,
     pub statement_cache_capacity: usize,
+    pub lifetime: DatabaseLifetime,
 }
 
 impl Default for ConnectionOptions {
@@ -13,6 +24,7 @@ impl Default for ConnectionOptions {
         Self {
             cache_kib: 2048,
             statement_cache_capacity: 32,
+            lifetime: DatabaseLifetime::Persistent,
         }
     }
 }
@@ -90,19 +102,41 @@ pub fn open_disk(
     let connection = Connection::open_with_flags(path, flags)?;
     configure_common(&connection, options)?;
     connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    let (journal, sync, level) = match options.lifetime {
+        DatabaseLifetime::Persistent => {
+            connection.pragma_update(None, "journal_mode", "WAL")?;
+            connection.pragma_update(None, "synchronous", "NORMAL")?;
+            ("wal", "NORMAL (1)", 1)
+        }
+        // Keep the database on disk and support rollback and savepoints.
+        // Set OFF before selecting the journal so setup also skips syncs.
+        DatabaseLifetime::Temporary => {
+            connection.pragma_update(None, "synchronous", "OFF")?;
+            connection.pragma_update(None, "journal_mode", "MEMORY")?;
+            ("memory", "OFF (0)", 0)
+        }
+    };
     require_setting(&connection, "locking_mode", "exclusive")?;
-    require_setting(&connection, "journal_mode", "wal")?;
+    require_setting(&connection, "journal_mode", journal)?;
     let synchronous: i64 = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
-    if synchronous != 1 {
+    if synchronous != level {
         return Err(ConnectionError::Configuration {
             setting: "synchronous",
-            expected: "NORMAL (1)",
+            expected: sync,
             actual: synchronous.to_string(),
         });
     }
     Ok(connection)
+}
+
+/// Read the live SQLite settings after the store has initialized its schema.
+#[cfg(any(test, feature = "test-support"))]
+pub fn journal_settings_for_test(connection: &Connection) -> rusqlite::Result<(String, i64)> {
+    connection.query_row(
+        "SELECT journal_mode, synchronous FROM pragma_journal_mode, pragma_synchronous",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
 }
 
 /// A private database for tests, retained by its owner until deletion or shutdown.

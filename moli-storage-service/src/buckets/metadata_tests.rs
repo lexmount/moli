@@ -49,7 +49,7 @@ fn bucket_operations_retry_failed_open_and_never_reopen_after_close() -> Result<
             &manager,
             StorageService::in_memory_for_test(),
             runtime.handle(),
-            false,
+            DatabaseLifetime::Persistent,
         )
     };
     let path = root.path().with_extension("sqlite");

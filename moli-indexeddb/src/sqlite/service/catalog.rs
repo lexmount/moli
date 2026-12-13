@@ -169,7 +169,7 @@ impl ServiceClient {
         let (catalog, headers) = self
             .runtime
             .blocking(move || {
-                let catalog = Arc::new(DiskCatalog::open(root)?);
+                let catalog = Arc::new(DiskCatalog::open(root, options.lifetime)?);
                 let mut headers = Vec::new();
                 if !fresh {
                     catalog.visit(|path, preparing| {

@@ -16,7 +16,11 @@ async fn jobs_waiting_for_a_failed_cold_open_settle_in_scope_order_and_allow_ret
     std::fs::File::create(&obstructed).unwrap();
     let database = obstructed.join("resources.sqlite");
     let storage = moli_sqlite::Runtime::new().unwrap();
-    let store = ServiceWorkerResourceStore::deferred(database.clone(), storage.handle(), true);
+    let store = ServiceWorkerResourceStore::deferred(
+        database.clone(),
+        storage.handle(),
+        moli_sqlite::DatabaseLifetime::Temporary,
+    );
     let service = new_service_worker_runtime_service_with_resource_store(
         store.clone(),
         test_worker_context_runtime(),

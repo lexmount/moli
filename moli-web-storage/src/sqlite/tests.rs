@@ -180,9 +180,13 @@ fn acquiring_an_unused_store_and_area_lease_does_not_open_the_database() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("localstorage.sqlite");
     let runtime = Runtime::new().unwrap();
-    let (store, owner) =
-        new_lazy_sqlite_web_storage_store(path.clone(), OpenMode::Create, runtime.handle())
-            .unwrap();
+    let (store, owner) = new_lazy_sqlite_web_storage_store(
+        path.clone(),
+        OpenMode::Create,
+        moli_sqlite::DatabaseLifetime::Persistent,
+        runtime.handle(),
+    )
+    .unwrap();
     let lease = store.lease_area("https://unused.test").unwrap();
     drop(lease);
     owner.flush().unwrap();
@@ -204,6 +208,7 @@ fn the_first_local_storage_read_restores_persisted_values() {
     let (store, owner) = new_lazy_sqlite_web_storage_store(
         root.path().join("localstorage.sqlite"),
         OpenMode::Create,
+        moli_sqlite::DatabaseLifetime::Persistent,
         runtime.handle(),
     )
     .unwrap();
@@ -238,6 +243,7 @@ fn local_storage_open_failure_is_reported_on_first_access() {
     let (store, owner) = new_lazy_sqlite_web_storage_store(
         parent.join("localstorage.sqlite"),
         OpenMode::Create,
+        moli_sqlite::DatabaseLifetime::Persistent,
         runtime.handle(),
     )
     .unwrap();

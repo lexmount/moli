@@ -2,8 +2,8 @@
 //! acceptance never waits for SQLite. Pending data is moved, not copied, into
 //! an immutable commit, so its acknowledgement cannot clear newer changes.
 use crate::{
-    CloseReceipt, ConnectionError, ConnectionOptions, Database, OpenMode, RuntimeError,
-    RuntimeHandle,
+    CloseReceipt, ConnectionError, ConnectionOptions, Database, DatabaseLifetime, OpenMode,
+    RuntimeError, RuntimeHandle,
 };
 use parking_lot::Mutex;
 use rusqlite::Connection;
@@ -129,7 +129,14 @@ impl<B: WriteBatch> WritebackOwner<B> {
         policy: WritebackPolicy,
         initialize: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
-        let owner = Self::deferred(path, mode, runtime, policy, initialize)?;
+        let owner = Self::deferred(
+            path,
+            mode,
+            DatabaseLifetime::Persistent,
+            runtime,
+            policy,
+            initialize,
+        )?;
         owner.client.query(|_| Ok(()))?;
         Ok(owner)
     }
@@ -138,6 +145,7 @@ impl<B: WriteBatch> WritebackOwner<B> {
     pub fn deferred(
         path: PathBuf,
         mode: OpenMode,
+        lifetime: DatabaseLifetime,
         runtime: RuntimeHandle,
         policy: WritebackPolicy,
         initialize: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
@@ -146,7 +154,10 @@ impl<B: WriteBatch> WritebackOwner<B> {
             let mut connection = crate::database::open_file::<WritebackError>(
                 &path,
                 mode,
-                ConnectionOptions::default(),
+                ConnectionOptions {
+                    lifetime,
+                    ..Default::default()
+                },
             )?;
             initialize(&mut connection)?;
             Ok(connection)

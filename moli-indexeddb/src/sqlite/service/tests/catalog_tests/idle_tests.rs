@@ -495,6 +495,50 @@ fn assert_later_rounds_progress_with_blocked_database(prior_check: bool) {
 }
 
 #[test]
+fn temporary_generation_reopens_with_its_memory_journal_after_idle() {
+    let directory = Directory::new();
+    let runtime = Runtime::new().unwrap();
+    let mut options = config();
+    options.connection.lifetime = moli_sqlite::DatabaseLifetime::Temporary;
+    let mut service = Service::deferred_on_disk(
+        directory.0.join("idb-lite"),
+        options,
+        runtime.handle(),
+        true,
+    )
+    .unwrap();
+    stop_automatic_maintenance(&mut service);
+    let client = resolve(&service, OWNER, "temporary");
+    seed(&client);
+    let check = || {
+        let (send, receive) = mpsc::channel();
+        client
+            .owner
+            .submit(
+                |owner| {
+                    let db = owner.entry.as_ref().unwrap().database.as_ref().unwrap();
+                    Ok(moli_sqlite::journal_settings_for_test(&db.connection)?)
+                },
+                move |result| send.send(result).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            receive
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap(),
+            ("memory".to_owned(), 0)
+        );
+    };
+    check();
+    reap_idle(&service);
+    assert!(!physical_connection(&client));
+    verify_record(&client);
+    check();
+    service.shutdown().unwrap();
+}
+
+#[test]
 fn idle_candidates_follow_connections_across_reopen_and_retirement() {
     let directory = Directory::new();
     let mut service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();

@@ -592,7 +592,8 @@ impl CacheRegistry {
         let conn =
             moli_sqlite::open_private_memory(super::BucketDatabase::CONNECTION_OPTIONS).unwrap();
         Self::new(
-            super::database::CacheDatabase::open(conn).unwrap(),
+            super::database::CacheDatabase::open(conn, moli_sqlite::DatabaseLifetime::Temporary)
+                .unwrap(),
             service,
             Weak::new(),
         )

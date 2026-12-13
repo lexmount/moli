@@ -151,7 +151,7 @@ mod tests {
         let reopened = ServiceWorkerResourceStore::deferred(
             temp.path.clone(),
             super::runtime_for_test(),
-            false,
+            moli_sqlite::DatabaseLifetime::Persistent,
         );
         assert!(
             !reopened
@@ -169,12 +169,15 @@ mod tests {
     #[tokio::test]
     async fn service_worker_empty_store_reads_and_shutdown_leave_no_database() -> anyhow::Result<()>
     {
-        for fresh in [true, false] {
+        for lifetime in [
+            moli_sqlite::DatabaseLifetime::Temporary,
+            moli_sqlite::DatabaseLifetime::Persistent,
+        ] {
             let temp = TempStorePath::new("deferred-empty");
             let store = ServiceWorkerResourceStore::deferred(
                 temp.path.clone(),
                 super::runtime_for_test(),
-                fresh,
+                lifetime,
             );
             assert!(
                 store
@@ -207,7 +210,7 @@ mod tests {
         let cold = ServiceWorkerResourceStore::deferred(
             temp.path.clone(),
             super::runtime_for_test(),
-            false,
+            moli_sqlite::DatabaseLifetime::Persistent,
         );
         let (reply, reads) = std::sync::mpsc::channel();
         let lookup = || {
@@ -246,7 +249,7 @@ mod tests {
         let reopened = ServiceWorkerResourceStore::deferred(
             temp.path.clone(),
             super::runtime_for_test(),
-            false,
+            moli_sqlite::DatabaseLifetime::Persistent,
         );
         assert!(
             reopened

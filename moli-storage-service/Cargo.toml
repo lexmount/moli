@@ -33,6 +33,7 @@ tracing = "0.1.41"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-indexeddb = { path = "../moli-indexeddb", features = ["test-support"] }
 moli-sqlite = { path = "../moli-sqlite", features = ["test-support"] }
+tempfile = "3.23.0"
 
 [[example]]
 name = "bucket_profile_probe"

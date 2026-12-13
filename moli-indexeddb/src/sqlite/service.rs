@@ -41,6 +41,12 @@ pub struct ServiceConfig {
     pub connection: ConnectionOptions,
 }
 
+impl From<ConnectionOptions> for ServiceConfig {
+    fn from(connection: ConnectionOptions) -> Self {
+        Self { connection }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Location {
     #[cfg(any(test, feature = "test-support"))]

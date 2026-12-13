@@ -68,6 +68,49 @@ fn disk_policy_is_effective_and_committed_data_survives_reopen() {
 }
 
 #[test]
+fn temporary_files_keep_rollback_and_reapply_the_policy_on_reopen() -> Result<(), ConnectionError> {
+    let directory = TestDirectory::new();
+    let path = directory.database();
+    let options = ConnectionOptions {
+        lifetime: DatabaseLifetime::Temporary,
+        cache_kib: 64,
+        ..Default::default()
+    };
+    for mode in [OpenMode::Create, OpenMode::Existing] {
+        let connection = open_disk(&path, mode, options)?;
+        assert_eq!(
+            journal_settings_for_test(&connection)?,
+            ("memory".to_owned(), 0)
+        );
+        if matches!(mode, OpenMode::Create) {
+            // Exceed the page cache so rollback must restore spilled pages.
+            connection.execute_batch(
+                "CREATE TABLE saved(value BLOB);
+                 INSERT INTO saved VALUES(zeroblob(524288));
+                 BEGIN;
+                 UPDATE saved SET value = zeroblob(262144);
+                 SAVEPOINT nested;
+                 DELETE FROM saved;
+                 ROLLBACK TO nested; RELEASE nested;",
+            )?;
+            let size: i64 =
+                connection.query_row("SELECT length(value) FROM saved", [], |r| r.get(0))?;
+            assert_eq!(size, 262144);
+            connection.execute_batch("ROLLBACK")?;
+        }
+        let restored: bool =
+            connection.query_row("SELECT value = zeroblob(524288) FROM saved", [], |r| {
+                r.get(0)
+            })?;
+        assert!(restored);
+        assert!(path.is_file());
+        assert!(!path.with_extension("sqlite-wal").exists());
+        assert!(!path.with_extension("sqlite-journal").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn recovery_never_creates_a_missing_database_or_resets_corrupt_data() {
     let directory = TestDirectory::new();
     let path = directory.database();

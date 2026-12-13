@@ -1,6 +1,6 @@
 //! CacheStorage owns its own file, connection and FIFO.
 
-use super::{BucketDatabase, Connection};
+use super::{BucketDatabase, Connection, DatabaseLifetime};
 use crate::buckets::{StorageBucketCacheId, StorageBucketCachedRequest, StorageBucketId};
 use anyhow::{Context, Result, ensure};
 use moli_fetch_types::FetchResponseHead;
@@ -94,14 +94,20 @@ const CACHE_VERSION: u32 = 1;
 #[derive(Debug)]
 pub(in crate::buckets) struct CacheDatabase {
     connection: Connection,
+    lifetime: DatabaseLifetime,
     abandoned_instance: i64,
     abandoned_body: i64,
 }
 
 impl CacheDatabase {
-    pub(in crate::buckets) fn open(mut connection: Connection) -> Result<Self> {
+    pub(in crate::buckets) fn open(
+        mut connection: Connection,
+        lifetime: DatabaseLifetime,
+    ) -> Result<Self> {
         connection.pragma_update(None, "foreign_keys", true)?;
-        connection.pragma_update(None, "synchronous", "FULL")?;
+        if lifetime == DatabaseLifetime::Persistent {
+            connection.pragma_update(None, "synchronous", "FULL")?;
+        }
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let application: i32 =
             connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
@@ -132,6 +138,7 @@ impl CacheDatabase {
         )?;
         Ok(Self {
             connection,
+            lifetime,
             abandoned_instance,
             abandoned_body,
         })
@@ -143,11 +150,14 @@ impl CacheDatabase {
     }
 
     pub(in crate::buckets) fn cache_for_import(path: &std::path::Path) -> Result<Self> {
-        Self::open(moli_sqlite::open_disk(
-            &path.with_extension("cache.sqlite"),
-            moli_sqlite::OpenMode::Create,
-            BucketDatabase::CONNECTION_OPTIONS,
-        )?)
+        Self::open(
+            moli_sqlite::open_disk(
+                &path.with_extension("cache.sqlite"),
+                moli_sqlite::OpenMode::Create,
+                BucketDatabase::CONNECTION_OPTIONS,
+            )?,
+            DatabaseLifetime::Persistent,
+        )
     }
 
     #[cfg(test)]
@@ -375,7 +385,9 @@ impl CacheDatabase {
         let connection = &mut self.connection;
         // Staged chunks cannot be observed by a cache reader. The FULL WAL
         // commit that publishes the entry also syncs its preceding chunks.
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        if self.lifetime == DatabaseLifetime::Persistent {
+            connection.pragma_update(None, "synchronous", "NORMAL")?;
+        }
         let result = (|| {
             let tx = connection.transaction()?;
             let mut offset: i64 = tx.query_row(
@@ -404,7 +416,9 @@ impl CacheDatabase {
             tx.commit()?;
             Ok(offset.try_into()?)
         })();
-        connection.pragma_update(None, "synchronous", "FULL")?;
+        if self.lifetime == DatabaseLifetime::Persistent {
+            connection.pragma_update(None, "synchronous", "FULL")?;
+        }
         result
     }
 
@@ -632,10 +646,56 @@ fn collect_body_ids(
 }
 
 #[test]
+fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
+    use crate::{
+        StorageService,
+        buckets::{bucket_store, test_runtime},
+    };
+    for (lifetime, journal, level) in [
+        (DatabaseLifetime::Temporary, "memory", 0),
+        (DatabaseLifetime::Persistent, "wal", 2),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let store = bucket_store(
+            &dir.path().join("buckets.sqlite"),
+            None,
+            None,
+            StorageService::in_memory_for_test(),
+            test_runtime(),
+            lifetime,
+        );
+        let check = move |connection: &Connection| -> Result<()> {
+            let actual = moli_sqlite::journal_settings_for_test(connection)?;
+            assert_eq!(actual, (journal.to_owned(), level));
+            Ok(())
+        };
+        let bucket = store.execute(move |catalog| {
+            check(&catalog.database.connection)?;
+            Ok(catalog.open_bucket("site", "images")?.bucket_id())
+        })?;
+        store.cache.execute_blocking(None, move |cache| {
+            let db = &mut cache.database;
+            check(&db.connection)?;
+            let body = db.begin_cache_body(bucket)?;
+            db.append_cache_body(body, std::iter::once(b"data"))?;
+            check(&db.connection)?;
+            assert!(
+                db.append_cache_body(CacheBodyId(-1), std::iter::once(b"bad"))
+                    .is_err()
+            );
+            check(&db.connection)
+        })?;
+        store.close()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn reclaiming_a_large_body_yields_after_four_chunks() -> Result<()> {
-    let mut db = CacheDatabase::open(moli_sqlite::open_private_memory(
-        BucketDatabase::CONNECTION_OPTIONS,
-    )?)?;
+    let mut db = CacheDatabase::open(
+        moli_sqlite::open_private_memory(BucketDatabase::CONNECTION_OPTIONS)?,
+        DatabaseLifetime::Temporary,
+    )?;
     let body = db.begin_cache_body(StorageBucketId::new(1).unwrap())?;
     db.append_cache_body(body, (0..10).map(|_| [1u8]))?;
     for (remaining, more) in [(6, true), (2, true), (0, false)] {

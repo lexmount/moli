@@ -13,6 +13,7 @@ use moli_renderer_v8::{
     RendererServiceWorkerStorage, ServiceWorkerResourceStore, SharedIndexedDbManager,
     downgrade_indexed_db_manager,
 };
+use moli_sqlite::DatabaseLifetime;
 use moli_storage_service::{
     SharedStorageBucketStore, SharedStorageService, StorageService,
     new_partition_storage_bucket_store,
@@ -107,14 +108,18 @@ impl StoragePartitionState {
             .prefix("moli-storage-")
             .tempdir()
             .context("failed to create temporary browser storage directory")?;
-        let root = profile
-            .as_ref()
-            .map(|profile| profile.default_partition().partition_root())
-            .unwrap_or_else(|| temporary_directory.path());
+        let (root, lifetime) = match &profile {
+            Some(profile) => (
+                profile.default_partition().partition_root(),
+                DatabaseLifetime::Persistent,
+            ),
+            None => (temporary_directory.path(), DatabaseLifetime::Temporary),
+        };
         let mode = moli_sqlite::OpenMode::Create;
         let (cookie_store, cookie_database) = moli_cookie_db::CookieDatabase::deferred(
             root.join(COOKIE_DATABASE_RELATIVE_PATH),
             mode,
+            lifetime,
             sqlite_runtime.handle(),
         )
         .context("failed to initialize partition Cookie database")?;
@@ -122,6 +127,7 @@ impl StoragePartitionState {
             moli_web_storage::new_lazy_sqlite_web_storage_store(
                 root.join(LOCAL_STORAGE_DATABASE_RELATIVE_PATH),
                 mode,
+                lifetime,
                 sqlite_runtime.handle(),
             )
             .context("failed to initialize partition localStorage database")?;
@@ -133,8 +139,13 @@ impl StoragePartitionState {
         let service_worker_resource_store = ServiceWorkerResourceStore::deferred(
             root.join("service-worker-resources.sqlite"),
             sqlite_runtime.handle(),
-            profile.is_none(),
+            lifetime,
         );
+        let indexed_db_config = moli_sqlite::ConnectionOptions {
+            lifetime,
+            ..Default::default()
+        }
+        .into();
         let (
             persistence,
             id,
@@ -148,7 +159,7 @@ impl StoragePartitionState {
             let indexed_db_root = partition.indexed_db_root();
             let indexed_db_manager = moli_renderer_v8::new_sqlite_indexed_db_manager_with_runtime(
                 indexed_db_root.to_path_buf(),
-                Default::default(),
+                indexed_db_config,
                 sqlite_runtime.handle(),
                 false,
             )
@@ -176,7 +187,7 @@ impl StoragePartitionState {
                 &indexed_db_manager,
                 storage_service.clone(),
                 sqlite_runtime.handle(),
-                false,
+                lifetime,
             );
             (
                 StoragePartitionPersistence::ProfileBacked,
@@ -190,7 +201,7 @@ impl StoragePartitionState {
             let root = temporary_directory.path();
             let indexed_db_manager = moli_renderer_v8::new_sqlite_indexed_db_manager_with_runtime(
                 root.join("idb-lite"),
-                Default::default(),
+                indexed_db_config,
                 sqlite_runtime.handle(),
                 true,
             )
@@ -205,7 +216,7 @@ impl StoragePartitionState {
                 &indexed_db_manager,
                 storage_service.clone(),
                 sqlite_runtime.handle(),
-                true,
+                lifetime,
             );
             (
                 StoragePartitionPersistence::Ephemeral,
@@ -620,13 +631,23 @@ mod tests {
     }
 
     #[test]
-    fn ephemeral_partition_cookie_flush_uses_temporary_sqlite() -> Result<()> {
+    fn ephemeral_partition_flush_uses_disk_files_without_wal() -> Result<()> {
         let partition = StoragePartitionState::open(None)?;
 
         partition.import_cookies(vec![stored_cookie("sid", "temporary")])?;
+        partition
+            .web_storage_store()
+            .try_set_item("https://temporary.test", "key", "value")?;
         partition.flush()?;
 
         assert_eq!(partition.cookies()?.len(), 1);
+        for path in [
+            partition.cookie_database_path(),
+            partition.local_storage_database_path(),
+        ] {
+            assert!(path.is_file());
+            assert!(!path.with_extension("sqlite-wal").exists());
+        }
         Ok(())
     }
 
@@ -801,6 +822,13 @@ mod tests {
                 .path()
                 .join("sessionstorage.sqlite");
             assert!(session_database.is_file());
+            assert!(!session_database.with_extension("sqlite-wal").exists());
+            assert!(
+                partition
+                    .local_storage_database_path()
+                    .with_extension("sqlite-wal")
+                    .is_file()
+            );
             assert!(!session_database.starts_with(&profile_dir.path));
             session_database
         };
