@@ -1154,6 +1154,73 @@ fn exec_command_delete_includes_hidden_nodes_between_caret_and_content() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn mouse_caret_tracks_the_hit_text_in_the_focused_editor() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-caret.test/",
+        r#"<!doctype html>
+        <div contenteditable style="position:absolute;left:20px;top:20px;width:500px;line-height:30px">abc<i>de</i><b>fgh</b></div>
+        <div id="other" contenteditable>other</div>"#,
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector('div');
+        const caret = () => {
+          const s = getSelection();
+          return [s.anchorNode.data, s.anchorOffset, s.focusNode.data, s.focusOffset, s.isCollapsed].join('/');
+        };
+        "#,
+    )
+    .unwrap();
+    let mut click = |x: f64, modifiers, setup: &str| {
+        vm.eval(setup).unwrap();
+        for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+            vm.dispatch_mouse_event_at_point_with_pointer_and_modifiers(
+                x,
+                35.,
+                event,
+                0,
+                Some(buttons),
+                1,
+                0.,
+                0.,
+                Default::default(),
+                modifiers,
+                false,
+            )
+            .unwrap();
+        }
+        vm.eval("caret()").unwrap()
+    };
+    assert_eq!(click(400., 0, "editor.focus()"), "fgh/3/fgh/3/true");
+    assert_eq!(
+        click(
+            21.,
+            0,
+            "editor.addEventListener('mousedown', e => e.preventDefault(), {once:true})"
+        ),
+        "fgh/3/fgh/3/true"
+    );
+    assert_eq!(click(21., 8, "void 0"), "fgh/3/abc/0/false");
+    assert_eq!(
+        click(
+            21.,
+            0,
+            "getSelection().collapse(editor.lastChild.firstChild, 3)"
+        ),
+        "abc/0/abc/0/true"
+    );
+    assert_eq!(
+        click(
+            400.,
+            0,
+            "editor.blur(); editor.onfocus = () => document.getElementById('other').focus()"
+        ),
+        "other/0/other/0/true"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_word_deletion_keeps_ranges_and_input_types_in_sync() {
     let mut vm = new_parsed_test_vm(
         "https://word-deletion.test/",
