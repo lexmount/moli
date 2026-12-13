@@ -576,7 +576,7 @@ struct AppState {
     control: BrowserInstanceControl,
     remote_allow_origins: Vec<String>,
     #[cfg(feature = "molio")]
-    devtools_frontend: &'static str,
+    devtools_frontend: Arc<str>,
     browser_id: Uuid,
     navigation_runtime_config: NavigationRuntimeConfig,
     browser_ws_url: String,
@@ -632,7 +632,7 @@ impl AppState {
             control,
             remote_allow_origins: Vec::new(),
             #[cfg(feature = "molio")]
-            devtools_frontend: cdp::DEFAULT_FRONTEND,
+            devtools_frontend: cdp::DEFAULT_FRONTEND.into(),
             browser_id,
             browser_ws_url: format!("ws://{addr}/devtools/browser/{browser_id}"),
             bidi_ws_url: format!("ws://{addr}/session"),

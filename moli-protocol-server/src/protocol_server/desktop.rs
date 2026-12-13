@@ -58,7 +58,6 @@ impl DesktopDevTools {
             crate::config::DEFAULT_SCREENCAST_INTERVAL_MS,
             control.clone(),
         )?;
-        app.devtools_frontend = "/devtools/frontend/devtools_app.html";
         app.remote_allow_origins
             .push("devtools://devtools".to_owned());
         let directory = &app.cdp_agent_host_directory;
@@ -113,6 +112,10 @@ impl DesktopDevTools {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port.unwrap_or(0))).await?;
         let addr = listener.local_addr()?;
         self.app.addr = addr;
+        // Discovery may use a Host alias such as localhost. Serve the frontend
+        // from the bound origin that the page WebSocket accepts.
+        self.app.devtools_frontend =
+            format!("http://{addr}/devtools/frontend/devtools_app.html").into();
         self.app.browser_ws_url = format!("ws://{addr}/devtools/browser/{}", self.app.browser_id);
         let routes = if port.is_some() {
             cdp_routes(&self.app)
