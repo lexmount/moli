@@ -196,10 +196,16 @@ fn macos_shortcuts_keep_option_text_and_send_edit_commands_only_on_key_down() {
     stroke.modifiers.shift = true;
     stroke.key_char = Some("ﬁ".into());
     assert_eq!(key_event(&stroke, true, false, true)["text"], "ﬁ");
-    stroke.modifiers = Modifiers::command();
     stroke.key_char = None;
-    for (key, command) in [("a", "SelectAll"), ("c", "Copy"), ("x", "Cut")] {
+    for (key, mods, command) in [
+        ("a", Modifiers::command(), "SelectAll"),
+        ("c", Modifiers::command(), "Copy"),
+        ("x", Modifiers::command(), "Cut"),
+        ("z", Modifiers::command(), "Undo"),
+        ("z", Modifiers::command_shift(), "Redo"),
+    ] {
         stroke.key = key.into();
+        stroke.modifiers = mods;
         let down = key_event(&stroke, true, false, true);
         assert_eq!(down["commands"], json!([command]));
         assert_eq!(down["type"], "rawKeyDown");
@@ -214,12 +220,19 @@ fn macos_shortcuts_keep_option_text_and_send_edit_commands_only_on_key_down() {
                 .is_none()
         );
     }
-    stroke.modifiers.shift = true;
-    assert!(
-        key_event(&stroke, true, false, true)
-            .get("commands")
-            .is_none()
-    );
+    for (key, mods) in [
+        ("x", Modifiers::command_shift()),
+        ("z", Modifiers::command() | Modifiers::alt()),
+        ("z", Modifiers::shift()),
+    ] {
+        stroke.key = key.into();
+        stroke.modifiers = mods;
+        assert!(
+            key_event(&stroke, true, false, true)
+                .get("commands")
+                .is_none()
+        );
+    }
 }
 
 /// Exercise the bundled frontend and its real DockController over the pipe.
@@ -381,50 +394,39 @@ fn native_input_tracks_utf16_preedit_and_zoomed_candidate_bounds() -> Result<()>
 /// Check the real frontend with the same ancestor actions and bindings as a
 /// docked tab. The macOS event payloads can also be exercised on Linux.
 #[cfg(unix)]
-#[tokio::test]
+#[test]
 #[ignore = "requires an installed Chrome or Chromium"]
-async fn chromium_docked_shortcuts_and_native_editing() -> Result<()> {
+fn chromium_docked_shortcuts_and_native_editing() -> Result<()> {
     use gpui::ClipboardItem;
     use std::time::{Duration, Instant};
 
     let (host, events) = BrowserHost::start(None, None, None)?;
-    let host = Rc::new(host);
-    let mut tab = host.open_tab()?;
-    tab.commands
-        .send(crate::host::TabCommand::Navigate(Some(
-            "data:text/html,<title>Editing</title><p>Hello</p>".into(),
-        )))
-        .map_err(|_| anyhow::anyhow!("could not navigate inspected tab"))?;
-    let target = tokio::time::timeout(
-        Duration::from_secs(8),
-        tab.state.wait_for(|s| {
-            s.target_id.is_some()
-                && s.navigation
-                    .as_ref()
-                    .is_some_and(|nav| nav.title == "Editing")
-        }),
-    )
-    .await??
-    .target_id
-    .clone()
-    .unwrap();
     let mut app = TestAppContext::single();
     app.update(browser::bind_keys);
+    let (created, panes) = std::sync::mpsc::channel();
+    let _observe =
+        app.update(|cx| cx.observe_new::<Pane>(move |_, _, cx| created.send(cx.entity()).unwrap()));
     let browser = app.open_window(size(px(1200.), px(800.)), |window, cx| {
-        BrowserWindow::new(host.clone(), events, None, DockSide::Right, window, cx)
+        BrowserWindow::new(
+            Rc::new(host),
+            events,
+            Some("data:text/html,<title>Editing</title><p>Hello</p>".into()),
+            DockSide::Right,
+            window,
+            cx,
+        )
     });
     let mut cx = VisualTestContext::from_window(browser.into(), &app);
-    let pane = browser.update(&mut cx, |browser, window, cx| {
-        let pane = cx.new(|cx| {
-            let (pane, frontend) = Pane::new(DockSide::Right, cx);
-            host.open_devtools(target, frontend);
-            pane
-        });
-        browser.attach_tools(pane.clone(), window, cx);
-        pane.read(cx).focus.clone().focus(window, cx);
-        pane
-    })?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.window_title().as_deref() != Some("Editing · molio") {
+        cx.run_until_parked();
+        anyhow::ensure!(Instant::now() < deadline, "inspected tab did not load");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.simulate_keystrokes("f12");
+    let pane = panes.try_recv()?;
     cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(pane.update_in(&mut cx, |pane, window, _| pane.focus.is_focused(window)));
     let evaluate = |cx: &mut VisualTestContext, expression: &str| {
         pane.update(cx, |view, _| {
             view.input
@@ -590,6 +592,14 @@ async fn chromium_docked_shortcuts_and_native_editing() -> Result<()> {
         wait_for_clipboard(&mut cx, "abc@")?;
     }
     wait(&mut cx, "search cleared by cut", &|view, window, cx| {
+        view.text_for_range(0..4, &mut None, window, cx).as_deref() == Some("")
+    })?;
+    mac_key(&mut cx, "z", Modifiers::command(), None);
+    wait(&mut cx, "undo search cut", &|view, window, cx| {
+        view.text_for_range(0..4, &mut None, window, cx).as_deref() == Some("abc@")
+    })?;
+    mac_key(&mut cx, "z", Modifiers::command_shift(), None);
+    wait(&mut cx, "redo search cut", &|view, window, cx| {
         view.text_for_range(0..4, &mut None, window, cx).as_deref() == Some("")
     })?;
     Ok(())

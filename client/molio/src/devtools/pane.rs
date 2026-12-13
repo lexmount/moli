@@ -243,11 +243,13 @@ pub(super) fn key_event(stroke: &Keystroke, down: bool, repeat: bool, macos: boo
     });
     // Injected events have no Cocoa responder to perform default editing.
     // Blink runs these commands only if the editor didn't handle the key.
-    if macos && down && mods == Modifiers::command() {
-        let command = match stroke.key.as_str() {
-            "a" => "SelectAll",
-            "c" => "Copy",
-            "x" => "Cut",
+    if macos && down && mods.platform && mods.is_subset_of(&Modifiers::command_shift()) {
+        let command = match (stroke.key.as_str(), mods.shift) {
+            ("a", false) => "SelectAll",
+            ("c", false) => "Copy",
+            ("x", false) => "Cut",
+            ("z", false) => "Undo",
+            ("z", true) => "Redo",
             _ => return event,
         };
         event["commands"] = json!([command]);
