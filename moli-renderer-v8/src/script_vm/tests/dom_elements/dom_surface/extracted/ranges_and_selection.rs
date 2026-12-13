@@ -1734,6 +1734,40 @@ fn exec_command_delete_joins_nested_editable_blocks() {
 }
 
 #[test]
+fn exec_command_delete_consumes_the_separator_when_joining_an_empty_paragraph() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-empty-paragraph.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const selection = getSelection();
+        function join(left, between) {
+          editor.innerHTML = "<p>" + left + "</p>" + between + "<p><br></p>";
+          selection.collapse(editor.lastChild, 0);
+          document.execCommand("delete");
+          const joined = editor.innerHTML;
+          document.execCommand("insertText", false, "d");
+          return [joined, editor.innerHTML];
+        }
+        JSON.stringify([join("abc<br> ", " "), join("abc<br> ", ""),
+                        join("<br>", ""), join("abc<br><br>", "")])
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            r#"[["<p>abc</p>","<p>abcd</p>"],["<p>abc</p>","<p>abcd</p>"],"#,
+            r#"["<p><br></p>","<p>d</p>"],["<p>abc<br><br></p>","<p>abc<br>d</p>"]]"#,
+        )
+    );
+}
+
+#[test]
 fn exec_command_delete_keeps_live_ranges_and_styles_when_merging_blocks() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-block-style.test/");
     let result = vm
@@ -4475,6 +4509,115 @@ fn beforeinput_ranges_track_typing_across_paragraphs_and_tables() {
             "<table><tbody><tr><td>abx</td><td></td></tr></tbody></table>",
             "<table><tbody><tr><td></td><td>kl</td></tr></tbody></table>"
         )
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_typing_distinguishes_empty_lines_from_author_breaks() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-line-padding.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const selection = getSelection();
+        const events = [];
+        for (const kind of ["beforeinput", "input"]) {
+          editor.addEventListener(kind, e => events.push([kind, e.inputType, e.data].join("/")));
+        }
+        function prepare(html, text, from, to = from, mode = "normal") {
+          editor.style.whiteSpace = mode;
+          editor.innerHTML = html;
+          const block = editor.firstChild;
+          const node = text ? block.firstChild : block;
+          selection.setBaseAndExtent(node, from, node, to);
+          events.length = 0;
+        }
+        "#,
+    )
+    .unwrap();
+    let mut type_key = |setup: &str, key: &str, caret: &str| {
+        vm.eval(setup).unwrap();
+        let code = if key == " " { "Space" } else { "KeyX" };
+        vm.dispatch_key_event("keydown", key, code, key, 0, false, true)
+            .unwrap();
+        assert_eq!(
+            vm.eval("events.join('|')").unwrap(),
+            format!("beforeinput/insertText/{key}|input/insertText/{key}"),
+            "{setup}"
+        );
+        assert_eq!(
+            vm.eval("selection.isCollapsed && selection.anchorNode.nodeName + ':' + selection.anchorOffset")
+                .unwrap(),
+            caret,
+            "{setup}"
+        );
+        vm.eval("editor.innerHTML").unwrap()
+    };
+    for (setup, expected, caret) in [
+        ("prepare('<p><br></p>', false, 0)", "<p>x</p>", "#text:1"),
+        (
+            "prepare('<p>abc<br><br></p>', false, 2)",
+            "<p>abc<br>x</p>",
+            "#text:1",
+        ),
+        (
+            "prepare('<p>abc<br></p>', true, 3)",
+            "<p>abcx<br></p>",
+            "#text:4",
+        ),
+        (
+            "prepare('<p>abc<br></p>', true, 0, 3)",
+            "<p>x<br></p>",
+            "#text:1",
+        ),
+        (
+            "prepare('<div><br><p>p</p></div>', false, 0)",
+            "<div>x<p>p</p></div>",
+            "#text:1",
+        ),
+        (
+            "prepare('<p><br>next</p>', false, 0)",
+            "<p>x<br>next</p>",
+            "#text:1",
+        ),
+        (
+            r"prepare('<p>abc\n\n</p>', true, 4, 4, 'pre-wrap')",
+            "<p>abc\nx</p>",
+            "#text:5",
+        ),
+        (
+            r"prepare('<p>abc\n</p>', true, 3, 3, 'pre-wrap')",
+            "<p>abcx\n</p>",
+            "#text:4",
+        ),
+        (
+            r"prepare('<p>abc\n\nnext</p>', true, 4, 4, 'pre-wrap')",
+            "<p>abc\nx\nnext</p>",
+            "#text:5",
+        ),
+        (
+            r"prepare('<div>\n<p>p</p></div>', true, 0, 0, 'pre-wrap')",
+            "<div>x<p>p</p></div>",
+            "#text:1",
+        ),
+    ] {
+        assert_eq!(type_key(setup, "x", caret), expected, "{setup}");
+    }
+    assert_eq!(
+        type_key("prepare('<p>abc<br></p>', true, 3)", " ", "#text:4"),
+        "<p>abc&nbsp;<br></p>"
+    );
+    assert_eq!(
+        type_key(
+            "prepare('<p>abc<br></p>', true, 3, 3, 'pre')",
+            " ",
+            "#text:4"
+        ),
+        "<p>abc <br></p>"
     );
 }
 
