@@ -15,7 +15,6 @@ pub(crate) struct SyncBacking {
     backing_id: u64,
     open_handles: usize,
     writable: bool,
-    dirty: bool,
     storage: SyncBackingStorage,
 }
 
@@ -31,7 +30,6 @@ impl SyncBacking {
             backing_id,
             open_handles: 1,
             writable,
-            dirty: false,
             storage: SyncBackingStorage::Memory(bytes),
         }
     }
@@ -46,24 +44,11 @@ impl SyncBacking {
             backing_id,
             open_handles: 1,
             writable,
-            dirty: false,
             storage: SyncBackingStorage::Disk {
                 path: backing_path,
                 file,
             },
         })
-    }
-
-    pub(crate) const fn is_dirty(&self) -> bool {
-        self.dirty
-    }
-
-    pub(crate) fn mark_dirty(&mut self) {
-        self.dirty = true;
-    }
-
-    pub(crate) fn mark_clean(&mut self) {
-        self.dirty = false;
     }
 
     pub(crate) fn add_handle(&mut self, writable: bool) -> OpfsResult<()> {

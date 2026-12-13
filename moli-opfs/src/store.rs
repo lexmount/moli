@@ -475,10 +475,13 @@ impl Opfs {
             .catalog
             .resolve_kind(destination_parent, EntryKind::Directory)?;
 
+        // A later retry of a failed source close must not overwrite
+        // the modification time published by the move.
+        bucket.catalog.flush(source_id, false)?;
         let next = &bucket.catalog;
         let tx = next.db.unchecked_transaction()?;
-        let mut replaced = false;
-        if let Some(destination_id) = next.child_id(destination_parent_id, new_name)? {
+        let replaced = next.child_id(destination_parent_id, new_name)?;
+        if let Some(destination_id) = replaced {
             let destination_entry = next.entry(destination_id)?;
             if destination_entry.kind != expected_kind {
                 return Err(OpfsError::TypeMismatch {
@@ -492,14 +495,21 @@ impl Opfs {
             {
                 return Err(OpfsError::DirectoryNotEmpty(destination.display()));
             }
-            next.remove_subtree(destination_id)?;
-            replaced = true;
+            // Only a file or an empty directory may be replaced.
+            tx.execute("DELETE FROM nodes WHERE id=?", [destination_id])?;
         }
         next.move_entry(source_id, destination_parent_id, new_name, now_ms())?;
-        self.check_session_adjusted_quota(bucket_key, next.usage()?, max_bucket_usage)?;
+        self.check_session_adjusted_quota(
+            bucket_key,
+            next.usage_excluding(replaced)?,
+            max_bucket_usage,
+        )?;
         tx.commit()?;
-        if replaced && bucket.reap_batch() {
-            self.inner.pending_reaps.lock().insert(bucket_key.clone());
+        if let Some(id) = replaced {
+            bucket.catalog.forget_dirty(id);
+            if bucket.reap_batch() {
+                self.inner.pending_reaps.lock().insert(bucket_key.clone());
+            }
         }
         Ok((destination, lease))
     }
@@ -902,14 +912,16 @@ impl Opfs {
         let bucket = self.bucket(&bucket_key)?;
         let mut bucket = bucket.lock();
         let handles = self.inner.sync_handles.lock();
-        let (mode, path, backing_id) = handles
-            .get(&id)
-            .map(|session| (session.mode, session.path.clone(), session.backing_id))
-            .ok_or(OpfsError::InvalidState)?;
-        if mode == SyncAccessMode::ReadOnly {
-            return Err(OpfsError::NoModificationAllowed(path.display()));
+        let session = handles.get(&id).ok_or(OpfsError::InvalidState)?;
+        if session.mode == SyncAccessMode::ReadOnly {
+            return Err(OpfsError::NoModificationAllowed(session.path.display()));
         }
-        bucket.flush_sync_backing(backing_id)
+        bucket
+            .sync_backings
+            .get_mut(&session.backing_id)
+            .ok_or(OpfsError::InvalidState)?
+            .flush()?;
+        bucket.catalog.flush(session.entry_id, true)
     }
 
     /// Close and release a sync handle. Direct writes are already visible.
@@ -924,7 +936,7 @@ impl Opfs {
         let mut handles = self.inner.sync_handles.lock();
         let session = handles.remove(&id).ok_or(OpfsError::InvalidState)?;
         drop(handles);
-        let result = bucket.close_sync_backing(session.backing_id);
+        let result = bucket.close_sync_backing(session.backing_id, session.entry_id);
         drop(bucket);
         self.inner.locks.lock().release(id.0);
         result
@@ -1035,6 +1047,7 @@ impl Opfs {
             crate::fault_injection::CrashPoint::CatalogMemorySwappedBeforeOldContentDelete,
             || {},
         );
+        bucket.catalog.forget_dirty(entry_id);
         let _ = bucket.delete_content(old_backing_id);
         Ok(())
     }
@@ -1145,8 +1158,10 @@ impl Opfs {
             if Arc::strong_count(bucket) > 1 || writers.contains(key) {
                 return true;
             }
-            let bucket = bucket.lock();
-            bucket.last_access.elapsed() < age || !bucket.sync_backings.is_empty()
+            let mut bucket = bucket.lock();
+            bucket.last_access.elapsed() < age
+                || !bucket.sync_backings.is_empty()
+                || bucket.catalog.flush_pending().is_err()
         });
     }
 
@@ -1440,34 +1455,10 @@ impl Bucket {
             return Err(OpfsError::InvalidState);
         }
         self.catalog
-            .apply_in_place_mutation(entry_id, version_id, size, now_ms())?;
-        self.sync_backings
-            .get_mut(&backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .mark_dirty();
-        Ok(())
+            .apply_in_place_mutation(entry_id, version_id, size, now_ms())
     }
 
-    fn flush_sync_backing(&mut self, backing_id: u64) -> OpfsResult<()> {
-        let dirty = {
-            let backing = self
-                .sync_backings
-                .get_mut(&backing_id)
-                .ok_or(OpfsError::InvalidState)?;
-            backing.flush()?;
-            backing.is_dirty()
-        };
-        if dirty {
-            self.catalog.flush(backing_id, true)?;
-        }
-        self.sync_backings
-            .get_mut(&backing_id)
-            .ok_or(OpfsError::InvalidState)?
-            .mark_clean();
-        Ok(())
-    }
-
-    fn close_sync_backing(&mut self, backing_id: u64) -> OpfsResult<()> {
+    fn close_sync_backing(&mut self, backing_id: u64, entry_id: u64) -> OpfsResult<()> {
         let last_handle = self
             .sync_backings
             .get_mut(&backing_id)
@@ -1480,11 +1471,7 @@ impl Bucket {
             .sync_backings
             .remove(&backing_id)
             .ok_or(OpfsError::InvalidState)?;
-        let result = if backing.is_dirty() {
-            self.catalog.flush(backing_id, false)
-        } else {
-            Ok(())
-        };
+        let result = self.catalog.flush(entry_id, false);
         if let Some((id, bytes)) = backing.finish()
             && self.memory_contents.insert(id, bytes).is_some()
         {
@@ -1805,6 +1792,95 @@ mod tests {
         assert!(!storage.release_idle(std::time::Duration::ZERO));
         assert_eq!(storage.read_file(&key, &file).unwrap().bytes, b"current");
         assert_eq!(storage.usage(&key).unwrap(), 146 + 8 + 7);
+    }
+
+    fn failed_close(storage: &Opfs, key: &OpfsBucketKey, file: &OpfsPath) {
+        storage.write_file(key, file, b"old", None).unwrap();
+        let sync = storage
+            .create_sync_access_handle(key, file, SyncAccessMode::Readwrite)
+            .unwrap();
+        storage.sync_write(sync, b"current", Some(0), None).unwrap();
+        let sql = |query| {
+            storage
+                .bucket(key)
+                .unwrap()
+                .lock()
+                .catalog
+                .db
+                .execute_batch(query)
+                .unwrap()
+        };
+        sql(
+            "CREATE TRIGGER reject_update BEFORE UPDATE ON nodes BEGIN SELECT RAISE(ABORT,'injected error'); END;",
+        );
+        assert!(storage.close_sync(sync, None).is_err());
+        assert_eq!(storage.read_file(key, file).unwrap().bytes, b"current");
+        assert!(storage.write_file(key, file, b"blocked", None).is_err());
+        assert_eq!(storage.read_file(key, file).unwrap().bytes, b"current");
+        sql("DROP TRIGGER reject_update");
+    }
+
+    #[test]
+    fn failed_sync_close_does_not_shadow_writable_publication() {
+        let temp = TempRoot::new("disk-close-replace");
+        let storage = Opfs::on_disk(&temp.0).unwrap();
+        let key = bucket();
+        let root = storage.ensure_root(&key).unwrap();
+        let file = storage.get_file(&key, &root, "kept", true).unwrap();
+        failed_close(&storage, &key, &file);
+        assert_eq!(storage.usage(&key).unwrap(), 146 + 8 + 7);
+        let writer = storage
+            .create_writable(&key, &file, false, WritableMode::Exclusive)
+            .unwrap();
+        storage
+            .writable_command(
+                writer,
+                WritableCommand::Write {
+                    data: b"new".to_vec(),
+                    position: None,
+                },
+                None,
+            )
+            .unwrap();
+        storage.close_writable(writer, None).unwrap();
+        assert_eq!(storage.read_file(&key, &file).unwrap().bytes, b"new");
+        assert_eq!(storage.usage(&key).unwrap(), 146 + 8 + 3);
+    }
+
+    #[test]
+    fn failed_sync_close_settles_only_committed_removals() {
+        let storage = Opfs::in_memory();
+        let key = bucket();
+        let root = storage.ensure_root(&key).unwrap();
+        let dir = storage.get_directory(&key, &root, "dir", true).unwrap();
+        let file = storage.get_file(&key, &dir, "kept", true).unwrap();
+        failed_close(&storage, &key, &file);
+        let before = storage.usage(&key).unwrap();
+        let source = storage.get_file(&key, &root, "next", true).unwrap();
+        assert!(
+            storage
+                .move_entry(&key, &source, EntryKind::File, &dir, "kept", Some(0))
+                .is_err()
+        );
+        assert_eq!(storage.read_file(&key, &file).unwrap().bytes, b"current");
+        storage
+            .move_entry(
+                &key,
+                &source,
+                EntryKind::File,
+                &dir,
+                "kept",
+                Some(before - 7),
+            )
+            .unwrap();
+        assert_eq!(storage.usage(&key).unwrap(), before - 7);
+        failed_close(&storage, &key, &file);
+        storage.remove_entry(&key, &file, false).unwrap();
+        assert_eq!(storage.usage(&key).unwrap(), 146 + 6);
+        let child = storage.get_file(&key, &dir, "child", true).unwrap();
+        failed_close(&storage, &key, &child);
+        storage.remove_entry(&key, &dir, true).unwrap();
+        assert_eq!(storage.usage(&key).unwrap(), 0);
     }
 
     #[test]
