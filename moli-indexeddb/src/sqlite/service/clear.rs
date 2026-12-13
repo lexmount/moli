@@ -2,7 +2,6 @@
 //! Only the synchronous bridges wait on the calling thread.
 
 use super::*;
-use tokio::task::JoinSet;
 
 pub(super) struct ClearingOwner {
     active: bool,
@@ -229,22 +228,24 @@ impl OwnerClear {
         wait_for_clear(&self.service.runtime.clone(), self.run())
     }
 
-    // The scope was fenced before the first await. Finish any earlier probe
-    // before renaming its files. No new matching probe can start or publish.
-    async fn clear_cold(&self) -> Result<(), IndexedDbError> {
+    // A fenced owner cannot acquire a new discoverer. Let any current
+    // reader drop its SQLite connection before moving the entire directory.
+    async fn clear_directories(&self) -> Result<(), IndexedDbError> {
         let Some(catalog) = self.service.ready_catalog()? else {
             return Ok(());
         };
         let scope = self.targets.scope.clone();
-        let mut skip = BTreeSet::new();
+        let mut known = BTreeMap::new();
         let mut gates = Vec::new();
         {
             let registry = self.service.registry.lock();
             for (owner, index) in &registry.discovered {
-                if scope.matches(owner) {
+                let matches = scope.matches(owner);
+                if matches {
                     gates.push(index.gate.clone());
-                } else if matches!(scope, ClearScope::Prefix(_)) {
-                    skip.insert(catalog.owner_path(owner));
+                }
+                if matches!(scope, ClearScope::Prefix(_)) {
+                    known.insert(catalog.owner_path(owner), matches);
                 }
             }
         }
@@ -255,59 +256,44 @@ impl OwnerClear {
         self.service
             .runtime
             .blocking(move || {
-                let owner = match &scope {
+                let exact = match &scope {
                     ClearScope::Owner(key) => Some(key.as_slice()),
                     ClearScope::Prefix(_) => None,
                 };
-                catalog.visit(owner, None, &skip, |path| {
-                    if let Some(header) =
-                        catalog::inspect_header(path.clone(), options, &catalog, owner.is_some())?
-                        && scope.matches(&header.identity.owner_key)
-                    {
-                        catalog.retire(&path)?;
+                for dir in catalog.owners(exact)? {
+                    // Owner hashes are opaque. Only a nonempty prefix over an
+                    // unknown directory needs a verified identity from disk.
+                    let matches = if exact.is_some() || scope.bytes().is_empty() {
+                        true
+                    } else if let Some(matches) = known.get(&dir) {
+                        *matches
+                    } else {
+                        catalog
+                            .read_owner(&dir, options)?
+                            .is_some_and(|key| scope.matches(&key))
+                    };
+                    if matches {
+                        catalog.retire_dir(&dir)?;
                     }
-                    Ok(())
-                })
+                }
+                Ok(())
             })
             .await
             .map_err(|error| IndexedDbError::Io(error.to_string()))?
     }
 
+    async fn retire(&self) -> Result<(), IndexedDbError> {
+        // The receipts cover deletes that closed SQLite but still own a directory.
+        let clients = &self.targets.clients;
+        wait_for_retirement(clients.iter().map(|client| client.owner.stop()).collect()).await?;
+        if clients.iter().any(|client| !client.is_retired()) {
+            return Err(corruption("IndexedDB clear lost its database owner"));
+        }
+        self.clear_directories().await
+    }
+
     async fn run(mut self) -> Result<(), IndexedDbError> {
-        let runtime = &self.service.runtime;
-        let mut pending = JoinSet::new();
-        // Fan out before waiting: a slow database cannot prevent unrelated
-        // owners from receiving their cleanup command.
-        for client in &self.targets.clients {
-            let client = client.clone();
-            let worker = runtime.clone();
-            pending.spawn(async move {
-                // closed precedes catalog retirement inside a delete.
-                // Only the final receipt proves that no owner lifecycle
-                // work can still touch this generation directory.
-                client
-                    .owner
-                    .stop()
-                    .wait()
-                    .await
-                    .map_err(|error| IndexedDbError::Io(error.to_string()))?;
-                worker
-                    .blocking(move || finish_clear(&client))
-                    .await
-                    .map_err(|error| IndexedDbError::Io(error.to_string()))?
-            });
-        }
-        let mut first_error = None;
-        while let Some(result) = pending.join_next().await {
-            if let Err(error) =
-                result.unwrap_or_else(|error| Err(IndexedDbError::Io(error.to_string())))
-            {
-                first_error.get_or_insert(error);
-            }
-        }
-        if first_error.is_none() {
-            first_error = self.clear_cold().await.err();
-        }
+        let result = self.retire().await;
         match &self.targets.scope {
             ClearScope::Owner(_) => self
                 .service
@@ -319,7 +305,11 @@ impl OwnerClear {
                 .cancel_owner_prefix(&self.targets.fifo_owner),
         }
         let mut registry = self.service.registry.lock();
-        if first_error.is_none() {
+        if result.is_ok() {
+            for client in &self.targets.clients {
+                *client.state.failure.lock() = None;
+                client.state.deleted.store(true, Ordering::Release);
+            }
             registry
                 .retain_clients(|client| !self.targets.scope.matches(&client.identity.owner_key));
             registry
@@ -334,7 +324,7 @@ impl OwnerClear {
                 .active = false;
         }
         self.finished = true;
-        first_error.map_or(Ok(()), Err)
+        result
     }
 }
 
@@ -351,27 +341,4 @@ impl Drop for OwnerClear {
             state.active = false;
         }
     }
-}
-
-fn finish_clear(client: &DatabaseClient) -> Result<(), IndexedDbError> {
-    if client.state.deleted.load(Ordering::Acquire) {
-        return Ok(());
-    }
-    let result = (|| {
-        if !client.is_retired() {
-            return Err(corruption("IndexedDB clear lost its database owner"));
-        }
-        if let (Some(catalog), Location::Disk { path, .. }) = (&client.catalog, &client.location) {
-            catalog.retire(path)?;
-        }
-        Ok(())
-    })();
-    match &result {
-        Ok(()) => {
-            *client.state.failure.lock() = None;
-            client.state.deleted.store(true, Ordering::Release);
-        }
-        Err(error) => *client.state.failure.lock() = Some(error.clone()),
-    }
-    result
 }

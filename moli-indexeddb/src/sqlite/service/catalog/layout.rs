@@ -176,17 +176,21 @@ impl DiskCatalog {
     }
 
     pub(in crate::sqlite::service) fn retire(&self, path: &Path) -> Result<(), IndexedDbError> {
+        self.retire_dir(path.parent().expect("generation directory"))
+    }
+
+    pub(in crate::sqlite::service) fn retire_dir(
+        &self,
+        directory: &Path,
+    ) -> Result<(), IndexedDbError> {
         self.boundary(Boundary::Retiring)?;
-        let generation = path
-            .parent()
-            .ok_or_else(|| corruption("missing generation directory"))?;
         let trash = self.root.join("trash");
         let slot = trash.join(token()?);
         fs::create_dir(&slot).map_err(|error| io_error("allocate trash slot", &slot, error))?;
         // A newly allocated private parent makes payload an unused destination,
         // avoiding rename's overwrite behavior on existing empty directories.
-        fs::rename(generation, slot.join("payload"))
-            .map_err(|error| io_error("retire generation", generation, error))?;
+        fs::rename(directory, slot.join("payload"))
+            .map_err(|error| io_error("retire directory", directory, error))?;
         self.boundary(Boundary::Renamed)?;
         let _ = fs::remove_dir_all(&slot);
         Ok(())
@@ -200,35 +204,30 @@ impl DiskCatalog {
         self.owner_path(owner).join(hash_database_name(name))
     }
 
-    pub(in crate::sqlite::service) fn visit(
+    pub(in crate::sqlite::service) fn owners(
         &self,
         owner: Option<&[u8]>,
-        name: Option<&crate::IndexedDbName>,
-        skip: &BTreeSet<PathBuf>,
-        mut visit: impl FnMut(PathBuf) -> Result<(), IndexedDbError>,
-    ) -> Result<(), IndexedDbError> {
-        let owners = match owner {
-            Some(owner) => existing(self.owner_path(owner))?,
-            None => directories(&self.root.join("live"), 64)?,
-        };
-        for owner in owners {
-            if skip.contains(&owner) {
-                continue;
-            }
-            let names = match name {
-                Some(name) => existing(owner.join(hash_database_name(name)))?,
-                None => directories(&owner, 64)?,
-            };
-            for name in names {
-                if skip.contains(&name) {
-                    continue;
-                }
-                for generation in directories(&name, 32)? {
-                    visit(generation.join("db.sqlite"))?;
-                }
-            }
+    ) -> Result<Vec<PathBuf>, IndexedDbError> {
+        match owner {
+            Some(owner) => existing(self.owner_path(owner)),
+            None => directories(&self.root.join("live"), 64),
         }
-        Ok(())
+    }
+
+    pub(in crate::sqlite::service) fn names(
+        owner: &Path,
+        name: Option<&crate::IndexedDbName>,
+    ) -> Result<Vec<PathBuf>, IndexedDbError> {
+        match name {
+            Some(name) => existing(owner.join(hash_database_name(name))),
+            None => directories(owner, 64),
+        }
+    }
+
+    pub(in crate::sqlite::service) fn generations(
+        name: &Path,
+    ) -> Result<Vec<PathBuf>, IndexedDbError> {
+        directories(name, 32)
     }
 
     pub(super) fn cleanup_trash(&self) {

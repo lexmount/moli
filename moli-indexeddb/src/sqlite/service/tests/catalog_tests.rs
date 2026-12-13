@@ -580,7 +580,22 @@ fn catalog_refuses_a_second_owner_and_unsupported_sql_schema_without_erasing_dat
     connection
         .pragma_update(None, "user_version", SCHEMA_VERSION)
         .unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA ignore_check_constraints=ON; UPDATE database_info SET backend='other'",
+        )
+        .unwrap();
     connection.close().unwrap();
+    assert!(
+        Service::on_disk(root.clone(), config())
+            .unwrap()
+            .databases(OWNER)
+            .is_err()
+    );
+    Connection::open(&file)
+        .unwrap()
+        .execute("UPDATE database_info SET backend='indexeddb'", [])
+        .unwrap();
     let recovered = Service::on_disk(root, config()).unwrap();
     verify_record(&resolve(&recovered, OWNER, "protected"));
 }
@@ -948,12 +963,19 @@ fn corrupt_generation_does_not_hide_healthy_siblings() {
     let root = dir.0.join("idb-lite");
     let mut service = Service::on_disk(root.clone(), config()).unwrap();
     let broken = resolve(&service, OWNER, "broken");
+    let missing = resolve(&service, OWNER, "missing");
     seed(&broken);
+    seed(&missing);
     seed(&resolve(&service, OWNER, "healthy"));
     service.shutdown().unwrap();
     fs::write(path(&broken), b"bad database").unwrap();
+    Connection::open(path(&missing))
+        .unwrap()
+        .execute("DELETE FROM database_metadata", [])
+        .unwrap();
     let restored = Service::on_disk(root, config()).unwrap();
     assert_eq!(restored.databases(OWNER).unwrap().len(), 1);
+    assert!(!path(&missing).exists());
     verify_record(&resolve(&restored, OWNER, "healthy"));
     let fresh = resolve(&restored, OWNER, "broken");
     assert_ne!(fresh.identity().generation, broken.identity().generation);
@@ -1080,6 +1102,64 @@ fn cold_schema_corruption_retires_only_the_damaged_generation() {
 }
 
 #[test]
+fn point_open_reuses_the_probed_connection_and_keeps_cold_usage_exact() {
+    let dir = Directory::new();
+    let root = dir.0.join("idb-lite");
+    let mut service = Service::on_disk(root.clone(), config()).unwrap();
+    seed(&resolve(&service, OWNER, "one"));
+    seed(&resolve(&service, OWNER, "two"));
+    let expected = service.databases(OWNER).unwrap();
+    let total = service.owner_usage_bytes(OWNER).unwrap();
+    service.shutdown().unwrap();
+
+    let service = Service::on_disk(root, config()).unwrap();
+    // A second SQLite open of the target would hit this failure.
+    service.catalog_for_test().interrupt_at(Boundary::Opening);
+    let first = resolve(&service, OWNER, "one");
+    verify_record(&first);
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), total);
+    assert_eq!(service.databases(OWNER).unwrap(), expected);
+    execute(&first, Command::DeleteDatabase).unwrap();
+    assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), expected[1].usage);
+}
+
+#[test]
+fn cancelled_discovery_cannot_create_a_database_for_an_abandoned_request() {
+    let dir = Directory::new();
+    let root = dir.0.join("idb-lite");
+    let service = Service::on_disk(root.clone(), config()).unwrap();
+    let request = service
+        .queue_connection_request(OWNER, "unused", Arc::new(|| {}))
+        .unwrap();
+    let (arrive, entered) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let (finish, reply) = mpsc::channel();
+    let timeout = Duration::from_secs(10);
+    service
+        .catalog_for_test()
+        .on_boundary(Boundary::Discovered, move || {
+            arrive.send(()).unwrap();
+            wait.recv_timeout(timeout).unwrap();
+        });
+    service
+        .request_database(
+            OWNER.to_vec(),
+            "unused".into(),
+            true,
+            request.handle().clone(),
+            move |result| finish.send(result.is_err()).unwrap(),
+        )
+        .unwrap();
+    entered.recv_timeout(timeout).unwrap();
+    drop(request);
+    resume.send(()).unwrap();
+    assert!(reply.recv_timeout(timeout).unwrap());
+    assert!(service.registry.lock().entries.is_empty());
+    assert_eq!(fs::read_dir(root.join("live")).unwrap().count(), 0);
+    seed(&resolve(&service, OWNER, "unused"));
+}
+
+#[test]
 fn discovery_limits_disk_access_to_the_requested_name_or_owner() {
     let dir = Directory::new();
     let root = dir.0.join("idb-lite");
@@ -1149,9 +1229,7 @@ fn owner_clear_fences_a_completed_scan_before_publication() {
             wait.recv_timeout(timeout).unwrap();
         });
     restored
-        .request_discovery(OWNER.to_vec(), None, move |result| {
-            finish.send(result).unwrap()
-        })
+        .request_discovery(OWNER.to_vec(), move |result| finish.send(result).unwrap())
         .unwrap();
     entered.recv_timeout(timeout).unwrap();
     let clear = restored.prepare_clear_owner(OWNER.to_vec()).unwrap();

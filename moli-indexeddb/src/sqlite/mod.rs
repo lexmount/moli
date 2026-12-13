@@ -240,6 +240,14 @@ impl Database {
         }
         drop(rows);
         drop(statement);
+        Self::from_verified_connection(connection, identity, schema_ids)
+    }
+
+    fn from_verified_connection(
+        connection: Connection,
+        identity: Arc<DatabaseIdentity>,
+        schema_ids: Arc<SchemaIds>,
+    ) -> Result<Self, IndexedDbError> {
         let committed = schema::read_metadata(&connection)?;
         schema_ids.observe(&connection)?;
         Ok(Self {

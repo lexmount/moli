@@ -14,10 +14,12 @@ pub(in crate::context_bootstrap::indexed_db) enum FactoryOperation {
     Delete,
 }
 
+type Resolution = Arc<std::sync::OnceLock<Result<Option<DatabaseClient>, IndexedDbError>>>;
+
 enum Stage {
-    Queued(Discovery),
+    Queued,
+    Resolving(Resolution),
     Waiting,
-    Ready,
     Notifying {
         old_version: u64,
         new_version: Option<u64>,
@@ -46,9 +48,7 @@ pub(super) struct FactoryRequest {
 #[cfg(test)]
 impl FactoryRequest {
     pub(super) fn has_pending_native_work_for_test(&self) -> bool {
-        // Cold discovery has a wake outstanding before the factory task
-        // becomes runnable, even when no SQL command has been submitted.
-        if let Stage::Queued(ready) = &self.stage {
+        if let Stage::Resolving(ready) = &self.stage {
             return ready.get().is_none();
         }
         // Unregistration can precede the notification acknowledgement and its
@@ -102,24 +102,6 @@ pub(in crate::context_bootstrap::indexed_db) fn enqueue_sql_factory_request<'s>(
             return Err(error);
         }
     };
-    let recover_wake = wake.clone();
-    let ready = Discovery::default();
-    let result = ready.clone();
-    // Enqueuing the factory request already posts a task. Only a
-    // pending discovery needs an additional wake.
-    if service.discovered(storage_scope.storage_key().as_bytes(), Some(&name)) {
-        let _ = ready.set(Ok(()));
-    } else if let Err(error) = service.request_discovery(
-        storage_scope.storage_key().as_bytes().to_vec(),
-        Some(name.clone()),
-        move |outcome| {
-            let _ = result.set(outcome);
-            recover_wake();
-        },
-    ) {
-        unregister_indexed_db_task(scope, task);
-        return Err(IndexedDbError::Resource(error.to_string()));
-    }
     let payload = FactoryRequest {
         rollback: None,
         connection: None,
@@ -130,7 +112,7 @@ pub(in crate::context_bootstrap::indexed_db) fn enqueue_sql_factory_request<'s>(
         name,
         operation,
         client: None,
-        stage: Stage::Queued(ready),
+        stage: Stage::Queued,
         wake,
     };
     let table = indexed_db_runtime_state_table_for_object(scope, task);
@@ -160,8 +142,8 @@ pub(in crate::context_bootstrap::indexed_db) fn factory_task_is_ready(
         return false;
     }
     match &payload.stage {
-        Stage::Queued(ready) => ready.get().is_some(),
-        Stage::Ready | Stage::Failed(_) => true,
+        Stage::Resolving(ready) => ready.get().is_some(),
+        Stage::Queued | Stage::Failed(_) => true,
         Stage::Waiting => false,
         Stage::Notifying { batch, blocked, .. } => match batch.blocked_event_required() {
             None => false,
@@ -231,26 +213,20 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_factory_task<'s>(
     }
     let stage = std::mem::replace(&mut payload.borrow_mut().stage, Stage::Waiting);
     let result = match stage {
-        Stage::Queued(ready) => ready
+        Stage::Queued => resolve(&payload),
+        Stage::Resolving(result) => result
             .get()
-            .expect("ready factory request")
+            .expect("resolved factory request")
             .clone()
-            .and_then(|()| {
-                let state = payload.borrow();
-                let absent = matches!(state.operation, FactoryOperation::Delete)
-                    && !state.service.has_generation(
-                        state.storage_scope.storage_key().as_bytes(),
-                        &state.name,
-                    )?;
-                drop(state);
-                if absent {
+            .and_then(|client| {
+                if let Some(client) = client {
+                    payload.borrow_mut().client = Some(client);
+                    ready(scope, request, &payload, &table, id)
+                } else {
                     finish_delete(scope, request, &payload, &table, id, 0);
                     Ok(())
-                } else {
-                    resolve(scope, request, &payload)
                 }
             }),
-        Stage::Ready => ready(scope, request, &payload, &table, id),
         Stage::Notifying {
             old_version,
             new_version,
@@ -332,49 +308,31 @@ impl Drop for AwaitCompletion {
     }
 }
 
-fn resolve<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    request: v8::Local<'s, v8::Object>,
-    payload: &Rc<RefCell<FactoryRequest>>,
-) -> Result<(), IndexedDbError> {
-    let (service, owner, name) = {
-        let state = payload.borrow();
-        // The Service/root is partition-local. Persist the full serialized
-        // storage key (including top-level site and named bucket ID), never
-        // an origin projection or ephemeral browser-context/realm identifiers.
-        (
-            state.service.clone(),
+fn resolve(payload: &Rc<RefCell<FactoryRequest>>) -> Result<(), IndexedDbError> {
+    let mut state = payload.borrow_mut();
+    let ready = Resolution::default();
+    let result = ready.clone();
+    let wake = state.wake.clone();
+    state
+        .service
+        .request_database(
             state.storage_scope.storage_key().as_bytes().to_vec(),
             state.name.clone(),
+            matches!(state.operation, FactoryOperation::Open(_)),
+            state
+                .lease
+                .as_ref()
+                .expect("active factory request")
+                .handle()
+                .clone(),
+            move |outcome| {
+                let _ = result.set(outcome);
+                wake();
+            },
         )
-    };
-    let target = Rc::downgrade(payload);
-    let awaiting = AwaitCompletion::new(payload);
-    sql::submit_indexed_db_sql_completion_task(
-        scope,
-        request,
-        move |completion| {
-            let client = service.resolve_discovered(owner, name, completion)?;
-            if let Some(payload) = target.upgrade() {
-                payload.borrow_mut().client = Some(client.clone());
-            }
-            Ok(client)
-        },
-        move |_, _, reply| {
-            let Some(payload) = awaiting.accept() else {
-                return;
-            };
-            let mut state = payload.borrow_mut();
-            state.stage = match reply.result {
-                Ok(CommandResult::Metadata(_)) => Stage::Ready,
-                Ok(_) => Stage::Failed(IndexedDbError::Corruption(
-                    "invalid factory resolve result".into(),
-                )),
-                Err(error) => Stage::Failed(error),
-            };
-            (state.wake)();
-        },
-    )
+        .map_err(|error| IndexedDbError::Resource(error.to_string()))?;
+    state.stage = Stage::Resolving(ready);
+    Ok(())
 }
 
 fn ready<'s>(
