@@ -23,9 +23,9 @@ use super::{
     is_html_document, throw_dom_exception,
 };
 use crate::native_bridge::element::{
-    TextEditInputType, construct_simple_event_for_target, contenteditable_editing_host,
-    dispatch_public_event, document_copy_command_supported, run_document_copy_command,
-    select_text_control_contents, text_control_value_dom_string,
+    TextEditInputType, contenteditable_editing_host, dispatch_selectstart,
+    document_copy_command_supported, run_document_copy_command, select_text_control_contents,
+    text_control_value_dom_string,
 };
 use crate::{
     context_bootstrap::{
@@ -1286,19 +1286,8 @@ pub(crate) fn select_all_in_document(
             && runtime.dom_host().child_handles(target).next().is_some()
     };
     if starts_selection {
-        let Some(event) = construct_simple_event_for_target(
-            scope,
-            runtime_ptr,
-            target,
-            "selectstart",
-            true,
-            true,
-            false,
-        ) else {
-            return false;
-        };
         // Canceling the default action still counts as handling the command.
-        if !dispatch_public_event(scope, runtime_ptr, target, event).allows_default() {
+        if !dispatch_selectstart(scope, runtime_ptr, target) {
             return true;
         }
         // Listeners can change focus, detach the editor or replace its contents.

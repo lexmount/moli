@@ -7,17 +7,20 @@ use crate::context_bootstrap::selection::editing_caret::is_replaced_element;
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
 use crate::native_bridge::element::ComputedStyleRead;
-use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
+use crate::native_bridge::{
+    DocumentSelectionSnapshot, PageScriptHost, SelectionBoundarySnapshot as Boundary,
+};
 use crate::style_engine::ComputedDisplayKind;
 
 pub(crate) fn keyboard_editing_caret(
     runtime: &PageScriptHost,
     document: DomHandle,
     host: DomHandle,
+    selection: DocumentSelectionSnapshot,
     key: &str,
+    extend: bool,
 ) -> Option<Boundary> {
     let dom = runtime.dom_host();
-    let selection = runtime.document_editing_selection(document)?;
     let editable = |node| dom.dom().contenteditable_editing_host(node) == Some(host);
     if !dom.is_connected(host)
         || !editable(selection.start.container)
@@ -30,9 +33,9 @@ pub(crate) fn keyboard_editing_caret(
     }
     let forward = matches!(key, "arrowright" | "right" | "end");
     let line_edge = matches!(key, "home" | "end");
-    // A horizontal arrow collapses the range without consuming another
+    // An unmodified arrow collapses the range without consuming another
     // character, regardless of which endpoint the user selected first.
-    if !line_edge && selection.start != selection.end {
+    if !extend && !line_edge && selection.start != selection.end {
         return Some(if forward {
             selection.end
         } else {
@@ -45,7 +48,7 @@ pub(crate) fn keyboard_editing_caret(
         selection.end
     };
     let next = walk_line(runtime, host, focus, forward, line_edge)?;
-    (next != focus || selection.start != selection.end).then_some(next)
+    (next != focus || (!extend && selection.start != selection.end)).then_some(next)
 }
 
 // Walk DOM caret positions, stopping at hard line boundaries for Home/End.
