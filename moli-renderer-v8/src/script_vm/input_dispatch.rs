@@ -60,7 +60,7 @@ use crate::native_bridge::element::{
     contenteditable_editing_host, dispatch_click_event, dispatch_public_event,
     drag_start_frame_input_surface_hit_test, draggable_source_at_point, input_surface_hit_test,
     is_disabled_form_control, light_dismiss_dialogs_for_pointer_event,
-    light_dismiss_popovers_for_pointer_event, observable_input_hit_test,
+    light_dismiss_popovers_for_pointer_event, observable_caret_position, observable_input_hit_test,
     perform_auxiliary_link_default_action, perform_clipboard_key_default_action,
     perform_drop_default_action, perform_implicit_submission_from_control,
     perform_latched_wheel_scroll_default_action, perform_mouse_focus_default_action,
@@ -69,9 +69,10 @@ use crate::native_bridge::element::{
     replace_text_control_selection, update_focus,
 };
 use crate::native_bridge::{
-    BoundaryOrigin, BoundaryTransition, CurrentInputEvent, CurrentInputEventScope, HoverSample,
-    MouseReleaseFollowUp, PageScriptHost, PointerCaptureDispatchEvent, PublishedFrameGeometry,
-    WindowDocumentTaskTarget,
+    BoundaryOrigin, BoundaryTransition, CurrentInputEvent, CurrentInputEventScope,
+    DocumentSelectionSnapshot, HoverSample, MouseReleaseFollowUp, PageScriptHost,
+    PointerCaptureDispatchEvent, PublishedFrameGeometry, SelectionBoundarySnapshot,
+    WindowDocumentTaskTarget, node_owner_document_relevant_context,
 };
 use crate::runtime::{
     RendererDragData, RendererInputDispatchOutcome, RendererInterceptedDrag,
@@ -608,6 +609,84 @@ fn native_drag_source(
         source,
         super::native_drag_data::element_drag_data(runtime, source),
     ))
+}
+
+fn update_editing_selection_on_mouse_down(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    hit: InputHit,
+    root_point: LayoutPoint,
+    shift: bool,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let document = dom.owner_document_handle(hit.handle)?;
+    let host = contenteditable_editing_host(runtime, hit.handle)?;
+    let focused = runtime.document_focused_area(document)?;
+    let on_link =
+        dom.element(focused)?.hyperlink_href().is_some() && dom.dom().contains(focused, hit.handle);
+    // Focus handlers may have moved focus or removed the original target.
+    if !dom.is_connected(hit.handle) || (focused != host && !on_link) {
+        return None;
+    }
+    let point = hit.root_to_frame.map_point(root_point);
+    let position = observable_caret_position(runtime, document, point).ok()??;
+    // The nearest text can be in another editor or a non-editable island.
+    if contenteditable_editing_host(runtime, position.source) != Some(host) {
+        return None;
+    }
+    let caret = SelectionBoundarySnapshot {
+        container: position.source,
+        offset: u32::try_from(position.utf16_offset?).ok()?,
+    };
+    let order = |boundary: SelectionBoundarySnapshot| {
+        crate::range_boundary::point_order_in_dom(
+            dom,
+            boundary.container,
+            boundary.offset,
+            caret.container,
+            caret.offset,
+        )
+    };
+    let current = runtime.document_editing_selection(document);
+    let was_backward = runtime.document_selection_is_backward(document);
+    let mut selection = DocumentSelectionSnapshot {
+        start: caret,
+        end: caret,
+    };
+    let mut backward = false;
+    if let Some(range) = current {
+        if shift && !on_link {
+            let anchor = if was_backward { range.end } else { range.start };
+            if contenteditable_editing_host(runtime, anchor.container) == Some(host) {
+                backward = order(anchor)?.is_gt();
+                if backward {
+                    selection.end = anchor;
+                } else {
+                    selection.start = anchor;
+                }
+            }
+        } else if range.start != range.end
+            && order(range.start)?.is_le()
+            && order(range.end)?.is_ge()
+        {
+            // Preserve a press inside the selection for dragging or the context menu.
+            return None;
+        }
+    }
+    if current != Some(selection) || backward != was_backward {
+        let context = node_owner_document_relevant_context(scope, runtime_ptr, host)?;
+        let scope = &mut v8::ContextScope::new(scope, context);
+        crate::context_bootstrap::restore_editing_selection(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            selection,
+            backward,
+        );
+    }
+    Some(())
 }
 
 fn tracks_mouse_hover_for_event(event_name: &str) -> bool {
@@ -2300,30 +2379,31 @@ impl ScriptVm {
                         // actual hit target rather than a pointer-capture
                         // target retained from an earlier event.
                         let runtime = move || unsafe { &*runtime_ptr };
-                        let hit = hit_handle.unwrap_or(handle);
+                        let focus_target = hit_handle.unwrap_or(handle);
                         let select_document_text = button == 0
                             && click_count <= 1
                             && modifiers == 0
-                            && mouse_dispatch_handle == hit
+                            && mouse_dispatch_handle == focus_target
                             && runtime().layout_policy().is_realtime();
                         // Sample after mousedown handlers, immediately before focus callbacks.
                         let selection_before_focus = if select_document_text {
                             runtime()
                                 .dom_host()
-                                .owner_document_handle(hit)
+                                .owner_document_handle(focus_target)
                                 .and_then(|document| runtime().mouse_selection_snapshot(document))
                         } else {
                             None
                         };
-                        unsafe { &mut *runtime_ptr }.track_control_range_for_mouse_focus(hit);
-                        perform_mouse_focus_default_action(scope, runtime_ptr, hit);
+                        unsafe { &mut *runtime_ptr }
+                            .track_control_range_for_mouse_focus(focus_target);
+                        perform_mouse_focus_default_action(scope, runtime_ptr, focus_target);
                         let untouched_range =
                             unsafe { &mut *runtime_ptr }.take_untouched_control_range();
                         if button == 0 {
                             if let Some(selection) = TextControlMouseSelection::begin(
                                 scope,
                                 runtime_ptr,
-                                hit,
+                                focus_target,
                                 position,
                                 click_count,
                                 moli_input::InputModifiers::from_bits(modifiers),
@@ -2335,7 +2415,7 @@ impl ScriptVm {
                                 && let Some(selection) = document_selection::begin(
                                     scope,
                                     runtime_ptr,
-                                    hit,
+                                    focus_target,
                                     surface_hit,
                                     client_point,
                                     selection_before_focus,
@@ -2344,6 +2424,20 @@ impl ScriptVm {
                             {
                                 gesture = Some(DocumentSelection(selection));
                             }
+                        }
+                        if !select_document_text
+                            && matches!(button, 0..=2)
+                            && click_count <= 1
+                            && matches!(modifiers, 0 | 8)
+                            && let Some(hit) = hit
+                        {
+                            let _ = update_editing_selection_on_mouse_down(
+                                scope,
+                                runtime_ptr,
+                                hit,
+                                root_point,
+                                modifiers & 8 != 0,
+                            );
                         }
                     } else if event_name == "mouseup" && button == 0 {
                         match gesture.take() {
