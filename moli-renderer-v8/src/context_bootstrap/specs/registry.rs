@@ -1492,6 +1492,10 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::PermissionsPolicyViolationReportBody::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::ReportingObserver::DESCRIPTOR,
         kind: ConstructorKind::ReportingObserver,
     },

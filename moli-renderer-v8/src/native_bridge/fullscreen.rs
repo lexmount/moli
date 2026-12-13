@@ -43,13 +43,13 @@ pub(crate) fn request_fullscreen<'s>(
         set_rejected_promise(scope, &mut rv, error);
         return;
     }
-    let Ok((host, element)) =
+    let Ok((host_ptr, element)) =
         super::node::node_runtime_and_handle_from_object_or_detached(scope, args.this())
     else {
         reject_fullscreen(scope, &mut rv, "The Document is not fully active.");
         return;
     };
-    let host = unsafe { &mut *host };
+    let host = unsafe { &mut *host_ptr };
     let Some(document) = host
         .dom_host()
         .owner_document_handle(element)
@@ -59,9 +59,15 @@ pub(crate) fn request_fullscreen<'s>(
         return;
     };
     let connected = host.dom_host().is_connected(element);
+    let policy_denied = connected
+        && host
+            .document_permissions_policy_for_document_handle(document)
+            .is_some_and(|policy| !policy.fullscreen_enabled());
     let activated = host.document_has_transient_user_activation(document);
     let message = if !connected {
         "The element is not connected."
+    } else if policy_denied {
+        "Fullscreen is disallowed by permissions policy."
     } else if !activated {
         "Fullscreen requires transient user activation."
     } else {
@@ -70,6 +76,31 @@ pub(crate) fn request_fullscreen<'s>(
         "Fullscreen is not supported on this platform."
     };
     host.queue_fullscreen_error(document, element);
+    if policy_denied {
+        let url = host.document_url_for_handle(document);
+        if let Some(context) =
+            super::node::node_owner_document_relevant_context(scope, host_ptr, element)
+        {
+            let (source, line, column) =
+                crate::content_security_policy::current_script_violation_location(scope)
+                    .unwrap_or_default();
+            let scope = &mut v8::ContextScope::new(scope, context);
+            crate::context_bootstrap::notify_reporting_observers(
+                scope,
+                "permissions-policy-violation",
+                url.as_str(),
+                serde_json::json!({
+                    "featureId": "fullscreen",
+                    "sourceFile": (!source.is_empty()).then_some(source),
+                    "lineNumber": (line != 0).then_some(line),
+                    "columnNumber": (column != 0).then_some(column),
+                    "disposition": "enforce",
+                    "allowAttribute": null,
+                    "srcAttribute": null,
+                }),
+            );
+        }
+    }
     reject_fullscreen(scope, &mut rv, message);
 }
 

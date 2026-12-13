@@ -58,6 +58,7 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "Request",
     "ReportBody",
     "CSPViolationReportBody",
+    "PermissionsPolicyViolationReportBody",
     "ReportingObserver",
     "Response",
     "ProgressEvent",
@@ -498,7 +499,9 @@ pub(super) fn installation_for_spec(spec: ConstructorSpec) -> GlobalInstallation
 
 fn exposure_for_name(name: &str) -> ExposureSet {
     match name {
-        "ServiceWorkerContainer" | "CSPViolationReportBody" => ExposureSet::WINDOW_ONLY,
+        "ServiceWorkerContainer"
+        | "CSPViolationReportBody"
+        | "PermissionsPolicyViolationReportBody" => ExposureSet::WINDOW_ONLY,
         "ServiceWorker" => ExposureSet::WINDOW_AND_SERVICE_WORKER,
         "FileSystemSyncAccessHandle" => ExposureSet::DEDICATED_WORKER_ONLY,
         "RTCEncodedAudioFrame"
