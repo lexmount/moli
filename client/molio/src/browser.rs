@@ -1185,6 +1185,7 @@ impl Render for BrowserWindow {
         };
         div()
             .id("browser-window")
+            .key_context("Browser")
             .relative()
             .size_full()
             .flex()
@@ -1307,6 +1308,9 @@ pub fn bind_keys(cx: &mut App) {
     } else {
         "ctrl"
     };
+    // GPUI resolves bindings before delivering key events. Leave page and
+    // editor shortcuts to the focused frontend, including when it is docked.
+    let page = Some("Browser && !DevTools");
     cx.bind_keys([
         KeyBinding::new("f12", ToggleDevTools, None),
         KeyBinding::new(&format!("{modifier}-shift-d"), ToggleDevToolsDock, None),
@@ -1324,15 +1328,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-w"), CloseTab, None),
         KeyBinding::new(&format!("{modifier}-shift-t"), ReopenTab, None),
         KeyBinding::new(&format!("{modifier}-j"), ShowDownloads, None),
-        KeyBinding::new(&format!("{modifier}-l"), FocusAddress, None),
-        KeyBinding::new(&format!("{modifier}-r"), Reload, None),
-        KeyBinding::new("alt-left", GoBack, None),
-        KeyBinding::new("alt-right", GoForward, None),
+        KeyBinding::new(&format!("{modifier}-l"), FocusAddress, page),
+        KeyBinding::new(&format!("{modifier}-r"), Reload, page),
+        KeyBinding::new("alt-left", GoBack, page),
+        KeyBinding::new("alt-right", GoForward, page),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new(&format!("{modifier}-="), ZoomIn, None),
-        KeyBinding::new(&format!("{modifier}--"), ZoomOut, None),
-        KeyBinding::new(&format!("{modifier}-0"), ResetZoom, None),
+        KeyBinding::new(&format!("{modifier}-="), ZoomIn, page),
+        KeyBinding::new(&format!("{modifier}--"), ZoomOut, page),
+        KeyBinding::new(&format!("{modifier}-0"), ResetZoom, page),
         KeyBinding::new(&format!("{modifier}-q"), Quit, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());

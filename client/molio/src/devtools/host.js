@@ -55,6 +55,37 @@
         window.addEventListener('copy', copyText);
         window.addEventListener('cut', copyText);
 
+        // Blink's IME offsets count the line breaks between CodeMirror's
+        // blocks. Build the text and both UTF-16 offsets in the same walk.
+        // An empty line's trailing <br> is a caret placeholder.
+        function editableText(root, selection) {
+            let text = '', anchor, focus;
+            function position(node, index) {
+                if (node === selection.anchorNode && index === selection.anchorOffset) anchor = text.length;
+                if (node === selection.focusNode && index === selection.focusOffset) focus = text.length;
+            }
+            function visit(node) {
+                if (node.nodeType === Node.TEXT_NODE) {
+                    if (node === selection.anchorNode) anchor = text.length + selection.anchorOffset;
+                    if (node === selection.focusNode) focus = text.length + selection.focusOffset;
+                    text += node.data;
+                    return;
+                }
+                let index = 0, afterBlock = false;
+                for (let child = node.firstChild; child; child = child.nextSibling) {
+                    const block = child.nodeName === 'DIV' || child.nodeName === 'P';
+                    if (afterBlock || (index && block)) text += '\n';
+                    position(node, index++);
+                    visit(child);
+                    if (child.nodeName === 'BR' && child.nextSibling) text += '\n';
+                    afterBlock = block;
+                }
+                position(node, index);
+            }
+            visit(root);
+            return {text, start: Math.min(anchor, focus), end: Math.max(anchor, focus), reversed: focus < anchor};
+        }
+
         // GPUI needs a synchronous UTF-16 selection and a candidate-window
         // anchor. Only sample the focused editor, once per changed frame.
         let editor, measure;
@@ -71,18 +102,14 @@
                     const selection = editor.getRootNode().getSelection();
                     if (!selection.rangeCount || !editor.contains(selection.focusNode) ||
                         !editor.contains(selection.anchorNode)) return;
+                    ({text, start, end, reversed} = editableText(editor, selection));
                     const range = selection.getRangeAt(0).cloneRange();
-                    range.collapse(selection.direction === 'backward');
+                    range.collapse(reversed);
                     caret = range.getBoundingClientRect();
-                    range.selectNodeContents(editor);
-                    range.setEnd(selection.focusNode, selection.focusOffset);
-                    const focus = range.toString().length;
-                    range.setEnd(selection.anchorNode, selection.anchorOffset);
-                    const anchor = selection.isCollapsed ? focus : range.toString().length;
-                    start = Math.min(focus, anchor);
-                    end = Math.max(focus, anchor);
-                    reversed = focus < anchor;
-                    text = editor.textContent;
+                    if (!caret.height && selection.focusNode.nodeType === Node.ELEMENT_NODE) {
+                        const line = selection.focusNode.getBoundingClientRect();
+                        caret = new DOMRect(line.x, line.y, 1, line.height);
+                    }
                 } else {
                     text = editor.value;
                     start = editor.selectionStart;

@@ -197,7 +197,40 @@ pub(super) async fn open(
     result
 }
 
-async fn attach(pipe: &mut Pipe, frontend: &Frontend) -> Result<Value> {
+// Chromium b6291517908a (158.0.8111.0) switched CDP wheel deltas from
+// logical to CSS pixels. Pointer coordinates already used CSS pixels.
+fn wheel_deltas_in_dips(product: &str) -> bool {
+    let Some((brand, version)) = product.split_once('/') else {
+        return false;
+    };
+    let mut parts = version.split('.');
+    match parts.next().and_then(|n| n.parse::<u32>().ok()) {
+        Some(158) if matches!(brand, "HeadlessChrome" | "Chrome" | "Chromium") => parts
+            .nth(1)
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|build| build < 8111),
+        Some(major) => major < 158,
+        None => false,
+    }
+}
+
+#[test]
+fn wheel_delta_units_follow_the_frontend_build() {
+    assert!(wheel_deltas_in_dips("HeadlessChrome/145.0.7632.6"));
+    assert!(wheel_deltas_in_dips("Chrome/158.0.8110.0"));
+    assert!(!wheel_deltas_in_dips("Chrome/158.0.8111.0"));
+    assert!(!wheel_deltas_in_dips("Chrome/159.0.8154.59"));
+    assert!(!wheel_deltas_in_dips("unknown"));
+}
+
+async fn attach(pipe: &mut Pipe, frontend: &Frontend) -> Result<(Value, i64)> {
+    let version = pipe.call("Browser.getVersion", json!({})).await?;
+    if version["product"]
+        .as_str()
+        .is_some_and(wheel_deltas_in_dips)
+    {
+        frontend.updates.send(Update::WheelDeltasInDips).await?;
+    }
     let id = loop {
         let targets = pipe.call("Target.getTargets", json!({})).await?;
         if let Some(page) = targets["targetInfos"]
@@ -220,6 +253,10 @@ async fn attach(pipe: &mut Pipe, frontend: &Frontend) -> Result<Value> {
             .context("missing frontend session")?
             .to_owned(),
     );
+    let window = pipe.call("Browser.getWindowForTarget", json!({})).await?;
+    let window_id = window["windowId"]
+        .as_i64()
+        .context("missing frontend window")?;
     pipe.call("Page.enable", json!({})).await?;
     pipe.call("Runtime.enable", json!({})).await?;
     pipe.call("Runtime.addBinding", json!({"name":"molioDevTools"}))
@@ -238,14 +275,28 @@ async fn attach(pipe: &mut Pipe, frontend: &Frontend) -> Result<Value> {
         json!({"enabled":true}),
     )
     .await?;
-    Ok(id)
+    Ok((id, window_id))
 }
 
-async fn set_viewport(pipe: &mut Pipe, view: Viewport, streaming: bool) -> Result<bool> {
+async fn set_viewport(
+    pipe: &mut Pipe,
+    window_id: i64,
+    view: Viewport,
+    streaming: bool,
+) -> Result<bool> {
     if view.visible {
         pipe.send("Emulation.setDeviceMetricsOverride", json!({
             "width":view.width, "height":view.height, "deviceScaleFactor":view.scale, "mobile":false
         })).await?;
+        // Emulation alone can leave the compositor's wheel hit testing
+        // clipped to the original headless window (e.g. Chrome 145).
+        pipe.send(
+            "Browser.setContentsSize",
+            json!({
+                "windowId":window_id, "width":view.width, "height":view.height
+            }),
+        )
+        .await?;
         if !streaming {
             pipe.send("Page.startScreencast", json!({"format":"png"}))
                 .await?;
@@ -259,7 +310,7 @@ async fn set_viewport(pipe: &mut Pipe, view: Viewport, streaming: bool) -> Resul
 // The inspected page is never loaded here. Its own CDP connection goes
 // directly from devtools_app to the existing molio page target.
 async fn run(pipe: &mut Pipe, frontend: &mut Frontend, url: &str) -> Result<()> {
-    let main_frame = timeout(Duration::from_secs(15), attach(pipe, frontend))
+    let (main_frame, window_id) = timeout(Duration::from_secs(15), attach(pipe, frontend))
         .await
         .context("DevTools startup timed out")??;
     let mut host_context = None;
@@ -270,7 +321,7 @@ async fn run(pipe: &mut Pipe, frontend: &mut Frontend, url: &str) -> Result<()> 
         )
         .await?;
     let view = *frontend.viewport.borrow_and_update();
-    let mut streaming = set_viewport(pipe, view, false).await?;
+    let mut streaming = set_viewport(pipe, window_id, view, false).await?;
     let mut decoder = JoinSet::new();
     let mut pending = None;
     let mut ready = false;
@@ -282,7 +333,7 @@ async fn run(pipe: &mut Pipe, frontend: &mut Frontend, url: &str) -> Result<()> 
             changed = frontend.viewport.changed() => {
                 if changed.is_err() { break }
                 let view = *frontend.viewport.borrow_and_update();
-                streaming = set_viewport(pipe, view, streaming).await?;
+                streaming = set_viewport(pipe, window_id, view, streaming).await?;
             }
             command = frontend.input.recv(), if ready => {
                 let Some((method, params)) = command else { break };
