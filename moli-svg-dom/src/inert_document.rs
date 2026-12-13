@@ -929,6 +929,40 @@ mod tests {
     }
 
     #[test]
+    fn image_document_paints_root_background_across_the_viewport() {
+        let size = LayoutSize::new(20.0, 20.0);
+        let empty = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 5 1"
+                style="background-color: green"/>"#,
+        );
+        let rendered = pixels(&empty.layout(size).unwrap());
+        assert!(
+            rendered
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&p| p == [0, 128, 0, 255])
+        );
+
+        let layered = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="5 6 2 1"
+                style="color:blue; background:currentColor; opacity:.5">
+                <rect x="5" y="6" width="2" height="1" fill="red"/>
+            </svg>"#,
+        );
+        let rendered = pixels(&layered.layout(size).unwrap());
+        assert_eq!(at(&rendered, 0, 0), [0, 0, 255, 128]);
+        assert_eq!(at(&rendered, 10, 10), [255, 0, 0, 128]);
+        assert_eq!(at(&rendered, 19, 19), [0, 0, 255, 128]);
+
+        let hidden = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" style="visibility:hidden; background:blue"/>"#,
+        );
+        assert_eq!(at(&pixels(&hidden.layout(size).unwrap()), 10, 10), [0; 4]);
+    }
+
+    #[test]
     fn image_document_paints_root_opacity_as_one_group() {
         let parsed = image(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" style="opacity:.5">
@@ -941,7 +975,7 @@ mod tests {
         assert_eq!(at(&rendered, 10, 4), [255, 0, 0, 128]);
 
         let hidden = image(
-            br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" style="display:none">
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" style="display:none; background:red">
             <rect width="12" height="8" fill="red"/>
         </svg>"#,
         );
