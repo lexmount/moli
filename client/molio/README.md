@@ -6,6 +6,8 @@ From the workspace root, run the desktop app with a URL or leave the URL out to 
 cargo run --locked -p molio -- https://example.org
 ```
 
+Run `cargo run --locked -p molio -- --help` to see all startup options. By default, molio follows the display refresh rate. Use `--max-fps 60` to cap it at 60 FPS or `--max-fps 0` to remove the cap.
+
 Use `--profile-dir DIRECTORY` to persist your molio profile. The address field opens URLs and submits search terms to DuckDuckGo. Address suggestions use visits from the current session.
 
 Files save to your system's Downloads folder. Open the Downloads tab from the toolbar, the browser menu, or with Ctrl+J (Cmd+J on macOS). Search by file name or source, cancel a transfer, open a finished file, or reveal it in its folder. With `--profile-dir`, Molio restores download history on startup.
