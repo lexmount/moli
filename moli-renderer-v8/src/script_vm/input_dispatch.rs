@@ -611,12 +611,17 @@ fn native_drag_source(
     ))
 }
 
-fn update_editing_selection_on_mouse_down(
+enum MouseSelectionAction {
+    Press { button: i32, shift: bool },
+    Drag { origin: DomHandle },
+}
+
+fn update_editing_selection_for_mouse(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     hit: InputHit,
     root_point: LayoutPoint,
-    shift: bool,
+    action: MouseSelectionAction,
 ) -> Option<()> {
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
@@ -629,6 +634,11 @@ fn update_editing_selection_on_mouse_down(
     if !dom.is_connected(hit.handle) || (focused != host && !on_link) {
         return None;
     }
+    let extend = match action {
+        MouseSelectionAction::Press { shift, .. } => shift && !on_link,
+        MouseSelectionAction::Drag { origin } if host == origin && focused == host => true,
+        MouseSelectionAction::Drag { .. } => return None,
+    };
     let point = hit.root_to_frame.map_point(root_point);
     let position = observable_caret_position(runtime, document, point).ok()??;
     // The nearest text can be in another editor or a non-editable island.
@@ -655,24 +665,28 @@ fn update_editing_selection_on_mouse_down(
         end: caret,
     };
     let mut backward = false;
-    if let Some(range) = current {
-        if shift && !on_link {
-            let anchor = if was_backward { range.end } else { range.start };
-            if contenteditable_editing_host(runtime, anchor.container) == Some(host) {
-                backward = order(anchor)?.is_gt();
-                if backward {
-                    selection.end = anchor;
-                } else {
-                    selection.start = anchor;
-                }
+    if extend {
+        let anchor = current
+            .map(|range| if was_backward { range.end } else { range.start })
+            .filter(|anchor| contenteditable_editing_host(runtime, anchor.container) == Some(host));
+        if let Some(anchor) = anchor {
+            backward = order(anchor)?.is_gt();
+            if backward {
+                selection.end = anchor;
+            } else {
+                selection.start = anchor;
             }
-        } else if range.start != range.end
-            && order(range.start)?.is_le()
-            && order(range.end)?.is_ge()
-        {
-            // Preserve a press inside the selection for dragging or the context menu.
+        } else if matches!(action, MouseSelectionAction::Drag { .. }) {
+            // A listener removed the selection or moved it out of this editor.
             return None;
         }
+    } else if let Some(range) = current
+        && range.start != range.end
+        && order(range.start)?.is_le()
+        && order(range.end)?.is_ge()
+    {
+        // Preserve a press inside the selection for dragging or the context menu.
+        return None;
     }
     if current != Some(selection) || backward != was_backward {
         let context = node_owner_document_relevant_context(scope, runtime_ptr, host)?;
@@ -685,6 +699,9 @@ fn update_editing_selection_on_mouse_down(
             selection,
             backward,
         );
+    }
+    if matches!(action, MouseSelectionAction::Press { button: 0, .. }) && !on_link {
+        unsafe { &mut *runtime_ptr }.set_mouse_selection_host(Some(host));
     }
     Some(())
 }
@@ -2079,6 +2096,9 @@ impl ScriptVm {
 
         let active_drag_session: *mut Option<ActiveDragSession> = &mut self.active_drag_session;
         let intercepted_drag = Cell::new(None);
+        // Let drag detection claim a selected range or a draggable element
+        // before extending the caret to the current mouse position.
+        let may_extend_selection = event_name == "mousemove" && buttons == 1 && gesture.is_none();
         let mouse_down_allows_drag = Cell::new(true);
         let native_drag_started = Cell::new(false);
 
@@ -2114,6 +2134,9 @@ impl ScriptVm {
                 native_drag_source(scope, runtime_ptr, gesture)
                     .map(|(source, data)| (source, data, start_coordinates))
             });
+            if drag_start.is_some() {
+                unsafe { &mut *runtime_ptr }.set_mouse_selection_host(None);
+            }
             if tracks_hover {
                 hover_input.dispatch_capture_events(
                     scope,
@@ -2431,12 +2454,15 @@ impl ScriptVm {
                             && matches!(modifiers, 0 | 8)
                             && let Some(hit) = hit
                         {
-                            let _ = update_editing_selection_on_mouse_down(
+                            let _ = update_editing_selection_for_mouse(
                                 scope,
                                 runtime_ptr,
                                 hit,
                                 root_point,
-                                modifiers & 8 != 0,
+                                MouseSelectionAction::Press {
+                                    button,
+                                    shift: modifiers & 8 != 0,
+                                },
                             );
                         }
                     } else if event_name == "mouseup" && button == 0 {
@@ -2456,7 +2482,8 @@ impl ScriptVm {
                             }
                             _ => {}
                         }
-                    } else if event_name == "mousemove" && buttons & 1 != 0 {
+                    } else if event_name == "mousemove" && buttons & 1 != 0 && !may_extend_selection
+                    {
                         let active = match &mut gesture {
                             Some(ControlSelection(selection)) => {
                                 selection.extend(scope, runtime_ptr, position)?
@@ -2469,6 +2496,18 @@ impl ScriptVm {
                         if !active {
                             gesture = None;
                         }
+                    } else if may_extend_selection
+                        && !pointer_was_captured
+                        && let Some(hit) = hit
+                        && let Some(origin) = unsafe { &*runtime_ptr }.mouse_selection_host()
+                    {
+                        let _ = update_editing_selection_for_mouse(
+                            scope,
+                            runtime_ptr,
+                            hit,
+                            root_point,
+                            MouseSelectionAction::Drag { origin },
+                        );
                     }
                 }
             }

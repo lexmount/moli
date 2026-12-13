@@ -1003,6 +1003,51 @@ fn exec_command_delete_includes_hidden_nodes_between_caret_and_content() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn mouse_drag_extends_an_editable_selection_before_release() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-selection.test/",
+        r#"<!doctype html>
+        <div contenteditable style="position:absolute;left:20px;top:20px;width:500px;line-height:30px">abc<i>de</i><b>fgh</b></div>"#,
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        const selection = getSelection();
+        const endpoints = () => [
+          selection.anchorNode.data, selection.anchorOffset,
+          selection.focusNode.data, selection.focusOffset
+        ].join('/');
+        const releases = [];
+        for (const type of ['pointerup', 'mouseup']) {
+          editor.addEventListener(type, () => releases.push(endpoints()));
+        }
+        "#,
+    )
+    .unwrap();
+    let mouse = |vm: &mut StandaloneScriptVmHarness, x, event, button, buttons| {
+        vm.dispatch_mouse_event_at_point(x, 35., event, button, Some(buttons), 0., 0.)
+            .unwrap();
+    };
+    mouse(&mut vm, 400., "mousedown", 0, 1);
+    mouse(&mut vm, 21., "mousemove", -1, 1);
+    assert_eq!(vm.eval("endpoints()").unwrap(), "fgh/3/abc/0");
+    mouse(&mut vm, 21., "mouseup", 0, 0);
+    assert_eq!(
+        vm.eval("releases.join('|')").unwrap(),
+        "fgh/3/abc/0|fgh/3/abc/0"
+    );
+    vm.eval(
+        "selection.collapse(editor.firstChild, 0); editor.onmousedown = e => e.preventDefault()",
+    )
+    .unwrap();
+    mouse(&mut vm, 21., "mousedown", 0, 1);
+    mouse(&mut vm, 400., "mousemove", -1, 1);
+    mouse(&mut vm, 400., "mouseup", 0, 0);
+    assert_eq!(vm.eval("endpoints()").unwrap(), "abc/0/abc/0");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn mouse_caret_tracks_the_hit_text_in_the_focused_editor() {
     let mut vm = new_rendered_test_vm(
         "https://mouse-caret.test/",
