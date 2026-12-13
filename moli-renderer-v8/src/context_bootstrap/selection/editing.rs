@@ -250,7 +250,7 @@ fn delete_selection_for_typing<'s>(
     let [start, end] = line_break::table::selection_boundaries(runtime, bounds, is_editable)
         .or_else(|| line_break::table::spans_partial_table_edges(dom, bounds).then_some(bounds))?;
     let start = typing_selection_start(runtime, host, start, end, is_editable);
-    let link = link::fully_selected_start_link(dom, host, start, end);
+    let link = link::exited_start_link(dom, host, start, end);
     let caret = line_break::delete_before_insertion(
         scope,
         runtime_ptr,
@@ -261,7 +261,7 @@ fn delete_selection_for_typing<'s>(
         is_editable,
     )?;
     if let Some(link) = link {
-        link::unlink_replaced_link(scope, runtime_ptr, document, link, caret, is_editable)
+        link::caret_after_link_replacement(scope, runtime_ptr, document, link, caret, is_editable)
     } else {
         Some(caret)
     }
