@@ -30,6 +30,10 @@ impl Entry {
         Ok(())
     }
 
+    pub(super) fn is_cold_generation(&self) -> bool {
+        !self.initialized && self.state.discovered.is_some() && self.state.metadata.read().is_none()
+    }
+
     pub(super) fn connect(&mut self, config: ServiceConfig) -> Result<(), IndexedDbError> {
         self.check_live()?;
         self.idle_since = None;
@@ -51,6 +55,10 @@ impl Entry {
                     ));
                 }
                 Location::Disk { path, mode } => {
+                    #[cfg(test)]
+                    if let Some(catalog) = &entry.catalog {
+                        catalog.boundary(super::catalog::Boundary::Opening)?;
+                    }
                     if let Some(catalog) = &entry.catalog
                         && !entry.initialized
                         && matches!(mode, OpenMode::Create)
@@ -68,8 +76,10 @@ impl Entry {
                     )
                 }
             };
-            let mut connection =
-                connection.map_err(|error| IndexedDbError::Io(error.to_string()))?;
+            let mut connection = connection.map_err(|error| match error {
+                moli_sqlite::ConnectionError::Sqlite(error) => IndexedDbError::from(error),
+                other => IndexedDbError::Io(other.to_string()),
+            })?;
             if create {
                 Database::initialize(&mut connection, &entry.identity)?;
                 // Loading schema can fail after the creating schema was
@@ -108,6 +118,11 @@ impl Entry {
                 Ok(())
             }
             Err(error) => {
+                // The owner will retire this generation in the current turn.
+                // Keep its header charge visible until removal succeeds.
+                if matches!(error, IndexedDbError::Corruption(_)) && entry.is_cold_generation() {
+                    return Err(error);
+                }
                 // A missing known generation is data loss, not temporary FD
                 // pressure. Keep it terminal and never replace it with a new DB.
                 let missing_existing = match &entry.location {

@@ -23,6 +23,8 @@ pub(in crate::sqlite::service) struct DiskCatalog {
 pub(in crate::sqlite::service) enum Boundary {
     #[cfg(test)]
     Discovered,
+    #[cfg(test)]
+    Opening,
     Allocated,
     Retiring,
     Renamed,
@@ -237,7 +239,10 @@ impl DiskCatalog {
         }
     }
 
-    pub(super) fn boundary(&self, point: Boundary) -> Result<(), IndexedDbError> {
+    pub(in crate::sqlite::service) fn boundary(
+        &self,
+        point: Boundary,
+    ) -> Result<(), IndexedDbError> {
         #[cfg(test)]
         {
             let hook = {
