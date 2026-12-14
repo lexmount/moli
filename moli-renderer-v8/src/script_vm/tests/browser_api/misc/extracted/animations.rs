@@ -408,6 +408,29 @@ fn keyframe_effect_applies_background_image_against_document_base_url() {
     );
 }
 #[test]
+fn element_animate_initializes_the_animation_id_from_options() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-animation-id.test/",
+        "<!doctype html><body><div></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const element = document.querySelector('div');
+            let reads = 0;
+            const animation = element.animate([], {
+                duration: 10_000,
+                get id() { reads++; return 42; },
+            });
+            JSON.stringify([animation.id, reads, element.animate([], 1).id]);
+            "#,
+        )
+        .unwrap(),
+        r#"["42",1,""]"#,
+    );
+}
+
+#[test]
 fn animation_private_slots_ignore_reflection_and_spoofing() {
     let mut vm = new_parsed_test_vm(
         "https://animations-declared-slots.test/page.html",
