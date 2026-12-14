@@ -162,6 +162,7 @@ pub struct ElementControlState {
     selection_end: Option<u32>,
     selection_direction: Option<SelectionDirection>,
     media_paused: Option<bool>,
+    pub(super) media_has_playback_position: bool,
     media_audio_source_created: bool,
     media_volume: Option<f64>,
     media_muted: Option<bool>,
@@ -820,6 +821,9 @@ impl ElementControlState {
             return false;
         }
         self.media_paused = Some(paused);
+        if !paused {
+            self.media_has_playback_position = true;
+        }
         true
     }
 

@@ -1015,6 +1015,18 @@ impl Element {
         self.control_state_mut().set_selection_direction(direction)
     }
 
+    pub fn media_has_playback_position(&self) -> bool {
+        self.control_state().media_has_playback_position
+    }
+
+    pub(crate) fn set_media_has_playback_position(&mut self, value: bool) -> bool {
+        if !self.is_html_media() || self.media_has_playback_position() == value {
+            return false;
+        }
+        self.control_state_mut().media_has_playback_position = value;
+        true
+    }
+
     pub fn media_paused(&self) -> bool {
         self.control_state().media_paused().unwrap_or(true)
     }

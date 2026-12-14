@@ -1186,7 +1186,8 @@ fn refresh_text_track_active_cues_with_runtime<'s>(
         return;
     };
     if private_string(scope, track, TEXT_TRACK_MODE_SLOT).as_deref() == Some("disabled")
-        || media.media_paused()
+        || media.media_ready_state() == 0
+        || !media.media_has_playback_position()
     {
         update_indexed_list(scope, active_cues, &[]);
         return;

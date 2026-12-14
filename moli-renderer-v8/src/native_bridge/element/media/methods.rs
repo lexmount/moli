@@ -115,9 +115,9 @@ pub(in crate::native_bridge) fn media_load_callback<'s>(
         target_pointer_width = "64"
     ))]
     runtime.reset_video_playback(scope, handle);
-    if reset_media_load_state(runtime, handle)
-        && let Some(event) = construct_simple_event(scope, "emptied", false, false, false)
-    {
+    let changed = reset_media_load_state(runtime, handle);
+    refresh_media_active_text_track_cues(scope, runtime_ptr, handle);
+    if changed && let Some(event) = construct_simple_event(scope, "emptied", false, false, false) {
         let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
     }
     queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
