@@ -114,6 +114,13 @@ pub(crate) fn notify_native_dom_mutation(
 ) -> MutationNotificationTimings {
     let host = unsafe { &mut *host_ptr };
     host.note_focus_state_changes(effects.style().focus_state_changes());
+    for &option in effects.style().option_selectedness_changes() {
+        host.note_element_state_style_activity_with_old_state(
+            option,
+            dom::ElementState::CHECKED,
+            None,
+        );
+    }
     host.refresh_mobile_viewport_after_mutation(effects);
     if !effects.stylesheet_owners().changes().is_empty() {
         host.apply_stylesheet_owner_changes(effects.stylesheet_owners().changes());

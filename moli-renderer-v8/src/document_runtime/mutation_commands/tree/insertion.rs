@@ -356,7 +356,11 @@ impl DocumentRuntime {
             TreeInsertionPlanOptions::insert(
                 reference_child,
                 fragment_children.is_some() && !self.dom_host.is_shadow_root(child),
-                TreeInsertionSelectednessPolicy::CaptureAndRestore,
+                if is_atomic_move {
+                    TreeInsertionSelectednessPolicy::Skip
+                } else {
+                    TreeInsertionSelectednessPolicy::CaptureAndRestore
+                },
             ),
         );
         let was_connected = insertion_plan.was_lifecycle_connected_before_insert();
