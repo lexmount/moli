@@ -4704,6 +4704,64 @@ fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
 }
 
 #[test]
+fn exec_command_inline_decorations_respect_overridden_tag_defaults() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-decoration.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const css of ["true", "false"]) {
+    document.execCommand("styleWithCSS", false, css);
+    for (const partial of [false, true]) {
+      box.innerHTML = 'a<u style="text-decoration:line-through">bcd</u>e';
+      const original = box.innerHTML;
+      const tag = box.firstElementChild;
+      const text = tag.firstChild;
+      const other = document.createRange();
+      other.setStart(text, 1);
+      other.setEnd(text, 2);
+      selection.setBaseAndExtent(text, partial ? 2 : 3, text, partial ? 1 : 0);
+      const range = selection.getRangeAt(0);
+      if (document.queryCommandState("underline") || !document.execCommand("underline") ||
+          !document.queryCommandState("underline") || !document.queryCommandState("strikeThrough") ||
+          selection.toString() !== (partial ? "c" : "bcd") || selection.direction !== "backward" ||
+          selection.getRangeAt(0) !== range || other.toString() !== "c")
+        failures.push([css, partial, "selection", box.innerHTML]);
+      const wrapper = partial ? tag.firstElementChild : box.firstElementChild;
+      if (!wrapper || wrapper.localName !== (css === "true" ? "span" : "u") ||
+          (css === "true" && wrapper.style.textDecorationLine !== "underline") ||
+          wrapper.textContent !== selection.toString() || tag.textContent !== "bcd" ||
+          tag.style.textDecorationLine !== "line-through" ||
+          (partial ? tag.parentNode !== box : tag.parentNode !== wrapper))
+        failures.push([css, partial, "wrapping", box.innerHTML]);
+      const changed = box.innerHTML;
+      if (!document.execCommand("undo") || box.innerHTML !== original ||
+          !document.execCommand("redo") || box.innerHTML !== changed)
+        failures.push([css, partial, "history", box.innerHTML]);
+    }
+  }
+  box.innerHTML = '<s style="text-decoration:overline">abc</s>';
+  const strike = box.firstChild;
+  document.execCommand("styleWithCSS", false, "false");
+  selection.selectAllChildren(strike);
+  if (!document.execCommand("underline") || box.firstChild.localName !== "u" ||
+      strike.parentNode !== box.firstChild || strike.style.textDecorationLine !== "overline")
+    failures.push(["overline", box.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("editing an overridden text decoration should preserve the original element");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_inline_decorations_keep_insertions_and_deletions() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-modifications.test/",

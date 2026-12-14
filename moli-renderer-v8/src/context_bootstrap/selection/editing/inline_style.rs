@@ -700,13 +700,16 @@ impl<'a> InlineStyleChange<'a> {
         }
         let presentation = match self {
             Self::Toggle(style, _) if style.decoration_line().is_some() => {
-                return style.is_semantic(element)
-                    || raw_inline_style_property_value(runtime, node, TEXT_DECORATION_LINE)
-                        .is_some_and(|lines| {
+                // An explicit line replaces the default supplied by the tag.
+                return raw_inline_style_property_value(runtime, node, TEXT_DECORATION_LINE)
+                    .map_or_else(
+                        || style.is_semantic(element),
+                        |lines| {
                             lines
                                 .split_ascii_whitespace()
                                 .any(|line| line == style.value(true))
-                        });
+                        },
+                    );
             }
             Self::Toggle(font, _) => font.is_semantic(element),
             Self::Value(property, _) => property.font_attribute().is_some_and(|name| {
@@ -749,10 +752,13 @@ impl<'a> InlineStyleChange<'a> {
             )
     }
 
-    fn preserves_other_wrapper(self, node: &Node) -> bool {
+    fn preserves_other_wrapper(self, runtime: &PageScriptHost, node: DomHandle) -> bool {
+        let Some(element) = runtime.dom_host().node(node) else {
+            return false;
+        };
         let styles = match self {
             Self::Toggle(style, true)
-                if style.decoration_line().is_some() && is_modification_element(node) =>
+                if style.decoration_line().is_some() && is_modification_element(element) =>
             {
                 return true;
             }
@@ -764,7 +770,11 @@ impl<'a> InlineStyleChange<'a> {
             _ => &[EditingInlineStyle::Bold, EditingInlineStyle::Italic],
         };
         styles.iter().copied().any(|style| {
-            style.is_semantic(node) && !matches!(self, Self::Toggle(command, _) if style == command)
+            style.is_semantic(element)
+                && !matches!(self, Self::Toggle(command, _) if style == command)
+                && (style.decoration_line().is_none()
+                    || self.script_position().is_some()
+                    || Self::Toggle(style, true).specified(runtime, node))
         })
     }
 
@@ -1466,13 +1476,17 @@ impl InlineStyleEdit<'_, '_, '_> {
         }
         let mut changed = self.split_endpoint(true)?;
         changed |= self.split_endpoint(false)?;
-        let added_line = match self.change {
-            InlineStyleChange::Toggle(style, true) => style.decoration_line(),
+        let added_decoration = match self.change {
+            InlineStyleChange::Toggle(style, true) => {
+                style.decoration_line().map(|line| (style, line))
+            }
             _ => None,
         };
         for node in self.selection()?.elements {
-            if let Some(line) = added_line {
-                if self.css {
+            if let Some((style, line)) = added_decoration {
+                // If this tag's own decoration was suppressed, keep the tag
+                // and apply the requested line in a separate wrapper.
+                if self.css && !self.dom().is_html_element_named(node, style.tag()) {
                     changed |= self.combine_decorations(node, line)?;
                 }
             } else {
@@ -1558,7 +1572,13 @@ impl InlineStyleEdit<'_, '_, '_> {
                         && is_inline_node(self.runtime(), node)
                 })
                 .filter(|&node| {
-                    self.change.specified(self.runtime(), node)
+                    // The strikeThrough command normalizes the selected part
+                    // of an <s> alias even when it specifies a different line.
+                    (self.change.specified(self.runtime(), node)
+                        || (matches!(
+                            self.change,
+                            InlineStyleChange::Toggle(EditingInlineStyle::StrikeThrough, true)
+                        ) && self.dom().is_html_element_named(node, "s")))
                         && boundary_at_ancestor_edge(self.dom(), point, node).is_none()
                         && (self.change.script_position().is_some() || !self.matches(node))
                         && (!self.change.paints_background()
@@ -2008,9 +2028,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         let bounds = self.bounds();
         let reuse_existing_style = matches!(self.change.font_toggle(), Some((_, true)));
         let keeps_existing_wrapper = |node| {
-            self.dom()
-                .node(node)
-                .is_some_and(|node| self.change.preserves_other_wrapper(node))
+            self.change.preserves_other_wrapper(self.runtime(), node)
                 && selection
                     .leaves
                     .first()
