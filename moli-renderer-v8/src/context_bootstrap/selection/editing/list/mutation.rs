@@ -82,22 +82,25 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         } else {
             self.record_text_styles(&nodes)
         };
-        let mut changed = if disable {
-            // A caret promotes a single item with its trailing sublist. A range
-            // removes list formatting from selected lines independently.
-            selection[0] != selection[1]
-                && normalize_selected_sublists(
-                    self.scope,
-                    self.runtime_ptr,
-                    self.document,
-                    self.host,
-                    self.is_editable,
-                    self.bookmarks,
-                    selection,
-                )?
-        } else {
-            self.split_inline_line_breaks(&nodes, selection)?
-        };
+        let mut changed = !disable && self.split_inline_line_breaks(&nodes, selection)?;
+        if selection[0] != selection[1] {
+            // A caret edits one item with its trailing sublist. A range can
+            // select individual lines at different nesting levels.
+            let points = if disable {
+                selection
+            } else {
+                self.conversion_bounds(selection)
+            };
+            changed |= normalize_selected_sublists(
+                self.scope,
+                self.runtime_ptr,
+                self.document,
+                self.host,
+                self.is_editable,
+                self.bookmarks,
+                points,
+            )?;
+        }
         if changed {
             let start = self.bookmarks[0].resolve(self.dom())?;
             selection = [
@@ -130,6 +133,23 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             self.restore_text_styles(text_styles)?;
         }
         Some(changed)
+    }
+
+    fn conversion_bounds(&self, selection: [Boundary; 2]) -> [Boundary; 2] {
+        let dom = self.dom();
+        // When the selection stays in one item and includes its own text,
+        // convert that item as a unit. Only split its enclosing items.
+        for point in selection {
+            if let Some(item) = list_item_for_content(dom, self.host, point.container)
+                && selection
+                    .iter()
+                    .all(|p| dom.dom().contains(item, p.container))
+                && let Some((before, after)) = node_edges(dom, item)
+            {
+                return [before, after];
+            }
+        }
+        selection
     }
 
     fn record_text_styles(&self, roots: &[DomHandle]) -> Vec<ListTextStyle> {
@@ -318,6 +338,45 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                 })
     }
 
+    fn take_list_items(
+        &self,
+        parent: DomHandle,
+        first: DomHandle,
+        pending: &mut VecDeque<DomHandle>,
+        disable: bool,
+    ) -> Option<(EditingListKind, Vec<DomHandle>)> {
+        let dom = self.dom();
+        let kind = EditingListKind::at(dom, parent)?;
+        let mut items = Vec::new();
+        let mut has_item = false;
+        // A selected sublist next to a selected item moves into the same
+        // new list. A sublist selected on its own changes type in place.
+        for node in std::iter::once(first).chain(pending.iter().copied()) {
+            if items
+                .last()
+                .is_some_and(|&last| dom.next_sibling(last) != Some(node))
+                || !self.editable(node)
+            {
+                break;
+            }
+            if dom.is_html_element_named(node, "li") {
+                has_item = true;
+            } else if disable
+                || kind == self.kind
+                || EditingListKind::at(dom, node).is_none()
+                || dom.child_handles(node).any(|child| !self.editable(child))
+            {
+                break;
+            }
+            items.push(node);
+        }
+        if !has_item {
+            return None;
+        }
+        pending.drain(..items.len() - 1);
+        Some((kind, items))
+    }
+
     fn apply_blocks(&mut self, nodes: Vec<DomHandle>, disable: bool) -> Option<bool> {
         let mut changed = false;
         let mut pending = VecDeque::from(nodes);
@@ -326,8 +385,24 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             let Some(parent) = self.dom().parent_node(node) else {
                 continue;
             };
-            let editable = self.editable(node);
-            if editable && let Some(kind) = EditingListKind::at(self.dom(), node) {
+            if let Some((parent_kind, items)) =
+                self.take_list_items(parent, node, &mut pending, disable)
+            {
+                if disable {
+                    self.unlist_items(parent, &items)?;
+                    changed = true;
+                } else if parent_kind == self.kind {
+                    lists_to_merge.push(parent);
+                } else {
+                    let list = self.convert_items(parent, &items)?;
+                    changed = true;
+                    lists_to_merge.push(list);
+                }
+                continue;
+            }
+            if self.editable(node)
+                && let Some(kind) = EditingListKind::at(self.dom(), node)
+            {
                 let children = self.dom().child_nodes(node)?;
                 let all_editable = children.iter().all(|&child| self.editable(child));
                 if disable
@@ -353,33 +428,6 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                         changed = true;
                         self.replace(node, self.kind.tag_name(), self.before(node)?)?
                     };
-                    lists_to_merge.push(list);
-                }
-                continue;
-            }
-            if editable
-                && self.dom().is_html_element_named(node, "li")
-                && let Some(parent_kind) = EditingListKind::at(self.dom(), parent)
-            {
-                let mut items = vec![node];
-                while let Some(&next) = pending.front() {
-                    if self.dom().next_sibling(*items.last()?) != Some(next)
-                        || !self.dom().is_html_element_named(next, "li")
-                        || !self.editable(next)
-                    {
-                        break;
-                    }
-                    pending.pop_front();
-                    items.push(next);
-                }
-                if disable {
-                    self.unlist_items(parent, &items)?;
-                    changed = true;
-                } else if parent_kind == self.kind {
-                    lists_to_merge.push(parent);
-                } else {
-                    let list = self.convert_items(parent, &items)?;
-                    changed = true;
                     lists_to_merge.push(list);
                 }
             } else if !disable && self.editable(parent) {
@@ -510,6 +558,11 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             },
             removing_original,
         )?;
+        for &item in items {
+            if EditingListKind::at(self.dom(), item) == Some(self.kind.opposite()) {
+                self.replace(item, self.kind.tag_name(), self.before(item)?)?;
+            }
+        }
         self.remove_empty_container(original, list, list)?;
         Some(list)
     }

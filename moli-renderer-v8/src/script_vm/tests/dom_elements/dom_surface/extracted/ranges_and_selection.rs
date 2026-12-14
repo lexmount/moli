@@ -5587,6 +5587,55 @@ fn exec_command_lists_merge_across_collapsed_text_and_keep_its_ranges() {
 }
 
 #[test]
+fn exec_command_lists_convert_nested_items_at_the_selected_level() {
+    let mut vm = new_parsed_test_vm(
+        "https://convert-list.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag, old] of [["insertOrderedList", "ol", "ul"], ["insertUnorderedList", "ul", "ol"]]) {
+    const list = content => "<" + tag + ">" + content + "</" + tag + ">";
+    const source = content => "<" + old + ">" + content + "</" + old + ">";
+    const first = "<li>one</li>", second = "<li>two</li>", last = "<li>end</li>";
+    const nested = source("<li>one" + source(second) + "</li>" + last);
+    for (const [markup, from, to, expected] of [
+      [source("<li>one" + source(second + last) + "</li>"), "two", "two",
+       source(first + list(second) + source(last))],
+      [source("<li>one" + source(second) + "end</li>"), "two", "two",
+       source(first + list(second) + last)],
+      [nested, "one", "one", list("<li>one" + source(second) + "</li>") + source(last)],
+      [nested, "one", "two", list("<li>one" + list(second) + "</li>") + source(last)],
+      [nested, "one", "end", list(first + list(second) + last)],
+      [nested, "two", "end", source(first) + list(list(second) + last)],
+      [source(first + source(second) + last), "one", "two", list(first + list(second)) + source(last)],
+    ]) {
+      host.innerHTML = markup;
+      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      const text = {};
+      while (walker.nextNode()) text[walker.currentNode.data] = walker.currentNode;
+      const live = document.createRange();
+      live.selectNodeContents(text.two);
+      selection.setBaseAndExtent(text[to], 2, text[from], 1);
+      const range = selection.getRangeAt(0);
+      if (!document.execCommand(command) || host.innerHTML !== expected ||
+          selection.getRangeAt(0) !== range || selection.anchorNode !== text[to] ||
+          selection.anchorOffset !== 2 || selection.focusNode !== text[from] || selection.focusOffset !== 1 ||
+          live.startContainer !== text.two || live.endContainer !== text.two || live.toString() !== "two") {
+        failures.push([command, from, to, host.innerHTML, selection.toString(), live.toString()]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_lists_unlist_selected_lines_around_nested_lists() {
     let mut vm = new_parsed_test_vm(
         "https://unlist.test/",
