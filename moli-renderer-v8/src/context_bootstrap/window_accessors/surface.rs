@@ -21,7 +21,10 @@ fn window_inner_surface_dimension<'s>(
         let (inner_width, inner_height) = host.child_window_inner_size(frame_handle);
         return if width { inner_width } else { inner_height };
     }
-    host.viewport_surface()
+    let popup_surface = crate::native_bridge::lightweight_popup_id_from_window(scope, receiver)
+        .and_then(|popup_id| host.lightweight_popup_viewport(popup_id));
+    popup_surface
+        .or_else(|| host.viewport_surface())
         .map(|viewport| {
             f64::from(if width {
                 viewport.inner_width

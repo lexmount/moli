@@ -9,6 +9,8 @@ use moli_webapi::window_values::{
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
+const LIGHTWEIGHT_POPUP_WINDOW_SLOT: &str = "__moliVisualViewportLightweightPopupWindow";
+
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::VisualViewport)]
 struct VisualViewportPrototypeDeclaration {
@@ -76,6 +78,14 @@ pub(in crate::context_bootstrap) fn build_window_visual_viewport<'s>(
     let width = super::super::window_accessors::window_inner_surface_width(scope, window);
     let height = super::super::window_accessors::window_inner_surface_height(scope, window);
     let viewport = new_visual_viewport(scope, width, height)?;
+    if crate::native_bridge::lightweight_popup_id_from_window(scope, window).is_some() {
+        crate::util::set_private_value(
+            scope,
+            viewport,
+            LIGHTWEIGHT_POPUP_WINDOW_SLOT,
+            window.into(),
+        );
+    }
     initialize_simple_event_target(scope, viewport);
     Ok(viewport)
 }
@@ -120,6 +130,28 @@ fn visual_viewport_attribute_getter_callback<'s>(
         slot,
         VISUAL_VIEWPORT_WIDTH_SLOT | VISUAL_VIEWPORT_HEIGHT_SLOT | VISUAL_VIEWPORT_SCALE_SLOT
     ) {
+        // Lightweight popup objects share a realm with the opener. Use the
+        // associated Window for dimensions in that realm.
+        if let Some(window) =
+            crate::util::get_private_object(scope, args.this(), LIGHTWEIGHT_POPUP_WINDOW_SLOT)
+            && let Some(popup_id) =
+                crate::native_bridge::lightweight_popup_id_from_window(scope, window)
+        {
+            let viewport = super::super::window_accessors::window_host_ptr(scope, window)
+                .map(|host_ptr| unsafe { &*host_ptr })
+                .filter(|host| host.lightweight_popup_is_open(popup_id))
+                .and_then(|host| {
+                    host.lightweight_popup_viewport(popup_id)
+                        .or_else(|| host.viewport_surface())
+                });
+            let value = viewport.map_or(0.0, |viewport| match slot {
+                VISUAL_VIEWPORT_WIDTH_SLOT => f64::from(viewport.inner_width),
+                VISUAL_VIEWPORT_HEIGHT_SLOT => f64::from(viewport.inner_height),
+                _ => 1.0,
+            });
+            rv.set_double(value);
+            return;
+        }
         // A borrowed getter belongs to its receiver's Window, even when the
         // function was obtained from another realm's VisualViewport prototype.
         let context = args

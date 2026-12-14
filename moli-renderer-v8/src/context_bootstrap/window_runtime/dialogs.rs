@@ -447,9 +447,11 @@ pub(crate) fn window_open_callback<'s>(
         if opened_popup.created_new_browsing_context {
             host.consume_transient_user_activation(source_scope);
             host.set_lightweight_popup_is_popup(popup_id, parsed_features.is_popup());
-            host.initialize_lightweight_popup_screen_position(
+            host.initialize_lightweight_popup_geometry(
                 scope,
                 opened_popup.window,
+                popup_id,
+                source_scope,
                 parsed_features.geometry(),
             );
         }
