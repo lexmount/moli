@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::cli::{Cli, Commands, CommonArgs, DumpFormat, StripOptions, WebBotAuthProfileChoice};
+use crate::launch_environment::LaunchEnvironment;
 use crate::network_trace::NetworkTraceConfigSummary;
 
 pub use moli_protocol_server::ServerConfig;
@@ -20,6 +21,8 @@ pub use moli_protocol_server::ServerConfig;
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub log_filter: String,
+    /// Process-wide; installed by the app before the browser starts.
+    pub launch_environment: LaunchEnvironment,
     pub browser: BrowserConfig,
     pub server: ServerConfig,
     pub fetch: FetchCommandConfig,
@@ -172,12 +175,12 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
             .set_user_agent_suffix(user_agent_suffix);
     }
 
-    let languages = if common.accept_language.is_empty() {
-        system_languages()
-    } else {
-        Some(common.accept_language.clone())
-    };
-    if let Some(languages) = languages {
+    config.launch_environment = LaunchEnvironment::from_common_args(common)?;
+    if let Some(languages) = effective_languages(
+        &common.accept_language,
+        config.launch_environment.locale.as_ref(),
+        system_languages,
+    ) {
         config
             .browser
             .fetch_mut()
@@ -305,6 +308,22 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
     Ok(())
 }
 
+/// Navigator and Accept-Language precedence: `--accept-lang`, then the
+/// `--locale` language list, then the host's languages.
+fn effective_languages(
+    accept_language: &[String],
+    locale: Option<&moli_system_locale::ConfiguredLocale>,
+    host_languages: impl FnOnce() -> Option<Vec<String>>,
+) -> Option<Vec<String>> {
+    if !accept_language.is_empty() {
+        return Some(accept_language.to_vec());
+    }
+    match locale {
+        Some(locale) => Some(locale.languages.clone()),
+        None => host_languages(),
+    }
+}
+
 fn configure_web_bot_auth(fetch: &mut FetchConfig, common: &CommonArgs) -> Result<()> {
     let (key_file, domain) = match (
         common.web_bot_auth_key_file.as_deref(),
@@ -357,6 +376,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             log_filter: "info".to_owned(),
+            launch_environment: LaunchEnvironment::default(),
             browser: BrowserConfig::default(),
             server: ServerConfig::default(),
             fetch: FetchCommandConfig::default(),
@@ -460,6 +480,86 @@ mod tests {
                 config.is_err(),
                 "`--accept-lang {value:?}` should be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn locale_supplies_languages_unless_accept_lang_is_given() {
+        let languages = |arguments: &[&str]| {
+            let mut all = vec!["moli", "serve"];
+            all.extend_from_slice(arguments);
+            let config = AppConfig::from_cli(&Cli::parse_from(all)).expect("valid flags");
+            let identity = config.browser.fetch().browser_identity();
+            (
+                identity.languages().to_vec(),
+                identity.accept_language().to_owned(),
+            )
+        };
+        assert_eq!(
+            languages(&["--locale", "zh-HK"]),
+            (
+                vec!["zh-HK".to_owned(), "zh".to_owned()],
+                "zh-HK,zh;q=0.9".to_owned()
+            )
+        );
+        assert_eq!(
+            languages(&["--locale", "zh-HK", "--accept-language", "en-GB"]),
+            (vec!["en-GB".to_owned()], "en-GB,en;q=0.9".to_owned())
+        );
+
+        let host = || Some(vec!["fr-FR".to_owned()]);
+        let locale = moli_system_locale::parse_configured_locale("de-CH");
+        assert_eq!(
+            super::effective_languages(&[], None, host),
+            Some(vec!["fr-FR".to_owned()])
+        );
+        assert_eq!(
+            super::effective_languages(&[], locale.as_ref(), host),
+            Some(vec!["de-CH".to_owned(), "de".to_owned()])
+        );
+        assert_eq!(
+            super::effective_languages(&["it".to_owned()], locale.as_ref(), host),
+            Some(vec!["it".to_owned()])
+        );
+    }
+
+    #[test]
+    fn launch_environment_flags_parse_for_fetch_and_serve_and_reject_bad_values() {
+        for command in ["fetch", "serve"] {
+            let mut arguments = vec![
+                "moli",
+                command,
+                "--timezone",
+                "Asia/Hong_Kong",
+                "--locale",
+                "zh-HK",
+                "--geolocation",
+                "-22.3,114.2,30",
+            ];
+            if command == "fetch" {
+                arguments.push("https://example.test/");
+            }
+            let config = AppConfig::from_cli(&Cli::parse_from(arguments)).expect("valid flags");
+            let environment = &config.launch_environment;
+            assert_eq!(environment.timezone.as_deref(), Some("Asia/Hong_Kong"));
+            assert_eq!(environment.locale.as_ref().unwrap().tag, "zh-HK");
+            let position = environment.geolocation.as_ref().unwrap();
+            assert_eq!(
+                (position.latitude, position.longitude, position.accuracy),
+                (-22.3, 114.2, 30.0)
+            );
+        }
+        for (flag, value, code) in [
+            ("--locale", "zh_HK", "invalid_locale"),
+            ("--geolocation", "91,0", "latitude_out_of_range"),
+            ("--timezone", "", "invalid_timezone"),
+        ] {
+            let error = AppConfig::from_cli(&Cli::parse_from(["moli", "serve", flag, value]))
+                .expect_err("invalid launch environment must refuse to start");
+            let error = error
+                .downcast_ref::<crate::launch_environment::LaunchEnvironmentError>()
+                .unwrap_or_else(|| panic!("{flag} {value:?}: {error:#}"));
+            assert_eq!(error.code, code);
         }
     }
 

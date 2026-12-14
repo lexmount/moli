@@ -3,7 +3,7 @@
 //! These values are state, not document-start JavaScript. Updating or clearing
 //! an override must not replace Web IDL descriptors or expose a second object.
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NavigatorOverrides {
     /// None uses the renderer's actual network state.
     pub online: Option<bool>,
@@ -11,6 +11,34 @@ pub struct NavigatorOverrides {
     pub queries: NavigatorQueryOverrides,
     /// None means that no emulated coordinate source is available.
     pub geolocation: Option<GeolocationPositionOverride>,
+}
+
+impl Default for NavigatorOverrides {
+    /// Documents nobody has emulated still see the launch geolocation.
+    fn default() -> Self {
+        Self {
+            online: None,
+            max_touch_points: 0,
+            queries: NavigatorQueryOverrides::default(),
+            geolocation: launch_geolocation(),
+        }
+    }
+}
+
+// Process-wide like the ICU timezone/locale defaults: one launch value that
+// every Page observes when no emulation claims geolocation.
+static LAUNCH_GEOLOCATION: parking_lot::RwLock<Option<GeolocationPositionOverride>> =
+    parking_lot::RwLock::new(None);
+
+/// Installs the launch-time coordinate source (`None` = no source, as on a
+/// host without location access). Call before Pages are created.
+pub fn set_launch_geolocation(position: Option<GeolocationPositionOverride>) {
+    *LAUNCH_GEOLOCATION.write() = position;
+}
+
+/// The geolocation a Page falls back to once no emulation claims it.
+pub fn launch_geolocation() -> Option<GeolocationPositionOverride> {
+    LAUNCH_GEOLOCATION.read().clone()
 }
 
 #[derive(Clone, Debug, PartialEq)]
