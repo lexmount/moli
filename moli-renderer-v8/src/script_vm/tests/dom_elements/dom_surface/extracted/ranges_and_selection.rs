@@ -6036,6 +6036,64 @@ fn exec_command_insert_paragraph_copies_formatting_to_an_empty_first_paragraph()
 }
 
 #[test]
+fn exec_command_insert_paragraph_exits_a_terminal_link_and_keeps_outer_typing_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-end-link.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  document.execCommand("styleWithCSS", false, "false");
+  for (const [html, bold] of [
+    ['<p><a href="x">foo<br></a></p>', false],
+    ['<p><a href="x"><b>foo<br></b></a></p>', false],
+    ['<div><b><a href="x">foo&nbsp;</a></b></div>', true],
+    ['<p><b><a href="x">foo<br></a></b></p>', true],
+  ]) {
+    host.innerHTML = html;
+    const link = host.querySelector("a");
+    const text = (link.querySelector("b") || link).firstChild;
+    selection.collapse(text, text.length);
+    if (!document.execCommand("insertParagraph")) return "split failed";
+    const next = host.lastChild;
+    if (host.firstChild.outerHTML !== html || host.querySelector("a") !== link ||
+        next.innerHTML !== "<br>" || !selection.isCollapsed ||
+        selection.anchorNode !== next || selection.anchorOffset !== 0 ||
+        document.queryCommandState("underline") || document.queryCommandState("bold") !== bold ||
+        !document.execCommand("insertText", false, "x") ||
+        next.innerHTML !== (bold ? "<b>x</b>" : "x")) {
+      return host.innerHTML;
+    }
+  }
+
+  host.innerHTML = '<p><b><a href="x">foo</a></b></p>';
+  selection.collapse(host.querySelector("a").firstChild, 3);
+  if (!document.execCommand("insertParagraph") || host.lastChild.innerHTML !== "<b><br></b>") {
+    return host.innerHTML;
+  }
+
+  for (const suffix of ["bar", "<br><br>", '<br contenteditable="false">']) {
+    host.innerHTML = '<p><a href="x">foo' + suffix + '</a></p>';
+    selection.collapse(host.querySelector("a").firstChild, 3);
+    if (!document.execCommand("insertParagraph") ||
+        host.innerHTML !== '<p><a href="x">foo</a></p><p><a href="x">' + suffix + '</a></p>') {
+      return host.innerHTML;
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("links should continue only when they have content after the split");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_paragraph_keeps_a_trailing_break_inside_the_typing_style() {
     let mut vm = new_parsed_test_vm(
         "https://paragraph-end.test/",
