@@ -5587,6 +5587,53 @@ fn exec_command_lists_merge_across_collapsed_text_and_keep_its_ranges() {
 }
 
 #[test]
+fn exec_command_lists_unlist_selected_lines_around_nested_lists() {
+    let mut vm = new_parsed_test_vm(
+        "https://unlist.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag] of [["insertOrderedList", "ol"], ["insertUnorderedList", "ul"]]) {
+    const list = content => "<" + tag + ">" + content + "</" + tag + ">";
+    const one = "<li>one</li>", end = "<li>end</li>", sub = list("<li>sub</li>");
+    const middle = list(one + "<li>two" + sub + "tail</li>" + end);
+    for (const [markup, from, to, expected] of [
+      [middle, "two", "two", list(one) + "<div>two</div>" + list(sub + "<li>tail</li>" + end)],
+      [middle, "tail", "tail", list(one + "<li>two</li>" + sub) + "<div>tail</div>" + list(end)],
+      [list("<li>one" + list("<li>two</li><li>sub</li>") + "</li>" + end),
+       "two", "two", list(one + "<li>two</li>" + sub + end)],
+      [list("<li>one" + sub + "</li>" + end), "one", "end", "<div>one</div>" + sub + "<div>end</div>"],
+      [list(sub), "sub", "sub", sub],
+    ]) {
+      host.innerHTML = markup;
+      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      const text = {};
+      while (walker.nextNode()) text[walker.currentNode.data] = walker.currentNode;
+      const live = document.createRange();
+      live.setStart(text.sub, 1);
+      live.setEnd(text.sub, 3);
+      selection.setBaseAndExtent(text[to], text[to].length, text[from], 0);
+      const range = selection.getRangeAt(0);
+      if (!document.execCommand(command) || host.innerHTML !== expected ||
+          selection.getRangeAt(0) !== range || selection.anchorNode !== text[to] ||
+          selection.anchorOffset !== text[to].length || selection.focusNode !== text[from] ||
+          selection.focusOffset !== 0 || live.startContainer !== text.sub || live.startOffset !== 1 ||
+          live.endContainer !== text.sub || live.endOffset !== 3) {
+        failures.push([command, from, to, host.innerHTML, selection.toString(), live.toString()]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_lists_continue_at_the_indented_level() {
     let mut vm = new_parsed_test_vm(
         "https://list-indent.test/",

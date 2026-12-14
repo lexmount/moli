@@ -42,6 +42,20 @@ pub(super) fn is_indentation_element(node: &Node) -> bool {
     indentation_kind(node).is_some()
 }
 
+pub(super) fn normalize_selected_sublists(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+    bookmarks: &mut [SelectionBookmark; 2],
+    points: [Boundary; 2],
+) -> Option<bool> {
+    let mut edit = IndentationEdit::new(scope, runtime_ptr, document, host, is_editable, bookmarks);
+    edit.normalize_list_ancestors(points)?;
+    Some(edit.changed)
+}
+
 // A list created at the start of an indentation can continue the preceding
 // list one level deeper. Keep any unselected tail in its original wrapper.
 pub(super) fn nest_indented_list(
@@ -53,15 +67,7 @@ pub(super) fn nest_indented_list(
     bookmarks: &mut [SelectionBookmark; 2],
     list: DomHandle,
 ) -> Option<()> {
-    let mut edit = IndentationEdit {
-        scope,
-        runtime_ptr,
-        document,
-        host,
-        is_editable,
-        bookmarks,
-        changed: false,
-    };
+    let mut edit = IndentationEdit::new(scope, runtime_ptr, document, host, is_editable, bookmarks);
     let wrapper = edit.dom().parent_node(list)?;
     let tag = list_tag(edit.dom(), list)?;
     let Some(outer) = edit
@@ -214,15 +220,14 @@ fn edit_indentation(
     let selection = selection_value_for_window(scope, window)?;
     let range = selection_range(scope, selection)?;
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let mut edit = IndentationEdit {
+        let mut edit = IndentationEdit::new(
             scope,
             runtime_ptr,
             document,
             host,
             is_editable,
-            bookmarks: &mut bookmarks,
-            changed: false,
-        };
+            &mut bookmarks,
+        );
         apply(&mut edit, [start, end])?;
         let changed = edit.changed;
         if changed {
@@ -243,7 +248,26 @@ struct IndentationEdit<'a, 's, 'p> {
     changed: bool,
 }
 
-impl IndentationEdit<'_, '_, '_> {
+impl<'a, 's, 'p> IndentationEdit<'a, 's, 'p> {
+    fn new(
+        scope: &'a mut v8::PinScope<'s, 'p>,
+        runtime_ptr: *mut PageScriptHost,
+        document: DomHandle,
+        host: DomHandle,
+        is_editable: &'a dyn Fn(&PageScriptHost, DomHandle) -> bool,
+        bookmarks: &'a mut [SelectionBookmark; 2],
+    ) -> Self {
+        Self {
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            is_editable,
+            bookmarks,
+            changed: false,
+        }
+    }
+
     fn apply(&mut self, points: [Boundary; 2], outdent: bool) -> Option<()> {
         if !outdent && points[0] == points[1] {
             let Boundary { container, offset } = points[0];
@@ -657,23 +681,13 @@ impl IndentationEdit<'_, '_, '_> {
     ) -> Option<()> {
         // Selection bookmarks restore the caret, but other live ranges can
         // also point into the unwrapped subtree or at the edges of its content.
-        let runtime_ptr = self.runtime_ptr;
-        PageScriptHost::preserve_ranges_when_moving_editing_children(
+        super::bookmarks::move_children_preserving_ranges(
             self.scope,
-            runtime_ptr,
+            self.runtime_ptr,
             source,
             (parent, reference),
             children,
             move_outer_edges,
-            |scope| {
-                move_editing_nodes(
-                    scope,
-                    runtime_ptr,
-                    children.iter().copied(),
-                    parent,
-                    reference,
-                )
-            },
         )?;
         self.changed = true;
         Some(())
