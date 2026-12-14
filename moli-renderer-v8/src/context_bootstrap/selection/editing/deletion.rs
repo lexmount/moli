@@ -1063,9 +1063,24 @@ fn adjacent_deletion(
                     point = exit;
                     continue;
                 }
-                if line_break && !follows_block && terminal_break(runtime, host, child) {
-                    point = exit;
-                    continue;
+                if line_break && !follows_block {
+                    // With a following list item, skip the visible break
+                    // before its padding. The join removes only the padding.
+                    let joins_next_item = forward
+                        && source == DeletionSource::Keyboard
+                        && point.container == block
+                        && dom.is_html_element_named(block, "li")
+                        && dom.next_sibling(block).is_some_and(|next| {
+                            dom.is_html_element_named(next, "li")
+                                && is_editable(runtime, next)
+                                && inert_ancestor(dom, next).is_none()
+                                && is_rendered_block(runtime, next)
+                        })
+                        && trailing_list_break_start(runtime, block, is_editable) == Some(point);
+                    if joins_next_item || terminal_break(runtime, host, child) {
+                        point = exit;
+                        continue;
+                    }
                 }
                 let atom = || {
                     let point = hidden_edge.unwrap_or(point);
@@ -1265,7 +1280,54 @@ fn is_deeper_list_item(dom: &DomHost, host: DomHandle, item: DomHandle, other: D
     other_depth > 0 && depth(item) > other_depth
 }
 
-pub(super) fn list_line_separator(
+// A terminal BR pads the current line. A second BR immediately before
+// it represents the visible break that survives the join.
+fn trailing_list_break_start(
+    runtime: &PageScriptHost,
+    item: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    let dom = runtime.dom_host();
+    if !dom.is_html_element_named(item, "li") {
+        return None;
+    }
+    let first = dom
+        .child_handles_reversed(item)
+        .take(2)
+        .take_while(|&child| {
+            dom.is_html_element_named(child, "br")
+                && is_editable(runtime, child)
+                && inert_ancestor(dom, child).is_none()
+        })
+        .last()?;
+    boundary_of_node(dom, first, false).filter(|edge| edge.offset != 0)
+}
+
+pub(super) fn list_join_start(
+    runtime: &PageScriptHost,
+    [start, end]: [Boundary; 2],
+    forward: bool,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    let dom = runtime.dom_host();
+    if start.container == end.container
+        || end.offset != 0
+        || !dom.is_html_element_named(end.container, "li")
+    {
+        return None;
+    }
+    if let Some(edge) = trailing_list_break_start(runtime, start.container, is_editable)
+        && start.offset as usize == dom.child_handles(start.container).count()
+    {
+        return Some(edge);
+    }
+    // Backspace at a multiline item starts at the preceding item boundary.
+    (!forward
+        && list_line_separator(runtime, [start.container, end.container], is_editable).is_some())
+    .then_some(start)
+}
+
+fn list_line_separator(
     runtime: &PageScriptHost,
     [left, right]: [DomHandle; 2],
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
