@@ -4401,6 +4401,52 @@ fn exec_command_inline_fonts_preserve_selection_and_typing_style() {
 }
 
 #[test]
+fn exec_command_font_toggles_split_typed_text_at_inline_breaks() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-typing-font.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  function type(html, toggle, expected, other) {
+    editor.innerHTML = html;
+    const text = editor.querySelector(toggle === "italic" ? "i" : "b").firstChild;
+    const start = text.nodeType === 3 ? text : text.firstChild;
+    const retained = document.createRange();
+    retained.setStart(start, 0);
+    retained.setEnd(start, 1);
+    selection.collapse(start, 2);
+    const changed = document.execCommand(toggle) && (!other || document.execCommand(other));
+    const typed = document.execCommand("insertText", false, "x");
+    if (!changed || !typed || editor.innerHTML !== expected || !selection.isCollapsed ||
+        selection.anchorNode.data !== "x" || selection.anchorOffset !== 1 ||
+        document.queryCommandState(toggle) || retained.toString() !== "a" ||
+        retained.startContainer !== start || retained.endContainer !== start) {
+      failures.push([html, toggle, editor.innerHTML, selection.anchorOffset, retained.toString()]);
+    }
+  }
+  type("<b>ab<br></b>", "bold", "<b>ab</b>x");
+  type("<i><b>ab</b><br></i>", "bold", "<i><b>ab</b>x<br></i>");
+  type("<b><i>ab</i><br></b>", "italic", "<b><i>ab</i>x<br></b>");
+  type("<b><i>ab<br></i><br></b>", "bold", "<b><i>ab</i></b><i>x<br></i><b><br></b>");
+  type("<i>abc</i>", "italic", "<i>ab</i>x<i>c</i>");
+  type("<b>ab</b>c", "bold", "<b>ab</b><i>x</i>c", "italic");
+  type("<i>ab<br id=marker></i>", "italic", '<i>ab</i>x<i><br id="marker"></i>');
+  type("<b>ab<br>cd</b>", "bold", "<b>ab</b>x<br><b>cd</b>");
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("typing after a font toggle should evaluate");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_font_toggles_respect_selection_edges_and_existing_semantics() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-wrappers.test/",
