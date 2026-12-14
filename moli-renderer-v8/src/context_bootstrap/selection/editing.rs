@@ -1369,18 +1369,19 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
         } else {
             (RangeBoundarySide::Start, RangeBoundarySide::End)
         };
-        // Backspace at a multiline item moves one line up to the preceding
-        // item boundary. Its last text node is outside the affected range.
+        // A list join reports the original text position for Delete,
+        // and the item boundary before any trailing breaks for Backspace.
         let from = if order.is_eq()
-            && matches!(input_type, TextEditInputType::DeleteContentBackward)
-            && deletion::list_line_separator(
-                runtime,
-                [start.container, end.container],
-                &is_editable,
-            )
-            .is_some()
+            && !input_type.deletes_word()
+            && let Some(forward) = input_type.deletion_direction()
+            && let Some(edge) =
+                deletion::list_join_start(runtime, [start, end], forward, &is_editable)
         {
-            start
+            if forward {
+                normalize(edge, first)
+            } else {
+                edge
+            }
         } else {
             normalize(start, first)
         };
