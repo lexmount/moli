@@ -34,7 +34,7 @@ pub(super) fn request_method_allows_body(method: &str) -> bool {
 
 pub(crate) fn validate_request_method_body(
     method: &str,
-    body: Option<&bytes::Bytes>,
+    body: Option<&moli_fetch::UploadBody>,
 ) -> Result<(), webidl::WebIdlError> {
     if body.is_some() && !request_method_allows_body(method) {
         return Err(webidl::WebIdlError::custom_message(
@@ -144,18 +144,13 @@ impl<'s> RequestInfo<'s> {
         webidl::WebIdlError,
     > {
         let (url, mut inherited, source) = self.materialize(scope)?;
-        // Fetch's buffered transport needs the selected source bytes. Preserve
-        // read errors, and do not read an input body replaced by RequestInit.
+        // Only inherit the original source when RequestInit didn't replace it.
         if inherit_body
             && let (Some(snapshot), Some(source)) = (inherited.as_mut(), source)
             && is_branded_request_object(scope, source)
             && !snapshot.body_unusable
         {
-            snapshot.body = try_network_body_bytes_from_object(scope, source)
-                .map_err(|_| {
-                    webidl::WebIdlError::custom_message("Failed to materialize request body")
-                })?
-                .map(bytes::Bytes::from);
+            snapshot.body = body_source::request_upload(scope, source)?;
         }
         Ok((url, inherited, source))
     }
@@ -204,7 +199,7 @@ pub(crate) struct RequestInputSnapshot {
     pub(crate) keepalive: bool,
     pub(crate) priority: moli_fetch::FetchPriorityHint,
     pub(crate) duplex: String,
-    pub(crate) body: Option<bytes::Bytes>,
+    pub(crate) body: Option<moli_fetch::UploadBody>,
     pub(crate) body_unusable: bool,
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) signal: Option<v8::Global<v8::Object>>,
@@ -268,9 +263,7 @@ fn request_input_snapshot_inner<'s>(
         .unwrap_or_default();
     let duplex = defined_object_string_property(scope, object, "duplex")
         .unwrap_or_else(|| "half".to_owned());
-    let body = try_network_body_bytes_from_object(scope, object)
-        .map_err(|_| webidl::WebIdlError::custom_message("Failed to materialize request body"))?
-        .map(bytes::Bytes::from);
+    let body = body_source::request_upload(scope, object)?;
     let headers = webidl::property_result(
         scope,
         object,
@@ -339,9 +332,7 @@ fn request_input_snapshot_from_private_slots<'s>(
     let body = if body_unusable || for_constructor {
         None
     } else {
-        try_network_body_bytes_from_object(scope, object)
-            .map_err(|_| webidl::WebIdlError::custom_message("Failed to materialize request body"))?
-            .map(bytes::Bytes::from)
+        body_source::request_upload(scope, object)?
     };
     // A Request copies its internal list, without consulting a script-defined
     // headers getter or the Headers object's public iterator.

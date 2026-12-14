@@ -41,18 +41,31 @@ pub(in crate::network_host) enum PreparedBodySource {
 }
 
 impl PreparedBodySource {
-    pub(in crate::network_host) fn into_buffered_bytes(
+    pub(in crate::network_host) fn from_upload(
+        scope: &mut v8::PinScope<'_, '_>,
+        upload: moli_fetch::UploadBody,
+    ) -> Option<Self> {
+        match upload {
+            moli_fetch::UploadBody::Bytes(bytes) => Some(Self::Bytes(bytes)),
+            moli_fetch::UploadBody::Blob(data) => {
+                let blob = blob::build_blob_object_from_data(scope, data, String::new())?;
+                Some(Self::Blob(v8::Global::new(scope, blob)))
+            }
+        }
+    }
+
+    pub(in crate::network_host) fn into_upload(
         self,
         scope: &mut v8::PinScope<'_, '_>,
-    ) -> Result<bytes::Bytes, webidl::WebIdlError> {
+    ) -> Result<moli_fetch::UploadBody, webidl::WebIdlError> {
         match self {
-            Self::Bytes(bytes) => Ok(bytes),
+            Self::Bytes(bytes) => Ok(moli_fetch::UploadBody::Bytes(bytes)),
             Self::Blob(blob) => {
                 let blob = v8::Local::new(scope, blob);
                 let data = blob::blob_data_from_object(scope, blob).ok_or_else(|| {
                     webidl::WebIdlError::custom_message("Failed to read Blob body")
                 })?;
-                materialize_blob_for_upload(&data)
+                Ok(data.into())
             }
             Self::Stream(_) => Err(webidl::WebIdlError::custom_message(
                 "Body cannot be buffered synchronously",
@@ -90,17 +103,6 @@ impl PreparedBodyInit {
     }
 }
 
-fn materialize_blob_for_upload(
-    data: &moli_file_api::BlobData,
-) -> Result<bytes::Bytes, webidl::WebIdlError> {
-    if let Some(bytes) = data.memory_bytes() {
-        return Ok(bytes);
-    }
-    data.read_blocking()
-        .map(bytes::Bytes::from)
-        .map_err(|_| webidl::WebIdlError::custom_message("Failed to read Blob body"))
-}
-
 pub(in crate::network_host) fn object_body_init<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -108,7 +110,13 @@ pub(in crate::network_host) fn object_body_init<'s>(
     if let Some((body, content_type)) =
         crate::context_bootstrap::form_data_request_body(scope, object)?
     {
-        return Ok(Some(PreparedBodyInit::new(body, Some(content_type))));
+        let source = PreparedBodySource::from_upload(scope, body).ok_or_else(|| {
+            webidl::WebIdlError::custom_message("Failed to create multipart body")
+        })?;
+        return Ok(Some(PreparedBodyInit {
+            source,
+            content_type: Some(content_type),
+        }));
     }
     if let Some(body) = crate::context_bootstrap::url_search_params_request_body(scope, object) {
         return Ok(Some(PreparedBodyInit::new(
@@ -116,13 +124,12 @@ pub(in crate::network_host) fn object_body_init<'s>(
             Some(URL_SEARCH_PARAMS_CONTENT_TYPE.to_owned()),
         )));
     }
-    if let Some(data) = blob::blob_data_from_object(scope, object) {
+    if blob::blob_data_from_object(scope, object).is_some() {
         // A recognized Blob must never fall through to USVString on I/O failure.
-        let bytes = materialize_blob_for_upload(&data)?;
         let mime_type = blob::blob_mime_type_from_object(scope, object).unwrap_or_default();
         let content_type = (!mime_type.is_empty()).then_some(mime_type);
         return Ok(Some(PreparedBodyInit {
-            source: PreparedBodySource::Bytes(bytes),
+            source: PreparedBodySource::Blob(v8::Global::new(scope, object)),
             content_type,
         }));
     }

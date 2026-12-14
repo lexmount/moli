@@ -224,7 +224,8 @@ fn directory_selected_files_keep_relative_paths_in_wrappers_clones_and_file_list
     })()"#).unwrap(), "ok");
     let context_ptr: *const v8::Global<v8::Context> =
         &vm.current_main_world().unwrap().context as *const _;
-    vm.renderer_document_isolate
+    let body = vm
+        .renderer_document_isolate
         .with_entered_renderer_document_isolate(|isolate| {
             let scope = std::pin::pin!(v8::HandleScope::new(isolate));
             let scope = &mut scope.init();
@@ -237,12 +238,16 @@ fn directory_selected_files_keep_relative_paths_in_wrappers_clones_and_file_list
             let (body, _) = crate::context_bootstrap::form_data_request_body(scope, form)
                 .unwrap()
                 .unwrap();
-            let body = String::from_utf8(body).unwrap();
-            assert!(body.contains("filename=\"folder/a.txt\""), "{body}");
-            assert!(body.contains("\r\n\r\nfolder/a.txt\r\n"), "{body}");
-            Ok(())
+            Ok(body)
         })
         .unwrap();
+    let bytes = match body {
+        moli_fetch::UploadBody::Bytes(bytes) => bytes.into(),
+        moli_fetch::UploadBody::Blob(data) => data.read_blocking().unwrap(),
+    };
+    let body = String::from_utf8(bytes).unwrap();
+    assert!(body.contains("filename=\"folder/a.txt\""), "{body}");
+    assert!(body.contains("\r\n\r\nfolder/a.txt\r\n"), "{body}");
 }
 
 #[test]

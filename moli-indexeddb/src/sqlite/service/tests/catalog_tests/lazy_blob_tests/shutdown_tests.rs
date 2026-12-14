@@ -1,19 +1,5 @@
 use super::*;
 
-fn committed_blob(client: &DatabaseClient) -> BlobData {
-    initialize(client);
-    let write = queue(client, "a", TransactionMode::ReadWrite);
-    start(client, "a", TransactionMode::ReadWrite, &write);
-    put_blob(client, b"survives database retirement".to_vec());
-    commit(client);
-    let read = queue(client, "a", TransactionMode::ReadOnly);
-    start(client, "a", TransactionMode::ReadOnly, &read);
-    let blob = read_blob(client);
-    commit(client);
-    assert!(blob.as_bytes().is_none());
-    blob
-}
-
 fn wait_for_stop(client: &DatabaseClient) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !client.owner.is_stopping() {
@@ -22,29 +8,15 @@ fn wait_for_stop(client: &DatabaseClient) {
     }
 }
 
-fn read_async(blob: &BlobData) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
-    let (sender, receiver) = mpsc::channel();
-    blob.read_all(Box::new(move |result| {
-        let _ = sender.send(result);
-    }));
-    receiver
-}
-
 fn assert_pending(receiver: &mpsc::Receiver<std::io::Result<Vec<u8>>>) {
     assert!(
         matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)),
-        "a read must wait for preservation while the stopped owner is blocked"
+        "a read must wait for the current connection operation"
     );
 }
 
-fn read_result(receiver: &mpsc::Receiver<std::io::Result<Vec<u8>>>) -> std::io::Result<Vec<u8>> {
-    receiver
-        .recv_timeout(Duration::from_secs(10))
-        .expect("Blob read must complete after the owner closes")
-}
-
 #[test]
-fn lazy_blob_reads_wait_for_owner_clear_preservation() {
+fn lazy_blob_reads_wait_for_owner_clear() {
     let directory = Directory::new();
     let mut service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
     let client = resolve(&service, OWNER, "blob-clear-race");
@@ -75,7 +47,7 @@ fn lazy_blob_reads_wait_for_owner_clear_preservation() {
 }
 
 #[test]
-fn lazy_blob_reads_wait_for_service_shutdown_preservation() {
+fn lazy_blob_reads_wait_for_service_shutdown() {
     let mut service = Service::in_memory_for_test(config()).unwrap();
     let client = resolve(&service, OWNER, "blob-shutdown-race");
     let blob = committed_blob(&client);
@@ -105,7 +77,7 @@ fn lazy_blob_reads_wait_for_service_shutdown_preservation() {
 }
 
 #[test]
-fn lazy_blob_reads_queued_after_database_delete_use_the_preserved_bytes() {
+fn lazy_blob_reads_concurrent_with_delete_use_the_original_connection() {
     let directory = Directory::new();
     let mut service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
     let client = resolve(&service, OWNER, "blob-delete-race");
@@ -134,9 +106,30 @@ fn lazy_blob_reads_queued_after_database_delete_use_the_preserved_bytes() {
 }
 
 #[test]
-fn lazy_blob_reads_wait_for_shutdown_preservation_errors() {
+fn blob_reads_complete_in_order_after_the_service_stops() {
     let mut service = Service::in_memory_for_test(config()).unwrap();
-    let client = resolve(&service, OWNER, "blob-failed-preservation-race");
+    let client = resolve(&service, OWNER, "ordered");
+    let blob = committed_blob(&client);
+    service.shutdown().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    for i in 0..32 {
+        let sender = sender.clone();
+        blob.read_all(Box::new(move |bytes| {
+            sender.send((i, bytes.unwrap())).unwrap();
+        }));
+    }
+    drop(blob);
+    for i in 0..32 {
+        let (index, bytes) = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(index, i);
+        assert_eq!(bytes, b"survives database retirement");
+    }
+}
+
+#[test]
+fn lazy_blob_reads_report_corrupt_chunks_after_shutdown() {
+    let mut service = Service::in_memory_for_test(config()).unwrap();
+    let client = resolve(&service, OWNER, "blob-corrupt-shutdown-race");
     let blob = committed_blob(&client);
     replace_chunk_for_test(&client, vec![0]);
     std::thread::scope(|scope| {
@@ -153,4 +146,37 @@ fn lazy_blob_reads_wait_for_shutdown_preservation_errors() {
             error.to_string()
         );
     });
+}
+
+#[test]
+fn queued_read_is_the_last_lease_during_delete_and_until_delivery() {
+    let directory = Directory::new();
+    let root = directory.0.join("idb-lite");
+    let service = Service::on_disk(root.clone(), config()).unwrap();
+    let client = resolve(&service, OWNER, "in-flight");
+    let blob = committed_blob(&client);
+    let held = hold_database(&client);
+    let (deleted, deletion) = mpsc::channel();
+    client
+        .submit(Command::DeleteDatabase, move |reply| {
+            let _ = deleted.send(reply);
+        })
+        .unwrap();
+    let (result, delivery) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    blob.read_all(Box::new(move |bytes| {
+        result.send(bytes).unwrap();
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    drop(blob);
+    drop(held);
+    receive(&deletion).result.unwrap();
+    assert_eq!(
+        read_result(&delivery).unwrap(),
+        b"survives database retirement"
+    );
+    assert_no_trash(&root);
+    assert!(ConnectionOwner::inspect(&path(&client), |_| ()).is_some());
+    release.send(()).unwrap();
+    wait_for_close(&path(&client));
 }

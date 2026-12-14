@@ -353,6 +353,52 @@ impl ScriptVm {
         );
         Ok(activity)
     }
+    pub(super) fn dispatch_xhr_upload_progress(
+        &mut self,
+        internal_id: u64,
+        loaded: usize,
+        total: usize,
+    ) -> Result<AsyncSubresourceFetchBodyActivity> {
+        use AsyncSubresourceFetchBodyActivity::{NoWindowRealmEntered, WindowRealmEntered};
+        let host = &self._context_host;
+        self.renderer_document_isolate
+            .with_entered_renderer_document_isolate(|isolate| {
+                let borrowed = host.borrow();
+                let Some(pending) = borrowed.pending_upload(internal_id) else {
+                    return Ok(NoWindowRealmEntered);
+                };
+                let PendingSubresourceContinuation::Xhr { xhr, .. } = &pending.continuation else {
+                    return Ok(NoWindowRealmEntered);
+                };
+                let Some(context) = pending.execution_context.context_global() else {
+                    return Ok(NoWindowRealmEntered);
+                };
+                if !window_subresource_owner_is_current(host, pending) {
+                    return Ok(NoWindowRealmEntered);
+                }
+                let scope = pin!(v8::HandleScope::new(isolate));
+                let scope = &mut scope.init();
+                let context = v8::Local::new(scope, context);
+                let scope = &mut v8::ContextScope::new(scope, context);
+                if !window_subresource_realm_is_current(host, scope, pending) {
+                    return Ok(NoWindowRealmEntered);
+                }
+                let xhr = v8::Local::new(scope, xhr);
+                let owner = pending.execution_context.dispatch_scope();
+                drop(borrowed);
+                let owner_scope = enter_subresource_owner_async_scope(host, scope, owner);
+                crate::network_host::dispatch_xhr_upload_progress(
+                    scope,
+                    xhr,
+                    internal_id,
+                    loaded,
+                    total,
+                );
+                defer_subresource_owner_async_scope(host, scope, owner, owner_scope);
+                Ok(WindowRealmEntered)
+            })
+    }
+
     pub(crate) fn complete_async_subresource_fetch_event_body(
         &mut self,
         event: AsyncSubresourceFetchEvent,
@@ -361,6 +407,11 @@ impl ScriptVm {
         let trace_fields = async_subresource_trace_fields_for_event(&event);
         trace_async_subresource_stage("async_subresource_event_start", trace_fields, trace_started);
         let result = match event {
+            AsyncSubresourceFetchEvent::XhrUploadProgress {
+                internal_id,
+                loaded,
+                total,
+            } => self.dispatch_xhr_upload_progress(internal_id, loaded, total),
             AsyncSubresourceFetchEvent::InterceptionOutputReady(output) => {
                 output.drain();
                 Ok(AsyncSubresourceFetchBodyActivity::NoWindowRealmEntered)

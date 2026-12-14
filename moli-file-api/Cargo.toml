@@ -4,6 +4,9 @@ name = "moli-file-api"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+test-support = []
+
 [dependencies]
 base64 = "0.22"
 bytes = "1"

@@ -62,7 +62,9 @@ async fn worker_fetch_retains_native_request_urls_and_rejects_converted_credenti
         let mut request = service_worker_fetch_request_for_test();
         request.url = native_url.clone();
         request.method = "POST".to_owned();
-        request.body = Some(bytes::Bytes::from(format!("native request body {variant}")));
+        request.body = Some(moli_fetch::UploadBody::Bytes(bytes::Bytes::from(format!(
+            "native request body {variant}"
+        ))));
         request.credentials_mode = moli_fetch::RequestCredentialsMode::Include;
         let completion = dispatch_service_worker_fetch_event_with_request_for_test(
             &mut handle,
@@ -135,7 +137,9 @@ async fn native_request_url_copy_preserves_credentials_and_upload_body() {
         let mut request = service_worker_fetch_request_for_test();
         request.url = url::Url::parse(url).unwrap();
         request.method = "POST".into();
-        request.body = Some(bytes::Bytes::from_static(b"native request body"));
+        request.body = Some(moli_fetch::UploadBody::Bytes(bytes::Bytes::from_static(
+            b"native request body",
+        )));
         request.credentials_mode = moli_fetch::RequestCredentialsMode::Include;
         request.metadata.referrer = "https://example.test/from".into();
         let completion =

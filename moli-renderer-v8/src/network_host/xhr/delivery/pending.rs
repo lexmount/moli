@@ -175,6 +175,10 @@ fn xhr_complete_callback<'s>(
     let body_length = get_private_value(scope, response, RESPONSE_BODY_LENGTH)
         .and_then(|value| value.number_value(scope))
         .expect("queued XHR body length") as usize;
+    // Local URLs bypass the network and have no transport progress.
+    if !super::super::send::dispatch_xhr_upload_complete(scope, xhr) {
+        return;
+    }
     apply_xhr_response_pending_body(
         scope,
         xhr,

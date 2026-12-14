@@ -259,7 +259,7 @@ impl ScriptVm {
                 request.url.clone(),
                 request.method.clone(),
                 request.request_headers.clone(),
-                request.body.clone(),
+                request.upload_body(),
                 crate::service_worker_runtime::ServiceWorkerRequestDestination::Report,
                 request.request_mode,
                 request.credentials_mode,
@@ -608,6 +608,37 @@ impl ScriptVm {
         response_body: RendererSyntheticResponseBody,
         request_overrides: Option<moli_fetch::RequestOverrides>,
     ) -> Result<AsyncSubresourceCommandExecution<()>> {
+        // A request-stage fulfillment consumes the upload locally. Keep
+        // the pending entry visible to abort/open during its upload events.
+        let upload_len = self
+            ._context_host
+            .borrow()
+            .pending_upload(internal_id)
+            .filter(|pending| pending.continuation.is_window_xhr())
+            .and_then(|pending| {
+                pending
+                    .blob_upload
+                    .as_ref()
+                    .map(|blob| blob.len())
+                    .or_else(|| {
+                        pending
+                            .info
+                            .request_body_bytes
+                            .as_ref()
+                            .map(bytes::Bytes::len)
+                    })
+            });
+        if let Some(total) = upload_len {
+            let activity = self.dispatch_xhr_upload_progress(internal_id, total, total)?;
+            if self
+                ._context_host
+                .borrow()
+                .pending_upload(internal_id)
+                .is_none()
+            {
+                return Ok(AsyncSubresourceCommandExecution::after_body((), activity));
+            }
+        }
         let mut pending = self
             ._context_host
             .borrow_mut()

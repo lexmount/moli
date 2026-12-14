@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     ffi::c_long,
     fmt,
-    io::{Cursor, Read, Seek, SeekFrom},
+    io::{Read, SeekFrom},
     marker::PhantomData,
     num::{NonZeroU32, NonZeroUsize},
     rc::Rc,
@@ -58,6 +58,9 @@ use crate::{
     proxy_connect::{ProxyConnectResponse, ProxyConnectResponseRecorder},
     response_effects::apply_http_response_effects,
 };
+
+mod upload;
+use upload::Upload;
 
 const DEFAULT_RUNTIME_TRANSFERS: usize = 256;
 const MAX_EVENTS_PER_BATCH: usize = 64;
@@ -303,12 +306,16 @@ impl FetchRuntimeOwner {
         client_hint_preferences: SharedClientHintPreferences,
     ) -> (RuntimeOwner, FetchRuntimeHandle) {
         let (request_tx, request_rx) = crossbeam_channel::unbounded();
-        let (curl_runtime, curl_completion_rx) = CurlMultiRuntime::new_with_write_resume(
+        let (curl_runtime, curl_completion_rx) = CurlMultiRuntime::new_with_io(
             curl_runtime_config(config),
-            Some(|handler: &mut FetchTransferHandler| {
-                handler
-                    .raw_streaming_mut()
-                    .is_some_and(RawStreamingResponseCollector::resume_write_if_ready)
+            Some(moli_curl::CurlHttpCallbacks {
+                before_start: |handler: &FetchTransferHandler| handler.upload.before_start(),
+                resume_read: |handler| handler.upload.resume_read(),
+                resume_write: |handler| {
+                    handler
+                        .raw_streaming_mut()
+                        .is_some_and(RawStreamingResponseCollector::resume_write_if_ready)
+                },
             }),
         )
         .expect("failed to start fetch curl multi runtime");
@@ -750,7 +757,11 @@ impl RuntimeOwner {
             Ok(headers) => headers,
             Err(error) => return Err((job.response_tx, error)),
         };
-        easy.get_mut().prepare_upload(&prepared_request.request);
+        easy.get_mut().upload = Upload::new(
+            &prepared_request.request,
+            &job.cancel_handle,
+            &self.handle.inner.curl_waker,
+        );
         let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
             network_request_extra_info_from_headers(
                 &self.config,
@@ -942,7 +953,11 @@ impl RuntimeOwner {
             Ok(headers) => headers,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
-        easy.get_mut().prepare_upload(&prepared_request.request);
+        easy.get_mut().upload = Upload::new(
+            &prepared_request.request,
+            &job.cancel_handle,
+            &self.handle.inner.curl_waker,
+        );
         let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
             network_request_extra_info_from_headers(
                 &self.config,
@@ -1159,7 +1174,11 @@ impl RuntimeOwner {
             Ok(headers) => headers,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
-        easy.get_mut().prepare_upload(&prepared_request.request);
+        easy.get_mut().upload = Upload::new(
+            &prepared_request.request,
+            &job.cancel_handle,
+            &self.handle.inner.curl_waker,
+        );
         let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
             network_request_extra_info_from_headers(
                 &self.config,
@@ -2466,7 +2485,8 @@ struct ActiveRawStreamingTransferContext {
 }
 
 pub(crate) struct FetchTransferHandler {
-    upload: Cursor<bytes::Bytes>,
+    upload: Upload,
+    upload_progress: Option<upload::UploadProgress>,
     response: FetchResponseCollector,
     response_body_observed: bool,
     network_observation_recorder: Option<NetworkObservationRecorder>,
@@ -2480,15 +2500,6 @@ enum FetchResponseCollector {
 }
 
 impl FetchTransferHandler {
-    fn prepare_upload(&mut self, request: &Request) {
-        let body = if request_sends_body(request) {
-            request.body.clone().unwrap_or_default()
-        } else {
-            bytes::Bytes::new()
-        };
-        self.upload = Cursor::new(body);
-    }
-
     fn mark_response_body_received(&mut self) {
         if !self.response_body_observed
             && let Some(timing) = self.response_progress()
@@ -2520,7 +2531,8 @@ impl FetchTransferHandler {
 
     fn new(response: FetchResponseCollector) -> Self {
         Self {
-            upload: Cursor::default(),
+            upload: Upload::default(),
+            upload_progress: None,
             response,
             response_body_observed: false,
             network_observation_recorder: None,
@@ -2599,14 +2611,11 @@ impl FetchTransferHandler {
 
 impl Handler for FetchTransferHandler {
     fn read(&mut self, output: &mut [u8]) -> std::result::Result<usize, ReadError> {
-        self.upload.read(output).map_err(|_| ReadError::Abort)
+        self.upload.read(output)
     }
 
     fn seek(&mut self, offset: SeekFrom) -> SeekResult {
-        match self.upload.seek(offset) {
-            Ok(_) => SeekResult::Ok,
-            Err(_) => SeekResult::Fail,
-        }
+        self.upload.seek(offset)
     }
 
     fn prereq(
@@ -2645,6 +2654,11 @@ impl Handler for FetchTransferHandler {
     }
 
     fn progress(&mut self, dltotal: f64, dlnow: f64, ultotal: f64, ulnow: f64) -> bool {
+        if ulnow > 0.0
+            && let Some(progress) = &mut self.upload_progress
+        {
+            progress.report(ulnow as usize);
+        }
         if dlnow > 0.0 {
             self.mark_response_body_received();
         }
@@ -2667,6 +2681,13 @@ impl Handler for FetchTransferHandler {
                 let is_proxy_connect = self
                     .proxy_connect_response_recorder
                     .record_outgoing_header_block(data);
+                // An explicit empty body has no positive progress callback.
+                if !is_proxy_connect
+                    && let Some(progress) = &mut self.upload_progress
+                    && progress.is_empty()
+                {
+                    progress.report(0);
+                }
                 if !is_proxy_connect
                     && let Some(recorder) = self.network_observation_recorder.as_ref()
                 {
@@ -2688,7 +2709,14 @@ fn configure_network_observation(
     capture_proxy_connect_response: bool,
 ) -> Result<()> {
     let recorder = request.network_observation_recorder().cloned();
-    let verbose = recorder.is_some() || capture_proxy_connect_response;
+    easy.get_mut().upload_progress = upload::UploadProgress::new(request);
+    let verbose = recorder.is_some()
+        || capture_proxy_connect_response
+        || easy
+            .get_ref()
+            .upload_progress
+            .as_ref()
+            .is_some_and(upload::UploadProgress::is_empty);
     if let Some(recorder) = recorder.as_ref() {
         recorder.begin_request(request, request_cookie_report.cloned());
     }

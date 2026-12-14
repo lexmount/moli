@@ -1,9 +1,9 @@
 //! The SQL database owner. Every method runs on its assigned background worker.
 //!
-//! This owner keeps only committed schema metadata in memory. One Web
-//! write transaction owns the SQL transaction; readonly transactions share the
-//! worker connection under object-store scope admission. No overlapping writer
-//! can modify a reader's stores. Records and rollback state stay in SQLite.
+//! One Web write transaction owns the SQL transaction and holds references to
+//! new Blob data until commit. Readonly transactions share the connection under
+//! object-store scope admission. No overlapping writer can modify a reader's
+//! stores. Records and rollback state stay in SQLite.
 
 mod blobs;
 mod identity;
@@ -114,7 +114,7 @@ struct ActiveTransaction {
     mode: TransactionMode,
     stores: BTreeSet<StoreId>,
     pending: Option<PendingWrite>,
-    first_object_id: i64,
+    blobs: blobs::StagedBlobs,
 }
 
 struct PendingWrite {
@@ -154,10 +154,11 @@ pub struct Database {
     identity: Arc<DatabaseIdentity>,
     committed: Arc<DatabaseMetadata>,
     committed_bytes: u64,
+    charge: Option<service::Charge>,
     active: Option<ActiveTransaction>,
     readers: BTreeMap<TransactionHandle, ActiveTransaction>,
     next_request: u64,
-    blobs: Option<Arc<blobs::BlobSnapshots>>,
+    owner: std::sync::Weak<service::ConnectionOwner>,
 }
 
 impl Database {
@@ -186,6 +187,9 @@ impl Database {
                 "cannot create IndexedDB over an existing schema",
             ));
         }
+        // WAL setup already allocated the header. Install the pointer map
+        // while the database is empty, never rebuild an existing database.
+        connection.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM")?;
         {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("schema.sql"))?;
@@ -247,6 +251,7 @@ impl Database {
         identity: Arc<DatabaseIdentity>,
         schema_ids: Arc<SchemaIds>,
     ) -> Result<Self, IndexedDbError> {
+        connection.execute_batch(include_str!("blob_refs.sql"))?;
         let committed = schema::read_metadata(&connection)?;
         schema_ids.observe(&connection)?;
         let committed_bytes = if committed.version == 0 {
@@ -260,10 +265,11 @@ impl Database {
             identity,
             committed,
             committed_bytes,
+            charge: None,
             active: None,
             readers: BTreeMap::new(),
             next_request: 1,
-            blobs: None,
+            owner: Default::default(),
         })
     }
 
@@ -357,16 +363,11 @@ impl Database {
                     mode,
                     stores,
                     pending: None,
-                    first_object_id: i64::MAX,
+                    blobs: Default::default(),
                 },
             );
             return Ok(());
         }
-        let first_object_id = self.connection.query_row(
-            "SELECT next_object_id FROM database_metadata WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )?;
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
         if let Some(version) = version
             && let Err(error) = self.connection.execute(
@@ -382,7 +383,7 @@ impl Database {
             mode,
             stores,
             pending: None,
-            first_object_id,
+            blobs: Default::default(),
         });
         Ok(())
     }
@@ -417,6 +418,7 @@ impl Database {
         // Everything needed for publication is prepared before irreversible COMMIT.
         let candidate: Result<_, IndexedDbError> = (|| {
             let metadata = self.candidate_metadata(transaction)?;
+            self.flush_blobs()?;
             // SQLite sees this transaction's pages, including indexes, Blob
             // chunks and page reuse. No size is published before COMMIT.
             let bytes = used_page_bytes(&self.connection)?;
@@ -461,11 +463,17 @@ impl Database {
 
     /// Shutdown runs on the database worker, before the profile lock is released.
     pub fn close(mut self) -> Result<(), IndexedDbError> {
+        self.rollback_for_close()?;
+        self.connection.close().map_err(|(_, error)| error.into())
+    }
+
+    fn rollback_for_close(&mut self) -> Result<(), IndexedDbError> {
         if !self.connection.is_autocommit() {
             self.connection.execute_batch("ROLLBACK")?;
         }
         self.active = None;
-        self.connection.close().map_err(|(_, error)| error.into())
+        self.readers.clear();
+        self.sync_blob_refs()
     }
 
     fn transaction(&self, handle: TransactionHandle) -> Result<&ActiveTransaction, IndexedDbError> {
@@ -529,7 +537,10 @@ impl Database {
     ) -> Result<T, IndexedDbError> {
         match outcome {
             Ok(value) => match self.connection.execute_batch("RELEASE idb_request") {
-                Ok(()) => Ok(value),
+                Ok(()) => {
+                    self.active.as_mut().expect("writer").blobs.accept_request();
+                    Ok(value)
+                }
                 Err(error) => {
                     self.rollback_after_failure();
                     Err(IndexedDbError::TransactionInactive(format!(
@@ -545,6 +556,11 @@ impl Database {
     }
 
     fn rollback_request(&mut self) -> Result<(), IndexedDbError> {
+        self.active
+            .as_mut()
+            .expect("writer")
+            .blobs
+            .discard_request();
         if self.connection.is_autocommit() {
             self.active = None;
             return Err(IndexedDbError::TransactionInactive(
@@ -559,6 +575,9 @@ impl Database {
             return Err(IndexedDbError::TransactionInactive(format!(
                 "request rollback failed: {error}"
             )));
+        }
+        if let Some(owner) = self.owner.upgrade() {
+            owner.replay_refs();
         }
         Ok(())
     }

@@ -30,7 +30,7 @@ impl OwnerUsage {
 }
 
 #[derive(Clone)]
-pub(super) struct Charge {
+pub(in crate::sqlite) struct Charge {
     owner: Arc<Mutex<OwnerUsage>>,
     name: String,
 }
@@ -56,7 +56,7 @@ impl Charge {
         }
     }
 
-    pub(super) fn set(&self, bytes: u64) {
+    pub(in crate::sqlite) fn set(&self, bytes: u64) {
         self.owner.lock().set(&self.name, bytes);
     }
 }
@@ -146,8 +146,11 @@ impl ServiceClient {
                 for dir in catalog.owners(Some(&owner))? {
                     for path in catalog::DiskCatalog::names(&dir, None)? {
                         let name = path.file_stem().unwrap().to_str().unwrap();
-                        let bytes = file_bytes(&path)?
-                            .saturating_add(file_bytes(&path.with_extension("sqlite-wal"))?);
+                        let bytes = match ConnectionOwner::inspect(&path, |db| db.committed_bytes) {
+                            Some(bytes) => bytes,
+                            None => file_bytes(&path)?
+                                .saturating_add(file_bytes(&path.with_extension("sqlite-wal"))?),
+                        };
                         files.push((name.to_owned(), bytes));
                     }
                 }

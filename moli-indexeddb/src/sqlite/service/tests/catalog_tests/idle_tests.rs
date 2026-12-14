@@ -519,7 +519,9 @@ fn temporary_generation_reopens_with_its_memory_journal_after_idle() {
             .submit(
                 |owner| {
                     let db = owner.entry.as_ref().unwrap().database.as_ref().unwrap();
-                    Ok(moli_sqlite::journal_settings_for_test(&db.connection)?)
+                    Ok(moli_sqlite::journal_settings_for_test(
+                        &db.lock().connection,
+                    )?)
                 },
                 move |result| send.send(result).unwrap(),
             )

@@ -66,8 +66,8 @@ struct XmlHttpRequestStateDeclaration {
     async_request: (),
     #[webapi(slot = XHR_SEND_FLAG_SLOT, init = false)]
     send_flag: (),
-    #[webapi(slot = XHR_UPLOAD_IN_PROGRESS_SLOT, init = false)]
-    upload_in_progress: (),
+    #[webapi(slot = XHR_PENDING_UPLOAD_LENGTH_SLOT, init = "null")]
+    pending_upload_length: (),
     #[webapi(slot = XHR_UPLOAD_LISTENER_SLOT, init = false)]
     upload_listener: (),
     #[webapi(slot = XHR_ACTIVE_INTERNAL_ID_SLOT, init = 0)]

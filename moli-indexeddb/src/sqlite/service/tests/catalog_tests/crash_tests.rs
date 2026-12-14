@@ -52,11 +52,18 @@ fn crash_child(root: PathBuf, case: &str) {
         .then(|| client.open_connection_for_test(Arc::new(|| {})).unwrap());
     report_progress("connection opened");
     let mut active = None;
+    let mut held_blob = None;
     if preparation_boundary(case).is_none() && case != "unpublished" {
         seed(&client);
         report_progress("seed committed");
         match case {
             "committed" => {}
+            "orphan" | "leased-reset" => {
+                held_blob = Some(lazy_blob_tests::orphan_for_crash(&client));
+                if case == "leased-reset" {
+                    execute(&client, Command::DeleteDatabase).unwrap();
+                }
+            }
             "write" | "prepared-write" => {
                 active = Some(queue(&client, "a", TransactionMode::ReadWrite));
                 start(
@@ -121,7 +128,10 @@ fn crash_child(root: PathBuf, case: &str) {
             }
             _ => panic!("unknown crash case: {case}"),
         }
-        if matches!(case, "committed" | "write" | "prepared-write" | "upgrade") {
+        if matches!(
+            case,
+            "committed" | "write" | "prepared-write" | "upgrade" | "orphan"
+        ) {
             assert!(
                 fs::metadata(path(&client).with_extension("sqlite-wal"))
                     .unwrap()
@@ -138,6 +148,7 @@ fn crash_child(root: PathBuf, case: &str) {
     // The parent kills us only after the exact SQL/catalog boundary above.
     // Keep every owner, active lease and connection alive while waiting.
     std::io::stdin().read_exact(&mut [0]).unwrap();
+    drop(held_blob);
     drop(active);
     drop(client);
     drop(service);
@@ -202,6 +213,8 @@ fn catalog_recovers_after_forced_process_exit() {
     }
     for case in [
         "committed",
+        "orphan",
+        "leased-reset",
         "write",
         "prepared-write",
         "upgrade",
@@ -214,7 +227,10 @@ fn catalog_recovers_after_forced_process_exit() {
         let root = directory.0.join("idb-lite");
         let (generation, usage) = kill_at_boundary(&root, case);
         let service = Service::on_disk(root.clone(), config()).unwrap();
-        if matches!(case, "committed" | "write" | "prepared-write" | "upgrade") {
+        if matches!(
+            case,
+            "committed" | "write" | "prepared-write" | "upgrade" | "orphan"
+        ) {
             assert_eq!(service.database_version(OWNER, NAME).unwrap(), Some(1));
             assert_eq!(service.owner_usage_bytes(OWNER).unwrap(), usage);
             let client = resolve(&service, OWNER, NAME);
@@ -233,6 +249,9 @@ fn catalog_recovers_after_forced_process_exit() {
                 ["a", "b"]
             );
             verify_record(&client);
+            if case == "orphan" {
+                lazy_blob_tests::assert_counts(&client, 0, 0, 0);
+            }
             let lease = queue(&client, "a", TransactionMode::ReadWrite);
             start(&client, "a", TransactionMode::ReadWrite, &lease);
             let key = execute(
@@ -256,6 +275,9 @@ fn catalog_recovers_after_forced_process_exit() {
             assert_eq!(client.committed().unwrap().version, 0);
             let recovered = moli_crypto::sha256_hex(client.identity().generation);
             assert_ne!(recovered, generation);
+            if case == "leased-reset" {
+                lazy_blob_tests::assert_counts(&client, 0, 0, 0);
+            }
             seed(&client);
             verify_record(&client);
         }

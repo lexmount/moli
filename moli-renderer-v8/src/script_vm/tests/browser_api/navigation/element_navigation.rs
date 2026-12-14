@@ -523,7 +523,11 @@ fn form_top_navigation_checks_active_source_document_sandbox_across_realms() {
                                     "{description}"
                                 );
                                 assert_eq!(
-                                    pending.request_body.as_deref(),
+                                    pending
+                                        .request_body
+                                        .as_ref()
+                                        .and_then(moli_fetch::UploadBody::buffered)
+                                        .map(AsRef::as_ref),
                                     (method == "post").then_some(b"value=b".as_slice()),
                                     "{description}"
                                 );
@@ -772,7 +776,11 @@ fn form_navigation_events_use_resolved_top_window_across_realms() {
                                 "{description}"
                             );
                             assert_eq!(
-                                pending.request_body.as_deref(),
+                                pending
+                                    .request_body
+                                    .as_ref()
+                                    .and_then(moli_fetch::UploadBody::buffered)
+                                    .map(AsRef::as_ref),
                                 (method == "post").then_some(b"value=b".as_slice()),
                                 "{description}"
                             );
@@ -862,7 +870,11 @@ fn post_form_navigation_uses_target_intrinsic_form_data_constructor() {
                     let pending = pending.expect(&description);
                     assert_eq!(pending.request_method, "POST", "{description}");
                     assert_eq!(
-                        pending.request_body.as_deref(),
+                        pending
+                            .request_body
+                            .as_ref()
+                            .and_then(moli_fetch::UploadBody::buffered)
+                            .map(AsRef::as_ref),
                         Some(b"value=b&added=from-event".as_slice()),
                         "{description}"
                     );
@@ -1048,7 +1060,11 @@ fn form_action_scheme_selects_query_mutation_or_post_resource() {
                     if posts_body { "POST" } else { "GET" }
                 );
                 assert_eq!(
-                    request.request_body.as_deref(),
+                    request
+                        .request_body
+                        .as_ref()
+                        .and_then(moli_fetch::UploadBody::buffered)
+                        .map(AsRef::as_ref),
                     posts_body.then_some(b"value=a+b&from=event".as_slice())
                 );
                 assert_eq!(

@@ -37,18 +37,25 @@ impl Entry {
     pub(super) fn connect(&mut self, config: ServiceConfig) -> Result<(), IndexedDbError> {
         self.check_live()?;
         self.idle_since = None;
-        let entry = &*self;
-        if entry.database.is_some() {
+        if self.database.is_some() {
             return Ok(());
         }
         let entry = self;
         let result = (|| {
-            if let Some(connection) = entry.probed.take() {
-                return Database::from_verified_connection(
-                    connection,
+            if let Some(probe) = entry.probed.take() {
+                let mut db = Database::from_verified_connection(
+                    probe,
                     entry.identity.clone(),
                     entry.state.schema_ids.clone(),
-                );
+                )?;
+                db.sweep_objects()?;
+                return Ok(ConnectionOwner::new(db, &entry.location));
+            }
+            if let Some(path) = entry.location.disk_path()
+                && let Some(connection) =
+                    ConnectionOwner::resume(path, &entry.identity, entry.state.schema_ids.clone())?
+            {
+                return Ok(connection);
             }
             let (connection, create) = match &entry.location {
                 #[cfg(any(test, feature = "test-support"))]
@@ -105,27 +112,35 @@ impl Entry {
                     entry.initialized = true;
                 }
             }
-            Database::open_shared(
+            let mut db = Database::open_shared(
                 connection,
                 entry.identity.clone(),
                 entry.state.schema_ids.clone(),
-            )
+            )?;
+            if entry.is_cold_generation() {
+                db.sweep_objects()?;
+            }
+            Ok(ConnectionOwner::new(db, &entry.location))
         })();
         match result {
-            Ok(mut database) => {
+            Ok(owner) => {
+                let mut database = owner.lock();
                 if let Some(previous) = entry.state.metadata.read().as_ref() {
                     if previous.as_ref() != database.committed().as_ref() {
                         let error = corruption("IndexedDB changed outside its database owner");
                         entry.failure = Some(error.clone());
                         *entry.state.failure.lock() = Some(error.clone());
+                        drop(database);
+                        owner.close()?;
                         return Err(error);
                     }
                     // Reopening a file does not change its published schema.
                     database.committed = previous.clone();
                 }
                 entry.charge.set(database.committed_bytes);
-                database.blobs = Some(entry.blobs.clone());
-                entry.database = Some(database);
+                database.charge = Some(entry.charge.clone());
+                drop(database);
+                entry.database = Some(owner);
                 if entry.location.disk_path().is_some() {
                     entry.candidate.insert();
                 }
@@ -171,7 +186,7 @@ impl Entry {
     ) -> Result<CommandResult, IndexedDbError> {
         self.connect(config)?;
         let entry = self;
-        let database = entry.database.as_mut().expect("connected owner");
+        let mut database = entry.database.as_ref().expect("connected owner").lock();
         if let Err(error) = preflight {
             match command {
                 Command::Write { transaction, .. } => {

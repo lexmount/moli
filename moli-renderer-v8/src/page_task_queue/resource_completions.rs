@@ -423,11 +423,39 @@ impl RendererResourceCompletionSender {
         self
     }
 
+    pub(crate) fn observe_xhr_upload(
+        &self,
+        request: moli_fetch::Request,
+        internal_id: u64,
+    ) -> moli_fetch::Request {
+        if request.upload_len().is_none() {
+            return request;
+        }
+        let sender = self.clone();
+        request.with_upload_observer(move |loaded, total| {
+            let _ = sender.send_async_subresource_event(
+                crate::types::AsyncSubresourceFetchEvent::XhrUploadProgress {
+                    internal_id,
+                    loaded,
+                    total,
+                },
+            );
+        })
+    }
+
     pub(crate) fn observe_subresource_request(
         &self,
         request: moli_fetch::Request,
         internal_id: u64,
     ) -> moli_fetch::Request {
+        let request = if matches!(
+            request.browser_request_metadata(),
+            Some(moli_fetch::BrowserRequestMetadata::Xhr)
+        ) {
+            self.observe_xhr_upload(request, internal_id)
+        } else {
+            request
+        };
         if !self.observes_request_headers {
             return request;
         }

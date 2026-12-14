@@ -48,8 +48,15 @@ pub(super) fn record_intercepted_fetch(
             websocket_socket_id: None,
             method: prepared.method,
             request_headers: prepared.request_headers,
-            request_body: request_body_text(&prepared.body),
-            request_body_bytes: prepared.body.clone(),
+            request_body: prepared
+                .body
+                .as_ref()
+                .and_then(moli_fetch::UploadBody::text),
+            request_body_bytes: prepared
+                .body
+                .as_ref()
+                .and_then(moli_fetch::UploadBody::buffered)
+                .cloned(),
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report,
         },
@@ -67,7 +74,10 @@ pub(super) fn reject_offline_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.body),
+        prepared
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::text),
         SubresourceResourceType::Fetch,
         message.clone(),
     ));
@@ -85,7 +95,10 @@ pub(super) fn reject_blocked_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.body),
+        prepared
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::text),
         SubresourceResourceType::Fetch,
         message.clone(),
     ));
@@ -103,7 +116,10 @@ pub(super) fn reject_policy_blocked_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.body),
+        prepared
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::text),
         SubresourceResourceType::Fetch,
         message.clone(),
     ));
@@ -128,7 +144,10 @@ pub(super) fn reject_bad_port_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.body),
+        prepared
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::text),
         SubresourceResourceType::Fetch,
         message.clone(),
     ));
@@ -156,7 +175,10 @@ pub(super) fn resolve_local_fetch(
             prepared.resolved_url.clone(),
             prepared.method.clone(),
             prepared.request_headers.clone(),
-            request_body_text(&prepared.body),
+            prepared
+                .body
+                .as_ref()
+                .and_then(moli_fetch::UploadBody::text),
             SubresourceResourceType::Fetch,
             local_fetch_error_text(error),
         ));
@@ -168,7 +190,10 @@ pub(super) fn resolve_local_fetch(
             prepared.resolved_url.clone(),
             prepared.method.clone(),
             prepared.request_headers.clone(),
-            request_body_text(&prepared.body),
+            prepared
+                .body
+                .as_ref()
+                .and_then(moli_fetch::UploadBody::text),
             SubresourceResourceType::Fetch,
             response.request_cookie_report.clone(),
             response.redirect_chain.clone(),
@@ -235,8 +260,15 @@ pub(super) fn spawn_network_fetch(
             websocket_socket_id: None,
             method: prepared.method.clone(),
             request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text(&prepared.body),
-            request_body_bytes: prepared.body.clone(),
+            request_body: prepared
+                .body
+                .as_ref()
+                .and_then(moli_fetch::UploadBody::text),
+            request_body_bytes: prepared
+                .body
+                .as_ref()
+                .and_then(moli_fetch::UploadBody::buffered)
+                .cloned(),
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report,
         },
@@ -254,7 +286,10 @@ pub(super) fn spawn_network_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.body),
+        prepared
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::text),
     );
     Ok(internal_id)
 }
@@ -265,10 +300,11 @@ pub(super) fn native_window_fetch_request(
     let mut request = Request::new_browser(
         &prepared.method,
         prepared.resolved_url.clone(),
-        prepared.body.clone(),
+        None,
         prepared.request_headers.clone(),
         prepared.request_origin.clone(),
     )
+    .with_upload_body(prepared.body.clone())
     .with_initiator_url(&prepared.document_url)
     .with_request_mode(prepared.request_mode)
     .with_credentials_mode(prepared.credentials_mode)
@@ -305,9 +341,4 @@ fn window_fetch_script_metadata(
         integrity,
         ..ScriptFetchRequestMetadata::default()
     })
-}
-
-fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
 }

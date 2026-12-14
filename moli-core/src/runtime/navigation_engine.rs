@@ -1295,7 +1295,7 @@ impl NavigationEngine {
         local_file_access: moli_fetch::LocalFileNavigationAccess,
         method: &str,
         raw_url: &str,
-        body: Option<bytes::Bytes>,
+        body: Option<moli_fetch::UploadBody>,
         body_text: Option<std::sync::Arc<str>>,
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,
@@ -1304,7 +1304,7 @@ impl NavigationEngine {
         let mut request = Request::new_browser_bytes(
             method,
             raw_url,
-            body,
+            None,
             request_headers,
             request_origin.unwrap_or_else(|| {
                 initiator_url.map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url)
@@ -1312,6 +1312,7 @@ impl NavigationEngine {
         )
         .map(|request| {
             let request = request
+                .with_upload_body(body)
                 .with_body_text(body_text)
                 .with_request_mode(moli_fetch::RequestMode::Navigate)
                 .with_top_level_navigation_cookie_context();
@@ -1374,7 +1375,7 @@ impl NavigationEngine {
             moli_fetch::LocalFileNavigationAccess::Denied,
             method,
             raw_url,
-            body.map(bytes::Bytes::from),
+            body.map(|text| moli_fetch::UploadBody::Bytes(text.into())),
             None,
             request_headers,
             auth,
@@ -1395,7 +1396,7 @@ impl NavigationEngine {
         local_file_access: moli_fetch::LocalFileNavigationAccess,
         method: &str,
         raw_url: &str,
-        body: Option<bytes::Bytes>,
+        body: Option<moli_fetch::UploadBody>,
         body_text: Option<std::sync::Arc<str>>,
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,

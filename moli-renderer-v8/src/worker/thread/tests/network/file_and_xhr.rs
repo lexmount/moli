@@ -1027,6 +1027,48 @@ async fn worker_xmlhttprequest_arraybuffer_preserves_response_bytes() {
 }
 
 #[tokio::test]
+async fn worker_xhr_upload_finishes_while_server_is_waiting_to_respond() {
+    use tokio::io::AsyncReadExt;
+    ensure_v8();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut handle = spawn_worker_with_request_client(
+        r#"
+            const xhr = new XMLHttpRequest();
+            const events = [];
+            xhr.open("POST", "/upload");
+            xhr.upload.onload = e => events.push([e.type, e.loaded, e.total, xhr.readyState]);
+            xhr.upload.onloadend = () => {
+                events.push("upload-end");
+                xhr.timeout = 1;
+            };
+            xhr.upload.ontimeout = () => events.push("upload-timeout");
+            xhr.ontimeout = () => events.push("timeout");
+            xhr.onloadend = () => { postMessage(events); close(); };
+            xhr.send("payload");
+            events.push("send-returned");
+        "#
+        .into(),
+        format!("http://{}/worker.js", listener.local_addr().unwrap()),
+        worker_test_request_client(),
+    );
+    let (mut socket, _) = timeout(TIMEOUT, listener.accept()).await.unwrap().unwrap();
+    timeout(TIMEOUT, async {
+        let mut data = Vec::new();
+        while !data.ends_with(b"\r\n\r\npayload") {
+            data.push(socket.read_u8().await.unwrap());
+            assert!(data.len() < 8192);
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        recv_post_json(&mut handle).await,
+        r#"["send-returned",["load",7,7,1],"upload-end","timeout"]"#,
+    );
+    drop(socket);
+}
+
+#[tokio::test]
 async fn worker_xmlhttprequest_upload_dispatches_completion_events() {
     ensure_v8();
     let (base_url, server) = spawn_path_response_http_server(vec![(

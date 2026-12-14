@@ -627,7 +627,7 @@ pub(crate) fn configure_easy<H: Handler>(
         // directly from the shared request snapshot and can rewind it on retry.
         easy.post(true)
             .context("failed to configure request upload")?;
-        easy.post_field_size(request.body.as_ref().map_or(0, |body| body.len() as u64))
+        easy.post_field_size(request.upload_len().unwrap_or(0) as u64)
             .context("failed to set request body length")?;
     }
 
@@ -751,7 +751,7 @@ pub(crate) fn request_sends_body(request: &Request) -> bool {
         "GET" | "HEAD" => false,
         // Fetch sends Content-Length: 0 for a bodyless POST or PUT.
         "POST" | "PUT" => true,
-        _ => request.body.is_some(),
+        _ => request.upload_len().is_some(),
     }
 }
 

@@ -1117,15 +1117,7 @@ impl ChildDocumentFetch {
         snapshot: &PendingSubresourceFetchInfo,
     ) {
         if let Some(interception) = self.request.as_mut() {
-            let redirect_headers = request.redirect_headers().cloned();
-            interception.apply_request_override(
-                request.url,
-                request.method,
-                request.request_headers,
-                request.body,
-                snapshot.request_body.as_deref().map(std::sync::Arc::from),
-                redirect_headers,
-            );
+            interception.apply_request_override(request);
             if let Some(info) = self.network_info.as_mut() {
                 info.clone_from(snapshot);
             }
@@ -1715,14 +1707,14 @@ fn child_document_load_request(
         ChildBrowsingContextBootstrap::Request(request) => moli_fetch::Request::new_bytes(
             &request.method,
             request.url.as_str(),
-            request.body,
+            None,
             request.request_headers,
         )
         .ok()
         .map(|native_request| {
             request
                 .initiator
-                .authorize_file_navigation(native_request)
+                .authorize_file_navigation(native_request.with_upload_body(request.body))
                 .with_request_origin(request.initiator.origin())
                 .with_initiator_url(request.initiator.url())
                 .with_subresource_request_metadata(request.initiator.request_metadata())

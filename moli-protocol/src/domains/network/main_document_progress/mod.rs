@@ -2232,7 +2232,10 @@ pub(crate) fn record_main_document_request_body(
     let Some(request_id) = state.request_id.clone() else {
         return;
     };
-    let Some(transport_bytes) = state.clone_request_body_bytes() else {
+    let Some(transport_bytes) = state
+        .clone_upload_body()
+        .and_then(|body| body.buffered().cloned())
+    else {
         return;
     };
     let session_ids = conn.network_event_session_ids_for_owner(&state.protocol_scope());

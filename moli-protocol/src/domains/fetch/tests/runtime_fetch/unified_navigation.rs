@@ -1087,17 +1087,26 @@ async fn popup_navigation_uses_shared_redirect_interception() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unmatched_navigation_redirects_publish_each_request_before_its_response() {
     tokio::task::LocalSet::new()
-        .run_until(unmatched_navigation_redirect_contract())
+        .run_until(unmatched_navigation_redirect_contract(false))
         .await;
 }
 
-async fn unmatched_navigation_redirect_contract() {
+#[tokio::test(flavor = "multi_thread")]
+async fn multipart_navigation_replays_file_ranges_on_307_and_drops_them_on_get() {
+    tokio::task::LocalSet::new()
+        .run_until(unmatched_navigation_redirect_contract(true))
+        .await;
+}
+
+async fn unmatched_navigation_redirect_contract(with_file: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let middle_response = Arc::new(tokio::sync::Notify::new());
     let gate = middle_response.clone();
     let hits = Arc::new(AtomicUsize::new(0));
     let destination_hits = hits.clone();
+    let (bodies, mut uploads) = tokio::sync::mpsc::unbounded_channel();
+    let original = bodies.clone();
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -1106,16 +1115,20 @@ async fn unmatched_navigation_redirect_contract() {
                     ([(CONTENT_TYPE.as_str(), "text/html")],
                      "<!doctype html><form method=post action=/start><input name=payload value=original></form>")
                 }))
-                .route("/start", any(|method: Method, body: bytes::Bytes| async move {
-                    assert_eq!(method, Method::POST);
-                    assert_eq!(body.as_ref(), b"payload=original");
-                    (StatusCode::TEMPORARY_REDIRECT, [("location", "/middle")])
+                .route("/start", any(move |method: Method, body: bytes::Bytes| {
+                    let original = original.clone();
+                    async move {
+                        assert_eq!(method, Method::POST);
+                        original.send(body).unwrap();
+                        (StatusCode::TEMPORARY_REDIRECT, [("location", "/middle")])
+                    }
                 }))
                 .route("/middle", any(move |method: Method, body: bytes::Bytes| {
                     let gate = gate.clone();
+                    let bodies = bodies.clone();
                     async move {
                         assert_eq!(method, Method::POST);
-                        assert_eq!(body.as_ref(), b"payload=original");
+                        bodies.send(body).unwrap();
                         gate.notified().await;
                         (StatusCode::FOUND, [("location", "/blocked")])
                     }
@@ -1140,9 +1153,19 @@ async fn unmatched_navigation_redirect_contract() {
     .await;
     ctx.expect_result(43_001, json!({}), Some("SID-1"));
     ctx.sent.clear();
+    let submit = if with_file {
+        r#"
+          const f = document.querySelector('form');
+          f.enctype = 'multipart/form-data';
+          f.addEventListener('formdata', e => e.formData.append('file', new File([new Uint8Array(100000)], 'file.bin')));
+          f.requestSubmit();
+        "#
+    } else {
+        "document.querySelector('form').submit()"
+    };
     ctx.process_async(
         json!({"id":43_002,"method":"Runtime.evaluate","sessionId":"SID-1",
-        "params":{"expression":"document.querySelector('form').submit()"}}),
+        "params":{"expression":submit}}),
     )
     .await;
     let middle_url = format!("http://{addr}/middle");
@@ -1165,11 +1188,18 @@ async fn unmatched_navigation_redirect_contract() {
         .unwrap();
     let network_id = middle["params"]["requestId"].clone();
     assert_eq!(middle["params"]["request"]["method"], "POST");
-    assert_eq!(middle["params"]["request"]["postData"], "payload=original");
-    assert_eq!(
-        middle["params"]["request"]["headers"]["Content-Type"],
-        "application/x-www-form-urlencoded"
-    );
+    let content_type = &middle["params"]["request"]["headers"]["Content-Type"];
+    if with_file {
+        assert!(
+            content_type
+                .as_str()
+                .unwrap()
+                .starts_with("multipart/form-data; boundary=")
+        );
+    } else {
+        assert_eq!(middle["params"]["request"]["postData"], "payload=original");
+        assert_eq!(content_type, "application/x-www-form-urlencoded");
+    }
     assert_eq!(middle["params"]["redirectResponse"]["status"], 307);
     middle_response.notify_one();
     let blocked_url = format!("http://{addr}/blocked");
@@ -1179,6 +1209,16 @@ async fn unmatched_navigation_redirect_contract() {
         "matched redirect after method rewrite",
     )
     .await;
+    let first = uploads.try_recv().expect("first POST body");
+    let replay = uploads.try_recv().expect("307 POST body");
+    assert_eq!(first, replay);
+    if with_file {
+        assert_eq!(first.iter().filter(|&&b| b == 0).count(), 100_000);
+        assert!(first.windows(8).any(|s| s == b"file.bin"));
+        assert!(first.windows(8).any(|s| s == b"original"));
+    } else {
+        assert_eq!(first.as_ref(), b"payload=original");
+    }
     assert_eq!(paused["params"]["networkId"], network_id);
     assert_eq!(paused["params"]["request"]["method"], "GET");
     assert!(paused["params"]["request"].get("postData").is_none());

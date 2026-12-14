@@ -481,7 +481,8 @@ impl DatabaseOwner {
             .collect();
         if forced && let Some(database) = entry.database.as_mut() {
             for transaction in &owned_transactions {
-                if let Err(error) = database.abort(*transaction) {
+                let result = database.lock().abort(*transaction);
+                if let Err(error) = result {
                     *entry.state.failure.lock() = Some(error.clone());
                     let _ = self.close();
                     return Err(error);

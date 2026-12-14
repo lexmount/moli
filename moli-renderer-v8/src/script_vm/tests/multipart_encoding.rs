@@ -120,7 +120,11 @@ async fn multipart_form_submission_uses_accept_charset_on_the_native_navigation_
         else {
             panic!("multipart submission must queue a request navigation");
         };
-        let body = request.body.as_deref().expect("multipart request body");
+        let body = request
+            .body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::buffered)
+            .expect("multipart request body");
         let expected_value = [b"name=\"field\"\r\n\r\n".as_slice(), expected, b"\r\n"].concat();
         assert!(
             body.windows(expected_value.len())

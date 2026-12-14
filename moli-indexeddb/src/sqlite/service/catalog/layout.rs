@@ -46,10 +46,8 @@ impl DiskCatalog {
         // quota sampling, trash cleanup and all owner clears.
         let root = root.join("flat");
         ensure_directory(&root)?;
-        // Rust's filesystem APIs support long Windows paths implicitly, but
-        // SQLite's Win32 VFS needs the verbatim prefix. Resolve the existing
-        // root once so database paths and recovery use the same identity.
-        #[cfg(windows)]
+        // The same file must identify the same pinned SQLite connection even
+        // when a profile is reopened through a different spelling of its path.
         let root =
             fs::canonicalize(&root).map_err(|error| io_error("canonicalize root", &root, error))?;
         let catalog = Self {
@@ -182,18 +180,34 @@ impl DiskCatalog {
         self.boundary(Boundary::Allocated)
     }
 
-    pub(in crate::sqlite::service) fn retire(&self, path: &Path) -> Result<(), IndexedDbError> {
-        // The owner has closed SQLite and holds the name until this returns.
-        // Only the uniquely named trash payload can outlive that fence.
-        self.move_to_trash(path)?;
-        remove_sidecars(path)
-    }
-
-    pub(in crate::sqlite::service) fn move_to_trash(
+    pub(in crate::sqlite::service) fn retire(
         &self,
         path: &Path,
-    ) -> Result<(), IndexedDbError> {
+    ) -> Result<Option<[u8; 16]>, IndexedDbError> {
         self.boundary(Boundary::Retiring)?;
+        if let Some(generation) = ConnectionOwner::reset_if_pinned(path)? {
+            return Ok(Some(generation));
+        }
+        self.move_to_trash(path)?;
+        remove_sidecars(path)?;
+        Ok(None)
+    }
+
+    pub(in crate::sqlite::service) fn retire_owner(
+        &self,
+        owner: &Path,
+    ) -> Result<(), IndexedDbError> {
+        if !ConnectionOwner::has_pinned_files(owner) {
+            self.boundary(Boundary::Retiring)?;
+            return self.move_to_trash(owner);
+        }
+        for path in Self::names(owner, None)? {
+            self.retire(&path)?;
+        }
+        Ok(())
+    }
+
+    fn move_to_trash(&self, path: &Path) -> Result<(), IndexedDbError> {
         let trash = self.root.join("trash");
         let slot = trash.join(token()?);
         fs::create_dir(&slot).map_err(|error| io_error("allocate trash slot", &slot, error))?;
@@ -203,6 +217,25 @@ impl DiskCatalog {
             .map_err(|error| io_error("retire database or owner", path, error))?;
         self.boundary(Boundary::Renamed)?;
         let _ = fs::remove_dir_all(&slot);
+        Ok(())
+    }
+
+    pub(in crate::sqlite::service) fn finish_temporary(
+        &self,
+        directory: Arc<tempfile::TempDir>,
+    ) -> Result<(), IndexedDbError> {
+        if !ConnectionOwner::has_pinned_files(&self.root) {
+            return Ok(());
+        }
+        for owner in self.owners(None)? {
+            for path in Self::names(&owner, None)? {
+                if !ConnectionOwner::retain_temporary(&path, &directory)? {
+                    fs::remove_file(&path)
+                        .map_err(|error| io_error("discard temporary database", &path, error))?;
+                    remove_sidecars(&path)?;
+                }
+            }
+        }
         Ok(())
     }
 

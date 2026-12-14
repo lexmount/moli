@@ -28,6 +28,7 @@ enum BodyStorage {
     Memory {
         bytes: Bytes,
         retained: usize,
+        blob: OnceLock<BlobData>,
     },
     File {
         file: parking_lot::Mutex<File>,
@@ -46,6 +47,7 @@ impl From<Vec<u8>> for BodyData {
         Self(Arc::new(BodyStorage::Memory {
             bytes: bytes.into(),
             retained,
+            blob: OnceLock::new(),
         }))
     }
 }
@@ -53,11 +55,31 @@ impl From<Vec<u8>> for BodyData {
 impl From<Bytes> for BodyData {
     fn from(bytes: Bytes) -> Self {
         let retained = bytes.len();
-        Self(Arc::new(BodyStorage::Memory { bytes, retained }))
+        Self(Arc::new(BodyStorage::Memory {
+            bytes,
+            retained,
+            blob: OnceLock::new(),
+        }))
     }
 }
 
 impl BodyData {
+    /// Store a resident range in one immutable extent without allocating a
+    /// second copy or leaving a small tail resident for each attachment.
+    pub(crate) fn offload(bytes: &[u8]) -> io::Result<Self> {
+        let pool = DiskPool::shared_temporary()?;
+        let extent = pool
+            .store(bytes)?
+            .ok_or_else(|| io::Error::other("Blob disk pool is full"))?;
+        #[cfg(feature = "test-support")]
+        OFFLOADED_BYTES.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+        Ok(Self(Arc::new(BodyStorage::Disk {
+            chunks: vec![extent],
+            tail: Box::default(),
+            len: bytes.len(),
+        })))
+    }
+
     /// Keep a read-only cache entry valid even after it has been evicted.
     pub fn from_file(file: File) -> io::Result<Self> {
         let len = file
@@ -161,11 +183,28 @@ impl BodyData {
     }
 
     pub fn blob(&self) -> BlobData {
-        match self.bytes() {
-            Some(bytes) => BlobData::from(bytes.clone()),
-            None => BlobData::from_source(Arc::new(self.clone()), self.len()),
+        match self.0.as_ref() {
+            // Store the view alongside the original allocation. A prefix,
+            // response clone or repeated conversion shares its reservation
+            // and any pending spill. Never cache a source pointing to self.
+            BodyStorage::Memory {
+                bytes,
+                retained,
+                blob,
+            } => blob
+                .get_or_init(|| BlobData::from_memory(bytes.clone(), *retained))
+                .clone(),
+            _ => BlobData::from_source(Arc::new(self.clone()), self.len()),
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+static OFFLOADED_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "test-support")]
+pub fn offloaded_bytes_for_test() -> usize {
+    OFFLOADED_BYTES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 impl BlobSource for BodyData {
@@ -187,19 +226,23 @@ pub fn spawn_body_read_task(work: impl Future<Output = ()> + Send + 'static) {
 }
 
 fn body_read_runtime() -> tokio::runtime::Handle {
+    tokio::runtime::Handle::try_current().unwrap_or_else(|_| shared_runtime().handle().clone())
+}
+
+/// A Blob can outlive the caller's runtime, including its shutdown tasks.
+pub fn run_on_shared_body_worker(work: impl FnOnce() + Send + 'static) {
+    drop(shared_runtime().spawn_blocking(work));
+}
+
+fn shared_runtime() -> &'static tokio::runtime::Runtime {
     static EXECUTOR: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
-        EXECUTOR
-            .get_or_init(|| {
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .max_blocking_threads(3)
-                    .thread_name("moli-body-read")
-                    .build()
-                    .expect("create shared body reader")
-            })
-            .handle()
-            .clone()
+    EXECUTOR.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(3)
+            .thread_name("moli-body-read")
+            .build()
+            .expect("create shared body reader")
     })
 }
 

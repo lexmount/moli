@@ -55,8 +55,6 @@ pub(in crate::network_host) use self::body::{
     readable_body_stream_unusable,
 };
 pub(crate) use self::body_source::consume_response_body_into_sink;
-#[cfg(test)]
-pub(crate) use self::body_source::pending_network_body_source_buffered_len_for_test;
 pub(crate) use self::body_source::{
     BodyChunkSink, PendingNetworkBodySourceState, ServiceWorkerNativeBody,
     announce_pending_network_body_bytes, bind_pending_network_body_capture,
@@ -74,7 +72,11 @@ pub(in crate::network_host) use self::body_source::{
     network_body_stream_from_response_body, set_filtered_response_internal_body_from_blob,
     set_filtered_response_internal_body_from_pending_stream,
     set_filtered_response_internal_body_from_response_body, set_network_body_owned_bytes,
-    take_network_body_bytes_from_object, try_network_body_bytes_from_object,
+    take_network_body_bytes_from_object,
+};
+#[cfg(test)]
+pub(crate) use self::body_source::{
+    pending_network_body_source_buffered_len_for_test, try_network_body_bytes_from_object,
 };
 pub(crate) use self::browser_response::{
     LocalUrlError, local_url_response, local_url_response_result,
@@ -201,7 +203,7 @@ pub(crate) use self::xhr::{
     apply_xhr_streaming_response_body_source, apply_xhr_streaming_response_chunk,
     apply_xhr_streaming_response_head, apply_xhr_timeout, begin_xhr_send,
     capture_xhr_upload_listener_flag, convert_xhr_send_body_from_args, dispatch_xhr_loadstart,
-    dispatch_xhr_upload_complete, finish_xhr_abort, install_progress_event_template_bindings,
+    dispatch_xhr_upload_progress, finish_xhr_abort, install_progress_event_template_bindings,
     install_window_xml_http_request_template_bindings, install_xml_http_request_bindings,
     install_xml_http_request_event_target_bindings, progress_event_constructor_callback,
     set_xhr_state_number, throw_synchronous_xhr_failure, xhr_author_request_headers,

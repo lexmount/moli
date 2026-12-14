@@ -64,7 +64,7 @@ impl ControlledResourceLoad {
                 url: self.request.url.clone(),
                 method: self.request.method.clone(),
                 headers: self.request.request_headers.to_byte_strings(),
-                body: self.request.body.clone(),
+                body: self.request.upload_body(),
                 destination: ServiceWorkerRequestDestination::for_subresource_resource_type(
                     self.info.resource_type,
                 )

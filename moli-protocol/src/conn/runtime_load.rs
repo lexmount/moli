@@ -996,7 +996,7 @@ pub(crate) struct BackgroundNavigationLoadJob {
     load_inputs: TargetNavigationLoadInputs,
     method: String,
     raw_url: String,
-    body: Option<bytes::Bytes>,
+    body: Option<moli_fetch::UploadBody>,
     body_text: Option<Arc<str>>,
     request_headers: moli_fetch::RequestHeaders,
     body_progress_source: MainDocumentBodyProgressSource,
@@ -2475,7 +2475,7 @@ impl CdpConnection {
             load_inputs,
             method,
             raw_url,
-            body.map(bytes::Bytes::from),
+            body.map(|text| moli_fetch::UploadBody::Bytes(text.into())),
             request_headers,
             body_progress_source,
         )
@@ -2489,7 +2489,7 @@ impl CdpConnection {
         load_inputs: TargetNavigationLoadInputs,
         method: &str,
         raw_url: &str,
-        body: Option<bytes::Bytes>,
+        body: Option<moli_fetch::UploadBody>,
         request_headers: moli_fetch::RequestHeaders,
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> Result<NavigationLoadOutcome> {
@@ -2630,7 +2630,7 @@ impl CdpConnection {
             load_inputs,
             method: navigation.request_method.clone(),
             raw_url: navigation.requested_url.as_str().to_owned(),
-            body: navigation.clone_request_body_bytes(),
+            body: navigation.clone_upload_body(),
             body_text: navigation.request_body.as_deref().map(Arc::from),
             request_headers: navigation.request_headers.clone(),
             body_progress_source,
@@ -3155,7 +3155,7 @@ impl CdpConnection {
             &load_inputs,
             method,
             raw_url,
-            body.map(bytes::Bytes::from),
+            body.map(|text| moli_fetch::UploadBody::Bytes(text.into())),
             request_headers,
             auth,
         )
@@ -3184,7 +3184,7 @@ impl CdpConnection {
             &load_inputs,
             &navigation.request_method,
             navigation.requested_url.clone(),
-            navigation.clone_request_body_bytes(),
+            navigation.clone_upload_body(),
             navigation.request_headers.clone(),
         )
         .with_body_text(navigation.request_body.as_deref().map(Arc::from));
@@ -3208,7 +3208,7 @@ impl CdpConnection {
         load_inputs: &TargetNavigationLoadInputs,
         method: &str,
         raw_url: &str,
-        body: Option<bytes::Bytes>,
+        body: Option<moli_fetch::UploadBody>,
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,
     ) -> Result<moli_core::network::NavigationMainResource> {
@@ -3649,7 +3649,7 @@ fn build_navigation_network_request(
     load_inputs: &TargetNavigationLoadInputs,
     method: &str,
     raw_url: &str,
-    body: Option<bytes::Bytes>,
+    body: Option<moli_fetch::UploadBody>,
     request_headers: moli_fetch::RequestHeaders,
     auth: Option<SubresourceAuthCredentials>,
 ) -> Result<Request> {
@@ -3665,13 +3665,13 @@ fn navigation_request(
     load_inputs: &TargetNavigationLoadInputs,
     method: &str,
     url: Url,
-    body: Option<bytes::Bytes>,
+    body: Option<moli_fetch::UploadBody>,
     request_headers: moli_fetch::RequestHeaders,
 ) -> Request {
     let mut request = Request::new_browser(
         method,
         url,
-        body,
+        None,
         request_headers,
         load_inputs
             .navigation_request_origin
@@ -3683,6 +3683,7 @@ fn navigation_request(
                     .map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url)
             }),
     )
+    .with_upload_body(body)
     .with_redirect_headers(load_inputs.redirect_headers.clone())
     .with_redirect_chain(load_inputs.redirect_chain.clone())
     .with_request_mode(moli_fetch::RequestMode::Navigate)

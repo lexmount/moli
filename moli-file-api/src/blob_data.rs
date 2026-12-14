@@ -7,6 +7,8 @@ use std::{
 use bytes::Bytes;
 use parking_lot::Mutex;
 
+mod backing;
+
 pub type BlobReadCompletion = Box<dyn FnOnce(io::Result<Vec<u8>>) + Send>;
 
 /// An immutable byte source. Implementations perform I/O on their owning
@@ -31,8 +33,8 @@ pub struct BlobData {
 }
 
 enum Backing {
-    Memory(Bytes),
-    Shared(Arc<[u8]>),
+    Memory(Bytes, backing::Reservation),
+    Shared(Arc<[u8]>, backing::Reservation),
     Source(Arc<dyn BlobSource>),
     Parts(Vec<BlobData>),
 }
@@ -65,29 +67,24 @@ impl Eq for BlobData {}
 
 impl From<Vec<u8>> for BlobData {
     fn from(bytes: Vec<u8>) -> Self {
-        Self::from(Bytes::from(bytes))
+        if bytes.is_empty() {
+            return Self::from_memory(Bytes::new(), 0);
+        }
+        let retained = bytes.capacity();
+        Self::from_memory(Bytes::from(bytes), retained)
     }
 }
 
 impl From<Arc<[u8]>> for BlobData {
     fn from(bytes: Arc<[u8]>) -> Self {
-        let length = bytes.len();
-        Self {
-            backing: Arc::new(Backing::Shared(bytes)),
-            offset: 0,
-            length,
-        }
+        Self::from_shared(bytes)
     }
 }
 
 impl From<Bytes> for BlobData {
     fn from(bytes: Bytes) -> Self {
         let length = bytes.len();
-        Self {
-            backing: Arc::new(Backing::Memory(bytes)),
-            offset: 0,
-            length,
-        }
+        Self::from_memory(bytes, length)
     }
 }
 
@@ -98,6 +95,19 @@ impl BlobData {
             offset: 0,
             length,
         }
+    }
+
+    /// Let a backend recognize its own immutable source without reading it.
+    /// The range is relative to that source, including any nested slices.
+    pub fn source_range<T: BlobSource>(&self) -> Option<(&T, Range<usize>)> {
+        let Backing::Source(source) = &*self.backing else {
+            return None;
+        };
+        let source: &dyn std::any::Any = source.as_ref();
+        Some((
+            source.downcast_ref()?,
+            self.offset..self.offset + self.length,
+        ))
     }
 
     pub fn concat(parts: Vec<Self>) -> io::Result<Self> {
@@ -153,8 +163,12 @@ impl BlobData {
 
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match &*self.backing {
-            Backing::Memory(bytes) => Some(&bytes[self.offset..self.offset + self.length]),
-            Backing::Shared(bytes) => Some(&bytes[self.offset..self.offset + self.length]),
+            Backing::Memory(bytes, _reservation) => {
+                Some(&bytes[self.offset..self.offset + self.length])
+            }
+            Backing::Shared(bytes, _reservation) => {
+                Some(&bytes[self.offset..self.offset + self.length])
+            }
             _ => None,
         }
     }
@@ -162,17 +176,22 @@ impl BlobData {
     /// Share a contiguous in-memory view without materializing a disk range
     /// or copying a slice into a new allocation.
     pub fn memory_bytes(&self) -> Option<Bytes> {
-        let bytes = match &*self.backing {
-            Backing::Memory(bytes) => bytes.clone(),
-            Backing::Shared(bytes) => Bytes::from_owner(bytes.clone()),
-            _ => return None,
-        };
-        Some(bytes.slice(self.offset..self.offset + self.length))
+        // A transport or inspector can outlive the JS Blob. Keep the
+        // reservation with its bytes, including for a tiny range of a large
+        // allocation. Dropping the last Bytes releases the backing.
+        struct Resident(BlobData);
+        impl AsRef<[u8]> for Resident {
+            fn as_ref(&self) -> &[u8] {
+                self.0.as_bytes().expect("resident Blob")
+            }
+        }
+        self.as_bytes()?;
+        Some(Bytes::from_owner(Resident(self.clone())))
     }
 
     pub fn shared_bytes(&self) -> Option<Arc<[u8]>> {
         match &*self.backing {
-            Backing::Shared(bytes) if self.offset == 0 && self.length == bytes.len() => {
+            Backing::Shared(bytes, _) if self.offset == 0 && self.length == bytes.len() => {
                 Some(bytes.clone())
             }
             _ => self.as_bytes().map(Arc::from),
@@ -272,10 +291,10 @@ impl BlobData {
 
     fn read_piece(self, complete: BlobReadCompletion) {
         match &*self.backing {
-            Backing::Memory(bytes) => {
+            Backing::Memory(bytes, _) => {
                 complete(Ok(bytes[self.offset..self.offset + self.length].to_vec()))
             }
-            Backing::Shared(bytes) => {
+            Backing::Shared(bytes, _) => {
                 complete(Ok(bytes[self.offset..self.offset + self.length].to_vec()))
             }
             Backing::Source(source) => {
@@ -292,6 +311,9 @@ impl BlobData {
                             }
                             Ok(bytes)
                         }));
+                        // Capturing just the length would let the last source
+                        // lease expire while this read is still in flight.
+                        drop(keep_alive);
                     }),
                 );
             }

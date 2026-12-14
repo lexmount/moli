@@ -85,7 +85,11 @@ pub(super) fn request_initial_state<'s>(
     let body = inherited
         .as_ref()
         .and_then(|snapshot| snapshot.body.clone())
-        .map(PreparedBodySource::Bytes);
+        .map(|body| {
+            PreparedBodySource::from_upload(scope, body)
+                .ok_or_else(|| webidl::WebIdlError::custom_message("Failed to create request body"))
+        })
+        .transpose()?;
     let body_stream = body
         .is_none()
         .then(|| {

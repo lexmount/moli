@@ -598,7 +598,7 @@ pub(in crate::worker) fn make_rejected_promise_with_value<'s>(
 pub(in crate::worker) struct ResolvedWorkerFetchInput<'s> {
     resolved_url: Url,
     method: String,
-    body: Option<bytes::Bytes>,
+    body: Option<moli_fetch::UploadBody>,
     headers: Vec<(String, String)>,
     request_mode: moli_fetch::RequestMode,
     credentials_mode: RequestCredentialsMode,
@@ -916,7 +916,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body.as_ref().and_then(moli_fetch::UploadBody::text),
             kind.resource_type(),
             message.clone(),
         );
@@ -931,7 +931,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body.as_ref().and_then(moli_fetch::UploadBody::text),
             kind.resource_type(),
             message.clone(),
         );
@@ -946,7 +946,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body.as_ref().and_then(moli_fetch::UploadBody::text),
             kind.resource_type(),
             message.clone(),
         );
@@ -968,7 +968,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body.as_ref().and_then(moli_fetch::UploadBody::text),
             kind.resource_type(),
             message.clone(),
         );
@@ -988,7 +988,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body.as_ref().and_then(moli_fetch::UploadBody::text),
             kind.resource_type(),
             message.clone(),
         );
@@ -1012,7 +1012,8 @@ pub(super) fn start_worker_resource_fetch<'s>(
     {
         let metadata =
             worker_fetch_script_metadata(state.borrow().referrer_policy.clone(), &request_metadata);
-        let request = Request::new_browser(&method, resolved_url, body, headers, request_origin)
+        let request = Request::new_browser(&method, resolved_url, None, headers, request_origin)
+            .with_upload_body(body)
             .with_initiator_url(&document_url)
             .with_request_mode(request_mode)
             .with_credentials_mode(credentials_mode)

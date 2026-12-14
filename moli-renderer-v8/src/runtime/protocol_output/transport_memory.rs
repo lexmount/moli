@@ -321,6 +321,7 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
             .saturating_add(
                 event
                     .request_body()
+                    .and_then(moli_fetch::UploadBody::buffered)
                     .map(|body| body.len())
                     .unwrap_or_default(),
             )

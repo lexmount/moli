@@ -307,7 +307,7 @@ fn dispatch_service_worker_content_security_policy_report(
             request.url.clone(),
             request.method.clone(),
             request.request_headers.clone(),
-            request.body.clone(),
+            request.upload_body(),
             ServiceWorkerRequestDestination::Report,
             request.request_mode,
             request.credentials_mode,

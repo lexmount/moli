@@ -53,6 +53,22 @@ fn service_worker_redirect_target(
     })
 }
 
+// A successful respondWith bypasses curl. Fallback requests instead use
+// the upload observer attached by spawn_async_subresource_fetch.
+fn accept_service_worker_xhr_upload(job: &ServiceWorkerFetchJob) {
+    if job.network_context.resource_type == crate::types::SubresourceResourceType::Xhr
+        && let Some(total) = job.request.upload_len()
+    {
+        let _ = job.completion_tx.send_async_subresource_event(
+            AsyncSubresourceFetchEvent::XhrUploadProgress {
+                internal_id: job.internal_id,
+                loaded: total,
+                total,
+            },
+        );
+    }
+}
+
 fn fetch_request_for_job(job: &ServiceWorkerFetchJob) -> ServiceWorkerFetchRequest {
     ServiceWorkerFetchRequest {
         client_id: job.client_id,
@@ -60,7 +76,7 @@ fn fetch_request_for_job(job: &ServiceWorkerFetchJob) -> ServiceWorkerFetchReque
         url: job.request.url.clone(),
         method: job.request.method.clone(),
         headers: job.request.request_headers.to_byte_strings(),
-        body: job.request.body.clone(),
+        body: job.request.upload_body(),
         destination: job.destination,
         request_mode: job.request.request_mode,
         credentials_mode: job.request.credentials_mode,
@@ -222,7 +238,7 @@ impl ServiceWorkerRuntimeService {
                 url: request.url.clone(),
                 method: request.method.clone(),
                 headers: request.request_headers.to_byte_strings(),
-                body: request.body.clone(),
+                body: request.upload_body(),
                 destination,
                 request_mode: request.request_mode,
                 credentials_mode: request.credentials_mode,
@@ -400,6 +416,7 @@ impl ServiceWorkerRuntimeService {
                 return;
             }
             let event = forward.then(|| {
+                accept_service_worker_xhr_upload(job);
                 AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
                     AsyncSubresourceStreamingStarted {
                         capture: Some(started.body.clone()),
@@ -646,6 +663,9 @@ impl ServiceWorkerRuntimeService {
         }
         let response_filter =
             service_worker_fetch_response_filter(&response, job.request.redirect_mode());
+        if job.direct_completion_tx.is_none() {
+            accept_service_worker_xhr_upload(&job);
+        }
         let navigation_response = crate::protocol_types::NavigationResponse::from_head_and_body(
             moli_fetch::ResponseHead {
                 status_text: Some(response.head.status_text.clone()),

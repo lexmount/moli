@@ -23,6 +23,7 @@ use std::{
     collections::{HashMap, VecDeque},
     num::NonZeroUsize,
     sync::OnceLock,
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -30,7 +31,7 @@ pub(crate) struct HttpRegistry<H: Handler, C> {
     config: CurlMultiRuntimeConfig,
     completion_tx: Sender<CurlMultiCompletion<H, C>>,
     closed: bool,
-    resume_write: Option<fn(&mut H) -> bool>,
+    callbacks: Option<crate::CurlHttpCallbacks<H>>,
     pending: VecDeque<CurlPendingJob<H, C>>,
     dns: CurlDnsOwnerResidence<CurlTransferId, CurlPendingJob<H, C>>,
     active: HashMap<CurlTransferId, CurlActiveTransfer<H, C>>,
@@ -40,13 +41,13 @@ impl<H: Handler, C> HttpRegistry<H, C> {
     pub(crate) fn new(
         config: CurlMultiRuntimeConfig,
         completion_tx: Sender<CurlMultiCompletion<H, C>>,
-        resume_write: Option<fn(&mut H) -> bool>,
+        callbacks: Option<crate::CurlHttpCallbacks<H>>,
     ) -> Self {
         Self {
             config,
             completion_tx,
             closed: false,
-            resume_write,
+            callbacks,
             pending: VecDeque::new(),
             dns: CurlDnsOwnerResidence::default(),
             active: HashMap::new(),
@@ -65,7 +66,7 @@ impl<H: Handler, C> HttpRegistry<H, C> {
     /// Pending work can run after completions release scheduler capacity.
     /// Use the same global and per-origin limits as the actual startup path.
     pub(crate) fn has_eligible_jobs(&self) -> bool {
-        self.next_eligible_job_index().is_some()
+        self.next_eligible_job().is_some()
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
@@ -84,12 +85,18 @@ impl<H: Handler, C> HttpRegistry<H, C> {
         self.drain_dns_completions();
         self.expire_waiting_jobs();
         self.start_eligible_jobs(multi);
-        let Some(resume) = self.resume_write else {
+        let Some(callbacks) = &self.callbacks else {
             return;
         };
         let mut failed = Vec::new();
         for (&id, transfer) in &mut self.active {
-            if resume(transfer.handle.get_mut())
+            if (callbacks.resume_read)(transfer.handle.get_mut())
+                && let Err(error) = transfer.handle.unpause_read()
+            {
+                failed.push((id, Err(error)));
+                continue;
+            }
+            if (callbacks.resume_write)(transfer.handle.get_mut())
                 && let Err(error) = transfer.handle.unpause_write()
             {
                 failed.push((id, Err(error)));
@@ -195,25 +202,52 @@ impl<H: Handler, C> HttpRegistry<H, C> {
         }
     }
 
-    fn next_eligible_job_index(&self) -> Option<usize> {
+    fn next_eligible_job(&self) -> Option<(usize, Result<()>)> {
         if self.closed || self.active.len() >= self.config.max_active.get() {
             return None;
         }
-        self.pending.iter().position(|pending| {
-            job_is_eligible(
-                pending.job.origin.as_ref(),
-                &self.active,
-                self.config.max_host_active,
-            )
-        })
+        self.pending
+            .iter()
+            .enumerate()
+            .find_map(|(index, pending)| {
+                if !job_is_eligible(
+                    pending.job.origin.as_ref(),
+                    &self.active,
+                    self.config.max_host_active,
+                ) {
+                    return None;
+                }
+                let readiness = self
+                    .callbacks
+                    .as_ref()
+                    .map_or(Poll::Ready(Ok(())), |hooks| {
+                        (hooks.before_start)(pending.job.easy.get_ref())
+                    });
+                match readiness {
+                    Poll::Pending => None,
+                    Poll::Ready(result) => Some((index, result)),
+                }
+            })
     }
 
     fn start_eligible_jobs(&mut self, multi: &mut Multi) {
-        while let Some(index) = self.next_eligible_job_index() {
+        while let Some((index, result)) = self.next_eligible_job() {
             let pending = self
                 .pending
                 .remove(index)
                 .expect("pending curl job index should exist");
+            // An unreadable first range must fail before sending headers.
+            // Waiting uploads stay in the normal deadline/shutdown queue and
+            // never occupy a connection or hold up an unrelated transfer.
+            if let Err(error) = result {
+                self.send_completion(CurlMultiCompletion {
+                    transfer_id: pending.transfer_id,
+                    easy: Some(pending.job.easy),
+                    context: pending.job.context,
+                    result: Err(error),
+                });
+                continue;
+            }
             let dns_target = pending.job.dns_resolution.target().cloned();
             match dns_target {
                 Some(target) => self

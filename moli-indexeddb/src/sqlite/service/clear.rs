@@ -273,7 +273,7 @@ impl OwnerClear {
                             .is_some_and(|key| scope.matches(&key))
                     };
                     if matches {
-                        catalog.move_to_trash(&dir)?;
+                        catalog.retire_owner(&dir)?;
                     }
                 }
                 Ok(())

@@ -81,6 +81,12 @@ pub(super) fn xhr_open_callback<'s>(
     set_xhr_state_bool(scope, xhr, XHR_ABORTED_SLOT, false);
     set_xhr_state_bool(scope, xhr, XHR_SEND_FLAG_SLOT, false);
     set_xhr_state_bool(scope, xhr, XHR_UPLOAD_LISTENER_SLOT, false);
+    set_xhr_state_value(
+        scope,
+        xhr,
+        XHR_PENDING_UPLOAD_LENGTH_SLOT,
+        v8::null(scope).into(),
+    );
     if previous_ready_state != XhrReadyState::Opened {
         xhr_fire_readystatechange(scope, xhr, XhrReadyState::Opened);
     }

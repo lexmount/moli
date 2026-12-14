@@ -1126,18 +1126,46 @@ fn network_body_source_bytes<'s>(
         .and_then(|value| blob::buffer_source_bytes_from_value(scope, value))
 }
 
+/// Follow original-source links installed by Request clones without
+/// consuming a stream or synchronously opening a Blob on the isolate.
+pub(in crate::network_host) fn request_upload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Result<Option<moli_fetch::UploadBody>, crate::webidl::WebIdlError> {
+    let source = network_body_source_from_object(scope, object).unwrap_or(object);
+    network_body_from_storage(scope, source, false).map_err(|_| {
+        crate::webidl::WebIdlError::custom_message("Failed to materialize request body")
+    })
+}
+
 fn try_network_body_bytes_from_storage<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     consume_registry_body: bool,
 ) -> Result<Option<Vec<u8>>, String> {
+    match network_body_from_storage(scope, object, consume_registry_body)? {
+        Some(moli_fetch::UploadBody::Blob(data)) => data
+            .read_blocking()
+            .map(Some)
+            .map_err(|error| format!("Failed to read Blob body: {error}")),
+        Some(moli_fetch::UploadBody::Bytes(bytes)) => Ok(Some(bytes.into())),
+        None => Ok(None),
+    }
+}
+
+fn network_body_from_storage<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    consume_registry_body: bool,
+) -> Result<Option<moli_fetch::UploadBody>, String> {
+    let buffered = |bytes: Vec<u8>| moli_fetch::UploadBody::Bytes(bytes.into());
     let source_kind = network_body_source_kind(scope, object);
     match source_kind.as_deref() {
         Some(BODY_SOURCE_KIND_STREAM) => {
             let Some(original) = stream_body_original_source(scope, object) else {
                 return Ok(None);
             };
-            return try_network_body_bytes_from_storage(scope, original, consume_registry_body);
+            return network_body_from_storage(scope, original, consume_registry_body);
         }
         Some(BODY_SOURCE_KIND_BLOB) => {
             let blob = network_body_source_slot_value(scope, object, BODY_SOURCE_BLOB_SLOT)
@@ -1145,27 +1173,25 @@ fn try_network_body_bytes_from_storage<'s>(
                 .ok_or_else(|| "Missing Blob body source".to_owned())?;
             let data = blob::blob_data_from_object(scope, blob)
                 .ok_or_else(|| "Failed to read Blob body".to_owned())?;
-            return data
-                .read_blocking()
-                .map(Some)
-                .map_err(|error| format!("Failed to read Blob body: {error}"));
+            return Ok(Some(data.into()));
         }
         Some(BODY_SOURCE_KIND_REGISTRY_BYTES) => {
             let Some(id) = registry_body_source_id(scope, object) else {
                 return Ok(None);
             };
-            return if consume_registry_body {
+            let bytes = if consume_registry_body {
                 try_take_remaining_network_body_bytes(id)
             } else {
                 try_clone_remaining_network_body_bytes(id)
-            };
+            }?;
+            return Ok(bytes.map(buffered));
         }
 
         Some(kind) if kind != BODY_SOURCE_KIND_BYTES => return Ok(None),
         _ => {}
     }
     if let Some(bytes) = network_body_source_bytes(scope, object) {
-        return Ok(Some(bytes));
+        return Ok(Some(buffered(bytes)));
     }
     Ok(object
         .get(scope, v8str(scope, NETWORK_BODY_SLOT).into())
@@ -1176,9 +1202,11 @@ fn try_network_body_bytes_from_storage<'s>(
                     .map(|value| value.to_rust_string_lossy(scope).into_bytes())
                     .unwrap_or_default()
             })
-        }))
+        })
+        .map(buffered))
 }
 
+#[cfg(test)]
 pub(crate) fn try_network_body_bytes_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -1998,7 +2026,7 @@ fn read_captured_body_chunk<'s>(
         let end = state
             .captured_len
             .min(start + NETWORK_BODY_SOURCE_CHUNK_SIZE);
-        Some(capture.captured_blob(end).slice(start..end))
+        Some(capture.captured_range(start..end))
     })
     .flatten();
     let Some(data) = data else { return };

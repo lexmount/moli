@@ -179,10 +179,6 @@ async fn unreadable_blob_and_multipart_bodies_fail_without_string_coercion() {
         form.append('good', 'prefix');
         form.append('bad', file);
         const errors = [];
-        const check = async operation => {
-            try { await operation(); errors.push('success'); }
-            catch (error) { errors.push(error.name); }
-        };
         const checkBodyRead = async operation => {
             let object;
             try { object = operation(); }
@@ -197,14 +193,18 @@ async fn unreadable_blob_and_multipart_bodies_fail_without_string_coercion() {
             catch (error) { errors.push(error.name); }
             const xhr = new XMLHttpRequest();
             xhr.open('POST', '/unused');
-            await check(() => xhr.send(body));
+            errors.push(await new Promise(resolve => {
+                xhr.onerror = xhr.onload = e => resolve([e.type, xhr.status]);
+                try { xhr.send(body); }
+                catch (error) { resolve(['send', error.name]); }
+            }));
             xhr.abort();
         }
         return [errors, coercions];
     "#).await;
     assert_eq!(
         result,
-        r#"[[["read","NotReadableError"],["read","NotReadableError"],"TypeError","TypeError",["read","NotReadableError"],["read","NotReadableError"],"TypeError","TypeError",["construction","TypeError"],["construction","TypeError"],"TypeError","TypeError"],0]"#
+        r#"[[["read","NotReadableError"],["read","NotReadableError"],"TypeError",["error",0],["read","NotReadableError"],["read","NotReadableError"],"TypeError",["error",0],["read","NotReadableError"],["read","NotReadableError"],"TypeError",["error",0]],0]"#
     );
 }
 
@@ -246,7 +246,10 @@ async fn readable_source_bodies_preserve_bytes_mime_and_multipart_file_fields() 
             .get(scope, name.into())
             .unwrap();
         let prepared = crate::network_host::prepare_xhr_send_body(scope, blob).unwrap();
-        assert_eq!(prepared.body.as_deref(), Some(b"payload".as_slice()));
+        let Some(moli_fetch::UploadBody::Blob(data)) = prepared.body else {
+            panic!("XHR must retain the Blob source")
+        };
+        assert_eq!(data.len(), 7);
         assert_eq!(
             prepared.default_content_type.as_deref(),
             Some("text/x-test")

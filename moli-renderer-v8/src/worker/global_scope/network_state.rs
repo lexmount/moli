@@ -85,6 +85,15 @@ pub(in crate::worker) struct PendingWorkerXhr {
     pub(in crate::worker) load: ResourceLoadLease,
 }
 
+pub(in crate::worker) enum WorkerXhrEvent {
+    UploadProgress {
+        xhr_id: u32,
+        loaded: usize,
+        total: usize,
+    },
+    Completion(Box<WorkerXhrCompletion>),
+}
+
 pub(in crate::worker) struct WorkerXhrCompletion {
     pub(in crate::worker) csp_violations:
         Vec<crate::content_security_policy::ContentSecurityPolicyUrlViolation>,

@@ -24,10 +24,10 @@ pub(crate) struct PendingLocationNavigation {
     /// navigation. Later tasks on the same Page do not inherit the identity.
     pub(crate) runtime_command_cause: Option<RendererRuntimeCommandCausalIdentity>,
     /// The complete browser request. URL-only callers use the GET wrapper;
-    /// form POST callers retain raw bytes and their generated Content-Type.
+    /// form POST callers retain a replayable upload and its generated Content-Type.
     pub(crate) url: Url,
     pub(crate) request_method: String,
-    pub(crate) request_body: Option<bytes::Bytes>,
+    pub(crate) request_body: Option<moli_fetch::UploadBody>,
     pub(crate) request_headers: Vec<(String, String)>,
     pub(crate) browser_navigation_kind: BrowserNavigationRequestKind,
     pub(crate) from_address_bar: bool,
@@ -164,7 +164,7 @@ impl PageScriptHost {
         &mut self,
         url: Url,
         request_method: String,
-        request_body: Option<bytes::Bytes>,
+        request_body: Option<moli_fetch::UploadBody>,
         request_headers: Vec<(String, String)>,
         entry_seed: Option<NavigationHistoryEntrySeed>,
         browser_navigation_kind: BrowserNavigationRequestKind,

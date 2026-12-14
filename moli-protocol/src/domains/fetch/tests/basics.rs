@@ -1275,7 +1275,9 @@ async fn disable_clears_fetch_state() {
                 requested_url: Url::parse("http://example.test/auth").unwrap(),
                 request_method: "POST".to_owned(),
                 request_body: Some("payload".to_owned()),
-                request_body_bytes: Some(bytes::Bytes::from_static(b"payload")),
+                request_body_bytes: Some(moli_fetch::UploadBody::Bytes(bytes::Bytes::from_static(
+                    b"payload",
+                ))),
                 request_headers: vec![("x-auth".to_owned(), "1".to_owned())].into(),
                 request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
                 timestamp: 0.0,
@@ -1318,7 +1320,9 @@ async fn disable_clears_fetch_state() {
                     requested_url: Url::parse("http://example.test/auth").unwrap(),
                     request_method: "POST".to_owned(),
                     request_body: Some("payload".to_owned()),
-                    request_body_bytes: Some(bytes::Bytes::from_static(b"payload")),
+                    request_body_bytes: Some(moli_fetch::UploadBody::Bytes(
+                        bytes::Bytes::from_static(b"payload"),
+                    )),
                     request_headers: vec![("x-auth".to_owned(), "1".to_owned())].into(),
                     request_load_policy:
                         crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
@@ -1833,7 +1837,9 @@ fn emit_auth_required_preserves_request_headers_and_post_data_shape() {
             requested_url: Url::parse("http://example.test/auth").unwrap(),
             request_method: "POST".to_owned(),
             request_body: Some("payload".to_owned()),
-            request_body_bytes: Some(bytes::Bytes::from_static(b"payload")),
+            request_body_bytes: Some(moli_fetch::UploadBody::Bytes(bytes::Bytes::from_static(
+                b"payload",
+            ))),
             request_headers: vec![("x-test".to_owned(), "yes".to_owned())].into(),
             request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
             timestamp: 0.0,

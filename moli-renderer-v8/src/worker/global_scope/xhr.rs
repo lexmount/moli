@@ -12,7 +12,7 @@ pub(in crate::worker) struct PreparedWorkerXhrSendRequest {
     resolved_url: Url,
     method: String,
     request_headers: moli_fetch::RequestHeaders,
-    send_body: Option<bytes::Bytes>,
+    send_body: Option<moli_fetch::UploadBody>,
     credentials_mode: RequestCredentialsMode,
 }
 
@@ -281,7 +281,7 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
     let url_policy = moli_url_policy::route_xml_http_request_url(&prepared.resolved_url);
     let request_url = prepared.resolved_url.to_string();
 
-    if async_request && !dispatch_xhr_loadstart(scope, xhr, prepared.send_body.as_deref()) {
+    if async_request && !dispatch_xhr_loadstart(scope, xhr, prepared.send_body.as_ref()) {
         return true;
     }
 
@@ -344,7 +344,10 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
                     prepared.resolved_url,
                     prepared.method,
                     prepared.request_headers,
-                    request_body_text(&prepared.send_body),
+                    prepared
+                        .send_body
+                        .as_ref()
+                        .and_then(moli_fetch::UploadBody::text),
                     SubresourceResourceType::Xhr,
                     error,
                 );
@@ -362,16 +365,6 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
     if !async_request {
         send_synchronous_worker_xhr(scope, &state, xhr, prepared, loader, control);
         return true;
-    }
-
-    // A locally rejected fetch has not sent its upload body.
-    if local_response.as_ref().is_none_or(Result::is_ok) {
-        dispatch_xhr_upload_complete(scope, xhr, prepared.send_body.as_deref());
-        if xhr_state_bool_property(scope, xhr, XHR_ABORTED_SLOT).unwrap_or(false)
-            || worker_xhr_open_generation_changed(scope, xhr, open_generation)
-        {
-            return true;
-        }
     }
 
     let Some(load) = loader.register_load(
@@ -403,18 +396,43 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
     if let Some(result) = local_response {
         // Local responses and network errors still complete asynchronously, so
         // abort(), open() and timeout processing use the ordinary pending XHR.
-        let _ = state.borrow().xhr_completion_tx.send(WorkerXhrCompletion {
-            xhr_id,
-            result,
-            local_request: Some(Box::new(worker_xhr_info(&prepared))),
-            csp_violations: Vec::new(),
-        });
+        if result.is_ok()
+            && let Some(body) = &prepared.send_body
+        {
+            let _ = state
+                .borrow()
+                .xhr_completion_tx
+                .send(WorkerXhrEvent::UploadProgress {
+                    xhr_id,
+                    loaded: body.len(),
+                    total: body.len(),
+                });
+        }
+        let _ = state
+            .borrow()
+            .xhr_completion_tx
+            .send(WorkerXhrEvent::Completion(Box::new(WorkerXhrCompletion {
+                xhr_id,
+                result,
+                local_request: Some(Box::new(worker_xhr_info(&prepared))),
+                csp_violations: Vec::new(),
+            })));
         return true;
     }
 
     let completion_tx = state.borrow().xhr_completion_tx.clone();
     let info = worker_xhr_info(&prepared);
-    let request = worker_xhr_request(&state.borrow(), &prepared);
+    let mut request = worker_xhr_request(&state.borrow(), &prepared);
+    if request.upload_len().is_some() {
+        let tx = completion_tx.clone();
+        request = request.with_upload_observer(move |loaded, total| {
+            let _ = tx.send(WorkerXhrEvent::UploadProgress {
+                xhr_id,
+                loaded,
+                total,
+            });
+        });
+    }
     load.task_runner().spawn(async move {
         let completed = control
             .load(
@@ -426,12 +444,12 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
             )
             .run()
             .await;
-        let _ = completion_tx.send(WorkerXhrCompletion {
+        let _ = completion_tx.send(WorkerXhrEvent::Completion(Box::new(WorkerXhrCompletion {
             xhr_id,
             local_request: None,
             csp_violations: completed.csp_violations,
             result: completed.result,
-        });
+        })));
     });
     true
 }
@@ -443,10 +461,11 @@ fn worker_xhr_request(
     let mut request = Request::new_bytes(
         &prepared.method,
         prepared.resolved_url.as_str(),
-        prepared.send_body.clone(),
+        None,
         prepared.request_headers.clone(),
     )
     .expect("worker XHR URL was already resolved")
+    .with_upload_body(prepared.send_body.clone())
     .with_page_network_policy()
     .with_initiator_url(&prepared.document_url)
     .with_request_origin(state.request_origin())
@@ -477,8 +496,15 @@ fn worker_xhr_info(prepared: &PreparedWorkerXhrSendRequest) -> PendingSubresourc
         websocket_socket_id: None,
         method: prepared.method.clone(),
         request_headers: prepared.request_headers.clone(),
-        request_body: request_body_text(&prepared.send_body),
-        request_body_bytes: prepared.send_body.clone(),
+        request_body: prepared
+            .send_body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::text),
+        request_body_bytes: prepared
+            .send_body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::buffered)
+            .cloned(),
         resource_type: SubresourceResourceType::Xhr,
         request_cookie_report: None,
     }
@@ -593,8 +619,27 @@ pub(crate) fn try_worker_xhr_abort_callback(
 pub(in crate::worker) fn drain_worker_xhr_completion(
     scope: &mut v8::PinScope<'_, '_>,
     state: &Rc<RefCell<WorkerGlobalState>>,
-    completion: WorkerXhrCompletion,
+    event: WorkerXhrEvent,
 ) {
+    let completion = match event {
+        WorkerXhrEvent::UploadProgress {
+            xhr_id,
+            loaded,
+            total,
+        } => {
+            let Some(xhr) = state
+                .borrow()
+                .pending_xhrs
+                .get(&xhr_id)
+                .map(|pending| v8::Local::new(scope, &pending.xhr))
+            else {
+                return;
+            };
+            dispatch_xhr_upload_progress(scope, xhr, u64::from(xhr_id), loaded, total);
+            return;
+        }
+        WorkerXhrEvent::Completion(completion) => *completion,
+    };
     let xhr = {
         let state = state.borrow();
         let Some(pending) = state.pending_xhrs.get(&completion.xhr_id) else {

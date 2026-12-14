@@ -1,4 +1,4 @@
-//! Only physically open disk connections need idle probes. Recheck in their FIFO.
+//! Only open disk connections need idle probes. Recheck under the owning FIFO.
 
 use std::sync::Weak;
 use tokio::sync::oneshot;
@@ -19,7 +19,7 @@ pub(super) struct Candidates {
 pub(super) struct Candidate {
     set: Arc<Candidates>,
     id: DatabaseId,
-    owner: Weak<Owner>,
+    target: Weak<Owner>,
 }
 
 impl Candidate {
@@ -27,14 +27,14 @@ impl Candidate {
         Self {
             set: set.clone(),
             id,
-            owner,
+            target: owner,
         }
     }
 
     pub(super) fn insert(&self) {
         let mut open = self.set.open.lock();
         let wake = open.is_empty();
-        open.insert(self.id, self.owner.clone());
+        open.insert(self.id, self.target.clone());
         if wake {
             self.set.changed.notify_one();
         }
@@ -95,16 +95,18 @@ impl Candidates {
         pending.retain(|_, receipt| {
             matches!(receipt.try_recv(), Err(oneshot::error::TryRecvError::Empty))
         });
-        let owners = self
+        let targets = self
             .open
             .lock()
             .iter()
-            .filter_map(|(&id, owner)| Some((id, owner.upgrade()?)))
+            .map(|(&id, target)| (id, target.clone()))
             .collect::<Vec<_>>();
-        for (id, owner) in owners {
-            if let std::collections::btree_map::Entry::Vacant(slot) = pending.entry(id)
-                && let Ok(receipt) = owner.maintain(now)
-            {
+        for (id, target) in targets {
+            let std::collections::btree_map::Entry::Vacant(slot) = pending.entry(id) else {
+                continue;
+            };
+            let receipt = target.upgrade().and_then(|owner| owner.maintain(now).ok());
+            if let Some(receipt) = receipt {
                 slot.insert(receipt);
             }
         }

@@ -19,6 +19,26 @@ fn store_filled(pool: &DiskPool, len: usize, value: u8) -> DiskData {
     store(pool, &vec![value; len])
 }
 
+#[test]
+fn shared_temporary_pool_tracks_outstanding_extents_and_releases_the_high_water_file() {
+    let first = store_filled(&DiskPool::shared_temporary().unwrap(), 4096, 1);
+    let next = DiskPool::shared_temporary().unwrap();
+    assert_eq!(next.diagnostics().disk_footprint_bytes, 4096);
+    let second = store_filled(&next, 8192, 2);
+    drop(first);
+    assert_eq!(next.diagnostics().free_bytes, 4096);
+    drop(next);
+    assert_eq!(second.to_vec().unwrap(), vec![2; 8192]);
+    drop(second);
+    assert_eq!(
+        DiskPool::shared_temporary()
+            .unwrap()
+            .diagnostics()
+            .disk_footprint_bytes,
+        0
+    );
+}
+
 fn reference_bytes(len: usize) -> Vec<u8> {
     (0..len)
         .map(|offset| u8::try_from((offset * 37) % 251).unwrap())

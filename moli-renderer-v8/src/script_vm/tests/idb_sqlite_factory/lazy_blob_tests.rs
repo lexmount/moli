@@ -5,6 +5,7 @@ use std::{fmt, io, ops::Range, sync::Arc};
 mod body_tests;
 mod clipboard_tests;
 mod opfs_tests;
+mod upload_tests;
 mod websocket_tests;
 
 struct ControlledSource {
@@ -340,7 +341,7 @@ async fn lazy_blob_late_completion_after_page_retirement_does_not_enter_a_new_re
 }
 
 #[tokio::test]
-async fn lazy_blob_read_failure_rejects_and_idb_inline_write_rolls_back_before_the_next_request() {
+async fn lazy_blob_read_failure_at_commit_aborts_inline_writes_and_restores_the_generator() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
@@ -356,38 +357,48 @@ async fn lazy_blob_read_failure_rejects_and_idb_inline_write_rolls_back_before_t
         const store = tx.objectStore('records');
         const bad = store.put({blob:controlledBlob});
         const good = store.put({value:'kept'});
-        bad.onerror = event => { event.preventDefault(); events.push('error:'+bad.error.name); };
+        bad.onsuccess = () => events.push('key:'+bad.result);
         good.onsuccess = () => events.push('key:'+good.result);
+        tx.onabort = () => events.push('abort:'+tx.error.name);
         tx.oncomplete = () => events.push('complete');
         return 'queued';
     })()"#,
     )
     .unwrap();
-    advance_page_task_executor_until_eval_equals(
-        &mut page,
-        &loader,
-        "String(events.length)",
-        "0",
-        "no premature write result",
-    )
-    .await;
-    // PrepareWrite runs before reading the attachment. Drive the accepting
-    // Page tasks until that actual native read has been submitted.
+    // Both requests can succeed before commit consumes the source.
     while source.pending.lock().is_empty() {
-        wait_for_one_selected_page_task_executor_test_turn(&mut page, &loader)
-            .await
-            .unwrap();
+        tokio::select! {
+            _ = source.requested.notified() => (),
+            turn = wait_for_one_selected_page_task_executor_test_turn(&mut page, &loader) => {
+                turn.unwrap();
+            }
+        }
     }
+    assert_eq!(page.eval("events.join(',')").unwrap(), "key:1,key:2");
     let (_, complete) = source.pending.lock().pop().unwrap();
     complete(Err(io::Error::other("injected Blob read error")));
     advance_page_task_executor_until_eval_equals(
         &mut page,
         &loader,
         "JSON.stringify(events)",
-        r#"["error:UnknownError","key:1","complete"]"#,
-        "Blob write rollback",
+        r#"["key:1","key:2","abort:UnknownError"]"#,
+        "Blob commit rollback",
     )
     .await;
+    let output = run(
+        &mut page,
+        &loader,
+        r#"
+        const tx = db.transaction('records', 'readwrite');
+        const store = tx.objectStore('records');
+        const count = await result(store.count());
+        const key = await result(store.put({value:'retry'}));
+        await complete(tx);
+        return [count,key];
+    "#,
+    )
+    .await;
+    assert_eq!(output, "[0,1]");
     drop(page);
     manager.lock().shutdown_sqlite().unwrap();
 }

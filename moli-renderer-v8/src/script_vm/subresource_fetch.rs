@@ -555,6 +555,16 @@ fn async_subresource_trace_fields_for_event(
                 ..AsyncSubresourceTraceFields::default()
             }
         }
+        AsyncSubresourceFetchEvent::XhrUploadProgress {
+            internal_id,
+            loaded,
+            ..
+        } => AsyncSubresourceTraceFields {
+            event_kind: Some("xhr_upload_progress"),
+            internal_id: Some(*internal_id),
+            bytes: Some(*loaded),
+            ..AsyncSubresourceTraceFields::default()
+        },
         AsyncSubresourceFetchEvent::InterceptedXhrCompleted(completed) => {
             AsyncSubresourceTraceFields {
                 event_kind: Some("intercepted_xhr_complete"),

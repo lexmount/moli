@@ -627,6 +627,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             info.internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -692,6 +693,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -750,6 +752,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -840,6 +843,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch,
                 redirect_headers: None,
                 request_origin,
@@ -897,6 +901,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1053,6 +1058,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch,
                 redirect_headers: None,
                 request_origin,
@@ -1102,6 +1108,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch,
                 info,
                 load,
@@ -1139,6 +1146,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1183,6 +1191,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1210,6 +1219,7 @@ impl PageScriptHost {
         &mut self,
         execution_context: super::WindowExecutionContextIdentity,
         network_partition_key: Option<String>,
+        blob_upload: Option<moli_file_api::BlobData>,
         mut info: PendingSubresourceFetchInfo,
     ) -> u64 {
         self.assign_pending_subresource_fetch_identity(&mut info);
@@ -1224,6 +1234,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1268,6 +1279,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1300,6 +1312,7 @@ impl PageScriptHost {
         credentials_mode: moli_fetch::RequestCredentialsMode,
         network_partition_key: Option<String>,
         policy_context: crate::types::SubresourcePolicyContext,
+        blob_upload: Option<moli_file_api::BlobData>,
         mut info: PendingSubresourceFetchInfo,
     ) -> u64 {
         self.assign_pending_subresource_fetch_identity(&mut info);
@@ -1314,6 +1327,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1357,6 +1371,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             info.internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1396,6 +1411,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1443,6 +1459,7 @@ impl PageScriptHost {
         self.pending_subresource_fetches.insert(
             internal_id,
             PendingSubresourceFetchState {
+                blob_upload: None,
                 dispatch: None,
                 redirect_headers: None,
                 request_origin,
@@ -1529,6 +1546,18 @@ impl PageScriptHost {
                 .is_some_and(|state| state.body_source_id == body_source_id),
             AsyncSubresourceFetchEventTarget::ObservedNetworkRecord => true,
         }
+    }
+
+    // Progress is non-terminal. Keep the request registered so an event
+    // handler can abort it or replace it with a new open()/send().
+    pub(crate) fn pending_upload(&self, internal_id: u64) -> Option<&PendingSubresourceFetchState> {
+        self.pending_subresource_fetches
+            .get(&internal_id)
+            .or_else(|| {
+                self.running_subresource_fetches
+                    .get(&internal_id)
+                    .map(|state| &state.pending)
+            })
     }
 
     pub(crate) fn take_pending_subresource_fetch(

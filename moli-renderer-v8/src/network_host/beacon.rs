@@ -100,7 +100,7 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
     request_headers = filter_headers_for_guard(&request_headers, HeadersGuard::RequestNoCors);
     let request_headers =
         merge_subresource_request_headers(host.extra_http_headers(), &request_headers);
-    let request_body_text = request_body_text(&body);
+    let request_body_text = body.as_ref().and_then(moli_fetch::UploadBody::text);
     let request_cookie_report = observe_subresource_request_cookie_report(
         resource_loader.request_client(),
         &document_url,
@@ -121,7 +121,10 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
         method: "POST".to_owned(),
         request_headers: request_headers.clone(),
         request_body: request_body_text.clone(),
-        request_body_bytes: body.clone(),
+        request_body_bytes: body
+            .as_ref()
+            .and_then(moli_fetch::UploadBody::buffered)
+            .cloned(),
         resource_type: SubresourceResourceType::Ping,
         request_cookie_report,
     };
@@ -130,6 +133,9 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
         host.record_pending_subresource_beacon(
             execution_context,
             network_partition_key.clone(),
+            body.as_ref()
+                .and_then(moli_fetch::UploadBody::blob)
+                .cloned(),
             info,
         );
         rv.set(v8::Boolean::new(scope, true).into());
@@ -158,8 +164,9 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
 
     let loader = resource_loader.request_client().clone();
     let request =
-        match Request::new_bytes("POST", resolved_url.as_str(), body, request_headers.clone()) {
+        match Request::new_bytes("POST", resolved_url.as_str(), None, request_headers.clone()) {
             Ok(request) => request
+                .with_upload_body(body)
                 .with_initiator_url(&document_url)
                 .with_request_origin(request_origin.clone())
                 .with_resource_type(RequestResourceType::Beacon)
@@ -278,6 +285,7 @@ pub(crate) fn send_link_audit_ping(
         host.record_pending_subresource_beacon(
             execution_context,
             network_partition_key.clone(),
+            None,
             info,
         );
         return;
@@ -392,7 +400,7 @@ fn window_ping_request_context_for_execution_context(
 fn navigator_beacon_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<(Option<bytes::Bytes>, Option<String>)> {
+) -> Option<(Option<moli_fetch::UploadBody>, Option<String>)> {
     if args.length() < 2 || args.get(1).is_null_or_undefined() {
         return Some((None, None));
     }
@@ -409,7 +417,7 @@ fn navigator_beacon_body<'s>(
         webidl::Context::argument("Navigator.sendBeacon", 2),
     ) {
         Ok(Some(body)) => {
-            let bytes = match body.source.into_buffered_bytes(scope) {
+            let bytes = match body.source.into_upload(scope) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     crate::util::throw_type_error(scope, &error.to_string());
@@ -424,11 +432,6 @@ fn navigator_beacon_body<'s>(
             None
         }
     }
-}
-
-fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
 }
 
 fn record_beacon_failure(

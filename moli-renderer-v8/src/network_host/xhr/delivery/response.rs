@@ -434,12 +434,12 @@ fn prepare_xhr_response(
     {
         return None;
     }
-    super::cancel_xhr_timeout(scope, xhr);
-    super::clear_xhr_timeout_start(scope, xhr);
-    clear_xhr_active_request(scope, xhr);
     if xhr_is_aborted(scope, xhr) {
         return None;
     }
+    super::cancel_xhr_timeout(scope, xhr);
+    super::clear_xhr_timeout_start(scope, xhr);
+    clear_xhr_active_request(scope, xhr);
     if matches!(mode, XhrResponseDeliveryMode::Buffered) {
         set_xhr_response_head(scope, xhr, head, status_text);
     }

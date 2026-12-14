@@ -167,7 +167,7 @@ impl Database {
     }
 
     fn write_record(
-        &self,
+        &mut self,
         store_id: StoreId,
         key: Key,
         value: IndexedDbValue,

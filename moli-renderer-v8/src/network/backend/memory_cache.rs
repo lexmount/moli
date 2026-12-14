@@ -677,7 +677,7 @@ pub(in crate::network) fn script_text_request_is_memory_cacheable(request: &Requ
         && request.redirect_chain().is_empty()
         && request.subresource_request_metadata().is_some()
         && request.method.eq_ignore_ascii_case("GET")
-        && request.body.is_none()
+        && request.upload_len().is_none()
         && request.auth().is_none()
         && request.transport_follows_redirects()
 }
@@ -778,7 +778,7 @@ fn raw_subresource_request_is_memory_cacheable(request: &Request) -> bool {
         && request.redirect_chain().is_empty()
         && raw_subresource_memory_cacheable_resource_type(request)
         && request.method.eq_ignore_ascii_case("GET")
-        && request.body.is_none()
+        && request.upload_len().is_none()
         && request.auth().is_none()
         && request.transport_follows_redirects()
         && raw_subresource_memory_cacheable_headers(request)

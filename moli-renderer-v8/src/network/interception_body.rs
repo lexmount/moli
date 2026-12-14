@@ -184,10 +184,17 @@ impl ResourceInterceptionBody {
         {
             return data.slice(0..delivered);
         }
+        self.captured_range(0..delivered)
+    }
+
+    // Streaming a capture only needs a view of its existing storage. Avoid
+    // creating an independently budgeted Blob for each transport chunk.
+    pub(crate) fn captured_range(&self, range: Range<usize>) -> BlobData {
         BlobData::from_source(
             Arc::new(CapturedBodySource(self.captured.clone())),
-            delivered,
+            range.end,
         )
+        .slice(range)
     }
 
     pub(crate) fn captured_len(&self) -> usize {
@@ -390,6 +397,49 @@ impl ResourceInterceptionBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complete_capture_ranges_share_storage_under_blob_budget_pressure() {
+        use moli_file_api::body_data::offloaded_bytes_for_test;
+
+        const SIZE: usize = 1024 * 1024;
+        const CHUNK: usize = 64 * 1024;
+        let budget = BlobData::from(vec![0; 16 * SIZE]);
+        assert!(budget.as_bytes().is_some());
+        let bytes = (0..SIZE).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let response = SubresourceResponseBody::from_bytes(bytes.clone());
+        let capture = ResourceInterceptionBody::from_complete(response.clone());
+        let before = offloaded_bytes_for_test();
+        for start in (0..SIZE).step_by(CHUNK) {
+            let range = start..start + CHUNK;
+            assert_eq!(
+                capture
+                    .captured_range(range.clone())
+                    .read_blocking()
+                    .unwrap(),
+                bytes[range]
+            );
+        }
+        assert_eq!(offloaded_bytes_for_test() - before, 0);
+
+        // Force each potential spill to finish before checking the byte count.
+        let exported = response.blob_data().unwrap().retain().unwrap();
+        assert!(exported.as_bytes().is_none());
+        for start in (0..SIZE).step_by(CHUNK) {
+            let end = start + CHUNK;
+            let prefix = capture.captured_blob(end).retain().unwrap();
+            assert_eq!(
+                prefix.identity_hash(),
+                exported.slice(0..end).identity_hash()
+            );
+            assert_eq!(
+                prefix.slice(start..end).read_blocking().unwrap(),
+                bytes[start..end]
+            );
+        }
+        assert_eq!(offloaded_bytes_for_test() - before, SIZE);
+        drop(budget);
+    }
 
     #[tokio::test]
     async fn download_takes_only_unread_transports_and_keeps_shared_cancellation() {
