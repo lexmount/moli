@@ -615,3 +615,44 @@ fn document_fragment_script_start_revalidates_after_an_earlier_script_mutates_th
 
     assert_eq!(result, "first");
 }
+
+#[test]
+fn native_clone_and_import_preserve_character_data_utf16() {
+    let mut vm = new_storage_html_test_vm("https://clone-character-data-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const root = xml.documentElement;
+  const nodes = [xml.createTextNode(''), xml.createComment(''),
+    xml.createCDATASection(''), xml.createProcessingInstruction('demo', '')];
+  const values = ['a\uD800', '\uD801b', 'c\uDFFE', '\uDFFFd'];
+  for (let i = 0; i < nodes.length; ++i) {
+    nodes[i].data = values[i];
+    root.appendChild(nodes[i]);
+  }
+  const cloned = root.cloneNode(true);
+  const imported = document.importNode(root, true);
+  const retainsData = (tree, owner) => tree.childNodes.length === nodes.length &&
+    nodes.every((node, i) => tree.childNodes[i] !== node &&
+      tree.childNodes[i].nodeType === node.nodeType &&
+      tree.childNodes[i].ownerDocument === owner &&
+      tree.childNodes[i].data === values[i]);
+  const shallow = nodes[1].cloneNode();
+  shallow.data = '\uD802';
+  const template = document.createElement('template');
+  const templateText = document.createTextNode('');
+  templateText.data = '\uD803';
+  template.content.appendChild(templateText);
+  return JSON.stringify([
+    retainsData(cloned, xml), retainsData(imported, document),
+    nodes[1].data === values[1] && shallow.data === '\uD802',
+    template.cloneNode(true).content.firstChild.data === '\uD803',
+  ]);
+})()
+"#,
+        )
+        .expect("native clone and import should preserve CharacterData code units");
+    assert_eq!(result, "[true,true,true,true]");
+}
