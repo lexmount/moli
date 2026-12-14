@@ -4527,6 +4527,58 @@ fn exec_command_font_toggles_respect_selection_edges_and_existing_semantics() {
 }
 
 #[test]
+fn exec_command_unwrap_preserves_ranges_in_the_wrapper_and_its_descendants() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-unwrap.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, open, close] of [
+    ["bold", "<b>", "</b>"],
+    ["italic", "<i>", "</i>"],
+    ["underline", "<u>", "</u>"],
+    ["strikeThrough", "<strike>", "</strike>"],
+    ["unlink", '<a href="test">', "</a>"],
+    ["removeFormat", "<b>", "</b>"],
+  ]) {
+    box.innerHTML = "x"+open+"ab<span>cd</span>ef"+close+"y";
+    const source = box.children[0], left = source.firstChild, right = source.lastChild;
+    const nested = source.querySelector("span").firstChild;
+    const content = document.createRange(), inner = document.createRange();
+    const middle = document.createRange(), outside = document.createRange();
+    content.selectNodeContents(source);
+    inner.setStart(left, 1);
+    inner.setEnd(right, 1);
+    middle.setStart(nested, 0);
+    middle.setEnd(nested, 1);
+    outside.selectNodeContents(box.lastChild);
+    selection.setBaseAndExtent(right, 2, left, 0);
+    const range = selection.getRangeAt(0);
+    if (!document.execCommand(command) || source.parentNode ||
+        selection.direction !== "backward" || selection.getRangeAt(0) !== range ||
+        selection.toString() !== "abcdef" ||
+        content.startContainer !== box || content.startOffset !== 1 ||
+        content.endContainer !== box || content.endOffset !== 4 || content.toString() !== "abcdef" ||
+        inner.startContainer !== left || inner.endContainer !== right || inner.toString() !== "bcde" ||
+        middle.startContainer !== nested || middle.toString() !== "c" || outside.toString() !== "y")
+      failures.push([command, box.innerHTML, selection.toString(), content.toString(),
+                     inner.toString(), middle.toString(), outside.toString()]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("removing an editing wrapper should preserve live ranges");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_split_font_runs_follow_the_current_styling_mode() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-split-fonts.test/",
