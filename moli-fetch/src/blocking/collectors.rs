@@ -229,24 +229,27 @@ pub struct StreamingResponseCollector {
 #[derive(Debug, Clone)]
 pub struct StreamingCachePlan {
     config: FetchConfig,
+    generation: u64,
     request: Request,
     request_url: Url,
     cookie_header: Option<String>,
 }
 
 impl StreamingCachePlan {
-    pub(crate) fn new(
-        config: FetchConfig,
-        request: Request,
-        request_url: Url,
-        cookie_header: Option<String>,
-    ) -> Self {
-        Self {
-            config,
-            request,
-            request_url,
-            cookie_header,
-        }
+    pub(crate) fn for_request(
+        config: &FetchConfig,
+        request: &Request,
+        request_url: &Url,
+        cookie_header: Option<&str>,
+    ) -> Option<Self> {
+        let generation = config.http_cache_store()?.write_generation();
+        Some(Self {
+            config: config.clone(),
+            generation,
+            request: request.clone(),
+            request_url: request_url.clone(),
+            cookie_header: cookie_header.map(str::to_owned),
+        })
     }
 
     fn create_body_writer(
@@ -256,6 +259,7 @@ impl StreamingCachePlan {
     ) -> Result<Option<HttpCacheBodyWriter>> {
         create_streaming_cache_body_writer_for_response_parts(
             &self.config,
+            self.generation,
             &self.request,
             &self.request_url,
             self.cookie_header.as_deref(),

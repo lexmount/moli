@@ -108,7 +108,8 @@ static CACHE_USAGE_BY_ROOT: LazyLock<Mutex<CacheUsageByRoot>> = LazyLock::new(Mu
 #[derive(Debug)]
 pub(crate) struct CacheUsage {
     root: PathBuf,
-    _write_lock: File,
+    write_lock: Option<File>,
+    pub(crate) generation: u64,
     bytes: Option<u64>,
     active_writers: HashMap<OsString, usize>,
     deferred_trim_limit: Option<u64>,
@@ -146,12 +147,23 @@ impl HttpCacheStore {
         self.max_bytes
     }
 
+    // A request can already be in flight before a cacheable response creates
+    // the directory. Share its generation without opening the writer lock.
+    fn usage(&self) -> MutexGuard<'_, CacheUsage> {
+        self.usage
+            .get_or_init(|| shared_cache_usage(&self.root))
+            .lock()
+    }
+
+    /// Capture before sending a request, including requests that bypass reads.
+    pub fn write_generation(&self) -> u64 {
+        self.usage().generation
+    }
+
     pub(crate) fn lock_usage(&self) -> io::Result<MutexGuard<'_, CacheUsage>> {
-        if let Some(usage) = self.usage.get() {
-            return Ok(usage.lock());
-        }
-        let usage = shared_cache_usage(&self.root)?;
-        Ok(self.usage.get_or_init(|| usage).lock())
+        let mut usage = self.usage();
+        usage.ensure_write_lock()?;
+        Ok(usage)
     }
 
     fn account_write(&self, usage: &mut CacheUsage, entry_dir: &Path, bytes: u64) {
@@ -353,30 +365,13 @@ impl HttpCacheStore {
 
     /// Clears all cache entry directories managed by this store.
     pub fn clear(&self) -> Result<()> {
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
+        let mut usage = self.usage();
+        usage.generation = usage.generation.wrapping_add(1);
+        match usage.ensure_write_lock() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    anyhow!(
-                        "failed to read HTTP cache root directory `{}`",
-                        self.root.display()
-                    )
-                });
-            }
-        };
-
-        for entry in entries {
-            let entry = entry.with_context(|| {
-                anyhow!(
-                    "failed to read HTTP cache root entry under `{}`",
-                    self.root.display()
-                )
-            })?;
-            if !is_cache_entry_directory(&entry)? {
-                continue;
-            }
-            let entry_path = entry.path();
+            result => result?,
+        }
+        for entry_path in self.cache_entry_dirs()? {
             match fs::remove_dir_all(&entry_path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -390,6 +385,8 @@ impl HttpCacheStore {
                 }
             }
         }
+        usage.bytes = Some(0);
+        usage.deferred_trim_limit = None;
         Ok(())
     }
 
@@ -472,15 +469,29 @@ impl HttpCacheStore {
 
     /// Starts a streaming write for an entry body.
     pub fn create_body_writer(&self, key: &str) -> Result<HttpCacheBodyWriter> {
+        self.create_body_writer_for_generation(key, self.write_generation())?
+            .context("HTTP cache was cleared before the write started")
+    }
+
+    /// Returns no writer if the response belongs to a request preceding a clear.
+    pub fn create_body_writer_for_generation(
+        &self,
+        key: &str,
+        generation: u64,
+    ) -> Result<Option<HttpCacheBodyWriter>> {
         let entry_dir = self
             .try_entry_dir(key)
             .ok_or_else(|| anyhow!("invalid HTTP cache key `{key}`; keys must be lowercase hex"))?;
-        if self.usage.get().is_none() {
+        let mut usage = self.usage();
+        if generation != usage.generation {
+            return Ok(None);
+        }
+        if usage.write_lock.is_none() {
             fs::create_dir_all(&self.root).with_context(|| {
                 format!("failed to create HTTP cache root `{}`", self.root.display())
             })?;
         }
-        let mut usage = self.lock_usage().with_context(|| {
+        usage.ensure_write_lock().with_context(|| {
             format!(
                 "failed to acquire HTTP cache write access for `{}`",
                 self.root.display()
@@ -509,15 +520,16 @@ impl HttpCacheStore {
 
         let name = entry_dir.file_name().expect("cache entry directory name");
         *usage.active_writers.entry(name.to_owned()).or_default() += 1;
-        Ok(HttpCacheBodyWriter {
+        Ok(Some(HttpCacheBodyWriter {
             store: self.clone(),
+            generation: usage.generation,
             entry_dir,
             body_path,
             body_name,
             file: Some(file),
             body_bytes_written: 0,
             finished: false,
-        })
+        }))
     }
 
     pub(crate) fn entry_dir(&self, key: &str) -> PathBuf {
@@ -592,6 +604,23 @@ impl HttpCacheStore {
 }
 
 impl CacheUsage {
+    fn ensure_write_lock(&mut self) -> io::Result<()> {
+        if self.write_lock.is_none() {
+            // Keep an operating-system lock for the lifetime of the directory's
+            // in-memory estimate. Other processes can still read published entries
+            // and fetch from the network while this process has write access.
+            let write_lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.root.join(".write.lock"))?;
+            write_lock.try_lock()?;
+            self.write_lock = Some(write_lock);
+        }
+        Ok(())
+    }
+
     fn trim(&mut self, limit: u64, target: u64, keep: Option<&Path>) {
         let keep_name = keep.and_then(Path::file_name);
         self.bytes = prune_cache_to_max_bytes(&self.root, limit, target, |path| {
@@ -605,29 +634,30 @@ impl CacheUsage {
     }
 }
 
-fn shared_cache_usage(root: &Path) -> io::Result<SharedCacheUsage> {
-    let root = fs::canonicalize(if root.as_os_str().is_empty() {
+fn shared_cache_usage(root: &Path) -> SharedCacheUsage {
+    // Before the first write, only an ancestor of the cache root may exist.
+    // Resolve that prefix too, so e.g. /tmp aliases keep the same identity.
+    let root = if root.as_os_str().is_empty() {
         Path::new(".")
     } else {
         root
-    })?;
+    };
+    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
+    let root = root
+        .ancestors()
+        .find_map(|prefix| {
+            let path = fs::canonicalize(prefix).ok()?;
+            Some(path.join(root.strip_prefix(prefix).ok()?))
+        })
+        .unwrap_or(root);
     let mut roots = CACHE_USAGE_BY_ROOT.lock();
     if let Some(usage) = roots.get(&root).and_then(Weak::upgrade) {
-        return Ok(usage);
+        return usage;
     }
-    // Keep an operating-system lock for the lifetime of the directory's
-    // in-memory estimate. Other processes can still read published entries
-    // and fetch from the network while this process has write access.
-    let write_lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join(".write.lock"))?;
-    write_lock.try_lock()?;
     let usage = Arc::new(Mutex::new(CacheUsage {
         root: root.clone(),
-        _write_lock: write_lock,
+        write_lock: None,
+        generation: 0,
         bytes: None,
         active_writers: HashMap::new(),
         deferred_trim_limit: None,
@@ -636,7 +666,7 @@ fn shared_cache_usage(root: &Path) -> io::Result<SharedCacheUsage> {
     }));
     roots.retain(|_, usage| usage.strong_count() > 0);
     roots.insert(root, Arc::downgrade(&usage));
-    Ok(usage)
+    usage
 }
 
 fn is_cache_entry_directory(entry: &fs::DirEntry) -> Result<bool> {

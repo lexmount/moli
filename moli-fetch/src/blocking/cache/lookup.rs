@@ -93,6 +93,7 @@ pub(crate) fn remove_cached_response(
 
 pub(crate) fn create_streaming_cache_body_writer_for_response_parts(
     config: &FetchConfig,
+    generation: u64,
     request: &Request,
     request_url: &Url,
     cookie_header: Option<&str>,
@@ -116,7 +117,7 @@ pub(crate) fn create_streaming_cache_body_writer_for_response_parts(
     ) else {
         return Ok(None);
     };
-    Ok(Some(store.create_body_writer(&key)?))
+    store.create_body_writer_for_generation(&key, generation)
 }
 
 pub(crate) fn finish_streaming_cached_response(

@@ -910,12 +910,12 @@ impl RuntimeOwner {
             ))
         });
         easy.reset();
-        let cache_plan = Some(StreamingCachePlan::new(
-            self.config.clone(),
-            prepared_request.request.clone(),
-            job.current_url.clone(),
-            cookie_header.clone(),
-        ));
+        let cache_plan = StreamingCachePlan::for_request(
+            &self.config,
+            &prepared_request.request,
+            &job.current_url,
+            cookie_header.as_deref(),
+        );
 
         let connection = match resolve_http_connection(&self.config, &job.current_url) {
             Ok(route) => route,
@@ -1121,12 +1121,12 @@ impl RuntimeOwner {
             ))
         });
         easy.reset();
-        let cache_plan = Some(StreamingCachePlan::new(
-            self.config.clone(),
-            prepared_request.request.clone(),
-            job.current_url.clone(),
-            cookie_header.clone(),
-        ));
+        let cache_plan = StreamingCachePlan::for_request(
+            &self.config,
+            &prepared_request.request,
+            &job.current_url,
+            cookie_header.as_deref(),
+        );
         let connection = match resolve_http_connection(&self.config, &job.current_url) {
             Ok(route) => route,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
