@@ -23,6 +23,7 @@ struct ElementRareDataPayload {
     control_state: Option<Arc<ElementControlState>>,
     svg_state: Option<Arc<SvgDomState>>,
     custom_element_state: Option<CustomElementState>,
+    internals_form_invalid: Option<bool>,
     custom_element_is_name: Option<String>,
     parser_associated_form_owner: Option<NativeNodeId>,
     template_contents: Option<NativeNodeId>,
@@ -33,6 +34,7 @@ impl ElementRareDataPayload {
         self.control_state.is_none()
             && self.svg_state.is_none()
             && self.custom_element_state.is_none()
+            && self.internals_form_invalid.is_none()
             && self.custom_element_is_name.is_none()
             && self.parser_associated_form_owner.is_none()
             && self.template_contents.is_none()
@@ -59,6 +61,7 @@ impl ElementRareData {
                 control_state,
                 svg_state: None,
                 custom_element_state,
+                internals_form_invalid: None,
                 custom_element_is_name: None,
                 parser_associated_form_owner: None,
                 template_contents: None,
@@ -116,6 +119,18 @@ impl ElementRareData {
         {
             Arc::make_mut(control_state).clear_explicit_element_references(attribute);
         }
+    }
+
+    pub(super) fn internals_form_invalid(&self) -> Option<bool> {
+        self.payload.as_deref()?.internals_form_invalid
+    }
+
+    pub(super) fn set_internals_form_invalid(&mut self, invalid: bool) -> bool {
+        if self.internals_form_invalid() == Some(invalid) {
+            return false;
+        }
+        self.payload_mut().internals_form_invalid = Some(invalid);
+        true
     }
 
     pub(super) fn custom_element_state(&self) -> CustomElementState {

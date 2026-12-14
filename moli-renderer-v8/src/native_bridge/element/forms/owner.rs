@@ -7,45 +7,10 @@ pub(crate) fn form_associated_form_owner(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> Option<DomHandle> {
-    let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
     if is_form_associated_custom_element_handle(runtime, handle) {
-        return custom_element_form_owner(runtime, handle, element);
+        return runtime.dom_host().custom_element_form_owner(handle);
     }
     runtime.dom_host().builtin_form_associated_owner(handle)
-}
-
-fn custom_element_form_owner(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &crate::dom::native::Element,
-) -> Option<DomHandle> {
-    if let Some(form_id) = element.attribute("form")
-        && runtime.dom_host().is_connected_to_document(handle)
-    {
-        if form_id.is_empty() {
-            return None;
-        }
-        let tree_root = runtime.dom_host().root_node_handle(handle)?;
-        let candidate = runtime
-            .dom_host()
-            .element_handle_by_id_in_subtree(tree_root, form_id)?;
-        let resolved = runtime
-            .dom_host()
-            .resolve_reference_target_chain(candidate)?;
-        return runtime
-            .dom_host()
-            .is_html_element_named(resolved, "form")
-            .then_some(resolved);
-    }
-
-    let mut current = runtime.dom_host().parent_node(handle);
-    while let Some(parent) = current {
-        if runtime.dom_host().is_html_element_named(parent, "form") {
-            return Some(parent);
-        }
-        current = runtime.dom_host().parent_node(parent);
-    }
-    None
 }
 
 use moli_dom::native::is_builtin_reassociateable_form_associated_element as has_reflected_builtin_form_owner;

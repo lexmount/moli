@@ -181,10 +181,20 @@ impl<'a> QueryElement<'a> {
         if self.is_locally_invalid() {
             return true;
         }
-        matches!(self.element().local_name(), "form" | "fieldset") && self.has_invalid_descendant()
+        if self.element().is_html_element("form") {
+            return self
+                .host
+                .form_control_elements(self.handle)
+                .into_iter()
+                .any(|handle| (QueryElement { handle, ..self }).is_locally_invalid());
+        }
+        self.element().is_html_element("fieldset") && self.has_invalid_descendant()
     }
 
     fn is_locally_invalid(self) -> bool {
+        if let Some(invalid) = self.element().form_associated_custom_element_invalid() {
+            return invalid && self.is_constraint_validation_candidate();
+        }
         if self.is_readonly_barred_from_constraint_validation() {
             return false;
         }
@@ -261,6 +271,10 @@ impl<'a> QueryElement<'a> {
 
     pub(super) fn is_disableable_element(self) -> bool {
         self.element().supports_disabled()
+            || self
+                .element()
+                .form_associated_custom_element_invalid()
+                .is_some()
     }
 
     pub(super) fn matches_disabled_pseudo(self) -> bool {
@@ -383,6 +397,20 @@ impl<'a> QueryElement<'a> {
         if self.matches_disabled_pseudo() || self.is_readonly_barred_from_constraint_validation() {
             return false;
         }
+        if self
+            .element()
+            .form_associated_custom_element_invalid()
+            .is_some()
+        {
+            let mut current = self.host.parent_node(self.handle);
+            while let Some(ancestor) = current {
+                if self.host.is_html_element_named(ancestor, "datalist") {
+                    return false;
+                }
+                current = self.host.parent_node(ancestor);
+            }
+            return true;
+        }
         form_control_type_supports_intrinsic_validation(
             self.element().local_name(),
             self.element()
@@ -397,6 +425,10 @@ impl<'a> QueryElement<'a> {
             return false;
         }
         matches!(self.element().local_name(), "input" | "textarea")
+            || self
+                .element()
+                .form_associated_custom_element_invalid()
+                .is_some()
     }
 
     pub(super) fn matches_validity_pseudo(self) -> bool {
