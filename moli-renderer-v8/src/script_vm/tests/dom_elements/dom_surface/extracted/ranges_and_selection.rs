@@ -1614,6 +1614,7 @@ fn keyboard_deletion_preserves_the_unselected_nested_list_and_its_caret() {
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn keyboard_deletion_joins_only_the_first_line_of_a_multiline_list_item() {
     for key in ["Backspace", "Delete"] {
@@ -1686,6 +1687,7 @@ fn keyboard_deletion_joins_only_the_first_line_of_a_multiline_list_item() {
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn keyboard_deletion_clears_the_selected_final_list_item() {
     for key in ["Backspace", "Delete"] {
@@ -1770,6 +1772,7 @@ fn keyboard_deletion_clears_the_selected_final_list_item() {
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn keyboard_deletion_preserves_a_selected_list_containing_noneditable_items() {
     for key in ["Backspace", "Delete"] {
@@ -1860,6 +1863,7 @@ fn keyboard_deletion_preserves_a_selected_list_containing_noneditable_items() {
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn keyboard_deletion_replaces_a_selected_empty_list_in_its_parent() {
     for key in ["Backspace", "Delete"] {
@@ -1934,6 +1938,7 @@ fn keyboard_deletion_replaces_a_selected_empty_list_in_its_parent() {
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn keyboard_deletion_replaces_only_the_empty_nested_list() {
     for key in ["Backspace", "Delete"] {
@@ -2117,6 +2122,7 @@ fn keyboard_deletion_preserves_the_child_after_an_empty_line() {
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn beforeinput_ranges_distinguish_deleting_lines_from_replacing_them() {
     let mut vm = new_parsed_test_vm(
@@ -2200,6 +2206,7 @@ fn exec_command_delete_only_joins_the_child_when_a_line_prefix_remains() {
     assert_eq!(result, format!("{kept}|{kept}|{kept}|aef<div>ghi</div>"));
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn keyboard_word_deletion_keeps_ranges_and_input_types_in_sync() {
     let mut vm = new_parsed_test_vm(

@@ -10,7 +10,6 @@ pub(crate) use context_host::{SvgUseLoad, WindowTaskLedger, svg_smil};
 mod current_input;
 #[cfg(feature = "devtools")]
 pub use context_host::RendererScreencastPaintSession;
-#[cfg(feature = "devtools")]
 pub(crate) use context_host::inspector_window_context_id;
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::{BoundaryOrigin, BoundaryTransition};

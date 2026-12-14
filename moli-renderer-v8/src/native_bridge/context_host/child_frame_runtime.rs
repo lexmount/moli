@@ -8,7 +8,6 @@ mod window;
 
 pub(in crate::native_bridge::context_host) use window::ChildWindowProxyRecords;
 pub(crate) use window::caller_can_access_window;
-#[cfg(feature = "devtools")]
 pub(crate) use window::inspector_window_context_id;
 pub(crate) use window::{
     cross_origin_lightweight_popup_id, install_child_window_proxy_access_check_handlers,
