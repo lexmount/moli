@@ -275,7 +275,6 @@ pub(crate) use child_documents::{
 use child_documents::{ChildDocumentParserStore, PendingChildDocumentNavigation};
 use child_frame_runtime::ChildWindowProxyRecords;
 pub(crate) use child_frame_runtime::caller_can_access_window;
-#[cfg(feature = "devtools")]
 pub(crate) use child_frame_runtime::inspector_window_context_id;
 pub(crate) use child_frame_runtime::{
     cross_origin_lightweight_popup_id, is_cross_origin_location_proxy,

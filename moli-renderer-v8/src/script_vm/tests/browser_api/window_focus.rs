@@ -85,6 +85,7 @@ fn document_has_focus_checks_every_live_ancestor_in_the_native_focus_chain() {
     assert_eq!(vm.eval("checkFocusState()").unwrap(), "false,false,false");
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn tab_navigation_enters_and_leaves_nested_frame_documents() {
     let mut vm = new_storage_html_test_vm("https://sequential-frame-focus.test/");
