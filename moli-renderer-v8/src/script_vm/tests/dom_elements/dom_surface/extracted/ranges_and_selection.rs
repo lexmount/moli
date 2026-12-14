@@ -5029,6 +5029,62 @@ fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
 }
 
 #[test]
+fn exec_command_inline_decorations_replace_only_the_selected_strike_alias() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-strike-alias.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const css of ["true", "false"]) {
+    document.execCommand("styleWithCSS", false, css);
+    for (const line of ["underline", "overline"]) {
+      for (const partial of [false, true]) {
+        box.innerHTML = 'a<s style="text-decoration:' + line + '">bcd</s>e';
+        const original = box.innerHTML;
+        const text = box.firstElementChild.firstChild;
+        const other = document.createRange();
+        other.setStart(text, 1);
+        other.setEnd(text, 2);
+        selection.setBaseAndExtent(text, partial ? 2 : 3, text, partial ? 1 : 0);
+        const range = selection.getRangeAt(0);
+        if (document.queryCommandState("strikeThrough") || !document.execCommand("strikeThrough") ||
+            !document.queryCommandState("strikeThrough") || selection.getRangeAt(0) !== range ||
+            selection.direction !== "backward" || selection.toString() !== (partial ? "c" : "bcd") ||
+            other.toString() !== "c")
+          failures.push([css, line, partial, "selection", box.innerHTML]);
+        const target = box.children[partial ? 1 : 0];
+        const outside = Array.from(box.querySelectorAll("s"));
+        if (box.textContent !== "abcde" || outside.length !== (partial ? 2 : 0) ||
+            outside.some((el, i) => el.textContent !== "bd"[i] || el.style.textDecorationLine !== line) ||
+            !target || target.textContent !== selection.toString() ||
+            (css === "true"
+              ? target.localName !== "span" || target.style.textDecorationLine !== line + " line-through" ||
+                target.style.length !== 1
+              : target.localName !== (line === "underline" ? "u" : "span") ||
+                target.firstChild.localName !== "strike" || getComputedStyle(target).textDecorationLine !== line))
+          failures.push([css, line, partial, "wrapping", box.innerHTML]);
+        const changed = box.innerHTML;
+        if (!document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== changed)
+          failures.push([css, line, partial, "history", box.innerHTML]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("strikeThrough should retain the selected alias's other decoration");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_inline_decorations_respect_overridden_tag_defaults() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-decoration.test/",
