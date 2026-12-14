@@ -45,6 +45,11 @@ use moli_webapi::svg_values::{
 mod animation;
 mod bindings;
 mod builders;
+mod number_list_attributes;
+pub(crate) use number_list_attributes::{
+    NumberListAttributeProjection, apply_number_list_attribute_projections,
+    collect_number_list_attribute_projections,
+};
 mod callbacks;
 mod coordinates;
 mod filters;

@@ -325,6 +325,9 @@ pub(super) fn build_svg_animated_value_list_for_attribute<'s>(
     if let Some(base_val) = svg_animated_value_list_member(scope, object, "baseVal", kind) {
         set_svg_value_list_owner_attribute(scope, base_val, owner, attribute);
     }
+    if matches!(kind, SvgListKind::Number) {
+        super::number_list_attributes::register(scope, owner, attribute, object);
+    }
     object.into()
 }
 
@@ -1470,13 +1473,26 @@ pub(super) fn sync_svg_value_list_from_owner_attribute<'s>(
         return;
     };
     let raw = svg_owner_attribute_value(scope, owner, &attribute);
-    let raw_value = raw.clone().unwrap_or_default();
-    if svg_value_list_synced_attribute_value(scope, list).as_deref() == Some(raw_value.as_str()) {
+    sync_svg_value_list_from_attribute_value(scope, list, raw.as_deref(), kind);
+}
+
+pub(super) fn sync_svg_value_list_from_attribute_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+    raw: Option<&str>,
+    kind: SvgListKind,
+) {
+    let raw_value = raw.unwrap_or_default();
+    if svg_value_list_synced_attribute_value(scope, list).as_deref() == Some(raw_value) {
         return;
     }
-    let items = build_svg_value_list_items_from_attribute(scope, raw.as_deref(), kind);
+    let Some(context) = list.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let items = build_svg_value_list_items_from_attribute(scope, raw, kind);
     set_svg_value_list_items(scope, list, items, kind);
-    set_svg_value_list_synced_attribute_value(scope, list, &raw_value);
+    set_svg_value_list_synced_attribute_value(scope, list, raw_value);
 }
 
 pub(super) fn build_svg_value_list_items_from_attribute<'s>(
@@ -1541,8 +1557,10 @@ pub(super) fn reflect_svg_value_list_to_owner_attribute<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let _ = runtime.set_attribute(scope, runtime_ptr, handle, &attribute, &value);
+    // Attribute mutation also updates exposed list wrappers. This list already
+    // owns the serialized items, including an item just inserted by script.
     set_svg_value_list_synced_attribute_value(scope, list, &value);
+    let _ = runtime.set_attribute(scope, runtime_ptr, handle, &attribute, &value);
 }
 
 pub(super) fn reflect_svg_value_list_item_to_owner_list<'s>(

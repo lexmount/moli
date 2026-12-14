@@ -1950,6 +1950,8 @@ pub(crate) struct RuntimeMutationApplyResult {
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
     inline_style_attribute_csp_mutations: Vec<InlineStyleAttributeCspMutation>,
     connected_style_csp_roots: Vec<DomHandle>,
+    number_list_attribute_projections:
+        Vec<context_bootstrap::svg_runtime::NumberListAttributeProjection>,
 }
 
 #[derive(Clone, Debug)]
@@ -1988,7 +1990,12 @@ pub(super) fn finish_runtime_mutation_effects(
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
         connected_style_csp_roots,
+        number_list_attribute_projections,
     } = result;
+    context_bootstrap::svg_runtime::apply_number_list_attribute_projections(
+        scope,
+        number_list_attribute_projections,
+    );
 
     runtime.queue_devtools_dom_mutations(devtools_dom_mutations);
     unsafe { &mut *host_ptr }.retire_disconnected_svg_use_clients(disconnected_svg_use_roots);
@@ -2334,6 +2341,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
         connected_style_csp_roots,
+        number_list_attribute_projections: Vec::new(),
     }
 }
 
@@ -2351,6 +2359,13 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);
     let mut result = prepare_runtime_mutation_effects(dom_host, &effects, options);
+    // Apply the captured values after releasing the native mutation borrows.
+    result.number_list_attribute_projections =
+        context_bootstrap::svg_runtime::collect_number_list_attribute_projections(
+            scope,
+            host_ptr,
+            effects.style().attribute_mutations(),
+        );
     let preparation_us = preparation_started
         .map(|started| started.elapsed().as_micros())
         .unwrap_or_default();
