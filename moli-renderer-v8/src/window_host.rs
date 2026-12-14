@@ -17,10 +17,7 @@ use super::{
         element::{
             ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
             STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
-            STYLE_DECLARATION_SCREEN_HEIGHT_SLOT, STYLE_DECLARATION_SCREEN_WIDTH_SLOT,
-            STYLE_DECLARATION_TARGET_CONTEXT_EPOCH_SLOT,
-            STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT, STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT,
-            STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT, computed_style_target_context,
+            cache_computed_style_target, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
             observable_event_relative_position, perform_click_default_action_for_dispatched_event,
             prepare_legacy_activation_for_dispatched_click,
@@ -1159,13 +1156,6 @@ pub(crate) fn build_computed_style_object<'s>(
     if returns_empty_style {
         host_ref.retire_computed_style_for_inactive_handle(handle);
     }
-    let cached_target_empty = match target_context {
-        ComputedStyleTargetContext::ChildFrameDocument { .. } => Some(returns_empty_style),
-        ComputedStyleTargetContext::ActiveDocument
-        | ComputedStyleTargetContext::PopupDocument { .. }
-        | ComputedStyleTargetContext::EmptyForDetached => None,
-    };
-    let viewport = target_context.viewport(host_ref);
     let read_document = match target_context {
         ComputedStyleTargetContext::PopupDocument { document_handle } => Some(document_handle),
         _ => None,
@@ -1203,26 +1193,13 @@ pub(crate) fn build_computed_style_object<'s>(
         STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
         empty.into(),
     );
-    let target_empty = cached_target_empty
-        .map(|empty| v8::Boolean::new(scope, empty).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
+    cache_computed_style_target(
         scope,
+        host,
         style,
-        STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT,
-        target_empty,
-    );
-    let target_context_epoch = cached_target_empty
-        .map(|_| {
-            v8::BigInt::new_from_u64(scope, host.style_target_context_epoch_for_target(handle))
-                .into()
-        })
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_TARGET_CONTEXT_EPOCH_SLOT,
-        target_context_epoch,
+        handle,
+        target_context,
+        returns_empty_style,
     );
     set_private_value(
         scope,
@@ -1241,36 +1218,6 @@ pub(crate) fn build_computed_style_object<'s>(
         style,
         STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT,
         pseudo_value,
-    );
-    let width = viewport
-        .width
-        .map(|width| v8::Number::new(scope, width).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(scope, style, STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT, width);
-    let height = viewport
-        .height
-        .map(|height| v8::Number::new(scope, height).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(scope, style, STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT, height);
-    let screen_width = viewport
-        .screen_width
-        .map(|screen_width| v8::Number::new(scope, screen_width).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_SCREEN_WIDTH_SLOT,
-        screen_width,
-    );
-    let screen_height = viewport
-        .screen_height
-        .map(|screen_height| v8::Number::new(scope, screen_height).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_SCREEN_HEIGHT_SLOT,
-        screen_height,
     );
     Some(style)
 }

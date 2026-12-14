@@ -1594,20 +1594,14 @@ impl PageScriptHost {
         self.clear_layout_rect_cache();
     }
 
-    pub(crate) fn style_target_context_epoch(&self) -> u64 {
-        self.style_engine
-            .target_context_epoch_for_document(self.document_handle())
-    }
-
-    /// Tree and slot mutations bump the epoch of the Document that owns the
-    /// mutated nodes. A frame target's verdict also follows its frame's
-    /// rendered state, which the ancestor Documents control. Epochs only grow,
-    /// so their sum along the frame chain is a valid freshness key.
-    pub(crate) fn style_target_context_epoch_for_target(&self, handle: DomHandle) -> u64 {
-        let mut document = self
+    /// Epochs only increase within a frame chain. An adopted element can
+    /// switch to an unrelated chain with the same sum, so keep its owner too.
+    pub(crate) fn style_target_context_key(&self, handle: DomHandle) -> (DomHandle, u64) {
+        let owner = self
             .dom_host()
             .owner_document_handle(handle)
             .unwrap_or_else(|| self.document_handle());
+        let mut document = owner;
         let mut epoch = 0u64;
         loop {
             epoch = epoch.saturating_add(
@@ -1622,14 +1616,10 @@ impl PageScriptHost {
                 _ => break,
             }
         }
-        epoch
+        (owner, epoch)
     }
 
-    pub(crate) fn computed_style_cache_generation_for_handle(&self, handle: DomHandle) -> u64 {
-        let document = self
-            .dom_host()
-            .owner_document_handle(handle)
-            .unwrap_or_else(|| self.document_handle());
+    pub(crate) fn computed_style_cache_generation_for_document(&self, document: DomHandle) -> u64 {
         self.style_engine
             .computed_cache_generation_for_document(document)
     }
