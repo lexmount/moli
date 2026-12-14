@@ -94,7 +94,13 @@ impl PageScriptHost {
         endpoint: PendingWindowMessageEndpoint,
         event_type: &str,
     ) {
-        // A Window's own blur/focus is a plain Event, unlike element focus events.
+        // A transition can cross realms. Construct each Window's plain Event
+        // in that Window, even when focus() was invoked from another frame.
+        let Some(context) = (unsafe { &*runtime_ptr }).window_endpoint_context(scope, endpoint)
+        else {
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
         let event = construct_simple_event(scope, event_type, false, false, false)
             .expect("Window focus transition must materialize its Event");
         let runtime = unsafe { &mut *runtime_ptr };
@@ -147,6 +153,17 @@ impl PageScriptHost {
             .map(PendingWindowMessageEndpoint::ChildWindow)
     }
 
+    fn window_endpoint_context<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        endpoint: PendingWindowMessageEndpoint,
+    ) -> Option<v8::Local<'s, v8::Context>> {
+        let dispatch_scope = endpoint.dispatch_scope();
+        let owner = self.current_window_execution_context_owner(dispatch_scope)?;
+        let (_, context) = self.window_execution_context(scope, owner, dispatch_scope)?;
+        Some(context)
+    }
+
     pub(crate) fn scroll_window_endpoint_to(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -157,15 +174,9 @@ impl PageScriptHost {
         if matches!(endpoint, PendingWindowMessageEndpoint::LightweightPopup(_)) {
             return;
         }
-        let dispatch_scope = endpoint.dispatch_scope();
-        let Some(owner) = self.current_window_execution_context_owner(dispatch_scope) else {
+        let Some(context) = self.window_endpoint_context(scope, endpoint) else {
             return;
         };
-        let Some((_, context)) = self.window_execution_context(scope, owner, dispatch_scope) else {
-            return;
-        };
-        let context = v8::Global::new(scope, context);
-        let context = v8::Local::new(scope, &context);
         let target_scope = &mut v8::ContextScope::new(scope, context);
         crate::window_host::scroll_window_to(target_scope, self, x, y);
     }
