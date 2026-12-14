@@ -1677,6 +1677,60 @@ fn beforeinput_ranges_end_at_the_incoming_text_when_joining_from_a_nested_list()
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_keeps_the_cleared_sublist_under_a_sibling_item() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://cleared-sublist.test/",
+            "<!doctype html><div contenteditable></div>",
+        );
+        vm.eval(
+            r#"
+            const host = document.querySelector("div");
+            host.focus();
+            const selection = getSelection();
+            function prepare(html) {
+              host.innerHTML = html;
+              const from = host.querySelector("li").firstChild;
+              const to = host.querySelector("ul li").firstChild;
+              selection.setBaseAndExtent(from, 0, to, to.length);
+            }
+            prepare("<ol><li>abc</li><li value=7><ul><li>def</li></ul></li></ol>");
+            const parent = host.firstChild.lastChild;
+            const item = parent.firstChild.firstChild;
+            "#,
+        )
+        .unwrap();
+        let press = |vm: &mut StandaloneScriptVmHarness| {
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+        };
+        press(&mut vm);
+        assert_eq!(
+            vm.eval(
+                r#"
+                [host.innerHTML, host.firstChild.firstChild === parent,
+                 item.isConnected, selection.isCollapsed, selection.anchorNode === item,
+                 selection.anchorOffset].join("|")
+                "#,
+            )
+            .unwrap(),
+            r#"<ol><li value="7"><ul><li><br></li></ul></li></ol>|true|true|true|true|0"#,
+            "{key}"
+        );
+        // A direct sublist has no sibling item to retain.
+        vm.eval("prepare('<ol><li>abc</li><ul><li>def</li></ul></ol>')")
+            .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("host.innerHTML").unwrap(),
+            "<ol><li><br></li></ol>",
+            "{key}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_preserves_the_unselected_nested_list_and_its_caret() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
