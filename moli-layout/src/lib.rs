@@ -11,11 +11,13 @@ pub(crate) const LAYOUT_SUBPIXELS_PER_CSS_PIXEL: f32 = 64.0;
 
 mod anonymous_style;
 mod builder;
+mod canvas_text;
 mod capture;
 mod containment;
 mod environment;
 mod error;
 mod form;
+mod glyph_metrics;
 mod gradient;
 mod grid;
 mod inline;
@@ -47,6 +49,7 @@ mod world;
 
 pub use anonymous_style::LayoutAnonymousStyleContext;
 pub use builder::build_layout_world;
+pub use canvas_text::CanvasTextMetrics;
 pub use capture::{
     FULL_DOCUMENT_CAPTURE_CSS_DIMENSION_LIMIT, PaintCaptureCrop, PaintCaptureRegion,
     PaintCaptureRequest, PaintCaptureSurface,

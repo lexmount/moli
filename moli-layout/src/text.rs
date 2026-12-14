@@ -39,6 +39,10 @@ pub(crate) struct ParleyDocumentServices {
         TextStyle<'static, 'static, TextBrush>,
         Option<InlineFontMetrics>,
     )>,
+    /// Scaler fonts of the canvas text shaped so far. Entries own their font
+    /// data, which CoreText borrows for faces it loads from data.
+    pub(crate) canvas_scaler_fonts:
+        HashMap<crate::canvas_text::ScalerKey, Option<Arc<crate::glyph_metrics::ScalerFont>>>,
     #[cfg(test)]
     font_family_resolution_miss_count: usize,
 }
@@ -182,6 +186,11 @@ impl ParleyDocumentServices {
         self.resolve_segmented_web_font_families(style, character);
         if let Some(resolver) = self.system_font_family_resolver.as_mut() {
             let mut resolve_family = |family: &mut FontFamilyName<'static>| {
+                if let FontFamilyName::Generic(generic) = family
+                    && let Some(name) = moli_system_fonts::generic_family_name(*generic)
+                {
+                    *family = FontFamilyName::Named(Cow::Owned(name.to_owned()));
+                }
                 if let FontFamilyName::Named(name) = family
                     && let Some(substitute) =
                         resolver.substitute_family(&mut self.font_context.collection, name)
@@ -418,6 +427,27 @@ impl ParleyDocumentServices {
             self.inline_font_metrics_cache.push((cache_key, metrics));
         }
         metrics
+    }
+
+    /// Whether a named CSS family selects an installed or a registered face.
+    pub(crate) fn named_family_is_installed(&mut self, name: &str) -> bool {
+        if self
+            .web_font_families
+            .contains_key(&font_family_name_key(name))
+        {
+            return true;
+        }
+        let Some(resolver) = self.system_font_family_resolver.as_mut() else {
+            return false;
+        };
+        match resolver.substitute_family(&mut self.font_context.collection, name) {
+            Some(substitute) => self
+                .font_context
+                .collection
+                .family_id(&substitute)
+                .is_some(),
+            None => self.font_context.collection.family_id(name).is_some(),
+        }
     }
 
     fn primary_font_identity(
@@ -1420,6 +1450,7 @@ fn build_parley_services(
         web_font_families: BTreeMap::new(),
         font_family_resolution_plans: Vec::new(),
         inline_font_metrics_cache: Vec::new(),
+        canvas_scaler_fonts: HashMap::new(),
         #[cfg(test)]
         font_family_resolution_miss_count: 0,
     };

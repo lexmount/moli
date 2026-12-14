@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use fontique::{Collection, CollectionOptions};
+use fontique::{Collection, CollectionOptions, GenericFamily};
 
 #[cfg(any(
     test,
@@ -131,6 +131,23 @@ impl SystemFontFamilyResolver {
 
 fn normalized_family_name(name: &str) -> String {
     name.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// The system font Chromium's Mac preferences map a generic family to.
+pub fn generic_family_name(family: GenericFamily) -> Option<&'static str> {
+    if cfg!(any(target_os = "macos", target_os = "ios")) && family == GenericFamily::Monospace {
+        return Some("Menlo");
+    }
+    None
+}
+
+/// The family Chromium shapes with when every requested family is missing.
+pub fn last_resort_font_family() -> &'static str {
+    if cfg!(windows) {
+        "Times New Roman"
+    } else {
+        "Times"
+    }
 }
 
 #[cfg(not(any(

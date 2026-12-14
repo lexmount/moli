@@ -29,6 +29,7 @@ mod anchors;
 mod animations;
 mod attributes;
 mod canvas;
+pub(crate) mod canvas_text;
 mod class_list;
 mod content;
 mod dataset;

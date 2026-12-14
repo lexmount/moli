@@ -51,34 +51,6 @@ impl TextBaseline {
     }
 }
 
-pub fn measure_text_width(text: &str, font: &str) -> f64 {
-    let scale = text_scale(font);
-    let glyph_advance = 8u32.saturating_mul(scale) + scale;
-    text.chars().count() as f64 * glyph_advance as f64
-}
-
-pub fn measure_text_vertical_bounds(text: &str, font: &str, baseline: TextBaseline) -> (f64, f64) {
-    let mut first_row = 8;
-    let mut end_row = 0;
-    for glyph in text.chars().filter_map(|ch| BASIC_FONTS.get(ch)) {
-        for (row, bits) in glyph.into_iter().enumerate() {
-            if bits != 0 {
-                first_row = first_row.min(row);
-                end_row = end_row.max(row + 1);
-            }
-        }
-    }
-    if first_row >= end_row {
-        return (0.0, 0.0);
-    }
-    let scale = text_scale(font);
-    let top = baseline.top_offset(scale);
-    (
-        -(top + first_row as f64 * f64::from(scale)),
-        top + end_row as f64 * f64::from(scale),
-    )
-}
-
 pub fn draw_text(
     pixels: &mut [u8],
     canvas_width: u32,

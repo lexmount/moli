@@ -11,8 +11,9 @@ use style::{
     dom::{TElement, TNode},
     invalidation::element::restyle_hints::RestyleHint,
     properties::{
-        ComputedValues, FirstLineReparenting, Importance, PropertyDeclaration,
-        PropertyDeclarationBlock, cascade,
+        ComputedValues, FirstLineReparenting, Importance, LonghandId, PropertyDeclaration,
+        PropertyDeclarationBlock, PropertyDeclarationId, PropertyId, SourcePropertyDeclaration,
+        cascade, parse_one_declaration_into,
     },
     rule_cache::RuleCacheConditions,
     rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags},
@@ -21,10 +22,15 @@ use style::{
     servo_arc::Arc as ServoArc,
     shared_lock::StylesheetGuards,
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
-    stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
+    stylesheets::{
+        CssRuleType, Origin, PagePseudoClassFlags, UrlExtraData, layer_rule::LayerOrder,
+    },
     stylist::RuleInclusion,
     traversal::restyle_element,
-    values::specified::{Margin, NoCalcLength},
+    values::{
+        computed::font::FontStyle,
+        specified::{Margin, NoCalcLength},
+    },
 };
 
 #[cfg(test)]
@@ -343,6 +349,120 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             .style
             .0
         }))
+    }
+
+    /// A canvas `font` attribute value, cascaded over the canvas element's own
+    /// computed style as Chromium's canvas font resolution does.
+    pub(crate) fn canvas_font_style(
+        &mut self,
+        inheritance: Option<ServoArc<ComputedValues>>,
+        font: &str,
+    ) -> Option<ServoArc<ComputedValues>> {
+        let inheritance = match inheritance {
+            Some(inheritance) => inheritance,
+            // Chromium resolves fonts of a canvas without a rendered element
+            // against a 10px sans-serif default style.
+            None => {
+                let default = self
+                    .context
+                    .shared
+                    .stylist
+                    .device()
+                    .default_computed_values_arc()
+                    .clone();
+                self.cascade_canvas_font(&default, "10px sans-serif")?
+            }
+        };
+        self.cascade_canvas_font(&inheritance, font)
+    }
+
+    fn cascade_canvas_font(
+        &mut self,
+        inheritance: &ComputedValues,
+        font: &str,
+    ) -> Option<ServoArc<ComputedValues>> {
+        let mut parsed = SourcePropertyDeclaration::default();
+        parse_one_declaration_into(
+            &mut parsed,
+            PropertyId::parse_unchecked("font", None).ok()?,
+            font,
+            Origin::Author,
+            &UrlExtraData(self.document_url.clone().into()),
+            None,
+            style_traits::ParsingMode::DEFAULT,
+            QuirksMode::NoQuirks,
+            CssRuleType::Style,
+        )
+        .ok()?;
+        // Custom property substitution is not available to canvas fonts.
+        if parsed.declarations.iter().any(|declaration| {
+            declaration.is_custom() || matches!(declaration, PropertyDeclaration::WithVariables(_))
+        }) {
+            return None;
+        }
+        let longhand = |id| {
+            parsed
+                .declarations
+                .iter()
+                .find(|declaration| declaration.id() == PropertyDeclarationId::Longhand(id))
+                .cloned()
+        };
+        let size = longhand(LonghandId::FontSize)?;
+        let family = longhand(LonghandId::FontFamily)?;
+        // Chromium's canvas font keeps the classic longhands only: kerning,
+        // feature and variation settings stay inherited from the element.
+        let mut declarations = PropertyDeclarationBlock::new();
+        for declaration in [
+            longhand(LonghandId::FontStyle),
+            longhand(LonghandId::FontVariantCaps),
+            longhand(LonghandId::FontWeight),
+            longhand(LonghandId::FontWidth),
+            Some(size),
+            longhand(LonghandId::LineHeight),
+            Some(family),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            declarations.push(declaration, Importance::Normal);
+        }
+        let stylist = self.context.shared.stylist;
+        let node = stylist.rule_tree().insert_ordered_rules_with_important(
+            std::iter::once(ApplicableDeclarationBlock::from_declarations(
+                ServoArc::new(self.context.adapter.shared_lock().wrap(declarations)),
+                CascadeLevel::new(CascadeOrigin::Author),
+                LayerOrder::root(),
+            ))
+            .map(ApplicableDeclarationBlock::for_rule_tree),
+            &self.context.shared.guards,
+        );
+        let style = cascade::<StyloElement>(
+            stylist,
+            None,
+            &node,
+            &self.context.shared.guards,
+            Some(inheritance),
+            Some(inheritance),
+            FirstLineReparenting::No,
+            &Default::default(),
+            None,
+            ComputedValueFlags::empty(),
+            RuleCascadeFlags::empty(),
+            None,
+            &mut RuleCacheConditions::default(),
+            None,
+            &mut TreeCountingCaches::default(),
+        );
+        // The canvas font parser rejects oblique angles other than the
+        // `oblique` keyword's default.
+        let font_style = style.get_font().font_style;
+        if !matches!(
+            font_style,
+            FontStyle::NORMAL | FontStyle::ITALIC | FontStyle::OBLIQUE
+        ) {
+            return None;
+        }
+        Some(style)
     }
 
     pub(crate) fn element_styles(

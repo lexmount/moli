@@ -17,7 +17,12 @@ use crate::context_bootstrap::image_data::{
     build_image_data_object, build_image_data_object_with_bytes, image_data_bytes_from_object,
     image_data_dimensions_from_object,
 };
-use crate::native_bridge::{CanvasImageSize, element::image_selected_source};
+use crate::document_runtime::DomHandle;
+use crate::native_bridge::{
+    CanvasImageSize, PageScriptHost,
+    element::{canvas_text, image_selected_source},
+    node_runtime_and_handle_from_object_or_detached,
+};
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
@@ -25,8 +30,8 @@ use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
     DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline, blit_draw_image_filtered,
     blit_image_data, byte_len, composite_rgba8_over, decode_raster_data_url,
-    draw_text_with_baseline, extract_image_data, measure_text_vertical_bounds, measure_text_width,
-    normalize_rect as canvas_normalize_rect, paint_rect,
+    draw_text_with_baseline, extract_image_data, normalize_rect as canvas_normalize_rect,
+    paint_rect,
 };
 use moli_layout::{
     PaintBrush, PaintColor, PaintFillRule, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape,
@@ -463,8 +468,32 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    set_context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT, &font);
+    // An unparsable font leaves the previous font unchanged; a valid one is
+    // stored in its normalized form.
+    if let Some((runtime, canvas)) = canvas_text_host(scope, args.this())
+        && let Some(resolved) =
+            canvas_text::resolve_canvas_font(unsafe { &*runtime }, canvas, &font)
+    {
+        set_context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT, &resolved);
+    }
     rv.set_undefined();
+}
+
+/// The host that resolves canvas fonts, and the canvas element when one owns
+/// the context. Offscreen canvases inherit from the default font style.
+fn canvas_text_host<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
+    if let Some((runtime, handle)) = canvas_owner_from_context(scope, context)
+        .and_then(|canvas| node_runtime_and_handle_from_object_or_detached(scope, canvas).ok())
+    {
+        return Some((runtime, Some(handle)));
+    }
+    let creation = context.get_creation_context(scope);
+    let context = creation.unwrap_or_else(|| scope.get_current_context());
+    let runtime = crate::util::context_host_ptr_from_context_slot(context)?;
+    Some((runtime, None))
 }
 
 pub(crate) fn canvas_context_image_smoothing_enabled_getter_callback<'s>(
@@ -2030,13 +2059,23 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     };
     let font = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let baseline = canvas_text_baseline(scope, args.this());
-    let (actual_bounding_box_ascent, actual_bounding_box_descent) =
-        measure_text_vertical_bounds(&parsed.text, &font, baseline);
+    let metrics = canvas_text_host(scope, args.this()).map_or(
+        moli_layout::CanvasTextMetrics::EMPTY,
+        |(runtime, canvas)| {
+            canvas_text::measure_canvas_text(unsafe { &*runtime }, canvas, &font, &parsed.text)
+        },
+    );
     let declaration = CanvasTextMetricsDeclaration {
-        width: measure_text_width(&parsed.text, &font),
-        actual_bounding_box_ascent,
-        actual_bounding_box_descent,
+        width: f64::from(metrics.width),
+        actual_bounding_box_left: f64::from(metrics.actual_bounding_box_left),
+        actual_bounding_box_right: f64::from(metrics.actual_bounding_box_right),
+        font_bounding_box_ascent: f64::from(metrics.font_bounding_box_ascent),
+        font_bounding_box_descent: f64::from(metrics.font_bounding_box_descent),
+        actual_bounding_box_ascent: f64::from(metrics.actual_bounding_box_ascent),
+        actual_bounding_box_descent: f64::from(metrics.actual_bounding_box_descent),
+        hanging_baseline: f64::from(metrics.hanging_baseline),
+        alphabetic_baseline: f64::from(metrics.alphabetic_baseline),
+        ideographic_baseline: f64::from(metrics.ideographic_baseline),
     };
     let relevant_context = canvas_context_relevant_context(scope, args.this())
         .unwrap_or_else(|| scope.get_current_context());

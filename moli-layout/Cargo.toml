@@ -16,6 +16,7 @@ moli-svg = { path = "../moli-svg" }
 moli-system-fonts = { path = "../moli-system-fonts" }
 moli-trace = { path = "../moli-trace" }
 read-fonts = "0.41.0"
+skrifa = "0.44.0"
 slotmap = "1.1.1"
 stylo = "0.22"
 stylo_taffy = { git = "https://github.com/DioxusLabs/blitz", rev = "fb8d6c15e9ce062b3b41e71cd48988f0093506cc", default-features = false, features = ["std", "block", "flexbox", "grid", "floats"] }
@@ -30,6 +31,11 @@ parley = "=0.11.0"
 
 [target.'cfg(target_env = "ohos")'.dependencies]
 parley = { version = "=0.11.0", default-features = false, features = ["std"] }
+
+[target.'cfg(any(target_os = "macos", all(target_os = "ios", target_arch = "aarch64", target_abi = "")))'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGAffineTransform", "CGDataProvider", "CGFont", "CGPath"] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "objc2-core-graphics"] }
 
 [lints]
 workspace = true
