@@ -432,12 +432,21 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                 }
             } else if !disable && self.editable(parent) {
                 let mut line = vec![node];
+                let mut paragraphs = self.is_paragraph(node);
                 while let Some(&next) = pending.front() {
                     let last = *line.last()?;
-                    if self.dom().next_sibling(last) != Some(next)
-                        || self.dom().is_html_element_named(last, "br")
-                        || !self.inline(last)
-                        || !self.inline(next)
+                    if self.dom().next_sibling(last) != Some(next) {
+                        break;
+                    }
+                    if self.inline(last) {
+                        if self.dom().is_html_element_named(last, "br") || !self.inline(next) {
+                            break;
+                        }
+                        paragraphs = false;
+                    } else if !paragraphs
+                        || !self.editable(next)
+                        || !self.is_paragraph(next)
+                        || self.inline(next)
                     {
                         break;
                     }
@@ -445,7 +454,7 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                     line.push(next);
                 }
                 if line.iter().any(|&node| self.editable(node)) {
-                    lists_to_merge.push(self.wrap_line(&line)?);
+                    lists_to_merge.push(self.wrap_lines(&line, paragraphs)?);
                     changed = true;
                 }
             }
@@ -482,7 +491,13 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         Some(item)
     }
 
-    fn wrap_line(&mut self, nodes: &[DomHandle]) -> Option<DomHandle> {
+    fn is_paragraph(&self, node: DomHandle) -> bool {
+        self.dom().node(node).is_some_and(|node| {
+            node.namespace() == Some(XHTML_NS) && matches!(node.local_name(), Some("p" | "div"))
+        })
+    }
+
+    fn wrap_lines(&mut self, nodes: &[DomHandle], paragraphs: bool) -> Option<DomHandle> {
         let first = *nodes.first()?;
         let preceding = self.dom().node(first)?.prev_sibling();
         let preceding_break = preceding.filter(|&node| {
@@ -497,25 +512,49 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                     })
         });
         let position = self.before(first)?;
-        let list = self.create_at(self.kind.tag_name(), position)?;
+        let list = self.new_element(self.kind.tag_name());
+        // The first paragraph supplies the direction for all list markers.
+        // Set it before insertion so adjacent lists keep their own direction.
+        if paragraphs
+            && let Some(direction) = self
+                .dom()
+                .node(first)?
+                .as_element()?
+                .attribute_ns_dom_string("", "dir")
+        {
+            let dom = unsafe { &mut *self.runtime_ptr }.dom_host_mut();
+            if let Some(value) = direction.as_str() {
+                dom.set_attribute(list, "dir", value);
+            } else {
+                dom.set_attribute_utf16_units(
+                    list,
+                    "dir",
+                    direction.as_str_lossy(),
+                    direction.utf16_units().into_owned(),
+                );
+            }
+        }
+        self.insert(list, position)?;
         let item_position = Position {
             parent: list,
             before: None,
         };
-        if nodes.len() == 1
-            && self.dom().node(first).is_some_and(|node| {
-                node.namespace() == Some(XHTML_NS) && matches!(node.local_name(), Some("p" | "div"))
-            })
-        {
-            let item = self.replace(first, "li", item_position)?;
-            if self.dom().first_child(item).is_none() {
-                self.create_at(
-                    "br",
-                    Position {
-                        parent: item,
-                        before: None,
-                    },
-                )?;
+        if paragraphs {
+            for &block in nodes {
+                let item = self.copy_element(block, "li", false)?;
+                unsafe { &mut *self.runtime_ptr }
+                    .dom_host_mut()
+                    .remove_attribute(item, "dir");
+                self.replace_with(block, item, item_position)?;
+                if self.dom().first_child(item).is_none() {
+                    self.create_at(
+                        "br",
+                        Position {
+                            parent: item,
+                            before: None,
+                        },
+                    )?;
+                }
             }
         } else {
             let item = self.create_at("li", item_position)?;
@@ -960,6 +999,16 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
 
     fn replace(&mut self, old: DomHandle, tag: &str, position: Position) -> Option<DomHandle> {
         let replacement = self.copy_element(old, tag, false)?;
+        self.replace_with(old, replacement, position)?;
+        Some(replacement)
+    }
+
+    fn replace_with(
+        &mut self,
+        old: DomHandle,
+        replacement: DomHandle,
+        position: Position,
+    ) -> Option<()> {
         let children = self.dom().child_nodes(old)?;
         self.insert(replacement, position)?;
         self.move_children_preserving_ranges(
@@ -975,7 +1024,7 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         for bookmark in &mut *self.bookmarks {
             bookmark.follow_replaced_node(old, replacement);
         }
-        Some(replacement)
+        Some(())
     }
 
     fn copy_element(&self, source: DomHandle, tag: &str, drop_id: bool) -> Option<DomHandle> {
