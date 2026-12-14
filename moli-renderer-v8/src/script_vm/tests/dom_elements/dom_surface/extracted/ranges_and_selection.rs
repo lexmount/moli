@@ -1538,6 +1538,73 @@ fn keyboard_deletion_keeps_block_attributes_when_joining_items() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn beforeinput_ranges_end_at_the_incoming_text_when_joining_from_a_nested_list() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://nested-list-range.test/",
+            "<!doctype html><div contenteditable></div>",
+        );
+        vm.eval(
+            r##"
+            const host = document.querySelector("div");
+            host.focus();
+            const selection = getSelection();
+            let from, to, target;
+            function prepare(html) {
+              host.innerHTML = html;
+              from = host.querySelector("#from").firstChild;
+              to = host.querySelector("#to");
+              selection.setBaseAndExtent(to, 0, from, 0);
+              target = null;
+            }
+            host.onbeforeinput = event => {
+              [target] = event.getTargetRanges();
+              event.preventDefault();
+            };
+            function check(end) {
+              return target.startContainer === from && target.startOffset === 0 &&
+                     target.endContainer === end && target.endOffset === 0 &&
+                     selection.anchorNode === to && selection.focusNode === from;
+            }
+            "##,
+        )
+        .unwrap();
+        for (html, end) in [
+            (
+                "<ul><li><ol><li id=from>ab</li></ol></li></ul><ol><li id=to>cd</li></ol>",
+                "to.firstChild",
+            ),
+            (
+                "<ul><ol><li id=from>ab</li></ol></ul><ol><li id=to><b>cd</b></li></ol>",
+                "to.firstChild.firstChild",
+            ),
+            (
+                "<ul><li><ol><li id=from>ab</li></ol></li><li id=to>cd</li></ul>",
+                "to",
+            ),
+            (
+                "<ul><li id=from>ab</li></ul><ol><li id=to>cd</li></ol>",
+                "to",
+            ),
+            (
+                "<ul><li><ol><li id=from>ab</li></ol></li></ul><ol><li id=to><b contenteditable=false>cd</b></li></ol>",
+                "to",
+            ),
+        ] {
+            vm.eval(&format!("prepare('{html}')")).unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval(&format!("check({end})")).unwrap(),
+                "true",
+                "{key} {html}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_preserves_the_unselected_nested_list_and_its_caret() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
