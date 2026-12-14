@@ -160,7 +160,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
         Option<&str>,
         &[(String, Vec<u8>)],
         bool,
-        Option<moli_fetch::NegotiatedHttpVersion>,
+        &moli_fetch::NetworkResponseMetadata,
     )>,
     redirect_has_extra_info: bool,
     cookie_access_report: Option<&StoredCookieQueryReport>,
@@ -189,7 +189,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
                 redirect_status_text,
                 redirect_headers,
                 redirect_from_cache,
-                negotiated_http_version,
+                network_metadata,
             )| {
                 NetworkRedirectResponseEvent {
                     url: redirect_url.as_str().to_owned(),
@@ -198,7 +198,9 @@ pub(super) fn emit_main_document_request_will_be_sent(
                     response_headers: redirect_headers.to_vec(),
                     encoded_data_length: 0,
                     from_cache: redirect_from_cache,
-                    response_protocol: negotiated_http_version
+                    response_connection: network_metadata.connection.clone(),
+                    response_protocol: network_metadata
+                        .negotiated_http_version
                         .map(|version| version.protocol_name().to_owned()),
                 }
             },
@@ -212,6 +214,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
         status_text: None,
         response_headers: Vec::new(),
         response_mime_type: None,
+        response_connection: None,
         response_protocol: None,
         encoded_data_length: None,
         from_cache: false,
@@ -265,8 +268,6 @@ pub(super) fn emit_request_will_be_sent_extra_info(
 
 pub(super) fn emit_main_document_response_received(
     output: &mut MainDocumentProgressOutputTarget<'_>,
-    peer: Option<std::net::SocketAddr>,
-    tls: Option<&moli_fetch::TlsConnectionInfo>,
     session_id: Option<&str>,
     request_id: &str,
     frame_id: &str,
@@ -282,7 +283,7 @@ pub(super) fn emit_main_document_response_received(
     emit_extra_info: bool,
     encoded_data_length: usize,
     from_cache: bool,
-    negotiated_http_version: Option<moli_fetch::NegotiatedHttpVersion>,
+    network_metadata: &moli_fetch::NetworkResponseMetadata,
     has_extra_info: bool,
 ) {
     if from_cache {
@@ -298,47 +299,24 @@ pub(super) fn emit_main_document_response_received(
             cookie_set_reports,
         );
     }
-    super::super::events::emit_cdp_network_event_with_peer(
+    super::super::events::emit_response_started(
         output,
-        peer,
-        tls,
-        AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
-            load_metadata: None,
-            target_id: DevToolsTargetId::from(frame_id),
-            frame_id: Some(DevToolsFrameId::from(frame_id)),
-            request_id: DevToolsRequestId::from(request_id),
-            loader_id: Some(DevToolsLoaderId::from(loader_id)),
-            url: final_url.as_str().to_owned(),
-            document_url: None,
-            method: None,
-            request_headers: Vec::new(),
-            request_body: None,
-            request_initiator_type: None,
-            bidi_request_initiator_type: None,
-            redirect_response: None,
-            redirect_has_extra_info: false,
-            request_cookie_report: None,
-            resource_type: Some(DevToolsNetworkResourceType::Document),
-            timestamp: Some(timestamp),
-            wall_time: None,
-            status: Some(status),
-            status_text: None,
-            response_headers: response_headers.to_vec(),
-            response_mime_type: None,
-            response_protocol: negotiated_http_version
-                .map(|version| version.protocol_name().to_owned()),
-            encoded_data_length: Some(encoded_data_length),
-            from_cache,
-            has_extra_info,
-            error_text: None,
-            loading_failed_canceled: false,
-            blocked_intercepts: Vec::new(),
-            fetch_request_id: None,
-            network_id: None,
-
-            auth_challenge: None,
-        }),
         session_id,
+        request_id,
+        frame_id,
+        loader_id,
+        timestamp,
+        final_url,
+        status,
+        None,
+        response_headers,
+        encoded_data_length,
+        from_cache,
+        network_metadata,
+        has_extra_info,
+        DevToolsNetworkResourceType::Document,
+        &[],
+        None,
     );
 }
 
@@ -397,6 +375,7 @@ pub(super) fn emit_loading_failed(
             status_text: None,
             response_headers: Vec::new(),
             response_mime_type: None,
+            response_connection: None,
             response_protocol: None,
             encoded_data_length: None,
             from_cache: false,

@@ -655,7 +655,7 @@ impl ScriptVm {
             redirect_chain,
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         if let PendingSubresourceContinuation::ChildDocument(fetch) = pending.continuation {
             self._context_host
@@ -904,7 +904,7 @@ impl ScriptVm {
                     redirect_chain: Vec::new(),
                     from_cache: pending.response.from_cache,
                     cache_state: pending.response.cache_state,
-                    negotiated_http_version: pending.response.negotiated_http_version,
+                    network_metadata: pending.response.network_metadata.clone(),
                 })
                 .with_network_response_extra_info(network_response_extra_info)
         });

@@ -18,7 +18,7 @@ fn redirected_head(allow_redirect_timing: bool) -> ResponseHead {
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     };
     let tao = vec![("Timing-Allow-Origin".to_owned(), b"*".to_vec())];
     ResponseHead {
@@ -43,7 +43,7 @@ fn redirected_head(allow_redirect_timing: bool) -> ResponseHead {
         ],
         from_cache: false,
         cache_state: Default::default(),
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }
 }
 

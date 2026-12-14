@@ -1342,13 +1342,18 @@ async fn response_stage_continue_response_publishes_one_main_document_network_co
     while let Ok(event) = background_rx.try_recv() {
         background_events.push(event.into_protocol_message());
     }
-    assert!(
-        background_events
-            .iter()
-            .any(|event| event["method"] == json!("Network.responseReceived")
-                && event["params"]["requestId"] == LOADER_ID),
-        "responseReceived should be emitted through the streaming background sink: {background_events:?}"
+    let response = background_events
+        .iter()
+        .find(|event| {
+            event["method"] == "Network.responseReceived"
+                && event["params"]["requestId"] == LOADER_ID
+        })
+        .expect("responseReceived from the streaming background sink");
+    assert_eq!(
+        response["params"]["response"]["remoteIPAddress"],
+        "127.0.0.1"
     );
+    assert_eq!(response["params"]["response"]["remotePort"], addr.port());
     let count = |method| {
         background_events
             .iter()

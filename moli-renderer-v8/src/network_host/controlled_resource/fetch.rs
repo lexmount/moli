@@ -123,7 +123,7 @@ impl ControlledFetchStream {
                             cookie_report: head.request_cookie_report.clone().unwrap_or_default(),
                         },
                     ))
-                    .with_negotiated_http_version(head.negotiated_http_version),
+                    .with_network_metadata(head.network_metadata.clone()),
                 ),
             ));
         let body_source_id = super::super::new_network_body_source_id();

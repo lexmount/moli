@@ -263,7 +263,7 @@ async fn native_request_timing_is_transfer_scoped_on_multiplexed_http2() -> Resu
         let buffered = async {
             let response = buffered.await??;
             assert_eq!(
-                response.negotiated_http_version,
+                response.network_metadata.negotiated_http_version,
                 Some(NegotiatedHttpVersion::Http2)
             );
             assert_eq!(response.body_text(), "h2");
@@ -272,7 +272,7 @@ async fn native_request_timing_is_transfer_scoped_on_multiplexed_http2() -> Resu
         let raw = async {
             let mut response = raw.into_response().await?;
             assert_eq!(
-                response.negotiated_http_version,
+                response.network_metadata.negotiated_http_version,
                 Some(NegotiatedHttpVersion::Http2)
             );
             let mut body = Vec::new();
@@ -355,7 +355,7 @@ async fn native_request_timing_waits_for_the_proxy_tunnel() -> Result<()> {
     let (response, released_at) = tokio::join!(fetch, release);
     let mut response = response?;
     assert_eq!(
-        response.negotiated_http_version,
+        response.network_metadata.negotiated_http_version,
         Some(NegotiatedHttpVersion::Http2)
     );
     let mut body = Vec::new();

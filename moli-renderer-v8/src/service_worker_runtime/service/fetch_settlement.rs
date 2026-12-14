@@ -112,7 +112,7 @@ fn service_worker_fetch_stream_response_head(
         redirect_chain: job.request.redirect_chain().to_vec(),
         from_cache: false,
         cache_state: Default::default(),
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }
 }
 
@@ -174,7 +174,7 @@ fn apply_service_worker_synthetic_redirect(
                 request_cookie_report: job.request_cookie_report.take(),
                 cookie_set_reports: Vec::new(),
                 from_cache: false,
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             job.request_client.web_security_disabled(),
         )
@@ -659,7 +659,7 @@ impl ServiceWorkerRuntimeService {
                 redirect_chain: job.request.redirect_chain().to_vec(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             String::from_utf8_lossy(&response.body).into_owned(),
             response.body,
@@ -3717,7 +3717,7 @@ mod tests {
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         });
         job.direct_completion_tx = Some(direct_completion_tx);
 

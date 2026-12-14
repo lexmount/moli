@@ -2443,6 +2443,7 @@ pub struct NetworkRedirectResponseEvent {
     pub response_headers: Vec<(String, Vec<u8>)>,
     pub encoded_data_length: usize,
     pub from_cache: bool,
+    pub response_connection: Option<std::sync::Arc<moli_fetch::NetworkConnectionInfo>>,
     pub response_protocol: Option<String>,
 }
 
@@ -2670,6 +2671,7 @@ pub struct NetworkRequestEvent {
     pub status_text: Option<String>,
     pub response_headers: Vec<(String, Vec<u8>)>,
     pub response_mime_type: Option<String>,
+    pub response_connection: Option<std::sync::Arc<moli_fetch::NetworkConnectionInfo>>,
     pub response_protocol: Option<String>,
     pub encoded_data_length: Option<usize>,
     pub from_cache: bool,

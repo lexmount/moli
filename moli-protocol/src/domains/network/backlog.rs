@@ -122,7 +122,7 @@ fn emit_subresource_redirect_events(
                         redirect.status,
                         &redirect.headers,
                         redirect.from_cache,
-                        redirect.negotiated_http_version,
+                        &redirect.network_metadata,
                     )),
                     redirect.redirect_has_extra_info,
                     redirect.request_cookie_report.as_ref(),
@@ -395,7 +395,7 @@ fn emit_complete_subresource_network_delivery_record(
                     output.cookie_set_reports(),
                     *response_body_len,
                     output.is_from_cache(),
-                    output.negotiated_http_version(),
+                    output.network_metadata(),
                     output.network_request_headers().is_some(),
                     resource_type,
                     &[],
@@ -522,7 +522,7 @@ fn emit_staged_subresource_request_started(
                         redirect.status,
                         redirect.headers.as_slice(),
                         redirect.from_cache,
-                        redirect.negotiated_http_version,
+                        &redirect.network_metadata,
                     )
                 }),
                 request
@@ -701,7 +701,7 @@ fn emit_staged_subresource_response_started(
             output.cookie_set_reports(),
             0,
             output.is_from_cache(),
-            output.negotiated_http_version(),
+            output.network_metadata(),
             output.network_request_headers().is_some(),
             resource_type,
             &blocked_intercepts,
@@ -1431,7 +1431,7 @@ mod tests {
                             request_cookie_report: None,
                             cookie_set_reports: Vec::new(),
                             from_cache: false,
-                            negotiated_http_version: None,
+                            network_metadata: Default::default(),
                         })
                         .unwrap();
                     dispatched.redirect_chain().last().unwrap().clone()
@@ -1754,7 +1754,7 @@ mod tests {
                     request_cookie_report: None,
                     cookie_set_reports: Vec::new(),
                     from_cache: false,
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 };
                 from_url = to_url;
                 dispatched.follow_redirect(redirect).unwrap();

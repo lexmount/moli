@@ -769,6 +769,7 @@ impl RuntimeOwner {
         if let Err(error) = configure_network_observation(
             &mut easy,
             &job.request,
+            &job.current_url,
             request_cookie_report.as_ref(),
             connection.route.is_proxy() && job.current_url.scheme() == "https",
         ) {
@@ -961,6 +962,7 @@ impl RuntimeOwner {
         if let Err(error) = configure_network_observation(
             &mut easy,
             &job.request,
+            &job.current_url,
             request_cookie_report.as_ref(),
             connection.route.is_proxy() && job.current_url.scheme() == "https",
         ) {
@@ -1099,6 +1101,7 @@ impl RuntimeOwner {
                     job,
                     cached_lookup,
                     request_cookie_report,
+                    Default::default(),
                 )
                 .map_err(|(job, error)| (job, None, error))?;
                 return Ok(());
@@ -1178,6 +1181,7 @@ impl RuntimeOwner {
         if let Err(error) = configure_network_observation(
             &mut easy,
             &job.request,
+            &job.current_url,
             request_cookie_report.as_ref(),
             connection.route.is_proxy() && job.current_url.scheme() == "https",
         ) {
@@ -1430,7 +1434,7 @@ impl RuntimeOwner {
                     request_cookie_report: None,
                     cookie_set_reports: response.cookie_set_reports.clone(),
                     from_cache: response.from_cache,
-                    negotiated_http_version: response.negotiated_http_version,
+                    network_metadata: response.network_metadata,
                 },
             );
             job.http_version = RequestHttpVersion::PreferHttp2;
@@ -1608,7 +1612,7 @@ impl RuntimeOwner {
 
         let final_url = job.current_url.clone();
         let negotiated_http_version = negotiated_http_version_from_easy(&easy);
-        let (status, status_text, headers, cookie_set_reports, collector_http_version) = {
+        let (status, status_text, headers, cookie_set_reports, mut network_metadata) = {
             let streaming = easy
                 .get_mut()
                 .streaming_mut()
@@ -1618,10 +1622,11 @@ impl RuntimeOwner {
                 streaming.status_text().map(str::to_owned),
                 streaming.headers().to_vec(),
                 streaming.take_cookie_set_reports(),
-                streaming.negotiated_http_version(),
+                std::mem::take(&mut streaming.network_metadata),
             )
         };
-        let negotiated_http_version = negotiated_http_version.or(collector_http_version);
+        network_metadata.negotiated_http_version =
+            negotiated_http_version.or(network_metadata.negotiated_http_version);
         let transfer_metrics = transfer_metrics_from_easy(&easy, &headers);
         log_request_completion(
             &job.request.method,
@@ -1697,7 +1702,7 @@ impl RuntimeOwner {
                     request_cookie_report,
                     cookie_set_reports,
                     from_cache: false,
-                    negotiated_http_version,
+                    network_metadata,
                 },
             );
             job.http_version = RequestHttpVersion::PreferHttp2;
@@ -1896,7 +1901,7 @@ impl RuntimeOwner {
 
         let final_url = job.current_url.clone();
         let negotiated_http_version = negotiated_http_version_from_easy(&easy);
-        let (status, status_text, headers, cookie_set_reports, collector_http_version) = {
+        let (status, status_text, headers, cookie_set_reports, mut network_metadata) = {
             let streaming = easy
                 .get_mut()
                 .raw_streaming_mut()
@@ -1906,10 +1911,11 @@ impl RuntimeOwner {
                 streaming.status_text().map(str::to_owned),
                 streaming.headers().to_vec(),
                 streaming.take_cookie_set_reports(),
-                streaming.negotiated_http_version(),
+                std::mem::take(&mut streaming.network_metadata),
             )
         };
-        let negotiated_http_version = negotiated_http_version.or(collector_http_version);
+        network_metadata.negotiated_http_version =
+            negotiated_http_version.or(network_metadata.negotiated_http_version);
         let transfer_metrics = transfer_metrics_from_easy(&easy, &headers);
         log_request_completion(
             &job.request.method,
@@ -1984,6 +1990,7 @@ impl RuntimeOwner {
                 job,
                 cached_lookup,
                 request_cookie_report,
+                network_metadata,
             ) {
                 fail_raw_streaming_job(*job, error);
             }
@@ -2055,7 +2062,7 @@ impl RuntimeOwner {
                         request_cookie_report,
                         cookie_set_reports,
                         from_cache: false,
-                        negotiated_http_version,
+                        network_metadata,
                     },
                 );
                 job.http_version = RequestHttpVersion::PreferHttp2;
@@ -2103,7 +2110,7 @@ impl RuntimeOwner {
                     redirect_chain: job.request.redirect_chain,
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version,
+                    network_metadata,
                     network_request_extra_info: request_extra_info,
                 }));
             }
@@ -2189,7 +2196,7 @@ impl RuntimeOwner {
                     request_cookie_report,
                     cookie_set_reports: Vec::new(),
                     from_cache: true,
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
             );
             job.http_version = RequestHttpVersion::PreferHttp2;
@@ -2206,6 +2213,7 @@ impl RuntimeOwner {
         mut job: StreamingRawRuntimeJob,
         cached: CachedStreamingResponseLookup,
         request_cookie_report: Option<StoredCookieQueryReport>,
+        network_metadata: crate::NetworkResponseMetadata,
     ) -> std::result::Result<(), (Box<StreamingRawRuntimeJob>, anyhow::Error)> {
         let final_url = match Url::parse(&cached.final_url) {
             Ok(final_url) => final_url,
@@ -2250,7 +2258,7 @@ impl RuntimeOwner {
                     request_cookie_report,
                     cookie_set_reports: Vec::new(),
                     from_cache: true,
-                    negotiated_http_version: None,
+                    network_metadata,
                 },
             );
             job.http_version = RequestHttpVersion::PreferHttp2;
@@ -2258,7 +2266,7 @@ impl RuntimeOwner {
             return Ok(());
         }
 
-        complete_cached_streaming_raw_job(job, cached, request_cookie_report);
+        complete_cached_streaming_raw_job(job, cached, request_cookie_report, network_metadata);
         Ok(())
     }
 }
@@ -2468,7 +2476,7 @@ struct ActiveRawStreamingTransferContext {
 
 pub(crate) struct FetchTransferHandler {
     #[cfg(feature = "tls-observation")]
-    tls_handle: Option<NonZeroUsize>,
+    tls_handle: Option<(NonZeroUsize, bool)>,
     upload: Cursor<bytes::Bytes>,
     response: FetchResponseCollector,
     response_body_observed: bool,
@@ -2621,15 +2629,27 @@ impl Handler for FetchTransferHandler {
         primary_port: u16,
         _local_port: u16,
     ) -> bool {
-        if let Some(recorder) = &self.network_observation_recorder {
-            recorder.record_peer(primary_ip, primary_port);
+        let connection = Arc::new(crate::NetworkConnectionInfo {
+            peer: primary_ip
+                .parse()
+                .ok()
+                .map(|ip| std::net::SocketAddr::new(ip, primary_port)),
             #[cfg(feature = "tls-observation")]
-            if let Some(handle) = self.tls_handle {
+            tls: self.tls_handle.and_then(|(handle, include_chain)| {
                 // SAFETY: libcurl invokes prereq on the owner thread of this
                 // exact easy handle, after it has connected and before sending.
-                recorder.record_tls(unsafe { crate::tls_observation::capture(handle) });
-            }
+                unsafe { crate::tls_observation::capture(handle, include_chain) }.map(Arc::new)
+            }),
+        });
+        if let Some(recorder) = &self.network_observation_recorder {
+            recorder.record_connection(connection.clone());
         }
+        let metadata = match &mut self.response {
+            FetchResponseCollector::Buffered(collector) => &mut collector.network_metadata,
+            FetchResponseCollector::Streaming(collector) => &mut collector.network_metadata,
+            FetchResponseCollector::StreamingRaw(collector) => &mut collector.network_metadata,
+        };
+        metadata.connection = Some(connection);
         if let Some(timing) = self.response_progress() {
             timing.mark_request_started();
         }
@@ -2698,6 +2718,7 @@ impl Handler for FetchTransferHandler {
 fn configure_network_observation(
     easy: &mut Easy2<FetchTransferHandler>,
     request: &Request,
+    _current_url: &Url,
     request_cookie_report: Option<&StoredCookieQueryReport>,
     capture_proxy_connect_response: bool,
 ) -> Result<()> {
@@ -2708,13 +2729,12 @@ fn configure_network_observation(
     }
     #[cfg(feature = "tls-observation")]
     {
-        let observe = recorder.is_some()
-            && request.url.scheme() == "https"
-            && request.request_mode == crate::RequestMode::Navigate;
-        let handle = observe
+        let include_chain =
+            recorder.is_some() && request.request_mode == crate::RequestMode::Navigate;
+        easy.get_mut().tls_handle = (_current_url.scheme() == "https")
             .then(|| NonZeroUsize::new(easy.raw() as usize))
-            .flatten();
-        easy.get_mut().tls_handle = handle;
+            .flatten()
+            .map(|handle| (handle, include_chain));
     }
     easy.get_mut()
         .begin_transfer(recorder, capture_proxy_connect_response);
@@ -2767,7 +2787,7 @@ fn complete_streaming_html_job(job: StreamingRuntimeJob, response: Response) {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
-            negotiated_http_version: head.negotiated_http_version,
+            network_metadata: head.network_metadata,
             network_request_extra_info,
         }));
     }
@@ -2807,7 +2827,7 @@ fn materialize_cached_response(
             redirect_chain: Vec::new(),
             from_cache: true,
             cache_state,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         bytes,
     ))
@@ -2868,7 +2888,7 @@ fn complete_cached_streaming_html_job(
             redirect_chain,
             from_cache: true,
             cache_state,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
             network_request_extra_info: None,
         }));
     }
@@ -2953,6 +2973,7 @@ fn complete_cached_streaming_raw_job(
     job: StreamingRawRuntimeJob,
     cached: CachedStreamingResponseLookup,
     request_cookie_report: Option<StoredCookieQueryReport>,
+    network_metadata: crate::NetworkResponseMetadata,
 ) {
     let redirected = !job.request.redirect_chain.is_empty();
     let redirect_chain = job.request.redirect_chain.clone();
@@ -3003,7 +3024,7 @@ fn complete_cached_streaming_raw_job(
             redirect_chain,
             from_cache: true,
             cache_state,
-            negotiated_http_version: None,
+            network_metadata,
             network_request_extra_info: None,
         }));
     }
@@ -3348,7 +3369,7 @@ fn critical_client_hint_restart_redirect_info(
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: Some(NegotiatedHttpVersion::Http11),
+        network_metadata: NegotiatedHttpVersion::Http11.into(),
     }
 }
 
@@ -3436,7 +3457,7 @@ fn proxy_connect_response_start(
         redirect_chain: redirect_chain.to_vec(),
         from_cache: false,
         cache_state: Default::default(),
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
         network_request_extra_info: None,
     }
 }
@@ -3540,7 +3561,10 @@ fn collect_buffered_response(
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version,
+                network_metadata: crate::NetworkResponseMetadata {
+                    negotiated_http_version,
+                    connection: collector.network_metadata.connection.clone(),
+                },
             },
             body,
         ),
@@ -3906,7 +3930,7 @@ mod tests {
             completion_tx,
             cancel.clone(),
         );
-        complete_cached_streaming_raw_job(job, cached, None);
+        complete_cached_streaming_raw_job(job, cached, None, Default::default());
         let started = started_rx.await??;
         assert!(started.from_cache);
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -4629,7 +4653,7 @@ mod tests {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 "<!doctype html><html><body>cached</body></html>".to_owned(),
             ),

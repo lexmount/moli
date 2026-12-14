@@ -188,7 +188,7 @@ async fn dedicated_worker_main_scripts_publish_split_target_lifecycle_records() 
         assert_eq!(external_response.body_text(), external_source);
         assert!(external_response.network_request_headers().is_some());
         assert_eq!(
-            external_response.negotiated_http_version,
+            external_response.network_metadata.negotiated_http_version,
             Some(moli_fetch::NegotiatedHttpVersion::Http11)
         );
 
@@ -201,7 +201,7 @@ async fn dedicated_worker_main_scripts_publish_split_target_lifecycle_records() 
         assert_eq!(blob_response.status, 200);
         assert_eq!(blob_response.body_text(), blob_source);
         assert_eq!(blob_response.network_request_headers(), None);
-        assert_eq!(blob_response.negotiated_http_version, None);
+        assert_eq!(blob_response.network_metadata.negotiated_http_version, None);
     })
     .await;
 }

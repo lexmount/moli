@@ -927,7 +927,7 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
                     &[],
                     *body_len,
                     false,
-                    None,
+                    &Default::default(),
                     false,
                     resource_type,
                     &[],

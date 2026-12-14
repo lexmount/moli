@@ -542,7 +542,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         }
     }
 
@@ -571,11 +571,11 @@ mod tests {
                     request_cookie_report: None,
                     cookie_set_reports: Vec::new(),
                     from_cache,
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 }],
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             let document_url = url("https://document.test/page.html");
             validate_cors_response_chain(

@@ -13,8 +13,8 @@ use tracing::debug;
 use url::Url;
 
 use crate::{
-    CrossOriginResourcePolicy, FetchCancelHandle, FetchConfig, NegotiatedHttpVersion,
-    NetworkRequestExtraInfo, Request, RequestRedirectHandling,
+    CrossOriginResourcePolicy, FetchCancelHandle, FetchConfig, NetworkRequestExtraInfo, Request,
+    RequestRedirectHandling,
     cancellation::ResponseProgress,
     client_hints::{ClientHintResponseAction, ClientHintResponsePolicy},
     headers::{decode_http_header_bytes, parse_http_response_header_line},
@@ -129,6 +129,7 @@ pub(crate) fn log_request_completion(
 
 #[derive(Debug, Default)]
 pub(crate) struct ResponseCollector {
+    pub(crate) network_metadata: crate::NetworkResponseMetadata,
     body: Vec<u8>,
     headers: Vec<(String, Vec<u8>)>,
     status: u16,
@@ -164,6 +165,7 @@ impl ResponseCollector {
         if let Some(cancel) = &self.cancel_handle {
             self.response_progress = Some(cancel.response_progress());
         }
+        self.network_metadata = Default::default();
         self.body.clear();
         self.headers.clear();
         self.status = 0;
@@ -220,7 +222,7 @@ pub struct StreamingResponseCollector {
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
     utf8_pending: Vec<u8>,
-    negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub(crate) network_metadata: crate::NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
 }
 
@@ -294,7 +296,7 @@ pub struct RawStreamingResponseCollector {
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
     redirect_handling: RequestRedirectHandling,
-    negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub(crate) network_metadata: crate::NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
 }
 
@@ -341,7 +343,7 @@ impl StreamingResponseCollector {
             response_progress: cancel_handle.response_progress(),
             cancel_handle,
             utf8_pending: Vec::new(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
             network_request_extra_info: None,
         }
     }
@@ -381,7 +383,7 @@ impl StreamingResponseCollector {
         self.client_hint_response_policy = None;
         self.client_hint_restart_requested = false;
         self.utf8_pending.clear();
-        self.negotiated_http_version = None;
+        self.network_metadata = Default::default();
     }
 
     pub(crate) fn begin_request_with_cache_plan(
@@ -424,10 +426,6 @@ impl StreamingResponseCollector {
 
     pub fn status(&self) -> u16 {
         self.status
-    }
-
-    pub(crate) fn negotiated_http_version(&self) -> Option<NegotiatedHttpVersion> {
-        self.negotiated_http_version
     }
 
     pub fn response_too_large_limit(&self) -> Option<usize> {
@@ -583,7 +581,7 @@ impl StreamingResponseCollector {
                 redirect_chain: self.redirect_chain.clone(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: self.negotiated_http_version,
+                network_metadata: self.network_metadata.clone(),
                 network_request_extra_info: self.network_request_extra_info.clone(),
             }));
         }
@@ -740,7 +738,7 @@ impl RawStreamingResponseCollector {
             cancel_handle,
             response_progress,
             redirect_handling: RequestRedirectHandling::Follow,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
             network_request_extra_info: None,
         }
     }
@@ -781,7 +779,7 @@ impl RawStreamingResponseCollector {
         self.callback_error = None;
         self.client_hint_response_policy = None;
         self.client_hint_restart_requested = false;
-        self.negotiated_http_version = None;
+        self.network_metadata = Default::default();
     }
 
     pub(crate) fn begin_request_with_cache_plan(
@@ -823,10 +821,6 @@ impl RawStreamingResponseCollector {
 
     pub fn status(&self) -> u16 {
         self.status
-    }
-
-    pub(crate) fn negotiated_http_version(&self) -> Option<NegotiatedHttpVersion> {
-        self.negotiated_http_version
     }
 
     pub fn response_too_large_limit(&self) -> Option<usize> {
@@ -992,7 +986,7 @@ impl RawStreamingResponseCollector {
                 redirect_chain: self.redirect_chain.clone(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: self.negotiated_http_version,
+                network_metadata: self.network_metadata.clone(),
                 network_request_extra_info: self.network_request_extra_info.clone(),
             }));
         }
@@ -1192,7 +1186,7 @@ impl Handler for StreamingResponseCollector {
             self.headers_finalized = false;
             self.status = parsed.status;
             self.status_text = Some(parsed.status_text);
-            self.negotiated_http_version = parsed.version;
+            self.network_metadata.negotiated_http_version = parsed.version;
             self.response_bytes_received = 0;
             self.declared_identity_body_length = None;
             self.response_too_large = false;
@@ -1291,7 +1285,7 @@ impl Handler for RawStreamingResponseCollector {
             self.headers_finalized = false;
             self.status = parsed.status;
             self.status_text = Some(parsed.status_text);
-            self.negotiated_http_version = parsed.version;
+            self.network_metadata.negotiated_http_version = parsed.version;
             self.response_bytes_received = 0;
             self.response_too_large = false;
             self.cookie_set_reports.clear();

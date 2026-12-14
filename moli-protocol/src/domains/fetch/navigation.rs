@@ -228,7 +228,7 @@ pub(super) fn pause_data_url_response_stage_navigation_into_buffer(
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         body,
     );

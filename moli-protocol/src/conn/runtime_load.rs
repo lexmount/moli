@@ -126,7 +126,7 @@ fn no_content_navigation_from_response(
         network_extra_info_available,
         head.from_cache,
     )
-    .with_negotiated_http_version(head.negotiated_http_version)
+    .with_network_metadata(head.network_metadata.clone())
     .with_network_observation_journal(network_observation_journal);
     NavigationLoadOutcome::NoContent(Box::new(NoContentNavigation {
         final_url: head.final_url,
@@ -163,7 +163,7 @@ async fn prepare_browser_owned_error_page_navigation_with_engine_async(
         redirect_chain: Vec::new(),
         from_cache: false,
         cache_state: Default::default(),
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     };
     prepare_captured_document_response_with_engine_async(
         engine,
@@ -1401,7 +1401,7 @@ fn decoded_data_url_navigation_response(
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             decoded.body,
         );
@@ -1496,7 +1496,7 @@ async fn load_inline_html_navigation_with_engine_async(
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             prepare_navigation_from_captured_raw_response_with_engine_async(
                 engine,
@@ -1612,7 +1612,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     }
     let initial_request_cookie_report = response.request_cookie_report.clone();
     let response_from_cache = response.from_cache;
-    let negotiated_http_version = response.negotiated_http_version;
+    let network_metadata = response.network_metadata.clone();
     let final_url = response.final_url.clone();
     let redirect_chain = response.redirect_chain.clone();
     let network_events = CompletedMainDocumentNetworkEvents::new(
@@ -1624,7 +1624,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
         network_extra_info_available,
         response_from_cache,
     )
-    .with_negotiated_http_version(negotiated_http_version)
+    .with_network_metadata(network_metadata.clone())
     .with_network_observation_journal(network_observation_journal.clone());
 
     if super::downloads::response_headers_indicate_download(&response_headers) {
@@ -1661,7 +1661,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
         &network_observation_journal,
         network_extra_info_available,
         response_from_cache,
-        negotiated_http_version,
+        network_metadata,
     );
     if timing_enabled {
         tracing::info!(
@@ -2370,7 +2370,7 @@ impl CdpConnection {
             cookie_set_reports: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         Ok(self.prepare_captured_navigation_response_with_load_inputs(
             &owner,
@@ -3283,7 +3283,7 @@ impl CdpConnection {
         let initial_request_cookie_report = response_head.request_cookie_report.clone();
         let response_cookie_reports = response_head.cookie_set_reports.clone();
         let response_from_cache = response_head.from_cache;
-        let negotiated_http_version = response_head.negotiated_http_version;
+        let network_metadata = response_head.network_metadata.clone();
         let redirected = response_head.redirected;
         let redirect_chain = response_head.redirect_chain;
         let page_storage = load_inputs.page_storage_handles();
@@ -3340,7 +3340,7 @@ impl CdpConnection {
                 network_extra_info_available,
                 response_from_cache,
             )
-            .with_negotiated_http_version(negotiated_http_version)
+            .with_network_metadata(network_metadata)
             .with_network_observation_journal(network_observation_journal),
         ));
 
@@ -3436,7 +3436,7 @@ impl CdpConnection {
             .try_into_materialized_bytes()
             .expect("RawResponse body should remain materialized at the download boundary");
         let response_from_cache = head.from_cache;
-        let negotiated_http_version = head.negotiated_http_version;
+        let network_metadata = head.network_metadata;
         let final_url = head.final_url;
         let network_events = CompletedMainDocumentNetworkEvents::new(
             head.request_cookie_report,
@@ -3447,7 +3447,7 @@ impl CdpConnection {
             network_extra_info_available,
             response_from_cache,
         )
-        .with_negotiated_http_version(negotiated_http_version)
+        .with_network_metadata(network_metadata)
         .with_network_observation_journal(network_observation_journal);
         DownloadNavigation {
             final_url,
@@ -3496,7 +3496,7 @@ async fn prepare_navigation_from_captured_raw_response_with_engine_async(
             &network_observation_journal,
             network_extra_info_available,
             head.from_cache,
-            head.negotiated_http_version,
+            head.network_metadata.clone(),
         );
         let status = head.status;
         let unreachable_url = head.final_url;

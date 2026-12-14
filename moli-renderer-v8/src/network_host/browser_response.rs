@@ -40,7 +40,7 @@ pub(crate) fn blob_url_response(url: &url::Url) -> Option<Response> {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         body_bytes,
     ))
@@ -64,7 +64,7 @@ pub(crate) fn data_url_response(url: &url::Url) -> Option<Response> {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         body_bytes,
     ))

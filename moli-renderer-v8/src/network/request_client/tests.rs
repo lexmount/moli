@@ -80,7 +80,7 @@ fn cached_script_completion_unlocks_and_updates_cache_before_notifying_consumers
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         "loaded".into(),
     );
@@ -386,7 +386,7 @@ async fn memory_cache_tee_drop_after_body_eof_cancels_pending_completion_and_rel
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         body_rx,
         cancel_handle.clone(),
@@ -2135,6 +2135,13 @@ async fn cached_subresource_clears_transport_observations_but_preserves_redirect
             &[("set-cookie".into(), b"cache=original; Path=/".to_vec())],
         );
     assert_eq!(reports.len(), 1);
+    let metadata = moli_fetch::NetworkResponseMetadata {
+        connection: Some(std::sync::Arc::new(moli_fetch::NetworkConnectionInfo {
+            peer: Some("127.0.0.1:8080".parse()?),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
     let response = RawResponse::from_head_and_body(
         ResponseHead {
             status_text: None,
@@ -2163,11 +2170,11 @@ async fn cached_subresource_clears_transport_observations_but_preserves_redirect
                 request_cookie_report: None,
                 cookie_set_reports: reports.clone(),
                 from_cache: false,
-                negotiated_http_version: None,
+                network_metadata: metadata.clone(),
             }],
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: metadata,
         },
         b"cached-final-body".to_vec(),
     )
@@ -2177,10 +2184,12 @@ async fn cached_subresource_clears_transport_observations_but_preserves_redirect
         response.clone().into_lossy_materialized_text_response(),
     );
     assert!(cached_text.from_cache);
+    assert!(cached_text.network_metadata.connection.is_none());
     assert!(cached_text.network_request_extra_info().is_none());
     assert!(cached_text.cookie_set_reports.is_empty());
     let redirect = &cached_text.redirect_chain[0];
     assert!(redirect.from_cache);
+    assert!(redirect.network_metadata.connection.is_none());
     assert!(!redirect.network_extra_info_available);
     assert!(!redirect.redirect_has_extra_info);
     assert!(redirect.request_extra_info.is_none());
@@ -2191,6 +2200,13 @@ async fn cached_subresource_clears_transport_observations_but_preserves_redirect
     let mut response = streaming_raw_response_from_cached_subresource(response);
 
     assert!(response.from_cache);
+    assert!(response.network_metadata.connection.is_none());
+    assert!(
+        response.redirect_chain[0]
+            .network_metadata
+            .connection
+            .is_none()
+    );
     assert_eq!(response.redirect_chain.len(), 1);
     assert!(response.redirect_chain[0].from_cache);
     assert!(!response.redirect_chain[0].network_extra_info_available);

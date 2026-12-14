@@ -1608,7 +1608,7 @@ fn child_document_load_outcome_from_response(
         request_body,
         redirect_chain: head.redirect_chain.clone(),
         network_response_extra_info: network_response_extra_info.map(Box::new),
-        negotiated_http_version: head.negotiated_http_version,
+        network_metadata: head.network_metadata.clone(),
     };
     let policy_container =
         DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
@@ -1857,7 +1857,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             moli_fetch::ResponseBody::materialized_bytes(body_bytes.clone()),
             url::Url::parse("https://example.test/child").unwrap(),
@@ -1972,7 +1972,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             let body = moli_fetch::ResponseBody::materialized_bytes(Vec::new());
             let outcome = child_document_load_outcome_from_response(
@@ -2026,7 +2026,7 @@ mod tests {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 moli_fetch::ResponseBody::materialized_bytes(body.clone()),
                 url.clone(),

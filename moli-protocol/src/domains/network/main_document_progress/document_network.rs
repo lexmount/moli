@@ -6,8 +6,8 @@
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
 use moli_core::page::SubresourceRequestInitiatorType;
 use moli_fetch::{
-    NegotiatedHttpVersion, NetworkExchangeObservation, NetworkObservationJournal,
-    NetworkResponseExtraInfo, RedirectInfo,
+    NetworkExchangeObservation, NetworkObservationJournal, NetworkResponseExtraInfo,
+    NetworkResponseMetadata, RedirectInfo,
 };
 use url::Url;
 
@@ -35,7 +35,7 @@ pub(super) struct DocumentNetworkResponse<'a> {
     pub(super) headers: &'a [(String, Vec<u8>)],
     pub(super) cookie_set_reports: &'a [StoredCookieSetReport],
     pub(super) from_cache: bool,
-    pub(super) negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub(super) network_metadata: NetworkResponseMetadata,
     pub(super) encoded_data_length: usize,
 }
 
@@ -172,13 +172,7 @@ impl<'a> DocumentNetworkObservations<'a> {
         let (extra_info_status, extra_info_headers) =
             self.response_metadata(hop, response.status, response.headers);
         let cookie_set_reports = self.response_cookie_reports(hop, response.cookie_set_reports);
-        let observation = match self {
-            Self::Journal(journal) => journal.response_observation_for_redirect_hop(hop),
-            Self::Snapshot { .. } | Self::Unobserved => None,
-        };
         MainDocumentNavigationProgressEvent::ResponseReceived {
-            peer: observation.and_then(|response| response.peer()),
-            tls: observation.and_then(|response| response.tls()).cloned(),
             target,
             final_url: response.final_url.clone(),
             status: response.status,
@@ -190,7 +184,7 @@ impl<'a> DocumentNetworkObservations<'a> {
             emit_extra_info,
             encoded_data_length: response.encoded_data_length,
             from_cache: response.from_cache,
-            negotiated_http_version: response.negotiated_http_version,
+            network_metadata: response.network_metadata,
             has_extra_info,
         }
     }
@@ -285,7 +279,7 @@ pub(super) fn document_hop_progress_events(
                     ),
                     headers: redirect.headers.clone(),
                     from_cache: redirect.from_cache,
-                    negotiated_http_version: redirect.negotiated_http_version,
+                    network_metadata: redirect.network_metadata.clone(),
                 })),
                 redirect_has_extra_info,
                 cookie_access_report: redirect.request_cookie_report.clone(),

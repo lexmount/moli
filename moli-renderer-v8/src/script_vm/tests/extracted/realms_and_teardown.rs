@@ -61,7 +61,7 @@ fn install_pending_response_for_teardown_test(
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 body_source_id,
             );
@@ -2449,7 +2449,7 @@ fn isolated_realm_destruction_aborts_fetch_and_detaches_keepalive() {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
     })
     .expect("detached keepalive should accept streaming headers without V8");

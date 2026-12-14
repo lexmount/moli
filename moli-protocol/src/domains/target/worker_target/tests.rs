@@ -271,7 +271,8 @@ fn worker_response(url: &str, status: u16, transport: bool) -> moli_core::page::
             "User-Agent".to_owned(),
             "fixture".to_owned(),
         )]));
-        response.negotiated_http_version = Some(moli_fetch::NegotiatedHttpVersion::Http2);
+        response.network_metadata.negotiated_http_version =
+            Some(moli_fetch::NegotiatedHttpVersion::Http2);
     }
     response
 }

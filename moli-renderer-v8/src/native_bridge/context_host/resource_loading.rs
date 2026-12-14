@@ -341,7 +341,7 @@ impl PageScriptHost {
             )
             .with_request_initiator_type(request_initiator_type)
             .with_from_cache(response.from_cache)
-            .with_negotiated_http_version(response.negotiated_http_version)
+            .with_network_metadata(response.network_metadata.clone())
             .with_network_request_headers(
                 response
                     .network_request_headers()
@@ -396,7 +396,7 @@ impl PageScriptHost {
                         response.cookie_set_reports.clone(),
                     )
                     .with_from_cache(response.from_cache)
-                    .with_negotiated_http_version(response.negotiated_http_version)
+                    .with_network_metadata(response.network_metadata.clone())
                     .with_network_request_extra_info(
                         response.network_request_extra_info().cloned(),
                     ),
@@ -1777,7 +1777,7 @@ impl PageScriptHost {
                     streaming.head.cookie_set_reports.clone(),
                 )
                 .with_from_cache(streaming.head.from_cache)
-                .with_negotiated_http_version(streaming.head.negotiated_http_version)
+                .with_network_metadata(streaming.head.network_metadata.clone())
                 .with_network_request_extra_info(
                     (streaming.network_request_headers.clone()).map(|headers| {
                         moli_fetch::NetworkRequestExtraInfo {
@@ -1896,7 +1896,7 @@ impl PageScriptHost {
                     pending.response.cookie_set_reports.clone(),
                 )
                 .with_from_cache(pending.response.from_cache)
-                .with_negotiated_http_version(pending.response.negotiated_http_version)
+                .with_network_metadata(pending.response.network_metadata.clone())
                 .with_network_request_extra_info(
                     pending.response.network_request_extra_info().cloned(),
                 ),

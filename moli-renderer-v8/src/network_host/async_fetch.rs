@@ -1123,7 +1123,7 @@ mod tests {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 Some(NetworkResponseExtraInfo {
                     request_extra_info: moli_fetch::NetworkRequestExtraInfo {
@@ -1177,7 +1177,7 @@ mod tests {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 None,
                 false,
@@ -1233,7 +1233,7 @@ mod tests {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 None,
                 false,
@@ -2138,7 +2138,7 @@ mod tests {
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         }];
 
         spawn_async_subresource_fetch(
@@ -2176,7 +2176,12 @@ mod tests {
                 assert!(synthetic_redirect.request_extra_info.is_none());
                 assert!(synthetic_redirect.response_extra_info.is_none());
                 assert!(!synthetic_redirect.redirect_has_extra_info);
-                assert!(synthetic_redirect.negotiated_http_version.is_none());
+                assert!(
+                    synthetic_redirect
+                        .network_metadata
+                        .negotiated_http_version
+                        .is_none()
+                );
                 started.body_source_id
             }
             other => anyhow::bail!("expected prefixed streaming response, got {other:?}"),

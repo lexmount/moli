@@ -1092,7 +1092,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: true,
                 cache_state: moli_fetch::ResponseCacheState::Local,
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             "export default 1;".to_owned(),
         );

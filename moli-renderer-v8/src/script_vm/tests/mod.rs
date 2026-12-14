@@ -403,7 +403,7 @@ fn register_pending_window_fetch_for_test(
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 };
                 let metadata = head.fetch_metadata_with_web_security(
                     &pending.request_origin,
@@ -581,7 +581,7 @@ fn redirected_fetch_response(source_url: &Url, final_url: Url) -> crate::types::
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }];
     response
 }

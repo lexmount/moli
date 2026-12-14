@@ -27,7 +27,7 @@ fn follow_cookie_redirect(request: &mut Request, target: &Url) {
             request_cookie_report: None,
             cookie_set_reports: vec![],
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         })
         .unwrap();
 }

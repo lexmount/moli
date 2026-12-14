@@ -201,7 +201,7 @@ fn redirect_progress_tracks_each_hop_without_reapplying_announced_redirects() {
                         request_cookie_report: None,
                         cookie_set_reports: Vec::new(),
                         from_cache: false,
-                        negotiated_http_version: None,
+                        network_metadata: Default::default(),
                     }
                 })
                 .collect::<Vec<_>>();
@@ -294,7 +294,7 @@ fn failed_redirect_transport_emits_completed_hop_and_final_request_extra_info() 
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     };
     let journal = NetworkObservationJournal::from_exchanges(vec![
         NetworkExchangeObservation::new(
@@ -401,8 +401,6 @@ fn drain_gate_until_body_finished_visible_into_protocol_messages(
 fn response_progress_batch_for_output_target() -> MainDocumentProgressEventBatch {
     MainDocumentProgressEventBatch::from_events(vec![
         MainDocumentNavigationProgressEvent::ResponseReceived {
-            peer: None,
-            tls: None,
             target: MainDocumentProgressEventTarget {
                 session_ids: vec![None, Some("SID-2".to_owned())],
                 request_id: "REQ-2".to_owned(),
@@ -420,7 +418,7 @@ fn response_progress_batch_for_output_target() -> MainDocumentProgressEventBatch
             emit_extra_info: false,
             encoded_data_length: 29,
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
             has_extra_info: false,
         },
     ])
@@ -578,7 +576,7 @@ fn live_progress_source_serializes_through_progress_emissions() {
         request_cookie_report: None,
         cookie_set_reports,
         from_cache: false,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     };
     let journal = observation_journal(vec![
         (
@@ -605,7 +603,7 @@ fn live_progress_source_serializes_through_progress_emissions() {
         1,
         true,
         false,
-        None,
+        Default::default(),
     );
     source.emit_body_finished(17);
 
@@ -867,7 +865,7 @@ fn truncated_redirect_journal_uses_the_actual_final_response_for_extra_info() {
         1,
         journal.has_response_observation_for_redirect_hop(1),
         false,
-        None,
+        Default::default(),
     );
 
     let messages = std::iter::from_fn(|| receiver.try_recv().ok())
@@ -1001,7 +999,7 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         request.follow_redirect(redirect.clone()).unwrap();
         redirect = request.redirect_chain()[0].clone();
@@ -1070,7 +1068,7 @@ fn completed_body_http_redirect_emits_correlated_no_cookie_extra_info() {
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }];
     events = events.with_network_observation_journal(observation_journal(vec![
         (
@@ -1172,7 +1170,7 @@ fn completed_body_redirect_without_transport_extra_info_keeps_flag_false() {
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }];
     let batches = completed_progress_context().event_batches(&events, &final_url, 17);
     let mut drain =
@@ -1227,7 +1225,7 @@ fn critical_client_hint_restart_keeps_discarded_response_extra_info_separate_fro
         ),
     ]);
     let mut events = completed_events()
-        .with_negotiated_http_version(Some(NegotiatedHttpVersion::Http10))
+        .with_network_metadata(NegotiatedHttpVersion::Http10.into())
         .with_network_observation_journal(journal);
     events.network_extra_info_available = true;
     events.redirect_chain = vec![RedirectInfo {
@@ -1249,7 +1247,7 @@ fn critical_client_hint_restart_keeps_discarded_response_extra_info_separate_fro
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: Some(NegotiatedHttpVersion::Http11),
+        network_metadata: NegotiatedHttpVersion::Http11.into(),
     }];
 
     let batches = completed_progress_context().event_batches(&events, &navigation_url, 17);
@@ -1311,8 +1309,7 @@ fn critical_client_hint_restart_keeps_discarded_response_extra_info_separate_fro
 #[test]
 fn completed_body_uses_negotiated_protocol_for_redirect_and_final_response() {
     let final_url = Url::parse("https://example.test/final").unwrap();
-    let mut events =
-        completed_events().with_negotiated_http_version(Some(NegotiatedHttpVersion::Http2));
+    let mut events = completed_events().with_network_metadata(NegotiatedHttpVersion::Http2.into());
     events.redirect_chain = vec![RedirectInfo {
         source: moli_fetch::RedirectSource::Network,
         from_url: Url::parse("https://example.test/start").unwrap(),
@@ -1330,7 +1327,7 @@ fn completed_body_uses_negotiated_protocol_for_redirect_and_final_response() {
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: Some(NegotiatedHttpVersion::Http10),
+        network_metadata: NegotiatedHttpVersion::Http10.into(),
     }];
     let batches = completed_progress_context().event_batches(&events, &final_url, 17);
     let mut drain =
@@ -1412,7 +1409,7 @@ fn cached_completed_body_redirect_emits_cache_event_before_next_request() {
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: true,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }];
     let batches = completed_progress_context().event_batches(&events, &final_url, 17);
     let mut drain =

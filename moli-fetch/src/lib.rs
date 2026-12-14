@@ -100,9 +100,9 @@ pub use request::{
 };
 pub use request_policy::{is_bad_port, should_request_be_blocked_due_to_bad_port};
 pub use response::{
-    DispatchedRequest, InternalRedirectKind, NegotiatedHttpVersion, NetworkRequestExtraInfo,
-    NetworkResponseExtraInfo, RawResponse, RedirectInfo, RedirectSource, Response, ResponseBody,
-    ResponseCacheState, ResponseHead,
+    DispatchedRequest, InternalRedirectKind, NegotiatedHttpVersion, NetworkConnectionInfo,
+    NetworkRequestExtraInfo, NetworkResponseExtraInfo, NetworkResponseMetadata, RawResponse,
+    RedirectInfo, RedirectSource, Response, ResponseBody, ResponseCacheState, ResponseHead,
 };
 pub use response_effects::InterceptedResponseKind;
 pub use runtime::PendingStreamingRawResponse;

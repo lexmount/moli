@@ -61,7 +61,7 @@ impl ResourceLoadResult {
                     response.cookie_set_reports.clone(),
                 )
                 .with_from_cache(response.from_cache)
-                .with_negotiated_http_version(response.negotiated_http_version)
+                .with_network_metadata(response.network_metadata.clone())
                 .with_network_request_headers(network_headers);
                 if let Some(status_text) = &response.status_text {
                     record = record.with_response_status_text(status_text);
@@ -217,7 +217,7 @@ mod tests {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 body: ResourceInterceptionBody::from_complete(captured),
             };

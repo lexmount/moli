@@ -1126,6 +1126,7 @@ fn network_request_event_from_cdp_params(params: &Value, request_id: &str) -> Ne
             .pointer("/response/mimeType")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        response_connection: None,
         response_protocol: params
             .pointer("/response/protocol")
             .and_then(Value::as_str)
@@ -1191,6 +1192,7 @@ fn redirect_response_event_from_cdp_params(params: &Value) -> Option<NetworkRedi
                 .get("fromPrefetchCache")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+        response_connection: None,
         response_protocol: response
             .get("protocol")
             .and_then(Value::as_str)

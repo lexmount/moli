@@ -561,7 +561,7 @@ async fn tls_client_certificate_preserves_service_worker_redirect_taint() -> Res
                 request_cookie_report: None,
                 cookie_set_reports: Vec::new(),
                 from_cache: false,
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             }]);
         transport.fetch(&client, request).await?;
         let observed = std::mem::take(&mut *server.requests.lock());
