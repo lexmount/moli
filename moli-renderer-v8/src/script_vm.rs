@@ -885,6 +885,9 @@ pub(crate) use inspector::{
     ChildDefaultInspectorContextMetadata, ChildInspectorContextRegistrar, DocumentInspectorBinding,
     RendererDomDebuggerPauseScheduler, RendererDomDebuggerScheduledPause,
 };
+pub(crate) use inspector::{
+    InspectorExceptionKind, report_exception_to_inspector, revoke_inspector_exception,
+};
 use isolated_worlds::*;
 pub(crate) use runtime_bindings::PromiseRejectDispatchSlot;
 use runtime_bindings::*;

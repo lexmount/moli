@@ -324,6 +324,11 @@ pub(super) fn create_script_origin_with_base_url<'s>(
     create_script_origin_with_base_url_and_nonce(scope, resource_name, line_offset, base_url, None)
 }
 
+/// Blink marks every script whose errors are not muted as shared-cross-origin.
+/// Moli does not mute page script errors, and V8's Inspector only attaches the
+/// exception object to `Runtime.exceptionThrown` for shared-cross-origin scripts.
+pub(crate) const PAGE_SCRIPT_IS_SHARED_CROSS_ORIGIN: bool = true;
+
 pub(super) fn create_script_origin_with_base_url_and_nonce<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     resource_name: &str,
@@ -340,7 +345,7 @@ pub(super) fn create_script_origin_with_base_url_and_nonce<'s>(
         name.into(),
         line_offset,
         0,
-        false,
+        PAGE_SCRIPT_IS_SHARED_CROSS_ORIGIN,
         -1,
         None,
         false,

@@ -1,7 +1,7 @@
 use super::super::*;
 use super::support::CdpPageHarness;
 use crate::testing::wait_until_messages;
-use serde_json::json;
+use serde_json::{Value, json};
 
 // P0 browser contract source:
 // Chromium Runtime.consoleAPICalled event shape.
@@ -55,16 +55,187 @@ async fn rust_cdp_p0_runtime_exception_thrown_event_contract() {
         .await;
     assert_eq!(response["result"]["result"]["value"], json!("scheduled"));
 
+    let details = wait_for_exception_thrown(&mut ctx, &page).await;
+    assert_eq!(details["text"], json!("Uncaught"), "{details}");
+    assert_error_exception(&details, "p0 async boom");
+}
+
+fn exception_thrown_count(ctx: &TestContext) -> usize {
+    ctx.sent
+        .iter()
+        .filter(|message| is_uncaught_report(message))
+        .count()
+}
+
+// Moli additionally reports timer callback failures as a text-only lifecycle
+// error ("timer callback dispatch failed: ..."); these tests target the
+// Chromium-shaped report whose text starts with "Uncaught".
+fn is_uncaught_report(message: &Value) -> bool {
+    message["method"] == json!("Runtime.exceptionThrown")
+        && message["params"]["exceptionDetails"]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Uncaught"))
+}
+
+async fn wait_for_exception_thrown(ctx: &mut TestContext, page: &CdpPageHarness) -> Value {
+    wait_until_messages(
+        ctx,
+        Some(page.session_id.as_str()),
+        "Runtime.exceptionThrown event",
+        |messages| messages.iter().any(is_uncaught_report),
+    )
+    .await;
+    let message = ctx
+        .sent
+        .iter()
+        .find(|message| is_uncaught_report(message))
+        .expect("Runtime.exceptionThrown");
+    let details = message["params"]["exceptionDetails"].clone();
+    assert!(
+        details["executionContextId"].as_i64().is_some(),
+        "{details}"
+    );
+    assert!(details["exceptionId"].as_u64().is_some(), "{details}");
+    details
+}
+
+fn assert_error_exception(details: &Value, message: &str) {
+    let exception = &details["exception"];
+    assert_eq!(exception["subtype"], json!("error"), "{details}");
+    assert_eq!(exception["className"], json!("Error"), "{details}");
+    assert!(
+        exception["description"]
+            .as_str()
+            .is_some_and(|description| description.starts_with(&format!("Error: {message}"))),
+        "{details}"
+    );
+    assert!(
+        details["stackTrace"]["callFrames"]
+            .as_array()
+            .is_some_and(|frames| !frames.is_empty()),
+        "{details}"
+    );
+}
+
+async fn navigate_to_inline_script(
+    ctx: &mut TestContext,
+    page: &CdpPageHarness,
+    id: u64,
+    script: &str,
+) {
+    page.navigate(
+        ctx,
+        id,
+        format!("data:text/html,<body><script>{script}</script></body>"),
+    )
+    .await;
+}
+
+// Chromium MainThreadDebugger::ExceptionThrown: an uncaught error in a page
+// script is reported with the exception object, not only its message.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_cdp_p0_runtime_page_script_uncaught_error_carries_exception() {
+    let mut ctx = TestContext::new_with_target_discovery(false);
+    let page = CdpPageHarness::attach(&mut ctx, 136_000).await;
+    ctx.sent.clear();
+
+    navigate_to_inline_script(
+        &mut ctx,
+        &page,
+        136_005,
+        "throw new Error('p0 inline boom')",
+    )
+    .await;
+    let details = wait_for_exception_thrown(&mut ctx, &page).await;
+    assert_eq!(details["text"], json!("Uncaught"), "{details}");
+    assert_error_exception(&details, "p0 inline boom");
+}
+
+// Chromium ThreadDebuggerCommonImpl::PromiseRejected.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_cdp_p0_runtime_unhandled_rejection_is_uncaught_in_promise() {
+    let mut ctx = TestContext::new_with_target_discovery(false);
+    let page = CdpPageHarness::attach(&mut ctx, 137_000).await;
+    ctx.sent.clear();
+
+    navigate_to_inline_script(
+        &mut ctx,
+        &page,
+        137_005,
+        "Promise.reject(new Error('p0 rejection'))",
+    )
+    .await;
+    let details = wait_for_exception_thrown(&mut ctx, &page).await;
+    assert_eq!(details["text"], json!("Uncaught (in promise)"), "{details}");
+    assert_error_exception(&details, "p0 rejection");
+}
+
+// A stackless reason is attributed to the rejection site, as in Chromium.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_cdp_p0_runtime_primitive_rejection_carries_reason_value() {
+    let mut ctx = TestContext::new_with_target_discovery(false);
+    let page = CdpPageHarness::attach(&mut ctx, 138_000).await;
+    ctx.sent.clear();
+
+    navigate_to_inline_script(&mut ctx, &page, 138_005, "Promise.reject(42)").await;
+    let details = wait_for_exception_thrown(&mut ctx, &page).await;
+    assert_eq!(details["text"], json!("Uncaught (in promise)"), "{details}");
+    assert_eq!(details["exception"]["value"], json!(42), "{details}");
+    assert!(
+        details["stackTrace"]["callFrames"]
+            .as_array()
+            .is_some_and(|frames| !frames.is_empty()),
+        "{details}"
+    );
+}
+
+// HTML: a canceled `unhandledrejection` event is not reported to the console.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_cdp_p0_runtime_canceled_rejection_is_not_reported() {
+    let mut ctx = TestContext::new_with_target_discovery(false);
+    let page = CdpPageHarness::attach(&mut ctx, 139_000).await;
+    ctx.sent.clear();
+
+    navigate_to_inline_script(
+        &mut ctx,
+        &page,
+        139_005,
+        "addEventListener('unhandledrejection', e => { if (e.reason === 'quiet') e.preventDefault(); }); \
+         Promise.reject('quiet'); Promise.reject('loud');",
+    )
+    .await;
+    let details = wait_for_exception_thrown(&mut ctx, &page).await;
+    assert_eq!(details["exception"]["value"], json!("loud"), "{details}");
+    page.evaluate_value(&mut ctx, 139_006, "1").await;
+    assert_eq!(exception_thrown_count(&ctx), 1, "{:?}", ctx.sent);
+}
+
+// Chromium ThreadDebuggerCommonImpl::PromiseRejectionRevoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_cdp_p0_runtime_late_handler_revokes_rejection_report() {
+    let mut ctx = TestContext::new_with_target_discovery(false);
+    let page = CdpPageHarness::attach(&mut ctx, 140_000).await;
+    ctx.sent.clear();
+
+    navigate_to_inline_script(
+        &mut ctx,
+        &page,
+        140_005,
+        "window.__p = Promise.reject(new Error('p0 late')); \
+         setTimeout(() => window.__p.catch(() => {}), 20);",
+    )
+    .await;
+    let details = wait_for_exception_thrown(&mut ctx, &page).await;
+    let exception_id = details["exceptionId"].clone();
     wait_until_messages(
         &mut ctx,
         Some(page.session_id.as_str()),
-        "Runtime.exceptionThrown event",
+        "Runtime.exceptionRevoked event",
         |messages| {
             messages.iter().any(|message| {
-                message["method"] == json!("Runtime.exceptionThrown")
-                    && message["params"]["exceptionDetails"]["text"]
-                        .as_str()
-                        .is_some_and(|text| text.contains("p0 async boom"))
+                message["method"] == json!("Runtime.exceptionRevoked")
+                    && message["params"]["exceptionId"] == exception_id
+                    && message["params"]["reason"] == json!("Handler added to rejected promise")
             })
         },
     )

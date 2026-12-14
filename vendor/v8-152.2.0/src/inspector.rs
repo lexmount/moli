@@ -239,6 +239,12 @@ unsafe extern "C" {
     stack_trace: *mut V8StackTrace,
     script_id: int,
   ) -> u32;
+  fn v8_inspector__V8Inspector__exceptionRevoked(
+    this: *mut RawV8Inspector,
+    context: *const Context,
+    exception_id: u32,
+    message: StringView,
+  );
   fn v8_inspector__V8Inspector__createStackTrace(
     this: *mut RawV8Inspector,
     stack_trace: *const StackTrace,
@@ -1609,6 +1615,24 @@ impl V8Inspector {
         column_number,
         stack_trace.into_raw(),
         script_id,
+      )
+    }
+  }
+
+  /// Withdraw a report previously returned by [`Self::exception_thrown`],
+  /// e.g. when a handler is attached to an already-reported rejection.
+  pub fn exception_revoked(
+    &self,
+    context: Local<Context>,
+    exception_id: u32,
+    message: StringView,
+  ) {
+    unsafe {
+      v8_inspector__V8Inspector__exceptionRevoked(
+        self.raw(),
+        &*context,
+        exception_id,
+        message,
       )
     }
   }

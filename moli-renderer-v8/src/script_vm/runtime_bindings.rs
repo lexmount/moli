@@ -15,6 +15,7 @@ use crate::{
 use indexmap::IndexMap;
 use std::{
     cell::RefCell,
+    num::NonZeroU32,
     pin::pin,
     rc::{Rc, Weak},
     time::Instant,
@@ -22,7 +23,19 @@ use std::{
 
 struct PendingPromiseRejections {
     realm: WindowExecutionContextBinding,
-    promises: Vec<v8::Global<v8::Promise>>,
+    promises: Vec<PendingPromiseRejection>,
+}
+
+/// Frames kept for a rejection reason that carries no stack of its own,
+/// matching the uncaught-exception capture limit of the document isolate.
+const REJECTION_SITE_STACK_FRAMES: usize = 32;
+
+struct PendingPromiseRejection {
+    promise: v8::Global<v8::Promise>,
+    // Chromium captures the rejection site when V8 reports the rejection, so
+    // `Promise.reject(42)` is attributed to its script although `42` has no
+    // stack. By the time the report task runs that stack is gone.
+    site: Option<v8::Global<v8::StackTrace>>,
 }
 
 enum PromiseRejectionNotification {
@@ -30,6 +43,7 @@ enum PromiseRejectionNotification {
     Handled {
         realm: WindowExecutionContextBinding,
         promise: v8::Global<v8::Promise>,
+        inspector_exception_id: Option<NonZeroU32>,
     },
 }
 
@@ -37,6 +51,9 @@ struct ReportedPromiseRejection {
     promise: v8::Weak<v8::Promise>,
     context: v8::Weak<v8::Context>,
     execution_context: WindowExecutionContextIdentity,
+    // V8 Inspector id of the `Runtime.exceptionThrown` report, revoked once a
+    // handler is attached. `None` when the report was canceled or no Inspector exists.
+    inspector_exception_id: Option<NonZeroU32>,
 }
 
 #[derive(Default)]
@@ -127,7 +144,7 @@ fn queue_agent_pending_promise_rejection_tasks(scope: &mut v8::PinScope<'_, '_>)
         for (identity, mut batch) in upcoming {
             batch
                 .promises
-                .retain(|promise| !v8::Local::new(scope, promise).has_handler());
+                .retain(|pending| !v8::Local::new(scope, &pending.promise).has_handler());
             if batch.promises.is_empty() {
                 continue;
             }
@@ -196,7 +213,7 @@ impl PendingPromiseRejections {
         let Self { realm, promises } = self;
         realm.with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
             let mut action = PagePromiseRejectionTurnAction::AlreadyHandled;
-            for promise in promises {
+            for PendingPromiseRejection { promise, site } in promises {
                 if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
                     break;
                 }
@@ -222,6 +239,23 @@ impl PendingPromiseRejections {
                 if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
                     break;
                 }
+                let inspector_exception_id = if matches!(outcome, Ok(true)) {
+                    let value = promise.result(scope);
+                    let (message, filename, lineno, colno) =
+                        crate::exception_reporting::exception_message_details(scope, value);
+                    let site = site.as_ref().map(|site| v8::Local::new(scope, site));
+                    super::report_exception_to_inspector(
+                        scope,
+                        super::InspectorExceptionKind::UnhandledRejection,
+                        reason,
+                        &message,
+                        &filename,
+                        (lineno, colno),
+                        site,
+                    )
+                } else {
+                    None
+                };
                 if !promise.has_handler()
                     && unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity)
                 {
@@ -230,6 +264,7 @@ impl PendingPromiseRejections {
                         promise: v8::Weak::new(scope, promise),
                         context: v8::Weak::new(scope, context),
                         execution_context: identity,
+                        inspector_exception_id,
                     };
                     scope
                         .get_slot_mut::<AgentPromiseRejections>()
@@ -288,20 +323,28 @@ impl super::ScriptVm {
                         PromiseRejectionNotification::Unhandled(batch) => {
                             batch.dispatch(scope, host_ptr, identity)
                         }
-                        PromiseRejectionNotification::Handled { realm, promise } => realm
-                            .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
-                                let promise = v8::Local::new(scope, &promise);
-                                let reason = Some(promise.result(scope));
-                                let _ = dispatch_window_promise_rejection_event(
-                                    scope,
-                                    host_ptr,
-                                    dispatch_scope,
-                                    "rejectionhandled",
-                                    promise,
-                                    reason,
-                                );
-                                PagePromiseRejectionTurnAction::Dispatched
-                            }),
+                        PromiseRejectionNotification::Handled {
+                            realm,
+                            promise,
+                            inspector_exception_id,
+                        } => realm.with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
+                            let promise = v8::Local::new(scope, &promise);
+                            let reason = Some(promise.result(scope));
+                            let _ = dispatch_window_promise_rejection_event(
+                                scope,
+                                host_ptr,
+                                dispatch_scope,
+                                "rejectionhandled",
+                                promise,
+                                reason,
+                            );
+                            // Chromium revokes after `rejectionhandled`, in the same task.
+                            if let Some(exception_id) = inspector_exception_id {
+                                let context = scope.get_current_context();
+                                super::revoke_inspector_exception(scope, context, exception_id);
+                            }
+                            PagePromiseRejectionTurnAction::Dispatched
+                        }),
                     };
                     Ok(action.unwrap_or(PagePromiseRejectionTurnAction::Retired))
                 },
@@ -480,7 +523,17 @@ pub(super) unsafe extern "C" fn promise_reject_callback(message: v8::PromiseReje
                         realm: window_rejection_binding(scope, identity),
                         promises: Vec::new(),
                     });
-            batch.promises.push(v8::Global::new(scope, promise));
+            let site = message
+                .get_value()
+                .filter(|reason| v8::Exception::get_stack_trace(scope, *reason).is_none())
+                .and_then(|_| {
+                    v8::StackTrace::current_stack_trace(scope, REJECTION_SITE_STACK_FRAMES)
+                })
+                .map(|site| v8::Global::new(scope, site));
+            batch.promises.push(PendingPromiseRejection {
+                promise: v8::Global::new(scope, promise),
+                site,
+            });
         }
         v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => {
             let Some(reported) = scope
@@ -514,6 +567,7 @@ pub(super) unsafe extern "C" fn promise_reject_callback(message: v8::PromiseReje
             let notification = PromiseRejectionNotification::Handled {
                 realm,
                 promise: v8::Global::new(scope, promise),
+                inspector_exception_id: entry.inspector_exception_id,
             };
             slot.rejections
                 .borrow_mut()

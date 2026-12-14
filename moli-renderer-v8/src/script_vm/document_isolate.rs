@@ -1019,6 +1019,10 @@ impl RendererIsolateHolder {
         let inspector_start = timing_enabled.then(std::time::Instant::now);
         let inspector_backend = RendererInspectorIsolateBackend::new(&mut isolate)
             .with_shutdown_registry(devtools_target_shutdown_registry.cloned());
+        super::inspector::install_inspector_exception_reporter(
+            &mut isolate,
+            &inspector_backend.native_inspector(),
+        );
         let inspector_elapsed = inspector_start.map(|start| start.elapsed());
         let platform_registration = V8PlatformIsolateRegistration::register(
             &mut isolate,
