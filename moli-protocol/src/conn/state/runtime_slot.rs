@@ -65,6 +65,7 @@ struct PreparedDocumentOutput {
 
 #[derive(Debug, Default)]
 pub(crate) struct TargetRuntimeSlot {
+    pub(crate) document_certificate: crate::domains::network::DocumentCertificate,
     page_slot: TargetPageSlot,
     pending_auxiliary_page: Option<moli_core::page::RendererPendingAuxiliaryPage>,
     devtools_renderer_channel: DevToolsRendererChannel,

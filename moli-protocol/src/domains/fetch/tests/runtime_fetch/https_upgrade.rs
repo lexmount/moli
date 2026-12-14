@@ -39,6 +39,7 @@ self.addEventListener('fetch', event => {
 "#;
 
 struct UpgradeProxy {
+    certificate: String,
     url: String,
     requests: Arc<Mutex<Vec<(String, bool)>>>,
     task: JoinHandle<()>,
@@ -82,6 +83,7 @@ impl UpgradeProxy {
             }
         });
         Self {
+            certificate: STANDARD.encode(cert.cert.der()),
             url,
             requests,
             task,
@@ -167,6 +169,43 @@ async fn serve_request(
     };
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn network_certificate_comes_from_the_observed_document_connection() {
+    let proxy = UpgradeProxy::start().await;
+    let mut ctx = proxy.context().await;
+    command(&mut ctx, 1, "Network.enable", json!({})).await;
+    let url = format!("{HTTPS}/certificate");
+    navigate(&mut ctx, 2, &url).await;
+    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+    let response = ctx
+        .sent
+        .iter()
+        .find(|event| {
+            event["method"] == "Network.responseReceived"
+                && event["params"]["response"]["url"] == url
+        })
+        .expect("document response");
+    let tls = &response["params"]["response"]["securityDetails"];
+    assert!(tls["protocol"].as_str().unwrap().starts_with("TLS"));
+    assert_eq!(tls["sanList"], json!([HOST]));
+    assert!(tls["validFrom"].as_i64().unwrap() < tls["validTo"].as_i64().unwrap());
+    for (id, origin, expected) in [
+        (3, HTTPS, json!([proxy.certificate])),
+        (4, HTTP, json!([])),
+        (5, "https://https-upgrade.example.org:8443", json!([])),
+    ] {
+        let result = command(
+            &mut ctx,
+            id,
+            "Network.getCertificate",
+            json!({"origin":origin}),
+        )
+        .await;
+        assert_eq!(result["result"]["tableNames"], expected);
+    }
+    assert_eq!(proxy.secure_attempts("/certificate"), [true]);
 }
 
 #[tokio::test]

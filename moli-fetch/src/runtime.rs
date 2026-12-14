@@ -2467,6 +2467,8 @@ struct ActiveRawStreamingTransferContext {
 }
 
 pub(crate) struct FetchTransferHandler {
+    #[cfg(feature = "tls-observation")]
+    tls_handle: Option<NonZeroUsize>,
     upload: Cursor<bytes::Bytes>,
     response: FetchResponseCollector,
     response_body_observed: bool,
@@ -2521,6 +2523,8 @@ impl FetchTransferHandler {
 
     fn new(response: FetchResponseCollector) -> Self {
         Self {
+            #[cfg(feature = "tls-observation")]
+            tls_handle: None,
             upload: Cursor::default(),
             response,
             response_body_observed: false,
@@ -2619,6 +2623,12 @@ impl Handler for FetchTransferHandler {
     ) -> bool {
         if let Some(recorder) = &self.network_observation_recorder {
             recorder.record_peer(primary_ip, primary_port);
+            #[cfg(feature = "tls-observation")]
+            if let Some(handle) = self.tls_handle {
+                // SAFETY: libcurl invokes prereq on the owner thread of this
+                // exact easy handle, after it has connected and before sending.
+                recorder.record_tls(unsafe { crate::tls_observation::capture(handle) });
+            }
         }
         if let Some(timing) = self.response_progress() {
             timing.mark_request_started();
@@ -2695,6 +2705,16 @@ fn configure_network_observation(
     let verbose = recorder.is_some() || capture_proxy_connect_response;
     if let Some(recorder) = recorder.as_ref() {
         recorder.begin_request(request, request_cookie_report.cloned());
+    }
+    #[cfg(feature = "tls-observation")]
+    {
+        let observe = recorder.is_some()
+            && request.url.scheme() == "https"
+            && request.request_mode == crate::RequestMode::Navigate;
+        let handle = observe
+            .then(|| NonZeroUsize::new(easy.raw() as usize))
+            .flatten();
+        easy.get_mut().tls_handle = handle;
     }
     easy.get_mut()
         .begin_transfer(recorder, capture_proxy_connect_response);

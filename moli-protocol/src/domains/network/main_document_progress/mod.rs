@@ -622,6 +622,7 @@ fn completed_or_streaming_document_progress_queue(
 
 #[derive(Clone)]
 struct MainDocumentLiveNetworkProgressSource {
+    certificate: super::DocumentCertificate,
     sender: Option<BackgroundEventSender>,
     progress_queue: MainDocumentProgressQueueHandle,
     session_ids: Vec<Option<String>>,
@@ -708,6 +709,11 @@ impl MainDocumentBodyProgressSource {
         let Some(live_source) = self.live_source.as_ref() else {
             return;
         };
+        live_source.certificate.observe(
+            final_url,
+            network_observation_journal,
+            redirect_chain.len(),
+        );
         match self.response_visibility {
             MainDocumentResponseVisibility::Immediate => {
                 live_source.emit_redirect_requests(
@@ -1095,12 +1101,17 @@ impl MainDocumentBodyNetworkProgress {
 
 impl MainDocumentLiveNetworkProgressSource {
     pub(crate) fn from_navigation_dispatch_state(
+        conn: &CdpConnection,
         sender: Option<BackgroundEventSender>,
         session_ids: Vec<Option<String>>,
         state: &NavigationDispatchState,
         initial_request_cookie_report: Option<&StoredCookieQueryReport>,
     ) -> Option<Self> {
         Some(Self {
+            certificate: conn
+                .runtime_session_owner_slot_for_owner(&state.protocol_scope())?
+                .document_certificate
+                .clone(),
             sender,
             progress_queue: MainDocumentProgressQueueHandle::from_source(
                 MainDocumentProgressSource::streaming(),
@@ -1599,6 +1610,7 @@ pub(crate) fn start_observed_main_document_navigation_progress_background_events
     if let Some(sender) = conn.background_event_sender()
         && let Some(live_source) =
             MainDocumentLiveNetworkProgressSource::from_navigation_dispatch_state(
+                conn,
                 Some(sender),
                 session_ids.clone(),
                 state,
@@ -1631,6 +1643,7 @@ pub(crate) fn fetch_navigation_network_progress(
         return MainDocumentBodyProgressSource::default();
     }
     let live_source = MainDocumentLiveNetworkProgressSource::from_navigation_dispatch_state(
+        conn,
         conn.background_event_sender(),
         conn.network_event_session_ids_for_owner(&state.protocol_scope()),
         state,
@@ -1688,6 +1701,7 @@ fn observed_navigation_finished_event(
 }
 
 struct CompletedMainDocumentProgressContext {
+    certificate: Option<super::DocumentCertificate>,
     session_ids: Vec<Option<String>>,
     request_id: Option<String>,
     request_announced: bool,
@@ -1720,6 +1734,9 @@ impl CompletedMainDocumentProgressContext {
             state.frame_id.clone(),
             state.timestamp,
         );
+        context.certificate = conn
+            .runtime_session_owner_slot_for_owner(&state.protocol_scope())
+            .map(|slot| slot.document_certificate.clone());
         context.announced_redirects = state.announced_redirects;
         context.load_metadata = state.load_metadata;
         context
@@ -1738,6 +1755,7 @@ impl CompletedMainDocumentProgressContext {
         timestamp: f64,
     ) -> Self {
         Self {
+            certificate: None,
             session_ids,
             request_id,
             request_announced,
@@ -1818,6 +1836,13 @@ impl CompletedMainDocumentProgressContext {
         let Some(target) = self.progress_target() else {
             return Vec::new();
         };
+        if let Some(certificate) = &self.certificate {
+            certificate.observe(
+                final_url,
+                &events.network_observation_journal,
+                events.redirect_chain.len(),
+            );
+        }
         vec![
             DocumentNetworkObservations::Journal(&events.network_observation_journal)
                 .response_event(
@@ -1905,6 +1930,7 @@ enum MainDocumentNavigationProgressEvent {
     },
     ResponseReceived {
         peer: Option<std::net::SocketAddr>,
+        tls: Option<Arc<moli_fetch::TlsConnectionInfo>>,
         target: MainDocumentProgressEventTarget,
         final_url: Url,
         status: u16,
@@ -2098,6 +2124,7 @@ impl MainDocumentNavigationProgressEvent {
             }
             Self::ResponseReceived {
                 peer,
+                tls,
                 target,
                 final_url,
                 status,
@@ -2116,6 +2143,7 @@ impl MainDocumentNavigationProgressEvent {
                     emit::emit_main_document_response_received(
                         output,
                         peer,
+                        tls.as_deref(),
                         session_id.as_deref(),
                         &target.request_id,
                         &target.frame_id,
