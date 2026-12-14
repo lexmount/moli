@@ -1128,6 +1128,18 @@ fn adjacent_deletion(
                 {
                     return style.visibility_visible.then(atom);
                 }
+                // Backward delete immediately outside an anchor removes the
+                // wrapper. A caret inside it still edits the preceding text.
+                if !forward
+                    && source == DeletionSource::ExecCommand
+                    && element.is_html_element("a")
+                    && is_inline_container(style.display)
+                    && editing_block(runtime, host, point.container) == block
+                {
+                    return Some(AdjacentDeletion::Backspace(BackspaceEdit::UnwrapAnchor(
+                        child,
+                    )));
+                }
                 // Empty inline wrappers do not supply a deletion unit. Include
                 // them in the range of the next character or line break.
                 if source == DeletionSource::ExecCommand
