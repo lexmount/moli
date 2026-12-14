@@ -52,7 +52,8 @@ jobs:
       - name: Set up Linux ARMv7
         uses: ./.github/actions/setup-linux-armv7
 
-      # Retry only dependency downloads. Never rerun a failed build or test.
+      # Build scripts and proc macros run on the host. Fetch both dependency
+      # sets before running the build and tests offline, without retrying either.
       - name: Fetch locked ARMv7 dependencies
         shell: bash
         env:
@@ -63,7 +64,7 @@ jobs:
               echo "::warning::Cargo fetch failed. Retrying in ${delay}s."
               sleep "$delay"
             fi
-            cargo fetch --locked --target "$ARMV7_TARGET" && exit 0
+            cargo fetch --locked --target host-tuple --target "$ARMV7_TARGET" && exit 0
           done
           exit 1
 
