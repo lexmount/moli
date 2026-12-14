@@ -12,6 +12,8 @@
 !/vendor/v8-152.2.0/**
 !/vendor/deno_v8-0.3.0/
 !/vendor/deno_v8-0.3.0/**
+!/vendor/curl-sys-0.4.91/
+!/vendor/curl-sys-0.4.91/**
 /.moli
 __pycache__
 *.pyc
