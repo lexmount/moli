@@ -243,7 +243,7 @@ pub(crate) fn delete_editable_selection(
     } else {
         None
     };
-    let removed_line_content = siblings.is_some()
+    let mut removed_line_content = siblings.is_some()
         || (editing_block(runtime, host, from.container)
             == editing_block(runtime, host, to.container)
             && ([from, to]
@@ -302,6 +302,7 @@ pub(crate) fn delete_editable_selection(
         && is_editable(runtime, left)
         && is_editable(runtime, right)
     {
+        removed_line_content |= runtime.dom_host().first_child(right).is_none();
         let point = Boundary {
             container: right,
             offset: 0,
@@ -1259,9 +1260,16 @@ fn ignorable_line_edge(
 }
 
 fn keep_nested_item(dom: &DomHost, host: DomHandle, [left, right]: [DomHandle; 2]) -> bool {
-    dom.first_child(left).is_none()
-        && dom.first_child(right).is_some()
-        && is_deeper_list_item(dom, host, right, left)
+    if dom.first_child(left).is_some() || !is_deeper_list_item(dom, host, right, left) {
+        return false;
+    }
+    // A sublist inside a sibling item keeps its own caret line even when
+    // the selection emptied it. A separate list needs surviving content.
+    dom.first_child(right).is_some()
+        || dom
+            .parent_node(left)
+            .and_then(|list| child_within(dom, list, right))
+            .is_some_and(|item| dom.is_html_element_named(item, "li"))
 }
 
 fn is_deeper_list_item(dom: &DomHost, host: DomHandle, item: DomHandle, other: DomHandle) -> bool {
