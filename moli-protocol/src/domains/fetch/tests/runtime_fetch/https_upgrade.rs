@@ -49,7 +49,12 @@ impl UpgradeProxy {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let cert = rcgen::generate_simple_self_signed(vec![HOST.to_owned()]).unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec![
+            HOST.to_owned(),
+            "192.0.2.1".to_owned(),
+            "2001:db8::1".to_owned(),
+        ])
+        .unwrap();
         let key = PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der());
         let config = ServerConfig::builder()
             .with_no_client_auth()
@@ -189,7 +194,7 @@ async fn network_certificate_comes_from_the_observed_document_connection() {
         .expect("document response");
     let tls = &response["params"]["response"]["securityDetails"];
     assert!(tls["protocol"].as_str().unwrap().starts_with("TLS"));
-    assert_eq!(tls["sanList"], json!([HOST]));
+    assert_eq!(tls["sanList"], json!([HOST, "192.0.2.1", "2001:db8::1"]));
     assert!(tls["validFrom"].as_i64().unwrap() < tls["validTo"].as_i64().unwrap());
     for (id, origin, expected) in [
         (3, HTTPS, json!([proxy.certificate])),
