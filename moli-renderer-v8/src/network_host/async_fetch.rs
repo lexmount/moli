@@ -27,6 +27,16 @@ pub(crate) async fn fetch_browser_subresource_with_preflight(
 }
 
 #[cfg(any(test, feature = "devtools"))]
+fn intercepted_preflight_headers(request: &Request) -> Vec<(String, String)> {
+    // A one-hop CDP override keeps the underlying headers for redirects.
+    // These are also the headers to use for the author's CORS check.
+    request
+        .redirect_headers()
+        .unwrap_or(&request.request_headers)
+        .to_byte_strings()
+}
+
+#[cfg(any(test, feature = "devtools"))]
 /// Fetch interception owns redirect decisions, so every HTTP hop must return
 /// before the next request can run. Preflight still belongs to this hop.
 pub(crate) async fn fetch_intercepted_window_hop(
@@ -35,7 +45,7 @@ pub(crate) async fn fetch_intercepted_window_hop(
     cancel_handle: Option<FetchCancelHandle>,
 ) -> Result<crate::protocol_types::NavigationResponse, String> {
     let mode = request.redirect_mode();
-    let preflight_headers = request.request_headers.to_byte_strings();
+    let preflight_headers = intercepted_preflight_headers(&request);
     let cancel = cancel_handle.unwrap_or_default();
     let response_cancel = cancel.child_for_subrequest();
     let observed = fetch_subresource_hop(
@@ -80,7 +90,7 @@ pub(crate) async fn fetch_browser_subresource_with_preflight_and_network_metadat
     request: Request,
     cancel_handle: Option<FetchCancelHandle>,
 ) -> Result<NetworkFetchResult<Response>, String> {
-    let preflight_request_headers = request.request_headers.to_byte_strings();
+    let preflight_request_headers = intercepted_preflight_headers(&request);
     fetch_browser_subresource_with_preflight_headers_and_observer(
         loader,
         request,
