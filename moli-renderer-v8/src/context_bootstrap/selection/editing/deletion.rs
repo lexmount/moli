@@ -170,6 +170,8 @@ pub(crate) fn delete_editable_selection(
     } else if let Some(inert) = focus_inert {
         let edge = boundary_of_node(dom, inert, backward)?;
         if backward { [edge, end] } else { [start, edge] }
+    } else if source == DeletionSource::Keyboard {
+        selected_final_item_contents(runtime, [start, end], &is_editable).unwrap_or([start, end])
     } else {
         [start, end]
     };
@@ -517,14 +519,56 @@ fn word_deletion_range(
     None
 }
 
+// A selected final item keeps its line for the caret. With a following
+// sibling the whole item can be removed instead. Resolve the same boundaries
+// for beforeinput and the actual edit in case a listener changed the selection.
+fn selected_final_item_contents(
+    runtime: &PageScriptHost,
+    [start, end]: [Boundary; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<[Boundary; 2]> {
+    let dom = runtime.dom_host();
+    let parent = start.container;
+    if parent != end.container || end.offset != start.offset.checked_add(1)? {
+        return None;
+    }
+    let selected = adjacent_child(dom, start, true)?;
+    let in_list = EditingListKind::at(dom, parent).is_some();
+    let item = in_list && dom.is_html_element_named(selected, "li");
+    let sublist = (in_list || dom.is_html_element_named(parent, "li"))
+        && EditingListKind::at(dom, selected).is_some();
+    if !(item || sublist)
+        || dom
+            .child_handles(parent)
+            .skip(end.offset as usize)
+            .any(|node| !ignorable_list_spacing(runtime, parent, node))
+    {
+        return None;
+    }
+
+    // A sublist may itself be selected. Only descend if both edges land
+    // in the same item. A lone placeholder belongs to an empty list.
+    let first = block_edge_boundary(runtime, selected, true, is_editable)?;
+    let last = block_edge_boundary(runtime, selected, false, is_editable)?;
+    (first.container == last.container
+        && first.offset < last.offset
+        && dom.is_html_element_named(first.container, "li")
+        && lone_editor_break_with(dom, first.container, is_inline_formatting).is_none())
+    .then_some([first, last])
+}
+
 pub(super) fn deletion_target_range(
     runtime: &PageScriptHost,
     host: DomHandle,
-    caret: Boundary,
+    [start, end]: [Boundary; 2],
     forward: bool,
     by_word: bool,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<[Boundary; 2]> {
+    if start != end {
+        return selected_final_item_contents(runtime, [start, end], is_editable);
+    }
+    let caret = start;
     if by_word && let Some(bounds) = word_deletion_range(runtime, host, caret, forward, is_editable)
     {
         return Some(bounds);
