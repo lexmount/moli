@@ -570,6 +570,9 @@ pub enum LayoutFragmentKind {
         box_id: LayoutOutputBoxId,
         line_index: usize,
         source_utf16_range: Range<usize>,
+        /// `source_utf16_range` is a whitespace run rendered as the one space
+        /// in `rect`.
+        collapsed_space: bool,
         rtl: bool,
     },
 }
