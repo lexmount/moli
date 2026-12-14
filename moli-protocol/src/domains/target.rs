@@ -28,7 +28,9 @@ mod events;
 pub(crate) use events::target_created_automation_event;
 mod info;
 mod opening;
-pub(crate) use auto_attach::{AutoAttachSweepRollback, PreparedAutoAttachSweep};
+pub(crate) use auto_attach::{
+    AutoAttachSweepRollback, PreparedAutoAttachSweep, refresh_page_service_workers,
+};
 pub(crate) use browser_context_disposal::{
     BrowserContextDisposalIdentity, PreparedBrowserContextDisposal,
 };

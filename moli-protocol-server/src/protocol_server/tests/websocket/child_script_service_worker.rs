@@ -326,3 +326,296 @@ async fn websocket_cdp_service_worker_ready_across_pages_and_cold_fulfillment() 
         .unwrap()
         .unwrap();
 }
+
+type WorkerSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct ControlledPage {
+    socket: WorkerSocket,
+    page: String,
+    worker: String,
+    target: String,
+    base: String,
+    server: tokio::task::JoinHandle<()>,
+    _profile: TempDir,
+    _fixture: DedicatedFixtureServer,
+}
+
+impl ControlledPage {
+    async fn open() -> Self {
+        let profile = TempDir::new("sw-auto-attach");
+        let (addr, fixture) = spawn_dedicated_fixture_server(
+            Router::new()
+                .route(
+                    "/app/page",
+                    get(|| async { axum::response::Html("<p>app</p>") }),
+                )
+                .route(
+                    "/outside",
+                    get(|| async { axum::response::Html("<p>outside</p>") }),
+                )
+                .route("/data", get(|| async { "from worker" }))
+                .route(
+                    "/app/sw.js",
+                    get(|| async {
+                        (
+                            [(header::CONTENT_TYPE, "text/javascript")],
+                            r#"
+                        self.onfetch = event => {
+                            const url = new URL(event.request.url);
+                            if (url.pathname === '/app/trigger') {
+                                url.pathname = '/data';
+                                event.respondWith(fetch(url.href));
+                            }
+                        };
+                    "#,
+                        )
+                    }),
+                ),
+            "sw-auto-attach",
+        );
+        let base = format!("http://{addr}");
+        let url = format!("{base}/app/page");
+        let (addr, server) = spawn_profiled_test_protocol_server(profile.path.clone()).await;
+        let (mut socket, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+            .await
+            .unwrap();
+        let installer = cdp_create_default_session_and_navigate(&mut socket, &url).await;
+        let installed = send_cdp_command(&mut socket, 6, "Runtime.evaluate", Some(&installer), json!({
+            "expression": "navigator.serviceWorker.register('/app/sw.js').then(() => navigator.serviceWorker.ready).then(r => r.active.scriptURL)",
+            "awaitPromise": true, "returnByValue": true,
+        })).await;
+        assert_eq!(
+            installed.last().unwrap()["result"]["result"]["value"],
+            format!("{base}/app/sw.js"),
+            "{installed:?}"
+        );
+
+        // The worker predates the page. Only the commit can make the scope match.
+        let page = cdp_create_attached_target(&mut socket, 7, "BID-default")
+            .await
+            .session_id;
+        let blank = send_cdp_command(
+            &mut socket,
+            9,
+            "Target.setAutoAttach",
+            Some(&page),
+            json!({
+                "autoAttach": true, "flatten": true, "waitForDebuggerOnStart": false,
+                "filter": [{"type":"service_worker"}, {"exclude":true}]
+            }),
+        )
+        .await;
+        assert_eq!(blank.last().unwrap()["result"], json!({}), "{blank:?}");
+        assert!(
+            !blank
+                .iter()
+                .any(|m| m["method"] == "Target.attachedToTarget")
+        );
+        let loaded = cdp_navigate_and_wait_for_load(&mut socket, 10, &page, &url).await;
+        let workers: Vec<_> = loaded
+            .iter()
+            .filter(|m| {
+                m["sessionId"] == page
+                    && m["method"] == "Target.attachedToTarget"
+                    && m["params"]["targetInfo"]["type"] == "service_worker"
+            })
+            .collect();
+        assert_eq!(workers.len(), 1, "{loaded:?}");
+        let params = &workers[0]["params"];
+        let worker = params["sessionId"].as_str().unwrap().to_owned();
+        let target = params["targetInfo"]["targetId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        Self {
+            socket,
+            page,
+            worker,
+            target,
+            base,
+            server,
+            _profile: profile,
+            _fixture: fixture,
+        }
+    }
+
+    async fn fetch(&mut self, id: u64, query: &str) {
+        send_cdp_command_without_wait(
+            &mut self.socket,
+            id,
+            "Runtime.evaluate",
+            Some(&self.page),
+            json!({
+                "expression": format!("fetch('/app/trigger?{query}').then(r => r.text())"),
+                "awaitPromise": true, "returnByValue": true,
+            }),
+        )
+        .await;
+    }
+
+    async fn close(mut self) {
+        let _ = self.socket.close(None).await;
+        abort_test_cdp_server(self.server).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_service_worker_network_subscription_follows_page_scope() {
+    let mut tab = ControlledPage::open().await;
+    send_cdp_command(
+        &mut tab.socket,
+        11,
+        "Network.enable",
+        Some(&tab.worker),
+        json!({}),
+    )
+    .await;
+    tab.fetch(12, "enabled").await;
+    let sent = recv_until_id(&mut tab.socket, 12).await;
+    assert_eq!(
+        sent.last().unwrap()["result"]["result"]["value"],
+        "from worker",
+        "{sent:?}"
+    );
+    // Match the worker's outgoing URL, not the diagnostic for the intercepted fetch event.
+    let url = format!("{}/data?enabled", tab.base);
+    let request = sent
+        .iter()
+        .find(|m| {
+            m["sessionId"] == tab.worker
+                && m["method"] == "Network.requestWillBeSent"
+                && m["params"]["request"]["url"] == url
+        })
+        .unwrap_or_else(|| panic!("no worker request: {sent:?}"));
+    let id = request["params"]["requestId"].as_str().unwrap();
+    for method in ["Network.responseReceived", "Network.loadingFinished"] {
+        assert!(
+            sent.iter().any(|m| m["sessionId"] == tab.worker
+                && m["method"] == method
+                && m["params"]["requestId"] == id),
+            "{method}: {sent:?}"
+        );
+    }
+    send_cdp_command(
+        &mut tab.socket,
+        13,
+        "Network.disable",
+        Some(&tab.worker),
+        json!({}),
+    )
+    .await;
+    tab.fetch(14, "disabled").await;
+    let silent = recv_until_id(&mut tab.socket, 14).await;
+    assert_eq!(
+        silent.last().unwrap()["result"]["result"]["value"],
+        "from worker",
+        "{silent:?}"
+    );
+    assert!(
+        !silent.iter().any(|m| m["sessionId"] == tab.worker
+            && m["method"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Network."))),
+        "{silent:?}"
+    );
+
+    let left = cdp_navigate_and_wait_for_load(
+        &mut tab.socket,
+        15,
+        &tab.page,
+        &format!("{}/outside", tab.base),
+    )
+    .await;
+    assert!(
+        left.iter().any(|m| m["sessionId"] == tab.page
+            && m["method"] == "Target.detachedFromTarget"
+            && m["params"]["sessionId"] == tab.worker),
+        "{left:?}"
+    );
+    tab.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_service_worker_detach_releases_only_its_own_interceptor() {
+    let mut tab = ControlledPage::open().await;
+    let attach = send_cdp_command(
+        &mut tab.socket,
+        11,
+        "Target.attachToTarget",
+        None,
+        json!({"targetId": tab.target, "flatten": true}),
+    )
+    .await;
+    let other = attach.last().unwrap()["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (id, session, pattern) in [
+        (12, &tab.worker, "*/data?first"),
+        (13, &other, "*/data?other"),
+    ] {
+        let reply = send_cdp_command(
+            &mut tab.socket,
+            id,
+            "Fetch.enable",
+            Some(session),
+            json!({"patterns": [{"urlPattern": pattern}]}),
+        )
+        .await;
+        assert_eq!(reply.last().unwrap()["result"], json!({}), "{reply:?}");
+    }
+    tab.fetch(14, "first").await;
+    recv_until_match(&mut tab.socket, |m| {
+        m["method"] == "Fetch.requestPaused" && m["sessionId"] == tab.worker
+    })
+    .await;
+    send_cdp_command_without_wait(
+        &mut tab.socket,
+        15,
+        "Target.setAutoAttach",
+        Some(&tab.page),
+        json!({"autoAttach": false, "flatten": true, "waitForDebuggerOnStart": false}),
+    )
+    .await;
+    let (mut finished, mut detached) = (false, false);
+    recv_until_match(&mut tab.socket, |m| {
+        if m["id"] == 14 {
+            assert_eq!(m["result"]["result"]["value"], "from worker", "{m}");
+            finished = true;
+        }
+        if m["id"] == 15 {
+            assert_eq!(m["result"], json!({}), "{m}");
+            detached = true;
+        }
+        finished && detached
+    })
+    .await;
+    tab.fetch(16, "first").await;
+    let sent = recv_until_id(&mut tab.socket, 16).await;
+    assert_eq!(
+        sent.last().unwrap()["result"]["result"]["value"],
+        "from worker",
+        "{sent:?}"
+    );
+    assert!(!sent.iter().any(|m| m["method"] == "Fetch.requestPaused"));
+    tab.fetch(17, "other").await;
+    let pause = recv_until_match(&mut tab.socket, |m| m["method"] == "Fetch.requestPaused").await;
+    let paused = pause.last().unwrap();
+    assert_eq!(paused["sessionId"], other);
+    send_cdp_command_without_wait(
+        &mut tab.socket,
+        18,
+        "Fetch.continueRequest",
+        Some(&other),
+        json!({"requestId": paused["params"]["requestId"]}),
+    )
+    .await;
+    let sent = recv_until_id(&mut tab.socket, 17).await;
+    assert_eq!(
+        sent.last().unwrap()["result"]["result"]["value"],
+        "from worker",
+        "{sent:?}"
+    );
+    tab.close().await;
+}

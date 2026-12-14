@@ -40,6 +40,7 @@ const WORKER_HANDLERS: &[DevToolsSessionDomainHandler] = &[
     DevToolsSessionDomainHandler::Tracing,
     DevToolsSessionDomainHandler::Browser,
     DevToolsSessionDomainHandler::Target,
+    DevToolsSessionDomainHandler::Fetch,
     DevToolsSessionDomainHandler::Runtime,
 ];
 

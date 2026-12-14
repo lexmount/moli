@@ -879,18 +879,6 @@ impl CdpConnection {
         bc.devtools_target_info(target_id)
     }
 
-    pub(crate) fn prepare_auto_attached_service_worker_session_binding_info(
-        &mut self,
-        target_id: &str,
-        session_id: String,
-    ) -> Option<DevToolsTargetInfo> {
-        let bc = self.browser_context.as_mut()?;
-        if !bc.assign_session_to_service_worker_target(target_id, session_id) {
-            return None;
-        }
-        bc.devtools_target_info(target_id)
-    }
-
     pub(crate) fn commit_browser_attached_session_event_plan(
         &mut self,
         session_id: String,
