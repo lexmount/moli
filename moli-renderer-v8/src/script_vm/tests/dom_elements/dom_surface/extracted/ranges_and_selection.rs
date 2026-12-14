@@ -8306,6 +8306,50 @@ fn range_document_type_preflight_preserves_partial_contents_and_live_boundaries(
     );
 }
 
+#[test]
+fn editing_history_restores_inline_style_changes_without_observers() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing-history.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  document.execCommand("styleWithCSS", false, "true");
+  for (const [markup, expected] of [
+    ['<s id="q">abc</s>', "underline line-through"],
+    ['<span style="text-decoration:line-through">abc</span>', "underline line-through"],
+    ['<span style="text-decoration:underline line-through">abc</span>', "line-through"],
+    ['<span style="text-decoration:underline">abc</span>', null],
+  ]) {
+    box.innerHTML = markup;
+    const target = box.firstChild;
+    const text = target.firstChild;
+    selection.setBaseAndExtent(text, 3, text, 0);
+    if (!document.execCommand("underline") ||
+        (expected === null ? box.innerHTML !== "abc" : target.style.textDecorationLine !== expected))
+      failures.push([markup, "edit", box.innerHTML]);
+    const changed = box.innerHTML;
+    if (!document.queryCommandEnabled("undo") || !document.execCommand("undo") ||
+        box.innerHTML !== markup || box.firstChild !== target ||
+        selection.direction !== "backward" || selection.toString() !== "abc")
+      failures.push([markup, "undo", box.innerHTML, selection.direction]);
+    if (!document.execCommand("redo") || box.innerHTML !== changed ||
+        selection.direction !== "backward" || selection.toString() !== "abc")
+      failures.push([markup, "redo", box.innerHTML, selection.direction]);
+  }
+  return JSON.stringify(failures);
+})()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[]");
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn backspace_after_select_all_deletes_the_native_editing_host_range() {
