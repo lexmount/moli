@@ -185,7 +185,7 @@ fn paragraph_container(
     node: DomHandle,
 ) -> Option<ParagraphContainer> {
     let dom = runtime.dom_host();
-    let mut block = None;
+    let mut candidate = None;
     for handle in std::iter::successors(Some(node), |&handle| dom.parent_node(handle)) {
         let Some(element) = dom.node(handle)?.as_element() else {
             continue;
@@ -200,7 +200,7 @@ fn paragraph_container(
         let html = element.namespace() == XHTML_NS;
         let tag = element.local_name();
         if handle == host {
-            return block.map(ParagraphContainer::Block).or_else(|| {
+            return candidate.or_else(|| {
                 if is_inline_container(style.display)
                     || html
                         && matches!(
@@ -230,22 +230,26 @@ fn paragraph_container(
         }
         match style.display {
             ComputedDisplayKind::TableCell => {
-                return Some(block.map_or(
-                    ParagraphContainer::InlineRun(handle),
-                    ParagraphContainer::Block,
-                ));
+                return candidate.or(Some(ParagraphContainer::InlineRun(handle)));
             }
             ComputedDisplayKind::Table
             | ComputedDisplayKind::InlineTable
             | ComputedDisplayKind::TableInternal
-            | ComputedDisplayKind::TableRow => return block.map(ParagraphContainer::Block),
+            | ComputedDisplayKind::TableRow => return candidate,
             _ => {}
         }
-        if block.is_none() && !is_inline_container(style.display) {
+        if candidate.is_none() && !is_inline_container(style.display) {
             if html && matches!(tag, "address" | "listing" | "pre") {
                 return Some(ParagraphContainer::LineBreak);
             }
-            block = Some(handle);
+            // A quote can contain several paragraphs. Wrap its inline run
+            // in the document separator, but let an enclosing list item
+            // take precedence as it does for an existing paragraph.
+            candidate = Some(if html && tag == "blockquote" {
+                ParagraphContainer::InlineRun(handle)
+            } else {
+                ParagraphContainer::Block(handle)
+            });
         }
     }
     None
