@@ -1486,7 +1486,9 @@ impl InlineStyleEdit<'_, '_, '_> {
             if let Some((style, line)) = added_decoration {
                 // If this tag's own decoration was suppressed, keep the tag
                 // and apply the requested line in a separate wrapper.
-                if self.css && !self.dom().is_html_element_named(node, style.tag()) {
+                if self.is_strike_alias(node)
+                    || self.css && !self.dom().is_html_element_named(node, style.tag())
+                {
                     changed |= self.combine_decorations(node, line)?;
                 }
             } else {
@@ -1574,11 +1576,7 @@ impl InlineStyleEdit<'_, '_, '_> {
                 .filter(|&node| {
                     // The strikeThrough command normalizes the selected part
                     // of an <s> alias even when it specifies a different line.
-                    (self.change.specified(self.runtime(), node)
-                        || (matches!(
-                            self.change,
-                            InlineStyleChange::Toggle(EditingInlineStyle::StrikeThrough, true)
-                        ) && self.dom().is_html_element_named(node, "s")))
+                    (self.change.specified(self.runtime(), node) || self.is_strike_alias(node))
                         && boundary_at_ancestor_edge(self.dom(), point, node).is_none()
                         && (self.change.script_position().is_some() || !self.matches(node))
                         && (!self.change.paints_background()
@@ -1720,7 +1718,7 @@ impl InlineStyleEdit<'_, '_, '_> {
             if (remove_tag || element.is_html_element("span")) && element.attributes().is_empty() {
                 unwrap_editing_element(self.scope, self.runtime_ptr, node, self.bookmarks)?;
             } else if remove_tag {
-                self.replace_with_span(node)?;
+                self.replace_inline_tag(node, "span")?;
             }
             let declaration = declared
                 .as_ref()
@@ -1782,6 +1780,58 @@ impl InlineStyleEdit<'_, '_, '_> {
         Some(outside)
     }
 
+    fn is_strike_alias(&self, node: DomHandle) -> bool {
+        matches!(
+            self.change,
+            InlineStyleChange::Toggle(EditingInlineStyle::StrikeThrough, true)
+        ) && self.dom().is_html_element_named(node, "s")
+    }
+
+    fn replace_strike_alias(
+        &mut self,
+        node: DomHandle,
+        declared: &DeclaredDecoration,
+    ) -> Option<()> {
+        // The selected <s> has already been split from its unselected siblings.
+        // Carry the original line on the outer element in legacy mode.
+        let use_u = !self.css
+            && declared.lines == TextDecorationLine::UNDERLINE
+            && declared.appearance.is_empty()
+            && !declared.important;
+        let wrapper = self.replace_inline_tag(node, if use_u { "u" } else { "span" })?;
+        if use_u {
+            let property = if declared.simple_shorthand {
+                TEXT_DECORATION
+            } else {
+                TEXT_DECORATION_LINE
+            };
+            self.write_style(wrapper, property, "", false)?;
+        } else if self.css || declared.simple_shorthand {
+            if declared.simple_shorthand {
+                self.write_style(wrapper, TEXT_DECORATION, "", false)?;
+            }
+            let mut lines = declared.lines;
+            if self.css {
+                lines |= TextDecorationLine::LINE_THROUGH;
+            }
+            self.write_style(
+                wrapper,
+                TEXT_DECORATION_LINE,
+                &lines.to_css_string(),
+                declared.important,
+            )?;
+        }
+        if !self.css {
+            let children = self.dom().child_handles(wrapper).collect::<Vec<_>>();
+            for child in children {
+                if self.can_wrap(child) && !self.matches(child) {
+                    self.wrap(child, self.change, false, None)?;
+                }
+            }
+        }
+        Some(())
+    }
+
     fn combine_decorations(&mut self, node: DomHandle, line: TextDecorationLine) -> Option<bool> {
         let dom_node = self.dom().node(node)?;
         let element = dom_node.as_element()?;
@@ -1806,11 +1856,23 @@ impl InlineStyleEdit<'_, '_, '_> {
         if lines.is_empty() || lines.contains(line) {
             return Some(false);
         }
-        let node = if presentation
+        let replace = presentation
             && (element.attributes().is_empty()
-                || element.attributes().len() == 1 && element.has_attribute("style"))
+                || element.attributes().len() == 1 && element.has_attribute("style"));
+        if replace
+            && self.is_strike_alias(node)
+            && let Some(declared) = &declared
+            && declared.lines == lines
+            && is_inline_node(self.runtime(), node)
         {
-            self.replace_with_span(node)?
+            self.replace_strike_alias(node, declared)?;
+            return Some(true);
+        }
+        if !self.css {
+            return Some(false);
+        }
+        let node = if replace {
+            self.replace_inline_tag(node, "span")?
         } else {
             node
         };
@@ -1902,7 +1964,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         if (remove_tag && element.attributes().is_empty()) || empty_style_wrapper {
             unwrap_editing_element(self.scope, self.runtime_ptr, node, self.bookmarks)?;
         } else if remove_tag {
-            self.replace_with_span(node)?;
+            self.replace_inline_tag(node, "span")?;
         }
         Some(has_property || remove_tag || remove_font_attribute.is_some())
     }
@@ -1984,17 +2046,17 @@ impl InlineStyleEdit<'_, '_, '_> {
         !self.css && Self::is_css_font_wrapper(element, self.change)
     }
 
-    fn replace_with_span(&mut self, node: DomHandle) -> Option<DomHandle> {
+    fn replace_inline_tag(&mut self, node: DomHandle, tag: &str) -> Option<DomHandle> {
         let (before, _) = node_edges(self.dom(), node)?;
         let children = self.dom().child_handles(node).collect::<Vec<_>>();
         let runtime = unsafe { &mut *self.runtime_ptr };
-        let span = copy_editing_element(runtime, self.document, node, "span", false)?;
+        let replacement = copy_editing_element(runtime, self.document, node, tag, false)?;
         runtime
             .insert_before_appending_to_current_reaction_queue(
                 self.scope,
                 self.runtime_ptr,
                 before.container,
-                span,
+                replacement,
                 Some(node),
             )
             .then_some(())?;
@@ -2002,7 +2064,7 @@ impl InlineStyleEdit<'_, '_, '_> {
             self.scope,
             self.runtime_ptr,
             node,
-            (span, None),
+            (replacement, None),
             &children,
             true,
         )?;
@@ -2015,9 +2077,9 @@ impl InlineStyleEdit<'_, '_, '_> {
             )
             .then_some(())?;
         for bookmark in &mut *self.bookmarks {
-            bookmark.follow_replaced_node(node, span);
+            bookmark.follow_replaced_node(node, replacement);
         }
-        Some(span)
+        Some(replacement)
     }
 
     fn wrapping_targets(&self, selection: &InlineStyleSelection) -> Vec<(DomHandle, bool)> {
