@@ -232,17 +232,29 @@ pub(crate) fn delete_editable_selection(
         to
     };
     let within_text = from.container == to.container && is_text(runtime, from.container);
-    let keep_text_caret = !order.is_eq()
-        && within_text
-        && (from.offset != 0
-            || to.offset as usize
-                != editing_boundary_length(dom, dom.node(from.container)?, from.container)
-            || !clears_inline_run(runtime, host, from.container));
-    let typing_styles = if !order.is_eq() && !keep_text_caret {
+    let cleared_run = if within_text
+        && !order.is_eq()
+        && from.offset == 0
+        && to.offset as usize
+            == editing_boundary_length(dom, dom.node(from.container)?, from.container)
+    {
+        cleared_inline_run(runtime, host, from.container)
+    } else {
+        None
+    };
+    let keep_text_caret = !order.is_eq() && within_text && cleared_run.is_none();
+    let mut typing_styles = if !order.is_eq() && !keep_text_caret {
         EditingInlineStyleOverrides::for_replacement(runtime, document, host, [from, to])
     } else {
         None
     };
+    if let Some(run) = cleared_run
+        && run != from.container
+        && (dom.previous_sibling(run).is_some() || dom.next_sibling(run).is_some())
+        && let Some(styles) = &mut typing_styles
+    {
+        styles.preserve_run_markup(dom, from.container, run);
+    }
     let mut removed_line_content = siblings.is_some()
         || (editing_block(runtime, host, from.container)
             == editing_block(runtime, host, to.container)
@@ -1671,21 +1683,24 @@ pub(super) fn exclude_line_placeholder(
     end
 }
 
-// Keep the original typing position beside surviving inline content and
-// inside attributed formatting such as a legacy font. An emptied span or
-// a whole line of plain wrappers can be removed with its text.
-fn clears_inline_run(runtime: &PageScriptHost, host: DomHandle, mut node: DomHandle) -> bool {
+// Keep the typing position inside a wrapper with surviving children or
+// attributed formatting. Siblings outside the emptied run can stay in place
+// while the editing style overrides preserve the selection's formatting.
+fn cleared_inline_run(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    mut node: DomHandle,
+) -> Option<DomHandle> {
     let dom = runtime.dom_host();
     while let Some(parent) = dom.parent_node(node) {
         if parent == host || is_rendered_block(runtime, parent) {
-            return is_text(runtime, node)
-                || dom.first_child(parent) == Some(node) && dom.next_sibling(node).is_none();
+            return Some(node);
         }
         if dom.first_child(parent) != Some(node) || dom.next_sibling(node).is_some() {
-            return false;
+            return None;
         }
         if dom.is_html_element_named(parent, "span") {
-            return true;
+            return Some(parent);
         }
         if !dom.node(parent).is_some_and(|data| {
             is_inline_formatting(data)
@@ -1693,11 +1708,11 @@ fn clears_inline_run(runtime: &PageScriptHost, host: DomHandle, mut node: DomHan
                     .as_element()
                     .is_some_and(|element| element.attributes().is_empty())
         }) {
-            return false;
+            return None;
         }
         node = parent;
     }
-    false
+    None
 }
 
 // A plain div that held the editor's only line no longer supplies a
