@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::super::block_selection::{block_bounds, is_inline_node, node_edges, visible_content};
 use super::super::bookmarks::{SelectionBookmark, split_bookmarked_element};
 use super::super::horizontal_rule::requires_phrasing_content;
+use super::super::indentation::nest_indented_list;
 use super::super::inline_style::create_block_style_wrapper;
 use super::super::line_break::allows_inline_editing_content;
 use super::super::whitespace::is_collapsed_whitespace;
@@ -402,7 +403,7 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                 before: None,
             },
         )?;
-        self.lift_list(list)?;
+        self.place_new_list(list)?;
         self.merge_neighbors(list)?;
         Some(item)
     }
@@ -466,7 +467,7 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         if let Some(br) = preceding_break {
             self.remove_break(br)?;
         }
-        self.lift_list(list)?;
+        self.place_new_list(list)?;
         Some(list)
     }
 
@@ -676,7 +677,7 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         Some(output)
     }
 
-    fn lift_list(&mut self, list: DomHandle) -> Option<()> {
+    fn place_new_list(&mut self, list: DomHandle) -> Option<()> {
         while let Some(parent) = self
             .dom()
             .parent_node(list)
@@ -707,7 +708,15 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             self.move_nodes([list], position)?;
             self.remove_empty_container(parent, list, list)?;
         }
-        Some(())
+        nest_indented_list(
+            self.scope,
+            self.runtime_ptr,
+            self.document,
+            self.host,
+            self.is_editable,
+            self.bookmarks,
+            list,
+        )
     }
 
     // Make a sibling insertion position for a contiguous run of children.

@@ -1,5 +1,6 @@
 use super::super::block_selection::{extend_to_block, is_inline_node, node_edges, visible_content};
 use super::super::boundary_order;
+use super::super::indentation::is_indentation_element;
 use super::{EditingListKind, EditingListState};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, Node};
@@ -104,12 +105,14 @@ pub(super) fn list_item_for_content(
 }
 
 fn keeps_block_contents(node: &Node) -> bool {
+    if is_indentation_element(node) {
+        return true;
+    }
     node.namespace() == Some(XHTML_NS)
         && matches!(
             node.local_name(),
             Some(
-                "blockquote"
-                    | "colgroup"
+                "colgroup"
                     | "dl"
                     | "dt"
                     | "dd"
