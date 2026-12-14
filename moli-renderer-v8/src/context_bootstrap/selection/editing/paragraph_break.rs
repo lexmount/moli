@@ -2,9 +2,10 @@ use super::deletion::prune_empty_editor;
 use super::inline_style::EditingInlineStyleOverrides;
 use super::line_break::{
     BreakInsertion, InsertionKind, PreparedBreak, allows_inline_editing_content, collapsed_prefix,
-    collapsed_suffix, collapses_white_space, create_break, insert_line_break_at_range,
-    is_inline_container, prepare_break, requires_text_break, white_space,
+    collapsed_suffix, create_break, insert_line_break_at_range, is_inline_container, prepare_break,
+    requires_text_break,
 };
+use super::whitespace::is_collapsed_whitespace;
 use super::{
     collapse_editing_selection, editing_boundary_length, is_inline_formatting,
     is_paragraph_or_heading, is_prohibited_paragraph_child, lone_editor_break, new_editing_range,
@@ -263,18 +264,6 @@ fn paragraph_container(
         }
     }
     None
-}
-
-fn is_collapsed_whitespace(runtime: &PageScriptHost, parent: DomHandle, node: &Node) -> bool {
-    if !matches!(node.node_type(), NodeType::Text | NodeType::CDataSection) {
-        return false;
-    }
-    let Some(text) = node.character_data_value().and_then(|text| text.as_str()) else {
-        return false;
-    };
-    let collapse = white_space(runtime, parent);
-    text.encode_utf16()
-        .all(|unit| collapses_white_space(collapse, unit))
 }
 
 fn wrap_inline_run<'s>(

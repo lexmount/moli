@@ -5,6 +5,7 @@ use super::super::bookmarks::{SelectionBookmark, split_bookmarked_element};
 use super::super::horizontal_rule::requires_phrasing_content;
 use super::super::inline_style::create_block_style_wrapper;
 use super::super::line_break::allows_inline_editing_content;
+use super::super::whitespace::is_collapsed_whitespace;
 use super::super::{
     boundary_order, copy_editing_element, create_editing_element, fragment_insertion_point,
     move_editing_nodes,
@@ -739,26 +740,52 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
     }
 
     fn merge_neighbors(&mut self, list: DomHandle) -> Option<bool> {
-        let next = self
-            .dom()
-            .next_sibling(list)
-            .filter(|&other| self.can_merge(list, other));
-        if let Some(previous) = self
-            .dom()
-            .node(list)?
-            .prev_sibling()
-            .filter(|&other| self.can_merge(list, other))
-        {
-            self.merge_into(previous, list, false)?;
-            if let Some(next) = next {
-                self.merge_into(previous, next, false)?;
+        let next = self.adjacent_list(list, false);
+        if let Some((previous, gap)) = self.adjacent_list(list, true) {
+            self.merge_into(previous, list, false, &gap)?;
+            if let Some((next, gap)) = next {
+                self.merge_into(previous, next, false, &gap)?;
             }
-        } else if let Some(next) = next {
-            self.merge_into(next, list, true)?;
+        } else if let Some((next, gap)) = next {
+            self.merge_into(next, list, true, &gap)?;
         } else {
             return Some(false);
         }
         Some(true)
+    }
+
+    fn adjacent_list(
+        &self,
+        list: DomHandle,
+        previous: bool,
+    ) -> Option<(DomHandle, Vec<DomHandle>)> {
+        let dom = self.dom();
+        let parent = dom.parent_node(list)?;
+        let sibling = |node| {
+            if previous {
+                dom.previous_sibling(node)
+            } else {
+                dom.next_sibling(node)
+            }
+        };
+        let mut candidate = sibling(list)?;
+        let mut gap = Vec::new();
+        while is_collapsed_whitespace(self.runtime(), parent, dom.node(candidate)?) {
+            if !self.editable(candidate) {
+                return None;
+            }
+            gap.push(candidate);
+            candidate = sibling(candidate)?;
+        }
+        if !self.can_merge(list, candidate)
+            || !gap.is_empty() && (self.inline(list) || self.inline(candidate))
+        {
+            return None;
+        }
+        if previous {
+            gap.reverse();
+        }
+        Some((candidate, gap))
     }
 
     fn can_merge(&self, list: DomHandle, candidate: DomHandle) -> bool {
@@ -777,7 +804,31 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             .is_some_and(|element| !element.attributes().is_empty())
     }
 
-    fn merge_into(&mut self, kept: DomHandle, removed: DomHandle, prepend: bool) -> Option<()> {
+    fn merge_into(
+        &mut self,
+        kept: DomHandle,
+        removed: DomHandle,
+        prepend: bool,
+        gap: &[DomHandle],
+    ) -> Option<()> {
+        // Keep collapsed text and its live ranges between the two runs of
+        // items. Moving it first also gives the incoming items the right offset.
+        if !gap.is_empty() {
+            let before = if prepend {
+                self.dom().first_child(kept)
+            } else {
+                None
+            };
+            self.move_children_preserving_ranges(
+                self.dom().parent_node(kept)?,
+                gap,
+                Position {
+                    parent: kept,
+                    before,
+                },
+                false,
+            )?;
+        }
         let children = self.dom().child_nodes(removed)?;
         let count = children.len() as u32;
         let before = if prepend {
