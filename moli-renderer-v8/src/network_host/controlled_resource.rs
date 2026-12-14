@@ -317,9 +317,14 @@ impl ControlledResourceLoad {
             || overrides.method.is_some()
             || overrides.body.is_some()
             || overrides.headers.is_some();
-        let headers_changed = overrides.headers.is_some();
+        // CDP edits the outgoing hop after the author's CORS headers have been
+        // captured. Only a persistent override changes the underlying request.
+        let persistent_headers = matches!(
+            overrides.headers,
+            Some(moli_fetch::RequestHeaderOverride::RedirectChain(_))
+        );
         overrides.apply(&mut self.request);
-        if headers_changed {
+        if persistent_headers {
             self.preflight_headers = self.request.request_headers.to_byte_strings();
         }
         self.sync_info();

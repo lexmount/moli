@@ -460,6 +460,33 @@ async fn redirected_fetch_and_xhr_accept_explicit_new_content_type() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cdp_header_on_a_simple_cross_origin_request_does_not_trigger_preflight() {
+    let fixture = Fixture::new().await;
+    for api in APIS {
+        let mut ctx = fixture.context(api).await;
+        let (result, pauses) = request(
+            &mut ctx,
+            api.expression(&format!("{}/target", fixture.peer), "GET", json!({})),
+            |pause| {
+                let mut headers = echo_headers(pause);
+                headers.push(json!({"name":"X-Keep","value":"added"}));
+                continue_request(pause, Some(headers), None)
+            },
+        )
+        .await;
+        let records = fixture.requests.lock().clone();
+        assert_eq!(records.len(), 1, "{api:?}: {records:?}");
+        assert_eq!(records[0]["method"], "GET");
+        assert_eq!(records[0]["keep"], "added");
+        assert_eq!(
+            serde_json::from_str::<Value>(result.as_str().unwrap()).unwrap()["keep"],
+            "added"
+        );
+        assert_terminal(&mut ctx, &pauses, "Network.loadingFinished").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn fetch_and_native_xhr_project_origin_without_granting_forbidden_preflight_headers() {
     let fixture = Fixture::new().await;
     for api in APIS {
