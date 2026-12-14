@@ -60,3 +60,53 @@ pub(crate) fn prepare(
     };
     Some(outputs.project_worker(conn, &owner, source))
 }
+
+/// Resource events are admitted in source order. The same batch can contain
+/// a pause, its run's stop, and requests from a restarted worker, so retire
+/// the requests here rather than while capturing the lifecycle batch.
+pub(super) fn retire_service_worker_run(
+    conn: &mut CdpConnection,
+    run: &TargetServiceWorkerRunIdentity,
+) -> Vec<BackgroundProtocolEvent> {
+    use moli_core::page::{ScriptNetworkOutputItem, SubresourceBodyFinished};
+
+    let version = run.version();
+    let context_id = version.browser_context_id();
+    let target_id = version.target_id();
+    let Some(target) = conn
+        .browser_context_by_id_mut(context_id)
+        .and_then(|context| context.service_worker_target_mut(target_id))
+        .filter(|target| target.version_identity(context_id).as_ref() == Some(version))
+    else {
+        return Vec::new();
+    };
+    target.fetch_owner.retire_worker_requests();
+    let handles = target.runtime_slot.active_worker_requests();
+    let mut events = Vec::new();
+    for handle in handles {
+        // The renderer drops late output from a stopped run. Feed outstanding
+        // requests through the usual Network terminal and request-ID handling.
+        let terminal = ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
+            SubresourceBodyFinished::failed(
+                handle,
+                moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
+            ),
+        ));
+        if let Some(output) = prepare(
+            conn,
+            context_id.to_owned(),
+            target_id.to_owned(),
+            ResourceInterceptionEvent::Network(Box::new(terminal)),
+            None,
+        ) {
+            events.extend(output);
+        }
+    }
+    if let Some(target) = conn
+        .browser_context_by_id_mut(context_id)
+        .and_then(|context| context.service_worker_target_mut(target_id))
+    {
+        target.runtime_slot.retire_worker_network_state();
+    }
+    events
+}

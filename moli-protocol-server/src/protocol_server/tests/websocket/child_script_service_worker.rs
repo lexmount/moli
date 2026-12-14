@@ -693,3 +693,118 @@ async fn websocket_service_worker_detach_releases_only_its_own_interceptor() {
     );
     tab.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_service_worker_stop_retires_requests_and_preserves_sessions() {
+    let mut tab = ControlledPage::open().await;
+    for (id, session, method, params) in [
+        (11, &tab.page, "ServiceWorker.enable", json!({})),
+        (12, &tab.worker, "Network.enable", json!({})),
+        (
+            13,
+            &tab.worker,
+            "Fetch.enable",
+            json!({"patterns": [
+                {"urlPattern": "*/data?request"},
+                {"urlPattern": "*/data?response", "requestStage": "Response"},
+                {"urlPattern": "*/data?restart"}
+            ]}),
+        ),
+    ] {
+        let reply = send_cdp_command(&mut tab.socket, id, method, Some(session), params).await;
+        assert_eq!(reply.last().unwrap()["result"], json!({}), "{reply:?}");
+    }
+    for (id, query) in [(14, "request"), (17, "response"), (20, "restart")] {
+        tab.fetch(id, query).await;
+        let mut events = recv_until_match(&mut tab.socket, |m| {
+            m["method"] == "Fetch.requestPaused" || m["id"] == id
+        })
+        .await;
+        let paused = events.last().unwrap();
+        assert_eq!(paused["sessionId"], tab.worker, "{events:?}");
+        assert_eq!(
+            paused["params"]["request"]["url"],
+            format!("{}/data?{query}", tab.base)
+        );
+        assert_eq!(
+            paused["params"]["responseStatusCode"] == 200,
+            query == "response"
+        );
+        let request = json!({"requestId": paused["params"]["requestId"]});
+        let network_id = paused["params"]["networkId"].as_str().unwrap().to_owned();
+
+        if query == "restart" {
+            send_cdp_command_without_wait(
+                &mut tab.socket,
+                id + 1,
+                "Fetch.continueRequest",
+                Some(&tab.worker),
+                request,
+            )
+            .await;
+            events.extend(recv_until_id(&mut tab.socket, id).await);
+            assert_eq!(
+                events.last().unwrap()["result"]["result"]["value"],
+                "from worker",
+                "{events:?}"
+            );
+            assert!(
+                events.iter().any(|m| m["sessionId"] == tab.worker
+                    && m["method"] == "Network.loadingFinished"
+                    && m["params"]["requestId"] == network_id),
+                "{events:?}"
+            );
+            break;
+        }
+
+        send_cdp_command_without_wait(
+            &mut tab.socket,
+            id + 1,
+            "ServiceWorker.stopAllWorkers",
+            Some(&tab.page),
+            json!({}),
+        )
+        .await;
+        let (mut stopped, mut acknowledged) = (false, false);
+        events.extend(
+            recv_until_match(&mut tab.socket, |m| {
+                if m["id"] == id + 1 {
+                    assert_eq!(m["result"], json!({}), "{m}");
+                    acknowledged = true;
+                }
+                stopped |= m["method"] == "ServiceWorker.workerVersionUpdated"
+                    && m["params"]["versions"][0]["runningStatus"] == "stopped";
+                stopped && acknowledged
+            })
+            .await,
+        );
+        let method = if query == "response" {
+            "Fetch.getResponseBody"
+        } else {
+            "Fetch.continueRequest"
+        };
+        events.extend(
+            send_cdp_command(&mut tab.socket, id + 2, method, Some(&tab.worker), request).await,
+        );
+        let terminals: Vec<_> = events
+            .iter()
+            .filter(|m| {
+                m["sessionId"] == tab.worker
+                    && m["params"]["requestId"] == network_id
+                    && matches!(
+                        m["method"].as_str(),
+                        Some("Network.loadingFailed" | "Network.loadingFinished")
+                    )
+            })
+            .collect();
+        assert_eq!(terminals.len(), 1, "{events:?}");
+        assert_eq!(terminals[0]["params"]["errorText"], "net::ERR_ABORTED");
+        assert_eq!(terminals[0]["params"]["canceled"], true);
+        assert_eq!(
+            events.last().unwrap()["error"]["message"],
+            "RequestNotFound",
+            "{events:?}"
+        );
+    }
+    tab.close().await;
+}

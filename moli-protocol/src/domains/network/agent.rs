@@ -312,6 +312,13 @@ impl TargetNetworkAgentState {
         delivery
     }
 
+    pub(crate) fn active_subresource_handles(&self) -> Vec<SubresourceNetworkRequestHandle> {
+        self.active_renderer_subresource_requests
+            .keys()
+            .copied()
+            .collect()
+    }
+
     pub(crate) fn renderer_subresources_are_idle(&self) -> bool {
         self.active_renderer_subresource_requests.is_empty()
     }

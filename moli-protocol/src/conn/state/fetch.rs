@@ -2238,6 +2238,16 @@ impl TargetFetchOwner {
             .drain_pending_requests_for_disable_session(session_id)
     }
 
+    pub(crate) fn retire_worker_requests(&mut self) {
+        // A body reader can still be waiting on a clone of the paused response.
+        for response in self.pending.pending_subresource_fetch_responses.values() {
+            if let Some(body) = response.residence.native_response_body() {
+                body.cancel();
+            }
+        }
+        self.clear_pending();
+    }
+
     pub(crate) fn clear_pending(&mut self) {
         self.pending.clear();
     }
