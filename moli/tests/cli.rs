@@ -868,6 +868,8 @@ fn infers_serve_mode_when_called_without_args() {
             port: 9222,
             timeout: 10,
             remote_allow_origins: Vec::new(),
+            cdp_token_file: None,
+            allow_unauthenticated_remote: false,
             screencast_interval: None,
             common: CommonArgs::default(),
         }))
@@ -901,6 +903,8 @@ fn parses_serve_flags_with_explicit_command() {
             port: 9333,
             timeout: 42,
             remote_allow_origins: Vec::new(),
+            cdp_token_file: None,
+            allow_unauthenticated_remote: false,
             screencast_interval: None,
             common: CommonArgs::default(),
         }))
