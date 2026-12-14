@@ -74,7 +74,15 @@ pub(crate) fn replace_editable_selection_with_image(
             prune_empty_boundary(scope, runtime_ptr, host, point.container, &is_editable);
         }
         if let Some(blocks) = blocks {
-            join_blocks(scope, runtime_ptr, document, host, blocks, &is_editable)?;
+            join_blocks(
+                scope,
+                runtime_ptr,
+                document,
+                host,
+                blocks,
+                None,
+                &is_editable,
+            )?;
         }
     }
 

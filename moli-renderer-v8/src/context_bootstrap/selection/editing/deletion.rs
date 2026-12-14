@@ -1,4 +1,4 @@
-use super::block_join::{BlockStylePolicy, blocks_to_join, child_within, join_blocks};
+use super::block_join::{BlockStylePolicy, blocks_to_join, child_within, is_inline, join_blocks};
 use super::block_selection::node_edges;
 use super::indentation::{
     BackspaceEdit, allows_list_item, apply_backspace_edit, backspace_at_block_start,
@@ -292,7 +292,26 @@ pub(crate) fn delete_editable_selection(
             || runtime.dom_host().first_child(right).is_none()
             || has_inline_before_child_block(runtime, host, right)
     });
-    if let Some(blocks) = siblings {
+    // A hard break inside the incoming item ends the line being joined.
+    // The following line still belongs to that item and its enclosing lists.
+    let first_line = siblings
+        .map(|(left, right, _)| [left, right])
+        .or(other_blocks)
+        .filter(|_| source == DeletionSource::Keyboard)
+        .and_then(|blocks| {
+            list_line_separator(runtime, blocks, &is_editable).map(|separator| (blocks, separator))
+        });
+    if let Some((blocks, separator)) = first_line {
+        let _ = join_blocks(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            blocks,
+            Some(separator),
+            &is_editable,
+        );
+    } else if let Some(blocks) = siblings {
         let policy = match source {
             DeletionSource::Keyboard => BlockStylePolicy::KeepOnBlock,
             DeletionSource::ExecCommand => BlockStylePolicy::MoveToContent,
@@ -311,11 +330,14 @@ pub(crate) fn delete_editable_selection(
             document,
             host,
             [left, right],
+            None,
             &is_editable,
         );
     }
 
-    let caret_range = if siblings.is_some() || other_blocks.is_some() || removed_list_separator {
+    let caret_range = if first_line.is_none()
+        && (siblings.is_some() || other_blocks.is_some() || removed_list_separator)
+    {
         merge_lists_after_deletion(
             scope,
             runtime_ptr,
@@ -1173,6 +1195,33 @@ fn ignorable_line_edge(
                     .iter()
                     .all(|&unit| collapses_white_space(collapse, unit))
             })
+}
+
+pub(super) fn list_line_separator(
+    runtime: &PageScriptHost,
+    [left, right]: [DomHandle; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    if left == right
+        || !dom.is_html_element_named(left, "li")
+        || !dom.is_html_element_named(right, "li")
+        || dom.dom().contains(left, right)
+        || dom.dom().contains(right, left)
+    {
+        return None;
+    }
+    let mut children = dom.child_handles(right);
+    let separator = children
+        .find(|&child| dom.is_html_element_named(child, "br") || !is_inline(runtime, child))?;
+    if !dom.is_html_element_named(separator, "br") || !is_editable(runtime, separator) {
+        return None;
+    }
+    // A trailing padding break does not introduce another line.
+    let collapse = white_space(runtime, right);
+    children
+        .any(|node| !ignorable_line_edge(dom, node, collapse))
+        .then_some(separator)
 }
 
 fn block_boundary_deletion(

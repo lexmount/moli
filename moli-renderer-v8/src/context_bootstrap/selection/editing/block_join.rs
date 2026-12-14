@@ -260,6 +260,7 @@ pub(super) fn join_blocks(
     document: DomHandle,
     host: DomHandle,
     [left, right]: [DomHandle; 2],
+    line_end: Option<DomHandle>,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<()> {
     let runtime = unsafe { &*runtime_ptr };
@@ -279,7 +280,7 @@ pub(super) fn join_blocks(
     let mut separator = None;
     let mut children = Vec::new();
     for child in std::iter::successors(first, |&node| dom.next_sibling(node)) {
-        if nested && dom.is_html_element_named(child, "br") {
+        if Some(child) == line_end || (nested && dom.is_html_element_named(child, "br")) {
             separator = Some(child);
             break;
         }
@@ -418,7 +419,7 @@ pub(super) fn child_within(
         .find(|&node| dom.parent_node(node) == Some(ancestor))
 }
 
-fn is_inline(runtime: &PageScriptHost, node: DomHandle) -> bool {
+pub(super) fn is_inline(runtime: &PageScriptHost, node: DomHandle) -> bool {
     !runtime.dom_host().node(node).is_some_and(Node::is_element)
         || ComputedStyleRead::new(runtime, node)
             .rendered_style_facts()
