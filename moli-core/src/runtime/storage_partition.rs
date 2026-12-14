@@ -197,7 +197,7 @@ impl StoragePartitionState {
                 indexed_db_manager,
                 storage_service,
                 storage_bucket_store,
-                Some(partition.http_cache_root().to_path_buf()),
+                partition.http_cache_root().to_path_buf(),
             )
         } else {
             let root = temporary_directory.path();
@@ -226,7 +226,7 @@ impl StoragePartitionState {
                 indexed_db_manager,
                 storage_service,
                 storage_bucket_store,
-                None,
+                root.join("http-cache"),
             )
         };
         Ok(Self {
@@ -242,7 +242,7 @@ impl StoragePartitionState {
             storage_service,
             storage_bucket_store,
             service_worker_resource_store,
-            http_cache_root: http_cache_root.unwrap_or_else(|| root.join("http-cache")),
+            http_cache_root,
             profile,
             sqlite_runtime: parking_lot::Mutex::new(Some(sqlite_runtime)),
             temporary_directory,
@@ -297,11 +297,6 @@ impl StoragePartitionState {
             self.weak_indexed_db_manager(),
             self.storage_bucket_store(),
         )
-    }
-
-    /// The persistent cache root, if this partition has a profile.
-    pub fn http_cache_root(&self) -> Option<&Path> {
-        self.profile.as_ref().map(|_| self.http_cache_directory())
     }
 
     /// The partition's default cache directory, temporary without a profile.
@@ -545,7 +540,7 @@ mod tests {
             StoragePartitionPersistence::Ephemeral
         );
         assert_eq!(partition.id(), "default");
-        assert!(partition.http_cache_root().is_none());
+        assert_eq!(partition.http_cache_directory(), root.join("http-cache"));
         assert!(!partition.cookie_database_path().exists());
         assert!(!partition.local_storage_database_path().exists());
         assert!(!root.join("service-worker-resources.sqlite").exists());
@@ -680,9 +675,7 @@ mod tests {
         persistent.configure_http_cache(&mut config);
         assert_eq!(
             config.http_cache_dir(),
-            persistent
-                .http_cache_root()
-                .and_then(std::path::Path::to_str)
+            persistent.http_cache_directory().to_str()
         );
         other.configure_http_cache(&mut config);
         assert_eq!(config.http_cache_dir(), other_root.to_str());
@@ -708,10 +701,7 @@ mod tests {
             StoragePartitionPersistence::ProfileBacked
         );
         assert_eq!(partition.id(), "default");
-        assert_eq!(
-            partition.http_cache_root(),
-            Some(paths.http_cache_root.as_path())
-        );
+        assert_eq!(partition.http_cache_directory(), paths.http_cache_root);
         assert_eq!(partition.cookie_database_path(), paths.cookies_path.clone());
         assert!(paths.lock_path.exists());
         assert!(!paths.root.join("profile.json").exists());

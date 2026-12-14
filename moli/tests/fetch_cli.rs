@@ -4831,7 +4831,10 @@ impl RobotsFixtureServer {
             state.robots_hits.fetch_add(1, Ordering::SeqCst);
             (
                 state.robots_status,
-                [("content-type", "text/plain; charset=utf-8")],
+                [
+                    ("content-type", "text/plain; charset=utf-8"),
+                    ("cache-control", "max-age=600"),
+                ],
                 state.robots_body,
             )
         }
@@ -4918,6 +4921,32 @@ fn cli_obey_robots_refuses_a_disallowed_url_without_requesting_it() -> Result<()
     );
 
     runtime.block_on(server.shutdown());
+    Ok(())
+}
+
+#[test]
+fn cli_obey_robots_reuses_profile_cache_before_navigation() -> Result<()> {
+    let runtime = fixture_runtime()?;
+    let server = runtime.block_on(RobotsFixtureServer::spawn(
+        StatusCode::OK,
+        ROBOTS_DISALLOWING_PRIVATE,
+    ))?;
+    let profile = unique_temp_dir("profile-robots")?;
+    let profile_arg = profile.to_string_lossy();
+    let args = ["--obey-robots", "--profile-dir", &profile_arg];
+    let allowed = run_fetch_cli_with_args(&server.url("/allowed"), &args)?;
+    assert!(
+        allowed.status.success(),
+        "{}",
+        clean_output(&allowed.stderr)
+    );
+    let denied = run_fetch_cli_with_args(&server.url("/private/secret"), &args)?;
+    assert!(!denied.status.success());
+    assert!(clean_output(&denied.stderr).contains("is disallowed by"));
+    assert_eq!(server.robots_hits(), 1);
+    assert_eq!(server.page_hits(), 1);
+    runtime.block_on(server.shutdown());
+    std::fs::remove_dir_all(profile)?;
     Ok(())
 }
 

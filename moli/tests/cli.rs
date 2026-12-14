@@ -13,7 +13,6 @@ use moli::cli::{
     StripOptions, ViewportArg, WebBotAuthProfileChoice, normalize_args_for_compat,
 };
 use moli::config::AppConfig;
-use moli_browser_profile::BrowserProfilePaths;
 use moli_core::OptionalResourceFetchMask;
 use moli_fetch::{FetchConfig, WebBotAuthProfile};
 
@@ -1848,7 +1847,7 @@ fn removed_temporary_http_cache_flag_is_rejected() {
 }
 
 #[test]
-fn app_config_profile_dir_sets_default_http_cache_root() {
+fn app_config_leaves_profile_cache_resolution_to_the_storage_partition() {
     let cli = Cli::try_parse_from(normalize_args_for_compat([
         "moli",
         "fetch",
@@ -1859,11 +1858,11 @@ fn app_config_profile_dir_sets_default_http_cache_root() {
     .unwrap();
 
     let config = AppConfig::from_cli(&cli).unwrap();
-    let profile = BrowserProfilePaths::new("/tmp/moli-profile");
     assert_eq!(
-        config.browser.fetch().http_cache_dir(),
-        Some(profile.http_cache_root.to_string_lossy().as_ref())
+        config.browser.profile_dir(),
+        Some(std::path::Path::new("/tmp/moli-profile"))
     );
+    assert!(config.browser.fetch().http_cache_store().is_none());
 }
 
 #[test]
