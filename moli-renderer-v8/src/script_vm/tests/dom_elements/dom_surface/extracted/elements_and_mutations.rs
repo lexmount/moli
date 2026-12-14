@@ -301,6 +301,29 @@ fn dataset_writes_and_deletes_only_null_namespace_attributes() {
         r#"{"afterSet":[["urn:first","data-my-custom-attr","first"],["urn:second","data-my-custom-attr","second"],[null,"data-my-custom-attr","third"]],"nullNamespaceValue":"third","afterDelete":[["urn:first","data-my-custom-attr","first"],["urn:second","data-my-custom-attr","second"]]}"#
     );
 }
+
+#[test]
+fn detached_named_node_map_includes_cssom_style_and_following_attributes() {
+    let mut vm = new_storage_test_vm("https://example.com/");
+    let result = vm.eval(r#"
+        (() => {
+          const doc = new DOMParser().parseFromString('<body></body>', 'text/html');
+          const link = doc.createElement('a'), image = doc.createElement('img');
+          const attrs = image.attributes;
+          link.href = '/video';
+          link.style.setProperty('position', 'absolute', 'important');
+          image.style.width = '16px';
+          image.src = '/icon';
+          link.appendChild(image);
+          doc.body.appendChild(link);
+          const names = el => Array.from(el.attributes, attr => attr.name).join(',');
+          return [names(link), names(image), attrs.length, attrs.item(1).value,
+                  attrs.getNamedItem('style').value, attrs.getNamedItemNS(null, 'src').value].join('|');
+        })()
+    "#).unwrap();
+    assert_eq!(result, "href,style|style,src|2|/icon|width: 16px;|/icon");
+}
+
 #[test]
 fn detached_dom_parser_elements_expose_named_node_map_attributes_surface() {
     let mut vm = new_storage_test_vm("https://example.com/");
