@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, BufReader},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock, OnceLock, Weak},
 };
 
@@ -371,7 +371,9 @@ impl HttpCacheStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             result => result?,
         }
-        for entry_path in self.cache_entry_dirs()? {
+        // The configured spelling may still cross a missing component via
+        // `..`. Clear the same directory that owns the write lock.
+        for entry_path in Self::cache_entry_dirs(&usage.root)? {
             match fs::remove_dir_all(&entry_path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -393,7 +395,7 @@ impl HttpCacheStore {
     /// Returns all readable cache entries currently published under this root.
     pub fn entries(&self) -> Result<Vec<HttpCacheEntryInfo>> {
         let mut out = Vec::new();
-        for entry_dir in self.cache_entry_dirs()? {
+        for entry_dir in Self::cache_entry_dirs(&self.root)? {
             if let Some(info) = self.entry_info_from_dir(&entry_dir)? {
                 out.push(info);
             }
@@ -404,7 +406,7 @@ impl HttpCacheStore {
     /// Returns cache size statistics, including unreadable entry directories.
     pub fn stats(&self) -> Result<HttpCacheStats> {
         let mut stats = HttpCacheStats::default();
-        for entry_dir in self.cache_entry_dirs()? {
+        for entry_dir in Self::cache_entry_dirs(&self.root)? {
             let entry_size_bytes = directory_size(&entry_dir);
             stats.total_bytes = stats.total_bytes.saturating_add(entry_size_bytes);
             if let Some(info) = self.entry_info_from_dir(&entry_dir)? {
@@ -544,15 +546,15 @@ impl HttpCacheStore {
         }
     }
 
-    fn cache_entry_dirs(&self) -> Result<Vec<PathBuf>> {
-        let entries = match fs::read_dir(&self.root) {
+    fn cache_entry_dirs(root: &Path) -> Result<Vec<PathBuf>> {
+        let entries = match fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => {
                 return Err(error).with_context(|| {
                     anyhow!(
                         "failed to read HTTP cache root directory `{}`",
-                        self.root.display()
+                        root.display()
                     )
                 });
             }
@@ -563,7 +565,7 @@ impl HttpCacheStore {
             let entry = entry.with_context(|| {
                 anyhow!(
                     "failed to read HTTP cache root entry under `{}`",
-                    self.root.display()
+                    root.display()
                 )
             })?;
             if is_cache_entry_directory(&entry)? {
@@ -634,22 +636,48 @@ impl CacheUsage {
     }
 }
 
-fn shared_cache_usage(root: &Path) -> SharedCacheUsage {
-    // Before the first write, only an ancestor of the cache root may exist.
-    // Resolve that prefix too, so e.g. /tmp aliases keep the same identity.
+fn cache_root_identity(root: &Path) -> PathBuf {
     let root = if root.as_os_str().is_empty() {
         Path::new(".")
     } else {
         root
     };
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
-    let root = root
-        .ancestors()
-        .find_map(|prefix| {
-            let path = fs::canonicalize(prefix).ok()?;
-            Some(path.join(root.strip_prefix(prefix).ok()?))
-        })
-        .unwrap_or(root);
+    // Keep the same key before and after the first write creates the directory.
+    // Resolve symlinks before applying .., including links reached again after
+    // backing out of a missing directory (e.g. new/../link/../cache).
+    for prefix in root.ancestors() {
+        let mut path = match fs::canonicalize(prefix) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => break,
+        };
+        let suffix = root.strip_prefix(prefix).expect("ancestor is a prefix");
+        if !suffix.components().any(|part| part == Component::ParentDir) {
+            return path.join(suffix);
+        }
+        for part in suffix.components() {
+            match fs::canonicalize(path.join(part)) {
+                Ok(resolved) => path = resolved,
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return root,
+                Err(_) if part == Component::ParentDir => {
+                    // A dangling link is not a directory we can create and
+                    // back out of. Its lexical parent could own another cache.
+                    if path.is_symlink() {
+                        return root;
+                    }
+                    path.pop();
+                }
+                Err(_) => path.push(part),
+            }
+        }
+        return path;
+    }
+    root
+}
+
+fn shared_cache_usage(root: &Path) -> SharedCacheUsage {
+    let root = cache_root_identity(root);
     let mut roots = CACHE_USAGE_BY_ROOT.lock();
     if let Some(usage) = roots.get(&root).and_then(Weak::upgrade) {
         return usage;
