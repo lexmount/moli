@@ -324,7 +324,7 @@ pub(super) fn canvas_like_pixels<'s>(
     CanvasPixels::from_view(scope, view, width, height)
 }
 
-fn ensure_canvas_like_backing_store<'s>(
+pub(super) fn ensure_canvas_like_backing_store<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Uint8ClampedArray>> {

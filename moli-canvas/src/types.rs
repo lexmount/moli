@@ -68,6 +68,7 @@ impl Rgba8Rect {
 pub enum ScaleFilter {
     Nearest,
     Bilinear,
+    BilinearPremultipliedAlpha,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

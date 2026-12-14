@@ -170,16 +170,30 @@ pub fn scale_rgba8(
             target_width,
             target_height,
         ),
-        ScaleFilter::Bilinear => scale_rgba8_bilinear(
-            source,
-            source_width,
-            source_height,
-            blit,
-            target_left,
-            target_top,
-            target_width,
-            target_height,
-        ),
+        ScaleFilter::Bilinear | ScaleFilter::BilinearPremultipliedAlpha => {
+            let premultiply_alpha = filter == ScaleFilter::BilinearPremultipliedAlpha;
+            scale_rgba8_with_sampler(
+                source,
+                source_width,
+                source_height,
+                blit,
+                target_left,
+                target_top,
+                target_width,
+                target_height,
+                |x, y| {
+                    // Texel centers are half-integers in the source image.
+                    sample_rgba8_bilinear(
+                        source,
+                        source_width,
+                        source_height,
+                        (x - 0.5).clamp(0.0, f64::from(source_width - 1)),
+                        (y - 0.5).clamp(0.0, f64::from(source_height - 1)),
+                        premultiply_alpha,
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -194,7 +208,7 @@ pub fn scale_rgba8_bilinear(
     target_width: u32,
     target_height: u32,
 ) -> Option<Vec<u8>> {
-    scale_rgba8_with_sampler(
+    scale_rgba8(
         source,
         source_width,
         source_height,
@@ -203,16 +217,7 @@ pub fn scale_rgba8_bilinear(
         target_top,
         target_width,
         target_height,
-        |x, y| {
-            // Texel centers are half-integers in the source image.
-            sample_rgba8_bilinear(
-                source,
-                source_width,
-                source_height,
-                (x - 0.5).clamp(0.0, f64::from(source_width - 1)),
-                (y - 0.5).clamp(0.0, f64::from(source_height - 1)),
-            )
-        },
+        ScaleFilter::Bilinear,
     )
 }
 
@@ -262,6 +267,7 @@ fn sample_rgba8_bilinear(
     source_height: u32,
     x: f64,
     y: f64,
+    premultiply_alpha: bool,
 ) -> [u8; 4] {
     let x0 = x.floor().max(0.0).min((source_width - 1) as f64) as u32;
     let y0 = y.floor().max(0.0).min((source_height - 1) as f64) as u32;
@@ -269,19 +275,33 @@ fn sample_rgba8_bilinear(
     let y1 = y0.saturating_add(1).min(source_height - 1);
     let fx = (x - x0 as f64).clamp(0.0, 1.0);
     let fy = (y - y0 as f64).clamp(0.0, 1.0);
-    let top_left = rgba8_pixel(source, source_width, x0, y0);
-    let top_right = rgba8_pixel(source, source_width, x1, y0);
-    let bottom_left = rgba8_pixel(source, source_width, x0, y1);
-    let bottom_right = rgba8_pixel(source, source_width, x1, y1);
-    let mut out = [0; 4];
-    for channel in 0..4 {
-        let top = lerp(top_left[channel] as f64, top_right[channel] as f64, fx);
-        let bottom = lerp(
-            bottom_left[channel] as f64,
-            bottom_right[channel] as f64,
-            fx,
-        );
-        out[channel] = lerp(top, bottom, fy).round().clamp(0.0, 255.0) as u8;
+    let pixels = [
+        rgba8_pixel(source, source_width, x0, y0),
+        rgba8_pixel(source, source_width, x1, y0),
+        rgba8_pixel(source, source_width, x0, y1),
+        rgba8_pixel(source, source_width, x1, y1),
+    ];
+    let interpolate = |[top_left, top_right, bottom_left, bottom_right]: [f64; 4]| {
+        lerp(
+            lerp(top_left, top_right, fx),
+            lerp(bottom_left, bottom_right, fx),
+            fy,
+        )
+    };
+    let alpha = interpolate(pixels.map(|pixel| f64::from(pixel[3])));
+    let mut out = [0, 0, 0, alpha.round().clamp(0.0, 255.0) as u8];
+    if premultiply_alpha && out[3] == 0 {
+        return out;
+    }
+
+    for (channel, out_channel) in out[..3].iter_mut().enumerate() {
+        let value = if premultiply_alpha {
+            // Interpolate at full precision before converting back to straight RGBA.
+            interpolate(pixels.map(|pixel| f64::from(pixel[channel]) * f64::from(pixel[3]))) / alpha
+        } else {
+            interpolate(pixels.map(|pixel| f64::from(pixel[channel])))
+        };
+        *out_channel = value.round().clamp(0.0, 255.0) as u8;
     }
     out
 }
