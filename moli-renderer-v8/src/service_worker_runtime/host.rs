@@ -999,12 +999,21 @@ fn spawn_service_worker(
         &script.resource.metadata.final_url,
         &script.resource.metadata.headers,
     );
+    #[cfg(feature = "devtools")]
+    let interception = service.worker_interception(&params.run_owner, &params.request_client);
+    #[cfg(not(feature = "devtools"))]
+    let interception = None;
+    let (client, output) = match interception {
+        Some((client, output)) => (client, Some(output)),
+        None => (params.request_client, None),
+    };
     crate::worker::spawn_worker_with_options(
         WorkerSpawnOptions::new_with_request_client(
             script.source,
             script.resource.metadata.final_url.to_string(),
-            params.request_client.clone(),
+            client,
         )
+        .with_interception_context(output)
         .with_script_kind(params.script_kind)
         .with_module_static_import_initiator_url(params.document_url.clone())
         .with_referrer_policy(script.response_referrer_policy)

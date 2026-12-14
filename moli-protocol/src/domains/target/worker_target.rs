@@ -73,12 +73,14 @@ use shared_worker::*;
 mod service_worker_targets;
 use service_worker_targets::*;
 mod event_projection;
-pub(super) use dedicated_worker::dedicated_worker_auto_attach_owner_session_allowed;
 pub(in crate::domains) use dedicated_worker::{
     commit_failed_dedicated_worker_retirement_sync,
     dedicated_worker_main_script_network_replay_for_session,
     prepare_failed_dedicated_worker_retirements_for_owner,
     release_failed_dedicated_worker_target_after_debugger_resume,
+};
+pub(super) use dedicated_worker::{
+    dedicated_worker_auto_attach_owner_session_allowed, service_worker_auto_attach_owner_allowed,
 };
 
 use event_projection::*;

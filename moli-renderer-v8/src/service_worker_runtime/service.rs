@@ -481,6 +481,43 @@ impl ServiceWorkerRuntimeService {
         self.inner.state.lock().target_output_journal(version_id)
     }
 
+    #[cfg(feature = "devtools")]
+    pub(super) fn worker_interception(
+        &self,
+        owner: &ServiceWorkerRunOwner,
+        client: &ResourceRequestClient,
+    ) -> Option<(
+        ResourceRequestClient,
+        crate::network::interception_output::ResourceInterceptionContext,
+    )> {
+        let version = owner.version_id();
+        let run = owner.run_identity().clone();
+        let state = self.inner.state.lock();
+        let journal = state.target_output_journal(version)?;
+        if !journal.transport_is_bound() {
+            return None;
+        }
+        let policy = state
+            .service_worker_target_infos
+            .get(&version)?
+            .interception_policy
+            .as_ref()?;
+        let service = self.downgrade();
+        let output = crate::network::interception_output::ResourceInterceptionContext::worker(
+            None,
+            move |event| {
+                let Some(inner) = service.inner.upgrade() else {
+                    return false;
+                };
+                inner
+                    .state
+                    .lock()
+                    .record_target_resource(version, run.clone(), event)
+            },
+        );
+        Some((client.for_service_worker_target(policy), output))
+    }
+
     pub(super) fn enqueue_target_console_message(
         &self,
         version_id: ServiceWorkerVersionId,

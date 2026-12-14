@@ -804,6 +804,8 @@ fn dedicated_worker_navigation_response_eq(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererServiceWorkerTargetInfo {
+    pub first_party: bool,
+    pub interception_policy: Option<crate::network::ResourceInterceptionPolicy>,
     pub registration_id: u64,
     pub version_id: u64,
     pub script_url: String,
@@ -891,6 +893,11 @@ pub enum RendererServiceWorkerFetchDiagnosticResult {
 /// terminal cannot retire a restarted worker beneath the same version id.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RendererServiceWorkerTargetEvent {
+    Resource {
+        version_id: u64,
+        run: super::RendererServiceWorkerRunIdentity,
+        event: crate::network::ResourceInterceptionEvent,
+    },
     Created {
         info: RendererServiceWorkerTargetInfo,
         /// Exact run already owned by a live worker host when this stable

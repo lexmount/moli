@@ -356,6 +356,19 @@ impl ResourceRequestClient {
         client
     }
 
+    #[cfg(feature = "devtools")]
+    pub(crate) fn for_service_worker_target(
+        &self,
+        policy: &crate::network::ResourceInterceptionPolicy,
+    ) -> Self {
+        let mut client = Self::from_browser_resource_runtime_with_page_network_policy(
+            self.resource_runtime.clone(),
+            policy.0.clone(),
+        );
+        client.browser_site_context = self.browser_site_context.clone();
+        client
+    }
+
     pub(crate) fn fork_for_shared_worker_target(&self) -> Self {
         let mut client = self.fork_with_isolated_page_network_policy();
         client.browser_site_context = self.browser_site_context.clone();

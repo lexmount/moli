@@ -17,6 +17,7 @@ enum ResourceTargetRoute {
     },
     SharedWorker(String),
     DedicatedWorker(String),
+    ServiceWorker(String),
 }
 
 pub(super) struct ResourceTargetStateRef<'a> {
@@ -120,12 +121,20 @@ impl<'a> ResourceTargetStateMut<'a> {
 }
 
 impl BrowserContext {
-    pub(crate) fn worker_resource_target(&self, id: &str) -> Option<&SharedWorkerTargetState> {
+    pub(crate) fn worker_resource_target(&self, id: &str) -> Option<&TargetRuntimeSlot> {
         self.shared_worker_target(id)
-            .or_else(|| self.dedicated_worker_target(id).map(|target| &target.inner))
+            .map(|target| &target.runtime_slot)
+            .or_else(|| {
+                self.dedicated_worker_target(id)
+                    .map(|target| &target.inner.runtime_slot)
+            })
+            .or_else(|| {
+                self.service_worker_target(id)
+                    .map(|target| &target.runtime_slot)
+            })
     }
 
-    fn worker_resource_target_mut(&mut self, id: &str) -> Option<&mut SharedWorkerTargetState> {
+    fn worker_resource_target_mut(&mut self, id: &str) -> Option<&mut TargetRuntimeSlot> {
         self.shared_worker_targets
             .values_mut()
             .find(|target| target.target_id == id)
@@ -134,6 +143,13 @@ impl BrowserContext {
                     .values_mut()
                     .find(|target| target.target_id == id)
                     .map(|target| &mut target.inner)
+            })
+            .map(|target| &mut target.runtime_slot)
+            .or_else(|| {
+                self.service_worker_targets
+                    .values_mut()
+                    .find(|target| target.target_id == id)
+                    .map(|target| &mut target.runtime_slot)
             })
     }
 }
@@ -157,11 +173,7 @@ impl CdpConnection {
         let delivery = self
             .browser_context_by_id_mut(context)
             .and_then(|context| context.worker_resource_target_mut(target))
-            .map(|target| {
-                target
-                    .runtime_slot
-                    .ingest_worker_network_output(item, &mut allocator)
-            });
+            .map(|target| target.ingest_worker_network_output(item, &mut allocator));
         self.network_request_id_allocator = allocator;
         delivery
     }
@@ -202,7 +214,14 @@ impl CdpConnection {
                 browser_context_id,
                 ResourceTargetRoute::DedicatedWorker(target_id),
             ),
-            CdpSessionRoute::TabTarget { .. } | CdpSessionRoute::ServiceWorkerTarget { .. } => {
+            CdpSessionRoute::ServiceWorkerTarget {
+                browser_context_id,
+                target_id,
+            } => (
+                browser_context_id,
+                ResourceTargetRoute::ServiceWorker(target_id),
+            ),
+            CdpSessionRoute::TabTarget { .. } => {
                 return None;
             }
         })
@@ -226,6 +245,16 @@ impl CdpConnection {
                     fetch_owner: &target.fetch_owner,
                     runtime_slot: &target.runtime_slot,
                     is_worker: false,
+                });
+            }
+            ResourceTargetRoute::ServiceWorker(target_id) => {
+                let target = context.service_worker_target(&target_id)?;
+                return Some(ResourceTargetStateRef {
+                    browser_context_id: &context.id,
+                    target_id: &target.target_id,
+                    fetch_owner: &target.fetch_owner,
+                    runtime_slot: &target.runtime_slot,
+                    is_worker: true,
                 });
             }
             ResourceTargetRoute::SharedWorker(target_id) => {
@@ -281,6 +310,20 @@ impl CdpConnection {
                     None => context.page_targets.active_mut()?,
                 };
                 ResourceTargetStateMut::for_page(&context.id, page, session_key)
+            }
+            ResourceTargetRoute::ServiceWorker(target_id) => {
+                let target = context
+                    .service_worker_targets
+                    .values_mut()
+                    .find(|target| target.target_id == target_id)?;
+                ResourceTargetStateMut {
+                    browser_context_id: &context.id,
+                    target_id: &target.target_id,
+                    command_session_id: None,
+                    fetch_owner: &mut target.fetch_owner,
+                    runtime_slot: &mut target.runtime_slot,
+                    policy: ResourceTargetPolicy::Worker(target.interception_policy.as_ref()),
+                }
             }
             ResourceTargetRoute::SharedWorker(target_id) => {
                 let target = context

@@ -237,7 +237,13 @@ pub(super) fn try_start_service_worker_runtime_command_dispatch(
             },
         ),
         WorkerRuntimeCommandKind::RunIfWaitingForDebugger => {
-            release_service_worker_if_waiting_for_debugger(conn, cmd.session_id);
+            // Releasing a deferred start consumes the command before a V8
+            // inspector session exists. Running workers still go through V8.
+            if release_service_worker_if_waiting_for_debugger(conn, cmd.session_id) {
+                return Some(RuntimeCommandTaskStep::Complete(
+                    CommandOutputPlan::success(),
+                ));
+            }
             let dispatch =
                 start_pending_service_worker_runtime_inspector_command(conn, cmd, command);
             Some(match dispatch {

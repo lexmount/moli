@@ -15,14 +15,15 @@ pub(super) fn register_service_worker_target_with_active_run(
         return outputs;
     }
     let target_id = conn.gen_target_id();
-    let mut auto_attach_owners = service_worker_auto_attach_owner_sessions(conn)
-        .into_iter()
-        .map(|owner_session_id| {
-            let waiting_for_debugger =
-                conn.auto_attach_owner_waits_for_debugger_on_start(owner_session_id.as_deref());
-            (owner_session_id, waiting_for_debugger)
-        })
-        .collect::<Vec<_>>();
+    let mut auto_attach_owners =
+        service_worker_auto_attach_owner_sessions(conn, browser_context_id, &info)
+            .into_iter()
+            .map(|owner_session_id| {
+                let waiting_for_debugger =
+                    conn.auto_attach_owner_waits_for_debugger_on_start(owner_session_id.as_deref());
+                (owner_session_id, waiting_for_debugger)
+            })
+            .collect::<Vec<_>>();
     let related_auto_attach_owners = conn
         .service_worker_auto_attach_related_owner_sessions_for_target(
             browser_context_id,
@@ -33,7 +34,14 @@ pub(super) fn register_service_worker_target_with_active_run(
         );
     let should_pause_on_start_for_related_devtools = related_auto_attach_owners
         .iter()
-        .any(|owner| owner.wait_for_debugger_on_start);
+        .any(|owner| owner.wait_for_debugger_on_start)
+        || auto_attach_owners.iter().any(|(owner, wait)| {
+            *wait
+                && !super::super::browser_level_auto_attach_owner_session_allowed(
+                    conn,
+                    owner.as_deref(),
+                )
+        });
     for owner in related_auto_attach_owners {
         if !auto_attach_owners
             .iter()
@@ -55,7 +63,7 @@ pub(super) fn register_service_worker_target_with_active_run(
                 .renderer_runtime()
                 .set_service_worker_pause_on_start_for_version_for_devtools(info.version_id, true);
         }
-        context.insert_service_worker_target(ServiceWorkerTargetState::new(
+        let mut target = ServiceWorkerTargetState::new(
             info.registration_id,
             info.version_id,
             target_id.clone(),
@@ -63,7 +71,10 @@ pub(super) fn register_service_worker_target_with_active_run(
             info.scope_url,
             info.status,
             active_renderer_run,
-        ));
+        );
+        target.first_party = info.first_party;
+        target.interception_policy = info.interception_policy;
+        context.insert_service_worker_target(target);
         let target = context
             .service_worker_target_mut(&target_id)
             .expect("inserted service-worker target must remain resident");
