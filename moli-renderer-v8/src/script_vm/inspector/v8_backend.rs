@@ -867,6 +867,25 @@ impl RendererInspectorClient {
 }
 
 impl v8::inspector::V8InspectorClientImpl for RendererInspectorClient {
+    #[cfg(feature = "devtools")]
+    fn install_additional_command_line_api<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        api: v8::Local<'s, v8::Object>,
+    ) {
+        let name = crate::util::v8str(scope, "getEventListeners");
+        let Some(function) =
+            v8::Function::builder(crate::script_vm::dom_debugger::get_event_listeners)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
+                .side_effect_type(v8::SideEffectType::HasNoSideEffect)
+                .build(scope)
+        else {
+            return;
+        };
+        function.set_name(name);
+        api.create_data_property(scope, name.into(), function.into());
+    }
+
     fn deep_serialize<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,

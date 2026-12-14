@@ -273,6 +273,8 @@ pub(crate) use details_dialog::{
 };
 pub(crate) use event_handlers::compile_window_body_onmessageerror_attribute;
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
+#[cfg(feature = "devtools")]
+pub(crate) use event_handlers::prepare_inspected_node_handlers;
 pub(crate) use event_handlers::{
     EventAttributeHandlerScope, GlobalEventHandlerOwner, compile_event_attribute_handler_for_owner,
     compile_node_content_attribute_for_dispatch, compile_window_body_event_attribute,

@@ -350,6 +350,15 @@ impl DocumentRuntime {
     }
 
     #[cfg(feature = "devtools")]
+    pub(crate) fn use_handler_attribute_order(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &str,
+    ) {
+        self.events.use_handler_attribute_order(target, event_type);
+    }
+
+    #[cfg(feature = "devtools")]
     pub(crate) fn inspector_event_listener_snapshots(
         &self,
         target: EventTargetHandle,

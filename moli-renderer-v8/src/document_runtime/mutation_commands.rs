@@ -1419,6 +1419,14 @@ impl DocumentRuntime {
             {
                 self.normalize_single_select_selectedness(scope, host_ptr, handle);
             }
+            #[cfg(feature = "devtools")]
+            if old_value.is_none()
+                && new_value.is_some()
+                && let Some(event_type) = name.strip_prefix("on")
+            {
+                self.events
+                    .activate_handler_attribute(EventTargetHandle::Node(handle), event_type);
+            }
             native_bridge::element::invalidate_event_handler_content_attribute(
                 scope, host_ptr, handle, name,
             );

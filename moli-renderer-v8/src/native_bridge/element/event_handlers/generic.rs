@@ -388,6 +388,58 @@ fn node_event_handler_target_context<'s>(
         .map(|context| (context, owner))
 }
 
+/// Resolve lazy content attributes without reading author-defined JavaScript
+/// properties. The normal compiler checks CSP and registers the actual callback.
+#[cfg(feature = "devtools")]
+pub(crate) fn prepare_inspected_node_handlers<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    object: v8::Local<'s, v8::Object>,
+) {
+    let host = unsafe { &*host_ptr };
+    let Some(element) = host
+        .dom_host()
+        .node(handle)
+        .and_then(|node| node.as_element())
+    else {
+        return;
+    };
+    // Compilation can report syntax errors and re-enter script. Snapshot the
+    // names first, then recheck the handler slot and source for each name.
+    let names = element
+        .attributes()
+        .iter()
+        .filter(|attr| {
+            attr.namespace().is_empty()
+                && attr.local_name().starts_with("on")
+                && is_global_event_handler_attribute(attr.local_name())
+                && !attr.value().is_empty()
+        })
+        .map(|attr| attr.local_name().to_owned())
+        .collect::<Vec<_>>();
+    if names.is_empty()
+        || !node_event_handler_target_context(scope, host_ptr, handle)
+            .is_some_and(|(context, _)| context == scope.get_current_context())
+    {
+        return;
+    }
+    let target = EventTargetHandle::Node(handle);
+    for name in names {
+        let Some(event_type) = event_handler_event_type(&name) else {
+            continue;
+        };
+        if unsafe { &*host_ptr }
+            .event_handler_property_callback_id(target, event_type)
+            .is_none()
+            && crate::context_bootstrap::event_handler_property_is_exposed(scope, object, &name)
+            && node_event_handler_value_from_wrapper(scope, object, &name).is_none()
+        {
+            compile_node_content_attribute_for_dispatch(scope, host_ptr, handle, event_type);
+        }
+    }
+}
+
 pub(crate) fn compile_node_content_attribute_for_dispatch<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
@@ -491,6 +543,8 @@ fn compile_node_event_attribute_handler<'s>(
             Some(handler),
             target_context,
         );
+        #[cfg(feature = "devtools")]
+        unsafe { &mut *runtime_ptr }.use_handler_attribute_order(target, event_type);
     }
     Some(handler)
 }

@@ -352,6 +352,18 @@ unsafe extern "C" fn v8_inspector__V8InspectorClient__BASE__consoleAPIMessage(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn moli_v8_inspector_install_command_line_api(
+  this: *mut RawV8InspectorClient,
+  context: Local<Context>,
+  api: Local<Object>,
+) {
+  let scope = pin!(unsafe { CallbackScope::new(context) });
+  let mut scope = scope.init();
+  let client = unsafe { V8InspectorClientHeap::from_raw(this) };
+  client.imp.install_additional_command_line_api(&mut scope, api);
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn moli_v8_inspector_deep_serialize(
   this: *mut RawV8InspectorClient,
   context: Local<Context>,
@@ -685,6 +697,15 @@ pub trait V8InspectorClientImpl {
     line_number: u32,
     column_number: u32,
     stack_trace: &mut V8StackTrace,
+  ) {
+  }
+
+  /// Adds embedder helpers to the Inspector's command line API object.
+  /// V8 scopes these bindings to evaluations that request the API.
+  fn install_additional_command_line_api<'s>(
+    &self,
+    scope: &mut PinScope<'s, '_>,
+    api: Local<'s, Object>,
   ) {
   }
 
