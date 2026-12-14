@@ -101,6 +101,7 @@ pub enum RendererDevToolsPageCommand {
         frame_id: Option<String>,
         name: String,
         grant_universal_access: bool,
+        content_security_policy: Option<String>,
     },
     InstallRuntimeBinding {
         name: String,

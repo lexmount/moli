@@ -45,6 +45,7 @@ pub(in crate::domains::page) fn try_start(
                         inspector_session_id: session,
                         frame_id: child.then_some(task.params.frame_id),
                         name: task.params.world_name,
+                        content_security_policy: task.params.content_security_policy,
                         grant_universal_access: task.params.grant_universal_access,
                     },
                 ),

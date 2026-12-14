@@ -658,6 +658,7 @@ async fn create_isolated_world_runtime_activity_for_test(
                 inspector_session_id: inspector_session_id.map(str::to_owned),
                 frame_id: None,
                 name: name.to_owned(),
+                content_security_policy: None,
                 grant_universal_access: false,
             },
         ))

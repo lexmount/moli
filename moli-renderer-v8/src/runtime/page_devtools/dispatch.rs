@@ -198,12 +198,14 @@ impl PageVm {
                 frame_id,
                 name,
                 grant_universal_access,
+                content_security_policy,
             } => self
                 .create_isolated_world_runtime_activity(
                     inspector_session_id.as_deref(),
                     frame_id.as_deref(),
                     &name,
                     grant_universal_access,
+                    content_security_policy.as_deref(),
                 )
                 .map(RendererDevToolsPageReply::ExecutionContextId)
                 .map(RendererPageReply::DevTools),

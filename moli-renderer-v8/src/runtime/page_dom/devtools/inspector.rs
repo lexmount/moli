@@ -526,6 +526,7 @@ impl PageVm {
         frame_id: Option<&str>,
         name: &str,
         grant_universal_access: bool,
+        content_security_policy: Option<&str>,
     ) -> Result<i64> {
         let devtools_session = DevToolsSessionKey::from_wire_session_id(
             inspector_session_id.filter(|session_id| !session_id.is_empty()),
@@ -546,6 +547,11 @@ impl PageVm {
                 grant_universal_access,
             )?,
         };
+        // A named preload can already have materialized the context.
+        self.vm().set_isolated_world_trusted_types_policy(
+            execution_context_id,
+            content_security_policy,
+        )?;
         for binding in self.inspector_session_runtime_bindings_for_world(inspector_session_id, name)
         {
             self.install_runtime_binding(&binding.name, Some(name), Some(execution_context_id))?;

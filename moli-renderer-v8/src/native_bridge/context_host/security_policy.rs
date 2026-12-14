@@ -8,7 +8,8 @@ use crate::{
         ContentSecurityPolicyDisposition, ContentSecurityPolicyNonUrlKind,
         ContentSecurityPolicyRedirectStatus, ContentSecurityPolicyReportingEndpoints,
         ContentSecurityPolicyScriptElementRequest, ContentSecurityPolicyStyleElementRequest,
-        ContentSecurityPolicyViolationEventFields, TrustedTypesForScriptRequirements,
+        ContentSecurityPolicyViolationEventFields, IsolatedWorldTrustedTypesPolicy,
+        TrustedTypesForScriptRequirements,
     },
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
     document_runtime::{
@@ -1175,6 +1176,15 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         policy_name: &str,
     ) -> bool {
+        if let Some(policy) = scope
+            .get_current_context()
+            .get_slot::<IsolatedWorldTrustedTypesPolicy>()
+        {
+            return moli_csp::content_security_policy_allows_trusted_type_policy_name(
+                &policy.0,
+                policy_name,
+            );
+        }
         let Some(snapshot) =
             self.owner_document_policy_snapshot(policy_owner_dispatch_scope(scope))
         else {
@@ -1203,11 +1213,25 @@ impl PageScriptHost {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> TrustedTypesForScriptRequirements {
+        if let Some(policy) = scope
+            .get_current_context()
+            .get_slot::<IsolatedWorldTrustedTypesPolicy>()
+        {
+            return TrustedTypesForScriptRequirements::enforced_only(
+                moli_csp::content_security_policy_requires_trusted_types_for_script(&policy.0),
+            );
+        }
         self.trusted_types_for_script_requirements_for_owner(policy_owner_dispatch_scope(scope))
             .unwrap_or_default()
     }
 
     pub(crate) fn allows_trusted_types_eval(&self, scope: &mut v8::PinScope<'_, '_>) -> bool {
+        if let Some(policy) = scope
+            .get_current_context()
+            .get_slot::<IsolatedWorldTrustedTypesPolicy>()
+        {
+            return moli_csp::content_security_policy_allows_trusted_types_eval(&policy.0);
+        }
         let Some(snapshot) =
             self.owner_document_policy_snapshot(policy_owner_dispatch_scope(scope))
         else {

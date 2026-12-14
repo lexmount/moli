@@ -49,6 +49,7 @@ use moli_page_types::DevToolsSessionKey;
 struct CreateIsolatedWorldParams {
     frame_id: String,
     world_name: String,
+    content_security_policy: Option<String>,
     // Chromium's CDP schema contains this historical misspelling.
     #[serde(
         default,
@@ -858,6 +859,7 @@ pub(crate) fn start_isolated_world_runtime(
         frame_id.as_deref(),
         &world_name,
         grant_universal_access,
+        task.params.content_security_policy.as_deref(),
     ) {
         Ok(pending) => pending_create_isolated_world_command_for_session(
             command_id,

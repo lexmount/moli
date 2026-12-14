@@ -1121,6 +1121,39 @@ impl ScriptVm {
         self.ensure_isolated_world_for_frame_owner(None, frame_id, name, grant_universal_access)
     }
 
+    #[cfg(feature = "devtools")]
+    pub(crate) fn set_isolated_world_trusted_types_policy(
+        &self,
+        execution_context_id: i64,
+        policy: Option<&str>,
+    ) -> Result<()> {
+        use crate::content_security_policy::{
+            ContentSecurityPolicy, IsolatedWorldTrustedTypesPolicy,
+        };
+        let world = self
+            .page_isolated_world_contexts
+            .context(execution_context_id)
+            .context("missing isolated execution context")?;
+        self.renderer_document_isolate
+            .with_entered_renderer_document_isolate(|isolate| {
+                let scope = pin!(v8::HandleScope::new(isolate));
+                let scope = &mut scope.init();
+                let context = v8::Local::new(scope, &world.context);
+                if let Some(policy) = policy {
+                    let policies = policy
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ContentSecurityPolicy::from)
+                        .collect();
+                    context.set_slot(Rc::new(IsolatedWorldTrustedTypesPolicy(policies)));
+                } else {
+                    context.remove_slot::<IsolatedWorldTrustedTypesPolicy>();
+                }
+                Ok(())
+            })
+    }
+
     pub(crate) fn ensure_isolated_world_for_owner(
         &mut self,
         devtools_session: Option<&DevToolsSessionKey>,
