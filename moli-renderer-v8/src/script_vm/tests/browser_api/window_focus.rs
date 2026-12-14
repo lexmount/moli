@@ -376,8 +376,10 @@ fn focus_events_carry_their_document_window_and_window_events_are_plain_events()
     b.addEventListener(type, element('b', type));
   }
   const windowEvent = label => e => {
-    if (e.target === e.currentTarget)
-      out.push([label, e.type, e.constructor.name, 'view' in e, e.bubbles, e.cancelable, e.composed].join(':'));
+    if (e.target !== e.currentTarget) return;
+    if (Object.getPrototypeOf(e) !== e.currentTarget.Event.prototype)
+      out.push(label + ':' + e.type + ':wrong realm');
+    out.push([label, e.type, e.constructor.name, 'view' in e, e.bubbles, e.cancelable, e.composed].join(':'));
   };
   for (const target of [window, w]) {
     for (const type of ['focus', 'blur'])
