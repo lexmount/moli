@@ -1,6 +1,6 @@
 use super::{PageScriptHost, PendingWindowMessageEndpoint};
 use crate::document_runtime::{DomHandle, EventTargetHandle};
-use crate::native_bridge::element::construct_focus_event;
+use crate::native_bridge::element::construct_simple_event;
 
 impl PageScriptHost {
     pub(crate) fn document_has_focus(&self, document: DomHandle) -> bool {
@@ -94,8 +94,9 @@ impl PageScriptHost {
         endpoint: PendingWindowMessageEndpoint,
         event_type: &str,
     ) {
-        let event = construct_focus_event(scope, event_type, None, false)
-            .expect("Window focus transition must materialize its FocusEvent");
+        // A Window's own blur/focus is a plain Event, unlike element focus events.
+        let event = construct_simple_event(scope, event_type, false, false, false)
+            .expect("Window focus transition must materialize its Event");
         let runtime = unsafe { &mut *runtime_ptr };
         match endpoint {
             PendingWindowMessageEndpoint::TopWindow => {

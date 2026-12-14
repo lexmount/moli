@@ -371,10 +371,11 @@ impl PageScriptHost {
                 } else {
                     (
                         window_target,
-                        super::super::element::construct_focus_event(
+                        super::super::element::construct_simple_event(
                             context_scope,
                             event_type,
-                            None,
+                            false,
+                            false,
                             false,
                         ),
                     )
