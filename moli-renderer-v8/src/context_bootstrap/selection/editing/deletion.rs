@@ -37,7 +37,7 @@ type Boundary = SelectionBoundarySnapshot;
 enum AdjacentDeletion {
     Contents([Boundary; 2]),
     SelectTable([Boundary; 2]),
-    EmptyList(DomHandle),
+    EmptyList(EmptyList),
     Backspace(BackspaceEdit),
 }
 
@@ -100,7 +100,7 @@ pub(crate) fn delete_editable_selection(
     }
     let mut whitespace_changed = false;
     let mut start = start;
-    let bounds = if order.is_eq() {
+    let action = if order.is_eq() {
         let Some(mut action) =
             adjacent_deletion(runtime, host, start, forward, source, &is_editable)
         else {
@@ -125,6 +125,14 @@ pub(crate) fn delete_editable_selection(
             };
             action = normalized;
         }
+        Some(action)
+    } else if source == DeletionSource::Keyboard && focus_inert.is_none() {
+        selected_empty_list(runtime, host, [start, end], &is_editable)
+            .map(AdjacentDeletion::EmptyList)
+    } else {
+        None
+    };
+    let bounds = if let Some(action) = action {
         match action {
             AdjacentDeletion::Contents(bounds) => bounds,
             AdjacentDeletion::EmptyList(list) => {
@@ -583,11 +591,61 @@ pub(super) fn deletion_target_range(
     )? {
         AdjacentDeletion::Contents(bounds) => Some(bounds),
         AdjacentDeletion::EmptyList(list) => {
-            let (start, end) = node_edges(runtime.dom_host(), list)?;
+            let (start, end) = node_edges(runtime.dom_host(), list.node)?;
             Some([start, end])
         }
         AdjacentDeletion::SelectTable(_) | AdjacentDeletion::Backspace(_) => None,
     }
+}
+
+pub(super) struct EmptyList {
+    node: DomHandle,
+    spacing: Vec<DomHandle>,
+}
+
+// Selecting the list from its parent also selects any surrounding
+// collapsible whitespace. Preserve the parent as the caret's line.
+pub(super) fn selected_empty_list(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    [start, end]: [Boundary; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<EmptyList> {
+    let dom = runtime.dom_host();
+    let parent = start.container;
+    if parent != end.container || start.offset >= end.offset || is_text(runtime, parent) {
+        return None;
+    }
+    let mut list = None;
+    let mut spacing = Vec::new();
+    for child in dom
+        .child_handles(parent)
+        .skip(start.offset as usize)
+        .take((end.offset - start.offset) as usize)
+    {
+        if ignorable_list_spacing(runtime, parent, child) {
+            spacing.push(child);
+        } else if list.is_none() && EditingListKind::at(dom, child).is_some() {
+            list = Some(child);
+        } else {
+            return None;
+        }
+    }
+    let list = list?;
+    if EditingListKind::at(dom, parent).is_none()
+        && (start.offset != 0 || end.offset as usize != dom.child_handles(parent).count())
+    {
+        return None;
+    }
+    let item = dom
+        .child_handles(list)
+        .find(|&node| allows_list_item(dom, list, node))?;
+    if !is_editable(runtime, item) || inert_ancestor(dom, item).is_some() {
+        return None;
+    }
+    let mut empty = empty_list_at_caret(runtime, host, item, is_editable)?;
+    empty.spacing = spacing;
+    Some(empty)
 }
 
 // Both deletion keys remove only the innermost list when its sole item
@@ -597,7 +655,7 @@ fn empty_list_at_caret(
     host: DomHandle,
     item: DomHandle,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
-) -> Option<DomHandle> {
+) -> Option<EmptyList> {
     let dom = runtime.dom_host();
     let list = dom.parent_node(item)?;
     (list != host
@@ -611,14 +669,20 @@ fn empty_list_at_caret(
         && dom
             .child_handles(list)
             .all(|node| node == item || ignorable_list_spacing(runtime, list, node)))
-    .then_some(list)
+    .then_some(EmptyList {
+        node: list,
+        spacing: Vec::new(),
+    })
 }
 
 fn replace_empty_list(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
-    list: DomHandle,
+    EmptyList {
+        node: list,
+        spacing,
+    }: EmptyList,
 ) -> Option<DomHandle> {
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         let runtime = unsafe { &mut *runtime_ptr };
@@ -631,6 +695,11 @@ fn replace_empty_list(
         } else {
             EditingListKind::at(dom, parent).map(|_| "li")
         };
+        for node in spacing {
+            runtime
+                .remove_child_appending_to_current_reaction_queue(scope, runtime_ptr, parent, node)
+                .then_some(())?;
+        }
         let placeholder = create_break(runtime, document);
         let replacement = if let Some(tag) = tag {
             let item = create_editing_element(runtime, document, tag);
