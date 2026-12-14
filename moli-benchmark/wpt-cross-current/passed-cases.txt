@@ -5469,6 +5469,7 @@ editing/crashtests/inserthtml-indent-delete-when-input-element-in-editing-host-h
 editing/crashtests/inserthtml-only-non-editable-nodes.html
 editing/crashtests/inserthtml-selecting-across-dialog.html
 editing/crashtests/inserthtml-to-replace-root-list-element-in-designMode.html
+editing/crashtests/insertimage-with-replacing-selection-in-picture-element.html
 editing/crashtests/insertlinebreak-around-comment-node.html
 editing/crashtests/insertlinebreak-in-map-element-editing-host.html
 editing/crashtests/insertorderedlist-in-focused-inline-editing-host.html
@@ -5587,7 +5588,10 @@ editing/run/backcolor.html
 editing/run/createlink-with-selecting-img.html
 editing/run/delete-list-items-in-table-cell.html
 editing/run/formatblock.html?5001-last
+editing/run/insertparagraph.html?1-1000
+editing/run/insertparagraph.html?7001-last
 editing/run/inserttext.html?1-1000
+editing/run/justifycenter.html?5001-6000
 editing/run/undo-redo-after-mutation.html
 editing/whitespaces/inserttext-at-end-of-block-when-br-always-block.html
 encoding-detection/es-maria-windows-1252.html
