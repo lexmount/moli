@@ -42,6 +42,7 @@ pub(super) enum BackspaceEdit {
     Outdent,
     LiftFirstItem(DomHandle),
     MergeItems([DomHandle; 2]),
+    UnwrapAnchor(DomHandle),
 }
 
 pub(super) fn backspace_at_block_start(
@@ -121,6 +122,7 @@ pub(super) fn apply_backspace_edit(
                 edit.lift_first_item(item)
             }
             BackspaceEdit::MergeItems(items) => edit.merge_list_items(items),
+            BackspaceEdit::UnwrapAnchor(anchor) => edit.unwrap(anchor),
         },
     )
 }
@@ -602,7 +604,26 @@ impl IndentationEdit<'_, '_, '_> {
         } as u32;
         let children = self.dom().child_nodes(old)?;
         let count = children.len() as u32;
-        self.move_nodes(children, parent, reference)?;
+        // Selection bookmarks restore the caret, but other live ranges can
+        // also point into the unwrapped subtree or at the edges of its content.
+        let runtime_ptr = self.runtime_ptr;
+        PageScriptHost::preserve_ranges_when_moving_editing_children(
+            self.scope,
+            runtime_ptr,
+            old,
+            (parent, reference),
+            &children,
+            true,
+            |scope| {
+                move_editing_nodes(
+                    scope,
+                    runtime_ptr,
+                    children.iter().copied(),
+                    parent,
+                    reference,
+                )
+            },
+        )?;
         self.remove(old)?;
         self.follow_removed(
             old,
