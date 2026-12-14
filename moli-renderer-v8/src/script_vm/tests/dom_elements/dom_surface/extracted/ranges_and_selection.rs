@@ -1538,6 +1538,78 @@ fn keyboard_deletion_keeps_block_attributes_when_joining_items() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_joins_items_across_trailing_breaks() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://list-breaks.test/",
+            "<!doctype html><div contenteditable></div>",
+        );
+        vm.eval(
+            r#"
+            const host = document.querySelector("div");
+            host.focus();
+            const selection = getSelection();
+            const events = [];
+            host.onbeforeinput = event => {
+              const [range] = event.getTargetRanges();
+              events.push([range.startContainer.nodeName, range.startOffset,
+                           range.endContainer.nodeName, range.endOffset].join("/"));
+            };
+            host.oninput = () => events.push("input");
+            let item, visible, incoming;
+            function prepare(count, backward) {
+              events.length = 0;
+              host.innerHTML = "<ol><li>a😀" + "<br>".repeat(count) + "</li><li>bc</li></ol>";
+              item = host.querySelector("li");
+              visible = item.firstChild.nextSibling;
+              incoming = item.nextSibling.firstChild;
+              if (backward) selection.collapse(incoming, 0);
+              else selection.collapse(item.firstChild, 3);
+            }
+            "#,
+        )
+        .unwrap();
+        let backward = key == "Backspace";
+        let from = if backward { "LI/1" } else { "#text/3" };
+        for (count, separator) in [(1, ""), (2, "<br>")] {
+            vm.eval(&format!("prepare({count}, {backward})")).unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval(
+                    r#"
+                    [events.join(), host.innerHTML, item.lastChild === incoming,
+                     selection.isCollapsed, visible.isConnected].join("|")
+                    "#,
+                )
+                .unwrap(),
+                format!(
+                    "{from}/#text/0,input|<ol><li>a😀{separator}bc</li></ol>|true|true|{}",
+                    count == 2
+                ),
+                "{key} {count}"
+            );
+        }
+        if !backward {
+            // A break inside a line or in the final item is a local edit.
+            for (html, expected) in [
+                (
+                    "<ul><li>a<br><br>b</li><li>c</li></ul>",
+                    "<ul><li>a<br>b</li><li>c</li></ul>",
+                ),
+                ("<ul><li>a<br><br></li></ul>", "<ul><li>a<br></li></ul>"),
+            ] {
+                vm.eval(&format!("host.innerHTML = '{html}'; selection.collapse(host.querySelector('li').firstChild, 1)")).unwrap();
+                vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                    .unwrap();
+                assert_eq!(vm.eval("host.innerHTML").unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_ranges_end_at_the_incoming_text_when_joining_from_a_nested_list() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
