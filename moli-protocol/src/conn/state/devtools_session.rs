@@ -91,6 +91,7 @@ pub(crate) struct DevToolsSessionState {
     pub(crate) dom_storage_session_state: DevToolsDomStorageSessionState,
     pub(crate) network_session_state: DevToolsNetworkSessionState,
     pub(crate) emulation_session_state: DevToolsEmulationSessionState,
+    pub(crate) isolated_world_policies: BTreeMap<String, String>,
     pub(crate) runtime_bindings: Vec<RuntimeBindingDefinition>,
     pub(crate) runtime_binding_replay_pending: BTreeSet<(String, Option<String>)>,
     pub(crate) dom_remote_object_node_cache: HashMap<String, serde_json::Value>,
@@ -110,6 +111,7 @@ impl DevToolsSessionState {
             || self.runtime_session_state.runtime_frontend_enabled
             || self.web_mcp_enabled
             || !self.runtime_bindings.is_empty()
+            || !self.isolated_world_policies.is_empty()
             || self.console_output_session_state.console_enabled
             || !self.dom_debugger_event_listener_breakpoints.is_empty()
             || !self.dom_debugger_xhr_breakpoints.is_empty()
@@ -635,6 +637,7 @@ impl DevToolsSessionRegistry {
                     ),
                     protocol_configuration: RendererInspectorProtocolConfiguration {
                         web_mcp_enabled: state.web_mcp_enabled,
+                        isolated_world_policies: state.isolated_world_policies.clone(),
                         runtime_bindings: state.runtime_bindings.clone(),
                         runtime_frontend_enabled: state
                             .runtime_session_state

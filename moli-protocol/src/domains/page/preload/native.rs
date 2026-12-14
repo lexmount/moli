@@ -31,7 +31,17 @@ pub(in crate::domains::page) fn try_start(
                 return None;
             };
             let task = prepare_create_isolated_world_task(conn, cmd.session_id, target_id, params)?;
-            if task.has_bidi_channel_argument
+            // Policy changes also commit browser-owned session state. Use
+            // the composite completion so a failed frame lookup cannot alter it.
+            if task.params.content_security_policy.is_some()
+                || conn
+                    .target_devtools_session_state_for_session(cmd.session_id)
+                    .is_some_and(|session| {
+                        session
+                            .isolated_world_policies
+                            .contains_key(&task.params.world_name)
+                    })
+                || task.has_bidi_channel_argument
                 || conn
                     .runtime_session_owner_can_start_initial_document_navigation_for_owner(&owner)
             {

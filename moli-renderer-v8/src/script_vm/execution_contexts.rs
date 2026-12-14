@@ -698,6 +698,10 @@ impl ScriptVm {
         &mut self,
         devtools_session: &DevToolsSessionKey,
     ) -> usize {
+        self._context_host
+            .borrow_mut()
+            .isolated_world_policies
+            .remove(devtools_session);
         let context_ids = self
             .page_isolated_world_contexts
             .execution_context_ids_for_devtools_session(devtools_session);
@@ -1122,33 +1126,71 @@ impl ScriptVm {
     }
 
     #[cfg(feature = "devtools")]
+    pub(crate) fn restore_isolated_world_policies(
+        &self,
+        snapshots: &[moli_page_types::RendererInspectorSessionRestoreSnapshot],
+    ) {
+        use crate::content_security_policy::IsolatedWorldTrustedTypesPolicy;
+        let mut host = self._context_host.borrow_mut();
+        host.isolated_world_policies.clear();
+        for snapshot in snapshots {
+            let policies = &snapshot.protocol_configuration.isolated_world_policies;
+            if !policies.is_empty() {
+                let key = DevToolsSessionKey::from_wire_session_id(
+                    snapshot.inspector_session_id.as_deref(),
+                );
+                host.isolated_world_policies.insert(
+                    key,
+                    policies
+                        .iter()
+                        .map(|(name, policy)| {
+                            (name.clone(), IsolatedWorldTrustedTypesPolicy::parse(policy))
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "devtools")]
     pub(crate) fn set_isolated_world_trusted_types_policy(
         &self,
         execution_context_id: i64,
         policy: Option<&str>,
     ) -> Result<()> {
-        use crate::content_security_policy::{
-            ContentSecurityPolicy, IsolatedWorldTrustedTypesPolicy,
-        };
+        use crate::content_security_policy::IsolatedWorldTrustedTypesPolicy;
         let world = self
             .page_isolated_world_contexts
             .context(execution_context_id)
             .context("missing isolated execution context")?;
+        let session = world
+            .devtools_session
+            .as_ref()
+            .context("missing isolated world session")?;
+        let policy = policy.map(IsolatedWorldTrustedTypesPolicy::parse);
+        let mut host = self._context_host.borrow_mut();
+        if let Some(policy) = &policy {
+            host.isolated_world_policies
+                .entry(session.clone())
+                .or_default()
+                .insert(world.name.clone(), policy.clone());
+        } else if let Some(policies) = host.isolated_world_policies.get_mut(session) {
+            policies.remove(&world.name);
+        }
+        drop(host);
+        // A preload may have created the context before its first explicit
+        // policy. Once installed, the document keeps its snapshot.
         self.renderer_document_isolate
             .with_entered_renderer_document_isolate(|isolate| {
                 let scope = pin!(v8::HandleScope::new(isolate));
                 let scope = &mut scope.init();
                 let context = v8::Local::new(scope, &world.context);
-                if let Some(policy) = policy {
-                    let policies = policy
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ContentSecurityPolicy::from)
-                        .collect();
-                    context.set_slot(Rc::new(IsolatedWorldTrustedTypesPolicy(policies)));
-                } else {
-                    context.remove_slot::<IsolatedWorldTrustedTypesPolicy>();
+                if let Some(policy) = policy
+                    && context
+                        .get_slot::<IsolatedWorldTrustedTypesPolicy>()
+                        .is_none()
+                {
+                    context.set_slot(policy);
                 }
                 Ok(())
             })

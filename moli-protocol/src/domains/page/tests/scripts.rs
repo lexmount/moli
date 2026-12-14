@@ -686,70 +686,112 @@ async fn remove_script_to_evaluate_on_new_document_does_not_rollback_run_immedia
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn isolated_world_trusted_types_policy_is_local_and_updates_preloaded_context() {
-    let mut ctx = TestContext::new();
-    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
-    ctx.process_async(json!({
-        "id": 1, "sessionId": "SID-1", "method": "Page.addScriptToEvaluateOnNewDocument",
-        "params": {"worldName": "utility", "source": "globalThis.preloaded = true"}
-    }))
-    .await;
-    let _ = take_response_by_id(&mut ctx, 1);
-    ctx.process_async(json!({
-        "id": 2, "sessionId": "SID-1", "method": "Page.navigate",
-        "params": {"url": "data:text/html,<meta http-equiv=Content-Security-Policy content=\"require-trusted-types-for 'script'\"><body>test"}
-    })).await;
-    let _ = take_response_by_id(&mut ctx, 2);
-    let expression = r#"(() => {
-        try {
-            new DOMParser().parseFromString('<p>ok</p>', 'text/html');
-            return globalThis.preloaded ? 'preloaded' : 'ok';
-        } catch (error) { return error.name; }
-    })()"#;
-    let mut first_id = None;
-    for (id, name, policy, expected) in [
-        (3, "utility", Some(""), "preloaded"),
-        (5, "other", None, "TypeError"),
-        (7, "utility", None, "TypeError"),
-        (
-            9,
-            "utility",
-            Some("require-trusted-types-for 'script'"),
-            "TypeError",
-        ),
-        (11, "utility", Some(""), "preloaded"),
-    ] {
-        let mut params = json!({"frameId":"TID-1","worldName":name});
-        if let Some(policy) = policy {
-            params["contentSecurityPolicy"] = json!(policy);
-        }
-        ctx.process_async(json!({"id":id, "sessionId":"SID-1", "method":"Page.createIsolatedWorld", "params":params})).await;
-        let context = take_response_by_id(&mut ctx, id)["result"]["executionContextId"]
-            .as_i64()
-            .unwrap();
-        if name == "utility" {
-            assert_eq!(context, *first_id.get_or_insert(context));
-        }
+async fn isolated_world_trusted_types_policy_is_local_and_restored_for_named_preloads() {
+    async fn command(
+        ctx: &mut TestContext,
+        id: u64,
+        method: &str,
+        params: serde_json::Value,
+    ) -> serde_json::Value {
         ctx.process_async(
-            json!({"id":id+1, "sessionId":"SID-1", "method":"Runtime.evaluate",
-            "params":{"contextId":context,"expression":expression}}),
+            json!({"id": id, "sessionId": "SID-1", "method": method, "params": params}),
         )
         .await;
+        let reply = take_response_by_id(ctx, id);
+        assert!(reply.get("error").is_none(), "{method} {reply}");
+        reply["result"].clone()
+    }
+
+    async fn navigate(ctx: &mut TestContext, id: u64) -> i64 {
+        ctx.sent.clear();
+        let url = format!(
+            r#"data:text/html,<meta http-equiv=Content-Security-Policy content="require-trusted-types-for 'script'"><body>{id}"#
+        );
+        command(ctx, id, "Page.navigate", json!({"url":url})).await;
+        ctx.sent
+            .iter()
+            .find(|event| {
+                event["method"] == "Runtime.executionContextCreated"
+                    && event["params"]["context"]["name"] == "utility"
+            })
+            .and_then(|event| event["params"]["context"]["id"].as_i64())
+            .expect("preloaded world")
+    }
+
+    async fn parse(ctx: &mut TestContext, id: u64, world: Option<i64>, expected: &str) {
+        let expression = r#"(() => {
+            try {
+                new DOMParser().parseFromString('<p>ok</p>', 'text/html');
+                return globalThis.preloaded ? 'preloaded' : 'ok';
+            } catch (error) { return error.name; }
+        })()"#;
+        let mut params = json!({"expression":expression});
+        if let Some(world) = world {
+            params["contextId"] = json!(world);
+        }
+        let result = command(ctx, id, "Runtime.evaluate", params).await;
         assert_eq!(
-            take_response_by_id(&mut ctx, id + 1)["result"]["result"]["value"],
-            expected,
-            "world {name}, policy {policy:?}"
+            result["result"]["value"], expected,
+            "evaluation {id} in {world:?}"
         );
     }
-    ctx.process_async(
-        json!({"id":13, "sessionId":"SID-1", "method":"Runtime.evaluate",
-        "params":{"expression":expression}}),
+
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ensure_initial_document_for_session(&mut ctx, Some("SID-1")).await;
+    command(
+        &mut ctx,
+        1,
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({"worldName": "utility", "source": "globalThis.preloaded = true"}),
     )
     .await;
-    assert_eq!(
-        take_response_by_id(&mut ctx, 13)["result"]["result"]["value"],
-        "TypeError"
-    );
+    command(&mut ctx, 2, "Runtime.enable", json!({})).await;
+    let first = navigate(&mut ctx, 3).await;
+    let create = "Page.createIsolatedWorld";
+    let mut params = json!({"frameId":"TID-1","worldName":"utility","contentSecurityPolicy":""});
+    let world = command(&mut ctx, 4, create, params.clone()).await;
+    assert_eq!(world["executionContextId"], first);
+    parse(&mut ctx, 5, Some(first), "preloaded").await;
+    parse(&mut ctx, 6, None, "TypeError").await;
+    let other = command(
+        &mut ctx,
+        7,
+        create,
+        json!({"frameId":"TID-1","worldName":"other"}),
+    )
+    .await;
+    parse(
+        &mut ctx,
+        8,
+        Some(other["executionContextId"].as_i64().unwrap()),
+        "TypeError",
+    )
+    .await;
+
+    // Read the new preload directly, without calling createIsolatedWorld again.
+    let second = navigate(&mut ctx, 9).await;
+    parse(&mut ctx, 10, Some(second), "preloaded").await;
+    params["contentSecurityPolicy"] = json!("require-trusted-types-for 'script'");
+    let world = command(&mut ctx, 11, create, params.clone()).await;
+    assert_eq!(world["executionContextId"], second);
+    parse(&mut ctx, 12, Some(second), "preloaded").await;
+    let third = navigate(&mut ctx, 13).await;
+    parse(&mut ctx, 14, Some(third), "TypeError").await;
+    params["contentSecurityPolicy"] = json!("");
+    command(&mut ctx, 15, create, params.clone()).await;
+    parse(&mut ctx, 16, Some(third), "TypeError").await;
+    let fourth = navigate(&mut ctx, 17).await;
+    parse(&mut ctx, 18, Some(fourth), "preloaded").await;
+    params
+        .as_object_mut()
+        .unwrap()
+        .remove("contentSecurityPolicy");
+    command(&mut ctx, 19, create, params).await;
+    parse(&mut ctx, 20, Some(fourth), "preloaded").await;
+    let fifth = navigate(&mut ctx, 21).await;
+    parse(&mut ctx, 22, Some(fifth), "TypeError").await;
+    parse(&mut ctx, 23, None, "TypeError").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

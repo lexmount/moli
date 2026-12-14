@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -76,6 +76,8 @@ impl V8InspectorSessionAttach {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RendererInspectorProtocolConfiguration {
     pub web_mcp_enabled: bool,
+    /// Desired policies for future contexts, scoped to this inspector session.
+    pub isolated_world_policies: BTreeMap<String, String>,
     pub runtime_bindings: Vec<RuntimeBindingRegistration>,
     pub runtime_frontend_enabled: bool,
     pub console_frontend_enabled: bool,
@@ -181,6 +183,7 @@ impl RendererInspectorProtocolConfiguration {
     pub fn requires_restore(&self) -> bool {
         self.runtime_frontend_enabled
             || self.web_mcp_enabled
+            || !self.isolated_world_policies.is_empty()
             || !self.runtime_bindings.is_empty()
             || self.console_frontend_enabled
             || !self.dom_debugger_event_listener_breakpoints.is_empty()

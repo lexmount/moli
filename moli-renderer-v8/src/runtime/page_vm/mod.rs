@@ -4455,6 +4455,8 @@ impl PageVm {
         vm: ScriptVm,
         started: Instant,
     ) -> Self {
+        #[cfg(feature = "devtools")]
+        vm.restore_isolated_world_policies(&env.runtime_inspector_session_restore_snapshots);
         let dom_agent_state = vm.renderer_dom_agent_state();
         let report = ScriptExecutionReport::default();
         let creation_id = register_page_vm_creation();

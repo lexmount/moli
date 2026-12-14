@@ -411,6 +411,8 @@ impl PageScriptHost {
                 backend_node_registry.clone(),
             ),
             backend_node_registry,
+            #[cfg(feature = "devtools")]
+            isolated_world_policies: Default::default(),
             dom_debugger_state: super::dom_debugger::DomDebuggerState::new(
                 dom_debugger_pause_scheduler,
             ),

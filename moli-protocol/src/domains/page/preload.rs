@@ -1119,6 +1119,17 @@ pub(crate) fn finish_isolated_world_runtime(
         .finish_create_isolated_world_command_turn(completion)
         .map_err(|error| PageCommandTaskStep::Complete(CommandOutputPlan::error(-32000, error)))?;
     context.consume_renderer_command_turn_output(output);
+    conn.with_target_devtools_session_state_for_owner_mut(&owner, |session| {
+        if let Some(policy) = &task.params.content_security_policy {
+            session
+                .isolated_world_policies
+                .insert(task.params.world_name.clone(), policy.clone());
+        } else {
+            session
+                .isolated_world_policies
+                .remove(&task.params.world_name);
+        }
+    });
     let listeners = task
         .has_bidi_channel_argument
         .then(|| {
