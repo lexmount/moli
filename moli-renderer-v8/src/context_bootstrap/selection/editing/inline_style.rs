@@ -1655,6 +1655,16 @@ impl InlineStyleEdit<'_, '_, '_> {
         self.split_endpoint(true)?;
         self.split_endpoint(false)?;
         for (node, declared) in sources {
+            let source = self.dom().node(node)?.as_element()?;
+            let preserve_s = style == EditingInlineStyle::StrikeThrough
+                && source.is_html_element("s")
+                && source.attributes().is_empty()
+                && is_inline_node(self.runtime(), node);
+            let node = if preserve_s {
+                self.isolate_struck_content(node)?
+            } else {
+                node
+            };
             let outside = self.unselected_children(node)?;
             let originally_presentational = is_decoration_element(self.dom().node(node)?);
             let element = self.dom().node(node)?.as_element()?;
@@ -1689,7 +1699,11 @@ impl InlineStyleEdit<'_, '_, '_> {
             }
             let declaration = declared
                 .as_ref()
-                .and_then(|declared| declared.retained_declaration(line));
+                .and_then(|declared| declared.retained_declaration(line))
+                .or_else(|| {
+                    (preserve_s && self.css && !outside.is_empty())
+                        .then(|| format!("{TEXT_DECORATION_LINE}: {};", line.to_css_string()))
+                });
             for child in outside {
                 self.wrap(
                     child,
@@ -1700,6 +1714,26 @@ impl InlineStyleEdit<'_, '_, '_> {
             }
         }
         Some(true)
+    }
+
+    // Keep an s element around each untouched run. If a boundary falls
+    // inside another inline element, leave that element intact and handle
+    // its unselected descendants when redistributing the decoration.
+    fn isolate_struck_content(&mut self, node: DomHandle) -> Option<DomHandle> {
+        let [start, end] = selection_overlap(self.dom(), node, self.bounds()?)??;
+        for (boundary, after) in [(end, true), (start, false)] {
+            let Some(point) = boundary else { continue };
+            let mut point = lift_editing_boundary(self.dom(), node, point, after);
+            while point.container != node {
+                let (before, past) = node_edges(self.dom(), point.container)?;
+                point = if after { past } else { before };
+            }
+            split_bookmarked_element(self.scope, self.runtime_ptr, point, self.bookmarks)?;
+            if !after && point.offset != 0 {
+                return self.dom().next_sibling(node);
+            }
+        }
+        Some(node)
     }
 
     fn unselected_children(&self, node: DomHandle) -> Option<Vec<DomHandle>> {
