@@ -1039,7 +1039,8 @@ fn adjacent_deletion(
             let candidate = dom.node(child)?;
             let exit = boundary_of_node(dom, child, forward)?;
             if let Some(element) = candidate.as_element() {
-                let style = ComputedStyleRead::new(runtime, child).rendered_style_facts()?;
+                let computed = ComputedStyleRead::new(runtime, child);
+                let style = computed.rendered_style_facts()?;
                 let no_box = style.display == ComputedDisplayKind::None
                     || (element.is_html_input() && element.input_type() == InputType::Hidden);
                 if no_box || style.hides_contents {
@@ -1126,6 +1127,18 @@ fn adjacent_deletion(
                         && element.local_name().contains('-'))
                 {
                     return style.visibility_visible.then(atom);
+                }
+                // Empty inline wrappers do not supply a deletion unit. Include
+                // them in the range of the next character or line break.
+                if source == DeletionSource::ExecCommand
+                    && dom.first_child(child).is_none()
+                    && element.content_editable_state() == ContentEditableState::Inherit
+                    && super::line_break::allows_inline_editing_content(element)
+                    && super::line_break::inline_has_no_box_content(computed, style.display)
+                {
+                    hidden_edge.get_or_insert(point);
+                    point = exit;
+                    continue;
                 }
                 if is_editing_block_display(style.display) {
                     // Only legacy delete preserves a line break between items.
