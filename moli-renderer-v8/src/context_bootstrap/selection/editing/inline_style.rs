@@ -2062,13 +2062,83 @@ impl InlineStyleEdit<'_, '_, '_> {
         )
     }
 
+    fn nested_font_wrapper(
+        &self,
+        mut node: DomHandle,
+        change: InlineStyleChange<'_>,
+    ) -> Option<DomHandle> {
+        let dom = self.dom();
+        let mut observation = StyleObservation::new(self.runtime());
+        loop {
+            let element = dom.node(node)?.as_element()?;
+            let child = dom.first_child(node)?;
+            if dom.next_sibling(child).is_some() || !dom.node(child)?.is_element() {
+                return None;
+            }
+            // Only reorder a chain of modifiable inline elements through
+            // which the requested font style can be inherited.
+            if !is_modifiable_inline_element(element)
+                || !self.is_editable(node)
+                || !matches!(
+                    observation.read(node).rendered_style_facts()?.display,
+                    ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
+                )
+                || change.specified(self.runtime(), node)
+                || !change.can_inherit_through(&mut observation, node)
+            {
+                return None;
+            }
+            if self.compatible_wrapper(child, change, false, None) {
+                return Some(child);
+            }
+            node = child;
+        }
+    }
+
+    fn lift_font_wrapper(&mut self, outer: DomHandle, wrapper: DomHandle) -> Option<()> {
+        // Move the existing nodes, keeping ranges in the wrapper's old
+        // contents with those contents as the wrapper changes position.
+        let parent = self.dom().parent_node(wrapper)?;
+        let children = self.dom().child_handles(wrapper).collect::<Vec<_>>();
+        move_children_preserving_ranges(
+            self.scope,
+            self.runtime_ptr,
+            wrapper,
+            (parent, Some(wrapper)),
+            &children,
+            true,
+        )?;
+        let parent = self.dom().parent_node(outer)?;
+        let next = self.dom().next_sibling(outer);
+        self.move_into_wrapper(wrapper, parent, next)?;
+        self.move_into_wrapper(outer, wrapper, None)
+    }
+
     fn reuse_sibling_wrapper(
         &mut self,
         node: DomHandle,
         change: InlineStyleChange<'_>,
-        css: bool,
+        mut css: bool,
         declaration: Option<&str>,
     ) -> Option<bool> {
+        if declaration.is_none()
+            && let Some((font, true)) = change.font_toggle()
+        {
+            let siblings = [
+                self.dom().previous_sibling(node),
+                self.dom().next_sibling(node),
+            ];
+            for outer in siblings.into_iter().flatten() {
+                if let Some(wrapper) = self.nested_font_wrapper(outer, change) {
+                    // A lifted B or I can also absorb a matching sibling
+                    // on the other side, even when new wrappers use CSS.
+                    if self.dom().is_html_element_named(wrapper, font.tag()) {
+                        css = false;
+                    }
+                    self.lift_font_wrapper(outer, wrapper)?;
+                }
+            }
+        }
         let previous = self
             .dom()
             .previous_sibling(node)
@@ -2292,6 +2362,22 @@ impl InlineStyleEdit<'_, '_, '_> {
     fn dom(&self) -> &DomHost {
         self.runtime().dom_host()
     }
+}
+
+fn is_modifiable_inline_element(element: &Element) -> bool {
+    if element.namespace() != XHTML_NS {
+        return false;
+    }
+    let allowed: &[&str] = match element.local_name() {
+        "a" => &["href", "style"],
+        "font" => &["color", "face", "size", "style"],
+        "b" | "em" | "i" | "s" | "span" | "strike" | "strong" | "sub" | "sup" | "u" => &["style"],
+        _ => return false,
+    };
+    element
+        .attributes()
+        .iter()
+        .all(|attr| attr.namespace().is_empty() && allowed.contains(&attr.local_name()))
 }
 
 fn css_styling_enabled(runtime: &PageScriptHost, document: DomHandle) -> bool {
