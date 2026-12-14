@@ -19,25 +19,33 @@ function run(id, overrides = {}) {
   };
 }
 
-function fixture({ pages = [[]], current = {}, cancel, getRun } = {}) {
-  const calls = { cancelled: [], listed: [], notices: [], warnings: [] };
+function closedPr(overrides = {}) {
+  return {
+    number: 42,
+    state: 'closed',
+    merged: true,
+    created_at: '2026-10-24T10:00:00Z',
+    closed_at: '2026-10-24T12:00:00Z',
+    updated_at: '2026-10-24T12:00:00Z',
+    head: { ref: 'topic', sha: 'latest-revision', repo: { id: 100 } },
+    ...overrides,
+  };
+}
+
+function fixture({ pages = [[]], prPages = [[closedPr()]], current = {}, cancel, getRun } = {}) {
+  const calls = { cancelled: [], listed: [], prPages: 0, checked: [], notices: [], warnings: [] };
   const listWorkflowRunsForRepo = async () => assert.fail('Use pagination to find older revisions');
   const github = {
     rest: {
       pulls: {
-        get: async (args) => {
-          assert.deepEqual(args, { owner: 'lexmount', repo: 'moli', pull_number: 42 });
-          return {
-            data: {
-              number: 42,
-              state: 'closed',
-              merged: true,
-              created_at: '2026-10-24T10:00:00Z',
-              closed_at: '2026-10-24T12:00:00Z',
-              head: { ref: 'topic', sha: 'latest-revision', repo: { id: 100 } },
-              ...current,
-            },
-          };
+        list: async () => assert.fail('Use pagination to find closed PRs'),
+        get: async ({ owner, repo, pull_number }) => {
+          assert.equal(owner, 'lexmount');
+          assert.equal(repo, 'moli');
+          calls.checked.push(pull_number);
+          const pr = prPages.flat().find((pr) => pr.number === pull_number);
+          assert.ok(pr);
+          return { data: { ...pr, ...current } };
         },
       },
       actions: {
@@ -57,13 +65,21 @@ function fixture({ pages = [[]], current = {}, cancel, getRun } = {}) {
     paginate: async (method, args) => {
       assert.equal(method, listWorkflowRunsForRepo);
       calls.listed.push(args);
-      return pages.flat();
+      return pages.flat().filter((run) => run.status === args.status ||
+        (run.status === 'completed' && args.status === 'in_progress'));
     },
   };
-  const context = {
-    repo: { owner: 'lexmount', repo: 'moli' },
-    payload: { action: 'closed', pull_request: { number: 42 } },
+  github.paginate.iterator = async function* (method, args) {
+    assert.equal(method, github.rest.pulls.list);
+    assert.deepEqual(args, {
+      owner: 'lexmount', repo: 'moli', state: 'closed', sort: 'updated', direction: 'desc', per_page: 100,
+    });
+    for (const data of prPages) {
+      calls.prPages++;
+      yield { data };
+    }
   };
+  const context = { repo: { owner: 'lexmount', repo: 'moli' } };
   const core = {
     info: () => {},
     notice: (message) => calls.notices.push(message),
@@ -84,20 +100,18 @@ test('merging a PR cancels every unfinished revision across all pages', async ()
     run(104, { status: 'requested' }),
   ]] });
 
-  assert.deepEqual(await cancelClosedPrCi(f), [1, 101, 102, 103, 104]);
-  assert.deepEqual(f.calls.cancelled, [1, 101, 102, 103, 104]);
-  assert.deepEqual(f.calls.listed, [{
-    owner: 'lexmount',
-    repo: 'moli',
-    event: 'pull_request',
-    branch: 'topic',
-    created: '2026-10-24T10:00:00Z..2026-10-24T12:00:00Z',
-    per_page: 100,
-  }]);
+  const cancelled = await cancelClosedPrCi(f);
+  assert.deepEqual(cancelled.sort((a, b) => a - b), [1, 101, 102, 103, 104]);
+  assert.deepEqual(f.calls.checked, [42]);
+  for (const args of f.calls.listed) {
+    assert.deepEqual(args, {
+      owner: 'lexmount', repo: 'moli', event: 'pull_request', status: args.status, per_page: 100,
+    });
+  }
 });
 
 test('closing an unmerged PR also cancels its queued validation', async () => {
-  const f = fixture({ current: { merged: false }, pages: [[run(1, { status: 'queued' })]] });
+  const f = fixture({ prPages: [[closedPr({ merged: false })]], pages: [[run(1, { status: 'queued' })]] });
   assert.deepEqual(await cancelClosedPrCi(f), [1]);
 });
 
@@ -124,7 +138,7 @@ test('empty associations must match the source repository, branch, and PR lifeti
 
 test('closing a fork PR matches the fork repository rather than a same-named local branch', async () => {
   const f = fixture({
-    current: { head: { ref: 'topic', repo: { id: 999 } } },
+    prPages: [[closedPr({ head: { ref: 'topic', repo: { id: 999 } } })]],
     pages: [[
       run(1, { pull_requests: [], head_repository: { id: 999 } }),
       run(2, { pull_requests: [] }),
@@ -133,7 +147,7 @@ test('closing a fork PR matches the fork repository rather than a same-named loc
   assert.deepEqual(await cancelClosedPrCi(f), [1]);
 });
 
-test('cancels both CI workflows and preserves unrelated runs', async () => {
+test('cancels all four validation workflows and preserves unrelated runs', async () => {
   const f = fixture({ pages: [[
     run(1, { status: 'completed' }),
     run(2, { pull_requests: [{ number: 43 }] }),
@@ -144,15 +158,18 @@ test('cancels both CI workflows and preserves unrelated runs', async () => {
     run(7, { pull_requests: [{ number: 43 }, { number: 42 }] }),
     run(8, { path: '.github/workflows/molio-ci.yml' }),
     run(9, { path: '.github/workflows/macos-tls.yml' }),
+    run(10, { path: '.github/workflows/linux-armv7.yml' }),
+    run(11, { path: '.github/workflows/pr-closed.yml' }),
+    run(12, { event: 'workflow_run' }),
   ]] });
-  assert.deepEqual(await cancelClosedPrCi(f), [7, 8]);
-  assert.deepEqual(f.calls.cancelled, [7, 8]);
+  assert.deepEqual(await cancelClosedPrCi(f), [7, 8, 9, 10]);
+  assert.deepEqual(f.calls.cancelled, [7, 8, 9, 10]);
 });
 
 test('a delayed close event does not cancel a reopened PR', async () => {
   const f = fixture({ current: { state: 'open' }, pages: [[run(1)]] });
   assert.deepEqual(await cancelClosedPrCi(f), []);
-  assert.deepEqual(f.calls.listed, []);
+  assert.deepEqual(f.calls.checked, [42]);
   assert.deepEqual(f.calls.cancelled, []);
   assert.match(f.calls.notices[0], /reopened/);
 });
@@ -210,11 +227,38 @@ test('a failed status lookup after a cancellation conflict still attempts the ot
   assert.match(f.calls.warnings[0], /Lookup failed/);
 });
 
-test('requires a closed PR event before using the Actions API', async () => {
-  for (const payload of [{ action: 'synchronize', pull_request: { number: 42 } }, { action: 'closed' }]) {
-    const f = fixture();
-    f.context.payload = payload;
-    await assert.rejects(cancelClosedPrCi(f), /closed pull request event is required/);
-    assert.deepEqual(f.calls.cancelled, []);
-  }
+test('sweeps missed closures across PR pages, ignoring the signal and any open PR', async () => {
+  const f = fixture({
+    pages: [[
+      run(1, { pull_requests: [] }),
+      run(2, { pull_requests: [{ number: 43 }], head_branch: 'other' }),
+      run(3, { pull_requests: [{ number: 44 }] }),
+    ]],
+    prPages: [
+      [closedPr()],
+      [closedPr({ number: 43, head: { ref: 'other', repo: { id: 100 } } })],
+      [closedPr({ number: 41, updated_at: '2026-10-23T12:00:00Z', closed_at: '2026-10-23T12:00:00Z' })],
+      [],
+    ],
+  });
+  f.context.payload = { workflow_run: { pull_requests: [{ number: 44 }] } };
+  assert.deepEqual(await cancelClosedPrCi(f), [1, 2]);
+  assert.deepEqual(f.calls.checked, [42, 43]);
+  assert.equal(f.calls.prPages, 3);
+});
+
+test('a queued run that starts during the snapshot is cancelled only once', async () => {
+  const f = fixture({ pages: [[run(1, { status: 'queued' }), run(1)]] });
+  assert.deepEqual(await cancelClosedPrCi(f), [1]);
+  assert.deepEqual(f.calls.cancelled, [1]);
+});
+
+test('no PR history is scanned without active validation and a valid creation time', async () => {
+  const f = fixture({ pages: [[
+    run(1, { path: '.github/workflows/pr-closed.yml' }),
+    run(2, { created_at: undefined }),
+    run(3, { status: 'completed' }),
+  ]] });
+  assert.deepEqual(await cancelClosedPrCi(f), []);
+  assert.equal(f.calls.prPages, 0);
 });

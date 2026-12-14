@@ -1,0 +1,15 @@
+name: PR closed
+
+on:
+  pull_request:
+    types: [closed]
+
+# Only signal the default-branch workflow. Forks need no write permissions,
+# checkout, artifacts, or access to the cancellation helper.
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR closed"

@@ -106,8 +106,17 @@ class CiExecutionPolicyTests(unittest.TestCase):
                          r"  cancel-in-progress: \$\{\{ github.event_name == 'push' \}\}")
 
     def test_closed_prs_cancel_runs_using_the_trusted_default_branch(self) -> None:
+        signal = WORKFLOW.with_name("pr-closed.yml").read_text()
+        self.assertRegex(signal, r"pull_request:\s+types: \[closed\]")
+        self.assertIn("permissions: {}", signal)
+        self.assertNotIn("uses:", signal)
+        self.assertNotIn("pull_request_target:", signal)
+
         workflow = CANCEL_WORKFLOW.read_text()
-        self.assertRegex(workflow, r"pull_request_target:\s+types: \[closed\]")
+        self.assertRegex(workflow, r"workflow_run:\s+workflows: \[PR closed\]\s+types: \[requested\]")
+        self.assertIn("name: PR closed", signal)
+        self.assertIn("schedule:", workflow)
+        self.assertNotRegex(workflow, r"(?m)^  pull_request(?:_target)?:")
         self.assertIn("actions: write", workflow)
         self.assertIn("pull-requests: read", workflow)
         self.assertIn("persist-credentials: false", workflow)

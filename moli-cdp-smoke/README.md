@@ -132,9 +132,11 @@ Chromium instability requires evidence.
 New pushes to `main` cancel unfinished CI runs for older `main` commits.
 PR revisions and manual runs have independent concurrency groups, so a new
 revision does not interrupt their Chromium suites or diagnostic collection.
-Once a PR is merged or closed, the trusted `Cancel closed PR CI` workflow
-requests cancellation of every unfinished CI run associated with that PR,
-including queued runs for older revisions.
+Merging or closing a PR signals the trusted `Cancel closed PR CI` workflow.
+It runs from the default branch and checks GitHub's PR state before cancelling
+unfinished PR runs of `CI`, `molio CI`, `Linux ARMv7`, and `macOS TLS trust`,
+including queued runs for older revisions. An hourly sweep catches missed
+close events. Push and manual runs are excluded.
 
 Each worker records the actual discovery version, engine, executable command,
 and PID for its managed browser and any nested browser launches. Chromium
