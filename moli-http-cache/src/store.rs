@@ -11,7 +11,7 @@ use std::{
 use std::io::Read;
 
 use anyhow::{Context, Result, anyhow};
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::Mutex;
 use url::Url;
 
 use crate::{
@@ -94,11 +94,14 @@ impl HttpCachedEntryReader {
 }
 
 /// Directory-backed cache store.
+///
+/// Stores in this process share quota accounting and invalidation for each
+/// directory. Concurrent processes must use separate cache directories.
 #[derive(Debug, Clone)]
 pub struct HttpCacheStore {
     root: Arc<Path>,
     max_bytes: Option<u64>,
-    usage: SharedCacheUsage,
+    pub(crate) usage: SharedCacheUsage,
 }
 
 type SharedCacheUsage = Arc<Mutex<CacheUsage>>;
@@ -108,7 +111,6 @@ static CACHE_USAGE_BY_ROOT: LazyLock<Mutex<CacheUsageByRoot>> = LazyLock::new(Mu
 #[derive(Debug)]
 pub(crate) struct CacheUsage {
     root: PathBuf,
-    write_lock: Option<File>,
     pub(crate) generation: u64,
     bytes: Option<u64>,
     active_writers: HashMap<OsString, usize>,
@@ -156,12 +158,6 @@ impl HttpCacheStore {
     /// Capture before sending a request, including requests that bypass reads.
     pub fn write_generation(&self) -> u64 {
         self.usage.lock().generation
-    }
-
-    pub(crate) fn lock_usage(&self) -> io::Result<MutexGuard<'_, CacheUsage>> {
-        let mut usage = self.usage.lock();
-        usage.ensure_write_lock()?;
-        Ok(usage)
     }
 
     fn account_write(&self, usage: &mut CacheUsage, entry_dir: &Path, bytes: u64) {
@@ -288,9 +284,7 @@ impl HttpCacheStore {
         let Some(entry_dir) = self.try_entry_dir(key) else {
             return Ok(());
         };
-        let Ok(mut usage) = self.lock_usage() else {
-            return Ok(());
-        };
+        let mut usage = self.usage.lock();
         let growth = touch_metadata_last_used_if_body_matches(
             &entry_dir,
             &metadata.body_file,
@@ -316,9 +310,7 @@ impl HttpCacheStore {
         let Some(entry_dir) = self.try_entry_dir(key) else {
             return Ok(());
         };
-        let Ok(mut usage) = self.lock_usage() else {
-            return Ok(());
-        };
+        let mut usage = self.usage.lock();
         let current =
             read_metadata_file(&entry_dir.join(META_FILE)).map_err(|error| match error {
                 ReadMetadataError::Missing => {
@@ -365,11 +357,6 @@ impl HttpCacheStore {
     pub fn clear(&self) -> Result<()> {
         let mut usage = self.usage.lock();
         usage.generation = usage.generation.wrapping_add(1);
-        match usage.ensure_write_lock() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            result => result?,
-        }
-        // Use the directory we locked even if the configured alias goes away.
         for entry_path in Self::cache_entry_dirs(&usage.root)? {
             match fs::remove_dir_all(&entry_path) {
                 Ok(()) => {}
@@ -456,9 +443,8 @@ impl HttpCacheStore {
 
     /// Best-effort trim of existing entries to the configured cache size.
     pub fn trim_to_max_bytes(&self) {
-        if let Some(max_bytes) = self.max_bytes
-            && let Ok(mut usage) = self.lock_usage()
-        {
+        if let Some(max_bytes) = self.max_bytes {
+            let mut usage = self.usage.lock();
             let limit = usage
                 .deferred_trim_limit
                 .map_or(max_bytes, |pending| pending.min(max_bytes));
@@ -485,17 +471,6 @@ impl HttpCacheStore {
         if generation != usage.generation {
             return Ok(None);
         }
-        if usage.write_lock.is_none() {
-            fs::create_dir_all(&self.root).with_context(|| {
-                format!("failed to create HTTP cache root `{}`", self.root.display())
-            })?;
-        }
-        usage.ensure_write_lock().with_context(|| {
-            format!(
-                "failed to acquire HTTP cache write access for `{}`",
-                self.root.display()
-            )
-        })?;
         fs::create_dir_all(&entry_dir).with_context(|| {
             anyhow!(
                 "failed to create HTTP cache entry directory `{}`",
@@ -603,23 +578,6 @@ impl HttpCacheStore {
 }
 
 impl CacheUsage {
-    fn ensure_write_lock(&mut self) -> io::Result<()> {
-        if self.write_lock.is_none() {
-            // Keep an operating-system lock for the lifetime of the directory's
-            // in-memory estimate. Other processes can still read published entries
-            // and fetch from the network while this process has write access.
-            let write_lock = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(self.root.join(".write.lock"))?;
-            write_lock.try_lock()?;
-            self.write_lock = Some(write_lock);
-        }
-        Ok(())
-    }
-
     fn trim(&mut self, limit: u64, target: u64, keep: Option<&Path>) {
         let keep_name = keep.and_then(Path::file_name);
         self.bytes = prune_cache_to_max_bytes(&self.root, limit, target, |path| {
@@ -633,32 +591,24 @@ impl CacheUsage {
     }
 }
 
-// Independent store opens (including the public clear-by-path API) must
-// share the directory lock, quota and generation. Clones skip this lookup.
+// Independent opens, including clear-by-path, share the same in-process state.
 fn shared_cache_usage(root: &Path) -> SharedCacheUsage {
     let root = if root.as_os_str().is_empty() {
         Path::new(".")
     } else {
         root
     };
-    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
-    // Let the filesystem resolve symlinks and `..` in the parent. Leave the
-    // cache itself absent until the first write. Report I/O failures on use.
-    if let Some(parent) = root.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let root = root
-        .canonicalize()
-        .ok()
-        .or_else(|| Some(root.parent()?.canonicalize().ok()?.join(root.file_name()?)))
-        .unwrap_or(root);
+    // Resolve the whole directory before indexing it. Cache I/O is best
+    // effort, so an unavailable directory reports errors on use.
+    let root = fs::create_dir_all(root)
+        .and_then(|()| root.canonicalize())
+        .unwrap_or_else(|_| root.to_owned());
     let mut roots = CACHE_USAGE_BY_ROOT.lock();
     if let Some(usage) = roots.get(&root).and_then(Weak::upgrade) {
         return usage;
     }
     let usage = Arc::new(Mutex::new(CacheUsage {
         root: root.clone(),
-        write_lock: None,
         generation: 0,
         bytes: None,
         active_writers: HashMap::new(),

@@ -667,6 +667,7 @@ pub struct CommonArgs {
 
     /// Store the HTTP cache in this directory. Defaults to the profile's cache
     /// directory or a temporary directory removed when the browser context closes.
+    /// Use a separate directory for each concurrently running process.
     #[arg(long)]
     pub http_cache_dir: Option<String>,
 

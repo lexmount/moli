@@ -920,7 +920,7 @@ fn clear_prevents_pending_writes_from_replacing_a_new_body() -> Result<()> {
             .create_body_writer_for_generation(&key, before_headers)?
             .is_none()
     );
-    assert!(!root.exists());
+    assert!(fs::read_dir(&root)?.next().is_none());
 
     let mut pending = store.create_body_writer(&key)?;
     pending.write_all(b"old")?;
@@ -935,16 +935,16 @@ fn clear_prevents_pending_writes_from_replacing_a_new_body() -> Result<()> {
 }
 
 #[test]
-fn cache_root_with_missing_parent_component_keeps_its_identity_after_creation() -> Result<()> {
+fn opening_a_store_resolves_missing_parent_components_before_the_first_write() -> Result<()> {
     let root = temp_root("clear-parent-component");
     let store = HttpCacheStore::new(root.join("new/../cache"));
     let url = "https://example.test/script";
     let key = HttpCacheStore::key_for_url(url);
     let generation = store.write_generation();
-    assert!(!root.join("cache").exists());
+    assert!(fs::read_dir(root.join("cache"))?.next().is_none());
 
     store.store_body(&key, test_metadata(url, 200, Vec::new(), 0, None), b"old")?;
-    let rebuilt = HttpCacheStore::with_max_bytes(store.root(), Some(5_000));
+    let rebuilt = HttpCacheStore::with_max_bytes(root.join("cache"), Some(5_000));
     rebuilt.clear()?;
     assert!(load_test_entry(&store, &key)?.is_none());
     assert!(
@@ -970,7 +970,22 @@ fn cache_root_resolves_symlinks_reached_after_missing_components() -> Result<()>
     HttpCacheStore::new(target.join("cache")).clear()?;
     assert_ne!(store.write_generation(), generation);
     assert!(!root.join("cache").exists());
-    assert!(!target.join("cache").exists());
+    assert!(target.join("cache").is_dir());
+
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn cache_root_identity_follows_filesystem_case_sensitivity() -> Result<()> {
+    let root = temp_root("cache-case");
+    let store = HttpCacheStore::new(root.join("Cache"));
+    let generation = store.write_generation();
+    let other = root.join("cache");
+    let same_directory = other.is_dir();
+
+    HttpCacheStore::new(other).clear()?;
+    assert_eq!(store.write_generation() != generation, same_directory);
 
     let _ = fs::remove_dir_all(root);
     Ok(())
@@ -1013,6 +1028,7 @@ fn clear_does_not_collapse_a_dangling_symlink_into_its_parent() -> Result<()> {
 fn clear_is_noop_when_root_is_missing() -> Result<()> {
     let root = temp_root("clear-missing");
     let store = HttpCacheStore::new(&root);
+    fs::remove_dir(&root)?;
 
     store.clear()?;
 
@@ -1107,7 +1123,7 @@ fn cache_writers_share_quota_without_scanning_each_write() -> Result<()> {
         keys.push(key);
     }
 
-    assert_eq!(store.lock_usage().expect("bounded cache").write_scans, 1);
+    assert_eq!(store.usage.lock().write_scans, 1);
     let url = "https://example.test/large-script";
     let newest_key = HttpCacheStore::key_for_url(url);
     store.clone().store_body(
@@ -1115,7 +1131,7 @@ fn cache_writers_share_quota_without_scanning_each_write() -> Result<()> {
         test_metadata(url, 200, Vec::new(), 9, None),
         &[b'y'; 4_096],
     )?;
-    assert_eq!(store.lock_usage().expect("bounded cache").write_scans, 2);
+    assert_eq!(store.usage.lock().write_scans, 2);
     assert!(store.stats()?.total_bytes <= 16_384);
     assert!(load_test_entry(&store, &keys[0])?.is_none());
     assert!(load_test_entry(&store, &newest_key)?.is_some());
@@ -1221,36 +1237,20 @@ fn independently_constructed_stores_share_directory_quota() -> Result<()> {
 }
 
 #[test]
-fn cache_can_read_and_retry_writes_during_directory_lock_contention() -> Result<()> {
-    let root = temp_root("quota-directory-lock");
+fn writing_and_clearing_leave_no_files_outside_cache_entries() -> Result<()> {
+    let root = temp_root("cache-entries-only");
+    let store = HttpCacheStore::with_max_bytes(&root, Some(3_000));
     let url = "https://example.test/script";
     let key = HttpCacheStore::key_for_url(url);
-    {
-        let store = HttpCacheStore::with_max_bytes(&root, Some(3_000));
-        store.store_body(
-            &key,
-            test_metadata(url, 200, Vec::new(), 0, None),
-            b"cached",
-        )?;
-    }
-
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(root.join(".write.lock"))?;
-    lock.try_lock()?;
-    let contender = HttpCacheStore::with_max_bytes(&root, Some(3_000));
-    assert!(load_test_entry(&contender, &key)?.is_some());
-    assert!(contender.create_body_writer(&key).is_err());
-    drop(lock);
-
-    contender.store_body(
+    store.store_body(
         &key,
-        test_metadata(url, 200, Vec::new(), 1, None),
-        b"updated",
+        test_metadata(url, 200, Vec::new(), 0, None),
+        b"cached",
     )?;
-    assert_eq!(load_test_entry(&contender, &key)?.unwrap().body, b"updated");
-    drop(contender);
+    assert!(store.contains_entry_path(&key));
+    assert_eq!(fs::read_dir(&root)?.count(), 1);
+    store.clear()?;
+    assert!(fs::read_dir(&root)?.next().is_none());
     let _ = fs::remove_dir_all(root);
     Ok(())
 }

@@ -67,7 +67,7 @@ impl HttpCacheBodyWriter {
             file.flush()?;
         }
 
-        let mut usage = self.store.lock_usage()?;
+        let mut usage = self.store.usage.lock();
         if self.generation != usage.generation {
             return Ok(());
         }
@@ -96,13 +96,11 @@ impl Drop for HttpCacheBodyWriter {
         if self.finished {
             return;
         }
-        let mut usage = self.store.lock_usage();
+        let mut usage = self.store.usage.lock();
         let _ = self.file.take();
         let _ = fs::remove_file(&self.body_path);
         let _ = fs::remove_dir(&self.entry_dir);
-        if let Ok(usage) = usage.as_mut() {
-            self.store.release_writer(usage, &self.entry_dir, None);
-        }
+        self.store.release_writer(&mut usage, &self.entry_dir, None);
     }
 }
 

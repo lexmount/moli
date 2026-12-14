@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(peer_cache.max_bytes(), Some(2048));
         peer_cache.clear()?;
         assert_ne!(cache.write_generation(), pending);
-        assert!(!temporary_root.exists());
+        assert!(fs::read_dir(&temporary_root)?.next().is_none());
 
         let other = StoragePartitionState::open(None)?;
         let mut other_config = config.clone();
@@ -672,10 +672,7 @@ mod tests {
         assert_ne!(other_root, temporary_root);
         assert_eq!(other_config.http_cache_dir(), other_root.to_str());
         assert_eq!(config.http_cache_dir(), temporary_root.to_str());
-        std::fs::create_dir_all(other_root)?;
-
-        std::fs::create_dir_all(&temporary_root)?;
-        std::fs::write(temporary_root.join("sentinel"), b"partition data")?;
+        fs::write(temporary_root.join("sentinel"), b"partition data")?;
         drop(partition);
         assert!(!temporary_root.exists());
         assert!(other_root.exists());
