@@ -53,3 +53,48 @@ fn dom_token_list_native_receivers_reject_forgery_before_conversion_in_the_calle
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn dom_token_list_resolves_a_registered_proxy_to_the_native_tokens() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://dom-token-list-proxy.test/");
+    vm.eval("globalThis.nativeTokenElement = document.createElement('div'); nativeTokenElement.className = 'first'")
+        .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "nativeTokenElement");
+        let element = global
+            .get(scope, key.into())
+            .unwrap()
+            .try_cast::<v8::Object>()
+            .unwrap();
+        let key = crate::util::v8str(scope, "classList");
+        let list = element
+            .get(scope, key.into())
+            .unwrap()
+            .try_cast::<v8::Object>()
+            .unwrap();
+        let handler = crate::util::new_null_prototype_object(scope);
+        let proxy = v8::Proxy::new(scope, list, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        let key = crate::util::v8str(scope, "nativeTokenProxy");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), proxy.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+        const nativeLength = Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get;
+        let before = nativeLength.call(nativeTokenProxy);
+        DOMTokenList.prototype.add.call(nativeTokenProxy, 'second');
+        [before, nativeLength.call(nativeTokenProxy), nativeTokenElement.className].join('|');
+    "#
+        )
+        .unwrap(),
+        "1|2|first second"
+    );
+}
