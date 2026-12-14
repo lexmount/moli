@@ -1588,18 +1588,14 @@ impl InlineStyleEdit<'_, '_, '_> {
             return Some(split_text);
         };
         let script_command = self.change.script_position().is_some();
+        let cleared_font = self.change.font_toggle().filter(|&(_, enabled)| !enabled);
         loop {
             let element = point.container;
-            let splits_script = script_command
+            let splits_wrapper = (script_command || cleared_font.is_some())
                 && point.offset > 0
-                && (point.offset as usize) < self.dom().child_handles(element).count()
-                && self
-                    .dom()
-                    .node(element)
-                    .and_then(ScriptPosition::specified)
-                    .is_some();
+                && (point.offset as usize) < self.dom().child_handles(element).count();
             point = split_bookmarked_element(self.scope, self.runtime_ptr, point, self.bookmarks)?;
-            if splits_script {
+            if splits_wrapper {
                 let outside = if end {
                     self.dom()
                         .child_handles(point.container)
@@ -1607,12 +1603,48 @@ impl InlineStyleEdit<'_, '_, '_> {
                 } else {
                     element
                 };
-                self.simplify_split_script_wrapper(outside)?;
+                if let Some((font, _)) = cleared_font {
+                    self.normalize_split_font_wrapper(outside, font)?;
+                } else if self
+                    .dom()
+                    .node(element)
+                    .and_then(ScriptPosition::specified)
+                    .is_some()
+                {
+                    self.simplify_split_script_wrapper(outside)?;
+                }
             }
             if element == ancestor {
                 return Some(true);
             }
         }
+    }
+
+    fn normalize_split_font_wrapper(
+        &mut self,
+        node: DomHandle,
+        font: EditingInlineStyle,
+    ) -> Option<()> {
+        let element = self.dom().node(node)?.as_element()?;
+        let change = InlineStyleChange::Toggle(font, true);
+        // Only the simple presentation wrappers are interchangeable. Keep
+        // strong/em, other weights, priorities and unrelated attributes.
+        let replace = if self.css {
+            element.is_html_element(font.tag()) && element.attributes().is_empty()
+        } else {
+            Self::is_css_font_wrapper(element, change)
+        };
+        if replace && self.subtree_is_editable(node) {
+            let replacement = create_inline_style_wrapper(
+                unsafe { &mut *self.runtime_ptr },
+                self.document,
+                change,
+                self.css,
+                None,
+            );
+            self.replace_inline_element(node, replacement)?;
+        }
+        Some(())
     }
 
     fn simplify_split_script_wrapper(&mut self, node: DomHandle) -> Option<()> {
@@ -2047,11 +2079,16 @@ impl InlineStyleEdit<'_, '_, '_> {
     }
 
     fn replace_inline_tag(&mut self, node: DomHandle, tag: &str) -> Option<DomHandle> {
-        let (before, _) = node_edges(self.dom(), node)?;
-        let children = self.dom().child_handles(node).collect::<Vec<_>>();
         let runtime = unsafe { &mut *self.runtime_ptr };
         let replacement = copy_editing_element(runtime, self.document, node, tag, false)?;
-        runtime
+        self.replace_inline_element(node, replacement)?;
+        Some(replacement)
+    }
+
+    fn replace_inline_element(&mut self, node: DomHandle, replacement: DomHandle) -> Option<()> {
+        let (before, _) = node_edges(self.dom(), node)?;
+        let children = self.dom().child_handles(node).collect::<Vec<_>>();
+        unsafe { &mut *self.runtime_ptr }
             .insert_before_appending_to_current_reaction_queue(
                 self.scope,
                 self.runtime_ptr,
@@ -2079,7 +2116,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         for bookmark in &mut *self.bookmarks {
             bookmark.follow_replaced_node(node, replacement);
         }
-        Some(replacement)
+        Some(())
     }
 
     fn wrapping_targets(&self, selection: &InlineStyleSelection) -> Vec<(DomHandle, bool)> {

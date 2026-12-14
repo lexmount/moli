@@ -4202,6 +4202,64 @@ fn exec_command_font_toggles_respect_selection_edges_and_existing_semantics() {
 }
 
 #[test]
+fn exec_command_split_font_runs_follow_the_current_styling_mode() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-split-fonts.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag, property, value, alias, other] of [
+    ["bold", "b", "font-weight", "700", "strong", "800"],
+    ["italic", "i", "font-style", "italic", "em", "oblique"]
+  ]) {
+    const legacy = text => "<"+tag+">"+text+"</"+tag+">";
+    const css = text => '<span style="'+property+': '+command+';">'+text+'</span>';
+    const span = (text, v) => '<span style="'+property+':'+v+'">'+text+'</span>';
+    const semantic = text => "<"+alias+">"+text+"</"+alias+">";
+    for (const [mode, input, output] of [
+      [true, legacy, css],
+      [false, text => span(text, value), legacy],
+      [true, semantic, semantic],
+      [false, text => span(text, other), text => span(text, other)],
+      [false, text => span(text, value+" !important"), text => span(text, value+" !important")],
+    ]) {
+      document.execCommand("styleWithCSS", false, String(mode));
+      box.innerHTML = input("abcde");
+      const original = box.innerHTML;
+      const text = box.firstChild.firstChild;
+      const left = document.createRange(), right = document.createRange();
+      left.setStart(text, 0);
+      left.setEnd(text, 1);
+      right.setStart(text, 4);
+      right.setEnd(text, 5);
+      selection.setBaseAndExtent(text, 3, text, 2);
+      const range = selection.getRangeAt(0);
+      const changed = document.queryCommandState(command) && document.execCommand(command);
+      const result = box.innerHTML;
+      if (!changed || result !== output("ab")+"c"+output("de") ||
+          document.queryCommandState(command) || selection.getRangeAt(0) !== range ||
+          selection.direction !== "backward" || selection.toString() !== "c" ||
+          left.toString() !== "a" || right.toString() !== "e" ||
+          !document.execCommand("undo") || box.innerHTML !== original ||
+          !document.execCommand("redo") || box.innerHTML !== result)
+        failures.push([command, mode, original, result]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("splitting a formatted run should evaluate");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_font_toggles_reuse_nested_wrappers_without_losing_ranges() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-order.test/",
