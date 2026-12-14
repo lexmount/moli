@@ -1135,6 +1135,57 @@ fn exec_command_insert_paragraph_keeps_the_empty_editors_first_line() {
 }
 
 #[test]
+fn exec_command_insert_paragraph_keeps_inline_runs_in_their_blockquote() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-blockquote.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  for (const tag of ["div", "p"]) {
+    document.execCommand("defaultParagraphSeparator", false, tag);
+    const wrap = text => "<" + tag + ">" + text + "</" + tag + ">";
+    host.innerHTML = '<blockquote cite="source"><p>before</p><b>abcd</b><p>after</p></blockquote>';
+    const quote = host.firstChild;
+    const [before, bold, after] = quote.children;
+    selection.collapse(bold.firstChild, 2);
+    if (!document.execCommand("insertParagraph") || host.childNodes.length !== 1 ||
+        host.firstChild !== quote || quote.getAttribute("cite") !== "source" ||
+        quote.firstChild !== before || quote.lastChild !== after ||
+        quote.innerHTML !== "<p>before</p>" + wrap("<b>ab</b>") + wrap("<b>cd</b>") + "<p>after</p>" ||
+        !quote.children[2].contains(selection.anchorNode) || !selection.isCollapsed) {
+      return host.innerHTML;
+    }
+
+    quote.innerHTML = "<p>abcd</p>";
+    const paragraph = quote.firstChild;
+    selection.collapse(paragraph.firstChild, 2);
+    if (!document.execCommand("insertParagraph") || quote.firstChild !== paragraph ||
+        quote.innerHTML !== "<p>ab</p><p>cd</p>") {
+      return host.innerHTML;
+    }
+  }
+
+  host.innerHTML = "<ul><li><blockquote>abcd</blockquote></li></ul>";
+  selection.collapse(host.querySelector("blockquote").firstChild, 2);
+  if (!document.execCommand("insertParagraph") ||
+      host.innerHTML !== "<ul><li><blockquote>ab</blockquote></li><li><blockquote>cd</blockquote></li></ul>") {
+    return host.innerHTML;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("paragraph insertion should preserve the surrounding quote and adjacent blocks");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_paragraph_leaves_collapsed_edge_spaces_outside_the_run() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-paragraph-spaces.test/",
