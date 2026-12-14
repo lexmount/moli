@@ -8,6 +8,7 @@ use openssl::{
 };
 use std::{
     ffi::{c_int, c_void},
+    net::{Ipv4Addr, Ipv6Addr},
     num::NonZeroUsize,
     ptr,
 };
@@ -72,7 +73,17 @@ pub(crate) unsafe fn capture(handle: NonZeroUsize) -> Option<TlsConnectionInfo> 
         .subject_alt_names()
         .into_iter()
         .flatten()
-        .filter_map(|name| name.dnsname().map(str::to_owned))
+        .filter_map(|name| {
+            if let Some(dns) = name.dnsname() {
+                return Some(dns.to_owned());
+            }
+            let bytes = name.ipaddress()?;
+            match bytes.len() {
+                4 => Some(Ipv4Addr::from(<[u8; 4]>::try_from(bytes).ok()?).to_string()),
+                16 => Some(Ipv6Addr::from(<[u8; 16]>::try_from(bytes).ok()?).to_string()),
+                _ => None,
+            }
+        })
         .collect();
     Some(TlsConnectionInfo {
         protocol: ssl.version_str().replace("TLSv", "TLS "),
