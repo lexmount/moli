@@ -1,8 +1,7 @@
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{fmt, path::Path, sync::Arc};
+
+#[cfg(test)]
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
 use moli_browser_profile::{
@@ -40,7 +39,7 @@ pub struct StoragePartitionState {
     storage_service: SharedStorageService,
     storage_bucket_store: SharedStorageBucketStore,
     service_worker_resource_store: ServiceWorkerResourceStore,
-    http_cache_root: PathBuf,
+    http_cache: moli_fetch::HttpCacheStore,
     profile: Option<Arc<BrowserProfile>>,
     sqlite_runtime: parking_lot::Mutex<Option<moli_sqlite::Runtime>>,
     // Drop after storage handles: temporary disk backing has partition scope,
@@ -86,7 +85,7 @@ impl fmt::Debug for StoragePartitionState {
                 "storage_service_strong_count",
                 &Arc::strong_count(&self.storage_service),
             )
-            .field("http_cache_root", &self.http_cache_root)
+            .field("http_cache_root", &self.http_cache_directory())
             .field("profile_backed", &self.profile.is_some())
             .field("temporary_root", &self.temporary_directory.path())
             .finish()
@@ -242,7 +241,7 @@ impl StoragePartitionState {
             storage_service,
             storage_bucket_store,
             service_worker_resource_store,
-            http_cache_root,
+            http_cache: moli_fetch::HttpCacheStore::new(http_cache_root),
             profile,
             sqlite_runtime: parking_lot::Mutex::new(Some(sqlite_runtime)),
             temporary_directory,
@@ -301,12 +300,12 @@ impl StoragePartitionState {
 
     /// The partition's default cache directory, temporary without a profile.
     pub fn http_cache_directory(&self) -> &Path {
-        &self.http_cache_root
+        self.http_cache.root()
     }
 
     /// Resolve browser cache policy before constructing its network runtime.
     pub fn configure_http_cache(&self, fetch: &mut moli_fetch::FetchConfig) {
-        fetch.set_partition_http_cache_dir(self.http_cache_directory());
+        fetch.set_partition_http_cache_store(&self.http_cache);
     }
 
     #[cfg(test)]
@@ -653,7 +652,18 @@ mod tests {
         partition.configure_http_cache(&mut config);
         let temporary_root = partition.temporary_directory.path().join("http-cache");
         assert_eq!(config.http_cache_dir(), temporary_root.to_str());
-        assert_eq!(config.http_cache_store().unwrap().max_bytes(), Some(1024));
+
+        let cache = config.http_cache_store().unwrap();
+        let pending = cache.write_generation();
+        let mut peer = moli_fetch::FetchConfig::default();
+        partition.configure_http_cache(&mut peer);
+        peer.set_http_cache_max_bytes(Some(2048));
+        let peer_cache = peer.http_cache_store().unwrap();
+        assert_eq!(cache.max_bytes(), Some(1024));
+        assert_eq!(peer_cache.max_bytes(), Some(2048));
+        peer_cache.clear()?;
+        assert_ne!(cache.write_generation(), pending);
+        assert!(!temporary_root.exists());
 
         let other = StoragePartitionState::open(None)?;
         let mut other_config = config.clone();

@@ -399,6 +399,15 @@ impl FetchConfig {
         }
     }
 
+    /// Use the partition's existing store with this configuration's quota.
+    pub fn set_partition_http_cache_store(&mut self, store: &HttpCacheStore) {
+        if !self.http_cache_dir_explicit {
+            let mut store = store.clone();
+            store.set_max_bytes(self.http_cache_max_bytes);
+            self.http_cache = Some(store);
+        }
+    }
+
     fn set_http_cache_root(&mut self, root: Option<&Path>) {
         if self.http_cache.as_ref().map(HttpCacheStore::root) != root {
             self.http_cache =
@@ -407,11 +416,8 @@ impl FetchConfig {
     }
 
     pub fn set_http_cache_max_bytes(&mut self, http_cache_max_bytes: Option<u64>) {
-        if self.http_cache_max_bytes != http_cache_max_bytes {
-            self.http_cache = self
-                .http_cache
-                .as_ref()
-                .map(|store| HttpCacheStore::with_max_bytes(store.root(), http_cache_max_bytes));
+        if let Some(store) = &mut self.http_cache {
+            store.set_max_bytes(http_cache_max_bytes);
         }
         self.http_cache_max_bytes = http_cache_max_bytes;
     }

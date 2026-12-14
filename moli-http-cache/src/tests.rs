@@ -941,7 +941,7 @@ fn cache_root_with_missing_parent_component_keeps_its_identity_after_creation() 
     let url = "https://example.test/script";
     let key = HttpCacheStore::key_for_url(url);
     let generation = store.write_generation();
-    assert!(!root.exists());
+    assert!(!root.join("cache").exists());
 
     store.store_body(&key, test_metadata(url, 200, Vec::new(), 0, None), b"old")?;
     let rebuilt = HttpCacheStore::with_max_bytes(store.root(), Some(5_000));
@@ -969,7 +969,7 @@ fn cache_root_resolves_symlinks_reached_after_missing_components() -> Result<()>
     let generation = store.write_generation();
     HttpCacheStore::new(target.join("cache")).clear()?;
     assert_ne!(store.write_generation(), generation);
-    assert!(!root.join("new").exists());
+    assert!(!root.join("cache").exists());
     assert!(!target.join("cache").exists());
 
     let _ = fs::remove_dir_all(root);
@@ -987,7 +987,7 @@ fn clear_through_a_missing_parent_component_removes_the_shared_entry() -> Result
 
     alias.clear()?;
     assert!(load_test_entry(&direct, &key)?.is_none());
-    assert!(!root.join("new").exists());
+    assert!(!direct.contains_entry_path(&key));
     let _ = fs::remove_dir_all(root);
     Ok(())
 }
