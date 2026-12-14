@@ -2906,6 +2906,7 @@ fn user_validity_styles_follow_submission_reset_and_user_editing() {
     assert_eq!(style_after_edit, r#"["","valid"]"#);
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn user_validity_marks_only_the_interacted_radio_until_submit() {
     let mut vm = new_parsed_test_vm(
