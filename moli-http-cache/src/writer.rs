@@ -15,6 +15,7 @@ use crate::{
 #[derive(Debug)]
 pub struct HttpCacheBodyWriter {
     pub(crate) store: HttpCacheStore,
+    pub(crate) generation: u64,
     pub(crate) entry_dir: PathBuf,
     pub(crate) body_path: PathBuf,
     pub(crate) body_name: String,
@@ -67,6 +68,9 @@ impl HttpCacheBodyWriter {
         }
 
         let mut usage = self.store.lock_usage()?;
+        if self.generation != usage.generation {
+            return Ok(());
+        }
         let previous_body_name = read_published_body_file(&self.entry_dir);
         let metadata = metadata.with_body_file(self.body_name.clone());
         write_metadata_file(&self.entry_dir, &metadata)?;

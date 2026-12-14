@@ -906,6 +906,35 @@ fn clear_removes_cache_entries_and_preserves_unrelated_root_files() -> Result<()
 }
 
 #[test]
+fn clear_prevents_pending_writes_from_replacing_a_new_body() -> Result<()> {
+    let root = temp_root("clear-during-write");
+    let store = HttpCacheStore::new(&root);
+    let url = "https://example.test/script";
+    let key = HttpCacheStore::key_for_url(url);
+    let metadata = || test_metadata(url, 200, Vec::new(), 0, None);
+
+    let before_headers = store.write_generation();
+    HttpCacheStore::new(&root).clear()?;
+    assert!(
+        store
+            .create_body_writer_for_generation(&key, before_headers)?
+            .is_none()
+    );
+    assert!(!root.exists());
+
+    let mut pending = store.create_body_writer(&key)?;
+    pending.write_all(b"old")?;
+    HttpCacheStore::new(&root).clear()?;
+    store.store_body(&key, metadata(), b"new")?;
+    pending.finish(metadata())?;
+
+    let fresh = load_test_entry(&store, &key)?.expect("late finish must preserve the new entry");
+    assert_eq!(fresh.body, b"new");
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
 fn clear_is_noop_when_root_is_missing() -> Result<()> {
     let root = temp_root("clear-missing");
     let store = HttpCacheStore::new(&root);
