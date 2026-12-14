@@ -88,14 +88,51 @@ impl PageScriptHost {
         previous.is_some() || dispatch_focus
     }
 
+    pub(crate) fn construct_window_focus_event<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        runtime_ptr: *mut Self,
+        endpoint: PendingWindowMessageEndpoint,
+        event_type: &str,
+        related_target: Option<v8::Local<'s, v8::Value>>,
+        bubbles: bool,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let runtime = unsafe { &mut *runtime_ptr };
+        match endpoint {
+            PendingWindowMessageEndpoint::ChildWindow(child) => {
+                runtime
+                    .ensure_prebootstrapped_child_default_context(scope, child)
+                    .ok()?;
+            }
+            PendingWindowMessageEndpoint::LightweightPopup(popup) => {
+                runtime
+                    .ensure_lightweight_popup_execution_context(scope, popup)
+                    .then_some(())?;
+            }
+            PendingWindowMessageEndpoint::TopWindow => {}
+        }
+        let dispatch_scope = endpoint.dispatch_scope();
+        let owner = runtime.current_window_execution_context_owner(dispatch_scope)?;
+        let (_, context) = runtime.window_execution_context(scope, owner, dispatch_scope)?;
+        let scope = &mut v8::ContextScope::new(scope, context);
+        construct_focus_event(scope, event_type, related_target, bubbles)
+    }
+
     fn dispatch_window_focus_event(
         scope: &mut v8::PinScope<'_, '_>,
         runtime_ptr: *mut Self,
         endpoint: PendingWindowMessageEndpoint,
         event_type: &str,
     ) {
-        let event = construct_focus_event(scope, event_type, None, false)
-            .expect("Window focus transition must materialize its FocusEvent");
+        let Some(event) = Self::construct_window_focus_event(
+            scope,
+            runtime_ptr,
+            endpoint,
+            event_type,
+            None,
+            false,
+        ) else {
+            return;
+        };
         let runtime = unsafe { &mut *runtime_ptr };
         match endpoint {
             PendingWindowMessageEndpoint::TopWindow => {
