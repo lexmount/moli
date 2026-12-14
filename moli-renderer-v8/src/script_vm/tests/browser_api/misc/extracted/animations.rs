@@ -305,7 +305,7 @@ fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
             (() => {
               const target = document.getElementById("target");
               const descriptors = [
-                [Element.prototype, "animate", 0],
+                [Element.prototype, "animate", 1],
                 [Element.prototype, "getAnimations", 0],
                 [KeyframeEffect.prototype, "setKeyframes", 1],
                 [Animation.prototype, "play", 0],
@@ -345,9 +345,36 @@ fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
 
     assert_eq!(
         result,
-        r#"{"descriptors":["animate:function:animate:0:0:true:true:true","getAnimations:function:getAnimations:0:0:true:true:true","setKeyframes:function:setKeyframes:1:1:true:true:true","play:function:play:0:0:true:true:true","pause:function:pause:0:0:true:true:true","cancel:function:cancel:0:0:true:true:true","finish:function:finish:0:0:true:true:true","reverse:function:reverse:0:0:true:true:true","commitStyles:function:commitStyles:0:0:true:true:true"],"setKeyframesResult":true,"animationInstance":true,"animationState":"running","animationsIsArray":true}"#
+        r#"{"descriptors":["animate:function:animate:1:1:true:true:true","getAnimations:function:getAnimations:0:0:true:true:true","setKeyframes:function:setKeyframes:1:1:true:true:true","play:function:play:0:0:true:true:true","pause:function:pause:0:0:true:true:true","cancel:function:cancel:0:0:true:true:true","finish:function:finish:0:0:true:true:true","reverse:function:reverse:0:0:true:true:true","commitStyles:function:commitStyles:0:0:true:true:true"],"setKeyframesResult":true,"animationInstance":true,"animationState":"running","animationsIsArray":true}"#
     );
 }
+#[test]
+fn element_animate_requires_an_object_or_null_keyframes_argument() {
+    let mut vm = new_parsed_test_vm(
+        "https://animate-required-keyframes.test/",
+        "<!doctype html><body><div></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const element = document.querySelector('div');
+            const rejects = call => {
+                try { call(); } catch (error) { return error instanceof TypeError; }
+                return false;
+            };
+            JSON.stringify([
+                element.animate.length,
+                rejects(() => element.animate()),
+                rejects(() => element.animate(true)),
+                element.animate(null) instanceof Animation,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[1,true,true,true]",
+    );
+}
+
 #[test]
 fn keyframe_effect_applies_background_image_against_document_base_url() {
     let mut vm = new_parsed_test_vm(
