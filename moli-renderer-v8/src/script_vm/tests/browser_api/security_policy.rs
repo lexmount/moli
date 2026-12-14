@@ -1428,7 +1428,7 @@ async fn prepared_parser_inline_script_csp_blocks_before_v8_execution_and_report
         initiator_url: document_url,
         host_script_handle: Some(host_script_handle),
     };
-    vm.execute_loaded_prepared_script_source(&script, source, None)
+    vm.execute_loaded_prepared_script_source(&script, source, None, false)
         .await
         .expect("blocked inline script should complete without entering V8");
     assert_eq!(
@@ -1451,7 +1451,7 @@ async fn prepared_parser_inline_script_csp_blocks_before_v8_execution_and_report
         .expect("parser CSP violations should reset");
     vm.document_runtime
         .note_parser_script_start_position(script_node, 0, 0);
-    vm.execute_loaded_prepared_script_source(&script, source, None)
+    vm.execute_loaded_prepared_script_source(&script, source, None, false)
         .await
         .expect("blocked inline script with unknown position should complete");
     assert_eq!(
@@ -1568,7 +1568,7 @@ document.addEventListener("securitypolicyviolation", event => {
             host_script_handle: None,
         };
 
-        vm.execute_loaded_prepared_script_source(&script, source, None)
+        vm.execute_loaded_prepared_script_source(&script, source, None, false)
             .await
             .expect("external script with blocked eval should complete");
         assert_eq!(

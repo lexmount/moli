@@ -1099,7 +1099,7 @@ mod tests {
                 .as_script()
                 .expect("document-script work")
                 .source,
-            ScriptSource::Loaded(_)
+            ScriptSource::Loaded(_) | ScriptSource::CacheableClassic(_)
         ));
         assert!(!source.has_ready_task());
         assert!(wake_rx.try_recv().is_err());

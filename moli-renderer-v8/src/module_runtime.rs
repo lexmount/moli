@@ -295,7 +295,8 @@ pub(crate) fn parser_owned_module_script_graph_job_for_prepared_script(
                 &script.fetch_metadata,
             )))
         }
-        crate::planning::ScriptSource::Loaded(source) => {
+        crate::planning::ScriptSource::Loaded(source)
+        | crate::planning::ScriptSource::CacheableClassic(source) => {
             Ok(Some(parser_owned_loaded_module_script_graph_job(
                 vm,
                 ModuleSource::text(source.clone()),

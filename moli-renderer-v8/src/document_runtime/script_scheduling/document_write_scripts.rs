@@ -217,6 +217,7 @@ impl DocumentRuntime {
             let source = match &script.source {
                 crate::planning::ScriptSource::Inline(source)
                 | crate::planning::ScriptSource::Loaded(source)
+                | crate::planning::ScriptSource::CacheableClassic(source)
                 | crate::planning::ScriptSource::LoadedBinary { source, .. } => source.as_str(),
                 crate::planning::ScriptSource::External => "",
             };
@@ -274,6 +275,7 @@ impl DocumentRuntime {
         let source = match &script.source {
             crate::planning::ScriptSource::Inline(source)
             | crate::planning::ScriptSource::Loaded(source)
+            | crate::planning::ScriptSource::CacheableClassic(source)
             | crate::planning::ScriptSource::LoadedBinary { source, .. } => source.clone(),
             crate::planning::ScriptSource::External => {
                 debug_assert!(

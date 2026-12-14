@@ -439,6 +439,103 @@ async fn clear_browser_cache_requires_browser_context() {
     ctx.expect_error(3, -31998, "BrowserContextNotLoaded");
 }
 #[tokio::test(flavor = "multi_thread")]
+async fn clear_browser_cache_resets_classic_script_warmup_for_fresh_pages() {
+    fn retained_bytes(ctx: &TestContext) -> usize {
+        ctx.with_fixture(|conn| {
+            conn.browser_context
+                .as_ref()
+                .unwrap()
+                .renderer_runtime()
+                .browser_resource_runtime()
+                .diagnostics()
+                .classic_script_cache_bytes
+        })
+    }
+
+    async fn load(ctx: &mut TestContext, url: &str) -> String {
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 1, "method": "Target.createTarget", "params": {"url": "about:blank"}
+        }))
+        .await;
+        let target = ctx.take_response_by_id(1)["result"]["targetId"].clone();
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 2, "method": "Target.attachToTarget", "params": {"targetId": target, "flatten": true}
+        })).await;
+        let session = ctx.take_response_by_id(2)["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 3, "sessionId": session, "method": "Page.navigate", "params": {"url": url}
+        }))
+        .await;
+        let navigation = ctx.take_response_by_id(3);
+        let result = &navigation["result"];
+        wait_until_renderer_document_load(
+            ctx,
+            Some(&session),
+            result["frameId"].as_str().unwrap(),
+            result["loaderId"].as_str().unwrap(),
+        )
+        .await;
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 4, "sessionId": session, "method": "Runtime.evaluate", "params": {"expression": "runs"}
+        })).await;
+        assert_eq!(ctx.take_response_by_id(4)["result"]["result"]["value"], 1);
+        session
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    axum::response::Html(r#"<!doctype html><script src="/app.js"></script>"#)
+                }),
+            )
+            .route(
+                "/app.js",
+                get(|| async {
+                    (
+                        [
+                            (CONTENT_TYPE.as_str(), "text/javascript"),
+                            ("cache-control", "no-cache"),
+                        ],
+                        format!(
+                            "globalThis.runs = (globalThis.runs || 0) + 1; /*{}*/",
+                            "x".repeat(70000)
+                        ),
+                    )
+                }),
+            );
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let mut ctx = TestContext::new();
+    load(&mut ctx, &url).await;
+    assert_eq!(retained_bytes(&ctx), 0);
+    let session = load(&mut ctx, &url).await;
+    assert!(retained_bytes(&ctx) > 0);
+    ctx.process_async(json!({
+        "id": 5, "sessionId": session, "method": "Network.clearBrowserCache"
+    }))
+    .await;
+    assert_eq!(ctx.take_response_by_id(5)["result"], json!({}));
+    assert_eq!(retained_bytes(&ctx), 0);
+    load(&mut ctx, &url).await;
+    assert_eq!(
+        retained_bytes(&ctx),
+        0,
+        "the first Page must start cold again"
+    );
+    load(&mut ctx, &url).await;
+    assert!(retained_bytes(&ctx) > 0);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn clear_browser_cache_clears_response_body_and_stream_artifacts() {
     let mut ctx = TestContext::new();
     let mut bc = BrowserContext::new_with_page_for_test("BID-1", "TID-1");

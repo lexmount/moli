@@ -2025,6 +2025,7 @@ impl DynamicScriptOwner {
                     entry.script.clone(),
                     source,
                     outcome.source_bytes,
+                    outcome.network_result.as_ref(),
                 );
                 DynamicScriptReadyState::Ready {
                     order,

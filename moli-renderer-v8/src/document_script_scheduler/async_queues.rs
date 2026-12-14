@@ -388,6 +388,7 @@ impl AsyncFallbackQueue {
                         entry.script.clone(),
                         source,
                         completion.outcome.source_bytes,
+                        completion.outcome.network_result.as_ref(),
                     );
                     entry.load_failure = None;
                 }
@@ -489,7 +490,12 @@ fn parse_time_task_from_load_outcome(
     } = outcome;
     match source_result {
         Ok(source) => ParseTimeDocumentScriptTask::classic_async_script(
-            prepared_script_with_loaded_source(script, source, source_bytes),
+            prepared_script_with_loaded_source(
+                script,
+                source,
+                source_bytes,
+                network_result.as_ref(),
+            ),
             load_delay_binding,
         ),
         Err(error) => ParseTimeDocumentScriptTask::async_script_failure(
@@ -514,7 +520,12 @@ fn async_phase_page_task_from_load_outcome(
     } = outcome;
     match source_result {
         Ok(source) => PostParseDocumentScriptTask::async_script(
-            prepared_script_with_loaded_source(script, source, source_bytes),
+            prepared_script_with_loaded_source(
+                script,
+                source,
+                source_bytes,
+                network_result.as_ref(),
+            ),
             load_delay_binding,
         ),
         Err(error) => PostParseDocumentScriptTask::async_script_load_failure(
@@ -531,9 +542,14 @@ fn fallback_entry_from_parse_time_entry(entry: ParseTimeAsyncEntry) -> AsyncFall
         Some(PreparedScriptSourceLoadOutcome {
             source_result: Ok(source),
             source_bytes,
-            ..
+            network_result,
         }) => AsyncFallbackEntry {
-            script: prepared_script_with_loaded_source(entry.original, source, source_bytes),
+            script: prepared_script_with_loaded_source(
+                entry.original,
+                source,
+                source_bytes,
+                network_result.as_ref(),
+            ),
             load_delay_binding: entry.load_delay_binding,
             awaiting_completion: false,
             source_load: None,

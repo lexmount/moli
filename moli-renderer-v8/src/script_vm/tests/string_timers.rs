@@ -7,7 +7,7 @@ fn execute_nonce_script(vm: &mut ScriptVm, source: &str, url: &Url, nonce: Optio
         &CompiledStringProvenance::at_url(url.clone()),
         0,
         nonce,
-        true,
+        None,
     )
     .map_err(|error| error.into_anyhow())
     .expect("the initiating script should execute");

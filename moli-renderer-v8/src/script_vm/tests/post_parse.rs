@@ -77,6 +77,77 @@ fn ready_dynamic_runtime_script(position: usize) -> PreparedScript {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn external_classic_code_cache_shares_across_pages_only_after_fetch() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let owner = crate::runtime::RendererBrowserContextRuntime::new();
+    let run = |value: u8, store: bool, nonce: &'static str| {
+        let mut page =
+            crate::runtime::PageVmTaskExecutorTestHarness::new_with_browser_context_runtime(
+                Url::parse("https://example.com/").unwrap(),
+                &loader,
+                owner.handle(),
+            );
+        async move {
+            let code = format!(
+                "globalThis.value = (globalThis.value || 0) + {value}; import('./dependency.mjs'); /*{}*/",
+                "x".repeat(70000)
+            );
+            let mut script = ready_dynamic_runtime_script(6);
+            script.fetch_metadata.nonce = Some(nonce.to_owned());
+            let response = crate::protocol_types::NavigationResponse::from_text_body(
+                script.url.clone(),
+                200,
+                vec![(
+                    "cache-control".into(),
+                    if store {
+                        b"max-age=300".to_vec()
+                    } else {
+                        b"no-store".to_vec()
+                    },
+                )],
+                code.clone(),
+            );
+            let script = crate::planning::prepared_script_with_loaded_source(
+                script,
+                code.clone(),
+                None,
+                Some(&std::sync::Arc::new(Ok(response))),
+            );
+            let eligible = matches!(
+                script.source,
+                crate::planning::ScriptSource::CacheableClassic(_)
+            );
+            assert_eq!(eligible, store);
+            page.execute_loaded_prepared_script_source(&script, &code, None, eligible)
+                .await
+                .unwrap();
+            assert_eq!(page.eval("value").unwrap(), value.to_string());
+            let import = page
+                .document_runtime
+                .take_next_native_dynamic_module_import()
+                .expect("classic script queued a relative import")
+                .into_dynamic_import_request();
+            assert_eq!(import.specifier(), "./dependency.mjs");
+            assert_eq!(import.base_url(), &script.base_url);
+            assert_eq!(import.fetch_metadata().nonce.as_deref(), Some(nonce));
+            page.current_main_document_resource_loader()
+                .unwrap()
+                .request_client()
+                .browser_resource_runtime()
+                .classic_script_cache()
+                .retained_bytes()
+        }
+    };
+    assert_eq!(run(1, false, "uncacheable").await, 0);
+    assert_eq!(run(1, true, "cold").await, 0);
+    let size = run(1, true, "produce").await;
+    assert!(size > 0);
+    assert_eq!(run(1, true, "consume").await, size);
+    // A changed script of equal length at the same URL must run its own code.
+    assert_eq!(run(2, true, "changed").await, size);
+}
+
 #[tokio::test]
 async fn successful_external_classic_script_drains_microtasks_before_completion() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -91,6 +162,7 @@ async fn successful_external_classic_script_drains_microtasks_before_completion(
             queueMicrotask(() => globalThis.__classicScriptOrder.push("microtask"));
             "#,
             None,
+            false,
         )
         .await
         .expect("external classic script should complete");
@@ -144,6 +216,7 @@ async fn classic_script_exception_reports_window_error_then_completes() {
             throw 7;
             "#,
             None,
+            false,
         )
         .await
         .expect("a page-thrown exception should not fail classic script loading");

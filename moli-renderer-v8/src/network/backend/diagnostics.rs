@@ -57,6 +57,7 @@ impl From<moli_parkable_image::ParkableImageManagerDiagnostics>
 pub struct BrowserResourceRuntimeDiagnostics {
     pub runtime_id: u64,
     pub memory_cache: SharedMemoryResourceCacheDiagnostics,
+    pub classic_script_cache_bytes: usize,
     pub disk_pool: Option<BrowserResourceDiskPoolDiagnostics>,
     pub parkable_images: BrowserParkableImageDiagnostics,
     pub(crate) detached_keepalive_loads: DetachedKeepaliveLoadDiagnostics,

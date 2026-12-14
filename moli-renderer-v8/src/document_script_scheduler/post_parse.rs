@@ -111,8 +111,12 @@ impl ResolvedDeferPhaseScript {
         } = outcome;
         match source_result {
             Ok(source) => {
-                self.script =
-                    prepared_script_with_loaded_source(self.script.clone(), source, source_bytes);
+                self.script = prepared_script_with_loaded_source(
+                    self.script.clone(),
+                    source,
+                    source_bytes,
+                    network_result.as_ref(),
+                );
                 self.classic_source_state = ParserDeferredClassicSourceState::Ready(network_result);
             }
             Err(error) => {

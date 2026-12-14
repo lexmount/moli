@@ -267,7 +267,9 @@ fn execution_source(execution: FrameDocumentClassicScriptBeginExecutionAction) -
     let (_target, _execution, executable) = execution.into_parts();
     let PreparedScript { source, .. } = executable.into_prepared_script();
     match source {
-        ScriptSource::Inline(source) | ScriptSource::Loaded(source) => source,
+        ScriptSource::Inline(source)
+        | ScriptSource::Loaded(source)
+        | ScriptSource::CacheableClassic(source) => source,
         ScriptSource::LoadedBinary { source, .. } => source,
         ScriptSource::External => unreachable!("test execution script should have loaded source"),
     }

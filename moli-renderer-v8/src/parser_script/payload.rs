@@ -99,7 +99,9 @@ impl ParserPreparedClassicScript {
 
     fn ready_source_text(&self) -> Option<&str> {
         match &self.script.source {
-            ScriptSource::Inline(source) | ScriptSource::Loaded(source) => Some(source),
+            ScriptSource::Inline(source)
+            | ScriptSource::Loaded(source)
+            | ScriptSource::CacheableClassic(source) => Some(source),
             ScriptSource::LoadedBinary { source, .. } => Some(source),
             ScriptSource::External => None,
         }
@@ -120,11 +122,15 @@ impl ParserPreparedClassicScript {
         let PreparedScriptSourceLoadOutcome {
             source_result,
             source_bytes,
-            ..
+            network_result,
         } = outcome;
         let source = source_result?;
-        *self.script =
-            prepared_script_with_loaded_source((*self.script).clone(), source, source_bytes);
+        *self.script = prepared_script_with_loaded_source(
+            (*self.script).clone(),
+            source,
+            source_bytes,
+            network_result.as_ref(),
+        );
         Ok(())
     }
 
@@ -143,6 +149,7 @@ impl ParserExecutableClassicScript {
         match &script.source {
             ScriptSource::Inline(_)
             | ScriptSource::Loaded(_)
+            | ScriptSource::CacheableClassic(_)
             | ScriptSource::LoadedBinary { .. } => Some(Self { script }),
             ScriptSource::External => None,
         }
