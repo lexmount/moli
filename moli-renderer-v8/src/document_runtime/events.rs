@@ -350,15 +350,6 @@ impl DocumentRuntime {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn use_handler_attribute_order(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &str,
-    ) {
-        self.events.use_handler_attribute_order(target, event_type);
-    }
-
-    #[cfg(feature = "devtools")]
     pub(crate) fn inspector_event_listener_snapshots(
         &self,
         target: EventTargetHandle,
@@ -372,6 +363,17 @@ impl DocumentRuntime {
         event_type: &str,
         registration: crate::host::EventListenerRegistration,
     ) {
+        // Parser-created attributes can predate the runtime. Reserve their
+        // position before the first competing listener without compiling JS.
+        #[cfg(feature = "devtools")]
+        if self.events.needs_handler_discovery(target, event_type)
+            && self
+                .event_handler_content_attribute_node(target, event_type)
+                .is_some()
+        {
+            self.events
+                .update_handler_attribute(target, event_type, true);
+        }
         self.events
             .insert_listener(target, event_type, registration);
     }
@@ -404,12 +406,26 @@ impl DocumentRuntime {
             .set_event_handler_property(target, event_type, callback_id)
     }
 
-    pub(crate) fn clear_event_handler_property(
+    pub(crate) fn update_handler_attribute(
         &mut self,
         target: EventTargetHandle,
         event_type: &str,
+        present: bool,
     ) -> Option<crate::native_bridge::EventCallbackId> {
-        self.events.clear_event_handler_property(target, event_type)
+        self.events
+            .update_handler_attribute(target, event_type, present)
+    }
+
+    pub(crate) fn begin_handler_compilation(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &str,
+    ) -> bool {
+        self.events.begin_handler_compilation(target, event_type)
+    }
+
+    pub(crate) fn handler_is_compiling(&self, target: EventTargetHandle, event_type: &str) -> bool {
+        self.events.handler_is_compiling(target, event_type)
     }
 
     pub(crate) fn event_handler_property_callback_id(

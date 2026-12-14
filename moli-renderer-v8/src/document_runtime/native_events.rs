@@ -68,6 +68,22 @@ impl DocumentRuntime {
         })
     }
 
+    pub(crate) fn event_handler_attribute_owner(
+        &self,
+        target: EventTargetHandle,
+    ) -> Option<DomHandle> {
+        match target {
+            EventTargetHandle::Node(handle) => Some(handle),
+            EventTargetHandle::Window => self
+                .dom_host
+                .dom()
+                .node(self.document_handle())?
+                .as_document()?
+                .body_or_frameset_handle(self.dom_host.dom(), self.document_handle()),
+            EventTargetHandle::ChildWindow(_) => None,
+        }
+    }
+
     /// Inline source remains in the live DOM until it is actually needed.
     pub(crate) fn event_handler_content_attribute_node(
         &self,
@@ -75,20 +91,12 @@ impl DocumentRuntime {
         event_type: &str,
     ) -> Option<DomHandle> {
         let attribute = native_bridge::element::event_handler_content_attribute_name(event_type)?;
-        let handle = match target {
-            EventTargetHandle::Node(handle) => handle,
-            EventTargetHandle::Window => {
-                if !native_bridge::element::is_body_window_event_handler_attribute(&attribute) {
-                    return None;
-                }
-                self.dom_host
-                    .dom()
-                    .node(self.document_handle())?
-                    .as_document()?
-                    .body_or_frameset_handle(self.dom_host.dom(), self.document_handle())?
-            }
-            EventTargetHandle::ChildWindow(_) => return None,
-        };
+        if target == EventTargetHandle::Window
+            && !native_bridge::element::is_body_window_event_handler_attribute(&attribute)
+        {
+            return None;
+        }
+        let handle = self.event_handler_attribute_owner(target)?;
         if self.event_handler_attribute_target(handle, &attribute) != target {
             return None;
         }

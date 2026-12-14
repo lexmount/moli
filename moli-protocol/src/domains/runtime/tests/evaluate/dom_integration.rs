@@ -53,6 +53,103 @@ async fn runtime_evaluate_command_line_listeners_preserve_identity_and_registrat
 }
 
 #[tokio::test]
+async fn runtime_evaluate_command_line_listeners_follow_handler_activation() {
+    let mut ctx = TestContext::new();
+    with_loaded_document_async(&mut ctx, r#"<button onclick="return false">go</button>"#).await;
+    ctx.process_async(json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": {
+            "includeCommandLineAPI": true,
+            "returnByValue": true,
+            "expression": r#"(() => {
+                const button = document.querySelector('button');
+                const order = () => getEventListeners(button).click.map(e => e.listener.name);
+                button.addEventListener('click', function first() {});
+                button.onclick = function replacement() {};
+                const fromAttribute = order();
+                button.setAttribute('onclick', 'return true');
+                const toAttribute = order();
+                button.onclick = null;
+                const disabled = order();
+                button.setAttribute('onclick', 'return false');
+                button.addEventListener('click', function second() {});
+                button.setAttribute('onclick', 'return true');
+                return [fromAttribute, toAttribute, disabled, order()];
+            })()"#
+        }
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 1);
+    assert_eq!(
+        response["result"]["result"]["value"],
+        json!([
+            ["replacement", "first"],
+            ["onclick", "first"],
+            ["first"],
+            ["first", "onclick", "second"]
+        ]),
+        "{response:?}"
+    );
+}
+
+#[tokio::test]
+async fn runtime_evaluate_command_line_listeners_resolve_lazy_window_attributes() {
+    for tag in ["body", "frameset"] {
+        let mut ctx = TestContext::new();
+        with_loaded_document_async(&mut ctx, &format!("<html><{tag}></{tag}></html>")).await;
+        ctx.process_async(json!({
+            "id": 1,
+            "method": "Runtime.evaluate",
+            "params": {
+                "includeCommandLineAPI": true,
+                "returnByValue": true,
+                "expression": r#"(() => {
+                    const owner = document.body;
+                    owner.setAttribute('onresize', 'return false');
+                    owner.setAttribute('onmessage', '');
+                    owner.setAttribute('onerror', 'return true');
+                    owner.setAttribute('onrejectionhandled', 'return false');
+                    owner.setAttribute('onunhandledrejection', 'return false');
+                    const local = getEventListeners(owner);
+                    const win = getEventListeners(window);
+                    const error = win.error[0].listener;
+                    const sameError = error === window.onerror && error === owner.onerror;
+                    window.onerror = null;
+                    window.addEventListener('resize', function first() {});
+                    window.onresize = null;
+                    const disabled = getEventListeners(window);
+                    owner.setAttribute('onresize', 'return true');
+                    const active = getEventListeners(window).resize;
+                    return {
+                        owner: owner.localName,
+                        local: Object.keys(local),
+                        resize: win.resize[0].listener.name,
+                        message: win.message[0].listener.name,
+                        error: [error.length, sameError, Object.hasOwn(disabled, 'error')],
+                        rejection: ['rejectionhandled', 'unhandledrejection'].some(t => t in win),
+                        disabled: disabled.resize.map(e => e.listener.name),
+                        active: active.map(e => e.listener.name),
+                        same: active[1].listener === window.onresize && active[1].listener === owner.onresize
+                    };
+                })()"#
+            }
+        }))
+        .await;
+        let response = take_response_by_id(&mut ctx, 1);
+        assert_eq!(
+            response["result"]["result"]["value"],
+            json!({
+                "owner": tag, "local": [], "resize": "onresize", "message": "onmessage",
+                "error": [5, true, false], "rejection": false, "disabled": ["first"],
+                "active": ["first", "onresize"], "same": true
+            }),
+            "{response:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn runtime_evaluate_command_line_listeners_respect_page_bindings_after_throw() {
     let mut ctx = TestContext::new();
     with_loaded_document_async(&mut ctx, "<body></body>").await;

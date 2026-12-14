@@ -220,22 +220,6 @@ fn rooted_event_listener_snapshots<'s>(
         && runtime_ptr == host_ptr
         && unsafe { &*host_ptr }.dom_host().node(root).is_some()
     {
-        if let ListenerQuery::DomDebugger { depth, pierce } = query {
-            return rooted_node_event_listener_snapshots(
-                scope,
-                unsafe { &mut *host_ptr },
-                root,
-                source_context,
-                depth,
-                pierce,
-            );
-        }
-        crate::native_bridge::element::prepare_inspected_node_handlers(
-            scope,
-            host_ptr,
-            root,
-            source_object,
-        );
         Some(EventTargetHandle::Node(root))
     } else if source_object.strict_equals(source_context.global(scope).into()) {
         let host = unsafe { &*host_ptr };
@@ -255,19 +239,36 @@ fn rooted_event_listener_snapshots<'s>(
         let snapshots = simple_event_target_inspector_listener_snapshots(scope, source_object);
         return rooted_simple_event_listener_snapshots(scope, snapshots, source_context);
     };
+    let Some(target) = target else {
+        return Vec::new();
+    };
+    crate::native_bridge::element::prepare_inspected_event_handlers(
+        scope,
+        host_ptr,
+        target,
+        source_object,
+    );
+    if let (EventTargetHandle::Node(root), ListenerQuery::DomDebugger { depth, pierce }) =
+        (target, query)
+    {
+        return rooted_node_event_listener_snapshots(
+            scope,
+            unsafe { &mut *host_ptr },
+            root,
+            source_context,
+            depth,
+            pierce,
+        );
+    }
     let host = unsafe { &*host_ptr };
-    target
-        .map(|target| {
-            rooted_registered_event_listener_snapshots(
-                scope,
-                host,
-                host_listener_snapshots(host, target),
-                source_context,
-                false,
-                None,
-            )
-        })
-        .unwrap_or_default()
+    rooted_registered_event_listener_snapshots(
+        scope,
+        host,
+        host_listener_snapshots(host, target),
+        source_context,
+        false,
+        None,
+    )
 }
 
 fn rooted_node_event_listener_snapshots<'s>(

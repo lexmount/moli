@@ -147,8 +147,8 @@ pub(crate) fn is_window_event_handler_property(property: &str) -> bool {
 }
 
 pub(crate) use accessors::{
-    set_window_body_onerror_handler_compiled, set_window_onerror_handler_value,
-    window_body_onerror_handler_is_compiled,
+    set_window_body_onerror_handler_compiled, set_window_onerror_handler_slot,
+    set_window_onerror_handler_value, window_body_onerror_handler_is_compiled,
 };
 pub(super) use accessors::{
     window_console_getter, window_event_getter, window_event_setter,

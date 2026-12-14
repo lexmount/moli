@@ -11,7 +11,7 @@ use super::super::super::node::{
     node_is_document, node_is_element, node_runtime_and_handle_from_object_or_detached,
 };
 use super::super::forms::form_associated_form_owner;
-use super::super::{element_attribute, queue_text_track_load_if_needed};
+use super::super::{element_attribute, element_has_attribute, queue_text_track_load_if_needed};
 use super::shared::compile_event_attribute_handler;
 
 const EVENT_HANDLER_SLOT_PREFIX: &str = "__moliEventHandler_";
@@ -330,10 +330,6 @@ pub(crate) fn node_event_handler_getter_function<'s>(
         rv.set(v8::null(scope).into());
         return;
     };
-    if source.is_empty() {
-        rv.set(v8::null(scope).into());
-        return;
-    }
 
     let Some((target_context, owner)) =
         node_event_handler_target_context(scope, runtime_ptr, handle)
@@ -391,13 +387,16 @@ fn node_event_handler_target_context<'s>(
 /// Resolve lazy content attributes without reading author-defined JavaScript
 /// properties. The normal compiler checks CSP and registers the actual callback.
 #[cfg(feature = "devtools")]
-pub(crate) fn prepare_inspected_node_handlers<'s>(
+pub(crate) fn prepare_inspected_event_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
+    target: EventTargetHandle,
     object: v8::Local<'s, v8::Object>,
 ) {
     let host = unsafe { &*host_ptr };
+    let Some(handle) = host.event_handler_attribute_owner(target) else {
+        return;
+    };
     let Some(element) = host
         .dom_host()
         .node(handle)
@@ -413,8 +412,9 @@ pub(crate) fn prepare_inspected_node_handlers<'s>(
         .filter(|attr| {
             attr.namespace().is_empty()
                 && attr.local_name().starts_with("on")
-                && is_global_event_handler_attribute(attr.local_name())
-                && !attr.value().is_empty()
+                && host.event_handler_attribute_target(handle, attr.local_name()) == target
+                && (target == EventTargetHandle::Window
+                    || is_global_event_handler_attribute(attr.local_name()))
         })
         .map(|attr| attr.local_name().to_owned())
         .collect::<Vec<_>>();
@@ -424,17 +424,20 @@ pub(crate) fn prepare_inspected_node_handlers<'s>(
     {
         return;
     }
-    let target = EventTargetHandle::Node(handle);
     for name in names {
         let Some(event_type) = event_handler_event_type(&name) else {
             continue;
         };
         if unsafe { &*host_ptr }
             .event_handler_property_callback_id(target, event_type)
-            .is_none()
-            && crate::context_bootstrap::event_handler_property_is_exposed(scope, object, &name)
-            && node_event_handler_value_from_wrapper(scope, object, &name).is_none()
+            .is_some()
+            || !crate::context_bootstrap::event_handler_property_is_exposed(scope, object, &name)
         {
+            continue;
+        }
+        if target == EventTargetHandle::Window {
+            super::compile_window_body_event_attribute(scope, host_ptr, event_type);
+        } else if node_event_handler_value_from_wrapper(scope, object, &name).is_none() {
             compile_node_content_attribute_for_dispatch(scope, host_ptr, handle, event_type);
         }
     }
@@ -485,7 +488,6 @@ fn compile_node_event_attribute_handler<'s>(
     handler_name: &str,
     source: &str,
 ) -> Option<v8::Local<'s, v8::Function>> {
-    let event_argument = v8_string(scope, "event")?;
     let mut context_extensions = Vec::with_capacity(4);
     let window = match owner {
         OwnerDispatchScope::LightweightPopup(popup_id) => {
@@ -511,42 +513,62 @@ fn compile_node_event_attribute_handler<'s>(
     }
     context_extensions.push(object);
 
-    let target = unsafe { &*runtime_ptr }.event_handler_attribute_target(handle, handler_name);
-    let target_context = scope.get_current_context();
-    let event_type = event_handler_event_type(handler_name)?;
-    // A syntax error can invoke script which reads or changes the handler.
-    // Set its in-progress value before compilation so a nested getter sees null.
-    unsafe { &mut *runtime_ptr }.set_registered_content_attribute_event_handler_property(
-        scope,
-        target,
-        event_type,
-        None,
-        target_context,
-    );
-    let handler = compile_event_attribute_handler(
+    compile_registered_attribute_handler(
         scope,
         runtime_ptr,
         handle,
+        handler_name,
         source,
-        &[event_argument],
         &context_extensions,
-    )?;
-    if let Some(name) = v8_string(scope, handler_name) {
+    )
+}
+
+/// A nested getter during error reporting sees null. An IDL assignment or
+/// attribute mutation during compilation takes precedence over its result.
+pub(super) fn compile_registered_attribute_handler<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    name: &str,
+    source: &str,
+    context_extensions: &[v8::Local<'s, v8::Object>],
+) -> Option<v8::Local<'s, v8::Function>> {
+    let target = unsafe { &*host_ptr }.event_handler_attribute_target(handle, name);
+    let event_type = event_handler_event_type(name)?;
+    let arguments: &[v8::Local<'s, v8::String>] =
+        if target == EventTargetHandle::Window && name == "onerror" {
+            &super::body_onload::WINDOW_ERROR_ARGUMENTS.map(|name| v8str(scope, name))
+        } else {
+            &[v8str(scope, "event")]
+        };
+    if !unsafe { &mut *host_ptr }.begin_handler_compilation(target, event_type) {
+        return None;
+    }
+    let handler = compile_event_attribute_handler(
+        scope,
+        host_ptr,
+        handle,
+        source,
+        arguments,
+        context_extensions,
+    );
+    if !unsafe { &*host_ptr }.handler_is_compiling(target, event_type) {
+        return None;
+    }
+    if let Some(handler) = handler
+        && let Some(name) = v8_string(scope, name)
+    {
         handler.set_name(name);
     }
-    if unsafe { &*runtime_ptr }.event_handler_property_callback_id(target, event_type) == Some(None)
-    {
-        unsafe { &mut *runtime_ptr }.set_registered_content_attribute_event_handler_property(
-            scope,
-            target,
-            event_type,
-            Some(handler),
-            target_context,
-        );
-        #[cfg(feature = "devtools")]
-        unsafe { &mut *runtime_ptr }.use_handler_attribute_order(target, event_type);
-    }
-    Some(handler)
+    let target_context = scope.get_current_context();
+    unsafe { &mut *host_ptr }.set_registered_content_attribute_event_handler_property(
+        scope,
+        target,
+        event_type,
+        handler,
+        target_context,
+    );
+    handler
 }
 
 pub(crate) fn node_event_handler_setter_function<'s>(
@@ -671,7 +693,10 @@ pub(super) fn invalidate_event_attribute_handler(
         return;
     };
     let target = runtime.event_handler_attribute_target(handle, &normalized_name);
-    if let Some(callback) = runtime.clear_event_handler_property(target, event_type) {
+    let present = (target == EventTargetHandle::Window
+        || is_global_event_handler_attribute(&normalized_name))
+        && element_has_attribute(runtime, handle, &normalized_name);
+    if let Some(callback) = runtime.update_handler_attribute(target, event_type, present) {
         runtime.release_event_callback(callback);
     }
     if target == EventTargetHandle::Window {

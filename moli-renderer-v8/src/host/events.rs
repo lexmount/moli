@@ -90,29 +90,40 @@ enum EventHandlerPropertyEntry {
         callback_id: crate::native_bridge::EventCallbackId,
         registration_id: u64,
     },
+    // A content attribute is active even before its source is compiled.
+    Uncompiled {
+        registration_id: u64,
+    },
+    Compiling {
+        registration_id: u64,
+    },
     Null,
 }
 
-enum EventHandlerPropertyValue {
-    Callback(crate::native_bridge::EventCallbackId),
-    Null,
-}
+impl EventHandlerPropertyEntry {
+    fn registration_id(&self) -> Option<u64> {
+        match *self {
+            Self::Callback {
+                registration_id, ..
+            }
+            | Self::Uncompiled { registration_id }
+            | Self::Compiling { registration_id } => Some(registration_id),
+            Self::Null => None,
+        }
+    }
 
-#[cfg(not(feature = "devtools"))]
-type EventTypeOrder = u64;
-
-#[cfg(feature = "devtools")]
-struct EventTypeOrder {
-    first: u64,
-    // Lazy attributes already present when the first listener was registered
-    // precede it. A later attribute activation reserves its own position.
-    attribute: u64,
+    fn callback_id(self) -> Option<crate::native_bridge::EventCallbackId> {
+        match self {
+            Self::Callback { callback_id, .. } => Some(callback_id),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) struct HostEventTargetRegistry {
     listeners: HashMap<EventTargetHandle, HashMap<String, Vec<EventListenerEntry>>>,
     handler_properties: HashMap<EventTargetHandle, HashMap<String, EventHandlerPropertyEntry>>,
-    event_type_registration_ids: HashMap<EventTargetHandle, HashMap<String, EventTypeOrder>>,
+    event_type_registration_ids: HashMap<EventTargetHandle, HashMap<String, u64>>,
     next_listener_id: u64,
 }
 
@@ -299,9 +310,11 @@ fn invoke_event_handler_property<'s>(
     else {
         return;
     };
-    let (callback_id, temporary) = match registry.event_handler_property_value(target, event_type) {
-        Some(EventHandlerPropertyValue::Callback(callback_id)) => (callback_id, false),
-        Some(EventHandlerPropertyValue::Null) => {
+    let (callback_id, temporary) = match registry
+        .event_handler_property_callback_id(target, event_type)
+    {
+        Some(Some(callback_id)) => (callback_id, false),
+        Some(None) => {
             return;
         }
         None => {
@@ -384,8 +397,8 @@ fn invoke_event_handler_property<'s>(
             // and realm. Reuse that identity rather than registering a second
             // temporary callback for the same function.
             if persistent
-                && let Some(EventHandlerPropertyValue::Callback(callback_id)) =
-                    registry.event_handler_property_value(target, event_type)
+                && let Some(Some(callback_id)) =
+                    registry.event_handler_property_callback_id(target, event_type)
             {
                 (callback_id, false)
             } else {
@@ -763,88 +776,118 @@ impl HostEventTargetRegistry {
         )
     }
 
+    fn handler_entry(
+        &self,
+        target: EventTargetHandle,
+        event_type: &str,
+    ) -> Option<&EventHandlerPropertyEntry> {
+        self.handler_properties.get(&target)?.get(event_type)
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn needs_handler_discovery(
+        &self,
+        target: EventTargetHandle,
+        event_type: &str,
+    ) -> bool {
+        self.event_type_registration_id(target, event_type)
+            .is_none()
+            && self.handler_entry(target, event_type).is_none()
+    }
+
+    fn activate_handler(&mut self, target: EventTargetHandle, event_type: &str) -> u64 {
+        if let Some(id) = self
+            .handler_entry(target, event_type)
+            .and_then(EventHandlerPropertyEntry::registration_id)
+        {
+            return id;
+        }
+        let id = self.allocate_listener_id();
+        self.ensure_event_type_registration_id(target, event_type, id);
+        id
+    }
+
+    fn replace_handler(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &str,
+        entry: EventHandlerPropertyEntry,
+    ) -> Option<crate::native_bridge::EventCallbackId> {
+        let previous = self
+            .handler_properties
+            .entry(target)
+            .or_default()
+            .insert(event_type.to_owned(), entry);
+        if matches!(entry, EventHandlerPropertyEntry::Null) {
+            self.remove_event_type_registration_id_if_unused(target, event_type);
+        }
+        previous.and_then(EventHandlerPropertyEntry::callback_id)
+    }
+
     pub(crate) fn set_event_handler_property(
         &mut self,
         target: EventTargetHandle,
         event_type: &str,
         callback_id: Option<crate::native_bridge::EventCallbackId>,
     ) -> Option<crate::native_bridge::EventCallbackId> {
-        let existing_registration_id = self
-            .handler_properties
-            .get(&target)
-            .and_then(|handlers| handlers.get(event_type))
-            .and_then(|entry| match entry {
-                EventHandlerPropertyEntry::Callback {
-                    registration_id, ..
-                } => Some(*registration_id),
-                EventHandlerPropertyEntry::Null => None,
-            });
         let entry = match callback_id {
-            Some(callback_id) => {
-                let registration_id =
-                    existing_registration_id.unwrap_or_else(|| self.allocate_listener_id());
-                self.ensure_event_type_registration_id(target, event_type, registration_id);
-                EventHandlerPropertyEntry::Callback {
-                    callback_id,
-                    registration_id,
-                }
-            }
+            Some(callback_id) => EventHandlerPropertyEntry::Callback {
+                callback_id,
+                registration_id: self.activate_handler(target, event_type),
+            },
             None => EventHandlerPropertyEntry::Null,
         };
-        let previous = self
-            .handler_properties
-            .entry(target)
-            .or_default()
-            .insert(event_type.to_owned(), entry);
-        let previous_callback = match previous {
-            Some(EventHandlerPropertyEntry::Callback { callback_id, .. }) => Some(callback_id),
-            Some(EventHandlerPropertyEntry::Null) | None => None,
-        };
-        if callback_id.is_none() {
-            self.remove_event_type_registration_id_if_unused(target, event_type);
-        }
-        previous_callback
+        self.replace_handler(target, event_type, entry)
     }
 
-    pub(crate) fn clear_event_handler_property(
+    pub(crate) fn update_handler_attribute(
         &mut self,
         target: EventTargetHandle,
         event_type: &str,
+        present: bool,
     ) -> Option<crate::native_bridge::EventCallbackId> {
-        let removed = self
-            .handler_properties
-            .get_mut(&target)
-            .and_then(|handlers| handlers.remove(event_type));
-        let remove_target = self
-            .handler_properties
-            .get(&target)
-            .is_some_and(HashMap::is_empty);
-        if remove_target {
+        if present {
+            let registration_id = self.activate_handler(target, event_type);
+            return self.replace_handler(
+                target,
+                event_type,
+                EventHandlerPropertyEntry::Uncompiled { registration_id },
+            );
+        }
+        let handlers = self.handler_properties.get_mut(&target)?;
+        let removed = handlers.remove(event_type)?;
+        if handlers.is_empty() {
             self.handler_properties.remove(&target);
         }
-        let callback_id = match removed {
-            Some(EventHandlerPropertyEntry::Callback { callback_id, .. }) => Some(callback_id),
-            Some(EventHandlerPropertyEntry::Null) | None => None,
-        };
         self.remove_event_type_registration_id_if_unused(target, event_type);
-        callback_id
+        removed.callback_id()
     }
 
-    fn event_handler_property_value(
-        &self,
+    pub(crate) fn begin_handler_compilation(
+        &mut self,
         target: EventTargetHandle,
         event_type: &str,
-    ) -> Option<EventHandlerPropertyValue> {
-        match self
-            .handler_properties
-            .get(&target)
-            .and_then(|target_handlers| target_handlers.get(event_type))?
-        {
-            EventHandlerPropertyEntry::Callback { callback_id, .. } => {
-                Some(EventHandlerPropertyValue::Callback(*callback_id))
-            }
-            EventHandlerPropertyEntry::Null => Some(EventHandlerPropertyValue::Null),
+    ) -> bool {
+        if !matches!(
+            self.handler_entry(target, event_type),
+            None | Some(EventHandlerPropertyEntry::Uncompiled { .. })
+        ) {
+            return false;
         }
+        let registration_id = self.activate_handler(target, event_type);
+        self.replace_handler(
+            target,
+            event_type,
+            EventHandlerPropertyEntry::Compiling { registration_id },
+        );
+        true
+    }
+
+    pub(crate) fn handler_is_compiling(&self, target: EventTargetHandle, event_type: &str) -> bool {
+        matches!(
+            self.handler_entry(target, event_type),
+            Some(EventHandlerPropertyEntry::Compiling { .. })
+        )
     }
 
     pub(crate) fn event_handler_property_callback_id(
@@ -852,13 +895,9 @@ impl HostEventTargetRegistry {
         target: EventTargetHandle,
         event_type: &str,
     ) -> Option<Option<crate::native_bridge::EventCallbackId>> {
-        match self
-            .handler_properties
-            .get(&target)
-            .and_then(|target_handlers| target_handlers.get(event_type))?
-        {
-            EventHandlerPropertyEntry::Callback { callback_id, .. } => Some(Some(*callback_id)),
-            EventHandlerPropertyEntry::Null => Some(None),
+        match *self.handler_entry(target, event_type)? {
+            EventHandlerPropertyEntry::Uncompiled { .. } => None,
+            entry => Some(entry.callback_id()),
         }
     }
 
@@ -1073,54 +1112,11 @@ impl HostEventTargetRegistry {
         event_type: &str,
         registration_id: u64,
     ) {
-        #[cfg(feature = "devtools")]
-        let registration_id = EventTypeOrder {
-            first: registration_id,
-            attribute: 0,
-        };
         self.event_type_registration_ids
             .entry(target)
             .or_default()
             .entry(event_type.to_owned())
             .or_insert(registration_id);
-    }
-
-    #[cfg(feature = "devtools")]
-    pub(crate) fn activate_handler_attribute(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &str,
-    ) {
-        let Some(order) = self
-            .event_type_registration_ids
-            .get_mut(&target)
-            .and_then(|types| types.get_mut(event_type))
-        else {
-            return;
-        };
-        order.attribute = self.next_listener_id;
-        self.allocate_listener_id();
-    }
-
-    #[cfg(feature = "devtools")]
-    pub(crate) fn use_handler_attribute_order(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &str,
-    ) {
-        if let Some(order) = self
-            .event_type_registration_ids
-            .get(&target)
-            .and_then(|types| types.get(event_type))
-            && let Some(EventHandlerPropertyEntry::Callback {
-                registration_id, ..
-            }) = self
-                .handler_properties
-                .get_mut(&target)
-                .and_then(|handlers| handlers.get_mut(event_type))
-        {
-            *registration_id = order.attribute;
-        }
     }
 
     #[cfg(feature = "devtools")]
@@ -1132,7 +1128,7 @@ impl HostEventTargetRegistry {
         self.event_type_registration_ids
             .get(&target)
             .and_then(|event_types| event_types.get(event_type))
-            .map(|order| order.first)
+            .copied()
     }
 
     fn event_type_has_live_registration(
@@ -1148,7 +1144,7 @@ impl HostEventTargetRegistry {
                 .handler_properties
                 .get(&target)
                 .and_then(|handlers| handlers.get(event_type))
-                .is_some_and(|entry| matches!(entry, EventHandlerPropertyEntry::Callback { .. }))
+                .is_some_and(|entry| entry.registration_id().is_some())
     }
 
     fn remove_event_type_registration_id_if_unused(
@@ -1181,9 +1177,7 @@ impl HostEventTargetRegistry {
                         || handler_properties
                             .get(target)
                             .and_then(|handlers| handlers.get(event_type))
-                            .is_some_and(|entry| {
-                                matches!(entry, EventHandlerPropertyEntry::Callback { .. })
-                            })
+                            .is_some_and(|entry| entry.registration_id().is_some())
                 });
                 !event_types.is_empty()
             });
