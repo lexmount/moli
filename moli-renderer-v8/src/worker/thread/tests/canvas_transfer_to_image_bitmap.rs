@@ -72,14 +72,20 @@ async fn worker_create_image_bitmap_resizes_transparent_pixels_with_premultiplie
                 return Array.from(target.getImageData(0, 0, width, height).data);
             };
             const resized = await createImageBitmap(source, {resizeWidth: 1, resizeHeight: 1});
+            const straight = await createImageBitmap(source, {
+                resizeWidth: 1, resizeHeight: 1, premultiplyAlpha: 'none'
+            });
             const padded = await createImageBitmap(source, 0, -1, 2, 2, {
                 resizeWidth: 1, resizeHeight: 2
             });
             const errorName = promise => promise.then(() => 'resolved', error => error.name);
+            const closed = await createImageBitmap(source);
+            closed.close();
             postMessage([
-                cleared, readBitmap(resized), readBitmap(padded),
+                cleared, readBitmap(resized), readBitmap(straight), readBitmap(padded),
                 await errorName(createImageBitmap(source, {premultiplyAlpha: 'invalid'})),
-                await errorName(createImageBitmap(source, {colorSpaceConversion: 'invalid'}))
+                await errorName(createImageBitmap(source, {colorSpaceConversion: 'invalid'})),
+                await errorName(createImageBitmap(closed, 0, 0, 0, 1))
             ]);
             close();
         })();
@@ -92,6 +98,6 @@ async fn worker_create_image_bitmap_resizes_transparent_pixels_with_premultiplie
         .expect("channel closed");
     assert_eq!(
         expect_post_json(message),
-        r#"[[0,0,0,0],[255,0,0,128],[0,0,0,0,255,0,0,128],"TypeError","TypeError"]"#
+        r#"[[0,0,0,0],[255,0,0,128],[128,0,0,128],[0,0,0,0,255,0,0,128],"TypeError","TypeError","RangeError"]"#
     );
 }
