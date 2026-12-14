@@ -665,12 +665,10 @@ pub struct CommonArgs {
     #[arg(long)]
     pub http_max_response_size: Option<usize>,
 
+    /// Store the HTTP cache in this directory. Defaults to the profile's cache
+    /// directory or a temporary directory removed when the browser context closes.
     #[arg(long)]
     pub http_cache_dir: Option<String>,
-
-    /// Enable a temporary HTTP disk cache for a browser without a profile or explicit cache directory.
-    #[arg(long)]
-    pub temporary_http_cache: bool,
 
     /// Persist browser storage in this directory. Without it, IndexedDB and OPFS use temporary files.
     #[arg(short = 'P', long)]

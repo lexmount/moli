@@ -144,7 +144,6 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
                 http_timeout: Some(5000),
                 http_max_response_size: Some(4096),
                 http_cache_dir: None,
-                temporary_http_cache: false,
                 profile_dir: None,
                 image: false,
                 font: false,
@@ -1832,6 +1831,22 @@ fn removed_cookie_cache_flag_is_rejected() {
     .unwrap_err();
 
     assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+}
+
+#[test]
+fn removed_temporary_http_cache_flag_is_rejected() {
+    for args in [
+        vec![
+            "moli",
+            "fetch",
+            "--temporary-http-cache",
+            "https://example.com",
+        ],
+        vec!["moli", "serve", "--temporary-http-cache"],
+    ] {
+        let error = Cli::try_parse_from(normalize_args_for_compat(args)).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
 }
 
 #[test]

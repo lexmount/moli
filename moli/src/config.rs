@@ -73,8 +73,6 @@ impl AppConfig {
                 config.fetch.with_frames = args.with_frames;
                 config.fetch.trace_network = args.trace_network;
                 config.fetch.trace_matched_response_body = args.trace_matched_response_body;
-                config.fetch.network_trace_config =
-                    Some(NetworkTraceConfigSummary::from(config.browser.fetch()));
                 let response_wait = response_wait_criteria_from_args(args);
                 if !response_wait.is_empty() {
                     config.fetch.response_wait = Some(response_wait);
@@ -239,21 +237,14 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
         .browser
         .fetch_mut()
         .set_http_cache_dir(common.http_cache_dir.clone());
-    config
-        .browser
-        .fetch_mut()
-        .set_temporary_http_cache(common.temporary_http_cache);
     if let Some(profile_dir) = &common.profile_dir {
         config
             .browser
             .set_profile_dir(Some(PathBuf::from(profile_dir)));
-        if common.http_cache_dir.is_none() {
-            let profile = BrowserProfilePaths::new(profile_dir);
-            config
-                .browser
-                .fetch_mut()
-                .set_http_cache_dir(Some(profile.http_cache_root.display().to_string()));
-        }
+        config
+            .browser
+            .fetch_mut()
+            .set_partition_http_cache_dir(&BrowserProfilePaths::new(profile_dir).http_cache_root);
     }
     let mut optional_resource_fetch_mask = if common.resource {
         OptionalResourceFetchMask::ALL

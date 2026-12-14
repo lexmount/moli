@@ -299,25 +299,19 @@ impl StoragePartitionState {
         )
     }
 
+    /// The persistent cache root, if this partition has a profile.
     pub fn http_cache_root(&self) -> Option<&Path> {
         self.profile.as_ref().map(|_| self.http_cache_directory())
     }
 
-    /// Partition-owned directory used when its disk cache is enabled.
+    /// The partition's default cache directory, temporary without a profile.
     pub fn http_cache_directory(&self) -> &Path {
         &self.http_cache_root
     }
 
     /// Resolve browser cache policy before constructing its network runtime.
     pub fn configure_http_cache(&self, fetch: &mut moli_fetch::FetchConfig) {
-        if let Some(root) = self
-            .http_cache_root()
-            .filter(|_| fetch.temporary_http_cache() || fetch.http_cache_dir().is_none())
-        {
-            fetch.set_http_cache_dir(Some(root.display().to_string()));
-        } else if fetch.temporary_http_cache() {
-            fetch.set_temporary_http_cache_root(self.http_cache_directory().to_path_buf());
-        }
+        fetch.set_partition_http_cache_dir(self.http_cache_directory());
     }
 
     #[cfg(test)]
@@ -657,19 +651,14 @@ mod tests {
     }
 
     #[test]
-    fn temporary_http_cache_uses_partition_lifetime_and_respects_explicit_path() -> Result<()> {
+    fn default_http_cache_uses_partition_lifetime_and_respects_explicit_path() -> Result<()> {
         let partition = StoragePartitionState::open(None)?;
         let mut config = moli_fetch::FetchConfig::default();
-        partition.configure_http_cache(&mut config);
-        assert!(config.http_cache_dir().is_none());
-
-        config.set_temporary_http_cache(true);
         config.set_http_cache_max_bytes(Some(1024));
         partition.configure_http_cache(&mut config);
-        let temporary_root = partition.http_cache_directory().to_path_buf();
+        let temporary_root = partition.temporary_directory.path().join("http-cache");
         assert_eq!(config.http_cache_dir(), temporary_root.to_str());
-        assert_eq!(config.http_cache_max_bytes(), Some(1024));
-        assert!(config.temporary_http_cache());
+        assert_eq!(config.http_cache_store().unwrap().max_bytes(), Some(1024));
 
         let other = StoragePartitionState::open(None)?;
         let mut other_config = config.clone();
@@ -695,11 +684,14 @@ mod tests {
                 .http_cache_root()
                 .and_then(std::path::Path::to_str)
         );
-        assert!(!config.temporary_http_cache());
+        other.configure_http_cache(&mut config);
+        assert_eq!(config.http_cache_dir(), other_root.to_str());
 
         let custom = profile.path.join("custom-cache");
         config.set_http_cache_dir(Some(custom.display().to_string()));
         persistent.configure_http_cache(&mut config);
+        assert_eq!(config.http_cache_dir(), custom.to_str());
+        other.configure_http_cache(&mut config);
         assert_eq!(config.http_cache_dir(), custom.to_str());
         Ok(())
     }

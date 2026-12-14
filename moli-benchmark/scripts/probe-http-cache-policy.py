@@ -35,14 +35,14 @@ class CacheServer(body.LocalBodyServer):
         super().do_GET()
 
 
-def measure(binary, root, server, policy, with_flag, paths, retain_hit=False):
+def measure(binary, root, server, policy, paths, *, legacy=False, retain_hit=False):
     argv = []
     if policy == "profile":
         argv += ["--profile-dir", str(root / "profile")]
     if policy == "explicit":
         argv += ["--http-cache-dir", str(root / "explicit")]
-    if policy == "temporary":
-        argv += ["--temporary-http-cache"] if with_flag else ["--http-cache-dir", str(root / "ttl")]
+    if policy == "temporary" and legacy:
+        argv += ["--http-cache-dir", str(root / "ttl")]
     with server.state:
         server.network_requests = 0
     sizes = json.dumps(paths)
@@ -78,18 +78,21 @@ def main():
     parser.add_argument("--legacy", action="store_true",
                         help="simulate temporary policy using an explicit directory")
     args = parser.parse_args()
+    policies = ("temporary", "profile", "explicit")
+    if args.legacy:
+        policies = ("disabled", *policies)
     with ThreadingHTTPServer(("127.0.0.1", 0), CacheServer) as server:
         server.state = threading.Lock()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         for size in args.size_mib:
             server.total = size * 1024 * 1024
-            for policy in ("disabled", "temporary", "profile", "explicit"):
+            for policy in policies:
                 for run in range(1, args.runs + 1):
                     with tempfile.TemporaryDirectory(dir=args.disk) as folder:
                         root = Path(folder).resolve()
                         for phase in ("first", "restart"):
                             observed = measure(args.binary.resolve(), root, server,
-                                               policy, not args.legacy, ["/payload", "/payload"])
+                                               policy, ["/payload", "/payload"], legacy=args.legacy)
                             expected = {"disabled": 2, "temporary": 1, "profile": 1, "explicit": 1}
                             if phase == "restart" and policy in ("profile", "explicit"):
                                 expected[policy] = 0
@@ -106,7 +109,7 @@ def main():
             server.total = 64 * 1024 * 1024
             with tempfile.TemporaryDirectory(dir=args.disk) as folder:
                 observed = measure(args.binary.resolve(), Path(folder).resolve(), server,
-                                   policy, True, ["/payload", "/alt", "/payload"], retain_hit=True)
+                                   policy, ["/payload", "/alt", "/payload"], retain_hit=True)
                 assert observed["requests"] == 3, (observed, "eviction")
                 print(json.dumps(dict(observed, policy=policy, phase="eviction",
                                       size_mib=64)), flush=True)
