@@ -364,8 +364,8 @@ async fn memory_cache_tee_drop_after_body_eof_cancels_pending_completion_and_rel
     let client = ResourceRequestClient::from_browser_resource_runtime(old_runtime.clone());
     let request = browser_navigation_request("https://cache.test/last-chunk.css")?
         .with_resource_type(RequestResourceType::CssStyleSheet);
-    let cache_key = raw_subresource_memory_cache_key(&request)
-        .expect("stylesheet request should use the raw subresource memory cache");
+    let (_, cache_write) = client.lookup_cached_raw_subresource(&request);
+    let cache_write = cache_write.expect("stylesheet uses the raw subresource memory cache");
 
     let (body_tx, body_rx) = tokio::sync::mpsc::channel(1);
     body_tx
@@ -397,7 +397,7 @@ async fn memory_cache_tee_drop_after_body_eof_cancels_pending_completion_and_rel
     let mut outward = client
         .tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
             request,
-            cache_key,
+            cache_write,
             inner,
             Some(body_eof_tx),
         )
@@ -2108,6 +2108,100 @@ async fn cache_bypass_replaces_raw_subresource_memory_entry() -> Result<()> {
     assert_eq!(peer_restored, (b"image-v1".to_vec(), true));
 
     server.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn clearing_resource_caches_detaches_pending_downloads_without_cancelling_them() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let mut config = FetchConfig::default();
+    config.set_http_cache_dir(Some(dir.path().display().to_string()));
+    let register = || BrowserResourceRuntimeOwner::new(&config, new_shared_browser_cookie_store());
+    let (root, binding) = BrowserResourceRuntimeOwnerRoot::new(register());
+    let registrar = root.registrar();
+    // Both an existing Document on the previous runtime and the current
+    // runtime must observe a clear, even with independent Page partitions.
+    let page = ResourceRequestClient::from_browser_resource_runtime(binding.current());
+    let peer =
+        ResourceRequestClient::from_browser_resource_runtime(registrar.replace_owned(register())?);
+
+    for kind in [
+        RequestResourceType::Script,
+        RequestResourceType::CssStyleSheet,
+        RequestResourceType::Image,
+        RequestResourceType::Font,
+        RequestResourceType::Raw,
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/{kind:?}", listener.local_addr()?);
+        let request = browser_navigation_request(&url)?.with_resource_type(kind);
+        let request = match kind {
+            RequestResourceType::Script => request.with_script_fetch_metadata(Default::default()),
+            RequestResourceType::Raw => {
+                request.with_browser_request_metadata(BrowserRequestMetadata::TextModule)
+            }
+            _ => request,
+        };
+        let fetch = async |client: &ResourceRequestClient| -> Result<(Vec<u8>, bool)> {
+            if kind == RequestResourceType::Script {
+                let response = client
+                    .fetch_cacheable_script_text_stream(request.clone())
+                    .await?;
+                return Ok((response.body_bytes().to_vec(), response.from_cache));
+            }
+            let cancel = FetchCancelHandle::new();
+            let stream = if kind == RequestResourceType::Image {
+                client
+                    .fetch_raw_stream_with_cancel_and_network_metadata(request.clone(), cancel)
+                    .await?
+                    .into_response()
+            } else {
+                client
+                    .fetch_raw_stream_with_cancel(request.clone(), cancel)
+                    .await?
+            };
+            let response = stream.into_materialized_raw_response().await?;
+            Ok((response.body_bytes().to_vec(), response.from_cache))
+        };
+        let respond = async |mut stream: tokio::net::TcpStream, body: &str| {
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}"
+            );
+            stream.write_all(response.as_bytes()).await
+        };
+        let replace = async {
+            let (mut old, _) = listener.accept().await?;
+            read_http_request_head(&mut old).await?;
+            config.http_cache_store().unwrap().clear()?;
+            registrar.clear_memory_caches()?;
+            let serve_fresh = async {
+                let (mut fresh, _) = listener.accept().await?;
+                read_http_request_head(&mut fresh).await?;
+                respond(fresh, "v2").await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            let (fresh, ()) = tokio::try_join!(fetch(&page), serve_fresh)?;
+            assert_eq!(fresh, (b"v2".to_vec(), false), "{kind:?}");
+            respond(old, "v1").await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (old, ()) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(fetch(&page), replace)
+        })
+        .await??;
+        drop(listener);
+        assert_eq!(old, (b"v1".to_vec(), false), "{kind:?}");
+        for client in [&page, &peer] {
+            assert_eq!(fetch(client).await?, (b"v2".to_vec(), true), "{kind:?}");
+            assert_eq!(client.memory_cache_diagnostics().entry_count, 1);
+        }
+        registrar.clear_memory_caches()?;
+        for client in [&page, &peer] {
+            let cache = client.memory_cache_diagnostics();
+            assert_eq!((cache.entry_count, cache.retained_bytes), (0, 0));
+        }
+    }
     Ok(())
 }
 

@@ -524,6 +524,93 @@ async fn clear_browser_cache_uses_browser_context_http_cache_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn clear_browser_cache_refreshes_scripts_in_existing_pages_of_only_that_context() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/page",
+            get(|| async {
+                axum::response::Html(r#"<!doctype html><script src="/app.js"></script>"#)
+            }),
+        )
+        .route(
+            "/app.js",
+            get(|State(hits): State<Arc<AtomicUsize>>| async move {
+                let version = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                (
+                    [
+                        ("content-type", "application/javascript"),
+                        ("cache-control", "public, max-age=600"),
+                    ],
+                    format!("window.version = {version}"),
+                )
+            }),
+        )
+        .with_state(hits.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let mut ctx = TestContext::new();
+    ctx.with_fixture(|conn| {
+        let mut active = conn.new_ephemeral_browser_context("BID-1".into()).unwrap();
+        for id in [1, 2] {
+            active.set_active_target_id(format!("TID-{id}"));
+            active.attach_active_session(format!("SID-{id}"));
+        }
+        conn.install_browser_context_fixture_for_test(active);
+        let mut other = conn.new_ephemeral_browser_context("BID-2".into()).unwrap();
+        other.set_active_target_id("TID-3");
+        other.attach_active_session("SID-3");
+        conn.push_inactive_browser_context_fixture_for_test(other);
+    });
+
+    let version = async |ctx: &mut TestContext, session: &str| {
+        ctx.evaluate_fixture_page_expression(Some(session), "window.version", false)
+            .await
+            .unwrap()["value"]
+            .clone()
+    };
+    for (id, session, expected) in [(1, "SID-1", 1), (2, "SID-2", 1), (3, "SID-3", 2)] {
+        ctx.process_async(json!({"id": id, "method": "Page.enable", "sessionId": session}))
+            .await;
+        ctx.sent.clear();
+        ctx.process_async(json!({
+            "id": id + 3, "method": "Page.navigate", "sessionId": session, "params": {"url": url}
+        }))
+        .await;
+        wait_until_scheduler_message(&mut ctx, "initial load", |event| {
+            event["sessionId"] == session && event["method"] == "Page.loadEventFired"
+        })
+        .await;
+        assert_eq!(version(&mut ctx, session).await, expected);
+    }
+
+    ctx.process_async(
+        json!({"id": 7, "method": "Network.clearBrowserCache", "sessionId": "SID-1"}),
+    )
+    .await;
+    ctx.expect_result(7, json!({}), Some("SID-1"));
+    assert_eq!(
+        version(&mut ctx, "SID-2").await,
+        1,
+        "live script state survives"
+    );
+    for (id, session, expected) in [(8, "SID-2", 3), (9, "SID-1", 3), (10, "SID-3", 2)] {
+        ctx.sent.clear();
+        ctx.process_async(json!({"id": id, "method": "Page.reload", "sessionId": session}))
+            .await;
+        wait_until_scheduler_message(&mut ctx, "reloaded page", |event| {
+            event["sessionId"] == session && event["method"] == "Page.loadEventFired"
+        })
+        .await;
+        assert_eq!(version(&mut ctx, session).await, expected, "{session}");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn clear_browser_cache_targets_command_session_browser_context() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)

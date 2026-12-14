@@ -1457,13 +1457,19 @@ impl BrowserContext {
         Ok(())
     }
 
-    pub(crate) fn clear_http_cache(&self) -> Result<(), String> {
-        let Some(cache) = &self.http_cache else {
-            return Ok(());
-        };
-        cache
-            .clear()
-            .map_err(|error| format!("FailedToClearHttpCache: {error}"))
+    pub(crate) fn clear_browser_cache(&mut self) -> Result<(), String> {
+        self.clear_network_body_artifacts();
+
+        // Clear the backing store first so a new renderer cache miss cannot
+        // refill the memory cache from an old disk entry.
+        if let Some(cache) = &self.http_cache {
+            cache
+                .clear()
+                .map_err(|error| format!("FailedToClearHttpCache: {error}"))?;
+        }
+        self.renderer_runtime_owner_access()
+            .clear_resource_memory_caches()
+            .map_err(|error| format!("FailedToClearResourceMemoryCache: {error}"))
     }
 
     pub(crate) fn clear_http_cache_for_origin(&self, origin: &url::Url) -> Result<usize, String> {

@@ -214,6 +214,7 @@ impl BrowserContext {
     pub(crate) fn clear_network_body_artifacts(&mut self) {
         for target in self.page_targets.iter_mut() {
             target.runtime_slot.clear_network_body_artifacts();
+            target.fetch_owner.drop_active_fetch_response_body_streams();
         }
     }
 
