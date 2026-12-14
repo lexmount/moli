@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moli_core::page::{
     RendererServiceWorkerConsoleMessage, RendererServiceWorkerExceptionMessage,
-    RendererServiceWorkerFetchDiagnostic, RendererServiceWorkerRunIdentity,
-    RendererServiceWorkerVersionStatus, RuntimeConsoleMessageSnapshot,
+    RendererServiceWorkerRunIdentity, RendererServiceWorkerVersionStatus,
+    RuntimeConsoleMessageSnapshot,
 };
 
 use crate::automation::RuntimeExecutionContextEvent;
@@ -41,14 +41,11 @@ const SERVICE_WORKER_SYNTHETIC_EXECUTION_CONTEXT_ID_BASE: i64 = -20_000_000;
 #[derive(Debug)]
 pub(crate) struct ServiceWorkerTargetState {
     pub(crate) first_party: bool,
-    pub(crate) runtime_slot: super::TargetRuntimeSlot,
-    pub(crate) fetch_owner: super::TargetFetchOwner,
-    pub(crate) interception_policy: Option<moli_core::network::ResourceInterceptionPolicy>,
+    pub(crate) resources: super::WorkerResourceState,
     pub(crate) renderer_registration_id: u64,
     pub(crate) renderer_version_id: u64,
     pub(crate) target_id: String,
     sessions: BTreeMap<String, ServiceWorkerTargetSessionState>,
-    pub(crate) network_events: moli_core::network::NetworkEventSubscription,
     pub(crate) script_url: String,
     pub(crate) scope_url: String,
     version_status: RendererServiceWorkerVersionStatus,
@@ -58,7 +55,7 @@ pub(crate) struct ServiceWorkerTargetState {
     runtime_execution_context_id: Option<i64>,
     console_messages: WorkerConsoleHistory,
     exception_messages: Vec<ServiceWorkerRuntimeExceptionSnapshot>,
-    fetch_diagnostics: Vec<RendererServiceWorkerFetchDiagnostic>,
+    next_fetch_diagnostic_index: usize,
     classic_log_cursors: BTreeMap<String, usize>,
 }
 
@@ -156,14 +153,11 @@ impl ServiceWorkerTargetState {
         };
         Self {
             first_party: false,
-            runtime_slot: Default::default(),
-            fetch_owner: Default::default(),
-            interception_policy: None,
+            resources: Default::default(),
             renderer_registration_id,
             renderer_version_id,
             target_id,
             sessions: BTreeMap::new(),
-            network_events: Default::default(),
             script_url,
             scope_url,
             version_status,
@@ -173,7 +167,7 @@ impl ServiceWorkerTargetState {
             runtime_execution_context_id: None,
             console_messages: WorkerConsoleHistory::default(),
             exception_messages: Vec::new(),
-            fetch_diagnostics: Vec::new(),
+            next_fetch_diagnostic_index: 0,
             classic_log_cursors: BTreeMap::new(),
         }
     }
@@ -473,9 +467,9 @@ impl ServiceWorkerTargetState {
     }
 
     pub(crate) fn detach_session(&mut self, session_id: &str) -> bool {
-        self.set_network_enabled(session_id, false);
         self.inspector_target_crashed_session_ids.remove(session_id);
-        self.runtime_slot
+        self.resources
+            .runtime_slot
             .remove_attached_network_session(session_id);
         self.sessions.remove(session_id).is_some()
     }
@@ -485,10 +479,10 @@ impl ServiceWorkerTargetState {
         browser_context_id: &str,
         session_id: &str,
     ) -> Option<TargetServiceWorkerProtocolAttachmentRetirement> {
-        self.set_network_enabled(session_id, false);
         self.inspector_target_crashed_session_ids.remove(session_id);
         let session = self.sessions.remove(session_id)?;
-        self.runtime_slot
+        self.resources
+            .runtime_slot
             .remove_attached_network_session(session_id);
         let identity = session
             .attachment_scope
@@ -623,34 +617,11 @@ impl ServiceWorkerTargetState {
     }
 
     pub(crate) fn set_network_enabled(&mut self, session_id: &str, enabled: bool) -> bool {
-        let diagnostic_len = self.fetch_diagnostics.len();
-        let Some(state) = self.session_state_mut(session_id) else {
+        let Some(session) = self.sessions.get_mut(session_id) else {
             return false;
         };
-        let was_enabled = state.network_session_state.network_enabled;
-        if enabled {
-            state.network_session_state.network_enabled = true;
-            if !was_enabled {
-                state
-                    .network_session_state
-                    .service_worker_fetch_diagnostic_entries = diagnostic_len;
-            }
-            self.runtime_slot.enable_attached_network_events(session_id);
-        } else {
-            state.network_session_state = Default::default();
-            state
-                .network_session_state
-                .service_worker_fetch_diagnostic_entries = diagnostic_len;
-            self.runtime_slot
-                .remove_attached_network_session(session_id);
-        }
-        self.network_events.set_enabled(
-            enabled
-                || self
-                    .sessions
-                    .values()
-                    .any(|session| session.devtools.network_session_state.network_enabled),
-        );
+        self.resources
+            .set_network_enabled(session_id, &mut session.devtools, enabled);
         true
     }
 
@@ -697,11 +668,11 @@ impl ServiceWorkerTargetState {
             });
     }
 
-    pub(crate) fn record_fetch_diagnostic(
-        &mut self,
-        diagnostic: RendererServiceWorkerFetchDiagnostic,
-    ) {
-        self.fetch_diagnostics.push(diagnostic);
+    // Keep request IDs unique across runs without retaining request bodies.
+    pub(crate) fn allocate_fetch_diagnostic_index(&mut self) -> usize {
+        let index = self.next_fetch_diagnostic_index;
+        self.next_fetch_diagnostic_index += 1;
+        index
     }
 
     pub(crate) fn mark_console_domain_emitted(&mut self, session_id: &str, console_end: usize) {
@@ -795,22 +766,6 @@ impl ServiceWorkerTargetState {
             .min(self.exception_messages.len())..]
     }
 
-    pub(crate) fn pending_fetch_diagnostics(
-        &self,
-        session_id: &str,
-    ) -> &[RendererServiceWorkerFetchDiagnostic] {
-        let Some(state) = self.session_state(session_id) else {
-            return &[];
-        };
-        if !state.network_session_state.network_enabled {
-            return &[];
-        }
-        &self.fetch_diagnostics[state
-            .network_session_state
-            .service_worker_fetch_diagnostic_entries
-            .min(self.fetch_diagnostics.len())..]
-    }
-
     pub(crate) fn mark_runtime_console_emitted(&mut self, session_id: &str, console_end: usize) {
         let console_len = self.console_messages.len();
         if let Some(state) = self.session_state_mut(session_id) {
@@ -836,29 +791,12 @@ impl ServiceWorkerTargetState {
         }
     }
 
-    pub(crate) fn mark_fetch_diagnostics_emitted(
-        &mut self,
-        session_id: &str,
-        diagnostic_end: usize,
-    ) {
-        let diagnostic_len = self.fetch_diagnostics.len();
-        if let Some(state) = self.session_state_mut(session_id) {
-            state
-                .network_session_state
-                .service_worker_fetch_diagnostic_entries = diagnostic_end.min(diagnostic_len);
-        }
-    }
-
     pub(crate) fn console_message_count(&self) -> usize {
         self.console_messages.len()
     }
 
     pub(crate) fn exception_message_count(&self) -> usize {
         self.exception_messages.len()
-    }
-
-    pub(crate) fn fetch_diagnostic_count(&self) -> usize {
-        self.fetch_diagnostics.len()
     }
 
     #[cfg(test)]
@@ -1083,7 +1021,11 @@ mod tests {
     #[test]
     fn network_demand_belongs_to_the_version_until_the_last_session_detaches() {
         let (mut target, run) = target_with_started_run();
-        let demand = target.network_events.clone();
+        let demand = moli_core::network::NetworkEventSubscription::default();
+        target
+            .resources
+            .runtime_slot
+            .bind_network_subscription(demand.clone());
         assert!(!demand.enabled());
         for session in ["a", "b"] {
             target.attach_session(session.to_owned());

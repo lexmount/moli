@@ -40,10 +40,11 @@ pub(super) fn register_shared_worker_target(
         );
         if let Some(policy) = &info.interception_policy {
             state
+                .resources
                 .runtime_slot
                 .bind_network_subscription(policy.network_event_subscription());
         }
-        state.interception_policy = info.interception_policy;
+        state.resources.interception_policy = info.interception_policy;
         context.insert_shared_worker_target(state);
         let snapshot = context.devtools_target_info(&target_id);
         debug_assert!(snapshot.is_some());

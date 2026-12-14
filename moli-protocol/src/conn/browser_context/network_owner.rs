@@ -509,11 +509,6 @@ impl CdpConnection {
             return target.set_network_enabled(session_id, enabled);
         }
         if let Some(session_id) = owner.session_id()
-            && let Some(target) = self.dedicated_worker_target_for_session_mut(Some(session_id))
-        {
-            return target.set_network_enabled(session_id, enabled);
-        }
-        if let Some(session_id) = owner.session_id()
             && let Some(target) = self.shared_worker_target_for_session_mut(Some(session_id))
         {
             return target.set_network_enabled(session_id, enabled);

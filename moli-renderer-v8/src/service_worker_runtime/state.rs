@@ -661,13 +661,23 @@ impl ServiceWorkerRuntimeState {
         true
     }
 
+    // Sample demand while taking the job. The caller copies request and response
+    // data outside the runtime lock only when a Network listener needs it.
+    pub(super) fn target_network_enabled(&self, version_id: ServiceWorkerVersionId) -> bool {
+        self.service_worker_target_infos
+            .get(&version_id)
+            .is_some_and(|target| target.network_events.enabled())
+    }
+
     pub(super) fn record_target_fetch_diagnostic(
         &mut self,
         version_id: ServiceWorkerVersionId,
         run: RendererServiceWorkerRunIdentity,
         diagnostic: RendererServiceWorkerFetchDiagnostic,
     ) -> bool {
-        if !self.service_worker_target_infos.contains_key(&version_id) {
+        if !self.target_network_enabled(version_id)
+            || !self.observes_live_target_run(version_id, &run)
+        {
             return false;
         }
         let Some(run) = self

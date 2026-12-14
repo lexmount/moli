@@ -10,7 +10,7 @@ impl ServiceWorkerRuntimeService {
         internal_id: u64,
         reason: Option<crate::structured_clone::V8StructuredClonePayload>,
     ) -> bool {
-        let (job, lifecycle_progress, request_signal_abort) = {
+        let (job, lifecycle_progress, request_signal_abort, observe_network) = {
             let mut state = self.inner.state.lock();
             let Some(event_id) = state
                 .pending_fetch_jobs
@@ -60,7 +60,8 @@ impl ServiceWorkerRuntimeService {
             job.cancel_pending_navigation_preload();
             let progress = should_update_lifecycle
                 .then(|| self.progress_after_event_locked(&mut state, job.version_id()));
-            (job, progress, request_signal_abort)
+            let observe_network = state.target_network_enabled(job.version_id());
+            (job, progress, request_signal_abort, observe_network)
         };
         if let Some((host, event_id)) = request_signal_abort {
             host.abort_fetch_event_request_signal(event_id, reason);
@@ -68,14 +69,12 @@ impl ServiceWorkerRuntimeService {
                 host.cancel_fetch_stream(event_id, transfer.source_id);
             }
         }
-        let abort_result =
-            ServiceWorkerFetchResult::Failure(crate::network_host::ABORTED_ERROR_TEXT.to_owned());
-        let diagnostic = service_worker_fetch_diagnostic_from_job_result(&job, &abort_result);
-        self.enqueue_target_fetch_diagnostic(
-            job.version_id(),
-            job.run_identity().clone(),
-            diagnostic,
-        );
+        if observe_network {
+            let result = ServiceWorkerFetchResult::Failure(
+                crate::network_host::ABORTED_ERROR_TEXT.to_owned(),
+            );
+            self.enqueue_target_fetch_diagnostic(&job, &result);
+        }
         for progress in lifecycle_progress.into_iter().flatten() {
             self.run_lifecycle_progress(progress);
         }
@@ -84,7 +83,7 @@ impl ServiceWorkerRuntimeService {
 
     pub(super) fn finish_fetch_event_completed(&self, completion: ServiceWorkerFetchCompletion) {
         let (version_id, run) = completion.owner.into_parts();
-        let (job, result, lifecycle_progress) = {
+        let (job, result, lifecycle_progress, observe_network) = {
             let mut state = self.inner.state.lock();
             {
                 let Some(version) = state.versions.get(&version_id) else {
@@ -105,10 +104,12 @@ impl ServiceWorkerRuntimeService {
                 job,
                 completion.result,
                 self.progress_after_event_locked(&mut state, version_id),
+                state.target_network_enabled(version_id),
             )
         };
-        let diagnostic = service_worker_fetch_diagnostic_from_job_result(&job, &result);
-        self.enqueue_target_fetch_diagnostic(version_id, run, diagnostic);
+        if observe_network {
+            self.enqueue_target_fetch_diagnostic(&job, &result);
+        }
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
         }
@@ -304,10 +305,25 @@ impl ServiceWorkerRuntimeService {
     }
 }
 
-pub(super) fn service_worker_fetch_diagnostic_from_job_result(
+impl ServiceWorkerRuntimeService {
+    pub(super) fn enqueue_target_fetch_diagnostic(
+        &self,
+        job: &ServiceWorkerFetchJob,
+        result: &ServiceWorkerFetchResult,
+    ) {
+        let diagnostic = service_worker_fetch_diagnostic_from_job_result(job, result);
+        self.inner.state.lock().record_target_fetch_diagnostic(
+            job.version_id(),
+            job.run_identity().clone(),
+            diagnostic,
+        );
+    }
+}
+
+fn service_worker_fetch_diagnostic_from_job_result(
     job: &ServiceWorkerFetchJob,
     result: &ServiceWorkerFetchResult,
-) -> crate::runtime::RendererServiceWorkerFetchDiagnostic {
+) -> RendererServiceWorkerFetchDiagnostic {
     let result = match result {
         ServiceWorkerFetchResult::Fallback => {
             crate::runtime::RendererServiceWorkerFetchDiagnosticResult::Fallback

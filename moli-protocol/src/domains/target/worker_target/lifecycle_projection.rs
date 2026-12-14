@@ -61,8 +61,10 @@ pub(super) fn shared_worker_target_lifecycle_outputs_for_events(
                     .map(str::to_owned)
                 {
                     outputs.push(WorkerTargetLifecycleOutput::Resource {
-                        browser_context_id: browser_context_id.clone(),
-                        target_id,
+                        route: CdpSessionRoute::SharedWorkerTarget {
+                            browser_context_id: browser_context_id.clone(),
+                            target_id,
+                        },
                         event,
                     });
                 }
@@ -196,8 +198,10 @@ pub(super) fn dedicated_worker_target_lifecycle_outputs_for_events(
                     .map(|target| target.target_id.clone())
                 {
                     outputs.push(WorkerTargetLifecycleOutput::Resource {
-                        browser_context_id: browser_context_id.clone(),
-                        target_id,
+                        route: CdpSessionRoute::DedicatedWorkerTarget {
+                            browser_context_id: browser_context_id.clone(),
+                            target_id,
+                        },
                         event,
                     });
                 }
@@ -300,8 +304,10 @@ pub(super) fn service_worker_target_lifecycle_outputs_for_events(
                         .is_some()
                 {
                     outputs.push(WorkerTargetLifecycleOutput::Resource {
-                        browser_context_id: browser_context_id.clone(),
-                        target_id: target.target_id.clone(),
+                        route: CdpSessionRoute::ServiceWorkerTarget {
+                            browser_context_id: browser_context_id.clone(),
+                            target_id: target.target_id.clone(),
+                        },
                         event,
                     });
                 }

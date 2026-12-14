@@ -85,18 +85,8 @@ impl WorkerTargetOutputProjection {
         source: Option<moli_core::RendererOutputCursor>,
     ) -> Result<Option<WorkerRetirementWork>> {
         match event {
-            WorkerTargetLifecycleOutput::Resource {
-                browser_context_id,
-                target_id,
-                event,
-            } => {
-                if let Some(events) = super::prepare_worker_resource(
-                    conn,
-                    browser_context_id,
-                    target_id,
-                    event,
-                    source,
-                ) {
+            WorkerTargetLifecycleOutput::Resource { route, event } => {
+                if let Some(events) = super::prepare_worker_resource(conn, route, event, source) {
                     retain_events(context, events);
                 }
             }
@@ -796,18 +786,17 @@ pub(crate) fn project_worker_target_event(
                     ));
                 }
             }
-            WorkerTargetLifecycleOutput::ServiceWorkerFetchDiagnostics {
+            WorkerTargetLifecycleOutput::ServiceWorkerFetchDiagnostic {
                 runtime,
-                diagnostics,
-                diagnostic_start,
-                diagnostic_end: _,
+                diagnostic,
+                index,
             } => {
                 if runtime.is_current() {
                     side_effects.extend_background_events(service_worker_fetch_diagnostic_events(
                         runtime.session_id(),
                         runtime.target_id(),
-                        &diagnostics,
-                        diagnostic_start,
+                        std::slice::from_ref(diagnostic.as_ref()),
+                        index,
                     ));
                 }
             }

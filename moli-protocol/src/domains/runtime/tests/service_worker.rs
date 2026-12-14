@@ -7,10 +7,7 @@ use crate::automation::{
     DevToolsTargetId, FrontendProtocol, RuntimeExecutionContextEvent,
 };
 use crate::conn::ServiceWorkerTargetState;
-use moli_core::page::{
-    RendererServiceWorkerExceptionMessage, RendererServiceWorkerFetchDiagnostic,
-    RendererServiceWorkerFetchDiagnosticResult, RendererServiceWorkerVersionStatus,
-};
+use moli_core::page::{RendererServiceWorkerExceptionMessage, RendererServiceWorkerVersionStatus};
 
 fn load_service_worker_target(ctx: &mut TestContext, session_id: &str) {
     let mut bc = BrowserContext::new("BID-service".to_owned());
@@ -100,19 +97,6 @@ fn record_service_worker_exception(ctx: &mut TestContext, session_id: &str, mess
                 source: "runtime".to_owned(),
             })
     });
-}
-
-fn service_worker_fetch_diagnostic(internal_id: u64) -> RendererServiceWorkerFetchDiagnostic {
-    RendererServiceWorkerFetchDiagnostic {
-        internal_id,
-        document_url: "https://example.test/app/".to_owned(),
-        request_url: format!("https://example.test/api/{internal_id}"),
-        method: "GET".to_owned(),
-        request_headers: Vec::new(),
-        request_body: None,
-        destination: "".to_owned(),
-        result: RendererServiceWorkerFetchDiagnosticResult::Fallback,
-    }
 }
 
 #[tokio::test]
@@ -610,72 +594,38 @@ async fn runtime_evaluate_on_service_worker_session_does_not_fall_back_to_page_r
 }
 
 #[tokio::test]
-async fn network_enable_on_service_worker_session_toggles_target_local_cursor() {
+async fn service_worker_network_enable_and_disable_share_the_target_listener() {
     let mut ctx = TestContext::new();
-    load_service_worker_target(&mut ctx, "SID-service-worker");
-    ctx.with_fixture(|conn| {
-        conn.service_worker_target_for_session_mut(Some("SID-service-worker"))
-            .expect("service worker target session should exist")
-            .record_fetch_diagnostic(service_worker_fetch_diagnostic(1))
-    });
-
-    ctx.process_async(json!({
-        "id": 83,
-        "method": "Network.enable",
-        "sessionId": "SID-service-worker"
-    }))
-    .await;
-
-    ctx.expect_result(83, json!({}), Some("SID-service-worker"));
-    ctx.with_fixture(|conn| {
-        let target = {
-            conn.service_worker_target_for_session(Some("SID-service-worker"))
-                .expect("service worker target session should exist")
-        };
-        assert!(target.network_enabled("SID-service-worker"));
-        assert!(
-            target
-                .pending_fetch_diagnostics("SID-service-worker")
-                .is_empty(),
-            "Network.enable should start at the current service worker diagnostic tail"
-        );
-    });
-
-    ctx.with_fixture(|conn| {
-        conn.service_worker_target_for_session_mut(Some("SID-service-worker"))
-            .expect("service worker target session should exist")
-            .record_fetch_diagnostic(service_worker_fetch_diagnostic(2))
-    });
-    ctx.with_fixture(|conn| {
-        assert_eq!(
-            conn.service_worker_target_for_session(Some("SID-service-worker"))
-                .expect("service worker target session should exist")
-                .pending_fetch_diagnostics("SID-service-worker")
-                .len(),
-            1
-        )
-    });
-
-    ctx.process_async(json!({
-        "id": 84,
-        "method": "Network.disable",
-        "sessionId": "SID-service-worker"
-    }))
-    .await;
-
-    ctx.expect_result(84, json!({}), Some("SID-service-worker"));
-    ctx.with_fixture(|conn| {
-        let target = {
-            conn.service_worker_target_for_session(Some("SID-service-worker"))
-                .expect("service worker target session should exist")
-        };
-        assert!(!target.network_enabled("SID-service-worker"));
-        assert!(
-            target
-                .pending_fetch_diagnostics("SID-service-worker")
-                .is_empty()
-        );
-    });
+    let session = "SID-service-worker";
+    load_service_worker_target(&mut ctx, session);
+    for (id, method, enabled) in [
+        (83, "Network.enable", true),
+        (84, "Network.enable", true),
+        (85, "Network.disable", false),
+        (86, "Network.enable", true),
+    ] {
+        ctx.process_async(json!({"id": id, "method": method, "sessionId": session}))
+            .await;
+        ctx.expect_result(id, json!({}), Some(session));
+        ctx.with_fixture(|conn| {
+            let target = conn
+                .service_worker_target_for_session(Some(session))
+                .unwrap();
+            assert_eq!(target.network_enabled(session), enabled);
+            let listeners = target
+                .resources
+                .runtime_slot
+                .network_event_session_ids(None, None);
+            assert_eq!(
+                listeners,
+                if enabled {
+                    vec![Some(session.to_owned())]
+                } else {
+                    Vec::new()
+                }
+            );
+        });
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

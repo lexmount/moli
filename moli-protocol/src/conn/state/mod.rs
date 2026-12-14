@@ -29,6 +29,7 @@ mod target_state;
 #[cfg(test)]
 mod tests;
 mod worker_console;
+mod worker_resource;
 
 // Re-export everything so `use super::state::*` paths continue to work.
 
@@ -76,6 +77,7 @@ pub(crate) use page_slot::{
 pub use page_slot::{DocumentStartScript, IsolatedWorldDefinition, RuntimeBindingDefinition};
 
 pub(crate) use runtime_slot::{FinishedRendererDocumentNavigation, TargetRuntimeSlot};
+pub(crate) use worker_resource::WorkerResourceState;
 
 pub use fetch::TargetFetchConfig;
 pub(crate) use fetch::{

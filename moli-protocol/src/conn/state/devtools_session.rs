@@ -770,7 +770,6 @@ pub(crate) struct DevToolsNetworkSessionState {
     pub(crate) bypass_service_worker: bool,
     pub(crate) blocked_url_patterns: Vec<String>,
     pub(crate) extra_headers: moli_fetch::RequestHeaders,
-    pub(crate) service_worker_fetch_diagnostic_entries: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

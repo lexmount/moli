@@ -15,15 +15,19 @@ pub(super) fn register_service_worker_target_with_active_run(
         return outputs;
     }
     let target_id = conn.gen_target_id();
-    let mut auto_attach_owners =
-        service_worker_auto_attach_owner_sessions(conn, browser_context_id, &info)
-            .into_iter()
-            .map(|owner_session_id| {
-                let waiting_for_debugger =
-                    conn.auto_attach_owner_waits_for_debugger_on_start(owner_session_id.as_deref());
-                (owner_session_id, waiting_for_debugger)
-            })
-            .collect::<Vec<_>>();
+    let mut auto_attach_owners = conn
+        .auto_attach_owner_sessions_for_target_type("service_worker")
+        .into_iter()
+        .filter(|session| {
+            ServiceWorkerAutoAttachOwner::for_session(conn, session.as_deref(), browser_context_id)
+                .is_some_and(|owner| owner.matches(&info.scope_url, info.first_party))
+        })
+        .map(|owner_session_id| {
+            let waiting_for_debugger =
+                conn.auto_attach_owner_waits_for_debugger_on_start(owner_session_id.as_deref());
+            (owner_session_id, waiting_for_debugger)
+        })
+        .collect::<Vec<_>>();
     let related_auto_attach_owners = conn
         .service_worker_auto_attach_related_owner_sessions_for_target(
             browser_context_id,
@@ -73,12 +77,15 @@ pub(super) fn register_service_worker_target_with_active_run(
             active_renderer_run,
         );
         target.first_party = info.first_party;
-        target.interception_policy = info.interception_policy;
+        target.resources.interception_policy = info.interception_policy;
+        target
+            .resources
+            .runtime_slot
+            .bind_network_subscription(info.network_events);
         context.insert_service_worker_target(target);
         let target = context
             .service_worker_target_mut(&target_id)
             .expect("inserted service-worker target must remain resident");
-        target.network_events = info.network_events;
         let version = target
             .version_identity(browser_context_id)
             .expect("inserted service-worker target must own its version scope");
@@ -720,24 +727,28 @@ pub(super) fn record_service_worker_target_fetch_diagnostic(
     let Some(run) = target.observe_worker_run(browser_context_id, renderer_run) else {
         return outputs;
     };
-    target.record_fetch_diagnostic(diagnostic);
-    for session_id in target.session_ids() {
+    // The last listener may have detached while the renderer output was in transit.
+    if !target.resources.runtime_slot.has_network_event_listeners() {
+        return outputs;
+    }
+    let index = target.allocate_fetch_diagnostic_index();
+    let diagnostic = std::sync::Arc::new(diagnostic);
+    for session_id in target
+        .resources
+        .runtime_slot
+        .network_event_session_ids(None, None)
+        .into_iter()
+        .flatten()
+    {
         let Some(attachment) = target.protocol_attachment_identity(browser_context_id, &session_id)
         else {
             continue;
         };
-        let diagnostics = target.pending_fetch_diagnostics(&session_id).to_vec();
-        if !diagnostics.is_empty() {
-            let diagnostic_end = target.fetch_diagnostic_count();
-            let diagnostic_start = diagnostic_end.saturating_sub(diagnostics.len());
-            target.mark_fetch_diagnostics_emitted(&session_id, diagnostic_end);
-            outputs.push(WorkerTargetLifecycleOutput::ServiceWorkerFetchDiagnostics {
-                runtime: TargetServiceWorkerRuntimeAttachmentIdentity::new(attachment, run.clone()),
-                diagnostics,
-                diagnostic_start,
-                diagnostic_end,
-            });
-        }
+        outputs.push(WorkerTargetLifecycleOutput::ServiceWorkerFetchDiagnostic {
+            runtime: TargetServiceWorkerRuntimeAttachmentIdentity::new(attachment, run.clone()),
+            diagnostic: diagnostic.clone(),
+            index,
+        });
     }
     outputs
 }
