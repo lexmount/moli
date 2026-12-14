@@ -4579,6 +4579,65 @@ fn exec_command_unwrap_preserves_ranges_in_the_wrapper_and_its_descendants() {
 }
 
 #[test]
+fn exec_command_partial_font_removal_keeps_containers_and_formats_their_other_runs() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-container.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag, property, inner] of [
+    ["bold", "b", "font-weight", "i"],
+    ["italic", "i", "font-style", "b"]
+  ]) {
+    for (const css of [true, false]) {
+      document.execCommand("styleWithCSS", false, String(css));
+      const tagText = text => "<"+tag+">"+text+"</"+tag+">";
+      const other = "<"+inner+">def</"+inner+">";
+      const wrap = text => css ? '<span style="'+property+': '+command+';">'+text+'</span>' : tagText(text);
+      const paragraphs = "<p>abc</p><p>def</p><p>ghi</p>";
+      for (const [input, select, expected, selected] of [
+        [tagText(paragraphs), n => [n,2,n,0],
+         "<p>abc</p><p>def</p><p>"+wrap("ghi")+"</p>", "abcdef"],
+        [tagText("<p>abc"+other+"</p><p>ghi</p>"), n => [n.firstChild,2,n.firstChild.firstChild,3],
+         "<p>"+wrap("abc")+other+"</p><p>"+wrap("ghi")+"</p>", "def"],
+        ['<p style="'+property+': '+command+'">abcdefghi</p>', n => [n.firstChild,6,n.firstChild,3],
+         "<p>"+wrap("abc")+"def"+wrap("ghi")+"</p>", "def"],
+        [tagText('<span style="'+property+': normal">abc'+tagText("def")+'ghi</span>'),
+         n => [n.firstChild.children[0].firstChild,3,n.firstChild.children[0].firstChild,0],
+         tagText('<span style="'+property+': normal">abcdefghi</span>'), "def"],
+        ['<'+tag+' id="keep">abcdefghi</'+tag+'>', n => [n.firstChild,6,n.firstChild,3],
+         '<span id="keep">'+wrap("abc")+"def"+wrap("ghi")+"</span>", "def"],
+      ]) {
+        box.innerHTML = input;
+        const original = box.innerHTML, last = box.querySelector("p:last-child");
+        selection.setBaseAndExtent(...select(box.firstChild));
+        const active = selection.getRangeAt(0);
+        const changed = document.queryCommandState(command) && document.execCommand(command);
+        const actual = box.innerHTML;
+        if (!changed || actual !== expected || (last && last !== box.querySelector("p:last-child")) ||
+            selection.getRangeAt(0) !== active || selection.direction !== "backward" ||
+            selection.toString() !== selected || document.queryCommandState(command) ||
+            !document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== actual)
+          failures.push([command, css, input, actual, selection.toString()]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("pushing formatting into the unselected runs should evaluate");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_split_font_runs_follow_the_current_styling_mode() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-split-fonts.test/",
