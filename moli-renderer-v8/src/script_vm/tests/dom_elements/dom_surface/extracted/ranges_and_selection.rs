@@ -4313,6 +4313,54 @@ fn exec_command_partial_font_removal_keeps_containers_and_formats_their_other_ru
 }
 
 #[test]
+fn exec_command_mixed_font_runs_distinguish_active_and_requested_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-mixed-fonts.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag, property, inactive, active, exact] of [
+    ["bold", "b", "font-weight", "500", "600", "700"],
+    ["italic", "i", "font-style", "normal", "oblique", "italic"]
+  ]) {
+    const span = (value, text) => '<span style="'+property+':'+value+'">'+text+'</span>';
+    for (const css of [false, true]) {
+      document.execCommand("styleWithCSS", false, String(css));
+      const wrap = text => css ? '<span style="'+property+': '+command+';">'+text+'</span>'
+                               : '<'+tag+'>'+text+'</'+tag+'>';
+      for (const value of [active, exact]) {
+        box.innerHTML = span(inactive, "ab") + span(value, "cd");
+        const original = box.innerHTML;
+        selection.setBaseAndExtent(box.lastChild.firstChild, 1, box.firstChild.firstChild, 1);
+        const range = selection.getRangeAt(0);
+        const mixed = !document.queryCommandState(command) && document.queryCommandIndeterm(command);
+        const changed = document.execCommand(command);
+        const expected = span(inactive, "a"+wrap("b")) + span(value, (value === exact ? "c" : wrap("c"))+"d");
+        const result = box.innerHTML;
+        if (!mixed || !changed || result !== expected || !document.queryCommandState(command) ||
+            document.queryCommandIndeterm(command) || selection.getRangeAt(0) !== range ||
+            selection.direction !== "backward" || selection.toString() !== "bc" ||
+            !document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== result)
+          failures.push([command, css, value, result]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("applying a style across mixed font runs should evaluate");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_split_font_runs_follow_the_current_styling_mode() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-split-fonts.test/",

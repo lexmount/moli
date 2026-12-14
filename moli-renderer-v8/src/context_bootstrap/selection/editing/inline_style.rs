@@ -36,7 +36,11 @@ use style::color::{ColorFlags, ColorSpace};
 use style::computed_values::text_decoration_style::T as TextDecorationStyle;
 use style::properties::{ComputedValues, LonghandId, PropertyDeclaration, PropertyDeclarationId};
 use style::servo_arc::Arc as ServoArc;
-use style::values::computed::{Image, Length, font::FontStyle, text::TextDecorationLine};
+use style::values::computed::{
+    Image, Length,
+    font::{FontStyle, FontWeight},
+    text::TextDecorationLine,
+};
 use style::values::generics::text::GenericTextDecorationLength;
 use style::values::specified::font::{FontSize, FontSizeKeyword};
 use style_traits::ToCss;
@@ -157,7 +161,7 @@ impl EditingInlineStyle {
             .is_some_and(|style| {
                 let font = style.get_font();
                 match self {
-                    Self::Bold => font.font_weight.value() >= 600.0,
+                    Self::Bold => font.font_weight.is_bold(),
                     Self::Italic => font.font_style != FontStyle::NORMAL,
                     _ => unreachable!(),
                 }
@@ -649,6 +653,17 @@ impl<'a> InlineStyleChange<'a> {
     fn matches(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
         if let Some(position) = self.script_position() {
             return ScriptPosition::effective(observation, node) == position;
+        }
+        // A mixed selection needs the requested value even on runs that
+        // activate the command, such as weight 600 or oblique text.
+        if let Some((font, true)) = self.font_toggle() {
+            return inline_style_element(observation.runtime(), node)
+                .and_then(|element| observation.read(element).computed_values())
+                .is_some_and(|style| match font {
+                    EditingInlineStyle::Bold => style.get_font().font_weight == FontWeight::BOLD,
+                    EditingInlineStyle::Italic => style.get_font().font_style == FontStyle::ITALIC,
+                    _ => unreachable!(),
+                });
         }
         match self {
             Self::Toggle(font, enabled) => font.is_active(observation, node) == enabled,
@@ -1523,7 +1538,16 @@ impl InlineStyleEdit<'_, '_, '_> {
         // An inline wrapper cannot override a descendant's own CSS rule.
         // Apply the value directly to the remaining leaves in that case.
         for leaf in selection.leaves {
-            if self.matches(leaf) {
+            // A legacy <b> uses relative weight and can resolve to 900.
+            // Once it has made the text bold, keep the requested markup.
+            let applied = match self.change {
+                InlineStyleChange::Toggle(EditingInlineStyle::Bold, true) if !self.css => {
+                    EditingInlineStyle::Bold
+                        .is_active(&mut StyleObservation::new(self.runtime()), leaf)
+                }
+                _ => self.matches(leaf),
+            };
+            if applied {
                 continue;
             }
             if is_text(self.runtime(), leaf) {
