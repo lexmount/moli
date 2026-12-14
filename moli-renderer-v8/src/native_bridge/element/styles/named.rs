@@ -5,9 +5,10 @@ use super::declaration::{
     style_runtime_and_handle_from_object,
 };
 use super::public_layout::{live_style_read_context, read_live_style_property};
-use super::style_object_forces_empty_computed;
+use super::{style_object_forces_empty_computed, style_object_lists_empty_computed_names};
 use crate::{
     css_style::css_style_declaration_property_value,
+    style_engine::{computed_longhand_count, computed_longhand_name_at},
     util::{throw_type_error, v8_string},
 };
 
@@ -86,10 +87,20 @@ pub(super) fn style_indexed_getter<'s>(
     else {
         return v8::Intercepted::kNo;
     };
-    if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        return v8::Intercepted::kNo;
-    }
     let runtime = unsafe { &*runtime_ptr };
+    if style_object_forces_empty_computed(scope, args.holder(), mode) {
+        if !style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle) {
+            return v8::Intercepted::kNo;
+        }
+        let Some(name) = computed_longhand_name_at(index as usize) else {
+            return v8::Intercepted::kNo;
+        };
+        let Some(value) = v8_string(scope, name) else {
+            return v8::Intercepted::kNo;
+        };
+        rv.set(value.into());
+        return v8::Intercepted::kYes;
+    }
     let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
     else {
         return v8::Intercepted::kYes;
@@ -117,10 +128,16 @@ pub(super) fn style_indexed_query<'s>(
     else {
         return v8::Intercepted::kNo;
     };
-    if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        return v8::Intercepted::kNo;
-    }
     let runtime = unsafe { &*runtime_ptr };
+    if style_object_forces_empty_computed(scope, args.holder(), mode) {
+        if !style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle)
+            || index as usize >= computed_longhand_count()
+        {
+            return v8::Intercepted::kNo;
+        }
+        rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
+        return v8::Intercepted::kYes;
+    }
     let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
     else {
         return v8::Intercepted::kYes;
@@ -143,11 +160,21 @@ pub(super) fn style_indexed_enumerator<'s>(
         rv.set(v8::Array::new(scope, 0));
         return;
     };
+    let runtime = unsafe { &*runtime_ptr };
     if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        rv.set(v8::Array::new(scope, 0));
+        let count =
+            if style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle)
+            {
+                computed_longhand_count()
+            } else {
+                0
+            };
+        let keys = (0..count)
+            .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
+            .collect::<Vec<_>>();
+        rv.set(v8::Array::new_with_elements(scope, &keys));
         return;
     }
-    let runtime = unsafe { &*runtime_ptr };
     let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
     else {
         return;

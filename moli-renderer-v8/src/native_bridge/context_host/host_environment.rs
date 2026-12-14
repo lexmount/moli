@@ -1599,6 +1599,32 @@ impl PageScriptHost {
             .target_context_epoch_for_document(self.document_handle())
     }
 
+    /// Tree and slot mutations bump the epoch of the Document that owns the
+    /// mutated nodes. A frame target's verdict also follows its frame's
+    /// rendered state, which the ancestor Documents control. Epochs only grow,
+    /// so their sum along the frame chain is a valid freshness key.
+    pub(crate) fn style_target_context_epoch_for_target(&self, handle: DomHandle) -> u64 {
+        let mut document = self
+            .dom_host()
+            .owner_document_handle(handle)
+            .unwrap_or_else(|| self.document_handle());
+        let mut epoch = 0u64;
+        loop {
+            epoch = epoch.saturating_add(
+                self.style_engine
+                    .target_context_epoch_for_document(document),
+            );
+            let Some(frame) = self.child_browsing_context_host_for_document_handle(document) else {
+                break;
+            };
+            match self.dom_host().owner_document_handle(frame) {
+                Some(parent) if parent != document => document = parent,
+                _ => break,
+            }
+        }
+        epoch
+    }
+
     pub(crate) fn computed_style_cache_generation_for_handle(&self, handle: DomHandle) -> u64 {
         let document = self
             .dom_host()

@@ -1155,7 +1155,7 @@ pub(crate) fn build_computed_style_object<'s>(
     let host_ref = unsafe { &*host_ptr };
     let target_context =
         computed_style_target_context(scope, host_ref, handle, child_window_handle);
-    let returns_empty_style = target_context.returns_empty_style();
+    let returns_empty_style = target_context.returns_empty_style(host_ref);
     if returns_empty_style {
         host_ref.retire_computed_style_for_inactive_handle(handle);
     }
@@ -1213,7 +1213,10 @@ pub(crate) fn build_computed_style_object<'s>(
         target_empty,
     );
     let target_context_epoch = cached_target_empty
-        .map(|_| v8::BigInt::new_from_u64(scope, host.style_target_context_epoch()).into())
+        .map(|_| {
+            v8::BigInt::new_from_u64(scope, host.style_target_context_epoch_for_target(handle))
+                .into()
+        })
         .unwrap_or_else(|| v8::undefined(scope).into());
     set_private_value(
         scope,

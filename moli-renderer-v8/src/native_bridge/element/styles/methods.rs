@@ -15,7 +15,7 @@ use super::declaration::{
     style_runtime_and_handle_from_object,
 };
 use super::public_layout::{live_style_read_context, read_live_style_property};
-use super::style_object_forces_empty_computed;
+use super::{style_object_forces_empty_computed, style_object_lists_empty_computed_names};
 
 pub(crate) fn style_set_property_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -227,11 +227,19 @@ pub(crate) fn style_item_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssStyleDeclarationItemArgs>(scope, &args) else {
         return;
     };
+    let runtime = unsafe { &*runtime_ptr };
     if style_object_forces_empty_computed(scope, args.this(), mode) {
+        if style_object_lists_empty_computed_names(scope, runtime, args.this(), mode, handle)
+            && let Some(name) =
+                crate::style_engine::computed_longhand_name_at(parsed.index as usize)
+            && let Some(name) = v8_string(scope, name)
+        {
+            rv.set(name.into());
+            return;
+        }
         rv.set_empty_string();
         return;
     }
-    let runtime = unsafe { &*runtime_ptr };
     let Some(context) = live_style_read_context(scope, args.this(), runtime, handle, mode, None)
     else {
         return;
