@@ -1,24 +1,42 @@
 use super::*;
 
+fn try_create(service: &Service) -> (DatabaseClient, Completion) {
+    let (sender, receiver) = mpsc::channel();
+    let client = service
+        .resolve(OWNER.to_vec(), "retry".into(), move |reply| {
+            sender.send(reply).unwrap();
+        })
+        .unwrap();
+    (client, receive(&receiver))
+}
+
 #[test]
 fn creation_io_errors_retry_the_same_generation_at_each_publication_boundary() {
-    {
-        let boundary = Boundary::Allocated;
+    for boundary in [Boundary::Allocated, Boundary::SchemaFull] {
         let directory = Directory::new();
         let root = directory.0.join("idb-lite");
         let mut service = Service::on_disk(root.clone(), config()).unwrap();
         service.catalog_for_test().interrupt_at(boundary);
-        let (sender, receiver) = mpsc::channel();
-        let first = service
-            .resolve(OWNER.to_vec(), "retry".into(), move |reply| {
-                let _ = sender.send(reply);
-            })
-            .unwrap();
-        assert!(matches!(
-            receive(&receiver).result,
-            Err(IndexedDbError::Io(_))
-        ));
+        let (first, reply) = try_create(&service);
+        let Err(IndexedDbError::Io(error)) = reply.result else {
+            panic!("expected retryable I/O failure, got {:?}", reply.result);
+        };
         assert!(first.state.failure.lock().is_none());
+        if boundary == Boundary::SchemaFull {
+            assert!(error.contains("full"), "{error}");
+            // WAL setup has persisted a header, but the schema transaction ran out of pages.
+            let file = path(&first);
+            assert!(fs::metadata(&file).unwrap().len() > 0);
+            let db = rusqlite::Connection::open(file).unwrap();
+            let journal: String = db
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal, "wal");
+            let objects: i64 = db
+                .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(objects, 0);
+        }
         let again = resolve(&service, OWNER, "retry");
         assert_eq!(again.id(), first.id());
         assert_eq!(again.identity().generation, first.identity().generation);
@@ -28,6 +46,25 @@ fn creation_io_errors_retry_the_same_generation_at_each_publication_boundary() {
         let recovered = Service::on_disk(root, config()).unwrap();
         verify_record(&resolve(&recovered, OWNER, "retry"));
     }
+}
+
+#[test]
+fn failed_preparation_does_not_claim_an_occupied_path_on_retry() {
+    let directory = Directory::new();
+    let service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
+    service.catalog_for_test().interrupt_at(Boundary::Allocated);
+    let (client, reply) = try_create(&service);
+    assert!(matches!(reply.result, Err(IndexedDbError::Io(_))));
+    let file = path(&client);
+    let wal = file.with_extension("sqlite-wal");
+    fs::write(&file, b"unrelated").unwrap();
+    fs::write(&wal, b"untouched").unwrap();
+    assert!(matches!(
+        try_create(&service).1.result,
+        Err(IndexedDbError::InvalidState(_))
+    ));
+    assert_eq!(fs::read(file).unwrap(), b"unrelated");
+    assert_eq!(fs::read(wal).unwrap(), b"untouched");
 }
 
 #[cfg(target_os = "linux")]
