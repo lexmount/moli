@@ -1706,7 +1706,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let raw_body = moli_core::runtime::ExternalRawDocumentBodyStream::new(body_rx, completion_rx);
     let page_storage = load_inputs.page_storage_handles();
     let main_document_commit = load_inputs
-        .main_document_commit_for_final_url(&final_url, None)
+        .main_document_commit_for_response(&final_url, &redirect_chain, None)
         .map(Arc::new);
     let prepared_future = engine
         .prepare_streaming_raw_page_from_external_body_with_storage_and_inspector_session_restores_async(
@@ -3025,7 +3025,7 @@ impl CdpConnection {
         let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
         let page_storage = load_inputs.page_storage_handles();
         let main_document_commit = load_inputs
-            .main_document_commit_for_final_url(&requested_url, None)
+            .main_document_commit_for_response(&requested_url, &[], None)
             .map(Arc::new);
         let built = self
             .navigation_engine_for_load_inputs_mut(load_inputs)
@@ -3288,7 +3288,7 @@ impl CdpConnection {
         let redirect_chain = response_head.redirect_chain;
         let page_storage = load_inputs.page_storage_handles();
         let main_document_commit = load_inputs
-            .main_document_commit_for_final_url(&final_url, None)
+            .main_document_commit_for_response(&final_url, &redirect_chain, None)
             .map(Arc::new);
         let built = self
             .navigation_engine_for_load_inputs_mut(&load_inputs)
@@ -3568,7 +3568,11 @@ async fn prepare_captured_document_response_with_engine_async(
     let raw_body = moli_core::runtime::ExternalRawDocumentBodyStream::new(body_rx, completion_rx);
     let page_storage = load_inputs.page_storage_handles();
     let main_document_commit = load_inputs
-        .main_document_commit_for_final_url(&final_url, network_error_page.as_ref())
+        .main_document_commit_for_response(
+            &final_url,
+            &head.redirect_chain,
+            network_error_page.as_ref(),
+        )
         .map(Arc::new);
     let prepared_future = engine
         .prepare_streaming_raw_page_from_external_body_with_storage_and_inspector_session_restores_async(

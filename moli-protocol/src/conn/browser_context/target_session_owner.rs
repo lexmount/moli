@@ -213,13 +213,14 @@ impl TargetNavigationLoadInputs {
         self
     }
 
-    pub(crate) fn main_document_commit_for_final_url(
+    pub(crate) fn main_document_commit_for_response(
         &self,
         final_url: &Url,
+        redirects: &[moli_fetch::RedirectInfo],
         network_error_page: Option<&NetworkErrorPageNavigation>,
     ) -> Option<RendererMainDocumentCommit> {
         self.main_document_commit_seed.as_ref().map(|seed| {
-            let mut commit = seed.resolve(final_url, network_error_page);
+            let mut commit = seed.resolve(final_url, redirects, network_error_page);
             commit.session_history_position = self.session_history_position;
             commit
         })

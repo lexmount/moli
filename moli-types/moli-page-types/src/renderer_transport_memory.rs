@@ -371,6 +371,12 @@ fn redirect_charge(redirect: &NavigationRedirect) -> usize {
         .saturating_add(headers_charge(&redirect.headers))
         .saturating_add(redirect.dispatched_request.as_ref().map_or(0, |request| {
             string_charge(&request.method)
+                .saturating_add(
+                    request
+                        .document_referrer
+                        .as_deref()
+                        .map_or(0, string_charge),
+                )
                 .saturating_add(headers_charge(&request.headers))
                 .saturating_add(request.body.as_ref().map_or(0, bytes::Bytes::len))
                 .saturating_add(request.body_text.as_deref().map_or(0, string_charge))

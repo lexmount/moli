@@ -40,7 +40,8 @@ impl SecurityServers {
         let main = TcpListener::bind("127.0.0.1:0").await?;
         let other = TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", main.local_addr()?);
-        let cross = format!("http://{}", other.local_addr()?);
+        let other_addr = other.local_addr()?;
+        let cross = format!("http://{other_addr}");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let tasks = [main, other].into_iter().map(|listener| {
             let requests = Arc::clone(&requests);
@@ -73,7 +74,7 @@ impl SecurityServers {
                                 let authority = text.lines().filter_map(|line| line.split_once(':'))
                                     .find(|(key, _)| key.eq_ignore_ascii_case("Host")).unwrap().1.trim().to_owned();
                                 let request = IncomingRequest { method, authority, path, origin, cookie, referrer };
-                                let (status, headers, body) = fixture_response(&request);
+                                let (status, headers, body) = fixture_response(&request, other_addr);
                                 requests.lock().push(request);
                                 let response = format!("HTTP/1.1 {status} Fixture\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                                 let _ = stream.write_all(response.as_bytes()).await;
@@ -93,7 +94,10 @@ impl SecurityServers {
     }
 }
 
-fn fixture_response(request: &IncomingRequest) -> (u16, String, String) {
+fn fixture_response(
+    request: &IncomingRequest,
+    other: std::net::SocketAddr,
+) -> (u16, String, String) {
     let url = Url::parse(&format!("http://fixture.test{}", request.path)).unwrap();
     let cors = format!(
         "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\nAccess-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: x-probe\r\n",
@@ -104,69 +108,15 @@ fn fixture_response(request: &IncomingRequest) -> (u16, String, String) {
     } else {
         "Cache-Control: no-store\r\n"
     };
-    if url.path() == "/referrer-nav" {
-        // A page whose script navigates to /nav-target?case=.. one way.
-        let case = url.query().unwrap_or_default().trim_start_matches("case=");
-        let target = format!("/nav-target?case={case}");
-        let meta = |policy| format!("<meta name=referrer content={policy}>");
-        let click = "<script>setTimeout(() => l.click(), 20)</script>";
-        let (headers, body) = match case {
-            "meta-link" => (
-                String::new(),
-                format!("{}<a id=l href={target}>go</a>{click}", meta("no-referrer")),
-            ),
-            "header-link" => (
-                "Referrer-Policy: no-referrer\r\n".to_owned(),
-                format!("<a id=l href={target}>go</a>{click}"),
-            ),
-            "attr-link" => (
-                String::new(),
-                format!("<a id=l referrerpolicy=no-referrer href={target}>go</a>{click}"),
-            ),
-            "rel-link" => (
-                String::new(),
-                format!("<a id=l rel=noreferrer href={target}>go</a>{click}"),
-            ),
-            "origin-link" => (
-                String::new(),
-                format!("{}<a id=l href={target}>go</a>{click}", meta("origin")),
-            ),
-            "meta-location" => (
-                String::new(),
-                format!(
-                    "{}<script>setTimeout(() => location.href = '{target}', 20)</script>",
-                    meta("no-referrer")
-                ),
-            ),
-            "unsafe-link" => (
-                String::new(),
-                format!(
-                    "{}<a id=l referrerpolicy=unsafe-url href={target}>go</a>{click}",
-                    meta("no-referrer")
-                ),
-            ),
-            // The link's own policy must not leak into a navigation that a
-            // navigate handler starts instead of it.
-            "navigate-handler" => (
-                String::new(),
-                format!(
-                    "{}<a id=l referrerpolicy=unsafe-url href={target}>go</a><script>navigation.addEventListener('navigate', e => {{ if (e.destination.url.endsWith('case=navigate-handler')) {{ e.preventDefault(); location.href = '/nav-target?case=navigate-handler-redirect'; }} }})</script>{click}",
-                    meta("no-referrer"),
-                ),
-            ),
-            "meta-form" => (
-                String::new(),
-                format!(
-                    "{}<form id=f action=/nav-target><input name=case value={case}></form><script>setTimeout(() => f.submit(), 20)</script>",
-                    meta("no-referrer")
-                ),
-            ),
-            _ => (
-                String::new(),
-                format!("<a id=l href={target}>go</a>{click}"),
-            ),
-        };
-        return (200, format!("Content-Type: text/html\r\n{headers}"), body);
+    if matches!(url.path(), "/referrer-nav" | "/nav-child") {
+        return navigation_fixture(&url, other);
+    }
+    if url.path() == "/nav-redirect" {
+        return (
+            302,
+            "Location: /nav-target?case=redirect\r\nReferrer-Policy: no-referrer\r\n".to_owned(),
+            String::new(),
+        );
     }
     if url.path() == "/nav-target" {
         return (
@@ -1035,6 +985,79 @@ async fn csp_sandboxed_child_script_and_modulepreload_preserve_opaque_origin() -
     Ok(())
 }
 
+fn navigation_fixture(url: &Url, other: std::net::SocketAddr) -> (u16, String, String) {
+    let case = url.query().unwrap_or_default().trim_start_matches("case=");
+    let mut headers = "Content-Type: text/html\r\nCache-Control: no-store\r\n".to_owned();
+    let target = format!("/nav-target?case={case}");
+    let click = "<script>setTimeout(() => l.click(), 20)</script>";
+    let submit = "<script>setTimeout(() => f.submit(), 20)</script>";
+    let meta = "<meta name=referrer content=no-referrer>";
+    let link = |attrs: &str| format!(r#"<a id=l {attrs} href="{target}">go</a>{click}"#);
+    let body = match case {
+        "plain-link" => link(""),
+        "meta-link" => format!("{meta}{}", link("")),
+        "header-link" => {
+            headers.push_str("Referrer-Policy: no-referrer\r\n");
+            link("")
+        }
+        "attr-link" => link("referrerpolicy=no-referrer"),
+        "rel-link" => link("rel=noreferrer"),
+        "origin-link" => format!("<meta name=referrer content=origin>{}", link("")),
+        "unsafe-link" => format!("{meta}{}", link("referrerpolicy=unsafe-url")),
+        "invalid-attr" => format!(
+            r#"{meta}<a id=l referrerpolicy="origin, unsafe-url" href="http://{other}{target}">go</a>{click}"#
+        ),
+        "meta-location" => {
+            format!("{meta}<script>setTimeout(() => location.href = '{target}', 20)</script>")
+        }
+        "meta-form" => format!(
+            "{meta}<form id=f action=/nav-target><input name=case value={case}></form>{submit}"
+        ),
+        "rel-get" | "rel-post" | "noopener" => {
+            let method = if case == "rel-post" { "post" } else { "get" };
+            let rel = if case == "noopener" {
+                "noopener"
+            } else {
+                "opener NoReFeRrEr"
+            };
+            format!(
+                r#"<form id=f method={method} rel="{rel}" action="{target}">
+                <input name=case value={case}></form>{submit}"#
+            )
+        }
+        // Cancelling the click must also discard its override.
+        "navigate-handler" => format!(
+            r#"{meta}<a id=l referrerpolicy=unsafe-url href="/cancelled">go</a>
+            <script>navigation.addEventListener('navigate', e => {{
+                e.preventDefault(); location.href = '{target}';
+            }}, {{ once: true }})</script>{click}"#
+        ),
+        "mutate-attr" | "mutate-rel" => {
+            let attr = if case == "mutate-rel" {
+                "rel=noreferrer"
+            } else {
+                "referrerpolicy=no-referrer"
+            };
+            format!(
+                r#"<a id=l {attr} href="{target}">go</a>
+                <script>navigation.addEventListener('navigate', () => {{
+                    l.removeAttribute('rel'); l.setAttribute('referrerpolicy', 'unsafe-url');
+                }})</script>{click}"#
+            )
+        }
+        "child-top" | "child-cross" if url.path() == "/referrer-nav" => format!(
+            r#"<meta name=referrer content=unsafe-url><iframe src="/nav-child?case={case}"></iframe>"#
+        ),
+        "child-top" => link("target=_top"),
+        "child-cross" => {
+            format!(r#"<a id=l target=_top href="http://{other}{target}">go</a>{click}"#)
+        }
+        "redirect" => format!("<a id=l href=/nav-redirect>go</a>{click}"),
+        _ => panic!("unexpected navigation fixture {url}"),
+    };
+    (200, headers, body)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn top_level_navigations_apply_the_document_and_link_referrer_policy() -> Result<()> {
     let server = SecurityServers::spawn().await?;
@@ -1052,24 +1075,53 @@ async fn top_level_navigations_apply_the_document_and_link_referrer_policy() -> 
         ("meta-form", None),
         ("unsafe-link", Some(source("unsafe-link"))),
         ("navigate-handler", None),
+        (
+            "child-top",
+            Some(format!("{origin}/nav-child?case=child-top")),
+        ),
+        ("child-cross", Some(format!("{origin}/"))),
+        ("mutate-rel", None),
+        ("mutate-attr", None),
+        ("redirect", None),
+        ("invalid-attr", None),
+        ("noopener", Some(source("noopener"))),
+        ("rel-get", None),
+        ("rel-post", None),
     ] {
-        browser
+        let mut page = browser
             .fetch_with_wait_until(
                 &source(case),
                 moli_core::runtime::RenderedDomWaitUntil::NetworkIdle,
                 std::time::Duration::from_secs(5),
             )
             .await?;
+        let document_referrer = page
+            .evaluate_runtime_expression_with_await_async("document.referrer", false)
+            .await?;
         let requests = server.requests.lock();
-        let path = match case {
-            "navigate-handler" => "/nav-target?case=navigate-handler-redirect".to_owned(),
-            _ => format!("/nav-target?case={case}"),
-        };
+        let path = format!("/nav-target?case={case}");
         let target = requests
             .iter()
             .find(|request| request.path == path)
             .unwrap_or_else(|| panic!("{case}: no navigation request in {requests:?}"));
+        assert_eq!(
+            target.method,
+            if case == "rel-post" { "POST" } else { "GET" },
+            "{case}"
+        );
+        if matches!(case, "child-cross" | "invalid-attr") {
+            assert_eq!(
+                format!("http://{}", target.authority),
+                server.cross,
+                "{case}"
+            );
+        }
         assert_eq!(target.referrer, expected, "{case}");
+        assert_eq!(
+            document_referrer["value"],
+            expected.as_deref().unwrap_or_default(),
+            "{case}"
+        );
     }
     Ok(())
 }

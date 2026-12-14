@@ -144,16 +144,16 @@ fn queue_popup_target_navigation(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HyperlinkPopupRelations {
-    suppress_opener: bool,
-    suppress_referrer: bool,
+pub(in crate::native_bridge::element) struct NavigationRelations {
+    pub(in crate::native_bridge::element) suppress_opener: bool,
+    pub(in crate::native_bridge::element) suppress_referrer: bool,
 }
 
-fn hyperlink_popup_relations(
+pub(in crate::native_bridge::element) fn navigation_relations(
     runtime: &PageScriptHost,
     source_handle: DomHandle,
     target_name: &str,
-) -> HyperlinkPopupRelations {
+) -> NavigationRelations {
     let rel = runtime
         .dom_host()
         .node(source_handle)
@@ -172,7 +172,7 @@ fn hyperlink_popup_relations(
             has_noreferrer = true;
         }
     }
-    HyperlinkPopupRelations {
+    NavigationRelations {
         suppress_opener: has_noreferrer
             || has_noopener
             || (target_name.eq_ignore_ascii_case("_blank") && !has_opener),
@@ -211,7 +211,9 @@ fn hyperlink_navigation_initiator(
             .node(source_handle)
             .and_then(crate::dom::native::Node::as_element)
             .and_then(|element| element.attribute("referrerpolicy"))
-            .and_then(crate::referrer_policy::normalize_referrer_policy)
+            .map(super::super::canonical_referrer_policy_value)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
             .or_else(|| policy.referrer_policy.clone())
     };
     crate::runtime::RendererNavigationInitiator::new(
@@ -243,7 +245,7 @@ pub(super) fn hyperlink_download_initiator(
         dispatch_scope,
         &document_url,
         &policy,
-        hyperlink_popup_relations(runtime, source_handle, "_self").suppress_referrer,
+        navigation_relations(runtime, source_handle, "_self").suppress_referrer,
     ))
 }
 
@@ -297,7 +299,7 @@ fn navigate_hyperlink_popup_target<'s>(
     source_element: Option<v8::Local<'s, v8::Object>>,
     user_initiated: bool,
 ) -> bool {
-    let relations = hyperlink_popup_relations(unsafe { &*runtime_ptr }, source_handle, target_name);
+    let relations = navigation_relations(unsafe { &*runtime_ptr }, source_handle, target_name);
     let Some(dispatch_scope) =
         browsing_context_dispatch_scope_for_node(scope, runtime_ptr, source_handle)
     else {
@@ -822,8 +824,7 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
                         dispatch_scope,
                         &runtime.document_url_for_handle(document),
                         &policy,
-                        hyperlink_popup_relations(runtime, source_handle, "_self")
-                            .suppress_referrer,
+                        navigation_relations(runtime, source_handle, "_self").suppress_referrer,
                     ),
                     initial_document_environment: None,
                 }),

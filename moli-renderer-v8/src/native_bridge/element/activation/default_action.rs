@@ -2085,32 +2085,8 @@ pub(in crate::native_bridge) fn navigate_form_target_browsing_context(
     history: NavigationHistoryMutation,
     user_initiated: bool,
     initiator: RendererNavigationInitiator,
+    exposes_opener: bool,
 ) -> bool {
-    let special_target = target_name.and_then(SpecialBrowsingContextTarget::parse);
-    let exposes_opener = {
-        let runtime = unsafe { &*runtime_ptr };
-        let rel = runtime
-            .dom_host()
-            .node(form_handle)
-            .and_then(Node::as_element)
-            .and_then(|element| element.attribute("rel"))
-            .unwrap_or_default();
-        let mut has_opener = false;
-        let mut has_noopener = false;
-        let mut has_noreferrer = false;
-        for token in rel.split_ascii_whitespace() {
-            if token.eq_ignore_ascii_case("opener") {
-                has_opener = true;
-            } else if token.eq_ignore_ascii_case("noopener") {
-                has_noopener = true;
-            } else if token.eq_ignore_ascii_case("noreferrer") {
-                has_noreferrer = true;
-            }
-        }
-        !has_noreferrer
-            && !has_noopener
-            && (has_opener || special_target != Some(SpecialBrowsingContextTarget::Blank))
-    };
     let target_document = {
         let runtime = unsafe { &*runtime_ptr };
         runtime

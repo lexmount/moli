@@ -1509,3 +1509,74 @@ async fn request_interception_preserves_service_worker_navigation() {
 async fn response_interception_preserves_service_worker_client_after_body_capture() {
     service_worker_navigation_contract(Some("Response")).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renderer_redirects_commit_the_referrer_sent_to_the_destination() {
+    tokio::task::LocalSet::new().run_until(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let (seen, mut referrers) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new()
+            .route("/source", get(|| async {
+                axum::response::Html(r#"<a id="link" href="/remove">Next</a>"#)
+            }))
+            .route("/remove", get(|| async {
+                (StatusCode::FOUND, [("location", "/destination"), ("referrer-policy", "no-referrer")])
+            }))
+            .route("/trim", get(|| async {
+                (StatusCode::FOUND, [("location", "/relax"), ("referrer-policy", "origin")])
+            }))
+            .route("/relax", get(|| async {
+                (StatusCode::FOUND, [("location", "/destination"), ("referrer-policy", "unsafe-url")])
+            }))
+            .route("/destination", get(move |headers: HeaderMap| async move {
+                seen.send(headers.get("referer").map(|value| value.to_str().unwrap().to_owned())).unwrap();
+                axum::response::Html("<title>destination</title>")
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let destination = format!("{origin}destination");
+        for (expression, expected, intercept) in [
+            ("document.getElementById('link').click()", None, false),
+            ("location.assign('/trim')", Some(origin.as_str()), true),
+        ] {
+            let mut ctx = TestContext::new();
+            ctx.enable_background_navigation_scheduler_for_test();
+            with_loaded_http_document(&mut ctx, &format!("{origin}source?private"), "SID-1", "TID-1").await;
+            enable_runtime_async(&mut ctx, "SID-1", 1).await;
+            ctx.sent.clear();
+            if intercept {
+                ctx.process_async(json!({"id": 2, "method": "Fetch.enable", "sessionId": "SID-1",
+                    "params": {"patterns": [{"urlPattern": destination, "requestStage": "Response"}]},
+                })).await;
+                ctx.expect_result(2, json!({}), Some("SID-1"));
+            }
+            ctx.process_and_wait_for_response_async(json!({"id": 3, "method": "Runtime.evaluate", "sessionId": "SID-1",
+                "params": {"expression": expression},
+            })).await;
+            let trigger = take_response_by_id(&mut ctx, 3);
+            assert!(trigger["result"]["exceptionDetails"].is_null(), "{trigger}");
+            if intercept {
+                let pause = wait_for_request_paused(&mut ctx, &destination, "redirect destination").await;
+                // Reading the body forces the captured response commit path.
+                ctx.process_and_wait_for_response_async(json!({
+                    "id": 4, "method": "Fetch.getResponseBody", "sessionId": "SID-1",
+                    "params": {"requestId": pause["params"]["requestId"]},
+                })).await;
+                assert!(take_response_by_id(&mut ctx, 4)["result"]["body"].is_string());
+                ctx.process_and_wait_for_response_async(json!({
+                    "id": 5, "method": "Fetch.continueResponse", "sessionId": "SID-1",
+                    "params": {"requestId": pause["params"]["requestId"]},
+                })).await;
+                ctx.expect_result(5, json!({}), Some("SID-1"));
+            }
+            wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+            assert_eq!(referrers.try_recv().unwrap().as_deref(), expected);
+            ctx.process_async(json!({"id": 6, "method": "Runtime.evaluate", "sessionId": "SID-1",
+                "params": {"expression": "[location.href, document.referrer]", "returnByValue": true},
+            })).await;
+            assert_eq!(take_response_by_id(&mut ctx, 6)["result"]["result"]["value"],
+                json!([destination, expected.unwrap_or_default()]));
+        }
+        server.abort();
+    }).await;
+}
