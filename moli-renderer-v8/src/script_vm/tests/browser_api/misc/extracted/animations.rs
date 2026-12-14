@@ -76,6 +76,27 @@ fn element_animation_dispatches_finish_to_event_target_listeners() {
 }
 
 #[test]
+fn keyframe_effect_set_keyframes_validates_receiver_and_argument() {
+    let mut vm = new_storage_test_vm("https://effect-set-keyframes.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const setter = KeyframeEffect.prototype.setKeyframes;
+    const effect = new KeyframeEffect(null, []);
+    const rejects = callback => {
+        try { callback(); return false; } catch (error) { return error instanceof TypeError; }
+    };
+    return rejects(() => setter.call({}, [])) && rejects(() => effect.setKeyframes())
+        && rejects(() => effect.setKeyframes(17)) && effect.setKeyframes(null) === undefined;
+})()
+"#,
+        )
+        .expect("setKeyframes Web IDL validation should evaluate");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
     let mut vm = new_parsed_test_vm(
         "https://animation-finish-time.test/",
@@ -447,9 +468,14 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
 
               const fakeAnimation = Object.create(Animation.prototype);
               const fakeEffect = Object.create(KeyframeEffect.prototype);
-              KeyframeEffect.prototype.setKeyframes.call(fakeEffect, [
-                { backgroundImage: "url(fake-own.png)" }
-              ]);
+              let fakeEffectError = "none";
+              try {
+                KeyframeEffect.prototype.setKeyframes.call(fakeEffect, [
+                  { backgroundImage: "url(fake-own.png)" }
+                ]);
+              } catch (error) {
+                fakeEffectError = error.name;
+              }
               const fakeEffectOwnSlots = Object.getOwnPropertyNames(fakeEffect)
                 .filter(name => name.startsWith("__moliKeyframeEffect"))
                 .sort();
@@ -474,6 +500,7 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
                 keyframeOwnSlots,
                 pollutedAnimationOwnSlots,
                 pollutedKeyframeOwnSlots,
+                fakeEffectError,
                 fakeEffectOwnSlots,
                 fakeAnimationOwnSlotsAfterPlay,
                 finish,
@@ -499,7 +526,7 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
 
     assert_eq!(
         result,
-        r#"{"animationOwnSlots":[],"keyframeOwnSlots":[],"pollutedAnimationOwnSlots":["__moliAnimationEffect","__moliAnimationFinishedResolve","__moliAnimationOnfinish","__moliAnimationPlayState"],"pollutedKeyframeOwnSlots":["__moliKeyframeEffectKeyframes"],"fakeEffectOwnSlots":[],"fakeAnimationOwnSlotsAfterPlay":[],"finish":"ok","real":"running|url(\"https://animations-declared-slots.test/real.png\")|ok|finished|1|none|url(\"https://animations-declared-slots.test/updated.png\")","fake":"||"}"#
+        r#"{"animationOwnSlots":[],"keyframeOwnSlots":[],"pollutedAnimationOwnSlots":["__moliAnimationEffect","__moliAnimationFinishedResolve","__moliAnimationOnfinish","__moliAnimationPlayState"],"pollutedKeyframeOwnSlots":["__moliKeyframeEffectKeyframes"],"fakeEffectError":"TypeError","fakeEffectOwnSlots":[],"fakeAnimationOwnSlotsAfterPlay":[],"finish":"ok","real":"running|url(\"https://animations-declared-slots.test/real.png\")|ok|finished|1|none|url(\"https://animations-declared-slots.test/updated.png\")","fake":"||"}"#
     );
 }
 
