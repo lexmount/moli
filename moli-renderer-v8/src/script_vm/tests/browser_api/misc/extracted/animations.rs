@@ -325,6 +325,44 @@ fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
     );
 }
 #[test]
+fn active_keyframe_effect_moves_between_animation_registries() {
+    let mut vm = new_parsed_test_vm(
+        "https://retarget-keyframe-effect.test/",
+        "<!doctype html><div id='first'></div><div id='second'></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const first = document.getElementById('first');
+            const second = document.getElementById('second');
+            let cancelOnRead = false;
+            const frames = {get backgroundImage() {
+                if (cancelOnRead) animation.cancel();
+                return 'none';
+            }};
+            const effect = new KeyframeEffect(first, frames, 10_000);
+            const animation = new Animation(effect);
+            animation.play();
+            const initial = effect.target === first && first.getAnimations()[0] === animation;
+            effect.target = second;
+            const moved = first.getAnimations().length === 0 && second.getAnimations()[0] === animation;
+            effect.target = null;
+            const detached = effect.target === null && second.getAnimations().length === 0;
+            effect.target = first;
+            const restored = first.getAnimations()[0] === animation;
+            cancelOnRead = true;
+            effect.target = second;
+            const cancelled = animation.playState === 'idle' &&
+                first.getAnimations().length === 0 && second.getAnimations().length === 0;
+            JSON.stringify([initial, moved, detached, restored, cancelled]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true,true,true]",
+    );
+}
+
+#[test]
 fn keyframe_effect_applies_background_image_against_document_base_url() {
     let mut vm = new_parsed_test_vm(
         "https://animations.test/page.html",
