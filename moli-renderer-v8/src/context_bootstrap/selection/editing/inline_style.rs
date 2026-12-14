@@ -3,7 +3,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::super::editing_caret::{InlineWhitespaceNeighbors, is_collapsible_space};
-use super::block_selection::{is_inline_node, node_edges, ordered_selection, selection_overlap};
+use super::block_selection::{
+    is_inline_node, node_edges, ordered_selection, outward_boundary, selection_overlap,
+};
 use super::bookmarks::{
     SelectionBookmark, move_children_preserving_ranges, restore_editing_selection,
     split_bookmarked_element, split_bookmarked_text,
@@ -1478,6 +1480,9 @@ impl InlineStyleEdit<'_, '_, '_> {
         }
         let mut changed = self.split_endpoint(true)?;
         changed |= self.split_endpoint(false)?;
+        if let Some((font, false)) = self.change.font_toggle() {
+            changed |= self.push_down_font(font)?;
+        }
         let added_decoration = match self.change {
             InlineStyleChange::Toggle(style, true) => {
                 style.decoration_line().map(|line| (style, line))
@@ -1574,6 +1579,7 @@ impl InlineStyleEdit<'_, '_, '_> {
                     node != self.host
                         && self.is_editable(node)
                         && is_inline_node(self.runtime(), node)
+                        && (!self.change.clears_font_style() || self.can_split_font_ancestor(node))
                 })
                 .filter(|&node| {
                     // The strikeThrough command normalizes the selected part
@@ -1620,6 +1626,80 @@ impl InlineStyleEdit<'_, '_, '_> {
                 return Some(true);
             }
         }
+    }
+
+    fn can_split_font_ancestor(&self, node: DomHandle) -> bool {
+        let Some(element) = self.dom().node(node).and_then(Node::as_element) else {
+            return true;
+        };
+        // A reset ends the inherited run. Never clone a container's identity
+        // or split a wrapper around whole paragraphs.
+        !self.matches(node)
+            && is_modifiable_inline_element(element)
+            && !self.dom().child_handles(node).any(|child| {
+                self.dom()
+                    .node(child)
+                    .is_some_and(is_prohibited_paragraph_child)
+            })
+    }
+
+    fn push_down_font(&mut self, font: EditingInlineStyle) -> Option<bool> {
+        // Only ancestors of a boundary can have both selected and unselected
+        // content. Clear their style once, then restore it on the untouched
+        // inline runs inside each paragraph.
+        let mut sources = Vec::new();
+        let mut observation = StyleObservation::new(self.runtime());
+        for point in self.bounds()? {
+            for node in std::iter::successors(Some(point.container), |&n| self.dom().parent_node(n))
+                .take_while(|&n| n != self.host && self.is_editable(n))
+            {
+                let Some(element) = self.dom().node(node)?.as_element() else {
+                    continue;
+                };
+                if !font.is_active(&mut observation, node) {
+                    break;
+                }
+                let declared =
+                    raw_inline_style_property_value(self.runtime(), node, font.property());
+                let simple = declared.as_deref().map_or_else(
+                    || element.is_html_element(font.tag()),
+                    |value| {
+                        value == font.value(true)
+                            || (font == EditingInlineStyle::Bold && value == "700")
+                    },
+                );
+                if simple
+                    && !sources.contains(&node)
+                    && !element.has_attribute("is")
+                    && !self
+                        .runtime()
+                        .element_inline_style_declaration_state(node)
+                        .is_some_and(|style| style.block.property_priority(font.property()))
+                {
+                    sources.push(node);
+                }
+            }
+        }
+        let mut changed = false;
+        for node in sources {
+            let mut outside = self.unselected_children(node)?;
+            if outside.is_empty() {
+                continue;
+            }
+            outside.retain(|&child| {
+                !self.matches(child) && !self.change.specified(self.runtime(), child)
+            });
+            if !self.clear_conflicting_style(node)? {
+                continue;
+            }
+            changed = true;
+            for child in outside {
+                if self.matches(child) {
+                    self.wrap(child, InlineStyleChange::Toggle(font, true), self.css, None)?;
+                }
+            }
+        }
+        Some(changed)
     }
 
     fn normalize_split_font_wrapper(
@@ -1797,8 +1877,8 @@ impl InlineStyleEdit<'_, '_, '_> {
         let dom = self.dom();
         let [start, end] = self.bounds()?;
         let bounds = [
-            lift_editing_boundary(dom, self.host, start, false),
-            lift_editing_boundary(dom, self.host, end, true),
+            outward_boundary(dom, self.host, start, false),
+            outward_boundary(dom, self.host, end, true),
         ];
         let mut outside = Vec::new();
         let mut pending = dom.child_handles_reversed(node).collect::<Vec<_>>();

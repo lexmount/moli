@@ -55,6 +55,22 @@ pub(super) fn block_bounds_including_table_groups(
     Some(bounds)
 }
 
+pub(super) fn outward_boundary(
+    dom: &DomHost,
+    host: DomHandle,
+    point: Boundary,
+    end: bool,
+) -> Boundary {
+    // Include fully selected wrappers and exclude siblings that merely touch
+    // the selection.
+    let inward_edge = lift_editing_boundary(dom, host, point, !end);
+    if inward_edge != point {
+        inward_edge
+    } else {
+        lift_editing_boundary(dom, host, point, end)
+    }
+}
+
 pub(super) fn selection_overlap(
     dom: &DomHost,
     handle: DomHandle,
