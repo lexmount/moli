@@ -981,6 +981,68 @@ fn exec_command_delete_prunes_empty_formatting_and_restores_typing_styles() {
 }
 
 #[test]
+fn exec_command_delete_removes_an_emptied_formatting_run_between_text_nodes() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-formatting-run.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const css of ["false", "true"]) {
+      document.execCommand("styleWithCSS", false, css);
+      for (const nested of [false, true]) {
+        host.innerHTML = nested ? "a<b><i>abc</i></b>b" : "a<b>abc</b>b";
+        host.focus();
+        const bold = host.querySelector("b");
+        const text = (bold.firstElementChild || bold).firstChild;
+        const left = host.firstChild;
+        const right = host.lastChild;
+        selection.setBaseAndExtent(text, 3, text, 0);
+        if (!document.execCommand(command) || bold.isConnected || host.innerHTML !== "ab"
+            || !selection.isCollapsed || selection.anchorNode !== left || selection.anchorOffset !== 1
+            || host.lastChild !== right || !document.queryCommandState("bold")
+            || document.queryCommandState("italic") !== nested)
+          return command + " " + css + " deletion: " + host.innerHTML;
+        if (!document.execCommand("insertText", false, "x") || host.textContent !== "axb"
+            || !document.queryCommandState("bold") || document.queryCommandState("italic") !== nested
+            || host.innerHTML !== (nested ? "a<b><i>x</i></b>b" : "a<b>x</b>b"))
+          return command + " " + css + " typing: " + host.innerHTML;
+      }
+      for (const [tag, state] of [["b", "bold"], ["i", "italic"], ["u", "underline"],
+                                  ["strong", "bold"], ["em", "italic"], ["strike", "strikeThrough"],
+                                  ["s", "strikeThrough"], ["sub", "subscript"], ["sup", "superscript"]]) {
+        host.innerHTML = "a<" + tag + ">abc</" + tag + ">b";
+        const text = host.firstElementChild.firstChild;
+        selection.setBaseAndExtent(text, 0, text, 3);
+        if (!document.execCommand(command) || host.innerHTML !== "ab"
+            || !document.queryCommandState(state) || !document.execCommand("insertText", false, "x")
+            || host.innerHTML !== "a<" + tag + ">x</" + tag + ">b"
+            || !selection.isCollapsed || selection.anchorOffset !== 1
+            || selection.anchorNode !== host.firstElementChild.firstChild || !document.queryCommandState(state))
+          return command + " " + css + " " + tag + " restoration: " + host.innerHTML;
+      }
+      host.innerHTML = "a<b>abc</b>b";
+      const text = host.firstElementChild.firstChild;
+      selection.setBaseAndExtent(text, 0, text, 3);
+      if (!document.execCommand(command) || !document.execCommand("bold")
+          || !document.execCommand("insertText", false, "x") || host.innerHTML !== "axb")
+        return command + " " + css + " toggle: " + host.innerHTML;
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_delete_keeps_the_typing_position_in_surviving_inline_content() {
     let mut vm = new_parsed_test_vm(
         "https://nonempty-line.test/",
@@ -992,7 +1054,7 @@ fn exec_command_delete_keeps_the_typing_position_in_surviving_inline_content() {
 (() => {
   const host = document.querySelector("div");
   document.execCommand("styleWithCSS", false, "true");
-  for (const html of ["a<b>abc</b>b", "<p><i><img>abc</i></p>", "<p><b><br>abc</b></p>",
+  for (const html of ["a<b><i>kept</i>abc</b>b", "<p><i><img>abc</i></p>", "<p><b><br>abc</b></p>",
                       '<blockquote><font color="blue">abc</font></blockquote>']) {
     host.innerHTML = html;
     host.focus();
