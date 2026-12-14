@@ -4546,6 +4546,56 @@ fn exec_command_reuses_equivalent_font_spans_without_losing_ranges() {
 }
 
 #[test]
+fn exec_command_font_name_extends_runs_across_elements_with_their_own_font() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-name-runs.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const css of [false, true]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    const wrap = text => css ? '<span style="font-family: sans-serif;">'+text+'</span>'
+                             : '<font face="sans-serif">'+text+'</font>';
+    for (const tag of ["code", "kbd", "samp", "tt"]) {
+      const element = text => "<"+tag+">"+text+"</"+tag+">";
+      for (const across of [true, false]) {
+        box.innerHTML = "ab"+element("cd")+"ef";
+        const original = box.innerHTML;
+        const middle = box.children[0];
+        if (across)
+          selection.setBaseAndExtent(box.lastChild, 1, box.firstChild, 1);
+        else
+          selection.setBaseAndExtent(middle.firstChild, 2, middle.firstChild, 0);
+        const range = selection.getRangeAt(0);
+        const changed = document.execCommand("fontName", false, "sans-serif");
+        const inner = element(wrap("cd"));
+        const expected = across ? "a"+wrap("b"+inner+"e")+"f" : "ab"+inner+"ef";
+        const result = box.innerHTML;
+        if (!changed || result !== expected || box.querySelector(tag) !== middle ||
+            selection.getRangeAt(0) !== range || selection.direction !== "backward" ||
+            selection.toString() !== (across ? "bcde" : "cd") ||
+            document.queryCommandValue("fontName") !== "sans-serif" || document.queryCommandIndeterm("fontName") ||
+            !document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== result)
+          failures.push([css, tag, across, result]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("formatting text across an inline font change should evaluate");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_font_name_retains_other_formatting_and_applies_to_typing() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-name.test/",

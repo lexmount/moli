@@ -2255,23 +2255,37 @@ impl InlineStyleEdit<'_, '_, '_> {
             if reuse_only && !reuse_existing_style {
                 continue;
             }
-            let target = std::iter::successors(Some(leaf), |&node| self.dom().parent_node(node))
-                .take_while(|&node| {
-                    self.can_wrap(node)
-                        && (node == leaf
-                            || (contained.contains(&node)
-                                && !self.change.specified(self.runtime(), node)
-                                && !keeps_existing_wrapper(node)
-                                && is_inline_node(self.runtime(), node)
-                                && self.subtree_is_editable(node)
-                                && self.change.matches(&mut observation, node) == reuse_only
-                                && (reuse_only
-                                    || self.change.can_inherit_through(&mut observation, node))))
-                })
-                .last();
-            if let Some(target) = target
-                && seen.insert(target, reuse_only).is_none()
-            {
+            if !self.can_wrap(leaf) {
+                continue;
+            }
+            let mut target = leaf;
+            while let Some(node) = self.dom().parent_node(target) {
+                if !contained.contains(&node)
+                    || !self.can_wrap(node)
+                    || self.change.specified(self.runtime(), node)
+                    || keeps_existing_wrapper(node)
+                    || !is_inline_node(self.runtime(), node)
+                    || !self.subtree_is_editable(node)
+                    || self.change.matches(&mut observation, node) != reuse_only
+                {
+                    break;
+                }
+                if !reuse_only && !self.change.can_inherit_through(&mut observation, node) {
+                    // A fully selected element with its own font (e.g. code)
+                    // can join a neighboring font run. Its contents still
+                    // need their own wrapper inside the element.
+                    if matches!(
+                        self.change,
+                        InlineStyleChange::Value(EditingInlineProperty::FontFamily, _)
+                    ) && seen.insert(node, true).is_none()
+                    {
+                        targets.push((node, true));
+                    }
+                    break;
+                }
+                target = node;
+            }
+            if seen.insert(target, reuse_only).is_none() {
                 targets.push((target, reuse_only));
             }
         }
