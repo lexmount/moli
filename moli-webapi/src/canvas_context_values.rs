@@ -5,7 +5,7 @@ pub mod transform;
 use crate::image_data::new_uint8_clamped_array_from_bytes;
 use crate::interfaces as web_api_interfaces;
 use moli_canvas::DEFAULT_FONT;
-use moli_v8_util::{set_private_value, throw_type_error};
+use moli_v8_util::{global_constructor_object, set_private_value, throw_type_error};
 use moli_webapi_declare::WebApiObject;
 use moli_webidl as webidl;
 use std::str::FromStr;
@@ -124,16 +124,86 @@ pub fn offscreen_canvas_constructor_callback<'s>(
     rv.set(args.this().into());
 }
 
-pub fn canvas_rendering_context_2d_constructor_callback<'s>(
+thread_local! {
+    static INTERNAL_CONTEXT_CONSTRUCTION: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Chromium's context constructors are `[IllegalConstructor]`. `getContext`
+/// still has to produce an instance of the constructor's template, because the
+/// context members check their receiver against it, so it constructs through the
+/// public constructor while the internal guard is active.
+fn build_context_object_through_constructor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    interface: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let ctor =
+        v8::Local::<v8::Function>::try_from(global_constructor_object(scope, interface)?).ok()?;
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            INTERNAL_CONTEXT_CONSTRUCTION.with(|depth| {
+                depth.set(depth.get().saturating_sub(1));
+            });
+        }
+    }
+    INTERNAL_CONTEXT_CONSTRUCTION.with(|depth| depth.set(depth.get() + 1));
+    let _guard = Guard;
+    ctor.new_instance(scope, &[])
+}
+
+pub fn build_canvas_rendering_context_2d_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    build_context_object_through_constructor(scope, "CanvasRenderingContext2D")
+}
+
+pub fn build_offscreen_canvas_rendering_context_2d_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    build_context_object_through_constructor(scope, "OffscreenCanvasRenderingContext2D")
+}
+
+fn context_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+    interface: &str,
 ) {
+    if !args.is_construct_call() {
+        throw_type_error(
+            scope,
+            &format!(
+                "Failed to construct '{interface}': Please use the 'new' operator, this DOM object constructor cannot be called as a function."
+            ),
+        );
+        return;
+    }
+    if !INTERNAL_CONTEXT_CONSTRUCTION.with(|depth| depth.get() > 0) {
+        throw_type_error(
+            scope,
+            &format!("Failed to construct '{interface}': Illegal constructor"),
+        );
+        return;
+    }
     init_canvas_like_context_object(scope, args.this());
     rv.set(args.this().into());
 }
 
-pub use canvas_rendering_context_2d_constructor_callback as offscreen_canvas_rendering_context_2d_constructor_callback;
+pub fn canvas_rendering_context_2d_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    context_constructor_callback(scope, args, rv, "CanvasRenderingContext2D");
+}
+
+pub fn offscreen_canvas_rendering_context_2d_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    context_constructor_callback(scope, args, rv, "OffscreenCanvasRenderingContext2D");
+}
 
 fn init_offscreen_canvas_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,

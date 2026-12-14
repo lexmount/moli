@@ -6,8 +6,6 @@ use super::super::{
     canvas::{
         canvas_rendering_context_2d_constructor_callback, offscreen_canvas_constructor_callback,
         offscreen_canvas_rendering_context_2d_constructor_callback, path_2d_constructor_callback,
-        webgl_debug_renderer_info_constructor_callback, webgl_lose_context_constructor_callback,
-        webgl_rendering_context_constructor_callback,
     },
     close_watchers::close_watcher_constructor_callback,
     css_fontface_runtime::font_face_constructor_callback,
@@ -89,17 +87,21 @@ fn non_constructible_interface_callback(
     args: v8::FunctionCallbackArguments<'_>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if args.is_construct_call()
-        && let Ok(name) = v8::Local::<v8::String>::try_from(args.data())
-    {
-        let name = name.to_rust_string_lossy(scope);
-        crate::util::throw_type_error(
-            scope,
-            &format!("Failed to construct '{name}': Illegal constructor"),
-        );
+    // The missing `new` is reported before the illegal construction, like
+    // every other interface constructor.
+    let Ok(name) = v8::Local::<v8::String>::try_from(args.data()) else {
+        illegal_constructor_callback(scope, args, rv);
         return;
-    }
-    illegal_constructor_callback(scope, args, rv);
+    };
+    let name = name.to_rust_string_lossy(scope);
+    let message = if args.is_construct_call() {
+        format!("Failed to construct '{name}': Illegal constructor")
+    } else {
+        format!(
+            "Failed to construct '{name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function."
+        )
+    };
+    crate::util::throw_type_error(scope, &message);
 }
 
 pub(in crate::context_bootstrap) fn build_constructor_template<'s>(
@@ -570,30 +572,6 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::OffscreenCanvasRenderingContext2D,
                 offscreen_canvas_rendering_context_2d_constructor_callback
-            ))
-            .length(0)
-            .build(scope)
-        }
-        ConstructorKind::WebGLRenderingContext => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::WebGLRenderingContext,
-                webgl_rendering_context_constructor_callback
-            ))
-            .length(0)
-            .build(scope)
-        }
-        ConstructorKind::WebGlDebugRendererInfo => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::WEBGLDebugRendererInfo,
-                webgl_debug_renderer_info_constructor_callback
-            ))
-            .length(0)
-            .build(scope)
-        }
-        ConstructorKind::WebGlLoseContext => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::WEBGLLoseContext,
-                webgl_lose_context_constructor_callback
             ))
             .length(0)
             .build(scope)

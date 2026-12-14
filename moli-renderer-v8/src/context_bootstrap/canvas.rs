@@ -150,11 +150,7 @@ pub(crate) use offscreen::{
     offscreen_canvas_transfer_to_image_bitmap_callback,
 };
 pub(crate) use path2d::path_2d_constructor_callback;
-pub(crate) use webgl::{
-    build_webgl_context_object, build_webgl2_context_object,
-    webgl_debug_renderer_info_constructor_callback, webgl_lose_context_constructor_callback,
-    webgl_rendering_context_constructor_callback,
-};
+pub(crate) use webgl::{build_webgl_context_object, build_webgl2_context_object};
 
 pub(super) fn install_canvas_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,

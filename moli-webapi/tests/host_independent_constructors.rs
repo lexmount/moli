@@ -185,11 +185,22 @@ fn canvas_construction_converts_dimensions_once_and_allocates_initial_pixels_wit
         let mut bytes = [1; 24];
         pixels.copy_contents(&mut bytes);
         assert_eq!(bytes, [0; 24]);
-        for source in [
-            "new CanvasRenderingContext2D()",
-            "new OffscreenCanvasRenderingContext2D()",
+        for (source, message) in [
+            (
+                "(() => { try { new CanvasRenderingContext2D(); } catch (error) { return String(error); } })()",
+                "TypeError: Failed to construct 'CanvasRenderingContext2D': Illegal constructor",
+            ),
+            (
+                "(() => { try { OffscreenCanvasRenderingContext2D(); } catch (error) { return String(error); } })()",
+                "TypeError: Failed to construct 'OffscreenCanvasRenderingContext2D': Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
+            ),
         ] {
-            let context = v8::Local::<v8::Object>::try_from(eval(scope, source)).unwrap();
+            assert_eq!(eval(scope, source).to_rust_string_lossy(scope), message);
+        }
+        for context in [
+            canvas::build_canvas_rendering_context_2d_object(scope).unwrap(),
+            canvas::build_offscreen_canvas_rendering_context_2d_object(scope).unwrap(),
+        ] {
             assert_eq!(
                 get_private_value(scope, context, canvas::CANVAS_CONTEXT_FONT_SLOT)
                     .unwrap()

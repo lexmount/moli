@@ -1,8 +1,8 @@
 use crate::interfaces as web_api_interfaces;
 use crate::webgl_values as interfaces;
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, global_constructor_object,
-    global_constructor_prototype, set_private_value, throw_type_error, v8_string, v8str,
+    callback_data_index_value, callback_data_item, get_private_value, global_constructor_prototype,
+    set_private_value, throw_type_error, v8_string, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
@@ -1482,50 +1482,21 @@ struct WebGlDebugRendererInfoObjectDeclaration {
     unmasked_renderer_webgl: f64,
 }
 
-pub fn webgl_rendering_context_constructor_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    web_api_interfaces::WebGLRenderingContext::DESCRIPTOR
-        .initialize(scope, args.this())
-        .expect("WebGL context must accept its native brand");
-    init_webgl_context_object(scope, args.this());
-    rv.set(args.this().into());
-}
-pub fn webgl_debug_renderer_info_constructor_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    WebGlDebugRendererInfoObjectDeclaration::new(0x9245 as f64, 0x9246 as f64)
-        .initialize(scope, args.this())
-        .expect("WEBGL_debug_renderer_info declaration should initialize object");
-    rv.set(args.this().into());
-}
-pub fn webgl_lose_context_constructor_callback<'s>(
-    _scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    rv.set(args.this().into());
-}
-
-fn build_constructed_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    constructor_name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let ctor =
-        v8::Local::<v8::Function>::try_from(global_constructor_object(scope, constructor_name)?)
-            .ok()?;
-    let object = ctor.new_instance(scope, &[])?;
-    Some(object)
-}
-
+/// Chromium's context constructors are `[IllegalConstructor]`: only
+/// `getContext` creates a context, never the public constructor.
 pub fn build_webgl_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    build_constructed_object(scope, "WebGLRenderingContext")
+    let prototype = global_constructor_prototype(scope, "WebGLRenderingContext")?;
+    let object = v8::Object::new(scope);
+    if object.set_prototype(scope, prototype.into()) != Some(true) {
+        return None;
+    }
+    web_api_interfaces::WebGLRenderingContext::DESCRIPTOR
+        .initialize(scope, object)
+        .ok()?;
+    init_webgl_context_object(scope, object);
+    Some(object)
 }
 pub fn build_webgl2_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -1541,14 +1512,19 @@ pub fn build_webgl2_context_object<'s>(
 pub fn build_webgl_debug_renderer_info_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(object) = build_constructed_object(scope, "WEBGL_debug_renderer_info") {
-        return Some(object);
-    }
-
     // Extension interfaces are not exposed as Worker globals in Chromium.
     // Construct the extension object directly when WebGL is running in a
     // worker realm, where no public constructor exists to instantiate.
     let object = v8::Object::new(scope);
+    if let Some(prototype) = global_constructor_prototype(scope, "WEBGL_debug_renderer_info") {
+        if object.set_prototype(scope, prototype.into()) != Some(true) {
+            return None;
+        }
+        WebGlDebugRendererInfoObjectDeclaration::new(0x9245 as f64, 0x9246 as f64)
+            .initialize(scope, object)
+            .ok()?;
+        return Some(object);
+    }
     for (name, value) in [
         ("UNMASKED_VENDOR_WEBGL", 0x9245),
         ("UNMASKED_RENDERER_WEBGL", 0x9246),
@@ -1571,7 +1547,12 @@ pub fn build_webgl_debug_renderer_info_object<'s>(
 pub fn build_webgl_lose_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    build_constructed_object(scope, "WEBGL_lose_context")
+    let prototype = global_constructor_prototype(scope, "WEBGL_lose_context")?;
+    let object = v8::Object::new(scope);
+    if object.set_prototype(scope, prototype.into()) != Some(true) {
+        return None;
+    }
+    Some(object)
 }
 
 fn is_webgl_context<'s>(
