@@ -5587,6 +5587,50 @@ fn exec_command_lists_merge_across_collapsed_text_and_keep_its_ranges() {
 }
 
 #[test]
+fn exec_command_lists_use_first_paragraph_direction_for_markers() {
+    let mut vm = new_parsed_test_vm(
+        "https://list-direction.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag] of [["insertOrderedList", "ol"], ["insertUnorderedList", "ul"]]) {
+    for (const [direction, endDirection, collapsed] of [
+      ["rtl", "ltr", true],
+      ["rtl", "rtl", false],
+      ["rtl", "ltr", false],
+      ["ltr", "rtl", false],
+      ["auto", "rtl", false],
+    ]) {
+      const after = '<p dir="' + endDirection + '" title="last">def</p>';
+      host.innerHTML = '<div id="first" class="keep" dir="' + direction + '">abc</div>' + after;
+      const start = host.firstChild.firstChild;
+      const end = host.lastChild.firstChild;
+      const live = document.createRange();
+      live.selectNodeContents(end);
+      if (collapsed) selection.collapse(start, 1);
+      else selection.setBaseAndExtent(end, 2, start, 1);
+      const range = selection.getRangeAt(0);
+      const expected = '<' + tag + ' dir="' + direction + '"><li id="first" class="keep">abc</li>' +
+        (collapsed ? "" : '<li title="last">def</li>') + '</' + tag + '>' + (collapsed ? after : "");
+      if (!document.execCommand(command) || host.innerHTML !== expected ||
+          selection.getRangeAt(0) !== range || selection.focusNode !== start || selection.focusOffset !== 1 ||
+          selection.anchorNode !== (collapsed ? start : end) || selection.anchorOffset !== (collapsed ? 1 : 2) ||
+          live.startContainer !== end || live.endContainer !== end || live.toString() !== "def") {
+        failures.push([command, direction, endDirection, collapsed, host.innerHTML, live.toString()]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_lists_convert_nested_items_at_the_selected_level() {
     let mut vm = new_parsed_test_vm(
         "https://convert-list.test/",
