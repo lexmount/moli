@@ -27,8 +27,11 @@ The runner accepts one to three binary names and cycles through all execution or
 python3 profile_cases.py /path/to/bin/main contexts buckets chunks
 python3 profile_cases.py /path/to/bin/main chunks --delay-writes
 python3 slow.py /path/to/bin/main /path/to/bin/candidate
+python3 faults.py /path/to/bin/candidate
 ```
 
 `contexts` samples 1, 10 and 100 partitions, measures creation and disposal, and exercises distinct cache namespaces with up to eight active pages at a time. `buckets` closes 20 pages after opening 32 new names per page. `chunks` holds total payload at 32 MiB while varying chunk size and writer count. It checks lengths and samples content after storage. The delay option holds each pwrite64 return for 200 microseconds.
+
+`faults.py` checks storage failures in disposable profiles. It needs strace with `--syscall-limit` support. The IndexedDB creation test fails the first WAL write with `ENOSPC`, checks a copy of the nonempty main file for an empty schema, and retries on the same page. A browser restart must read the stored value without another upgrade. Run the same script against each revision to compare behavior.
 
 `slow.py` delays fsync and fdatasync returns by 200 ms. It reports whether a same-page timer, a worker echo and a following CDP command make progress while the corresponding operation is outstanding. It then verifies the final stored state. Tracing overhead makes these diagnostics unsuitable for normal throughput comparisons.

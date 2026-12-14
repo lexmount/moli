@@ -25,6 +25,8 @@ pub(in crate::sqlite::service) enum Boundary {
     Discovered,
     #[cfg(test)]
     Opening,
+    #[cfg(test)]
+    SchemaFull,
     Allocated,
     Retiring,
     Renamed,
@@ -157,13 +159,16 @@ impl DiskCatalog {
         &self,
         path: &Path,
         identity: &DatabaseIdentity,
+        retry: bool,
     ) -> Result<(), IndexedDbError> {
         self.verify(identity, path)?;
         ensure_directory(path.parent().expect("owner directory"))?;
         match fs::symlink_metadata(path) {
-            // SQLite may have created an empty main file before an earlier
-            // attempt ran out of file descriptors. This FIFO still owns it.
-            Ok(meta) if meta.is_file() && meta.len() == 0 => {}
+            // Only this FIFO can retry a path it prepared while vacant. WAL
+            // setup can leave a nonempty file before the schema commits.
+            // Keep its journal for SQLite recovery. Database::initialize still
+            // requires an empty schema.
+            Ok(meta) if retry && meta.is_file() => return Ok(()),
             Ok(_) => {
                 return Err(IndexedDbError::InvalidState(
                     "IndexedDB path is occupied".into(),
@@ -279,9 +284,7 @@ impl DiskCatalog {
             if let Some((_, hook)) = hook {
                 hook();
             }
-            let mut fault = self.fault.lock();
-            if *fault == Some(point) {
-                *fault = None;
+            if self.take_fault(point) {
                 return Err(IndexedDbError::Io(
                     "injected IndexedDB catalog interruption".into(),
                 ));
@@ -289,6 +292,11 @@ impl DiskCatalog {
         }
         let _ = point;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::sqlite::service) fn take_fault(&self, point: Boundary) -> bool {
+        self.fault.lock().take_if(|fault| *fault == point).is_some()
     }
 
     #[cfg(test)]

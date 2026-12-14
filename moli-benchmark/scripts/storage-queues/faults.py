@@ -151,6 +151,7 @@ def run(binary, root, url, second):
         ).relative_to(seed)
         for key, name in paths.items()
     }
+    idb_creation_retry(binary, root, url, targets["db"])
     assert visit(binary, second, seed, True) == good
     for fault in [*targets, "sw-index"]:
         key = "sw" if fault == "sw-index" else fault
@@ -226,14 +227,7 @@ def run(binary, root, url, second):
                 file.chmod(0o600)
 
 
-def disk_full(binary, url, root):
-    profile = root / "data"
-    read = "(async () => (await (await caches.match('/old')).text()))()"
-    store = "(async () => {await (await caches.open('test')).put('/old', new Response('old')); return true})()"
-    with Browser(binary, profile, root) as b:
-        b.navigate(url + "/")
-        assert b.evaluate(store)
-    path = next(profile.rglob("storage-buckets-v4.cache.sqlite"))
+def fail_wal_writes(binary, root, path, *, once=False):
     wal = Path(str(path) + "-wal")
     log = root / "fault.log"
     runner = root / "trace"
@@ -245,6 +239,7 @@ def disk_full(binary, url, root):
                 "-D",
                 "-qq",
                 "-f",
+                *(["--syscall-limit=1"] if once else []),
                 "-P",
                 str(wal),
                 "-e",
@@ -259,6 +254,61 @@ def disk_full(binary, url, root):
         + ' "$@"\n'
     )
     runner.chmod(0o700)
+    return runner, log
+
+
+def idb_creation_retry(binary, root, url, relative_path):
+    profile = root / "idb-retry"
+    # The same origin and name in a fresh profile have the same flat path.
+    path = profile / relative_path
+    runner, log = fail_wal_writes(binary, root, path, once=True)
+    attempt = """new Promise((resolve, reject) => {
+        const request = indexedDB.open('db', 1);
+        let created = false;
+        request.onupgradeneeded = () => {
+            created = true;
+            request.result.createObjectStore('os').put('kept', 'key');
+        };
+        request.onerror = () => resolve(request.error.name);
+        request.onsuccess = () => {
+            const db = request.result;
+            const read = db.transaction('os').objectStore('os').get('key');
+            read.onsuccess = () => resolve([created, read.result]);
+            read.onerror = () => reject(read.error);
+            db.close();
+        };
+    })"""
+    with Browser(runner, profile, root) as b:
+        b.navigate(url + "/")
+        first = b.evaluate(attempt)
+        assert log.read_text().count("ENOSPC") == 1, first
+        assert first == "UnknownError", first
+        # Inspect a copy so the test cannot checkpoint or recover the file.
+        assert path.stat().st_size > 0
+        db = sqlite3.connect(shutil.copyfile(path, root / "header.sqlite"))
+        try:
+            assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            assert db.execute("SELECT COUNT(*) FROM sqlite_schema").fetchone() == (0,)
+        finally:
+            db.close()
+        retry = b.evaluate(attempt)
+        assert retry == [True, "kept"], (first, retry)
+    with Browser(binary, profile, root) as b:
+        b.navigate(url + "/")
+        reopened = b.evaluate(attempt)
+        assert reopened == [False, "kept"], reopened
+    print(json.dumps({"idb_create": first, "retry": retry, "reopen": reopened}), flush=True)
+
+
+def disk_full(binary, url, root):
+    profile = root / "data"
+    read = "(async () => (await (await caches.match('/old')).text()))()"
+    store = "(async () => {await (await caches.open('test')).put('/old', new Response('old')); return true})()"
+    with Browser(binary, profile, root) as b:
+        b.navigate(url + "/")
+        assert b.evaluate(store)
+    path = next(profile.rglob("storage-buckets-v4.cache.sqlite"))
+    runner, log = fail_wal_writes(binary, root, path)
     with Browser(runner, profile, root) as b:
         b.navigate(url + "/")
         error = b.evaluate("""(async () => {

@@ -70,7 +70,8 @@ impl Entry {
                         && !entry.initialized
                         && matches!(mode, OpenMode::Create)
                     {
-                        catalog.prepare(path, &entry.identity)?;
+                        catalog.prepare(path, &entry.identity, entry.path_prepared)?;
+                        entry.path_prepared = true;
                         entry.charge.set(0);
                     }
                     let mode = if entry.initialized {
@@ -89,6 +90,12 @@ impl Entry {
                 other => IndexedDbError::Io(other.to_string()),
             })?;
             if create {
+                #[cfg(test)]
+                if let Some(catalog) = &entry.catalog
+                    && catalog.take_fault(super::catalog::Boundary::SchemaFull)
+                {
+                    connection.pragma_update(None, "max_page_count", 1)?;
+                }
                 Database::initialize(&mut connection, &entry.identity)?;
                 // Loading schema can fail after the creating schema was
                 // committed. A retry must open that disk generation, not try
