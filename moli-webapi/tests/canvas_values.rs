@@ -42,7 +42,7 @@ fn standalone_webgl_state_uses_supplied_dimensions_and_protected_native_factorie
         eval(
             scope,
             r#"
-        if([...gl.getParameter(0x0BA2)].join()!=='0,0,8192,42') throw 'initial viewport';
+        if([...gl.getParameter(0x0BA2)].join()!=='0,0,20000,42') throw 'initial viewport';
         gl.viewport(2,3,4,5); const viewport=gl.getParameter(0x0BA2);viewport[2]=99;
         if([...gl.getParameter(0x0BA2)].join()!=='2,3,4,5') throw 'snapshot';
         gl.viewport(0,0,-1,1);if(gl.getError()!==0x0501 || gl.getError()!==0) throw 'error state';
@@ -50,7 +50,8 @@ fn standalone_webgl_state_uses_supplied_dimensions_and_protected_native_factorie
         globalThis.WEBGL_debug_renderer_info=function(){throw 'author extension'};
         const extension=gl.getExtension('WEBGL_debug_renderer_info');
         if(!(extension instanceof nativeExtension) || extension.UNMASKED_VENDOR_WEBGL!==0x9245) throw 'extension';
-        const precision=gl.getShaderPrecisionFormat(0,0);if(precision.precision!==23 || precision.rangeMin!==127) throw 'precision';
+        const precision=gl.getShaderPrecisionFormat(0x8B31,0x8DF2);if(precision.precision!==23 || precision.rangeMin!==127) throw 'precision';
+        if(gl.getShaderPrecisionFormat(0,0)!==null || gl.getError()!==0x0500) throw 'precision enum';
         const buffer=gl.createBuffer();if(Object.prototype.toString.call(buffer)!=='[object WebGLBuffer]') throw 'resource brand';
         "#,
         );

@@ -16,6 +16,7 @@ use crate::cli::{Cli, Commands, CommonArgs, DumpFormat, StripOptions, WebBotAuth
 use crate::network_trace::NetworkTraceConfigSummary;
 
 pub use moli_protocol_server::ServerConfig;
+use moli_webapi::webgl::{CHROME_WINDOWS_D3D11, WebGlProfile};
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -23,6 +24,8 @@ pub struct AppConfig {
     pub browser: BrowserConfig,
     pub server: ServerConfig,
     pub fetch: FetchCommandConfig,
+    /// `None` keeps the built-in default WebGL identity.
+    pub webgl_profile: Option<WebGlProfile>,
 }
 
 impl AppConfig {
@@ -155,6 +158,8 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
             "--scrollbars requires --lazy or --realtime (MOLI_LAYOUT=true or MOLI_REALTIME=true)"
         );
     }
+
+    config.webgl_profile = webgl_profile_from_args(common)?;
 
     if let Some(log_level) = common.log_level {
         config.log_filter = log_level.as_tracing_filter().to_owned();
@@ -336,6 +341,28 @@ fn configure_web_bot_auth(fetch: &mut FetchConfig, common: &CommonArgs) -> Resul
     Ok(())
 }
 
+fn webgl_profile_from_args(common: &CommonArgs) -> Result<Option<WebGlProfile>> {
+    if common.webgl_profile.is_none()
+        && common.webgl_vendor.is_none()
+        && common.webgl_renderer.is_none()
+    {
+        return Ok(None);
+    }
+    let base = match common.webgl_profile.as_deref() {
+        Some(name) => WebGlProfile::builtin(name).with_context(|| {
+            format!(
+                "unknown --webgl-profile `{name}`; expected one of: {}",
+                WebGlProfile::builtin_names().join(", ")
+            )
+        })?,
+        None => &CHROME_WINDOWS_D3D11,
+    };
+    Ok(Some(base.clone().with_unmasked(
+        common.webgl_vendor.clone(),
+        common.webgl_renderer.clone(),
+    )))
+}
+
 fn parse_block_cidrs(raw: Option<&str>) -> Result<Vec<AnyIpCidr>> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
@@ -360,6 +387,7 @@ impl Default for AppConfig {
             browser: BrowserConfig::default(),
             server: ServerConfig::default(),
             fetch: FetchCommandConfig::default(),
+            webgl_profile: None,
         }
     }
 }
@@ -434,6 +462,42 @@ mod tests {
             assert_eq!(identity.language(), "zh-CN");
             assert_eq!(identity.languages(), ["zh-CN", "en-US"]);
         }
+    }
+
+    #[test]
+    fn webgl_profile_flags_select_a_builtin_and_override_unmasked_strings() {
+        let config = AppConfig::from_cli(&Cli::parse_from(["moli", "serve"])).unwrap();
+        assert!(config.webgl_profile.is_none());
+
+        let cli = Cli::parse_from([
+            "moli",
+            "serve",
+            "--webgl-profile=chrome-macos-metal",
+            "--webgl-renderer=ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+        ]);
+        let profile = AppConfig::from_cli(&cli).unwrap().webgl_profile.unwrap();
+        assert_eq!(profile.name, "chrome-macos-metal");
+        assert_eq!(profile.unmasked_vendor, "Google Inc. (Apple)");
+        assert_eq!(
+            profile.unmasked_renderer,
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
+        );
+
+        let cli = Cli::parse_from(["moli", "serve", "--webgl-vendor=Google Inc. (Intel)"]);
+        let profile = AppConfig::from_cli(&cli).unwrap().webgl_profile.unwrap();
+        assert_eq!(profile.name, "chrome-windows-d3d11");
+        assert_eq!(profile.unmasked_vendor, "Google Inc. (Intel)");
+
+        let cli = Cli::parse_from(["moli", "serve", "--webgl-profile=chrome-linux"]);
+        let error = format!("{:#}", AppConfig::from_cli(&cli).unwrap_err());
+        assert!(
+            error.contains("unknown --webgl-profile `chrome-linux`"),
+            "{error}"
+        );
+        assert!(
+            error.contains("chrome-windows-d3d11, chrome-macos-metal"),
+            "{error}"
+        );
     }
 
     #[test]

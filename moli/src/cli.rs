@@ -790,6 +790,19 @@ pub struct CommonArgs {
     #[arg(long, conflicts_with = "user_agent")]
     pub user_agent_suffix: Option<String>,
 
+    /// Built-in WebGL identity (limits, extensions, GPU strings) for every
+    /// page and worker: `chrome-windows-d3d11` (default) or `chrome-macos-metal`.
+    #[arg(long, value_name = "NAME")]
+    pub webgl_profile: Option<String>,
+
+    /// Override the profile's UNMASKED_VENDOR_WEBGL string.
+    #[arg(long, value_name = "VENDOR")]
+    pub webgl_vendor: Option<String>,
+
+    /// Override the profile's UNMASKED_RENDERER_WEBGL string.
+    #[arg(long, value_name = "RENDERER")]
+    pub webgl_renderer: Option<String>,
+
     /// Set the browser's ordered language preferences, such as `zh-CN,en-US`.
     ///
     /// Navigator uses the list as given. HTTP requests add base languages and

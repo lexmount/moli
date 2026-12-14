@@ -4894,6 +4894,7 @@ dependencies = [
  "moli-robots",
  "moli-system-locale",
  "moli-test-support",
+ "moli-webapi",
  "parking_lot",
  "regex",
  "serde_json",
