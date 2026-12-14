@@ -1369,7 +1369,21 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
         } else {
             (RangeBoundarySide::Start, RangeBoundarySide::End)
         };
-        let from = normalize(start, first);
+        // Backspace at a multiline item moves one line up to the preceding
+        // item boundary. Its last text node is outside the affected range.
+        let from = if order.is_eq()
+            && matches!(input_type, TextEditInputType::DeleteContentBackward)
+            && deletion::list_line_separator(
+                runtime,
+                [start.container, end.container],
+                &is_editable,
+            )
+            .is_some()
+        {
+            start
+        } else {
+            normalize(start, first)
+        };
         let to = normalize(end, last);
         if boundary_order(dom, from, to).is_some_and(|order| order.is_lt()) {
             [start, end] = [from, to];
