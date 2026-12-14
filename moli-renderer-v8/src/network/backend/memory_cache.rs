@@ -729,7 +729,15 @@ fn script_cache_partition_url_component(url: Option<&Url>, fallback_url: &Url) -
 pub(in crate::network) fn raw_subresource_memory_cache_key(
     request: &Request,
 ) -> Option<RawSubresourceCacheKey> {
-    if !raw_subresource_request_is_memory_cacheable(request) {
+    let resource_type = raw_subresource_cache_type(request)?;
+    if !request.effective_cache_mode().allows_memory_cache_store()
+        || !request.redirect_chain().is_empty()
+        || !request.method.eq_ignore_ascii_case("GET")
+        || request.body.is_some()
+        || request.auth().is_some()
+        || !request.transport_follows_redirects()
+        || !raw_subresource_memory_cacheable_headers(request)
+    {
         return None;
     }
     let mut target = request.url.clone();
@@ -740,7 +748,7 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
         fetch_destination: request
             .browser_request_metadata()
             .map(BrowserRequestMetadata::fetch_destination),
-        resource_type: raw_subresource_cache_resource_type_key(request.resource_type),
+        resource_type,
         credentials_mode: request.credentials_mode.as_ref().to_owned(),
         request_origin: request
             .request_origin()
@@ -757,80 +765,35 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
     })
 }
 
-fn raw_subresource_cache_resource_type_key(resource_type: RequestResourceType) -> &'static str {
-    match resource_type {
-        RequestResourceType::Raw => "raw",
-        RequestResourceType::CssStyleSheet => "stylesheet",
-        RequestResourceType::Script
-        | RequestResourceType::ParserBlockingScript
-        | RequestResourceType::ClassicAsyncOrDeferScript
-        | RequestResourceType::LatePreloadScript => "script",
-        RequestResourceType::Image => "image",
-        RequestResourceType::Font => "font",
-        RequestResourceType::Media => "media",
-        RequestResourceType::TextTrack => "text-track",
-        _ => "other",
+fn raw_subresource_cache_type(request: &Request) -> Option<&'static str> {
+    // Fetch and XHR must observe replacements in the partition's HTTP cache.
+    // A Page-local copy would keep serving the previous response.
+    match request.resource_type {
+        RequestResourceType::Raw => match request.browser_request_metadata()? {
+            BrowserRequestMetadata::JsonModule
+            | BrowserRequestMetadata::TextModule
+            | BrowserRequestMetadata::Manifest
+            | BrowserRequestMetadata::StyleModule => Some("raw"),
+            _ => None,
+        },
+        RequestResourceType::CssStyleSheet => Some("stylesheet"),
+        RequestResourceType::Image => Some("image"),
+        RequestResourceType::Font => Some("font"),
+        RequestResourceType::Media => Some("media"),
+        RequestResourceType::TextTrack => Some("text-track"),
+        _ => None,
     }
 }
 
-fn raw_subresource_request_is_memory_cacheable(request: &Request) -> bool {
-    request.effective_cache_mode().allows_memory_cache_store()
-        && request.redirect_chain().is_empty()
-        && raw_subresource_memory_cacheable_resource_type(request)
-        && request.method.eq_ignore_ascii_case("GET")
-        && request.body.is_none()
-        && request.auth().is_none()
-        && request.transport_follows_redirects()
-        && raw_subresource_memory_cacheable_headers(request)
-}
-
-fn raw_subresource_memory_cacheable_resource_type(request: &Request) -> bool {
-    matches!(
-        request.resource_type,
-        RequestResourceType::Image
-            | RequestResourceType::Font
-            | RequestResourceType::Media
-            | RequestResourceType::TextTrack
-            | RequestResourceType::CssStyleSheet
-    ) || matches!(
-        (request.resource_type, request.browser_request_metadata()),
-        (
-            RequestResourceType::Raw,
-            Some(
-                BrowserRequestMetadata::Fetch
-                    | BrowserRequestMetadata::JsonModule
-                    | BrowserRequestMetadata::TextModule
-                    | BrowserRequestMetadata::Manifest
-                    | BrowserRequestMetadata::StyleModule
-                    | BrowserRequestMetadata::Xhr
-            )
-        )
-    )
-}
-
 fn raw_subresource_memory_cacheable_headers(request: &Request) -> bool {
-    let allow_browser_headers = request.browser_request_metadata().is_some_and(|metadata| {
-        matches!(
-            metadata,
-            BrowserRequestMetadata::Fetch
-                | BrowserRequestMetadata::JsonModule
-                | BrowserRequestMetadata::TextModule
-                | BrowserRequestMetadata::Manifest
-                | BrowserRequestMetadata::StyleModule
-                | BrowserRequestMetadata::Xhr
-        )
-    });
     request.request_headers.iter().all(|(name, _)| {
         name.eq_ignore_ascii_case("accept")
-            || (allow_browser_headers && browser_cache_ignored_request_header(name))
+            || (request.resource_type == RequestResourceType::Raw
+                && matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "accept-language" | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site"
+                ))
     })
-}
-
-fn browser_cache_ignored_request_header(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "accept" | "accept-language" | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site"
-    )
 }
 
 pub(in crate::network) fn raw_subresource_memory_cache_expiry(

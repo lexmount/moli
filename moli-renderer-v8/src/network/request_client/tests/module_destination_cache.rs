@@ -139,7 +139,6 @@ async fn script_text_pending_loads_coalesce_only_within_one_fetch_destination() 
 async fn raw_subresource_memory_cache_isolates_fetch_destinations_in_both_orders() -> Result<()> {
     for reverse in [false, true] {
         let mut destinations = [
-            BrowserRequestMetadata::Fetch,
             BrowserRequestMetadata::TextModule,
             BrowserRequestMetadata::JsonModule,
             BrowserRequestMetadata::StyleModule,
