@@ -971,7 +971,14 @@ fn unwrap_editing_element(
     let parent = destination.container;
     let children = dom.child_handles(element).collect::<Vec<_>>();
     let count = children.len() as u32;
-    move_editing_nodes(scope, runtime_ptr, children, parent, Some(element))?;
+    bookmarks::move_children_preserving_ranges(
+        scope,
+        runtime_ptr,
+        element,
+        (parent, Some(element)),
+        &children,
+        true,
+    )?;
     unsafe { &mut *runtime_ptr }
         .remove_child_appending_to_current_reaction_queue(scope, runtime_ptr, parent, element)
         .then_some(())?;
