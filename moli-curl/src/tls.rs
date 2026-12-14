@@ -129,7 +129,7 @@ impl CurlTlsConfig {
             .context("failed to configure curl TLS peer verification")?;
         easy.ssl_verify_host(verify)
             .context("failed to configure curl TLS host verification")?;
-        crate::net_profile::configure_tls(easy, self.net_profile)?;
+        crate::net_profile::configure(easy, self.net_profile)?;
         if verify {
             self.configure_ca_sources(easy)?;
         }

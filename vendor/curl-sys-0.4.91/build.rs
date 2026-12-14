@@ -327,7 +327,7 @@ fn main() {
         cfg.define("USE_NGHTTP2", None)
             .define("NGHTTP2_STATICLIB", None)
             .file("curl/lib/cf-h2-proxy.c")
-            .file("curl/lib/http2.c");
+            .file(http2_source(&dst));
 
         println!("cargo:rustc-cfg=link_libnghttp2");
         if let Some(path) = env::var_os("DEP_NGHTTP2_ROOT") {
@@ -877,4 +877,112 @@ fn brotli_include_in(root: &Path) -> Option<PathBuf> {
     }
 
     None
+}
+
+/// Moli: copy lib/http2.c with the opt-in Chrome HTTP/2 profile. Every hook is
+/// guarded by `moli_h2_chrome_enabled()`, which is false unless Moli calls
+/// `curl_moli_set_http2_chrome_profile(1)`, so default builds and transfers
+/// keep upstream behaviour. Like http_source, each replacement asserts its
+/// anchor exists exactly once; recheck them on every libcurl update.
+fn http2_source(dst: &Path) -> PathBuf {
+    println!("cargo:rerun-if-changed=moli_http2_profile.c");
+    let mut contents = fs::read_to_string("curl/lib/http2.c")
+        .unwrap()
+        .replace("\r\n", "\n");
+    let mut patch = |purpose: &str, before: &str, after: &str| {
+        assert_eq!(
+            contents.matches(before).count(),
+            1,
+            "recheck the Moli HTTP/2 profile patch ({purpose}) against bundled libcurl"
+        );
+        contents = contents.replacen(before, after, 1);
+    };
+
+    // Chrome sends four SETTINGS entries; libcurl's array holds three.
+    patch(
+        "settings capacity",
+        "#define H2_SETTINGS_IV_LEN 3\n",
+        "#define H2_SETTINGS_IV_LEN 4\n",
+    );
+    // Track partial frame writes so the HEADERS rewrite only ever sees a
+    // send_callback chunk that starts a frame.
+    patch(
+        "partial send state",
+        "  BIT(nw_out_blocked);\n};",
+        "  BIT(nw_out_blocked);\n  BIT(moli_send_partial); /* Moli: last send wrote part of a frame */\n};",
+    );
+    let anchor = "static uint32_t cf_h2_initial_win_size(struct Curl_easy *data)\n";
+    patch(
+        "profile helpers",
+        anchor,
+        &format!("{}\n{anchor}", include_str!("moli_http2_profile.c")),
+    );
+    // Per-stream initial window: SETTINGS_INITIAL_WINDOW_SIZE 6291456.
+    patch(
+        "initial stream window",
+        "    return CURLMAX((uint32_t)rps, 8192);\n#endif\n  return H2_STREAM_WINDOW_SIZE_INITIAL;\n}",
+        "    return CURLMAX((uint32_t)rps, 8192);\n#endif\n  return moli_h2_chrome_enabled() ?\n    MOLI_CHROME_STREAM_WINDOW : H2_STREAM_WINDOW_SIZE_INITIAL;\n}",
+    );
+    // Keep the stream window at Chrome's 6 MiB instead of growing to 10 MiB.
+    patch(
+        "desired stream window",
+        "  return H2_STREAM_WINDOW_SIZE_MAX;\n}",
+        "  return moli_h2_chrome_enabled() ?\n    MOLI_CHROME_STREAM_WINDOW : H2_STREAM_WINDOW_SIZE_MAX;\n}",
+    );
+    // SETTINGS ids, values and order.
+    patch(
+        "settings",
+        "                                struct cf_h2_ctx *ctx)\n{\n  iv[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;",
+        "                                struct cf_h2_ctx *ctx)\n{\n  if(moli_h2_chrome_enabled()) {\n    size_t ivlen = moli_chrome_settings(iv, data, cf_h2_initial_win_size(data));\n    if(ctx)\n      ctx->initial_win_size = iv[2].value;\n    return ivlen;\n  }\n  iv[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;",
+    );
+    // Connection WINDOW_UPDATE increment 15663105.
+    patch(
+        "connection window",
+        "  rc = nghttp2_session_set_local_window_size(ctx->h2, NGHTTP2_FLAG_NONE, 0,\n                                             HTTP2_HUGE_WINDOW_SIZE);",
+        "  rc = nghttp2_session_set_local_window_size(ctx->h2, NGHTTP2_FLAG_NONE, 0,\n                                             moli_h2_chrome_enabled() ?\n                                             MOLI_CHROME_CONN_WINDOW :\n                                             HTTP2_HUGE_WINDOW_SIZE);",
+    );
+    // Pseudo-header order m,a,s,p.
+    patch(
+        "pseudo-header order",
+        "  nva = Curl_dynhds_to_nva(&h2_headers, &nheader);\n  if(!nva) {\n    result = CURLE_OUT_OF_MEMORY;\n    goto out;\n  }\n\n  h2_pri_spec(data, &pri_spec);",
+        "  nva = Curl_dynhds_to_nva(&h2_headers, &nheader);\n  if(!nva) {\n    result = CURLE_OUT_OF_MEMORY;\n    goto out;\n  }\n  if(moli_h2_chrome_enabled())\n    moli_chrome_pseudo_order(nva, nheader);\n\n  h2_pri_spec(data, &pri_spec);",
+    );
+    // HEADERS PRIORITY flag (exclusive, depends on 0, weight 256).
+    patch(
+        "headers priority",
+        "  (void)h2;\n  (void)flags;\n  DEBUGASSERT(data);\n\n  if(!cf->connected)",
+        r#"  (void)h2;
+  (void)flags;
+  DEBUGASSERT(data);
+
+  if(moli_h2_chrome_enabled() && !ctx->moli_send_partial) {
+    int queued = moli_chrome_queue_priority_headers(ctx, buf, blen);
+    if(queued < 0) {
+      failf(data, "Failed queueing HTTP2 HEADERS");
+      return NGHTTP2_ERR_CALLBACK_FAILURE;
+    }
+    if(queued) {
+      if(cf->connected) {
+        result = Curl_cf_send_bufq(cf->next, data, &ctx->outbufq, NULL, 0,
+                                   &nwritten);
+        if(result && result != CURLE_AGAIN) {
+          failf(data, "Failed sending HTTP2 data");
+          return NGHTTP2_ERR_CALLBACK_FAILURE;
+        }
+      }
+      return (ssize_t)blen;
+    }
+  }
+
+  if(!cf->connected)"#,
+    );
+    patch(
+        "partial send tracking",
+        "  return (nwritten > SSIZE_MAX) ?\n    NGHTTP2_ERR_CALLBACK_FAILURE : (ssize_t)nwritten;\n}",
+        "  ctx->moli_send_partial = (nwritten < blen);\n  return (nwritten > SSIZE_MAX) ?\n    NGHTTP2_ERR_CALLBACK_FAILURE : (ssize_t)nwritten;\n}",
+    );
+
+    let patched = dst.join("http2.c");
+    fs::write(&patched, contents).unwrap();
+    patched
 }

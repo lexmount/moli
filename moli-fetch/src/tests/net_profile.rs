@@ -154,6 +154,9 @@ mod chrome_capture {
     ];
     pub(super) const SUPPORTED_VERSIONS: [u16; 3] = [0x8a8a, 0x0304, 0x0303];
     pub(super) const ALPN: [&str; 2] = ["h2", "http/1.1"];
+    pub(super) const AKAMAI: &str = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p";
+    /// HEADERS flags EndStream|EndHeaders|Priority; exclusive, stream 0, weight 256.
+    pub(super) const HEADERS_FLAGS: u8 = 0x25;
     /// Chrome's ClientHello extension that AWS-LC has no API to emit.
     pub(super) const TRUST_ANCHORS: u16 = 51764;
 }
@@ -274,5 +277,48 @@ async fn chrome_profile_permutes_extensions_per_connection() -> Result<()> {
         first, second,
         "extension order must be permuted per connection"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn chrome_profile_http2_preface_matches_chrome_capture() -> Result<()> {
+    use super::wire_recorder::h2::H2Priority;
+
+    let record = record_one(chrome_config(), navigation, &[b"h2", b"http/1.1"]).await?;
+    assert_eq!(record.alpn.as_deref(), Some(b"h2".as_slice()));
+    let h2 = record.h2.context("expected an HTTP/2 preface")?;
+    assert_eq!(h2.akamai(), chrome_capture::AKAMAI);
+    assert_eq!(h2.headers_flags, chrome_capture::HEADERS_FLAGS);
+    assert_eq!(
+        h2.headers_priority,
+        Some(H2Priority {
+            exclusive: true,
+            depends_on: 0,
+            weight: 256,
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn chrome_profile_http2_keeps_oversized_headers_within_frame_limit() -> Result<()> {
+    // '~' has a 13-bit Huffman code, so HPACK sends it literally and the
+    // HEADERS frame reaches the 16384-byte default maximum frame size. The
+    // PRIORITY rewrite must then leave the frame alone instead of overflowing.
+    let record = record_one(
+        chrome_config(),
+        |url| {
+            let mut request = navigation(url)?;
+            request
+                .request_headers
+                .push(("X-Large".to_owned(), vec![b'~'; 16_380]));
+            Ok(request)
+        },
+        &[b"h2"],
+    )
+    .await?;
+    let h2 = record.h2.context("expected an HTTP/2 preface")?;
+    assert_eq!(h2.header("x-large").map(str::len), Some(16_380));
+    assert_eq!(h2.headers_priority, None);
     Ok(())
 }

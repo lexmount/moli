@@ -1,6 +1,8 @@
 # Vendored from github.com/lexmount/curl-rust@9001bf8ca19e78e7169af36d15a67d6321b40c57
 # (curl-sys, curl submodule 3163ec06 = curl 8.23.0; curl/ keeps only lib/,
 # include/ and licenses). Manifest: workspace-inherited keys made explicit.
+# Moli change: build.rs patches a copy of lib/http2.c with
+# moli_http2_profile.c (opt-in Chrome HTTP/2 profile, off by default).
 [package]
 name = "curl-sys"
 version = "0.4.91+curl-8.23.0"

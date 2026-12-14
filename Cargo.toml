@@ -136,7 +136,8 @@ xml5ever = { git = "https://github.com/lexmount/html5ever", rev = "4574311c63e79
 # Share the SIMD runtime with moli-renderer-v8's XML escaper.
 v_htmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d498ffae80e836bc046501f6dfde47a" }
 curl = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
-# Vendored lexmount curl-sys at the same rev (vendor/curl-sys-0.4.91).
+# Vendored lexmount curl-sys at the same rev, plus the opt-in Chrome HTTP/2
+# profile patch (vendor/curl-sys-0.4.91/moli_http2_profile.c).
 curl-sys = { path = "vendor/curl-sys-0.4.91" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
 v8 = { path = "vendor/v8-152.2.0" }
