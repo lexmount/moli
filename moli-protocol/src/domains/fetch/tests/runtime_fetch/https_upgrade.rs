@@ -160,6 +160,10 @@ async fn serve_request(
         format!(
             "HTTP/1.1 302 Found\r\nLocation: {HTTP}{location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )
+    } else if path == "/no-content" {
+        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+    } else if path == "/attachment" {
+        "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=file.txt\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".to_owned()
     } else {
         let (mime, body) = match (secure, path) {
             (true, "/legacy") | (false, "/repeat" | "/download") => return stream.shutdown().await,
@@ -211,6 +215,71 @@ async fn network_certificate_comes_from_the_observed_document_connection() {
         assert_eq!(result["result"]["tableNames"], expected);
     }
     assert_eq!(proxy.secure_attempts("/certificate"), [true]);
+}
+
+#[tokio::test]
+async fn superseded_no_content_and_download_cannot_replace_the_document_certificate() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let proxy = UpgradeProxy::start().await;
+            for path in ["/no-content", "/attachment"] {
+                let mut ctx = proxy.context().await;
+                command(&mut ctx, 1, "Network.enable", json!({})).await;
+
+                // Hold the old response at the background owner boundary until
+                // another origin has committed its document on the same target.
+                let (sender, mut completions) = tokio::sync::mpsc::unbounded_channel();
+                ctx.with_fixture(|conn| {
+                    conn.set_background_navigation_completion_sender(sender.clone())
+                });
+                navigate(&mut ctx, 2, &format!("https://retired.example.org{path}")).await;
+                let old =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), completions.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(old.kind(), "lifecycle");
+                assert_eq!(proxy.secure_attempts(path), [true]);
+
+                ctx.enable_background_navigation_scheduler_for_test();
+                navigate(&mut ctx, 3, &format!("{HTTPS}/successor")).await;
+                wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+                let current = command(
+                    &mut ctx,
+                    4,
+                    "Network.getCertificate",
+                    json!({"origin": HTTPS}),
+                )
+                .await;
+                assert_eq!(current["result"]["tableNames"], json!([proxy.certificate]));
+
+                let turn = ctx.with_fixture(|conn| {
+                    conn.set_background_navigation_completion_sender(sender);
+                    conn.admit_background_navigation_completion(old)
+                });
+                let messages = ctx
+                    .route_fixture_background_turns(&mut completions, turn)
+                    .await;
+                assert_eq!(
+                    messages.iter().filter(|message| message["id"] == 2).count(),
+                    1,
+                    "{messages:?}"
+                );
+                let after = command(
+                    &mut ctx,
+                    5,
+                    "Network.getCertificate",
+                    json!({"origin": HTTPS}),
+                )
+                .await;
+                assert_eq!(
+                    after["result"]["tableNames"],
+                    json!([proxy.certificate]),
+                    "{path}"
+                );
+            }
+        })
+        .await;
 }
 
 #[tokio::test]

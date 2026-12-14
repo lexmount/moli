@@ -27,7 +27,7 @@ use crate::conn::{
     BackgroundEventSender, BackgroundProtocolEvent, CapturedBody, CdpConnection, CommandOwnerScope,
     CommittedNavigationPage, CompletedDownloadBodyArtifact, DownloadNavigation, LoadedNavigation,
     NavigationDispatchState, NavigationLoadOutcome, NavigationRequestBlocked, NoContentNavigation,
-    ResponseCommitReady, TargetRuntimeSlot,
+    TargetRuntimeSlot,
 };
 
 #[cfg(test)]
@@ -107,7 +107,6 @@ impl FailedNavigationDocumentPolicy {
 }
 
 pub(crate) enum MaterializedNavigationLoadOutcome {
-    ResponseCommitReady(Box<ResponseCommitReady>),
     Download(MaterializedDownloadDocumentProgress),
     Failed(MaterializedFailedDocumentProgress),
 }
@@ -373,8 +372,8 @@ fn materialize_navigation_load_outcome(
     navigation: NavigationLoadOutcome,
 ) -> MaterializedNavigationLoadOutcome {
     match navigation {
-        NavigationLoadOutcome::ResponseCommitReady(navigation) => {
-            MaterializedNavigationLoadOutcome::ResponseCommitReady(navigation)
+        NavigationLoadOutcome::ResponseCommitReady(_) => {
+            unreachable!("prepared responses use their owned native commit")
         }
         NavigationLoadOutcome::Download(navigation) => MaterializedNavigationLoadOutcome::Download(
             materialize_download_navigation_progress(conn, state, *navigation),

@@ -564,9 +564,6 @@ impl PreparedRendererNavigationResult {
                     state: Box::new(state),
                 }
             }
-            network::MaterializedNavigationLoadOutcome::ResponseCommitReady(_) => {
-                unreachable!("prepared responses use their owned native commit")
-            }
         }
     }
 

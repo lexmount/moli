@@ -10,7 +10,7 @@ use crate::conn::{
     BackgroundPreparedNavigationCommit, CdpCommandTaskStep, CdpConnection,
     CdpRendererOwnerTurnOutcome, CdpTurnOutcome, CommandDispatchContext, CommandFailureCleanup,
     CommandWorkflowContext, CompletedCommandWorkflow, DocumentNavigationToken,
-    NavigationDispatchState, NavigationTermination, PreparedCommandWorkflow,
+    NavigationDispatchState, NavigationLoadOutcome, NavigationTermination, PreparedCommandWorkflow,
     PreparedDocumentCommitState, ProtocolStateHandle, ProtocolWorkflowDriver,
 };
 use crate::domains::{
@@ -145,12 +145,12 @@ impl PendingBackgroundNavigationProtocol {
         )
     }
 
-    fn prepare_materialized(
+    fn prepare_lifecycle(
         conn: &mut CdpConnection,
         access: ProtocolStateHandle,
         token: DocumentNavigationToken,
         state: NavigationDispatchState,
-        navigation: crate::domains::network::MaterializedNavigationLoadOutcome,
+        navigation: anyhow::Result<NavigationLoadOutcome>,
     ) -> Self {
         let metadata = Rc::new(BackgroundNavigationProtocolMetadata {
             target_id: token.target_id.clone(),
@@ -169,7 +169,9 @@ impl PendingBackgroundNavigationProtocol {
         let mut output = CommandDispatchContext::default();
         let (mut context, _) = CommandWorkflowContext::take_from(&mut output, None, None);
         conn.settle_background_navigation_completion(&token);
-        let prepared = crate::domains::page::PreparedRendererNavigationResult::prepare_materialized(
+        // A 204/205 or download can update the target's certificate when
+        // materialized. Reuse the renderer path's token check before doing so.
+        let prepared = crate::domains::page::PreparedRendererNavigationResult::prepare_with_output(
             conn,
             token,
             state,
@@ -263,14 +265,18 @@ impl CdpConnection {
             }
             BackgroundNavigationCompletion::Lifecycle(completion) => {
                 let access = self.protocol_state_access();
-                let (token, state, navigation) = completion.materialize(self).into_parts();
+                let (token, state, navigation) = completion.into_parts();
                 match navigation {
-                    crate::domains::network::MaterializedNavigationLoadOutcome::ResponseCommitReady(navigation)
-                        if self.accepts_pending_document_navigation(&state.target_owner,&token) => {
-                        self.start_background_prepared_navigation_commit(token,state,*navigation);
+                    Ok(NavigationLoadOutcome::ResponseCommitReady(navigation))
+                        if self
+                            .accepts_pending_document_navigation(&state.target_owner, &token) =>
+                    {
+                        self.start_background_prepared_navigation_commit(token, state, *navigation);
                     }
                     navigation => {
-                        let pending = PendingBackgroundNavigationProtocol::prepare_materialized(self,access,token,state,navigation);
+                        let pending = PendingBackgroundNavigationProtocol::prepare_lifecycle(
+                            self, access, token, state, navigation,
+                        );
                         self.publish_background_navigation_protocol(pending);
                     }
                 }
