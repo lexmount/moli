@@ -535,6 +535,27 @@ async def _verify_chromium_dom_single_text_child_projection_sample(
 
     state.record("chromium_dom_single_text_child_projection_sample")
 
+
+async def _debugger_handler_names(session: Any, object_id: str, event_type: str) -> list[str]:
+    debug = await session.send(
+        "DOMDebugger.getEventListeners", {"objectId": object_id}
+    )
+    names = []
+    for entry in debug["listeners"]:
+        if entry["type"] != event_type:
+            continue
+        name = await session.send(
+            "Runtime.callFunctionOn",
+            {
+                "objectId": entry["handler"]["objectId"],
+                "functionDeclaration": "function() { return this.name }",
+                "returnByValue": True,
+            },
+        )
+        names.append(name["result"]["value"])
+    return names
+
+
 async def _verify_command_line_event_listeners(session: Any, isolated_context_id: int) -> None:
     async def evaluate(expression: str, **params: Any) -> Any:
         response = await session.send(
@@ -620,20 +641,7 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
             "objectGroup": "dom-debugger-smoke",
         },
     )
-    debug = await session.send(
-        "DOMDebugger.getEventListeners", {"objectId": button["result"]["objectId"]}
-    )
-    names = []
-    for entry in debug["listeners"]:
-        name = await session.send(
-            "Runtime.callFunctionOn",
-            {
-                "objectId": entry["handler"]["objectId"],
-                "functionDeclaration": "function() { return this.name }",
-                "returnByValue": True,
-            },
-        )
-        names.append(name["result"]["value"])
+    names = await _debugger_handler_names(session, button["result"]["objectId"], "click")
     assert_equal(names, ["first", "onclick"], "DOMDebugger reactivated handler order")
     assert_equal(
         await evaluate(
@@ -662,6 +670,45 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
         ["isolated-listener"],
         "Command line listeners in the isolated world",
     )
+    isolated = {"contextId": isolated_context_id}
+    await evaluate("""
+        window.errorCalls = 0;
+        window.onerror = function mainError() { ++errorCalls; return true; };
+        true
+    """)
+    await evaluate("window.onerror = null", **isolated)
+    report = "reportError(new Error('world probe')); errorCalls"
+    assert_equal(await evaluate(report), 1, "Clearing isolated onerror preserves main callback")
+    await evaluate("""
+        window.errorCalls = 0;
+        window.onerror = function isolatedError() { ++errorCalls; return true; };
+        true
+    """, **isolated)
+    assert_equal(await evaluate(report), 2, "Main error still reaches the main handler")
+    assert_equal(await evaluate(report, **isolated), 1, "Isolated error reaches its own handler")
+    for params, name, count in (({}, "mainError", 2), (isolated, "isolatedError", 1)):
+        assert_equal(
+            await evaluate(
+                """[errorCalls, window.onerror.name,
+                    getEventListeners(window).error.map(e => e.listener === window.onerror)]""",
+                includeCommandLineAPI=True,
+                **params,
+            ),
+            [count, name, [True]],
+            f"Command line and Window agree on {name}",
+        )
+        window = await session.send(
+            "Runtime.evaluate",
+            {"expression": "window", "objectGroup": "dom-debugger-smoke", **params},
+        )
+        assert_equal(
+            await _debugger_handler_names(session, window["result"]["objectId"], "error"),
+            [name],
+            f"DOMDebugger sees only {name}",
+        )
+    await evaluate("window.onerror = null")
+    assert_equal(await evaluate(report, **isolated), 2, "Clearing main preserves isolated onerror")
+    await evaluate("window.onerror = null", **isolated)
     assert_equal(await evaluate(probe, includeCommandLineAPI=False), "undefined", "API cleanup")
 
 

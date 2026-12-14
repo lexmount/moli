@@ -6,11 +6,13 @@ use crate::{
         set_event_composed_path,
     },
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+    native_bridge::{IsolatedWindowWorldId, isolated_window_world_for_context},
     util::{get_private_object, get_private_value, serialize_v8_iter_array},
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
 use moli_webapi::events::{construct_native_event, init::EventInit, state::set_event_target};
+use smallvec::SmallVec;
 use std::collections::HashSet;
 
 struct EventListenerEntry {
@@ -87,6 +89,8 @@ impl EventListenerRegistration {
 #[derive(Clone, Copy)]
 enum EventHandlerPropertyEntry {
     Callback {
+        // The setter owns the registration, even for a borrowed function.
+        world: Option<IsolatedWindowWorldId>,
         callback_id: crate::native_bridge::EventCallbackId,
         registration_id: u64,
     },
@@ -100,7 +104,18 @@ enum EventHandlerPropertyEntry {
     Null,
 }
 
+// Most properties only have a main-world entry. HTML source and its
+// compilation state belong to that world. IDL setters may add other worlds.
+type HandlerEntries = SmallVec<[EventHandlerPropertyEntry; 1]>;
+
 impl EventHandlerPropertyEntry {
+    fn world(&self) -> Option<IsolatedWindowWorldId> {
+        match *self {
+            Self::Callback { world, .. } => world,
+            _ => None,
+        }
+    }
+
     fn registration_id(&self) -> Option<u64> {
         match *self {
             Self::Callback {
@@ -122,7 +137,7 @@ impl EventHandlerPropertyEntry {
 
 pub(crate) struct HostEventTargetRegistry {
     listeners: HashMap<EventTargetHandle, HashMap<String, Vec<EventListenerEntry>>>,
-    handler_properties: HashMap<EventTargetHandle, HashMap<String, EventHandlerPropertyEntry>>,
+    handler_properties: HashMap<EventTargetHandle, HashMap<String, HandlerEntries>>,
     event_type_registration_ids: HashMap<EventTargetHandle, HashMap<String, u64>>,
     next_listener_id: u64,
 }
@@ -310,27 +325,89 @@ fn invoke_event_handler_property<'s>(
     else {
         return;
     };
-    let (callback_id, temporary) = match registry
-        .event_handler_property_callback_id(target, event_type)
+    let invoke =
+        |registry: &mut HostEventTargetRegistry, scope: &mut v8::PinScope<'s, '_>, entry| {
+            invoke_registered_handler(
+                registry,
+                scope,
+                host_ptr,
+                target,
+                invocation_target_in_shadow_tree,
+                target_object,
+                event_type,
+                event,
+                &handler_name,
+                entry,
+            );
+        };
+    if let Some(context) =
+        crate::context_bootstrap::error_event_source_context(scope, event_type, event)
     {
-        Some(Some(callback_id)) => (callback_id, false),
-        Some(None) => {
+        let world = isolated_window_world_for_context(context);
+        let entry = registry.handler_entry(target, event_type, world).copied();
+        if entry.is_some() || world.is_none() {
+            invoke(registry, scope, entry);
+        }
+        return;
+    }
+    let entries = registry.handler_entries(target, event_type);
+    if entries.len() <= 1 {
+        let entry = entries.first().copied();
+        invoke(registry, scope, entry);
+        return;
+    }
+    // Script may replace or unregister a later handler. Snapshot positions,
+    // then resolve each still-live registration immediately before calling it.
+    let registrations: SmallVec<[_; 2]> = entries
+        .iter()
+        .filter_map(|entry| Some((entry.world(), entry.registration_id()?)))
+        .collect();
+    for (world, id) in registrations {
+        if let Some(entry) = registry.handler_entry(target, event_type, world).copied()
+            && entry.registration_id() == Some(id)
+        {
+            invoke(registry, scope, Some(entry));
+            if event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT) {
+                break;
+            }
+        }
+    }
+}
+
+fn invoke_registered_handler<'s>(
+    registry: &mut HostEventTargetRegistry,
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    target: EventTargetHandle,
+    invocation_target_in_shadow_tree: bool,
+    target_object: v8::Local<'s, v8::Object>,
+    event_type: &str,
+    event: v8::Local<'s, v8::Object>,
+    handler_name: &str,
+    entry: Option<EventHandlerPropertyEntry>,
+) {
+    let (callback_id, temporary) = match entry {
+        Some(EventHandlerPropertyEntry::Callback { callback_id, .. }) => (callback_id, false),
+        Some(EventHandlerPropertyEntry::Null | EventHandlerPropertyEntry::Compiling { .. }) => {
             return;
         }
-        None => {
+        None | Some(EventHandlerPropertyEntry::Uncompiled { .. }) => {
             if !crate::context_bootstrap::event_handler_property_is_exposed(
                 scope,
                 target_object,
-                &handler_name,
+                handler_name,
             ) {
                 return;
             }
-            let wrapper_handler = matches!(target, EventTargetHandle::Node(_))
+            // Only main-world wrappers can supply a missing HTML handler.
+            // An isolated wrapper's own callback has a separate registration.
+            let isolated = isolated_window_world_for_context(scope.get_current_context()).is_some();
+            let wrapper_handler = (!isolated && matches!(target, EventTargetHandle::Node(_)))
                 .then(|| {
                     crate::native_bridge::element::node_event_handler_value_from_wrapper(
                         scope,
                         target_object,
-                        &handler_name,
+                        handler_name,
                     )
                 })
                 .flatten();
@@ -338,30 +415,32 @@ fn invoke_event_handler_property<'s>(
                 None
             } else {
                 match target {
-                EventTargetHandle::Window if matches!(event_type, "load" | "pageshow") => Some(
-                    crate::native_bridge::element::compile_window_body_event_attribute(
-                        scope, host_ptr, event_type,
-                    ),
-                ),
-                EventTargetHandle::Node(handle)
-                    if crate::native_bridge::element::is_global_event_handler_attribute(
-                        &handler_name,
-                    ) && unsafe { &*host_ptr }
-                        .dom_host()
-                        .node(handle)
-                        .and_then(|node| node.as_element())
-                        .is_some_and(|element| {
-                            element.namespace() == "http://www.w3.org/1999/xhtml"
-                        }) =>
-                {
-                    Some(
-                        crate::native_bridge::element::compile_node_content_attribute_for_dispatch(
-                            scope, host_ptr, handle, event_type,
-                        ),
-                    )
+                    EventTargetHandle::Window if isolated
+                        || entry.is_some()
+                        || matches!(event_type, "load" | "pageshow") =>
+                    {
+                        Some(crate::native_bridge::element::compile_window_body_event_attribute(
+                            scope, host_ptr, event_type,
+                        ))
+                    }
+                    EventTargetHandle::Node(handle)
+                        if crate::native_bridge::element::is_global_event_handler_attribute(handler_name)
+                            && unsafe { &*host_ptr }
+                                .dom_host()
+                                .node(handle)
+                                .and_then(|node| node.as_element())
+                                .is_some_and(|element| {
+                                    element.namespace() == "http://www.w3.org/1999/xhtml"
+                                }) =>
+                    {
+                        Some(
+                            crate::native_bridge::element::compile_node_content_attribute_for_dispatch(
+                                scope, host_ptr, handle, event_type,
+                            ),
+                        )
+                    }
+                    _ => None,
                 }
-                _ => None,
-            }
             };
             let (handler, persistent) = if let Some(value) = wrapper_handler {
                 let Ok(handler) = v8::Local::<v8::Function>::try_from(value) else {
@@ -376,7 +455,7 @@ fn invoke_event_handler_property<'s>(
                 };
                 (handler, true)
             } else {
-                let Some(key) = v8_string(scope, &handler_name) else {
+                let Some(key) = v8_string(scope, handler_name) else {
                     return;
                 };
                 let handler = target_object
@@ -398,7 +477,7 @@ fn invoke_event_handler_property<'s>(
             // temporary callback for the same function.
             if persistent
                 && let Some(Some(callback_id)) =
-                    registry.event_handler_property_callback_id(target, event_type)
+                    registry.event_handler_property_callback_id(target, event_type, None)
             {
                 (callback_id, false)
             } else {
@@ -416,9 +495,12 @@ fn invoke_event_handler_property<'s>(
                     incumbent_context,
                 );
                 if persistent {
-                    if let Some(previous) =
-                        registry.set_event_handler_property(target, event_type, Some(callback_id))
-                    {
+                    if let Some(previous) = registry.set_event_handler_property(
+                        target,
+                        event_type,
+                        None,
+                        Some(callback_id),
+                    ) {
                         unsafe { &mut *host_ptr }.release_event_callback(previous);
                     }
                     (callback_id, false)
@@ -445,7 +527,7 @@ fn invoke_event_handler_property<'s>(
             host_ptr,
             invocation_target_in_shadow_tree,
             event_type,
-            &handler_name,
+            handler_name,
             prepared,
             target,
             event,
@@ -482,7 +564,7 @@ fn invoke_event_handler_property<'s>(
         host_ptr,
         invocation_target_in_shadow_tree,
         event_type,
-        &handler_name,
+        handler_name,
         prepared,
         target,
         event,
@@ -739,11 +821,13 @@ impl HostEventTargetRegistry {
         });
         for (target, handlers) in &mut self.handler_properties {
             if targets_to_clear.contains(target) {
-                for handler in handlers.values_mut() {
-                    if let EventHandlerPropertyEntry::Callback { callback_id, .. } = *handler {
-                        retired.insert(callback_id);
-                    }
-                    *handler = EventHandlerPropertyEntry::Null;
+                for entries in handlers.values_mut() {
+                    retired.extend(
+                        entries
+                            .drain(..)
+                            .filter_map(EventHandlerPropertyEntry::callback_id),
+                    );
+                    entries.push(EventHandlerPropertyEntry::Null);
                 }
             }
         }
@@ -776,15 +860,28 @@ impl HostEventTargetRegistry {
         )
     }
 
+    fn handler_entries(
+        &self,
+        target: EventTargetHandle,
+        event_type: &str,
+    ) -> &[EventHandlerPropertyEntry] {
+        self.handler_properties
+            .get(&target)
+            .and_then(|handlers| handlers.get(event_type))
+            .map_or(&[], HandlerEntries::as_slice)
+    }
+
     fn handler_entry(
         &self,
         target: EventTargetHandle,
         event_type: &str,
+        world: Option<IsolatedWindowWorldId>,
     ) -> Option<&EventHandlerPropertyEntry> {
-        self.handler_properties.get(&target)?.get(event_type)
+        self.handler_entries(target, event_type)
+            .iter()
+            .find(|entry| entry.world() == world)
     }
 
-    #[cfg(feature = "devtools")]
     pub(crate) fn needs_handler_discovery(
         &self,
         target: EventTargetHandle,
@@ -792,12 +889,17 @@ impl HostEventTargetRegistry {
     ) -> bool {
         self.event_type_registration_id(target, event_type)
             .is_none()
-            && self.handler_entry(target, event_type).is_none()
+            && self.handler_entry(target, event_type, None).is_none()
     }
 
-    fn activate_handler(&mut self, target: EventTargetHandle, event_type: &str) -> u64 {
+    fn activate_handler(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &str,
+        world: Option<IsolatedWindowWorldId>,
+    ) -> u64 {
         if let Some(id) = self
-            .handler_entry(target, event_type)
+            .handler_entry(target, event_type, world)
             .and_then(EventHandlerPropertyEntry::registration_id)
         {
             return id;
@@ -813,11 +915,26 @@ impl HostEventTargetRegistry {
         event_type: &str,
         entry: EventHandlerPropertyEntry,
     ) -> Option<crate::native_bridge::EventCallbackId> {
-        let previous = self
+        let entries = self
             .handler_properties
             .entry(target)
             .or_default()
-            .insert(event_type.to_owned(), entry);
+            .entry(event_type.to_owned())
+            .or_default();
+        let previous =
+            if let Some(index) = entries.iter().position(|old| old.world() == entry.world()) {
+                if entries[index].registration_id().is_some() {
+                    Some(std::mem::replace(&mut entries[index], entry))
+                } else {
+                    // A reactivated handler goes after the other worlds' registrations.
+                    entries.remove(index);
+                    entries.push(entry);
+                    None
+                }
+            } else {
+                entries.push(entry);
+                None
+            };
         if matches!(entry, EventHandlerPropertyEntry::Null) {
             self.remove_event_type_registration_id_if_unused(target, event_type);
         }
@@ -828,13 +945,17 @@ impl HostEventTargetRegistry {
         &mut self,
         target: EventTargetHandle,
         event_type: &str,
+        world: Option<IsolatedWindowWorldId>,
         callback_id: Option<crate::native_bridge::EventCallbackId>,
     ) -> Option<crate::native_bridge::EventCallbackId> {
         let entry = match callback_id {
             Some(callback_id) => EventHandlerPropertyEntry::Callback {
+                world,
                 callback_id,
-                registration_id: self.activate_handler(target, event_type),
+                registration_id: self.activate_handler(target, event_type, world),
             },
+            // Only the main world needs a tombstone to suppress lazy HTML source.
+            None if world.is_some() => return self.remove_handler(target, event_type, world),
             None => EventHandlerPropertyEntry::Null,
         };
         self.replace_handler(target, event_type, entry)
@@ -847,15 +968,29 @@ impl HostEventTargetRegistry {
         present: bool,
     ) -> Option<crate::native_bridge::EventCallbackId> {
         if present {
-            let registration_id = self.activate_handler(target, event_type);
+            let registration_id = self.activate_handler(target, event_type, None);
             return self.replace_handler(
                 target,
                 event_type,
                 EventHandlerPropertyEntry::Uncompiled { registration_id },
             );
         }
+        self.remove_handler(target, event_type, None)
+    }
+
+    fn remove_handler(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &str,
+        world: Option<IsolatedWindowWorldId>,
+    ) -> Option<crate::native_bridge::EventCallbackId> {
         let handlers = self.handler_properties.get_mut(&target)?;
-        let removed = handlers.remove(event_type)?;
+        let entries = handlers.get_mut(event_type)?;
+        let index = entries.iter().position(|entry| entry.world() == world)?;
+        let removed = entries.remove(index);
+        if entries.is_empty() {
+            handlers.remove(event_type);
+        }
         if handlers.is_empty() {
             self.handler_properties.remove(&target);
         }
@@ -869,12 +1004,12 @@ impl HostEventTargetRegistry {
         event_type: &str,
     ) -> bool {
         if !matches!(
-            self.handler_entry(target, event_type),
+            self.handler_entry(target, event_type, None),
             None | Some(EventHandlerPropertyEntry::Uncompiled { .. })
         ) {
             return false;
         }
-        let registration_id = self.activate_handler(target, event_type);
+        let registration_id = self.activate_handler(target, event_type, None);
         self.replace_handler(
             target,
             event_type,
@@ -885,19 +1020,27 @@ impl HostEventTargetRegistry {
 
     pub(crate) fn handler_is_compiling(&self, target: EventTargetHandle, event_type: &str) -> bool {
         matches!(
-            self.handler_entry(target, event_type),
+            self.handler_entry(target, event_type, None),
             Some(EventHandlerPropertyEntry::Compiling { .. })
         )
+    }
+
+    pub(crate) fn has_handler_callback(&self, target: EventTargetHandle, event_type: &str) -> bool {
+        self.handler_entries(target, event_type)
+            .iter()
+            .any(|entry| entry.callback_id().is_some())
     }
 
     pub(crate) fn event_handler_property_callback_id(
         &self,
         target: EventTargetHandle,
         event_type: &str,
+        world: Option<IsolatedWindowWorldId>,
     ) -> Option<Option<crate::native_bridge::EventCallbackId>> {
-        match *self.handler_entry(target, event_type)? {
-            EventHandlerPropertyEntry::Uncompiled { .. } => None,
-            entry => Some(entry.callback_id()),
+        match self.handler_entry(target, event_type, world) {
+            None if world.is_some() => Some(None),
+            None | Some(EventHandlerPropertyEntry::Uncompiled { .. }) => None,
+            Some(entry) => Some(entry.callback_id()),
         }
     }
 
@@ -944,26 +1087,29 @@ impl HostEventTargetRegistry {
             }
         }
         if let Some(target_handlers) = self.handler_properties.get(&target) {
-            for (event_type, entry) in target_handlers {
-                let EventHandlerPropertyEntry::Callback {
-                    callback_id,
-                    registration_id,
-                } = *entry
-                else {
-                    continue;
-                };
-                snapshots.push((
-                    self.event_type_registration_id(target, event_type)
-                        .unwrap_or(registration_id),
-                    EventListenerInspectorSnapshot {
-                        registration_id,
-                        event_type: event_type.clone(),
+            for (event_type, entries) in target_handlers {
+                for entry in entries {
+                    let EventHandlerPropertyEntry::Callback {
                         callback_id,
-                        capture: false,
-                        once: false,
-                        passive: false,
-                    },
-                ));
+                        registration_id,
+                        ..
+                    } = *entry
+                    else {
+                        continue;
+                    };
+                    snapshots.push((
+                        self.event_type_registration_id(target, event_type)
+                            .unwrap_or(registration_id),
+                        EventListenerInspectorSnapshot {
+                            registration_id,
+                            event_type: event_type.clone(),
+                            callback_id,
+                            capture: false,
+                            once: false,
+                            passive: false,
+                        },
+                    ));
+                }
             }
         }
         snapshots.sort_by_key(|(event_type_registration_id, snapshot)| {
@@ -1059,18 +1205,23 @@ impl HostEventTargetRegistry {
         self.listeners
             .retain(|_, target_listeners| !target_listeners.is_empty());
         for target_handlers in self.handler_properties.values_mut() {
-            for entry in target_handlers.values_mut() {
-                if matches!(
-                    entry,
-                    EventHandlerPropertyEntry::Callback { callback_id, .. }
-                        if retired.contains(callback_id)
-                ) {
-                    // Absence enables the legacy wrapper fallback, which can
-                    // rediscover a callback from its retired realm.
-                    *entry = EventHandlerPropertyEntry::Null;
-                }
-            }
+            target_handlers.retain(|_, entries| {
+                entries.retain(|entry| {
+                    if entry.callback_id().is_some_and(|id| retired.contains(&id)) {
+                        if entry.world().is_some() {
+                            return false;
+                        }
+                        // Absence enables the legacy wrapper fallback, which can
+                        // rediscover a callback from its retired realm.
+                        *entry = EventHandlerPropertyEntry::Null;
+                    }
+                    true
+                });
+                !entries.is_empty()
+            });
         }
+        self.handler_properties
+            .retain(|_, handlers| !handlers.is_empty());
         self.retain_active_event_type_registration_ids();
     }
 
@@ -1119,7 +1270,6 @@ impl HostEventTargetRegistry {
             .or_insert(registration_id);
     }
 
-    #[cfg(feature = "devtools")]
     fn event_type_registration_id(
         &self,
         target: EventTargetHandle,
@@ -1144,7 +1294,11 @@ impl HostEventTargetRegistry {
                 .handler_properties
                 .get(&target)
                 .and_then(|handlers| handlers.get(event_type))
-                .is_some_and(|entry| entry.registration_id().is_some())
+                .is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .any(|entry| entry.registration_id().is_some())
+                })
     }
 
     fn remove_event_type_registration_id_if_unused(
@@ -1177,7 +1331,11 @@ impl HostEventTargetRegistry {
                         || handler_properties
                             .get(target)
                             .and_then(|handlers| handlers.get(event_type))
-                            .is_some_and(|entry| entry.registration_id().is_some())
+                            .is_some_and(|entries| {
+                                entries
+                                    .iter()
+                                    .any(|entry| entry.registration_id().is_some())
+                            })
                 });
                 !event_types.is_empty()
             });

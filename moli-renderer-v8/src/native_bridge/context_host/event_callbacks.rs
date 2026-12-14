@@ -1,4 +1,4 @@
-use super::{PageScriptHost, WindowExecutionContextIdentity, WindowExecutionContextOwner};
+use super::{PageScriptHost, WindowExecutionContextIdentity};
 use moli_webidl_callback::{PreparedWebIdlCallbackInterface, WebIdlCallbackInterface};
 use std::collections::{HashMap, HashSet};
 
@@ -71,19 +71,19 @@ impl EventCallbackRegistry {
         EventCallbackId(self.next_id)
     }
 
-    fn take_owned_by(&mut self, owner: WindowExecutionContextOwner) -> HashSet<EventCallbackId> {
-        let owned = self
-            .records
-            .iter()
-            .filter_map(|(id, record)| {
-                record
-                    .relevant_identity
-                    .is_some_and(|identity| identity.owner() == owner)
-                    .then_some(*id)
-            })
-            .collect::<HashSet<_>>();
-        self.records.retain(|id, _| !owned.contains(id));
-        owned
+    fn take_matching(
+        &mut self,
+        matches: impl Fn(WindowExecutionContextIdentity) -> bool,
+    ) -> HashSet<EventCallbackId> {
+        let mut retired = HashSet::new();
+        self.records.retain(|id, record| {
+            if record.relevant_identity.is_some_and(&matches) {
+                retired.insert(*id);
+                return false;
+            }
+            true
+        });
+        retired
     }
 }
 
@@ -261,7 +261,10 @@ impl PageScriptHost {
         {
             record.resource_initiator = resource_initiator;
         }
-        if let Some(previous) = self.set_event_handler_property(target, event_type, callback_id) {
+        let world = super::isolated_window_world_for_context(scope.get_current_context());
+        if let Some(previous) =
+            self.set_event_handler_property(target, event_type, world, callback_id)
+        {
             self.release_event_callback(previous);
         }
     }
@@ -272,7 +275,8 @@ impl PageScriptHost {
         target: crate::document_runtime::EventTargetHandle,
         event_type: &str,
     ) -> Option<v8::Local<'s, v8::Value>> {
-        match self.event_handler_property_callback_id(target, event_type)? {
+        let world = super::isolated_window_world_for_context(scope.get_current_context());
+        match self.event_handler_property_callback_id(target, event_type, world)? {
             Some(callback_id) => self.event_callback_value(scope, callback_id),
             None => Some(v8::null(scope).into()),
         }
@@ -424,11 +428,11 @@ impl PageScriptHost {
         })
     }
 
-    pub(in crate::native_bridge::context_host) fn retire_event_callbacks_for_execution_context(
+    pub(in crate::native_bridge::context_host) fn retire_event_callbacks_matching(
         &mut self,
-        owner: WindowExecutionContextOwner,
+        matches: impl Fn(WindowExecutionContextIdentity) -> bool,
     ) {
-        let retired = self.event_callbacks.take_owned_by(owner);
+        let retired = self.event_callbacks.take_matching(matches);
         if retired.is_empty() {
             return;
         }

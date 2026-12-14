@@ -108,6 +108,7 @@ impl PageScriptHost {
         &mut self,
         realm_token: RuntimeObservableContextToken,
     ) {
+        self.retire_event_callbacks_matching(|identity| identity.realm_token() == realm_token);
         let timers = self.cancel_timers_for_context_token(realm_token);
         let bindings = self.retire_runtime_binding_context_token(realm_token);
         let images = self.retire_image_decode_requests_for_context_token(realm_token);
@@ -553,7 +554,7 @@ impl PageScriptHost {
         self.retire_font_face_loads_for_execution_context_owner(owner);
         self.retire_media_query_owner(owner);
         self.retire_animation_frame_owner(owner);
-        self.retire_event_callbacks_for_execution_context(owner);
+        self.retire_event_callbacks_matching(|identity| identity.owner() == owner);
         self.close_watcher_managers.remove(&owner);
         self.user_activations.remove(&owner);
         crate::observer_runtime::retire_execution_context_owner(self, owner);
