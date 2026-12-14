@@ -1313,11 +1313,11 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::CanvasRenderingContext2D::DESCRIPTOR,
-        kind: ConstructorKind::CanvasRenderingContext2D,
+        kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::OffscreenCanvasRenderingContext2D::DESCRIPTOR,
-        kind: ConstructorKind::OffscreenCanvasRenderingContext2D,
+        kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::WebGLRenderingContext::DESCRIPTOR,

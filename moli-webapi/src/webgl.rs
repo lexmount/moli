@@ -424,7 +424,7 @@ struct WebGlFramebufferHandleDeclaration {}
 struct WebGlRenderbufferHandleDeclaration {}
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::WebGL2RenderingContext)]
+#[webapi(fragment)]
 struct WebGl2ContextObjectDeclaration {
     #[webapi(slot = WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT)]
     drawing_buffer_color_space: String,
@@ -1474,7 +1474,7 @@ pub fn initialize_viewport<'s>(
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::WEBGLDebugRendererInfo)]
+#[webapi(fragment)]
 struct WebGlDebugRendererInfoObjectDeclaration {
     #[webapi(data_property = "UNMASKED_VENDOR_WEBGL")]
     unmasked_vendor_webgl: f64,
@@ -1487,13 +1487,8 @@ struct WebGlDebugRendererInfoObjectDeclaration {
 pub fn build_webgl_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = global_constructor_prototype(scope, "WebGLRenderingContext")?;
-    let object = v8::Object::new(scope);
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
-    web_api_interfaces::WebGLRenderingContext::DESCRIPTOR
-        .initialize(scope, object)
+    let object = web_api_interfaces::WebGLRenderingContext::DESCRIPTOR
+        .new_instance(scope)
         .ok()?;
     init_webgl_context_object(scope, object);
     Some(object)
@@ -1501,30 +1496,25 @@ pub fn build_webgl_context_object<'s>(
 pub fn build_webgl2_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = global_constructor_prototype(scope, "WebGL2RenderingContext")?;
-    let object = v8::Object::new(scope);
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
+    let object = web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
     init_webgl2_context_object(scope, object);
     Some(object)
 }
 pub fn build_webgl_debug_renderer_info_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    // Extension interfaces are not exposed as Worker globals in Chromium.
-    // Construct the extension object directly when WebGL is running in a
-    // worker realm, where no public constructor exists to instantiate.
-    let object = v8::Object::new(scope);
-    if let Some(prototype) = global_constructor_prototype(scope, "WEBGL_debug_renderer_info") {
-        if object.set_prototype(scope, prototype.into()) != Some(true) {
-            return None;
-        }
+    let interface = web_api_interfaces::WEBGLDebugRendererInfo::DESCRIPTOR;
+    if let Ok(object) = interface.new_instance(scope) {
         WebGlDebugRendererInfoObjectDeclaration::new(0x9245 as f64, 0x9246 as f64)
             .initialize(scope, object)
             .ok()?;
         return Some(object);
     }
+    // Workers expose the constants without the extension's public interface.
+    let object = v8::Object::new(scope);
+    interface.initialize(scope, object).ok()?;
     for (name, value) in [
         ("UNMASKED_VENDOR_WEBGL", 0x9245),
         ("UNMASKED_RENDERER_WEBGL", 0x9246),
@@ -1547,12 +1537,9 @@ pub fn build_webgl_debug_renderer_info_object<'s>(
 pub fn build_webgl_lose_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = global_constructor_prototype(scope, "WEBGL_lose_context")?;
-    let object = v8::Object::new(scope);
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
-    Some(object)
+    web_api_interfaces::WEBGLLoseContext::DESCRIPTOR
+        .new_instance(scope)
+        .ok()
 }
 
 fn is_webgl_context<'s>(

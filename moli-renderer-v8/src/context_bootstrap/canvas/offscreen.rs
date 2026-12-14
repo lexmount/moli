@@ -4,13 +4,13 @@ use super::backing_store::{
     with_canvas_like_pixels_mut,
 };
 use super::image_bitmap::build_image_bitmap_object;
-use super::objects::build_offscreen_2d_context_object;
 use super::*;
 use crate::util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value, v8str,
 };
 use crate::web_api_interfaces;
 use crate::webidl;
+use moli_webapi::canvas_context_values::build_offscreen_canvas_rendering_context_2d_object;
 use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -144,8 +144,13 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         }
         return;
     }
+    let realm = args
+        .this()
+        .get_creation_context(scope)
+        .unwrap_or_else(|| scope.get_current_context());
+    let scope = &mut v8::ContextScope::new(scope, realm);
     let context = match kind {
-        CanvasContextKind::TwoD => build_offscreen_2d_context_object(scope),
+        CanvasContextKind::TwoD => build_offscreen_canvas_rendering_context_2d_object(scope),
         CanvasContextKind::WebGl => build_webgl_context_object(scope),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope),
     };

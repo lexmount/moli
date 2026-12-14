@@ -78,14 +78,13 @@ fn with_values(test: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
         OffscreenCanvas,
         canvas::offscreen_canvas_constructor_callback
     );
-    install!(
-        CanvasRenderingContext2D,
-        canvas::canvas_rendering_context_2d_constructor_callback
-    );
-    install!(
-        OffscreenCanvasRenderingContext2D,
-        canvas::offscreen_canvas_rendering_context_2d_constructor_callback
-    );
+    for interface in [
+        interfaces::CanvasRenderingContext2D::DESCRIPTOR,
+        interfaces::OffscreenCanvasRenderingContext2D::DESCRIPTOR,
+    ] {
+        let template = interface.illegal_constructor_template(scope);
+        finish_template(scope, interface, template);
+    }
     test(scope);
 }
 
