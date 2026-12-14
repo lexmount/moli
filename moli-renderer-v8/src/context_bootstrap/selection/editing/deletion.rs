@@ -1865,6 +1865,41 @@ fn canonical_caret(runtime: &PageScriptHost, host: DomHandle, caret: Boundary) -
     text.map_or(caret, |(container, offset)| Boundary { container, offset })
 }
 
+// Pruning an emptied text node can leave the caret just after its
+// previous sibling instead of at the end of the surviving text.
+fn terminal_line_break_parent(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    caret: Boundary,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let text = if !is_text(runtime, caret.container) {
+        adjacent_child(dom, caret, false)?
+    } else if caret.offset == 0 {
+        let previous = dom.previous_sibling(caret.container)?;
+        if dom.is_html_element_named(previous, "br") {
+            return dom
+                .parent_node(previous)
+                .filter(|_| terminal_break(runtime, host, previous));
+        }
+        previous
+    } else {
+        caret.container
+    };
+    let data = dom.node(text)?.character_data_value()?;
+    if !data.as_str_lossy().ends_with(['\n', '\r'])
+        || !is_text(runtime, text)
+        || (text == caret.container && caret.offset as usize != data.utf16_units().len())
+    {
+        return None;
+    }
+    let parent = dom.parent_node(text)?;
+    (super::line_break::allows_inline_editing_content(dom.element(parent)?)
+        && preserves_newlines(runtime, parent)
+        && terminal_break(runtime, host, text))
+    .then_some(parent)
+}
+
 fn pad_empty_line(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -1874,18 +1909,14 @@ fn pad_empty_line(
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
     let dom = runtime.dom_host();
+    // A terminal newline or BR starts the empty line. Keep it separate
+    // from the placeholder that typing will consume.
+    if let Some(parent) = terminal_line_break_parent(runtime, host, caret) {
+        let placeholder = create_break(runtime, document);
+        let _ = runtime.append_child(scope, runtime_ptr, parent, placeholder);
+        return;
+    }
     if is_text(runtime, caret.container) {
-        // The break before the emptied text opens this line. Give the
-        // caret its own placeholder so typing won't consume that break.
-        if caret.offset == 0
-            && let Some(previous) = dom.previous_sibling(caret.container)
-            && dom.is_html_element_named(previous, "br")
-            && terminal_break(runtime, host, previous)
-            && let Some(parent) = dom.parent_node(caret.container)
-        {
-            let placeholder = create_break(runtime, document);
-            let _ = runtime.append_child(scope, runtime_ptr, parent, placeholder);
-        }
         return;
     }
     if !is_rendered_block(runtime, editing_block(runtime, host, caret.container)) {
