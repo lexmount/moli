@@ -5029,6 +5029,57 @@ fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
 }
 
 #[test]
+fn exec_command_strikethrough_keeps_unselected_semantic_runs() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-strikethrough.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const css of ["false", "true"]) {
+    document.execCommand("styleWithCSS", false, css);
+    box.innerHTML = "<s>ab<i>cd</i>e</s>";
+    const initial = box.innerHTML;
+    const source = box.firstChild;
+    const [left, italic, right] = source.childNodes;
+    const tail = document.createRange();
+    tail.selectNodeContents(right);
+    selection.setBaseAndExtent(italic.firstChild, 1, left, 1);
+    const range = selection.getRangeAt(0);
+    const rest = css === "true"
+      ? '<span style="text-decoration-line: line-through;">d</span>' : "<strike>d</strike>";
+    const expected = "<s>a</s>b<i>c" + rest + "</i><s>e</s>";
+    if (!document.execCommand("strikeThrough") || box.innerHTML !== expected ||
+        box.firstChild !== source || italic.parentNode !== box || box.lastChild.firstChild !== right ||
+        selection.direction !== "backward" || selection.toString() !== "bc" ||
+        selection.getRangeAt(0) !== range || tail.toString() !== "e" ||
+        document.queryCommandState("strikeThrough"))
+      failures.push([css, "split", box.innerHTML, selection.toString(), tail.toString()]);
+    if (!document.execCommand("undo") || box.innerHTML !== initial ||
+        !document.execCommand("redo") || box.innerHTML !== expected || selection.toString() !== "bc")
+      failures.push([css, "history", box.innerHTML]);
+
+    box.innerHTML = "<s>abcd</s>";
+    const text = box.firstChild.firstChild;
+    selection.setBaseAndExtent(text, 1, text, 3);
+    if (!document.execCommand("strikeThrough") || box.innerHTML !== "<s>a</s>bc<s>d</s>" ||
+        selection.toString() !== "bc")
+      failures.push([css, "text", box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("strikeThrough should preserve the unselected parts of s");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_colors_preserve_other_formatting_across_selection_and_typing() {
     let mut vm = new_parsed_test_vm(
         "https://inline-color-editing.test/",
