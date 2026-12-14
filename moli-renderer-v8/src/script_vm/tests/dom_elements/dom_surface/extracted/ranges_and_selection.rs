@@ -3889,6 +3889,56 @@ fn exec_command_insert_text_preserves_visible_spaces_and_live_ranges() {
 }
 
 #[test]
+fn exec_command_delete_keeps_the_last_line_after_a_preserved_newline() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-delete-newline.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const mode of ["pre", "pre-wrap", "pre-line", "break-spaces"]) {
+    for (const direction of ["delete", "forwardDelete", "range", "split"]) {
+      editor.innerHTML = "<p><em></em></p>";
+      editor.style.whiteSpace = mode;
+      const line = editor.querySelector("em");
+      const prefix = direction === "range" ? "a😀\r\n" : "a😀\n";
+      const text = line.appendChild(document.createTextNode(prefix));
+      const last = direction === "split" ? line.appendChild(document.createTextNode("x")) : text;
+      if (last === text) text.appendData("x");
+      const retained = document.createRange();
+      retained.setStart(text, 1);
+      retained.setEnd(text, 3);
+      selection.collapse(last, last.length - (direction === "forwardDelete" ? 1 : 0));
+      if (direction === "range") selection.extend(text, prefix.length);
+      const deleted = document.execCommand(direction === "forwardDelete" ? direction : "delete");
+      if (!deleted || line.firstChild !== text || text.data !== prefix
+          || line.innerHTML !== prefix + "<br>" || !selection.isCollapsed
+          || selection.anchorNode !== text || selection.anchorOffset !== prefix.length
+          || retained.startContainer !== text || retained.toString() !== "😀")
+        failures.push(["delete",mode,direction,line.innerHTML,selection.anchorNode.nodeName,selection.anchorOffset]);
+      if (!document.execCommand("insertText", false, "z") || line.innerHTML !== prefix + "z"
+          || retained.toString() !== "😀" || selection.anchorOffset !== prefix.length + 1)
+        failures.push(["type",mode,direction,line.innerHTML]);
+    }
+  }
+  for (const [mode, suffix] of [["normal", ""], ["pre", "<br>"], ["pre", "<b>rest</b>"], ["pre", "rest"]]) {
+    editor.style.whiteSpace = mode;
+    editor.innerHTML = "<p>a\nx" + suffix + "</p>";
+    const line = editor.firstChild;
+    selection.collapse(line.firstChild, 3);
+    if (!document.execCommand("delete") || line.innerHTML !== "a\n" + suffix)
+      failures.push(["unneeded break",mode,suffix,line.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_typing_replaces_lone_preformatted_newlines() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-text-placeholders.test/",
