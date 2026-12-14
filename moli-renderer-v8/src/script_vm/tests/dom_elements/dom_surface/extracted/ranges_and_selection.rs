@@ -2807,6 +2807,70 @@ fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_delete_leaves_an_editable_item_when_the_selection_covers_a_list() {
+    for command in ["delete", "forwardDelete"] {
+        let mut vm = new_storage_html_test_vm("https://delete-list-command.test/");
+        vm.eval(
+            r#"
+            const host = document.createElement("div");
+            host.contentEditable = "true";
+            document.body.append(host);
+            host.focus();
+            const selection = getSelection();
+            function prepare(tag) {
+              host.innerHTML = "<" + tag + "><li value=4>abc<span>def</span>ghi</li>"
+                + "<li>jk<b>lm</b>n</li></" + tag + ">";
+              if (tag === "ol") selection.setBaseAndExtent(host, 1, host, 0);
+              else selection.selectAllChildren(host);
+            }
+            "#,
+        )
+        .unwrap();
+        for tag in ["ol", "ul"] {
+            vm.eval(&format!("prepare('{tag}')")).unwrap();
+            let result = vm
+                .eval(&format!(
+                    r#"(() => {{
+                    const list = host.firstChild;
+                    const first = list.firstChild;
+                    const second = list.lastChild;
+                    const changed = document.execCommand("{command}");
+                    return [changed, list === host.firstChild, first === list.firstChild,
+                            second.isConnected, list.innerHTML, selection.isCollapsed,
+                            selection.anchorNode === first, selection.anchorOffset].join("|");
+                }})()"#,
+                ))
+                .unwrap();
+            assert_eq!(
+                result, r#"true|true|true|false|<li value="4"><br></li>|true|true|0"#,
+                "{command} {tag}"
+            );
+            assert_eq!(
+                vm.eval(r#"document.execCommand("insertText", false, "next") && host.firstChild.firstChild.textContent"#).unwrap(),
+                "next",
+                "{command} {tag}"
+            );
+        }
+        // A selected list beside another paragraph can be removed entirely.
+        vm.eval(
+            r#"
+             host.innerHTML = "<p>before</p><ol><li>one</li><li>two</li></ol>";
+             selection.setBaseAndExtent(host, 1, host, 2);
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval(&format!(
+                r#"document.execCommand("{command}") && host.innerHTML"#
+            ))
+            .unwrap(),
+            "<p>before</p>",
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn exec_command_delete_keeps_an_editable_line_after_exiting_an_empty_list() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-empty-list.test/");
     let result = vm
