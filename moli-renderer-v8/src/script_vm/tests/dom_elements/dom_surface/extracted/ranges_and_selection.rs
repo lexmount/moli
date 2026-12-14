@@ -1538,6 +1538,90 @@ fn keyboard_deletion_keeps_block_attributes_when_joining_items() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_clears_the_selected_final_list_item() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://last-list-item.test/",
+            "<!doctype html><div contenteditable></div>",
+        );
+        vm.eval(
+            r#"
+            const host = document.querySelector("div");
+            const selection = getSelection();
+            const events = [];
+            host.focus();
+            function select(node) {
+              const index = Array.prototype.indexOf.call(node.parentNode.childNodes, node);
+              selection.setBaseAndExtent(node.parentNode, index + 1, node.parentNode, index);
+            }
+            host.onbeforeinput = event => {
+              const [range] = event.getTargetRanges();
+              events.push([range.startContainer.nodeName, range.startOffset,
+                           range.endContainer.nodeName, range.endOffset].join("/"));
+            };
+            host.oninput = () => events.push("input");
+            host.innerHTML = "<ol><li>one</li><li value=4>two😀</li></ol>";
+            const last = host.querySelector("li:last-child");
+            select(last);
+            host.addEventListener("beforeinput", event => event.preventDefault(), { once: true });
+            "#,
+        )
+        .unwrap();
+        let press = |vm: &mut StandaloneScriptVmHarness| {
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+        };
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("events.join() + '|' + last.textContent").unwrap(),
+            "#text/0/#text/5|two😀",
+        );
+        press(&mut vm);
+        assert_eq!(
+            vm.eval(
+                r#"
+                [events.join(), host.innerHTML, last.isConnected, selection.isCollapsed,
+                 selection.anchorNode === last, selection.anchorOffset].join("|")
+                "#,
+            )
+            .unwrap(),
+            r#"#text/0/#text/5,#text/0/#text/5,input|<ol><li>one</li><li value="4"><br></li></ol>|true|true|true|0"#,
+            "{key}"
+        );
+        vm.eval(
+            r#"
+            events.length = 0;
+            host.innerHTML = "<ul><li><ol><li>abc</li></ol></li></ul>";
+            select(host.querySelector("ol"));
+            "#,
+        )
+        .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("events.join() + '|' + host.innerHTML").unwrap(),
+            "#text/0/#text/3,input|<ul><li><ol><li><br></li></ol></li></ul>",
+            "{key}"
+        );
+        vm.eval(
+            r#"
+            events.length = 0;
+            host.innerHTML = "<ul><li>first</li><li>last</li></ul>";
+            const list = host.firstChild;
+            select(list.lastChild);
+            host.addEventListener("beforeinput", () => select(list.firstChild), { once: true });
+            "#,
+        )
+        .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("events.join() + '|' + host.innerHTML").unwrap(),
+            "#text/0/#text/4,input|<ul><li>last</li></ul>",
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn keyboard_deletion_replaces_only_the_empty_nested_list() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(

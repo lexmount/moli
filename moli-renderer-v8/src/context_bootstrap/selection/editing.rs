@@ -1323,12 +1323,11 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
         let [from, to] = lines.bounds;
         return new_editing_range(scope, document, from, to);
     }
-    if order.is_eq()
-        && let Some(forward) = input_type.deletion_direction()
+    if let Some(forward) = input_type.deletion_direction()
         && let Some(bounds) = deletion::deletion_target_range(
             runtime,
             host,
-            start,
+            [start, end],
             forward,
             input_type.deletes_word(),
             &is_editable,
