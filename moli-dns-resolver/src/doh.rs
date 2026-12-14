@@ -51,6 +51,7 @@ impl DohQuery {
         let mut ttl = u32::MAX;
         let mut host = Name::from_ascii(target.host())?;
         host.set_fqdn(true);
+        let mut address_owners = HashSet::new();
         let addresses = if let Some(pinned) = &self.pinned {
             pinned.clone()
         } else {
@@ -65,6 +66,9 @@ impl DohQuery {
                         RData::AAAA(addr) => IpAddr::V6(addr.0),
                         _ => bail!("invalid DoH address record for {ty}"),
                     };
+                    if self.https_record {
+                        address_owners.insert(rr.name);
+                    }
                     if seen.insert(ip) {
                         addresses.push(ip);
                     }
@@ -79,7 +83,7 @@ impl DohQuery {
                 port => Name::from_ascii(format!("_{port}._https.{}", host.to_ascii()))?,
             };
             match records(name, RecordType::HTTPS, &mut exchange, &mut ttl) {
-                Ok(answers) => select_ech(&answers, &host, target.port()),
+                Ok(answers) => select_ech(&answers, &host, &address_owners, target.port()),
                 // The caller decides if missing ECH is fatal. Do not cache a
                 // transient HTTPS lookup failure as lack of ECH support.
                 Err(_) => {
@@ -201,14 +205,31 @@ fn records(
 
 /// Use the preferred compatible service for this origin. We do not change
 /// the target, port or transport based on a service binding.
-fn select_ech(records: &[Record], host: &Name, port: u16) -> Option<Arc<[u8]>> {
+fn select_ech(
+    records: &[Record],
+    host: &Name,
+    address_owners: &HashSet<Name>,
+    port: u16,
+) -> Option<Arc<[u8]>> {
     let service = records
         .iter()
-        .filter_map(|record| match &record.data {
-            RData::HTTPS(service) => Some(service),
-            _ => None,
+        .filter_map(|record| {
+            let RData::HTTPS(service) = &record.data else {
+                return None;
+            };
+            // In ServiceMode "." denotes this RR's owner, even after an
+            // HTTPS alias or CNAME (RFC 9460 §2.5.2).
+            let target = if service.target_name.is_root() {
+                &record.name
+            } else {
+                &service.target_name
+            };
+            // One ECH config applies to every address curl can try. A
+            // canonical target must own all nonempty families. An explicit
+            // address pin establishes only the original host.
+            (target == host || (address_owners.len() == 1 && address_owners.contains(target)))
+                .then_some(service)
         })
-        .filter(|s| s.target_name.is_root() || s.target_name == *host)
         .filter(|s| compatible_params(&s.svc_params, port))
         .min_by_key(|s| s.svc_priority)?;
     service.svc_params.iter().find_map(|(_, p)| match p {

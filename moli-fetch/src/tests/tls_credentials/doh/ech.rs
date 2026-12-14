@@ -14,9 +14,31 @@ use openssl_sys as ffi;
 
 use super::*;
 
-// Wire data for HTTPS 1 . [alpn=...] ech=<one length-prefixed ECHConfig>.
+const ORIGIN: &[u8] = b"\x03ech\x07invalid\0";
+
+pub(super) fn https_answer<'a>(replies: &'a Replies, name: &str) -> Option<&'a [u8]> {
+    match replies {
+        Replies::HttpsRecord(data) if name.ends_with("._https.ech.invalid") => Some(data),
+        Replies::HttpsAlias(_)
+            if name.ends_with("._https.ech.invalid") || name.ends_with("._https.edge.invalid") =>
+        {
+            // HTTPS 0 edge.invalid.
+            Some(b"\0\0\x04edge\x07invalid\0")
+        }
+        Replies::HttpsAlias(data) if name == "edge.invalid" => Some(data),
+        _ => None,
+    }
+}
+
 pub(super) fn record(config: &[u8], alpn: &[&str]) -> Replies {
-    let mut data = vec![0, 1, 0];
+    // At a non-default port the owner is _<port>._https.ech.invalid.
+    // Specify the actual address target explicitly.
+    Replies::HttpsRecord(service(ORIGIN, config, alpn))
+}
+
+fn service(target: &[u8], config: &[u8], alpn: &[&str]) -> Vec<u8> {
+    let mut data = vec![0, 1];
+    data.extend_from_slice(target);
     if !alpn.is_empty() {
         let mut protocols = Vec::new();
         for id in alpn {
@@ -32,23 +54,34 @@ pub(super) fn record(config: &[u8], alpn: &[&str]) -> Replies {
     data.extend_from_slice(&(len + 2).to_be_bytes());
     data.extend_from_slice(&len.to_be_bytes());
     data.extend_from_slice(config);
-    Replies::HttpsRecord(data)
+    data
 }
 
 // The client learns the public configuration exclusively from the DoH response.
 // AWS-LC exposes server-side ECH through its C API.
 pub(super) fn server(credentials: &TlsCredentials) -> Result<(SslContext, Vec<u8>)> {
-    make_server(credentials, true)
+    make_server(credentials, "ech.invalid", true)
 }
 
-fn make_server(credentials: &TlsCredentials, accept_ech: bool) -> Result<(SslContext, Vec<u8>)> {
-    let identity = rcgen::generate_simple_self_signed(["ech.invalid".into(), "outer.test".into()])?;
+fn make_server(
+    credentials: &TlsCredentials,
+    host: &str,
+    accept_ech: bool,
+) -> Result<(SslContext, Vec<u8>)> {
+    // Both local services share the trust store. Give each self-signed
+    // certificate a distinct issuer as well as a distinct ECH key.
+    let mut params = rcgen::CertificateParams::new(vec![host.to_owned(), "outer.test".to_owned()])?;
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, host);
+    let key_pair = rcgen::KeyPair::generate()?;
+    let identity = params.self_signed(&key_pair)?;
     let mut roots = OpenOptions::new()
         .append(true)
         .open(credentials.dir.join("ca.pem"))?;
-    roots.write_all(identity.cert.pem().as_bytes())?;
-    let cert = X509::from_der(identity.cert.der())?;
-    let key = PKey::private_key_from_der(&identity.key_pair.serialize_der())?;
+    roots.write_all(identity.pem().as_bytes())?;
+    let cert = X509::from_der(identity.der())?;
+    let key = PKey::private_key_from_der(&key_pair.serialize_der())?;
     let mut ctx = SslContextBuilder::new(SslMethod::tls_server())?;
     ctx.set_certificate(&cert)?;
     ctx.set_private_key(&key)?;
@@ -102,7 +135,7 @@ async fn hard_ech_with_an_unsupported_version_sends_no_client_hello() -> Result<
 async fn hard_ech_rejects_an_invalid_config_list_before_client_hello() -> Result<()> {
     let credentials = TlsCredentials::new()?;
     // Valid HTTPS service, but the list has only one byte of its length.
-    let reply = Replies::HttpsRecord(vec![0, 1, 0, 0, 5, 0, 1, 0]);
+    let reply = Replies::HttpsRecord([&[0, 1], ORIGIN, &[0, 5, 0, 1, 0]].concat());
     let err = assert_no_client_hello(&credentials, reply).await?;
     assert!(
         err.downcast_ref::<curl::Error>()
@@ -139,7 +172,7 @@ async fn hard_ech_rejection_does_not_send_an_http_request_or_retry_in_clear() ->
     let credentials = TlsCredentials::new()?;
     // Advertise a usable config but withhold its key from the TLS server.
     // The certificate is valid for both the public and private names.
-    let (context, config) = make_server(&credentials, false)?;
+    let (context, config) = make_server(&credentials, "ech.invalid", false)?;
     assert_rejected(&credentials, context, &config).await
 }
 
@@ -251,9 +284,66 @@ async fn verify_handshake(mode: EchMode, alpn: &[&str], supported: bool) -> Resu
     let mut config = credentials.fetch_config();
     resolver.configure(&mut config, Some(mode))?;
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    fetch_from_tls(&client, "ech.invalid", context, supported).await?;
+    assert!(client.shutdown().is_clean());
+    Ok(())
+}
+
+#[tokio::test]
+async fn https_alias_keys_are_used_only_by_the_addressed_service() -> Result<()> {
+    let credentials = TlsCredentials::new()?;
+    let (origin, origin_config) = server(&credentials)?;
+    let (edge, edge_config) = make_server(&credentials, "edge.invalid", true)?;
+    assert_ne!(origin_config, edge_config);
+    // Both names point at HTTPS 1 . ech=... owned by edge.invalid. Only
+    // the edge has its key. The origin still serves its own A/AAAA result.
+    let resolver = Resolver::with_replies(
+        &credentials,
+        Replies::HttpsAlias(service(b"\0", &edge_config, &[])),
+    )
+    .await?;
+    let mut config = credentials.fetch_config();
+    resolver.configure(&mut config, Some(EchMode::Opportunistic))?;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    fetch_from_tls(&client, "ech.invalid", origin, false).await?;
+    assert!(client.shutdown().is_clean());
+    let queries = resolver.queries.lock().clone();
+    assert_eq!(queries.len(), 4);
+    assert_eq!(queries[0], ("ech.invalid".into(), 1));
+    assert_eq!(queries[1], ("ech.invalid".into(), 28));
+    assert_eq!(queries[2].1, 65);
+    assert_eq!(queries[3], ("edge.invalid".into(), 65));
+
+    resolver.configure(&mut config, Some(EchMode::Required))?;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!(
+        "https://ech.invalid:{}/private",
+        listener.local_addr()?.port()
+    );
+    let err = client.fetch(Request::get(&url)?).await.unwrap_err();
+    assert!(
+        format!("{err:#}").contains("no ECH configuration"),
+        "{err:#}"
+    );
+    assert_eq!(
+        listener.into_std()?.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    fetch_from_tls(&client, "edge.invalid", edge, true).await?;
+    assert!(client.shutdown().is_clean());
+    Ok(())
+}
+
+async fn fetch_from_tls(
+    client: &FetchClient,
+    host: &'static str,
+    context: SslContext,
+    expect_ech: bool,
+) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
-    let url = format!("https://ech.invalid:{port}/private");
+    let url = format!("https://{host}:{port}/private");
 
     let origin = async {
         let socket = listener.accept().await?.0.into_std()?;
@@ -265,12 +355,9 @@ async fn verify_handshake(mode: EchMode, alpn: &[&str], supported: bool) -> Resu
             // SAFETY: the connected stream owns this SSL for the entire call.
             assert_eq!(
                 unsafe { ffi::SSL_ech_accepted(stream.ssl().as_ptr()) },
-                i32::from(supported)
+                i32::from(expect_ech)
             );
-            assert_eq!(
-                stream.ssl().servername(NameType::HOST_NAME),
-                Some("ech.invalid")
-            );
+            assert_eq!(stream.ssl().servername(NameType::HOST_NAME), Some(host));
             let mut head = Vec::new();
             while !head.ends_with(b"\r\n\r\n") {
                 let mut byte = [0];
@@ -285,8 +372,12 @@ async fn verify_handshake(mode: EchMode, alpn: &[&str], supported: bool) -> Resu
         })
         .await?
     };
-    let fetch = Transport::Raw.fetch(&client, Request::get(&url)?);
-    tokio::try_join!(origin, fetch)?;
-    assert!(client.shutdown().is_clean());
+    let fetch = Transport::Raw.fetch(client, Request::get(&url)?);
+    let (served, fetched) = timeout(Duration::from_secs(8), async {
+        tokio::join!(origin, fetch)
+    })
+    .await?;
+    fetched.with_context(|| format!("fetch from {host}, server result {served:?}"))?;
+    served?;
     Ok(())
 }

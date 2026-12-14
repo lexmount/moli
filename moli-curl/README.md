@@ -47,6 +47,14 @@ verified even when verification of the origin is disabled. A custom
 origin client credentials. A pinned origin keeps its addresses and can still
 use a DNS HTTPS record for TLS Encrypted Client Hello (ECH).
 
+Moli uses ECH metadata only for the original hostname or a canonical name
+shared by all returned addresses. A pin identifies only the original hostname.
+In an HTTPS ServiceMode record, `.` refers to [that record's owner](https://www.rfc-editor.org/rfc/rfc9460.html#section-2.5.2).
+An HTTPS alias can therefore lead to a different service whose keys Moli
+will skip. For a service on port 8443 that uses the addresses of
+`www.example.org`, the HTTPS record at `_8443._https.www.example.org`
+should specify `www.example.org.` as its target.
+
 System DNS and DoH share the bounded worker pool, in-flight coalescing and
 per-runtime cache. A worker sends the DNS questions on a separate HTTPS
 connection outside the origin connection limits. This also works when the

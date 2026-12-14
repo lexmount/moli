@@ -23,11 +23,14 @@ fn pinned_address_still_uses_https_alias_and_matching_service() -> Result<()> {
             let rr = SVCB::new(0, alias, Vec::new());
             response.add_answer(Record::from_rdata(q.name, 10, RData::HTTPS(HTTPS(rr))));
         } else {
+            // The alias owner's own service has a better priority, but
+            // the pin only covers services that point back to the origin.
+            response.add_answer(service(&q.name, 1, Name::root(), vec![]));
             for (priority, port) in [(3, 8443), (1, 443), (2, 8443)] {
                 response.add_answer(service(
                     &q.name,
                     priority,
-                    Name::root(),
+                    Name::from_ascii("origin.test.")?,
                     vec![(SvcParamKey::Port, SvcParamValue::Port(port))],
                 ));
             }
@@ -38,6 +41,85 @@ fn pinned_address_still_uses_https_alias_and_matching_service() -> Result<()> {
     assert_eq!(answer.addresses, pinned);
     assert_eq!(answer.ech_config.as_deref(), Some([0, 1, 2].as_slice()));
     assert!(answer.ttl <= Duration::from_secs(10));
+    Ok(())
+}
+
+#[test]
+fn service_target_must_cover_every_address_family() -> Result<()> {
+    let origin = Name::from_ascii("origin.test.")?;
+    let edge = Name::from_ascii("edge.test.")?;
+    let other = Name::from_ascii("other.test.")?;
+    let options = DohQuery {
+        https_record: true,
+        ..query()
+    };
+    // HTTPS resolves through a CNAME to edge.test. A service target of
+    // "." must cover every address curl can try, including its fallback.
+    for (v4, v6, target, usable) in [
+        (&origin, None, Name::root(), false),
+        (&edge, None, Name::root(), true),
+        (&edge, Some(&edge), Name::root(), true),
+        (&edge, Some(&other), Name::root(), false),
+        (&other, Some(&edge), Name::root(), false),
+        (&other, None, other.clone(), true),
+        (&other, None, origin.clone(), true),
+    ] {
+        let answer = options.resolve(&DnsTarget::new("origin.test", 443), |wire| {
+            let mut response = Message::from_vec(wire)?.into_response();
+            let q = response.queries[0].clone();
+            let owner = match q.query_type {
+                RecordType::A => v4,
+                RecordType::AAAA => {
+                    let Some(owner) = v6 else {
+                        response.add_authority(soa("test.", 30, 30));
+                        return reply(&response);
+                    };
+                    owner
+                }
+                RecordType::HTTPS => &edge,
+                ty => panic!("unexpected query {ty}"),
+            };
+            if owner != &q.name {
+                response.add_answer(Record::from_rdata(
+                    q.name,
+                    30,
+                    RData::CNAME(CNAME(owner.clone())),
+                ));
+            }
+            response.add_answer(match q.query_type {
+                RecordType::A => address(owner.clone()),
+                RecordType::AAAA => Record::from_rdata(
+                    owner.clone(),
+                    60,
+                    RData::AAAA(AAAA(std::net::Ipv6Addr::LOCALHOST)),
+                ),
+                _ => service(owner, 1, target.clone(), vec![]),
+            });
+            reply(&response)
+        })?;
+        assert_eq!(answer.addresses.len(), 1 + usize::from(v6.is_some()));
+        assert_eq!(answer.ech_config.is_some(), usable, "{v4} {v6:?} {target}");
+    }
+    Ok(())
+}
+
+#[test]
+fn dot_means_the_whole_record_owner_even_at_a_nondefault_port() -> Result<()> {
+    let options = DohQuery {
+        https_record: true,
+        pinned: Some(Arc::from([IpAddr::V4(Ipv4Addr::LOCALHOST)])),
+        ..query()
+    };
+    for (port, usable) in [(443, true), (8443, false)] {
+        let answer = options.resolve(&DnsTarget::new("origin.test", port), |wire| {
+            let mut response = Message::from_vec(wire)?.into_response();
+            let q = &response.queries[0];
+            assert_eq!(q.query_type, RecordType::HTTPS);
+            response.add_answer(service(&q.name, 1, Name::root(), vec![]));
+            reply(&response)
+        })?;
+        assert_eq!(answer.ech_config.is_some(), usable, "port {port}");
+    }
     Ok(())
 }
 
