@@ -359,6 +359,8 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
         "display" => value
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| default_pseudo_display(runtime, handle, pseudo_element)),
+        // A normal marker generates the list item’s counter or bullet.
+        "content" if pseudo_element == "marker" => value.unwrap_or_else(|| "normal".to_owned()),
         "content" => match value.as_deref() {
             Some("normal") | None => "none".to_owned(),
             Some(value) => value.to_owned(),

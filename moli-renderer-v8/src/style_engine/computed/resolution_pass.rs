@@ -23,7 +23,7 @@ use style::{
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
-    traversal::{resolve_style, restyle_element},
+    traversal::restyle_element,
     values::specified::{Margin, NoCalcLength},
 };
 
@@ -575,12 +575,27 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
     pub(super) fn eager_pseudo_styles_for_read(
         &mut self,
         element: StyloElement<'dom>,
-        pseudo: &PseudoElement,
     ) -> ElementStyles {
         // CSSOM can query a pseudo that didn't generate a box. Keep its
         // forced resolution separate from the canonical element styles.
         self.context.with_stylo(|context| {
-            resolve_style(context, element, RuleInclusion::All, Some(pseudo), None)
+            // prepare() has already styled the ancestor chain. Stylo's
+            // traversal fallback assumes an unstyled node except for ::before
+            // and ::after, so resolve all eager pseudos against those parents.
+            let depth = element.as_node().depth();
+            context.thread_local.current_dom_depth = depth;
+            context
+                .thread_local
+                .bloom_filter
+                .insert_parents_recovering(element, depth);
+            StyleResolverForElement::new(
+                element,
+                context,
+                RuleInclusion::All,
+                PseudoElementResolution::Force,
+            )
+            .resolve_style_with_default_parents()
+            .into()
         })
     }
 }
