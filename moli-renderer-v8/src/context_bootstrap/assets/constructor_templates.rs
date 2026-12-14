@@ -3,10 +3,7 @@ use super::super::events::{device_motion_event_constructor, device_orientation_e
 use super::super::{
     animation_runtime::{animation_constructor_callback, keyframe_effect_constructor_callback},
     broadcast_channel::broadcast_channel_constructor_callback,
-    canvas::{
-        canvas_rendering_context_2d_constructor_callback, offscreen_canvas_constructor_callback,
-        offscreen_canvas_rendering_context_2d_constructor_callback, path_2d_constructor_callback,
-    },
+    canvas::{offscreen_canvas_constructor_callback, path_2d_constructor_callback},
     close_watchers::close_watcher_constructor_callback,
     css_fontface_runtime::font_face_constructor_callback,
     css_runtime::{css_keyword_value_constructor_callback, css_unit_value_constructor_callback},
@@ -82,28 +79,6 @@ use moli_webapi::rtc::{
     rtc_session_description_constructor_callback,
 };
 
-fn non_constructible_interface_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    // The missing `new` is reported before the illegal construction, like
-    // every other interface constructor.
-    let Ok(name) = v8::Local::<v8::String>::try_from(args.data()) else {
-        illegal_constructor_callback(scope, args, rv);
-        return;
-    };
-    let name = name.to_rust_string_lossy(scope);
-    let message = if args.is_construct_call() {
-        format!("Failed to construct '{name}': Illegal constructor")
-    } else {
-        format!(
-            "Failed to construct '{name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function."
-        )
-    };
-    crate::util::throw_type_error(scope, &message);
-}
-
 pub(in crate::context_bootstrap) fn build_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     spec: ConstructorSpec,
@@ -117,13 +92,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
     profile: TemplateBuildProfile,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
     let template = match spec.kind {
-        ConstructorKind::Illegal => {
-            let name = crate::util::v8str(scope, spec.interface.name());
-            v8::FunctionTemplate::builder(non_constructible_interface_callback)
-                .data(name.into())
-                .length(0)
-                .build(scope)
-        }
+        ConstructorKind::Illegal => spec.interface.illegal_constructor_template(scope),
         ConstructorKind::Shell { length } => {
             v8::FunctionTemplate::builder(shell_constructor_callback)
                 .length(i32::from(length))
@@ -558,22 +527,6 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
                 offscreen_canvas_constructor_callback
             ))
             .length(2)
-            .build(scope)
-        }
-        ConstructorKind::CanvasRenderingContext2D => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::CanvasRenderingContext2D,
-                canvas_rendering_context_2d_constructor_callback
-            ))
-            .length(0)
-            .build(scope)
-        }
-        ConstructorKind::OffscreenCanvasRenderingContext2D => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::OffscreenCanvasRenderingContext2D,
-                offscreen_canvas_rendering_context_2d_constructor_callback
-            ))
-            .length(0)
             .build(scope)
         }
         ConstructorKind::File => {

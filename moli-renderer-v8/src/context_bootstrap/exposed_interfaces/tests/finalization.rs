@@ -258,6 +258,48 @@ fn shared_binding_helpers_preserve_intrinsics_after_author_overrides() {
 }
 
 #[test]
+fn canvas_factories_preserve_v8_template_and_native_identity_without_public_lookup() {
+    use moli_webapi::{canvas_context_values as canvas, interfaces, webgl};
+
+    macro_rules! check {
+        ($name:ident, $factory:path) => {
+            with_unpublished_interface(interfaces::$name::NAME, |scope, interface| {
+                let object = $factory(scope).expect(interface.name);
+                let template = interface
+                    .registry
+                    .ready_template(scope, interface.id)
+                    .unwrap();
+                assert!(template.has_instance(object.into()), "{}", interface.name);
+                assert!(interfaces::$name::is_instance(scope, object));
+                assert!(
+                    object
+                        .get_prototype(scope)
+                        .unwrap()
+                        .strict_equals(interface.prototype.into())
+                );
+                assert_eq!(lazy_getter_calls(), 0);
+            });
+        };
+    }
+
+    check!(
+        CanvasRenderingContext2D,
+        canvas::build_canvas_rendering_context_2d_object
+    );
+    check!(
+        OffscreenCanvasRenderingContext2D,
+        canvas::build_offscreen_canvas_rendering_context_2d_object
+    );
+    check!(WebGLRenderingContext, webgl::build_webgl_context_object);
+    check!(WebGL2RenderingContext, webgl::build_webgl2_context_object);
+    check!(
+        WEBGLDebugRendererInfo,
+        webgl::build_webgl_debug_renderer_info_object
+    );
+    check!(WEBGLLoseContext, webgl::build_webgl_lose_context_object);
+}
+
+#[test]
 fn materialized_xhr_initializes_separate_listener_registries_on_its_instances() {
     with_unpublished_interface("XMLHttpRequest", |scope, interface| {
         assert!(

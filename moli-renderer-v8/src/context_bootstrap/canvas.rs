@@ -3,7 +3,6 @@ pub(crate) use moli_webapi::canvas_context_values::CanvasContextKind;
 use super::super::blob::build_blob_object;
 use super::super::native_bridge::element;
 use super::super::util::{throw_type_error, v8_string};
-use super::shared::global_constructor_object;
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -15,7 +14,8 @@ pub(crate) use moli_webapi::canvas_context_values::{
     CANVAS_CONTEXT_LINE_WIDTH_SLOT, CANVAS_CONTEXT_MITER_LIMIT_SLOT, DEFAULT_GLOBAL_ALPHA,
     DEFAULT_GLOBAL_COMPOSITE_OPERATION, DEFAULT_LINE_CAP, DEFAULT_LINE_DASH_OFFSET,
     DEFAULT_LINE_JOIN, DEFAULT_LINE_WIDTH, DEFAULT_MITER_LIMIT, OFFSCREEN_CANVAS_HEIGHT_SLOT,
-    OFFSCREEN_CANVAS_WIDTH_SLOT,
+    OFFSCREEN_CANVAS_WIDTH_SLOT, build_canvas_rendering_context_2d_object,
+    build_offscreen_canvas_object, offscreen_canvas_constructor_callback,
 };
 
 /// Composite operations recognised by the HTML Canvas 2D spec.
@@ -87,11 +87,9 @@ pub(crate) use backing_store::CanvasPixels;
 pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
 mod color;
-mod constructors;
 mod context2d;
 mod helpers;
 mod image_bitmap;
-mod objects;
 mod offscreen;
 mod path;
 mod path2d;
@@ -104,10 +102,6 @@ pub(crate) use transform::install_canvas_transform_bindings;
 pub(crate) use backing_store::{
     attach_canvas_like_context_object, canvas_like_to_blob, canvas_like_to_data_url,
     reset_html_canvas_backing_store_for_dimension_assignment,
-};
-pub(crate) use constructors::{
-    canvas_rendering_context_2d_constructor_callback, offscreen_canvas_constructor_callback,
-    offscreen_canvas_rendering_context_2d_constructor_callback,
 };
 pub(crate) use context2d::{
     canvas_context_begin_path_callback, canvas_context_create_image_data_callback,
@@ -144,7 +138,6 @@ pub(crate) use context2d::{
     install_canvas_rect_bindings, is_canvas_context_receiver,
 };
 pub(crate) use image_bitmap::window_create_image_bitmap_callback;
-pub(crate) use objects::{build_canvas_rendering_context_2d_object, build_offscreen_canvas_object};
 pub(crate) use offscreen::{
     offscreen_canvas_convert_to_blob_callback, offscreen_canvas_get_context_callback,
     offscreen_canvas_transfer_to_image_bitmap_callback,

@@ -604,6 +604,45 @@ fn context_constructors_are_illegal_while_getcontext_still_builds_instances() {
 }
 
 #[test]
+fn canvas_factories_use_the_receivers_realm_after_constructor_replacement() {
+    let mut vm = new_storage_test_vm("https://canvas-context-realm.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.createElement('iframe');
+  document.appendChild(document.createElement('html')).appendChild(frame);
+  const child = frame.contentWindow;
+  const canvas = child.document.createElement('canvas');
+  const offscreen = new child.OffscreenCanvas(2, 2);
+  const constructors = [child.CanvasRenderingContext2D, child.OffscreenCanvasRenderingContext2D];
+  for (const ctor of constructors) {
+    Object.defineProperty(child, ctor.name, {get() { throw Error('public lookup'); }});
+  }
+  const contexts = [
+    HTMLCanvasElement.prototype.getContext.call(canvas, '2d'),
+    OffscreenCanvas.prototype.getContext.call(offscreen, '2d')
+  ];
+  return contexts.every((ctx, i) => {
+    const ctor = constructors[i];
+    if (Object.getPrototypeOf(ctx) !== ctor.prototype || ctx.globalAlpha !== 1) return false;
+    ctx.fillRect(0, 0, 1, 1);
+    if (ctx.getImageData(0, 0, 1, 1).data[3] !== 255) return false;
+    try {
+      ctor.prototype.fillRect.call(Object.create(ctor.prototype), 0, 0, 1, 1);
+      return false;
+    } catch (e) {
+      return e.name === 'TypeError';
+    }
+  });
+})()
+"#,
+        )
+        .expect("context allocation should use the canvas realm");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn webgl_fingerprint_pipeline_methods_are_available() {
     let mut vm = new_storage_test_vm("https://webgl-fingerprint-pipeline.test/");
 

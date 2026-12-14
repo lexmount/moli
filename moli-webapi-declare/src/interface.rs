@@ -38,6 +38,30 @@ impl WebApiInterfaceDescriptor {
         Ok(())
     }
 
+    /// Allocate a branded instance in the current realm without invoking the
+    /// public constructor. The caller initializes the interface-specific state.
+    pub fn new_instance<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        let object = moli_v8_util::new_intrinsic_interface_instance(scope, self.name)
+            .ok_or_else(|| BindError::new(format!("failed to allocate `{}`", self.name)))?;
+        self.initialize(scope, object)?;
+        Ok(object)
+    }
+
+    /// Build the public constructor for an interface with no Web IDL constructor.
+    pub fn illegal_constructor_template<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_, ()>,
+    ) -> v8::Local<'s, v8::FunctionTemplate> {
+        let name = moli_v8_util::v8str(scope, self.name);
+        v8::FunctionTemplate::builder(non_constructible_interface_callback)
+            .data(name.into())
+            .length(0)
+            .build(scope)
+    }
+
     pub fn initialize<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -54,6 +78,28 @@ impl WebApiInterfaceDescriptor {
     ) -> bool {
         implements_interface(scope, object, self.name)
     }
+}
+
+fn non_constructible_interface_callback(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // The missing `new` is reported before the illegal construction, like
+    // every other interface constructor.
+    let Ok(name) = v8::Local::<v8::String>::try_from(args.data()) else {
+        crate::illegal_constructor_callback(scope, args, rv);
+        return;
+    };
+    let name = name.to_rust_string_lossy(scope);
+    let message = if args.is_construct_call() {
+        format!("Failed to construct '{name}': Illegal constructor")
+    } else {
+        format!(
+            "Failed to construct '{name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function."
+        )
+    };
+    moli_v8_util::throw_type_error(scope, &message);
 }
 
 /// Declare native interface identities once and refer to them from derives.
