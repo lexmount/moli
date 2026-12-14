@@ -19,6 +19,7 @@ mod timeline;
 
 const ANIMATION_MICROTASK_ANIMATION_SLOT: &str = "__moliAnimationMicrotaskAnimation";
 const ANIMATION_MICROTASK_TOKEN_SLOT: &str = "__moliAnimationMicrotaskToken";
+const EFFECT_ANIMATION_SLOT: &str = "__moliKeyframeEffectAnimation";
 const CSS_ANIMATION_TARGET_SLOT: &str = "__moliCssAnimationTarget";
 
 #[derive(WebApiFunctionTemplate)]
@@ -70,6 +71,11 @@ pub(super) fn install_animation_template_bindings<'s>(
         "Element" => {
             ElementAnimationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
+        "KeyframeEffect" => {
+            element_registry::KeyframeEffectTargetDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         "Document" => {
             timeline::DocumentTimelineAttributeDeclaration::initialize_prototype_template(
                 scope, prototype,
@@ -94,12 +100,16 @@ pub(super) fn animation_constructor_callback<'s>(
     } else {
         None
     };
+    let animation = args.this();
     moli_webapi::animation::animation_constructor_with_default_timeline(
         scope,
         args,
         rv,
         default_timeline,
     );
+    if let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) {
+        set_animation_effect_value(scope, animation, effect.into());
+    }
 }
 
 pub(super) fn animation_effect_setter<'s>(
@@ -579,6 +589,25 @@ fn set_animation_effect_value<'s>(
     );
     if is_current {
         element_registry::unregister(scope, animation);
+    }
+    if let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
+        && get_private_object(scope, effect, EFFECT_ANIMATION_SLOT) == Some(animation)
+    {
+        let none = v8::undefined(scope);
+        set_private_value(scope, effect, EFFECT_ANIMATION_SLOT, none.into());
+    }
+    if let Some(effect) = value
+        .try_cast::<v8::Object>()
+        .ok()
+        .and_then(|effect| moli_webapi_declare::web_api_object_target(scope, effect))
+    {
+        if let Some(previous) = get_private_object(scope, effect, EFFECT_ANIMATION_SLOT)
+            && previous != animation
+        {
+            let none = v8::null(scope);
+            set_animation_effect_value(scope, previous, none.into());
+        }
+        set_private_value(scope, effect, EFFECT_ANIMATION_SLOT, animation.into());
     }
     set_private_value(scope, animation, ANIMATION_EFFECT_SLOT, value);
     if is_current {
