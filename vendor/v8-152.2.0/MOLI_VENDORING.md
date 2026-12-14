@@ -4,8 +4,7 @@ prebuilt workflow.
 Base:
 - rusty_v8 crate version `152.2.0`
 - V8 version `15.2.124.1`
-- the Rust wrapper and public headers are vendored here, while the default
-  build links the matching upstream prebuilt archive
+- the Rust wrapper and public headers are vendored here
 
 Kept:
 - `build.rs`
@@ -63,10 +62,18 @@ Removed from the upstream crate:
 - GN/Ninja/Chromium source-build inputs such as `build/`, `buildtools/`,
   `third_party/`, `tools/`, the rest of `v8/`, and crate-local tests/examples.
 
-Implications:
-- default prebuilt linking remains supported
-- `V8_FROM_SOURCE=1` is supported only after restoring the full upstream
-  source-build layout; the slim tree fails early and lists the missing inputs
+## Native constructor archive
+
+The native HTML and Function constructor checks require
+`patches/native-constructors.patch` on V8 commit
+`c4ca1eccb90c5464d826b7713dc27178a53b0cfe` inside rusty_v8 commit
+`2768994f664e8a6e3aba27503606c58339136e2a`. Build the archive and bindings
+from the restored upstream source layout with the patch applied. Match the
+target's pointer-compression mode and install the archive and its generated
+bindings as a pair. The Moli loader accepts a pinned pair through
+`RUSTY_V8_MIRROR` and `RUSTY_V8_MIRROR_TAG` or through explicit archive and
+binding overrides with SHA-256 checks. The iOS and OHOS build scripts apply
+the patch after checking both source commits.
 
 OHOS runs V8 with `--jitless --wasm-jitless`. DrumBrake requires a V8 archive
 built with pointer compression. On Linux, install the

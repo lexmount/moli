@@ -7,10 +7,7 @@ use super::finalize::finalize_materialized_interface;
 use super::metadata::{InterfaceId, ResolvedPrototypeProperty};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
-use crate::context_bootstrap::constructors::html_element_constructor_with_early_sanity_trap;
-use crate::context_bootstrap::runtime_state::set_interface_prototype_constructor;
 use crate::context_bootstrap::shared::throw_error;
-use crate::context_bootstrap::specs::ConstructorKind;
 use crate::util::{constructor_prototype_object, v8str};
 
 /// Adapter for shared declaration helpers. Recognized Web APIs always resolve
@@ -313,21 +310,6 @@ fn finish_materialized_interface<'s>(
     let metadata = registry
         .metadata(id)
         .ok_or_else(|| anyhow!("unknown exposed interface id {}", id.index()))?;
-    let public_interface = match metadata.kind {
-        ConstructorKind::HtmlElement => {
-            let proxy =
-                html_element_constructor_with_early_sanity_trap(scope, constructor, metadata.name)
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "failed to create HTML constructor sanity proxy for `{}`",
-                            metadata.name
-                        )
-                    })?;
-            set_interface_prototype_constructor(scope, constructor_prototype, proxy.into())?;
-            v8::Local::<v8::Object>::from(proxy)
-        }
-        _ => constructor.into(),
-    };
     // Like Blink's ConstructorForTypeSlowCase, finish every fallible binding
     // installation before publishing the interface in the per-context cache.
     finalize_materialized_interface(
@@ -342,10 +324,10 @@ fn finish_materialized_interface<'s>(
         id,
         constructor.into(),
         constructor_prototype,
-        public_interface,
+        constructor.into(),
     )?;
     registry.record_materialization(id);
-    Ok(public_interface.into())
+    Ok(constructor.into())
 }
 
 fn intrinsic_prototype<'s>(

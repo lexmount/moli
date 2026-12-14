@@ -113,6 +113,9 @@ unsafe extern "C" {
     this: *const FunctionTemplate,
     value: bool,
   );
+  fn v8__FunctionTemplate__RequireConstructCheck(
+    this: *const FunctionTemplate,
+  );
   fn v8__FunctionTemplate__HasInstance(
     this: *const FunctionTemplate,
     value: *const Value,
@@ -968,6 +971,12 @@ impl FunctionTemplate {
     callback: FunctionCallback,
   ) -> Local<'s, FunctionTemplate> {
     Self::builder_raw(callback).build(scope)
+  }
+
+  /// Require the isolate's native construct check before allocating a receiver.
+  /// This must be called before publishing the template.
+  pub fn require_construct_check(&self) {
+    unsafe { v8__FunctionTemplate__RequireConstructCheck(self) }
   }
 
   /// Returns the unique function instance in the current execution context.

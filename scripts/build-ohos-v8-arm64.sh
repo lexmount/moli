@@ -24,6 +24,10 @@ cd "$source"
 [[ "$(git rev-parse HEAD)" == "$rusty_commit" ]]
 git submodule update --init --recursive --depth 1 --jobs 8
 [[ "$(git -C v8 rev-parse HEAD)" == "$v8_commit" ]]
+constructor_patch="$repo_root/vendor/v8-$v8_version/patches/native-constructors.patch"
+if ! git -C v8 apply --reverse --check "$constructor_patch" 2>/dev/null; then
+    git -C v8 apply "$constructor_patch"
+fi
 
 for name in binding.cc binding.hpp; do
     vendored="$repo_root/vendor/v8-$v8_version/src/$name"

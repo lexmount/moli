@@ -48,7 +48,7 @@ pub(super) use elements::{
     audio_constructor_callback, image_constructor_callback, option_constructor_callback,
 };
 pub(crate) use elements::{
-    html_element_constructor_callback, html_element_constructor_with_early_sanity_trap,
+    html_element_constructor_callback, html_element_constructor_early_check,
 };
 pub(super) use text_codecs::{
     install_text_codec_template_bindings, text_decoder_constructor_callback,
