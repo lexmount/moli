@@ -966,6 +966,60 @@ fn canvas_text_metrics_width_is_a_branded_readonly_snapshot() {
 }
 
 #[test]
+fn canvas_font_resolves_relative_sizes_at_assignment_and_resets_with_the_bitmap() {
+    let mut vm = new_storage_html_test_vm("https://canvas-font-resolution.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.body.appendChild(document.createElement('canvas'));
+  const ctx = canvas.getContext('2d');
+  const width = () => ctx.measureText('Moli').width;
+  const initial = width();
+  canvas.style.fontSize = '20px';
+  ctx.font = '1.5em Arial';
+  const assigned = width();
+  if (ctx.font !== '30px Arial' || assigned <= 0) return 'initial ' + ctx.font;
+  canvas.style.fontSize = '40px';
+  ctx.font = 'invalid';
+  if (ctx.font !== '30px Arial' || width() !== assigned) return 'changed ' + ctx.font;
+  ctx.font = '1.5em Arial';
+  if (ctx.font !== '60px Arial' || width() <= assigned) return 'reassigned ' + ctx.font;
+  canvas.width += 1;
+  return ctx.font === '10px sans-serif' && width() === initial ? 'ok' : 'reset';
+})()
+"#,
+        )
+        .expect("canvas font assignment");
+    assert_eq!(result, "ok");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn canvas_font_keeps_system_font_identity_when_serialization_uses_a_quoted_alias() {
+    let mut vm = new_storage_test_vm("https://canvas-system-font.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const ctx of [document.createElement('canvas').getContext('2d'),
+                     new OffscreenCanvas(2, 2).getContext('2d')]) {
+    const width = () => ctx.measureText('iiiiW').width;
+    ctx.font = '20px system-ui';
+    const expected = width();
+    ctx.font = '20px BlinkMacSystemFont';
+    if (ctx.font !== '20px "system-ui"') return ctx.font;
+    if (expected <= 0 || width() !== expected) return 'wrong font';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("canvas system font");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_text_metrics_follow_the_selected_baseline_without_changing_width() {
     let mut vm = new_storage_test_vm("https://canvas-metrics-baseline.test/");
     let result = vm.eval(r#"

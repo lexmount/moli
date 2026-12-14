@@ -9,8 +9,8 @@ use super::color::{CanvasColorStyle, canvas_srgb_components, serialize_canvas_co
 use super::helpers::canvas_unrestricted_double_arg;
 use super::path2d::path_2d_object;
 use super::state::{
-    canvas_color, canvas_path_state, canvas_text_baseline, set_canvas_color,
-    set_canvas_text_baseline,
+    canvas_color, canvas_font, canvas_path_state, canvas_text_baseline, set_canvas_color,
+    set_canvas_font, set_canvas_text_baseline,
 };
 use super::*;
 use crate::context_bootstrap::image_data::{
@@ -446,7 +446,7 @@ pub(crate) fn canvas_context_font_getter_callback<'s>(
         return;
     }
     let value = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| "10px sans-serif".to_owned());
+        .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -468,13 +468,16 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    // An unparsable font leaves the previous font unchanged; a valid one is
-    // stored in its normalized form.
+    // Resolve relative sizes once. The CSSOM spelling can lose font identity
+    // (e.g. BlinkMacSystemFont serializes as "system-ui"), so keep the style
+    // for measurement and the serialized value for the font getter.
     if let Some((runtime, canvas)) = canvas_text_host(scope, args.this())
         && let Some(resolved) =
             canvas_text::resolve_canvas_font(unsafe { &*runtime }, canvas, &font)
     {
-        set_context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT, &resolved);
+        let css = canvas_text::font_css_text(&resolved);
+        set_context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT, &css);
+        set_canvas_font(scope, args.this(), resolved);
     }
     rv.set_undefined();
 }
@@ -2057,12 +2060,11 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextMeasureTextArgs>(scope, &args) else {
         return;
     };
-    let font = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| DEFAULT_FONT.to_owned());
+    let font = canvas_font(scope, args.this());
     let metrics = canvas_text_host(scope, args.this()).map_or(
         moli_layout::CanvasTextMetrics::EMPTY,
         |(runtime, canvas)| {
-            canvas_text::measure_canvas_text(unsafe { &*runtime }, canvas, &font, &parsed.text)
+            canvas_text::measure_canvas_text(unsafe { &*runtime }, canvas, font, &parsed.text)
         },
     );
     let baseline = match canvas_text_baseline(scope, args.this()) {

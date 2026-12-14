@@ -13,22 +13,15 @@ use crate::document_runtime::DomHandle;
 
 use super::{PageScriptHost, styles::StyleObservation};
 
-/// Chromium's `ctx.font` getter text for a valid canvas font string.
-pub(crate) fn resolve_canvas_font(
-    runtime: &PageScriptHost,
-    canvas: Option<DomHandle>,
-    font: &str,
-) -> Option<String> {
-    canvas_font_computed_values(runtime, canvas, font).map(|style| font_css_text(&style))
-}
-
 pub(crate) fn measure_canvas_text(
     runtime: &PageScriptHost,
     canvas: Option<DomHandle>,
-    font: &str,
+    font: Option<ServoArc<ComputedValues>>,
     text: &str,
 ) -> moli_layout::CanvasTextMetrics {
-    let Some(style) = canvas_font_computed_values(runtime, canvas, font) else {
+    let Some(style) =
+        font.or_else(|| resolve_canvas_font(runtime, canvas, moli_canvas::DEFAULT_FONT))
+    else {
         return moli_layout::CanvasTextMetrics::EMPTY;
     };
     let document = canvas
@@ -42,7 +35,7 @@ pub(crate) fn measure_canvas_text(
 }
 
 /// The canvas font cascaded over the style it inherits from.
-fn canvas_font_computed_values(
+pub(crate) fn resolve_canvas_font(
     runtime: &PageScriptHost,
     canvas: Option<DomHandle>,
     font: &str,
@@ -82,7 +75,7 @@ fn system_font_keyword(font: &str) -> Option<&'static str> {
 }
 
 /// `BaseRenderingContext2D::font()`: style, weight, variant, size, families.
-fn font_css_text(computed: &ComputedValues) -> String {
+pub(crate) fn font_css_text(computed: &ComputedValues) -> String {
     let font = computed.get_font();
     let mut css = String::new();
     if !matches!(font.font_style, FontStyle::NORMAL) {
