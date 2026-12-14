@@ -1468,7 +1468,11 @@ fn web_bot_auth_resigns_restarts_redirects_and_subresources() -> Result<()> {
     config.set_web_bot_auth(Some(test_web_bot_auth_signer()));
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
 
-    let response = fetch_response_for_test(&client, Request::get(&server.url_path("/start"))?)?;
+    let response = fetch_response_for_test(
+        &client,
+        Request::get(&server.url_path("/start"))?
+            .with_network_observation(crate::NetworkObservationMode::Headers),
+    )?;
     assert_eq!(response.body_text(), "final");
     assert_eq!(response.redirect_chain.len(), 2);
     assert_eq!(response.redirect_chain[0].status, 307);
@@ -1928,7 +1932,11 @@ async fn fetch_raw_stream_uses_disk_cache_for_safe_gets() -> Result<()> {
 
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     let mut first = client
-        .fetch_raw_stream_with_cancel(Request::get(&server.url())?, FetchCancelHandle::new())
+        .fetch_raw_stream_with_cancel(
+            Request::get(&server.url())?
+                .with_network_observation(crate::NetworkObservationMode::Full),
+            FetchCancelHandle::new(),
+        )
         .await?;
     assert!(!first.from_cache);
     assert!(first.network_metadata.connection.is_some());
@@ -1940,7 +1948,11 @@ async fn fetch_raw_stream_uses_disk_cache_for_safe_gets() -> Result<()> {
 
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     let mut second = client
-        .fetch_raw_stream_with_cancel(Request::get(&server.url())?, FetchCancelHandle::new())
+        .fetch_raw_stream_with_cancel(
+            Request::get(&server.url())?
+                .with_network_observation(crate::NetworkObservationMode::Full),
+            FetchCancelHandle::new(),
+        )
         .await?;
     assert!(second.from_cache);
     assert!(second.network_metadata.connection.is_none());
@@ -3284,7 +3296,11 @@ fn critical_client_hints_restart_navigation_before_exposing_the_first_response()
     let config = FetchConfig::default();
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
 
-    let navigation = fetch_response_for_test(&client, Request::get(&server.url())?)?;
+    let navigation = fetch_response_for_test(
+        &client,
+        Request::get(&server.url())?
+            .with_network_observation(crate::NetworkObservationMode::Headers),
+    )?;
     assert_eq!(navigation.body_text(), "restarted navigation");
     assert_eq!(navigation.redirect_chain.len(), 1);
     let restart = &navigation.redirect_chain[0];
@@ -3380,7 +3396,11 @@ fn critical_client_hints_restart_redirect_hop_before_following_location() -> Res
     let config = FetchConfig::default();
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
 
-    let response = fetch_response_for_test(&client, Request::get(&server.url())?)?;
+    let response = fetch_response_for_test(
+        &client,
+        Request::get(&server.url())?
+            .with_network_observation(crate::NetworkObservationMode::Headers),
+    )?;
     assert_eq!(response.body_text(), "ok");
     assert_eq!(response.redirect_chain.len(), 2);
     let restart = &response.redirect_chain[0];

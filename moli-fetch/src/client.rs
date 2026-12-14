@@ -111,8 +111,7 @@ impl FetchClientHandle {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<RawResponse>> {
-        let recorder = NetworkObservationRecorder::default();
-        let request = request.with_network_observation_recorder(recorder.clone());
+        let (request, recorder) = prepare_network_observation(request);
         network_fetch_result_from_result(
             self.fetch_raw_with_cancel(request, cancel_handle).await,
             recorder,
@@ -146,8 +145,7 @@ impl FetchClientHandle {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<StreamingRawResponse>> {
-        let recorder = NetworkObservationRecorder::default();
-        let request = request.with_network_observation_recorder(recorder.clone());
+        let (request, recorder) = prepare_network_observation(request);
         network_fetch_result_from_result(
             self.fetch_raw_stream_with_cancel(request, cancel_handle)
                 .await,
@@ -183,8 +181,7 @@ impl FetchClientHandle {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<Response>> {
-        let recorder = NetworkObservationRecorder::default();
-        let request = request.with_network_observation_recorder(recorder.clone());
+        let (request, recorder) = prepare_network_observation(request);
         network_fetch_result_from_result(
             self.fetch_with_cancel(request, cancel_handle).await,
             recorder,
@@ -367,11 +364,22 @@ impl Deref for FetchClient {
     }
 }
 
+fn prepare_network_observation(request: Request) -> (Request, Option<NetworkObservationRecorder>) {
+    if request.network_observation == crate::NetworkObservationMode::ErrorsOnly {
+        return (request, None);
+    }
+    let recorder = NetworkObservationRecorder::default();
+    (
+        request.with_network_observation_recorder(recorder.clone()),
+        Some(recorder),
+    )
+}
+
 fn network_fetch_result_from_result<R>(
     result: Result<R>,
-    recorder: NetworkObservationRecorder,
+    recorder: Option<NetworkObservationRecorder>,
 ) -> Result<NetworkFetchResult<R>> {
-    let observation_journal = recorder.snapshot();
+    let observation_journal = recorder.map(|r| r.snapshot()).unwrap_or_default();
     match result {
         Ok(response) => Ok(NetworkFetchResult::with_observation_journal(
             response,

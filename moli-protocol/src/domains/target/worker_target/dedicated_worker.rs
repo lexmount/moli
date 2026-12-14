@@ -55,14 +55,18 @@ pub(super) fn register_dedicated_worker_target(
         let Some(context) = conn.browser_context_by_id_mut(browser_context_id) else {
             return TargetPreparedOutputs::default();
         };
-        context.insert_dedicated_worker_target(crate::conn::DedicatedWorkerTargetState::new(
+        let mut target = crate::conn::DedicatedWorkerTargetState::new(
             owner_page.clone(),
             info.owner_local_host_id,
             info.instance_id,
             target_id.clone(),
             info.name,
             owner_page_network_sessions.clone(),
-        ));
+        );
+        target
+            .runtime_slot
+            .bind_network_subscription(info.network_events);
+        context.insert_dedicated_worker_target(target);
         context.devtools_target_info(&target_id)
     };
     if let Some(target_info) = created_snapshot {

@@ -115,6 +115,10 @@ impl PreparedInterceptedNavigationRequest {
             network::record_main_document_request_body(conn, &pending.navigation);
             let prepared = prepare_request_executor(conn, &mut pending, auth);
             Some(prepared.map(|mut prepared| {
+                if handle_auth || navigation::navigation_response_candidate(conn, &pending) {
+                    prepared.request_mut().network_observation =
+                        moli_fetch::NetworkObservationMode::Headers;
+                }
                 pending.navigation.load_metadata = Some(prepared.request().load_metadata());
                 prepared.set_caller_follows_redirects(true);
                 prepared

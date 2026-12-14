@@ -1016,6 +1016,9 @@ fn spawn_service_worker(
             script.response_content_security_reporting_endpoints,
         )
         .with_network_policy(params.network_policy)
+        .with_network_event_subscription(
+            service.target_network_subscription(params.run_owner.version_id()),
+        )
         .with_policy_context(policy_context)
         .with_worker_context_runtime(params.worker_context_runtime)
         .with_diagnostic_source(crate::DiagnosticSource::ServiceWorker {

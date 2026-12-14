@@ -1020,7 +1020,7 @@ impl ScriptVm {
             ._context_host
             .borrow()
             .resource_completion_sender()
-            .observe_subresource_request(request, state.pending.info.internal_id);
+            .observe_subresource_request(&request_client, request, state.pending.info.internal_id);
         let response = async move {
             if intercepted_window {
                 crate::network_host::fetch_intercepted_window_hop(

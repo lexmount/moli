@@ -321,22 +321,18 @@ fn outgoing_request_header_bytes_for_url(
     outgoing
 }
 
-pub(crate) fn network_request_extra_info_from_headers(
+pub(crate) fn finalized_request_headers(
     config: &FetchConfig,
     request: &Request,
-    outgoing_headers: &[(String, String)],
-    cookie_report: Option<&StoredCookieQueryReport>,
-) -> NetworkRequestExtraInfo {
-    let mut headers = outgoing_headers.to_vec();
+    outgoing_headers: &crate::RequestHeaders,
+) -> Vec<(String, String)> {
+    let mut headers = outgoing_headers.to_byte_strings();
     append_header_if_missing(
         &mut headers,
         "User-Agent",
         request.browser_identity(config).user_agent().to_owned(),
     );
-    NetworkRequestExtraInfo {
-        headers,
-        cookie_report: cookie_report.cloned().unwrap_or_default(),
-    }
+    headers
 }
 
 fn header_present<V>(headers: &[(String, V)], name: &str) -> bool {
@@ -539,7 +535,7 @@ pub(crate) fn configure_easy<H: Handler>(
     cookie_header: Option<&str>,
     http_version: RequestHttpVersion,
     validation_headers: Option<Vec<(String, Vec<u8>)>>,
-) -> Result<Vec<(String, String)>> {
+) -> Result<crate::RequestHeaders> {
     let proxy_route = &connection.route;
     configure_curl_http_protocol_allowlist(easy)?;
 
@@ -736,7 +732,7 @@ pub(crate) fn configure_easy<H: Handler>(
 
     easy.http_headers(headers)
         .context("failed to attach curl request headers")?;
-    Ok(outgoing_headers.to_byte_strings())
+    Ok(outgoing_headers)
 }
 
 pub(crate) fn request_sends_body(request: &Request) -> bool {

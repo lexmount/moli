@@ -34,7 +34,11 @@ impl RendererPreparedNetworkResourceLoad {
     ) -> RendererNetworkResourceLoadOutcome {
         let fetch_result = match self
             .request_client
-            .fetch_raw_stream_with_cancel_and_network_metadata(self.request, cancel_handle)
+            .fetch_raw_stream_with_cancel_and_network_metadata(
+                self.request
+                    .with_network_observation(moli_fetch::NetworkObservationMode::Headers),
+                cancel_handle,
+            )
             .await
         {
             Ok(response) => response,

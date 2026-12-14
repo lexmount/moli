@@ -214,6 +214,10 @@ impl ResourceInterceptionContext {
 pub struct ResourceInterceptionPolicy(pub(crate) crate::network::PageNetworkPolicy);
 #[cfg(feature = "devtools")]
 impl ResourceInterceptionPolicy {
+    pub fn network_event_subscription(&self) -> crate::network::NetworkEventSubscription {
+        self.0.network_event_subscription()
+    }
+
     pub fn set_interception(&self, classes: crate::types::SubresourceInterceptionClasses) {
         self.0.set_subresource_interception(classes);
     }

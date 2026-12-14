@@ -236,6 +236,26 @@ async fn network_certificate_comes_from_the_observed_document_connection() {
         .await;
         assert_eq!(result["result"]["tableNames"], expected);
     }
+    command(&mut ctx, 6, "Network.disable", json!({})).await;
+    let cleared = command(
+        &mut ctx,
+        7,
+        "Network.getCertificate",
+        json!({"origin": HTTPS}),
+    )
+    .await;
+    assert_eq!(cleared["result"]["tableNames"], json!([]));
+    navigate(&mut ctx, 8, &format!("{HTTPS}/unobserved")).await;
+    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+    command(&mut ctx, 9, "Network.enable", json!({})).await;
+    let unobserved = command(
+        &mut ctx,
+        10,
+        "Network.getCertificate",
+        json!({"origin": HTTPS}),
+    )
+    .await;
+    assert_eq!(unobserved["result"]["tableNames"], json!([]));
     assert_eq!(proxy.secure_attempts("/certificate"), [true]);
 }
 

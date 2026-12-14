@@ -1924,6 +1924,53 @@ async fn image_raw_stream_uses_shared_memory_resource_cache_without_http_cache_d
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn network_journal_follows_live_target_demand_on_already_created_loaders() -> Result<()> {
+    use moli_fetch::NetworkObservationMode::{Auto, Headers};
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().await?;
+            read_http_request_text(&mut stream).await?;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await?;
+        }
+        Ok::<(), std::io::Error>(())
+    });
+    let owner = ResourceRequestClient::new(&FetchConfig::default())?;
+    let subscription = owner.page_network_policy().network_event_subscription();
+    let loader = owner
+        .fork_with_isolated_document_network_policy()
+        .frozen_request_client();
+    let other_target = owner.fork_with_isolated_page_network_policy();
+    for (enabled, mode) in [(false, Auto), (true, Auto), (false, Headers), (false, Auto)] {
+        subscription.set_enabled(enabled);
+        assert!(!other_target.network_events_enabled());
+        let request =
+            browser_navigation_request(&format!("http://{addr}/"))?.with_network_observation(mode);
+        let observed = loader
+            .fetch_raw_stream_with_cancel_and_network_metadata(request, FetchCancelHandle::new())
+            .await?;
+        assert_eq!(
+            observed.observation_journal().is_empty(),
+            !enabled && mode == Auto
+        );
+        assert_eq!(
+            observed.response().network_metadata.connection.is_some(),
+            enabled
+        );
+        let response = observed
+            .into_response()
+            .into_materialized_raw_response()
+            .await?;
+        assert_eq!(response.body_bytes(), b"ok");
+    }
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn image_raw_stream_keeps_explicit_redirect_fragment_outside_memory_cache() -> Result<()> {
     const BODY: &str = "redirect-target";
     let listener = TcpListener::bind("127.0.0.1:0").await?;

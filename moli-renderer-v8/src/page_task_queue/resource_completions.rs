@@ -425,10 +425,11 @@ impl RendererResourceCompletionSender {
 
     pub(crate) fn observe_subresource_request(
         &self,
+        loader: &crate::network::ResourceRequestClient,
         request: moli_fetch::Request,
         internal_id: u64,
     ) -> moli_fetch::Request {
-        if !self.observes_request_headers {
+        if !self.observes_request_headers || !loader.network_events_enabled() {
             return request;
         }
         let sender = self.clone();

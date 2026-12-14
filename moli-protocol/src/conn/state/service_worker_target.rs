@@ -44,6 +44,7 @@ pub(crate) struct ServiceWorkerTargetState {
     pub(crate) renderer_version_id: u64,
     pub(crate) target_id: String,
     sessions: BTreeMap<String, ServiceWorkerTargetSessionState>,
+    pub(crate) network_events: moli_core::network::NetworkEventSubscription,
     pub(crate) script_url: String,
     pub(crate) scope_url: String,
     version_status: RendererServiceWorkerVersionStatus,
@@ -154,6 +155,7 @@ impl ServiceWorkerTargetState {
             renderer_version_id,
             target_id,
             sessions: BTreeMap::new(),
+            network_events: Default::default(),
             script_url,
             scope_url,
             version_status,
@@ -463,6 +465,7 @@ impl ServiceWorkerTargetState {
     }
 
     pub(crate) fn detach_session(&mut self, session_id: &str) -> bool {
+        self.set_network_enabled(session_id, false);
         self.inspector_target_crashed_session_ids.remove(session_id);
         self.sessions.remove(session_id).is_some()
     }
@@ -472,6 +475,7 @@ impl ServiceWorkerTargetState {
         browser_context_id: &str,
         session_id: &str,
     ) -> Option<TargetServiceWorkerProtocolAttachmentRetirement> {
+        self.set_network_enabled(session_id, false);
         self.inspector_target_crashed_session_ids.remove(session_id);
         let session = self.sessions.remove(session_id)?;
         let identity = session
@@ -625,6 +629,13 @@ impl ServiceWorkerTargetState {
                 .network_session_state
                 .service_worker_fetch_diagnostic_entries = diagnostic_len;
         }
+        self.network_events.set_enabled(
+            enabled
+                || self
+                    .sessions
+                    .values()
+                    .any(|session| session.devtools.network_session_state.network_enabled),
+        );
         true
     }
 
@@ -1052,6 +1063,32 @@ mod tests {
             .mark_worker_started("BID-1", renderer_run.clone())
             .expect("test renderer run should start");
         (target, renderer_run)
+    }
+
+    #[test]
+    fn network_demand_belongs_to_the_version_until_the_last_session_detaches() {
+        let (mut target, run) = target_with_started_run();
+        let demand = target.network_events.clone();
+        assert!(!demand.enabled());
+        for session in ["a", "b"] {
+            target.attach_session(session.to_owned());
+            assert!(target.set_network_enabled(session, true));
+        }
+        target
+            .mark_worker_stopped("BID-1", run, "stop")
+            .unwrap()
+            .retire();
+        assert!(target.detach_session("a"));
+        assert!(demand.enabled());
+        target
+            .mark_worker_started("BID-1", RendererServiceWorkerRunIdentity::fresh())
+            .unwrap();
+        assert!(demand.enabled());
+        target
+            .take_protocol_attachment_retirement("BID-1", "b")
+            .unwrap()
+            .retire();
+        assert!(!demand.enabled());
     }
 
     fn service_worker_context_created_event(

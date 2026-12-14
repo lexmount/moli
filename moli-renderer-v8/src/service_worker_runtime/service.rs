@@ -458,6 +458,21 @@ impl ServiceWorkerRuntimeService {
         Some(host.clone())
     }
 
+    // A worker run inherits the subscription of the stable version target,
+    // independently of the Page that first registered it.
+    pub(super) fn target_network_subscription(
+        &self,
+        version_id: ServiceWorkerVersionId,
+    ) -> crate::network::NetworkEventSubscription {
+        self.inner
+            .state
+            .lock()
+            .service_worker_target_infos
+            .get(&version_id)
+            .map(|target| target.network_events.clone())
+            .unwrap_or_default()
+    }
+
     #[cfg(feature = "devtools")]
     pub(super) fn target_output_journal(
         &self,

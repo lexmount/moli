@@ -40,10 +40,9 @@ use crate::{
         RequestTransferMetrics, ResponseCollector, StreamingCachePlan, StreamingHtmlResponseStart,
         StreamingResponseCollector, cached_streaming_response_body_exceeds_response_limit,
         cached_streaming_response_is_stale, configure_easy, cookie_access_report_for_request,
-        cookie_header_from_report, finish_streaming_cached_response,
+        cookie_header_from_report, finalized_request_headers, finish_streaming_cached_response,
         load_cached_streaming_response_lookup, log_request_completion,
-        merge_cached_not_modified_streaming_response_lookup,
-        network_request_extra_info_from_headers, next_followed_redirect_url_from_parts,
+        merge_cached_not_modified_streaming_response_lookup, next_followed_redirect_url_from_parts,
         outgoing_request_headers_for_url, remove_cached_response, request_sends_body,
         response_headers_forbid_cache_storage, transfer_metrics_from_easy,
         validation_headers_for_cached_streaming_response_lookup,
@@ -752,19 +751,12 @@ impl RuntimeOwner {
             Err(error) => return Err((job.response_tx, error)),
         };
         easy.get_mut().prepare_upload(&prepared_request.request);
-        let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
-            network_request_extra_info_from_headers(
-                &self.config,
-                &prepared_request.request,
-                &outgoing_headers,
-                request_cookie_report.as_ref(),
-            )
-        });
-        attach_next_redirect_request(
+        let request_extra_info = prepare_network_request_info(
+            &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
-            request_cookie_report.clone(),
-            request_extra_info.as_ref(),
+            &outgoing_headers,
+            request_cookie_report.as_ref(),
         );
         if let Err(error) = configure_network_observation(
             &mut easy,
@@ -945,19 +937,12 @@ impl RuntimeOwner {
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
         easy.get_mut().prepare_upload(&prepared_request.request);
-        let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
-            network_request_extra_info_from_headers(
-                &self.config,
-                &prepared_request.request,
-                &outgoing_headers,
-                request_cookie_report.as_ref(),
-            )
-        });
-        attach_next_redirect_request(
+        let request_extra_info = prepare_network_request_info(
+            &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
-            request_cookie_report.clone(),
-            request_extra_info.as_ref(),
+            &outgoing_headers,
+            request_cookie_report.as_ref(),
         );
         if let Err(error) = configure_network_observation(
             &mut easy,
@@ -1164,19 +1149,12 @@ impl RuntimeOwner {
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
         easy.get_mut().prepare_upload(&prepared_request.request);
-        let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
-            network_request_extra_info_from_headers(
-                &self.config,
-                &prepared_request.request,
-                &outgoing_headers,
-                request_cookie_report.as_ref(),
-            )
-        });
-        attach_next_redirect_request(
+        let request_extra_info = prepare_network_request_info(
+            &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
-            request_cookie_report.clone(),
-            request_extra_info.as_ref(),
+            &outgoing_headers,
+            request_cookie_report.as_ref(),
         );
         if let Err(error) = configure_network_observation(
             &mut easy,
@@ -1367,14 +1345,14 @@ impl RuntimeOwner {
             job.request
                 .record_redirect(critical_client_hint_restart_redirect_info(
                     response.final_url.clone(),
-                    network_response_extra_info(
-                        request_extra_info.expect(
-                            "Critical-CH restart should only apply to top-level navigation",
-                        ),
-                        response.status,
-                        response.headers.clone(),
-                        cookie_set_reports,
-                    ),
+                    request_extra_info.map(|info| {
+                        network_response_extra_info(
+                            info,
+                            response.status,
+                            response.headers.clone(),
+                            cookie_set_reports,
+                        )
+                    }),
                 ));
             return Ok(JobOutcome::Retry(Box::new(job)));
         }
@@ -1525,14 +1503,9 @@ impl RuntimeOwner {
             job.request
                 .record_redirect(critical_client_hint_restart_redirect_info(
                     job.current_url.clone(),
-                    network_response_extra_info(
-                        request_extra_info.expect(
-                            "Critical-CH restart should only apply to top-level navigation",
-                        ),
-                        status,
-                        headers,
-                        cookie_set_reports,
-                    ),
+                    request_extra_info.map(|info| {
+                        network_response_extra_info(info, status, headers, cookie_set_reports)
+                    }),
                 ));
             job.http_version = RequestHttpVersion::PreferHttp2;
             job.easy = Some(easy);
@@ -1814,14 +1787,9 @@ impl RuntimeOwner {
             job.request
                 .record_redirect(critical_client_hint_restart_redirect_info(
                     job.current_url.clone(),
-                    network_response_extra_info(
-                        request_extra_info.expect(
-                            "Critical-CH restart should only apply to top-level navigation",
-                        ),
-                        status,
-                        headers,
-                        cookie_set_reports,
-                    ),
+                    request_extra_info.map(|info| {
+                        network_response_extra_info(info, status, headers, cookie_set_reports)
+                    }),
                 ));
             job.http_version = RequestHttpVersion::PreferHttp2;
             job.easy = Some(easy);
@@ -2475,6 +2443,7 @@ struct ActiveRawStreamingTransferContext {
 }
 
 pub(crate) struct FetchTransferHandler {
+    capture_connection: bool,
     #[cfg(feature = "tls-observation")]
     tls_handle: Option<(NonZeroUsize, bool)>,
     upload: Cursor<bytes::Bytes>,
@@ -2533,6 +2502,7 @@ impl FetchTransferHandler {
         Self {
             #[cfg(feature = "tls-observation")]
             tls_handle: None,
+            capture_connection: false,
             upload: Cursor::default(),
             response,
             response_body_observed: false,
@@ -2629,27 +2599,29 @@ impl Handler for FetchTransferHandler {
         primary_port: u16,
         _local_port: u16,
     ) -> bool {
-        let connection = Arc::new(crate::NetworkConnectionInfo {
-            peer: primary_ip
-                .parse()
-                .ok()
-                .map(|ip| std::net::SocketAddr::new(ip, primary_port)),
-            #[cfg(feature = "tls-observation")]
-            tls: self.tls_handle.and_then(|(handle, include_chain)| {
-                // SAFETY: libcurl invokes prereq on the owner thread of this
-                // exact easy handle, after it has connected and before sending.
-                unsafe { crate::tls_observation::capture(handle, include_chain) }.map(Arc::new)
-            }),
-        });
-        if let Some(recorder) = &self.network_observation_recorder {
-            recorder.record_connection(connection.clone());
+        if self.capture_connection {
+            let connection = Arc::new(crate::NetworkConnectionInfo {
+                peer: primary_ip
+                    .parse()
+                    .ok()
+                    .map(|ip| std::net::SocketAddr::new(ip, primary_port)),
+                #[cfg(feature = "tls-observation")]
+                tls: self.tls_handle.and_then(|(handle, include_chain)| {
+                    // SAFETY: libcurl invokes prereq on the owner thread of this
+                    // exact easy handle, after it has connected and before sending.
+                    unsafe { crate::tls_observation::capture(handle, include_chain) }.map(Arc::new)
+                }),
+            });
+            if let Some(recorder) = &self.network_observation_recorder {
+                recorder.record_connection(connection.clone());
+            }
+            let metadata = match &mut self.response {
+                FetchResponseCollector::Buffered(collector) => &mut collector.network_metadata,
+                FetchResponseCollector::Streaming(collector) => &mut collector.network_metadata,
+                FetchResponseCollector::StreamingRaw(collector) => &mut collector.network_metadata,
+            };
+            metadata.connection = Some(connection);
         }
-        let metadata = match &mut self.response {
-            FetchResponseCollector::Buffered(collector) => &mut collector.network_metadata,
-            FetchResponseCollector::Streaming(collector) => &mut collector.network_metadata,
-            FetchResponseCollector::StreamingRaw(collector) => &mut collector.network_metadata,
-        };
-        metadata.connection = Some(connection);
         if let Some(timing) = self.response_progress() {
             timing.mark_request_started();
         }
@@ -2718,11 +2690,14 @@ impl Handler for FetchTransferHandler {
 fn configure_network_observation(
     easy: &mut Easy2<FetchTransferHandler>,
     request: &Request,
-    _current_url: &Url,
+    current_url: &Url,
     request_cookie_report: Option<&StoredCookieQueryReport>,
     capture_proxy_connect_response: bool,
 ) -> Result<()> {
     let recorder = request.network_observation_recorder().cloned();
+    let capture_connection = request.network_observation == crate::NetworkObservationMode::Full
+        && matches!(current_url.scheme(), "http" | "https");
+    easy.get_mut().capture_connection = capture_connection;
     let verbose = recorder.is_some() || capture_proxy_connect_response;
     if let Some(recorder) = recorder.as_ref() {
         recorder.begin_request(request, request_cookie_report.cloned());
@@ -2730,8 +2705,8 @@ fn configure_network_observation(
     #[cfg(feature = "tls-observation")]
     {
         let include_chain =
-            recorder.is_some() && request.request_mode == crate::RequestMode::Navigate;
-        easy.get_mut().tls_handle = (_current_url.scheme() == "https")
+            capture_connection && recorder.is_some() && request.is_top_level_navigation_request();
+        easy.get_mut().tls_handle = (capture_connection && current_url.scheme() == "https")
             .then(|| NonZeroUsize::new(easy.raw() as usize))
             .flatten()
             .map(|handle| (handle, include_chain));
@@ -3313,26 +3288,41 @@ fn attach_cached_redirect_request(
     }
 }
 
-fn attach_next_redirect_request(
+fn prepare_network_request_info(
+    config: &FetchConfig,
     redirect_chain: &mut [RedirectInfo],
-    dispatched_request: &Request,
-    request_cookie_report: Option<StoredCookieQueryReport>,
-    request_extra_info: Option<&NetworkRequestExtraInfo>,
-) {
-    if let Some(previous_redirect) = redirect_chain.last_mut() {
-        previous_redirect.dispatched_request = Some(
-            dispatched_request.capture_dispatched_request(
-                request_extra_info
-                    .expect("redirected network requests capture finalized headers")
-                    .headers
-                    .clone(),
-            ),
-        );
-        if previous_redirect.source != crate::RedirectSource::ServiceWorker {
-            previous_redirect.request_cookie_report = request_cookie_report;
-            previous_redirect.request_extra_info = request_extra_info.cloned();
-        }
+    request: &Request,
+    outgoing_headers: &crate::RequestHeaders,
+    cookie_report: Option<&StoredCookieQueryReport>,
+) -> Option<NetworkRequestExtraInfo> {
+    let observe = matches!(
+        request.network_observation,
+        crate::NetworkObservationMode::Headers | crate::NetworkObservationMode::Full
+    ) && matches!(request.url.scheme(), "http" | "https");
+    if !observe && redirect_chain.is_empty() {
+        return None;
     }
+    let headers = finalized_request_headers(config, request, outgoing_headers);
+    if let Some(previous) = redirect_chain.last_mut() {
+        // Redirect handling needs the actual dispatched request independently
+        // of whether the caller asked for an HTTP observation.
+        if !observe {
+            previous.dispatched_request = Some(request.capture_dispatched_request(headers));
+            return None;
+        }
+        previous.dispatched_request = Some(request.capture_dispatched_request(headers.clone()));
+    }
+    let info = NetworkRequestExtraInfo {
+        headers,
+        cookie_report: cookie_report.cloned().unwrap_or_default(),
+    };
+    if let Some(previous) = redirect_chain.last_mut()
+        && previous.source != crate::RedirectSource::ServiceWorker
+    {
+        previous.request_cookie_report = cookie_report.cloned();
+        previous.request_extra_info = Some(info.clone());
+    }
+    Some(info)
 }
 
 fn network_response_extra_info(
@@ -3351,7 +3341,7 @@ fn network_response_extra_info(
 
 fn critical_client_hint_restart_redirect_info(
     url: Url,
-    response_extra_info: NetworkResponseExtraInfo,
+    response_extra_info: Option<NetworkResponseExtraInfo>,
 ) -> RedirectInfo {
     RedirectInfo {
         source: crate::RedirectSource::Internal(
@@ -3364,7 +3354,7 @@ fn critical_client_hint_restart_redirect_info(
         network_extra_info_available: false,
         request_extra_info: None,
         dispatched_request: None,
-        response_extra_info: Some(response_extra_info),
+        response_extra_info,
         redirect_has_extra_info: false,
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
@@ -3665,12 +3655,16 @@ fn network_fetch_failure_for_request(
     if error.is::<NetworkFetchFailureContext>() {
         return error;
     }
-    let Some(recorder) = request.network_observation_recorder() else {
-        return error;
+    let journal = match request.network_observation_recorder() {
+        Some(recorder) => recorder.snapshot(),
+        None if request.network_observation == crate::NetworkObservationMode::ErrorsOnly => {
+            Default::default()
+        }
+        None => return error,
     };
     NetworkFetchFailureContext::attach_with_request_context(
         error,
-        recorder.snapshot(),
+        journal,
         NetworkFetchFailureRequestContext::new(
             current_url.clone(),
             request.method.clone(),

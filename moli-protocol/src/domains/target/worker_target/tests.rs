@@ -153,6 +153,7 @@ fn service_worker_info(version_id: u64) -> RendererServiceWorkerTargetInfo {
         script_url: "https://example.test/service-worker.js".to_owned(),
         scope_url: "https://example.test/app/".to_owned(),
         status: RendererServiceWorkerVersionStatus::Installing,
+        network_events: Default::default(),
     }
 }
 
@@ -204,6 +205,7 @@ fn dedicated_worker_info(
     request_url: &str,
 ) -> RendererDedicatedWorkerTargetInfo {
     RendererDedicatedWorkerTargetInfo {
+        network_events: Default::default(),
         owner_local_host_id: owner_renderer_page.owner_local_host_id(),
         page_id: owner_renderer_page.page_id(),
         instance_id,

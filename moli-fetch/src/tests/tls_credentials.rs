@@ -321,6 +321,45 @@ impl Transport {
     }
 }
 
+#[cfg(feature = "tls-observation")]
+#[tokio::test]
+async fn connection_observation_is_per_request_on_a_reused_tls_connection() -> Result<()> {
+    use crate::NetworkObservationMode::{Auto, Full, Headers};
+    let credentials = TlsCredentials::new()?;
+    let server = TlsServer::spawn(&credentials).await?;
+    let client = FetchClient::new(
+        &credentials.fetch_config(),
+        new_shared_browser_cookie_store(),
+    );
+    for mode in [Auto, Full, Headers, Auto] {
+        let request = Request::get(server.url.as_str())?
+            .with_request_mode(RequestMode::NoCors)
+            .with_credentials_mode(RequestCredentialsMode::Omit)
+            .with_network_observation(mode);
+        let response = client.fetch(request).await?;
+        assert_eq!(
+            response.network_request_extra_info().is_some(),
+            mode != Auto
+        );
+        let connection = response.network_metadata.connection.as_ref();
+        assert_eq!(connection.is_some(), mode == Full);
+        if let Some(connection) = connection {
+            assert!(connection.peer.is_some());
+            assert!(connection.tls.as_ref().unwrap().chain.is_empty());
+        }
+    }
+    let requests = server.requests.lock();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.connection_id == requests[0].connection_id)
+    );
+    drop(requests);
+    assert!(client.shutdown().is_clean());
+    Ok(())
+}
+
 #[tokio::test]
 async fn tls_trust_failure_reports_curl_details_in_every_transport() -> Result<()> {
     let credentials = TlsCredentials::new()?;

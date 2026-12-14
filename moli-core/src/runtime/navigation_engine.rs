@@ -964,6 +964,10 @@ impl NavigationEngine {
         self.page_network_policy.subframe_loading_enabled()
     }
 
+    pub fn network_event_subscription(&self) -> crate::network::NetworkEventSubscription {
+        self.page_network_policy.network_event_subscription()
+    }
+
     pub fn set_bypass_service_worker(&mut self, bypass: bool) {
         self.page_network_policy.set_bypass_service_worker(bypass);
     }

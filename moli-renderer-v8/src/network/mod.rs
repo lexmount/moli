@@ -33,8 +33,8 @@ pub use devtools_resource_load::{
     RendererNetworkResourceLoadResponse, RendererPreparedNetworkResourceLoad,
 };
 pub use policy::{
-    NavigationNetworkError, NavigationNetworkErrorKind, PageNetworkPolicy,
-    PageNetworkPolicySnapshot,
+    NavigationNetworkError, NavigationNetworkErrorKind, NetworkEventSubscription,
+    PageNetworkPolicy, PageNetworkPolicySnapshot,
 };
 pub use request_client::{ResourceRequestClient, ResourceRequestClientOwner};
 pub use task_runner::RendererResourceTaskRunner;

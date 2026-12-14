@@ -448,6 +448,16 @@ impl WorkerSpawnOptions {
         self
     }
 
+    pub(crate) fn with_network_event_subscription(
+        mut self,
+        subscription: crate::network::NetworkEventSubscription,
+    ) -> Self {
+        self.request_client = self
+            .request_client
+            .with_network_event_subscription(subscription);
+        self
+    }
+
     pub(crate) fn with_network_policy(mut self, network_policy: WorkerNetworkPolicy) -> Self {
         self.network_policy = network_policy;
         self

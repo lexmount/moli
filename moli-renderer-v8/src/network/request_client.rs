@@ -224,6 +224,18 @@ impl ResourceRequestClient {
         self.browser_site_context.clone()
     }
 
+    pub(crate) fn network_events_enabled(&self) -> bool {
+        self.page_network_policy.network_events.enabled()
+    }
+
+    pub(crate) fn with_network_event_subscription(
+        mut self,
+        subscription: super::NetworkEventSubscription,
+    ) -> Self {
+        self.page_network_policy.network_events = subscription;
+        self
+    }
+
     pub fn page_network_policy(&self) -> PageNetworkPolicy {
         self.page_network_policy.clone()
     }
@@ -388,7 +400,7 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<RawResponse>> {
-        let request = self.apply_network_policy(request)?;
+        let request = self.apply_observed_network_policy(request)?;
         if request.url.scheme() == "file" {
             let response = self
                 .fetch_file_stream(request, cancel_handle)
@@ -492,7 +504,7 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<Response>> {
-        let request = self.apply_network_policy(request)?;
+        let request = self.apply_observed_network_policy(request)?;
         if request.url.scheme() != "file"
             && (request.auth_requires_buffered_transport()
                 || !request.transport_follows_redirects())
@@ -1025,7 +1037,7 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>> {
-        let request = self.apply_network_policy(request)?;
+        let request = self.apply_observed_network_policy(request)?;
         self.fetch_raw_stream_with_cancel_after_policy_and_network_metadata(request, cancel_handle)
             .await
     }
@@ -1421,6 +1433,16 @@ impl ResourceRequestClient {
             )
     }
 
+    fn apply_observed_network_policy(&self, request: Request) -> Result<Request> {
+        let mut request = self.apply_network_policy(request)?;
+        // Navigation uses typed transport errors even with no Network listener.
+        // Leave successful exchanges unobserved unless requested by the caller.
+        if request.network_observation == moli_fetch::NetworkObservationMode::Auto {
+            request.network_observation = moli_fetch::NetworkObservationMode::ErrorsOnly;
+        }
+        Ok(request)
+    }
+
     fn apply_network_policy(&self, request: Request) -> Result<Request> {
         request.browser_origin()?;
         let request = self.bind_browser_site_context(request);
@@ -1430,6 +1452,9 @@ impl ResourceRequestClient {
             .apply_to_request(request)?;
         request.admit_request_url_with_web_security(&request.url, self.web_security_disabled())?;
         self.resource_runtime.client().prepare_request(&mut request);
+        if self.network_events_enabled() {
+            request.network_observation = moli_fetch::NetworkObservationMode::Full;
+        }
         Ok(request)
     }
 }
