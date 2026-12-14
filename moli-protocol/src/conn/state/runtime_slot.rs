@@ -1149,6 +1149,16 @@ impl TargetRuntimeSlot {
         page.bind_renderer_agent_attachment(current.id());
     }
 
+    pub(crate) fn active_worker_requests(&self) -> Vec<SubresourceNetworkRequestHandle> {
+        self.network_agent.active_subresource_handles()
+    }
+
+    pub(crate) fn retire_worker_network_state(&mut self) {
+        // Keep listeners and ID allocators on the version target across restarts.
+        self.network_agent.rotate_document_for_replacement();
+        self.network_agent.clear_body_artifacts();
+    }
+
     pub(crate) fn ingest_worker_network_output(
         &mut self,
         item: &ScriptNetworkOutputItem,

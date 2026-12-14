@@ -704,6 +704,10 @@ pub(crate) fn project_worker_target_event(
                     retirement.is_current(),
                     "service-worker run retirement must be consumed exactly once in source order"
                 );
+                side_effects.extend_background_events(resource_loading::retire_service_worker_run(
+                    conn,
+                    retirement.identity(),
+                ));
                 retirement.retire();
             }
             WorkerTargetLifecycleOutput::ServiceWorkerDestroyed {
