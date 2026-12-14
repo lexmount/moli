@@ -20,7 +20,6 @@ axum = { version = "0.8.6", features = ["ws"] }
 base64 = "0.22.1"
 cidr = "0.3.2"
 clap = { version = "4.5.39", features = ["derive", "env"] }
-moli-browser-profile = { path = "../moli-browser-profile" }
 moli-cookie-cache = { path = "../moli-cookie-cache" }
 moli-cookie-import = { path = "../moli-cookie-import" }
 moli-protocol = { path = "../moli-protocol" }
@@ -53,6 +52,7 @@ tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 futures-util = "0.3.31"
 lopdf = { version = "0.45.0", default-features = false }
 libc = "0.2"
+moli-browser-profile = { path = "../moli-browser-profile" }
 moli-test-support = { path = "../moli-test-support" }
 strip-ansi-escapes = "0.2.1"
 tokio-tungstenite = "0.28.0"

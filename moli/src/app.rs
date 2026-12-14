@@ -127,16 +127,16 @@ async fn run_cli_with_transport<W: Write>(
                 policy => policy,
             };
             let request = build_fetch_request(&args.url, &config)?;
-            if config.browser.fetch().obey_robots() {
-                // Checked before the browser starts so a refused fetch costs
-                // nothing but the robots.txt request itself.
-                robots::ensure_fetch_allowed(config.browser.fetch(), &request.url)
+            let browser = Browser::new(config.browser.clone())?;
+            let fetch = browser.config().fetch();
+            if fetch.obey_robots() {
+                // Use the partition's cache before importing cookies or navigating.
+                robots::ensure_fetch_allowed(fetch, &request.url)
                     .await
                     .map_err(|error| with_fetch_context(error, &args.url))?;
             }
-            let browser = Browser::new(config.browser.clone())?;
             if config.fetch.trace_network {
-                config.fetch.network_trace_config = Some(browser.config().fetch().into());
+                config.fetch.network_trace_config = Some(fetch.into());
             }
             let result = async {
                 browser.import_cookies(initial_cookies)?;

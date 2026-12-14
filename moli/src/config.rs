@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail};
 use cidr::AnyIpCidr;
 use clap::builder::{BoolishValueParser, TypedValueParser};
-use moli_browser_profile::BrowserProfilePaths;
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask,
     page::{SubresourceJsonPathEquals, SubresourceJsonPathRegex, SubresourceResponseWaitCriteria},
@@ -241,10 +240,6 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
         config
             .browser
             .set_profile_dir(Some(PathBuf::from(profile_dir)));
-        config
-            .browser
-            .fetch_mut()
-            .set_partition_http_cache_dir(&BrowserProfilePaths::new(profile_dir).http_cache_root);
     }
     let mut optional_resource_fetch_mask = if common.resource {
         OptionalResourceFetchMask::ALL

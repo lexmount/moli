@@ -35,14 +35,12 @@ class CacheServer(body.LocalBodyServer):
         super().do_GET()
 
 
-def measure(binary, root, server, policy, paths, *, legacy=False, retain_hit=False):
+def measure(binary, root, server, policy, paths, *, retain_hit=False):
     argv = []
     if policy == "profile":
         argv += ["--profile-dir", str(root / "profile")]
     if policy == "explicit":
         argv += ["--http-cache-dir", str(root / "explicit")]
-    if policy == "temporary" and legacy:
-        argv += ["--http-cache-dir", str(root / "ttl")]
     with server.state:
         server.network_requests = 0
     sizes = json.dumps(paths)
@@ -75,37 +73,25 @@ def main():
     parser.add_argument("disk", type=Path)
     parser.add_argument("--size-mib", nargs="+", type=int, default=[8, 64])
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--legacy", action="store_true",
-                        help="simulate temporary policy using an explicit directory")
     args = parser.parse_args()
-    policies = ("temporary", "profile", "explicit")
-    if args.legacy:
-        policies = ("disabled", *policies)
     with ThreadingHTTPServer(("127.0.0.1", 0), CacheServer) as server:
         server.state = threading.Lock()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         for size in args.size_mib:
             server.total = size * 1024 * 1024
-            for policy in policies:
+            for policy in ("temporary", "profile", "explicit"):
                 for run in range(1, args.runs + 1):
                     with tempfile.TemporaryDirectory(dir=args.disk) as folder:
                         root = Path(folder).resolve()
                         for phase in ("first", "restart"):
                             observed = measure(args.binary.resolve(), root, server,
-                                               policy, ["/payload", "/payload"], legacy=args.legacy)
-                            expected = {"disabled": 2, "temporary": 1, "profile": 1, "explicit": 1}
-                            if phase == "restart" and policy in ("profile", "explicit"):
-                                expected[policy] = 0
-                            assert observed["requests"] == expected[policy], (observed, policy, phase)
+                                               policy, ["/payload", "/payload"])
+                            expected = 1 if phase == "first" or policy == "temporary" else 0
+                            assert observed["requests"] == expected, (observed, policy, phase)
                             assert not list(root.glob("moli-storage-*")), "temporary partition leaked"
-                            if args.legacy and policy == "temporary":
-                                import shutil
-                                shutil.rmtree(root / "ttl")
                             print(json.dumps(dict(observed, policy=policy, phase=phase,
                                                   size_mib=size, run=run)), flush=True)
         for policy in ("temporary", "profile"):
-            if args.legacy and policy == "temporary":
-                continue
             server.total = 64 * 1024 * 1024
             with tempfile.TemporaryDirectory(dir=args.disk) as folder:
                 observed = measure(args.binary.resolve(), Path(folder).resolve(), server,
