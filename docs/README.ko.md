@@ -30,10 +30,10 @@
 
 <p align="center">
   <a href="https://discord.gg/4eXGtdWWnq">
-    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2" alt="Discord" />
+    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Discord 서버 참여하기" height="32" />
   </a>
   <a href="../assets/moli-feedback-wechat-group.png">
-    <img src="https://img.shields.io/badge/WeChat-Join%20Community-07C160" alt="WeChat" />
+    <img src="https://img.shields.io/badge/WeChat-Join%20Community-078442?style=for-the-badge&amp;logo=wechat&amp;logoColor=white" alt="WeChat 그룹 QR 코드 보기" height="32" />
   </a>
 </p>
 
@@ -455,3 +455,9 @@ Moli는 문서에서 정의한 에이전트 브라우저 시나리오 안에서 
 
 관련 프로젝트, 통합 도구, 배포 옵션은
 [Awesome Moli](https://github.com/lexmount/awesome-moli)에서 확인할 수 있습니다.
+
+## Moli 커뮤니티에 참여하세요
+
+궁금한 점을 물어보거나 Moli로 만든 프로젝트를 공유해 보세요. 가벼운 수다도 환영합니다.
+
+**[Discord 참여](https://discord.gg/4eXGtdWWnq)** · **[WeChat 그룹 QR 코드](../assets/moli-feedback-wechat-group.png)**
