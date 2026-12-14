@@ -140,6 +140,8 @@ pub(super) fn is_replaced_element(element: &Element) -> bool {
                 | "input"
                 | "textarea"
                 | "select"
+                | "meter"
+                | "progress"
                 | "iframe"
                 | "object"
                 | "embed"

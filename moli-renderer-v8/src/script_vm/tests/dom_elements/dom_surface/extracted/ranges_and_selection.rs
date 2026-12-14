@@ -2883,6 +2883,71 @@ fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_delete_removes_meter_and_progress_as_whole_controls() {
+    let mut vm = new_storage_html_test_vm("https://delete-indicators.test/");
+    vm.eval(
+        r#"
+        const host = document.createElement("div");
+        host.contentEditable = "true";
+        document.body.append(host);
+        host.focus();
+        const selection = getSelection();
+        function removeAdjacent(tag, forward) {
+          host.innerHTML = "abc<" + tag + ">def</" + tag + ">ghi";
+          const control = host.firstElementChild;
+          if (forward) selection.collapse(host.firstChild, 3);
+          else selection.collapse(host.lastChild, 0);
+          const changed = document.execCommand(forward ? "forwardDelete" : "delete");
+          const result = [changed, host.innerHTML, control.isConnected,
+                          control.textContent, selection.isCollapsed];
+          document.execCommand("insertText", false, "X");
+          return result.concat(host.innerHTML).join("|");
+        }
+    "#,
+    )
+    .unwrap();
+    for tag in ["meter", "progress"] {
+        for forward in [true, false] {
+            assert_eq!(
+                vm.eval(&format!("removeAdjacent('{tag}', {forward})"))
+                    .unwrap(),
+                "true|abcghi|false|def|true|abcXghi",
+                "{tag} forward={forward}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_deletion_preserves_the_fallback_text_of_a_leading_control() {
+    for tag in ["meter", "progress"] {
+        let mut vm = new_parsed_test_vm(
+            "https://delete-indicators.test/",
+            &format!("<!doctype html><div contenteditable><{tag}>abc</{tag}>xyz</div>"),
+        );
+        vm.eval(r#"
+          const host = document.querySelector("div");
+          const control = host.firstChild;
+          host.focus();
+          const log = [getSelection().anchorNode === host, getSelection().anchorOffset];
+          host.onbeforeinput = event => {
+            const [r] = event.getTargetRanges();
+            log.push(r.startContainer === host, r.startOffset, r.endContainer === host, r.endOffset);
+          };
+        "#).unwrap();
+        vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("log.concat(control.textContent, host.innerHTML).join('|')")
+                .unwrap(),
+            "true|0|true|0|true|1|abc|xyz",
+            "{tag}"
+        );
+    }
+}
+
+#[test]
 fn exec_command_delete_unwraps_the_preceding_anchor_without_losing_its_content() {
     let mut vm = new_storage_html_test_vm("https://delete-before-anchor.test/");
     vm.eval(
