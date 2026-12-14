@@ -451,12 +451,14 @@ pub(crate) fn emit_navigation_started_for_session_owner(
     }
 }
 
+#[cfg(test)]
 pub(crate) struct MaterializedNavigationCompletion {
     token: DocumentNavigationToken,
     state: NavigationDispatchState,
     navigation: network::MaterializedNavigationLoadOutcome,
 }
 
+#[cfg(test)]
 impl MaterializedNavigationCompletion {
     pub(crate) fn new(
         token: DocumentNavigationToken,
@@ -618,14 +620,14 @@ impl BackgroundNavigationLifecycleCompletion {
         }
     }
 
-    pub(crate) fn materialize(self, conn: &mut CdpConnection) -> MaterializedNavigationCompletion {
-        let Self {
-            token,
-            state,
-            navigation,
-        } = self;
-        let navigation = network::materialize_navigation_load_result(conn, &state, navigation);
-        MaterializedNavigationCompletion::new(token, state, navigation)
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        DocumentNavigationToken,
+        NavigationDispatchState,
+        Result<NavigationLoadOutcome>,
+    ) {
+        (self.token, self.state, self.navigation)
     }
 }
 
