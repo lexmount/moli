@@ -145,6 +145,7 @@ impl Page {
         frame_id: Option<&str>,
         name: &str,
         grant_universal_access: bool,
+        content_security_policy: Option<&str>,
     ) -> Result<PendingPageCommand> {
         self.start_page_command(RendererPageCommand::DevTools(
             RendererDevToolsPageCommand::CreateIsolatedWorldRuntimeActivity {
@@ -152,6 +153,7 @@ impl Page {
                 frame_id: frame_id.map(str::to_owned),
                 name: name.to_owned(),
                 grant_universal_access,
+                content_security_policy: content_security_policy.map(str::to_owned),
             },
         ))
     }

@@ -1,6 +1,10 @@
 //! Connect the standalone CSP engine to V8 events and the renderer loader.
 
 pub(crate) use moli_csp::*;
+
+// Scoped to a single isolated V8 context. A present, empty policy is
+// distinct from the absence of a policy, which inherits the document's.
+pub(crate) struct IsolatedWorldTrustedTypesPolicy(pub(crate) Vec<ContentSecurityPolicy>);
 mod module_fetch;
 mod stylesheet_fetch;
 pub(crate) use module_fetch::ModuleFetchCspContext;

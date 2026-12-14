@@ -684,6 +684,74 @@ async fn remove_script_to_evaluate_on_new_document_does_not_rollback_run_immedia
         "expected removeScriptToEvaluateOnNewDocument not to rollback current-page runImmediately effects, got {html}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn isolated_world_trusted_types_policy_is_local_and_updates_preloaded_context() {
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ctx.process_async(json!({
+        "id": 1, "sessionId": "SID-1", "method": "Page.addScriptToEvaluateOnNewDocument",
+        "params": {"worldName": "utility", "source": "globalThis.preloaded = true"}
+    }))
+    .await;
+    let _ = take_response_by_id(&mut ctx, 1);
+    ctx.process_async(json!({
+        "id": 2, "sessionId": "SID-1", "method": "Page.navigate",
+        "params": {"url": "data:text/html,<meta http-equiv=Content-Security-Policy content=\"require-trusted-types-for 'script'\"><body>test"}
+    })).await;
+    let _ = take_response_by_id(&mut ctx, 2);
+    let expression = r#"(() => {
+        try {
+            new DOMParser().parseFromString('<p>ok</p>', 'text/html');
+            return globalThis.preloaded ? 'preloaded' : 'ok';
+        } catch (error) { return error.name; }
+    })()"#;
+    let mut first_id = None;
+    for (id, name, policy, expected) in [
+        (3, "utility", Some(""), "preloaded"),
+        (5, "other", None, "TypeError"),
+        (7, "utility", None, "TypeError"),
+        (
+            9,
+            "utility",
+            Some("require-trusted-types-for 'script'"),
+            "TypeError",
+        ),
+        (11, "utility", Some(""), "preloaded"),
+    ] {
+        let mut params = json!({"frameId":"TID-1","worldName":name});
+        if let Some(policy) = policy {
+            params["contentSecurityPolicy"] = json!(policy);
+        }
+        ctx.process_async(json!({"id":id, "sessionId":"SID-1", "method":"Page.createIsolatedWorld", "params":params})).await;
+        let context = take_response_by_id(&mut ctx, id)["result"]["executionContextId"]
+            .as_i64()
+            .unwrap();
+        if name == "utility" {
+            assert_eq!(context, *first_id.get_or_insert(context));
+        }
+        ctx.process_async(
+            json!({"id":id+1, "sessionId":"SID-1", "method":"Runtime.evaluate",
+            "params":{"contextId":context,"expression":expression}}),
+        )
+        .await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, id + 1)["result"]["result"]["value"],
+            expected,
+            "world {name}, policy {policy:?}"
+        );
+    }
+    ctx.process_async(
+        json!({"id":13, "sessionId":"SID-1", "method":"Runtime.evaluate",
+        "params":{"expression":expression}}),
+    )
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 13)["result"]["result"]["value"],
+        "TypeError"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn create_isolated_world_requires_browser_context() {
     let mut ctx = TestContext::new();
