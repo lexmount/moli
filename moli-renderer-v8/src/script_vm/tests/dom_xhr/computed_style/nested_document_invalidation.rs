@@ -953,6 +953,10 @@ fn empty_shadow_root_universe_updates_once_per_dom_mutation() {
 
 #[test]
 fn computed_style_is_empty_for_detached_and_non_flat_tree_elements() {
+    // Chromium 158.0.0.0 keeps the property names of a connected Element that
+    // sits outside the flat tree and only empties the values; a detached target
+    // has neither. This legacy-policy fixture has no frame layout, so the
+    // hidden frame's declarations read empty here too.
     let mut vm = new_storage_test_vm("https://computed-style-non-flat-tree.test/");
 
     let result = vm
@@ -992,7 +996,7 @@ fn computed_style_is_empty_for_detached_and_non_flat_tree_elements() {
         )
         .expect("non-flat tree computed styles should evaluate");
 
-    assert_eq!(result, "0:|0:|0:|0:|0:|0:");
+    assert_eq!(result, "0:|409:|409:|0:|0:|0:");
 }
 
 #[test]

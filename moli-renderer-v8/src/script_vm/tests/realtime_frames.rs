@@ -233,7 +233,7 @@ fn legacy_layout_keeps_its_existing_zero_frame_coverage() {
 }
 
 #[test]
-fn realtime_hidden_frame_cssom_returns_empty_live_declarations() {
+fn realtime_hidden_frame_cssom_keeps_computed_values_until_the_frame_retires() {
     let mut vm = frame_fixture(LayoutPolicy::Realtime, 320, 100);
     vm.eval(
         "percent.style.cssText='width:50%;height:50%;margin-left:10%;padding-top:5%;position:relative;left:10%;font-size:20px;line-height:2';\
@@ -242,33 +242,151 @@ fn realtime_hidden_frame_cssom_returns_empty_live_declarations() {
          globalThis.properties=['width','height','margin-left','left','line-height'];\
          globalThis.readStyle=()=>JSON.stringify([\
            properties.map(p=>retained.getPropertyValue(p)),\
-           properties.map(p=>getComputedStyle(percent).getPropertyValue(p))])",
-    ).unwrap();
+           properties.map(p=>getComputedStyle(percent).getPropertyValue(p))]);\
+         globalThis.readShape=()=>JSON.stringify([\
+           retained.length === getComputedStyle(document.body).length, retained.item(0),\
+           0 in retained, child.getComputedStyle(fixed).width]);\
+         globalThis.readHiddenPadding=()=>retained.paddingTop",
+    )
+    .unwrap();
+    // Values below were measured in Chromium 158.0.0.0 with the same fixture.
     let visible = "[[\"160px\",\"50px\",\"32px\",\"32px\",\"40px\"],[\"160px\",\"50px\",\"32px\",\"32px\",\"40px\"]]";
+    let visible_shape = r#"[true,"accent-color",true,"100px"]"#;
     assert_eq!(vm.eval("readStyle()").unwrap(), visible);
+    assert_eq!(vm.eval("readShape()").unwrap(), visible_shape);
     vm.eval("frame.style.display='none'").unwrap();
-    let hidden = r#"[["","","","",""],["","","","",""]]"#;
+    // A hidden frame has no layout: Chromium serves computed values, not used ones.
+    let hidden =
+        "[[\"50%\",\"50%\",\"10%\",\"10%\",\"40px\"],[\"50%\",\"50%\",\"10%\",\"10%\",\"40px\"]]";
+    let hidden_shape = r#"[true,"accent-color",true,"100px"]"#;
     assert_eq!(vm.eval("readStyle()").unwrap(), hidden);
-    assert_eq!(
-        vm.eval(
-            "JSON.stringify([retained.length,retained.item(0),0 in retained,retained.paddingTop,\
-             child.getComputedStyle(fixed).width])"
-        )
-        .unwrap(),
-        r#"[0,"",false,"",""]"#
-    );
+    assert_eq!(vm.eval("readShape()").unwrap(), hidden_shape);
+    assert_eq!(vm.eval("readHiddenPadding()").unwrap(), "5%");
     assert_eq!(vm.eval("String(percent.offsetWidth)").unwrap(), "0");
     let before = vm.layout_pass_observability_for_test().1;
     assert_eq!(vm.eval("readStyle()").unwrap(), hidden);
     assert_eq!(vm.layout_pass_observability_for_test().1, before);
     vm.eval("frame.style.display='block'").unwrap();
     assert_eq!(vm.eval("readStyle()").unwrap(), visible);
+    assert_eq!(vm.eval("readShape()").unwrap(), visible_shape);
     vm.eval("document.body.style.display='none'").unwrap();
     assert_eq!(vm.eval("readStyle()").unwrap(), hidden);
+    assert_eq!(vm.eval("readShape()").unwrap(), hidden_shape);
+    assert_eq!(vm.eval("readHiddenPadding()").unwrap(), "5%");
     vm.eval("document.body.style.display=''").unwrap();
     assert_eq!(vm.eval("readStyle()").unwrap(), visible);
     vm.eval("frame.remove()").unwrap();
-    assert_eq!(vm.eval("readStyle()").unwrap(), hidden);
+    // The retired Document is no longer active, so every declaration reads empty.
+    let retired = "[[\"\",\"\",\"\",\"\",\"\"],[\"\",\"\",\"\",\"\",\"\"]]";
+    assert_eq!(vm.eval("readStyle()").unwrap(), retired);
+    assert_eq!(vm.eval("readShape()").unwrap(), r#"[false,"",false,""]"#);
+    assert_eq!(vm.eval("readHiddenPadding()").unwrap(), "");
+}
+
+#[test]
+fn realtime_frame_unassigned_host_children_read_empty_styles_in_rendered_and_hidden_frames() {
+    let mut vm = new_parsed_test_vm(
+        "https://realtime-frame.test/",
+        "<!doctype html><body style=margin:0>",
+    );
+    vm.set_layout_policy(LayoutPolicy::Realtime);
+    // Shapes below were measured in Chromium 158.0.0.0 with the same fixture.
+    // A light child that no slot claims is outside the flat tree: its values
+    // read empty while the property names stay, rendered frame or not.
+    vm.eval(
+        r#"
+globalThis.probeFrame = hidden => {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'width:320px;height:100px;border:0';
+  document.body.appendChild(frame);
+  const child = frame.contentWindow;
+  const frameBody = child.document.body;
+  const bodyRoot = frameBody.attachShadow({mode: 'closed'});
+  bodyRoot.innerHTML = '<style>span { color: rgb(4,5,6) }</style><div><slot name=named></slot></div>';
+  const make = (tag, style) => {
+    const node = child.document.createElement(tag);
+    if (style) node.style.cssText = style;
+    return node;
+  };
+  const assigned = make('section', 'color: rgb(7,8,9)');
+  assigned.slot = 'named';
+  frameBody.appendChild(assigned);
+  const unassigned = make('div');
+  frameBody.appendChild(unassigned);
+  const inner = make('span', 'color: rgb(1,2,3)');
+  unassigned.appendChild(inner);
+  const nestedHost = make('div');
+  frameBody.appendChild(nestedHost);
+  const nestedRoot = nestedHost.attachShadow({mode: 'open'});
+  const nestedSpan = make('span', 'color: rgb(1,2,3)');
+  nestedRoot.appendChild(nestedSpan);
+  const detached = make('span', 'color: rgb(1,2,3)');
+  if (hidden) frame.style.display = 'none';
+  const base = child.getComputedStyle(assigned);
+  const shape = node => {
+    const own = child.getComputedStyle(node);
+    return JSON.stringify([node.isConnected, own.length === base.length, own[0] === base[0],
+      own.item(1) === base.item(1), 0 in own, own.color, own.display,
+      own.getPropertyValue('color'), getComputedStyle(node) === own ? 'same' : 'other realm',
+      getComputedStyle(node).color]);
+  };
+  const result = {};
+  for (const [name, node] of Object.entries(
+       {assigned, unassigned, inner, nestedHost, nestedSpan, detached})) {
+    result[name] = shape(node);
+  }
+  frame.remove();
+  return result;
+};
+globalThis.__frameGate = probeFrame(false);
+globalThis.__hiddenFrameGate = probeFrame(true);
+globalThis.__claimsSlot = () => {
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const body = frame.contentWindow.document.body;
+  const root = body.attachShadow({mode: 'closed'});
+  const light = frame.contentWindow.document.createElement('div');
+  light.style.color = 'rgb(1,2,3)';
+  body.appendChild(light);
+  const style = frame.contentWindow.getComputedStyle(light);
+  const before = style.color;
+  root.appendChild(frame.contentWindow.document.createElement('slot'));
+  const claimed = style.color;
+  root.firstChild.remove();
+  return JSON.stringify([before, claimed, style.color]);
+};
+"#,
+    )
+    .unwrap();
+    let expected = |name: &str| match name {
+        "assigned" => {
+            r#"[true,true,true,true,true,"rgb(7, 8, 9)","block","rgb(7, 8, 9)","other realm","rgb(7, 8, 9)"]"#
+        }
+        "detached" => r#"[false,false,false,false,false,"","","","other realm",""]"#,
+        _ => r#"[true,true,true,true,true,"","","","other realm",""]"#,
+    };
+    for container in ["__frameGate", "__hiddenFrameGate"] {
+        for name in [
+            "assigned",
+            "unassigned",
+            "inner",
+            "nestedHost",
+            "nestedSpan",
+            "detached",
+        ] {
+            assert_eq!(
+                vm.eval(&format!(r#"{container}["{name}"]"#)).unwrap(),
+                expected(name),
+                "{container} {name}"
+            );
+        }
+    }
+    // A retained declaration follows slot changes: claiming the child restores
+    // its values, and dropping the slot empties it again.
+    assert_eq!(
+        vm.eval("__claimsSlot()").unwrap(),
+        r#"["","rgb(1, 2, 3)",""]"#
+    );
 }
 
 #[test]

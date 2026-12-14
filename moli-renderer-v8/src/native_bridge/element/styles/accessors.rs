@@ -5,7 +5,11 @@ use super::declaration::{
     style_runtime_and_handle_from_object,
 };
 use super::public_layout::live_style_read_context;
-use super::{style_object_forces_empty_computed, style_object_property_count_with_context};
+use super::{
+    style_object_forces_empty_computed, style_object_lists_empty_computed_names,
+    style_object_property_count_with_context,
+};
+use crate::style_engine::computed_longhand_count;
 use crate::{css_style::CssStyleDeclarationCssTextArgs, webidl};
 
 pub(crate) fn style_length_getter_callback<'s>(
@@ -25,11 +29,17 @@ fn set_style_length<'s>(
         throw_style_declaration_illegal_invocation(scope, "get", "length");
         return;
     };
+    let runtime = unsafe { &*runtime_ptr };
     if style_object_forces_empty_computed(scope, style, mode) {
-        rv.set(v8::Integer::new(scope, 0).into());
+        let length = if style_object_lists_empty_computed_names(scope, runtime, style, mode, handle)
+        {
+            computed_longhand_count()
+        } else {
+            0
+        };
+        rv.set(v8::Integer::new(scope, length as i32).into());
         return;
     }
-    let runtime = unsafe { &*runtime_ptr };
     let Some(context) = live_style_read_context(scope, style, runtime, handle, mode, None) else {
         return;
     };

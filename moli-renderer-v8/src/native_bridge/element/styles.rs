@@ -102,10 +102,15 @@ fn style_object_forces_empty_computed<'s>(
         unsafe { &*runtime_ptr }.retire_computed_style_for_inactive_handle(*handle);
         return true;
     }
+    // The cached verdict only holds while the target's Document is still
+    // active: once it retires, its epoch key falls back to the lifecycle
+    // floor, which can match the key the verdict was cached under.
     if let Some(value) =
         get_private_value(scope, style, STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT)
         && value.is_boolean()
-        && target_context_epoch_is_current(scope, unsafe { &*runtime_ptr }, style)
+        && let BridgeHandle::ComputedStyle(handle, _) = &bridge_handle
+        && owner_document_is_active(unsafe { &*runtime_ptr }, *handle)
+        && target_context_epoch_is_current(scope, unsafe { &*runtime_ptr }, style, *handle)
     {
         return value.boolean_value(scope);
     }
@@ -116,8 +121,8 @@ fn style_object_forces_empty_computed<'s>(
                 // A live declaration follows its Element after adoption. An
                 // outgoing Document still becomes empty when it is retired.
                 let context = computed_style_target_context(scope, runtime, handle, None);
-                let empty = context.returns_empty_style();
-                cache_target_empty_context(scope, runtime, style, empty);
+                let empty = context.returns_empty_style(runtime);
+                cache_target_empty_context(scope, runtime, style, handle, empty);
                 cache_computed_viewport(scope, style, (!empty).then(|| context.viewport(runtime)));
                 empty
             }
@@ -126,7 +131,7 @@ fn style_object_forces_empty_computed<'s>(
             }
             ComputedStyleTargetKey::Dynamic => {
                 computed_style_target_context(scope, unsafe { &*runtime_ptr }, handle, None)
-                    .returns_empty_style()
+                    .returns_empty_style(unsafe { &*runtime_ptr })
             }
         },
         _ => true,
@@ -135,6 +140,52 @@ fn style_object_forces_empty_computed<'s>(
         unsafe { &*runtime_ptr }.retire_computed_style_for_inactive_handle(handle);
     }
     empty
+}
+
+/// An Element connected to an active Document but outside its flat tree (an
+/// unassigned child of a shadow host) keeps its property names in Chromium;
+/// only the values read empty. Detached or retired targets have no names.
+pub(super) fn style_object_lists_empty_computed_names<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &PageScriptHost,
+    style: v8::Local<'s, v8::Object>,
+    mode: StyleMode,
+    handle: DomHandle,
+) -> bool {
+    mode == StyleMode::Computed
+        && !get_private_value(scope, style, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT)
+            .is_some_and(|value| value.boolean_value(scope))
+        && target_is_outside_flat_tree_in_active_document(runtime, handle)
+}
+
+fn target_is_outside_flat_tree_in_active_document(
+    host: &PageScriptHost,
+    handle: DomHandle,
+) -> bool {
+    let Some(document) = host.dom_host().owner_document_handle(handle) else {
+        return false;
+    };
+    host.dom_host().is_connected_to_document(handle)
+        && !computed_style_target_is_in_document_flat_tree(host, handle, document)
+        && document_is_active(host, document)
+}
+
+fn owner_document_is_active(host: &PageScriptHost, handle: DomHandle) -> bool {
+    host.dom_host()
+        .owner_document_handle(handle)
+        .is_some_and(|document| document_is_active(host, document))
+}
+
+/// A Document is active while it is the main Document, the current Document
+/// of a child browsing context, or the Document of an open popup.
+fn document_is_active(host: &PageScriptHost, document: DomHandle) -> bool {
+    document == host.document_handle()
+        || host
+            .child_browsing_context_host_for_document_handle(document)
+            .is_some()
+        || host
+            .lightweight_popup_id_for_document_handle(document)
+            .is_some_and(|popup_id| host.lightweight_popup_is_open(popup_id))
 }
 
 fn popup_document_target_is_current(
@@ -156,6 +207,7 @@ fn target_context_epoch_is_current<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime: &PageScriptHost,
     style: v8::Local<'s, v8::Object>,
+    handle: DomHandle,
 ) -> bool {
     let Some(value) = get_private_value(scope, style, STYLE_DECLARATION_TARGET_CONTEXT_EPOCH_SLOT)
     else {
@@ -165,13 +217,14 @@ fn target_context_epoch_is_current<'s>(
         return false;
     };
     let (epoch, lossless) = value.u64_value();
-    lossless && epoch == runtime.style_target_context_epoch()
+    lossless && epoch == runtime.style_target_context_epoch_for_target(handle)
 }
 
 fn cache_target_empty_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime: &PageScriptHost,
     style: v8::Local<'s, v8::Object>,
+    handle: DomHandle,
     empty: bool,
 ) {
     let empty = v8::Boolean::new(scope, empty);
@@ -181,7 +234,8 @@ fn cache_target_empty_context<'s>(
         STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT,
         empty.into(),
     );
-    let epoch = v8::BigInt::new_from_u64(scope, runtime.style_target_context_epoch());
+    let epoch =
+        v8::BigInt::new_from_u64(scope, runtime.style_target_context_epoch_for_target(handle));
     set_private_value(
         scope,
         style,
@@ -308,11 +362,27 @@ fn style_object_viewport<'s>(
 fn style_object_computation_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    mode: StyleMode,
 ) -> StyleComputationContext {
     let read_document = style_object_read_document(scope, style);
     let viewport = live_computed_style_viewport(scope, style)
         .unwrap_or_else(|| style_object_viewport(scope, style));
-    StyleComputationContext::new(viewport).with_read_document(read_document)
+    let mut context = StyleComputationContext::new(viewport).with_read_document(read_document);
+    if mode == StyleMode::Computed
+        && runtime.layout_policy().is_realtime()
+        && let Some(document) = runtime.layout_document_for_source(handle)
+        && runtime
+            .child_browsing_context_host_for_document_handle(document)
+            .is_some()
+    {
+        // A hidden frame has no member tree. A zero-sized frame can still have used values.
+        context.boxless_document = runtime
+            .with_latest_layout_tree_for_document(document, |_| ())
+            .is_none();
+    }
+    context
 }
 
 fn live_computed_style_viewport<'s>(
@@ -438,15 +508,20 @@ pub(crate) enum ComputedStyleTargetContext {
     ChildFrameDocument {
         frame_handle: DomHandle,
         rendered: bool,
+        in_flat_tree: bool,
     },
     EmptyForDetached,
 }
 
 impl ComputedStyleTargetContext {
-    pub(crate) fn returns_empty_style(self) -> bool {
+    pub(crate) fn returns_empty_style(self, host: &PageScriptHost) -> bool {
         match self {
             Self::ActiveDocument | Self::PopupDocument { .. } => false,
-            Self::ChildFrameDocument { rendered, .. } => !rendered,
+            Self::ChildFrameDocument {
+                rendered,
+                in_flat_tree,
+                ..
+            } => !in_flat_tree || (!rendered && !host.layout_policy().is_realtime()),
             Self::EmptyForDetached => true,
         }
     }
@@ -486,6 +561,7 @@ pub(crate) fn computed_style_target_context(
         return ComputedStyleTargetContext::ChildFrameDocument {
             frame_handle,
             rendered,
+            in_flat_tree: computed_style_target_is_in_document_flat_tree(host, handle, document),
         };
     }
     if computed_style_target_is_in_flat_tree(host, handle) {
