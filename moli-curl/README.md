@@ -131,6 +131,39 @@ deletes only its generated CA by fingerprint. A normal macOS test also checks th
 Apple's verifier accepts the generated chain with an explicit anchor and rejects
 incorrect anchors and hostnames, without modifying any keychain or trust setting.
 
+## Network profile
+
+`NetProfile::Chrome` (`--net-profile chrome`) is opt-in; `default` keeps the
+v1.1.31 wire format, pinned by the `default_*` tests in
+`moli-fetch/src/tests/net_profile.rs`. All Chrome constants live in
+`src/net_profile.rs` and `src/net_profile/` except the HTTP/2 ones, which the
+bundled libcurl needs in C (`vendor/curl-sys-0.4.91/moli_http2_profile.c`).
+Refresh both when Chrome changes; the offline recorder tests compare against a
+hand-copied Chrome 158 capture.
+
+Matches Chrome 158: TLS cipher and extension sets with GREASE and per-connection
+extension permutation, supported groups incl. X25519MLKEM768, signature
+algorithms, ALPN, ALPS (new codepoint), brotli certificate compression, OCSP
+and SCT requests, session tickets, ECH GREASE; HTTP/2 SETTINGS, connection
+window, pseudo-header order and the akamai fingerprint; HEADERS priority flag
+and urgency-derived weight; request-header order and `priority` values for
+navigations and subresources over HTTP/2.
+
+Does not match:
+
+- AWS-LC has no Trust Anchor Identifiers extension, so JA4 reads `t13d1516h2`
+  instead of `t13d1517h2`, with a different extension hash.
+- Chrome puts a GREASE value first in signature_algorithms; AWS-LC does not
+  (JA4 ignores GREASE). ECH GREASE payload sizes are not compared.
+- Chrome chains subresource streams by dependency; Moli sends depends_on 0.
+- The HTTP/2 switch is process-wide (one profile per Moli process).
+- HTTP/1.1: `Connection` comes last, and `priority` is also sent there.
+- Header values (User-Agent, client hints, Accept) are unchanged; `zstd` is
+  not advertised because this libcurl cannot decode it.
+
+It is not a guarantee against bot detection: JavaScript, IP reputation and
+behaviour signals are out of its reach.
+
 ## Enable counters
 
 Set `MOLI_CURL_WEBSOCKET_DIAGNOSTICS=1` before creating the runtime and enable

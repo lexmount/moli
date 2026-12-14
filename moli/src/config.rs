@@ -7,7 +7,7 @@ use moli_core::{
     protocol_types::ViewportSurface,
     runtime::BrowserConfig,
 };
-use moli_fetch::{FetchConfig, LocalFilePolicy, WebBotAuthProfile, WebBotAuthSigner};
+use moli_fetch::{FetchConfig, LocalFilePolicy, NetProfile, WebBotAuthProfile, WebBotAuthSigner};
 use moli_system_locale::system_languages;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -294,6 +294,9 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
         .fetch_mut()
         .set_net_profile(common.net_profile);
     configure_web_bot_auth(config.browser.fetch_mut(), common)?;
+    if let Some(warning) = net_profile_warning(common) {
+        eprintln!("{warning}");
+    }
 
     for source in &common.document_start_script {
         config.add_document_start_script(source.clone());
@@ -307,6 +310,17 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
 
     config.fetch.log_filter_scopes = common.log_filter_scopes.clone();
     Ok(())
+}
+
+/// Coded warning for option combinations that undercut `--net-profile`.
+/// Web Bot Auth signs every request as a bot, so a browser-like network
+/// profile no longer hides anything; both are allowed on purpose.
+pub fn net_profile_warning(common: &CommonArgs) -> Option<&'static str> {
+    (common.net_profile != NetProfile::Default && common.web_bot_auth_key_file.is_some()).then_some(
+        "warning[MOLI_NET_PROFILE_WITH_WEB_BOT_AUTH]: --net-profile chrome is combined with \
+         Web Bot Auth, which signs every request as an identified bot; the Chrome-like \
+         network profile does not hide that",
+    )
 }
 
 fn configure_web_bot_auth(fetch: &mut FetchConfig, common: &CommonArgs) -> Result<()> {

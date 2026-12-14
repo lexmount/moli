@@ -220,6 +220,13 @@ For a crawl rather than a single lookup:
 - Add `--web-bot-auth-keyid <THUMBPRINT>` to assert the derived JWK thumbprint.
   Keep the default Cloudflare profile unless the receiver explicitly supports
   `--web-bot-auth-profile ietf-01`.
+- `--net-profile chrome` (env `MOLI_NET_PROFILE`, default `default`) makes the
+  TLS ClientHello, HTTP/2 preface and request-header order resemble Google
+  Chrome's; it is opt-in and works on `fetch` and `serve`. It is not a
+  guarantee against bot detection: JA4 differs from Chrome in one extension,
+  and JavaScript, IP and behaviour signals are untouched. Combined with Web Bot
+  Auth it prints `warning[MOLI_NET_PROFILE_WITH_WEB_BOT_AUTH]`, because signed
+  requests identify the bot anyway. Details: `moli-curl/README.md`.
 - Use `--document-start-script` or `--document-start-script-file` only when the
   task explicitly requires pre-navigation instrumentation.
 - Combine `--block-private-networks` with `--block-cidrs` for untrusted URL
