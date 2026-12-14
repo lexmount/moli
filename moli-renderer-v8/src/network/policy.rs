@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use moli_fetch::{Request, RequestCacheMode, url_pattern_matches};
+use moli_fetch::{BrowserRequestMetadata, Request, RequestCacheMode, url_pattern_matches};
 use parking_lot::Mutex;
 use url::Url;
 
@@ -554,6 +554,22 @@ impl PageNetworkPolicySnapshot {
             request = request.with_browser_identity(identity.clone());
         }
 
+        // Fetch and XHR can enforce loading policy at the API boundary, but
+        // the HTTP cache still needs the target's DevTools bypass setting.
+        if self.cache_disabled
+            && (request.uses_page_network_policy()
+                || matches!(
+                    request.browser_request_metadata(),
+                    Some(BrowserRequestMetadata::Fetch | BrowserRequestMetadata::Xhr)
+                ))
+        {
+            match request.effective_cache_mode() {
+                RequestCacheMode::OnlyIfCached => return Err(moli_fetch::FetchCacheMiss.into()),
+                RequestCacheMode::NoStore => {}
+                _ => request = request.with_cache_mode(RequestCacheMode::Bypass),
+            }
+        }
+
         if !request.uses_page_network_policy() {
             return Ok(request);
         }
@@ -581,10 +597,6 @@ impl PageNetworkPolicySnapshot {
             )
         {
             return Err(anyhow!(BLOCKED_BY_CLIENT_ERROR_TEXT));
-        }
-
-        if self.cache_disabled && request.cache_mode() != RequestCacheMode::NoStore {
-            request = request.with_cache_mode(RequestCacheMode::Bypass);
         }
 
         self.apply_request_headers(&mut request);
@@ -741,32 +753,36 @@ mod tests {
     }
 
     #[test]
-    fn cache_disabled_preserves_no_store_and_bypasses_other_modes() {
+    fn cache_disabled_applies_to_page_fetch_and_xhr_without_relaxing_cache_constraints() {
         let policy = PageNetworkPolicy::default();
         let before = policy.revision();
         policy.set_cache_disabled(true);
 
-        for mode in [
-            RequestCacheMode::Default,
-            RequestCacheMode::Validate,
-            RequestCacheMode::Bypass,
-            RequestCacheMode::NoStore,
+        let snapshot = policy.snapshot();
+        let base = Request::get("https://example.test/cache").unwrap();
+        let unscoped = snapshot.apply_to_request(base.clone()).unwrap();
+        assert_eq!(unscoped.cache_mode(), RequestCacheMode::Default);
+        for request in [
+            base.clone().with_page_network_policy(),
+            base.clone()
+                .with_browser_request_metadata(BrowserRequestMetadata::Fetch),
+            base.with_browser_request_metadata(BrowserRequestMetadata::Xhr),
         ] {
-            let request = policy
-                .snapshot()
-                .apply_to_request(
-                    Request::get("https://example.test/cache")
-                        .unwrap()
-                        .with_cache_mode(mode)
-                        .with_page_network_policy(),
-                )
-                .unwrap();
-            let expected = if mode == RequestCacheMode::NoStore {
-                RequestCacheMode::NoStore
-            } else {
-                RequestCacheMode::Bypass
-            };
-            assert_eq!(request.cache_mode(), expected, "initial mode: {mode:?}");
+            for (mode, expected) in [
+                (RequestCacheMode::Default, RequestCacheMode::Bypass),
+                (RequestCacheMode::Validate, RequestCacheMode::Bypass),
+                (RequestCacheMode::Bypass, RequestCacheMode::Bypass),
+                (RequestCacheMode::NoStore, RequestCacheMode::NoStore),
+            ] {
+                let applied = snapshot
+                    .apply_to_request(request.clone().with_cache_mode(mode))
+                    .unwrap();
+                assert_eq!(applied.cache_mode(), expected, "initial mode: {mode:?}");
+            }
+            let miss = snapshot
+                .apply_to_request(request.with_cache_mode(RequestCacheMode::OnlyIfCached))
+                .unwrap_err();
+            assert!(miss.is::<moli_fetch::FetchCacheMiss>());
         }
         assert!(policy.cache_disabled());
         assert!(policy.revision() > before);
