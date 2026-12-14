@@ -882,6 +882,15 @@ pub(crate) fn emit_cdp_network_automation_event(
     event: AutomationEvent,
     session_id: Option<&str>,
 ) {
+    emit_cdp_network_event_with_peer(out, None, event, session_id);
+}
+
+pub(super) fn emit_cdp_network_event_with_peer(
+    out: &mut impl CdpNetworkAutomationEventSink,
+    peer: Option<std::net::SocketAddr>,
+    event: AutomationEvent,
+    session_id: Option<&str>,
+) {
     match event {
         AutomationEvent::NetworkBeforeRequestSent(network_event) => {
             emit_network_before_request_sent(out, network_event, session_id, true);
@@ -931,6 +940,14 @@ pub(crate) fn emit_cdp_network_automation_event(
                     },
                     "hasExtraInfo": network_event.has_extra_info,
                 });
+                if let Some(peer) = peer {
+                    let address = match peer.ip() {
+                        std::net::IpAddr::V4(ip) => ip.to_string(),
+                        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+                    };
+                    params["response"]["remoteIPAddress"] = json!(address);
+                    params["response"]["remotePort"] = json!(peer.port());
+                }
                 if let Some(frame_id) = network_event.frame_id.as_ref() {
                     params["frameId"] = json!(frame_id.as_str());
                 }

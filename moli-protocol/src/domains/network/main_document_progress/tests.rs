@@ -400,6 +400,7 @@ fn drain_gate_until_body_finished_visible_into_protocol_messages(
 fn response_progress_batch_for_output_target() -> MainDocumentProgressEventBatch {
     MainDocumentProgressEventBatch::from_events(vec![
         MainDocumentNavigationProgressEvent::ResponseReceived {
+            peer: None,
             target: MainDocumentProgressEventTarget {
                 session_ids: vec![None, Some("SID-2".to_owned())],
                 request_id: "REQ-2".to_owned(),

@@ -59,6 +59,7 @@ impl NetworkRequestObservation {
 /// Raw response metadata observed before cache revalidation merges are applied.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetworkResponseObservation {
+    peer: Option<std::net::SocketAddr>,
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
     truncated: bool,
@@ -67,10 +68,15 @@ pub struct NetworkResponseObservation {
 impl NetworkResponseObservation {
     pub fn new(status: u16, headers: Vec<(String, Vec<u8>)>) -> Self {
         Self {
+            peer: None,
             status,
             headers,
             truncated: false,
         }
+    }
+
+    pub fn peer(&self) -> Option<std::net::SocketAddr> {
+        self.peer
     }
 
     pub fn status(&self) -> u16 {
@@ -295,6 +301,7 @@ impl NetworkObservationRecorder {
         cookie_report: Option<StoredCookieQueryReport>,
     ) {
         let mut state = self.state.lock();
+        state.peer = None;
         state.current_request_cookie_report = cookie_report;
         state.current_redirect_hop = request.redirect_chain().len();
         state.request_observer = request.network_request_observer().cloned();
@@ -342,6 +349,13 @@ impl NetworkObservationRecorder {
         }
     }
 
+    pub(crate) fn record_peer(&self, address: &str, port: u16) {
+        self.state.lock().peer = address
+            .parse()
+            .ok()
+            .map(|ip| std::net::SocketAddr::new(ip, port));
+    }
+
     pub(crate) fn record_response_header_line(&self, data: &[u8]) {
         let mut state = self.state.lock();
         let line = decode_http_header_bytes(data);
@@ -349,6 +363,7 @@ impl NetworkObservationRecorder {
 
         if let Some(status) = parse_status_line(line) {
             state.pending_response = Some(PendingResponseObservation {
+                peer: state.peer,
                 status,
                 headers: Vec::new(),
                 observed_bytes: data.len(),
@@ -410,6 +425,7 @@ impl NetworkObservationRecorder {
 
 #[derive(Default)]
 struct NetworkObservationRecorderState {
+    peer: Option<std::net::SocketAddr>,
     journal: NetworkObservationJournal,
     current_request_cookie_report: Option<StoredCookieQueryReport>,
     current_redirect_hop: usize,
@@ -420,6 +436,7 @@ struct NetworkObservationRecorderState {
 }
 
 struct PendingResponseObservation {
+    peer: Option<std::net::SocketAddr>,
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
     observed_bytes: usize,
@@ -429,6 +446,7 @@ struct PendingResponseObservation {
 impl PendingResponseObservation {
     fn finish(self) -> NetworkResponseObservation {
         NetworkResponseObservation {
+            peer: self.peer,
             status: self.status,
             headers: self.headers,
             truncated: self.truncated,
@@ -831,18 +849,28 @@ mod tests {
         recorder.record_request_header_block(
             b"GET /start HTTP/1.1\r\nHost: example.test\r\nAccept-Encoding: gzip\r\n\r\n",
         );
+        recorder.record_peer("127.0.0.1", 8080);
         recorder.record_response_header_line(b"HTTP/1.1 302 Found\r\n");
         recorder.record_response_header_line(b"Location: /final\r\n");
         recorder.record_response_header_line(b"\r\n");
         recorder.record_request_header_block(
             b"GET /final HTTP/1.1\r\nHost: example.test\r\nIf-None-Match: \"v1\"\r\n\r\n",
         );
+        recorder.record_peer("::1", 8081);
         recorder.record_response_header_line(b"HTTP/1.1 304 Not Modified\r\n");
         recorder.record_response_header_line(b"ETag: \"v1\"\r\n");
         recorder.record_response_header_line(b"\r\n");
 
         let journal = recorder.snapshot();
         assert_eq!(journal.exchanges().len(), 2);
+        assert_eq!(
+            journal.exchanges()[0].response().unwrap().peer(),
+            Some("127.0.0.1:8080".parse().unwrap())
+        );
+        assert_eq!(
+            journal.final_response_observation().unwrap().peer(),
+            Some("[::1]:8081".parse().unwrap())
+        );
         assert_eq!(
             journal.exchanges()[0].request().headers(),
             [

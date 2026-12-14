@@ -339,6 +339,11 @@ async fn main_document_navigation_emits_network_events_and_captures_response_bod
     );
     assert_eq!(response["params"]["hasExtraInfo"], json!(true));
     assert_eq!(response["params"]["response"]["headers"]["x-moli"], "ok");
+    assert_eq!(
+        response["params"]["response"]["remoteIPAddress"],
+        "127.0.0.1"
+    );
+    assert_eq!(response["params"]["response"]["remotePort"], addr.port());
 
     for method in [
         "Page.frameNavigated",

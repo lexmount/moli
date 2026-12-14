@@ -730,6 +730,8 @@ impl MainDocumentBodyProgressSource {
             }
             MainDocumentResponseVisibility::AfterResponseStageContinue => {
                 live_source.emit_response_received_without_extra_info(
+                    network_observation_journal,
+                    redirect_chain.len(),
                     final_url,
                     response_status,
                     response_headers,
@@ -1206,6 +1208,8 @@ impl MainDocumentLiveNetworkProgressSource {
 
     fn emit_response_received_without_extra_info(
         &self,
+        journal: &NetworkObservationJournal,
+        hop: usize,
         final_url: &Url,
         response_status: u16,
         response_headers: &[(String, Vec<u8>)],
@@ -1215,22 +1219,24 @@ impl MainDocumentLiveNetworkProgressSource {
     ) {
         self.send_progress_events(
             MainDocumentProgressPhase::ResponseReceived,
-            vec![DocumentNetworkObservations::Unobserved.response_event(
-                self.progress_target(),
-                0,
-                DocumentNetworkResponse {
-                    final_url,
-                    status: response_status,
-                    headers: response_headers,
-                    cookie_set_reports: &[],
-                    from_cache: response_from_cache,
-                    negotiated_http_version,
-                    encoded_data_length: 0,
-                },
-                network_extra_info_available,
-                false,
-                network_extra_info_available && !response_from_cache,
-            )],
+            vec![
+                DocumentNetworkObservations::Journal(journal).response_event(
+                    self.progress_target(),
+                    hop,
+                    DocumentNetworkResponse {
+                        final_url,
+                        status: response_status,
+                        headers: response_headers,
+                        cookie_set_reports: &[],
+                        from_cache: response_from_cache,
+                        negotiated_http_version,
+                        encoded_data_length: 0,
+                    },
+                    network_extra_info_available,
+                    false,
+                    network_extra_info_available && !response_from_cache,
+                ),
+            ],
         );
     }
 
@@ -1898,6 +1904,7 @@ enum MainDocumentNavigationProgressEvent {
         cookie_set_reports: Vec<StoredCookieSetReport>,
     },
     ResponseReceived {
+        peer: Option<std::net::SocketAddr>,
         target: MainDocumentProgressEventTarget,
         final_url: Url,
         status: u16,
@@ -2090,6 +2097,7 @@ impl MainDocumentNavigationProgressEvent {
                 }
             }
             Self::ResponseReceived {
+                peer,
                 target,
                 final_url,
                 status,
@@ -2107,6 +2115,7 @@ impl MainDocumentNavigationProgressEvent {
                 for session_id in &target.session_ids {
                     emit::emit_main_document_response_received(
                         output,
+                        peer,
                         session_id.as_deref(),
                         &target.request_id,
                         &target.frame_id,

@@ -265,6 +265,7 @@ pub(super) fn emit_request_will_be_sent_extra_info(
 
 pub(super) fn emit_main_document_response_received(
     output: &mut MainDocumentProgressOutputTarget<'_>,
+    peer: Option<std::net::SocketAddr>,
     session_id: Option<&str>,
     request_id: &str,
     frame_id: &str,
@@ -296,8 +297,9 @@ pub(super) fn emit_main_document_response_received(
             cookie_set_reports,
         );
     }
-    emit_cdp_network_automation_event(
+    super::super::events::emit_cdp_network_event_with_peer(
         output,
+        peer,
         AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
             load_metadata: None,
             target_id: DevToolsTargetId::from(frame_id),

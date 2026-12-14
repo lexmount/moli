@@ -2612,11 +2612,14 @@ impl Handler for FetchTransferHandler {
 
     fn prereq(
         &mut self,
-        _primary_ip: &str,
+        primary_ip: &str,
         _local_ip: &str,
-        _primary_port: u16,
+        primary_port: u16,
         _local_port: u16,
     ) -> bool {
+        if let Some(recorder) = &self.network_observation_recorder {
+            recorder.record_peer(primary_ip, primary_port);
+        }
         if let Some(timing) = self.response_progress() {
             timing.mark_request_started();
         }

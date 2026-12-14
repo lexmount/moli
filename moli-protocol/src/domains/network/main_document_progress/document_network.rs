@@ -173,6 +173,12 @@ impl<'a> DocumentNetworkObservations<'a> {
             self.response_metadata(hop, response.status, response.headers);
         let cookie_set_reports = self.response_cookie_reports(hop, response.cookie_set_reports);
         MainDocumentNavigationProgressEvent::ResponseReceived {
+            peer: match self {
+                Self::Journal(journal) => journal
+                    .response_observation_for_redirect_hop(hop)
+                    .and_then(|response| response.peer()),
+                Self::Snapshot { .. } | Self::Unobserved => None,
+            },
             target,
             final_url: response.final_url.clone(),
             status: response.status,
