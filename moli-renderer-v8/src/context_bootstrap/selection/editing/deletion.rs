@@ -1199,7 +1199,84 @@ fn adjacent_deletion(
         {
             return None;
         }
+        if source == DeletionSource::ExecCommand
+            && point.container == block
+            && let Some(edge) =
+                block_after_noneditable_content(runtime, host, block, forward, is_editable)
+        {
+            let bounds = if forward {
+                [caret, edge]
+            } else {
+                [edge, caret]
+            };
+            return block_boundary_deletion(runtime, host, bounds);
+        }
         point = boundary_of_node(dom, point.container, forward)?;
+    }
+}
+
+// A delete command at a line edge can consume whole noneditable blocks
+// before joining the two editable lines. Walk through list wrappers, but
+// never leave an editing host or cross a cell to find the opposite edge.
+fn block_after_noneditable_content(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    block: DomHandle,
+    forward: bool,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    let dom = runtime.dom_host();
+    let sibling = |node| {
+        if forward {
+            dom.next_sibling(node)
+        } else {
+            dom.previous_sibling(node)
+        }
+    };
+    let mut parent = dom.parent_node(block)?;
+    let mut next = sibling(block);
+    let mut crossed = false;
+    loop {
+        let Some(node) = std::iter::successors(next, |&node| sibling(node))
+            .find(|&node| !ignorable_list_spacing(runtime, parent, node))
+        else {
+            if parent == host || EditingListKind::at(dom, parent).is_none() {
+                return None;
+            }
+            next = sibling(parent);
+            parent = dom.parent_node(parent)?;
+            continue;
+        };
+        let element = dom.node(node)?.as_element()?;
+        let locked = element.content_editable_state() == ContentEditableState::False;
+        let list = EditingListKind::at(dom, node).is_some();
+        if !crossed && !locked && !list {
+            return None;
+        }
+        let style = ComputedStyleRead::new(runtime, node).rendered_style_facts()?;
+        if !is_editing_block_display(style.display)
+            || !style.visibility_visible
+            || style.hides_contents
+            || element.has_attribute("inert")
+            || element.is_html_element("table")
+            || element.is_html_element("hr")
+            || is_replaced_element(element)
+        {
+            return None;
+        }
+        if locked {
+            crossed = true;
+            next = sibling(node);
+        } else if list && is_editable(runtime, node) {
+            parent = node;
+            next = Some(if forward {
+                dom.first_child(node)?
+            } else {
+                dom.dom().last_child(node)?
+            });
+        } else {
+            return block_edge_boundary(runtime, node, forward, is_editable);
+        }
     }
 }
 
