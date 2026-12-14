@@ -268,7 +268,16 @@ pub(in crate::context_bootstrap) fn window_onerror_setter_function<'s>(
     rv.set_undefined();
 }
 
-pub(crate) fn set_window_onerror_handler_value(
+pub(crate) fn set_window_onerror_handler_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+) {
+    let global = scope.get_current_context().global(scope);
+    set_window_event_handler_value(scope, global, "onerror", value);
+    set_window_onerror_handler_slot(scope, value);
+}
+
+pub(crate) fn set_window_onerror_handler_slot(
     scope: &mut v8::PinScope<'_, '_>,
     value: v8::Local<'_, v8::Value>,
 ) {

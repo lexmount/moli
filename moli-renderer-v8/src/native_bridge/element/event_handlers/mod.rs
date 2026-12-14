@@ -14,7 +14,7 @@ pub(super) use body_window::{
     body_onmessageerror_getter_function, body_onmessageerror_setter_function,
 };
 #[cfg(feature = "devtools")]
-pub(crate) use generic::prepare_inspected_node_handlers;
+pub(crate) use generic::prepare_inspected_event_handlers;
 pub(crate) use generic::{
     GlobalEventHandlerOwner, compile_node_content_attribute_for_dispatch,
     event_handler_content_attribute_name, install_global_event_handler_template_bindings,
@@ -42,11 +42,9 @@ pub(crate) fn is_body_window_event_handler_attribute(name: &str) -> bool {
             | "onpagehide"
             | "onpageshow"
             | "onpopstate"
-            | "onrejectionhandled"
             | "onresize"
             | "onscroll"
             | "onstorage"
-            | "onunhandledrejection"
             | "onunload"
     )
 }

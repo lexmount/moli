@@ -1,7 +1,7 @@
 use crate::{
     context_bootstrap::{
-        set_window_body_onerror_handler_compiled, set_window_onerror_handler_value,
-        window_body_onerror_handler_is_compiled,
+        set_window_body_onerror_handler_compiled, set_window_onerror_handler_slot,
+        set_window_onerror_handler_value, window_body_onerror_handler_is_compiled,
     },
     native_bridge::OwnerDispatchScope,
     util::{get_private_value, set_private_value, v8_string, v8str},
@@ -11,10 +11,12 @@ use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
 use super::super::element_attribute;
 use super::shared::compile_event_attribute_handler;
 
+pub(super) const WINDOW_ERROR_ARGUMENTS: [&str; 5] =
+    ["event", "source", "lineno", "colno", "error"];
 const BODY_ONLOAD_COMPILED_SLOT: &str = "__moliBodyOnloadCompiled";
 
-/// Resolve native inline Window source at dispatch, without observing the
-/// page's document/body/onload JavaScript getters.
+/// Resolve inline Window source for dispatch or inspection without reading
+/// author-defined document, body or handler getters.
 pub(crate) fn compile_window_body_event_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
@@ -26,38 +28,23 @@ pub(crate) fn compile_window_body_event_attribute<'s>(
         event_type,
     )?;
     let name = super::generic::event_handler_content_attribute_name(event_type)?;
-    if event_type == "load" && body_window_event_handler_is_compiled(scope, "onload") == Some(true)
-    {
+    if body_window_event_handler_is_compiled(scope, &name) == Some(true) {
         return None;
     }
     let source = element_attribute(host, handle, &name)?;
-    if event_type == "load" {
-        set_body_window_event_handler_compiled(scope, "onload", true);
-    }
-    // A parse error can report another event synchronously. Do not recompile
-    // the same handler while its original compilation is in progress.
-    unsafe { &mut *host_ptr }.set_registered_event_handler_property(
+    set_body_window_event_handler_compiled(scope, &name, true);
+    let handler = super::generic::compile_registered_attribute_handler(
         scope,
-        crate::document_runtime::EventTargetHandle::Window,
-        event_type,
-        None,
-    );
-    let event = v8_string(scope, "event")?;
-    let handler = compile_event_attribute_handler(scope, host_ptr, handle, &source, &[event], &[]);
-    if let Some(handler) = handler
-        && let Some(name) = v8_string(scope, &name)
-    {
-        handler.set_name(name);
+        host_ptr,
+        handle,
+        &name,
+        &source,
+        &[],
+    )?;
+    if event_type == "error" {
+        set_window_onerror_handler_slot(scope, handler.into());
     }
-    let context = scope.get_current_context();
-    unsafe { &mut *host_ptr }.set_registered_content_attribute_event_handler_property(
-        scope,
-        crate::document_runtime::EventTargetHandle::Window,
-        event_type,
-        handler,
-        context,
-    );
-    handler
+    Some(handler)
 }
 
 fn body_window_event_handler_is_compiled(
@@ -110,13 +97,7 @@ pub(in crate::native_bridge) fn body_onerror_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    body_window_event_handler_getter(
-        scope,
-        args,
-        rv,
-        "onerror",
-        &["event", "source", "lineno", "colno", "error"],
-    );
+    body_window_event_handler_getter(scope, args, rv, "onerror", &WINDOW_ERROR_ARGUMENTS);
 }
 
 fn body_window_event_handler_getter<'s>(
@@ -154,14 +135,22 @@ fn body_window_event_handler_getter<'s>(
         return;
     }
 
-    let Some(source) = element_attribute(runtime, handle, handler_name) else {
-        rv.set(v8::null(scope).into());
-        return;
-    };
-    if source.is_empty() {
-        rv.set(v8::null(scope).into());
+    if let Some(event_type) = handler_name.strip_prefix("on")
+        && runtime.event_handler_content_attribute_node(
+            crate::document_runtime::EventTargetHandle::Window,
+            event_type,
+        ) == Some(handle)
+    {
+        match compile_window_body_event_attribute(scope, runtime_ptr, event_type) {
+            Some(handler) => rv.set(handler.into()),
+            None => rv.set_null(),
+        }
         return;
     }
+    let Some(source) = element_attribute(runtime, handle, handler_name) else {
+        rv.set_null();
+        return;
+    };
     let _ = set_body_window_event_handler_compiled(scope, handler_name, true);
     body_window_event_handler_set(scope, handler_name, v8::null(scope).into());
     let arguments = argument_names
@@ -208,7 +197,9 @@ fn body_window_event_handler_setter<'s>(
 ) {
     let _ = set_body_window_event_handler_compiled(scope, handler_name, true);
     let value = args.get(0);
-    if value.is_function() {
+    if handler_name == "onerror" {
+        set_window_onerror_handler_value(scope, value);
+    } else if value.is_function() {
         body_window_event_handler_set(scope, handler_name, value);
     } else {
         body_window_event_handler_set(scope, handler_name, v8::null(scope).into());
@@ -230,7 +221,7 @@ fn body_window_event_handler_set(
     value: v8::Local<'_, v8::Value>,
 ) {
     if handler_name == "onerror" {
-        set_window_onerror_handler_value(scope, value);
+        set_window_onerror_handler_slot(scope, value);
         return;
     }
     let global = scope.get_current_context().global(scope);

@@ -601,6 +601,58 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
         },
         "Command line listeners on the main-world target in registration order",
     )
+    button = await session.send(
+        "Runtime.evaluate",
+        {
+            "expression": """
+                (() => {
+                    const button = document.body.appendChild(document.createElement('button'));
+                    button.id = 'reactivated';
+                    button.setAttribute('onclick', 'return false');
+                    void button.onclick;
+                    button.addEventListener('click', function first() {});
+                    button.onclick = null;
+                    button.setAttribute('onclick', 'return true');
+                    void button.onclick;
+                    return button;
+                })()
+            """,
+            "objectGroup": "dom-debugger-smoke",
+        },
+    )
+    debug = await session.send(
+        "DOMDebugger.getEventListeners", {"objectId": button["result"]["objectId"]}
+    )
+    names = []
+    for entry in debug["listeners"]:
+        name = await session.send(
+            "Runtime.callFunctionOn",
+            {
+                "objectId": entry["handler"]["objectId"],
+                "functionDeclaration": "function() { return this.name }",
+                "returnByValue": True,
+            },
+        )
+        names.append(name["result"]["value"])
+    assert_equal(names, ["first", "onclick"], "DOMDebugger reactivated handler order")
+    assert_equal(
+        await evaluate(
+            """
+            (() => {
+                const button = document.querySelector('#reactivated');
+                const names = getEventListeners(button).click.map(entry => entry.listener.name);
+                document.body.setAttribute('onresize', 'return false');
+                const windowHandlers = getEventListeners(window).resize;
+                const onBody = Object.hasOwn(getEventListeners(document.body), 'resize');
+                return [names, windowHandlers.map(entry => entry.listener.name),
+                        windowHandlers[0].listener === window.onresize, onBody];
+            })()
+            """,
+            includeCommandLineAPI=True,
+        ),
+        [["first", "onclick"], ["onresize"], True, False],
+        "Command line handler reactivation and lazy Window listener ownership",
+    )
     assert_equal(
         await evaluate(
             "Object.keys(getEventListeners(document.querySelector('#listener-root')))",
