@@ -73,14 +73,13 @@ use shared_worker::*;
 mod service_worker_targets;
 use service_worker_targets::*;
 mod event_projection;
+use super::auto_attach::ServiceWorkerAutoAttachOwner;
+pub(super) use dedicated_worker::dedicated_worker_auto_attach_owner_session_allowed;
 pub(in crate::domains) use dedicated_worker::{
     commit_failed_dedicated_worker_retirement_sync,
     dedicated_worker_main_script_network_replay_for_session,
     prepare_failed_dedicated_worker_retirements_for_owner,
     release_failed_dedicated_worker_target_after_debugger_resume,
-};
-pub(super) use dedicated_worker::{
-    dedicated_worker_auto_attach_owner_session_allowed, service_worker_auto_attach_owner_allowed,
 };
 
 use event_projection::*;
@@ -102,8 +101,7 @@ pub(in crate::domains) struct TargetPreparedOutputs {
 #[derive(Debug, PartialEq)]
 pub(crate) enum WorkerTargetLifecycleOutput {
     Resource {
-        browser_context_id: String,
-        target_id: String,
+        route: CdpSessionRoute,
         event: moli_core::network::ResourceInterceptionEvent,
     },
     DedicatedWorkerEvents {
@@ -228,11 +226,10 @@ pub(crate) enum WorkerTargetLifecycleOutput {
         exception_start: usize,
         exception_end: usize,
     },
-    ServiceWorkerFetchDiagnostics {
+    ServiceWorkerFetchDiagnostic {
         runtime: TargetServiceWorkerRuntimeAttachmentIdentity,
-        diagnostics: Vec<RendererServiceWorkerFetchDiagnostic>,
-        diagnostic_start: usize,
-        diagnostic_end: usize,
+        diagnostic: std::sync::Arc<RendererServiceWorkerFetchDiagnostic>,
+        index: usize,
     },
     ServiceWorkerRuntimeInspectorMessages {
         runtime: TargetServiceWorkerRuntimeAttachmentIdentity,

@@ -84,7 +84,9 @@ pub(super) fn auto_attach_related(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> Co
         params.wait_for_debugger_on_start,
     );
     let mut plan = CommandOutputPlan::default();
-    if allow_service_worker_targets {
+    if allow_service_worker_targets
+        && !owner_already_auto_attached_to_exact_target(conn, cmd.session_id, &target.target_id)
+    {
         plan.extend_background_events(attach_existing_service_worker(
             conn,
             cmd.session_id,
@@ -141,9 +143,6 @@ fn attach_existing_service_worker(
     context: &str,
     target_id: &str,
 ) -> crate::conn::TargetEventPlan {
-    if owner_already_auto_attached_to_target(conn, owner, target_id) {
-        return Default::default();
-    }
     let session_id = conn.gen_session_id();
     let Some(info) = conn
         .prepare_auto_attached_service_worker_session_binding_info_in_browser_context(
@@ -176,53 +175,100 @@ fn attach_existing_service_worker(
     )
 }
 
-/// Reconcile only the committing page's automatic Service Worker attachments.
-/// Manual sessions and attachments belonging to other pages stay independent.
+/// As in Chromium's FrameAutoAttacher, a registration's path determines
+/// control of a document. The debugger can see other registrations on the
+/// same origin within this storage partition.
+pub(super) enum ServiceWorkerAutoAttachOwner {
+    Browser,
+    Page(url::Origin),
+}
+
+impl ServiceWorkerAutoAttachOwner {
+    pub(super) fn for_session(
+        conn: &CdpConnection,
+        session: Option<&str>,
+        context: &str,
+    ) -> Option<Self> {
+        if super::browser_level_auto_attach_owner_session_allowed(conn, session) {
+            return Some(Self::Browser);
+        }
+        let CdpSessionRoute::PageTarget {
+            browser_context_id,
+            target_id,
+            ..
+        } = conn.session_route(session)?
+        else {
+            return None;
+        };
+        if browser_context_id != context {
+            return None;
+        }
+        let page = conn
+            .browser_context_by_id(context)?
+            .page_target(&target_id)?;
+        Some(Self::Page(page.committed_url()?.origin()))
+    }
+
+    pub(super) fn matches(&self, scope: &str, first_party: bool) -> bool {
+        match self {
+            Self::Browser => true,
+            Self::Page(origin) => {
+                first_party && url::Url::parse(scope).is_ok_and(|scope| scope.origin() == *origin)
+            }
+        }
+    }
+
+    fn matching_targets(&self, context: &BrowserContext) -> impl Iterator<Item = String> {
+        context
+            .service_worker_targets
+            .values()
+            .filter(|target| self.matches(&target.scope_url, target.first_party))
+            .map(|target| target.target_id.clone())
+    }
+}
+
+/// Only reconcile automatic children of the committing page's sessions.
 pub(crate) fn refresh_page_service_workers(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
     out: &mut Vec<BackgroundProtocolEvent>,
 ) {
+    if !conn.auto_attach_enabled() {
+        return;
+    }
     let Some(page) = conn.page_target_identity_for_owner(owner) else {
         return;
     };
-    for session in conn
-        .auto_attach_owner_sessions_for_target_type("service_worker")
+    let sessions: Vec<_> = conn
+        .attached_sessions_for_target(page.target_id())
         .into_iter()
-        .flatten()
-    {
-        let Some(CdpSessionRoute::PageTarget {
-            browser_context_id,
-            target_id,
-            ..
-        }) = conn.session_route(Some(&session))
-        else {
-            continue;
-        };
-        if browser_context_id != page.browser_context_id()
-            || target_id != page.target_id()
-            || conn.session_is_closing(&session)
-        {
-            continue;
-        }
-        let Some(context) = conn.browser_context_by_id(&browser_context_id) else {
-            continue;
-        };
-        let matching = context
-            .service_worker_targets
-            .values()
-            .filter(|target| {
-                super::worker_target::service_worker_auto_attach_owner_allowed(
-                    conn,
-                    Some(&session),
-                    &browser_context_id,
-                    &target.scope_url,
-                    target.first_party,
-                )
-            })
-            .map(|target| target.target_id.clone())
-            .collect::<std::collections::BTreeSet<_>>();
+        .filter(|session| {
+            !conn.session_is_closing(session)
+                && conn.auto_attach_owner_allows_target_type(Some(session), "service_worker")
+        })
+        .collect();
+    if sessions.is_empty() {
+        return;
+    }
+    let browser_context_id = page.browser_context_id();
+    let Some(context) = conn.browser_context_by_id(browser_context_id) else {
+        return;
+    };
+    let matching = context
+        .page_target(page.target_id())
+        .and_then(|target| target.committed_url())
+        .map(|url| {
+            ServiceWorkerAutoAttachOwner::Page(url.origin())
+                .matching_targets(context)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
 
+    for session in sessions {
+        let mut pending = matching
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
         let mut retiring = Vec::new();
         for child in conn.auto_attached_sessions_for_owner(Some(&session)) {
             if let Some(CdpSessionRoute::ServiceWorkerTarget {
@@ -230,9 +276,11 @@ pub(crate) fn refresh_page_service_workers(
                 browser_context_id: context_id,
             }) = conn.session_route(Some(&child))
                 && context_id == browser_context_id
-                && !matching.contains(&target_id)
                 && !conn.session_is_closing(&child)
             {
+                if pending.remove(target_id.as_str()) {
+                    continue;
+                }
                 retiring.extend(conn.attached_session_cascade_for_owner(Some(&child)));
                 retiring.push(child);
             }
@@ -245,34 +293,15 @@ pub(crate) fn refresh_page_service_workers(
                 .into_command_status_and_background_events();
             out.extend(events);
         }
-        for target in matching {
+        for target in pending {
             out.extend(attach_existing_service_worker(
                 conn,
                 Some(&session),
-                &browser_context_id,
-                &target,
+                browser_context_id,
+                target,
             ));
         }
     }
-}
-
-fn owner_already_auto_attached_to_target(
-    conn: &CdpConnection,
-    owner_session_id: Option<&str>,
-    target_id: &str,
-) -> bool {
-    conn.auto_attached_sessions_for_owner(owner_session_id)
-        .into_iter()
-        .filter(|session_id| !conn.session_is_closing(session_id))
-        .any(|session_id| {
-            matches!(
-                conn.session_route(Some(&session_id)),
-                Some(crate::conn::CdpSessionRoute::ServiceWorkerTarget {
-                    target_id: attached_target_id,
-                    ..
-                }) if attached_target_id == target_id
-            )
-        })
 }
 
 fn owner_already_auto_attached_to_exact_target(
@@ -599,23 +628,19 @@ fn prepare_context_sweep(
                 .browser_context
                 .as_ref()
                 .expect("browser context must exist when attaching existing targets");
-            if attach_service_worker_targets {
-                bc.service_worker_targets
-                    .values()
-                    .filter(|target| {
-                        super::worker_target::service_worker_auto_attach_owner_allowed(
+            if attach_service_worker_targets
+                && let Some(owner) =
+                    ServiceWorkerAutoAttachOwner::for_session(conn, owner_session_id, &bc.id)
+            {
+                owner
+                    .matching_targets(bc)
+                    .filter(|target_id| {
+                        !owner_already_auto_attached_to_exact_target(
                             conn,
                             owner_session_id,
-                            &bc.id,
-                            &target.scope_url,
-                            target.first_party,
-                        ) && !owner_already_auto_attached_to_exact_target(
-                            conn,
-                            owner_session_id,
-                            &target.target_id,
+                            target_id,
                         )
                     })
-                    .map(|target| target.target_id.clone())
                     .collect::<Vec<_>>()
             } else {
                 Vec::new()

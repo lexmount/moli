@@ -1920,8 +1920,10 @@ mod tests {
         let publish = |conn: &mut CdpConnection, item| {
             let events = prepare_worker_resource(
                 conn,
-                CONTEXT.to_owned(),
-                TARGET.to_owned(),
+                crate::conn::CdpSessionRoute::SharedWorkerTarget {
+                    browser_context_id: CONTEXT.to_owned(),
+                    target_id: TARGET.to_owned(),
+                },
                 ResourceInterceptionEvent::Network(Box::new(item)),
                 None,
             )
@@ -1989,6 +1991,7 @@ mod tests {
         assert!(!target.network_enabled(DISABLED));
         assert_eq!(
             target
+                .resources
                 .runtime_slot
                 .network_agent
                 .retained_delivery_output_count(),

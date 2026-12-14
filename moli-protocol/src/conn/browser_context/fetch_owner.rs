@@ -291,8 +291,11 @@ impl CdpConnection {
                 ..
             } => self
                 .browser_context_by_id(browser_context_id)
-                .and_then(|context| context.worker_resource_target(target_id))
-                .is_some(),
+                .is_some_and(|context| {
+                    context.has_shared_worker_target(target_id)
+                        || context.has_dedicated_worker_target(target_id)
+                        || context.has_service_worker_target(target_id)
+                }),
             _ => residence.page_owner().is_none_or(|page| {
                 self.subresource_document_is_current(page, residence.source_document())
             }),

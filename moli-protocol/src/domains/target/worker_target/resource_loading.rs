@@ -3,50 +3,24 @@ use moli_core::network::ResourceInterceptionEvent;
 
 pub(crate) fn prepare(
     conn: &mut CdpConnection,
-    browser_context_id: String,
-    target_id: String,
+    route: CdpSessionRoute,
     event: ResourceInterceptionEvent,
     source: Option<moli_core::RendererOutputCursor>,
 ) -> Option<Vec<BackgroundProtocolEvent>> {
-    conn.browser_context_by_id(&browser_context_id)?
-        .worker_resource_target(&target_id)?;
-    let route = if conn
-        .browser_context_by_id(&browser_context_id)?
-        .shared_worker_target(&target_id)
-        .is_some()
-    {
-        CdpSessionRoute::SharedWorkerTarget {
-            browser_context_id: browser_context_id.clone(),
-            target_id: target_id.clone(),
-        }
-    } else if conn
-        .browser_context_by_id(&browser_context_id)?
-        .service_worker_target(&target_id)
-        .is_some()
-    {
-        CdpSessionRoute::ServiceWorkerTarget {
-            browser_context_id: browser_context_id.clone(),
-            target_id: target_id.clone(),
-        }
-    } else {
-        CdpSessionRoute::DedicatedWorkerTarget {
-            browser_context_id: browser_context_id.clone(),
-            target_id: target_id.clone(),
-        }
-    };
     let owner = CommandOwnerScope::for_route(route);
     let outputs = match event {
         ResourceInterceptionEvent::Network(item) => {
-            let delivery =
-                conn.ingest_worker_network_output(&browser_context_id, &target_id, &item)?;
+            let delivery = conn.ingest_worker_network_output(&owner, &item)?;
             network::NetworkPreparedOutputs::from_renderer_live_delivery(delivery)
         }
+        _ if !conn.owner_has_worker_resource_target(&owner) => return None,
         ResourceInterceptionEvent::Request { info, pause } => {
+            let route = owner.explicit_route()?;
             crate::domains::fetch::worker_fetch_pause_prepared_outputs(
                 conn,
                 &owner,
-                browser_context_id,
-                target_id,
+                route.browser_context_id()?.to_owned(),
+                route.target_id()?.to_owned(),
                 *info,
                 pause,
             )
@@ -80,8 +54,8 @@ pub(super) fn retire_service_worker_run(
     else {
         return Vec::new();
     };
-    target.fetch_owner.retire_worker_requests();
-    let handles = target.runtime_slot.active_worker_requests();
+    target.resources.fetch_owner.retire_worker_requests();
+    let handles = target.resources.runtime_slot.active_worker_requests();
     let mut events = Vec::new();
     for handle in handles {
         // The renderer drops late output from a stopped run. Feed outstanding
@@ -94,8 +68,10 @@ pub(super) fn retire_service_worker_run(
         ));
         if let Some(output) = prepare(
             conn,
-            context_id.to_owned(),
-            target_id.to_owned(),
+            CdpSessionRoute::ServiceWorkerTarget {
+                browser_context_id: context_id.to_owned(),
+                target_id: target_id.to_owned(),
+            },
             ResourceInterceptionEvent::Network(Box::new(terminal)),
             None,
         ) {
@@ -106,7 +82,7 @@ pub(super) fn retire_service_worker_run(
         .browser_context_by_id_mut(context_id)
         .and_then(|context| context.service_worker_target_mut(target_id))
     {
-        target.runtime_slot.retire_worker_network_state();
+        target.resources.runtime_slot.retire_worker_network_state();
     }
     events
 }

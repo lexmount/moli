@@ -508,7 +508,7 @@ impl ServiceWorkerRuntimeService {
         started: ServiceWorkerFetchStreamStarted,
         message: String,
     ) {
-        let (job, lifecycle_progress, stream_cancel) = {
+        let (job, lifecycle_progress, stream_cancel, observe_network) = {
             let mut state = self.inner.state.lock();
             {
                 let Some(version) = state.versions.get(&started.owner.version_id()) else {
@@ -544,19 +544,18 @@ impl ServiceWorkerRuntimeService {
             job.cancel_handle.cancel();
             started.body.cancel();
             let progress = self.progress_after_event_locked(&mut state, started.owner.version_id());
-            (job, progress, stream_cancel)
+            let observe_network = state.target_network_enabled(job.version_id());
+            (job, progress, stream_cancel, observe_network)
         };
         if let Some((host, event_id, body_source_id)) = stream_cancel {
             host.cancel_fetch_stream(event_id, body_source_id);
         }
-        let result = ServiceWorkerFetchResult::Failure(message.clone());
-        let diagnostic =
-            super::event_completion::service_worker_fetch_diagnostic_from_job_result(&job, &result);
-        self.enqueue_target_fetch_diagnostic(
-            started.owner.version_id(),
-            started.owner.cloned_run_identity(),
-            diagnostic,
-        );
+        if observe_network {
+            self.enqueue_target_fetch_diagnostic(
+                &job,
+                &ServiceWorkerFetchResult::Failure(message.clone()),
+            );
+        }
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
         }

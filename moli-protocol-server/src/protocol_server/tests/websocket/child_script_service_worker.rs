@@ -342,6 +342,13 @@ struct ControlledPage {
 }
 
 impl ControlledPage {
+    fn auto_attach_params() -> serde_json::Value {
+        json!({
+            "autoAttach": true, "flatten": true, "waitForDebuggerOnStart": false,
+            "filter": [{"type":"service_worker"}, {"exclude":true}]
+        })
+    }
+
     async fn open() -> Self {
         let profile = TempDir::new("sw-auto-attach");
         let (addr, fixture) = spawn_dedicated_fixture_server(
@@ -391,7 +398,7 @@ impl ControlledPage {
             "{installed:?}"
         );
 
-        // The worker predates the page. Only the commit can make the scope match.
+        // The worker predates the page. The blank page has no matching origin.
         let page = cdp_create_attached_target(&mut socket, 7, "BID-default")
             .await
             .session_id;
@@ -400,10 +407,7 @@ impl ControlledPage {
             9,
             "Target.setAutoAttach",
             Some(&page),
-            json!({
-                "autoAttach": true, "flatten": true, "waitForDebuggerOnStart": false,
-                "filter": [{"type":"service_worker"}, {"exclude":true}]
-            }),
+            Self::auto_attach_params(),
         )
         .await;
         assert_eq!(blank.last().unwrap()["result"], json!({}), "{blank:?}");
@@ -461,7 +465,7 @@ impl ControlledPage {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn websocket_service_worker_network_subscription_follows_page_scope() {
+async fn websocket_service_worker_network_subscription_follows_page_origin() {
     let mut tab = ControlledPage::open().await;
     send_cdp_command(
         &mut tab.socket,
@@ -520,11 +524,49 @@ async fn websocket_service_worker_network_subscription_follows_page_scope() {
         "{silent:?}"
     );
 
-    let left = cdp_navigate_and_wait_for_load(
+    // A different document outside /app/ loses its controller, but still
+    // debugs registrations of this origin through the existing attachment.
+    let same_origin = cdp_navigate_and_wait_for_load(
         &mut tab.socket,
         15,
         &tab.page,
         &format!("{}/outside", tab.base),
+    )
+    .await;
+    assert!(
+        !same_origin.iter().any(|m| m["sessionId"] == tab.page
+            && (m["method"] == "Target.detachedFromTarget"
+                || m["method"] == "Target.attachedToTarget")),
+        "{same_origin:?}"
+    );
+    let controller = send_cdp_command(
+        &mut tab.socket,
+        16,
+        "Runtime.evaluate",
+        Some(&tab.page),
+        json!({"expression":"navigator.serviceWorker.controller === null", "returnByValue": true}),
+    )
+    .await;
+    assert_eq!(
+        controller.last().unwrap()["result"]["result"]["value"],
+        true,
+        "{controller:?}"
+    );
+    let enabled = send_cdp_command(
+        &mut tab.socket,
+        17,
+        "Network.enable",
+        Some(&tab.worker),
+        json!({}),
+    )
+    .await;
+    assert_eq!(enabled.last().unwrap()["result"], json!({}), "{enabled:?}");
+
+    let left = cdp_navigate_and_wait_for_load(
+        &mut tab.socket,
+        18,
+        &tab.page,
+        "data:text/html,<p>another origin</p>",
     )
     .await;
     assert!(
@@ -533,6 +575,43 @@ async fn websocket_service_worker_network_subscription_follows_page_scope() {
             && m["params"]["sessionId"] == tab.worker),
         "{left:?}"
     );
+    // The initial sweep on a sibling path must find the same registration,
+    // even when auto-attach was off at commit time.
+    let sibling = cdp_create_attached_target(&mut tab.socket, 19, "BID-default")
+        .await
+        .session_id;
+    cdp_navigate_and_wait_for_load(
+        &mut tab.socket,
+        21,
+        &sibling,
+        &format!("{}/outside", tab.base),
+    )
+    .await;
+    for (id, count) in [(22, 1), (23, 0)] {
+        let messages = send_cdp_command(
+            &mut tab.socket,
+            id,
+            "Target.setAutoAttach",
+            Some(&sibling),
+            ControlledPage::auto_attach_params(),
+        )
+        .await;
+        assert_eq!(
+            messages.last().unwrap()["result"],
+            json!({}),
+            "{messages:?}"
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m["sessionId"] == sibling
+                    && m["method"] == "Target.attachedToTarget"
+                    && m["params"]["targetInfo"]["targetId"] == tab.target)
+                .count(),
+            count,
+            "{messages:?}"
+        );
+    }
     tab.close().await;
 }
 

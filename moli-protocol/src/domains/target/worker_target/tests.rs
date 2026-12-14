@@ -1481,7 +1481,7 @@ fn service_worker_target_registration_updates_browser_context_and_emits_when_dis
 }
 
 #[test]
-fn page_auto_attach_is_limited_to_first_party_service_workers_in_scope() {
+fn page_auto_attach_matches_first_party_service_workers_by_origin_and_context() {
     let (mut conn, _, _) = dedicated_worker_fixture();
     conn.browser_context
         .as_mut()
@@ -1492,27 +1492,28 @@ fn page_auto_attach_is_limited_to_first_party_service_workers_in_scope() {
         ("BID-1", "https://example.test/app/", true, true),
         ("BID-2", "https://example.test/app/", true, false),
         ("BID-1", "https://example.test/app/", false, false),
-        ("BID-1", "https://example.test/other/", true, false),
+        ("BID-1", "https://example.test/other/", true, true),
+        ("BID-1", "https://example.test:443/other/", true, true),
+        ("BID-1", "https://example.test:444/app/", true, false),
+        ("BID-1", "http://example.test/app/", true, false),
+        ("BID-1", "https://example.test.evil/app/", true, false),
         ("BID-1", "https://other.test/", true, false),
     ] {
         assert_eq!(
-            service_worker_auto_attach_owner_allowed(
-                &conn,
-                Some("SID-page-base"),
-                context,
-                scope,
-                first_party,
-            ),
+            ServiceWorkerAutoAttachOwner::for_session(&conn, Some("SID-page-base"), context)
+                .is_some_and(|owner| owner.matches(scope, first_party)),
             expected,
             "{context} {scope} {first_party}"
         );
     }
-    let outputs = register_service_worker_target(&mut conn, "BID-1", service_worker_info(9));
+    let mut info = service_worker_info(9);
+    info.scope_url = "https://example.test/other/".to_owned();
+    let outputs = register_service_worker_target(&mut conn, "BID-1", info);
     let (_, attach) = outputs
         .worker_target_lifecycle_outputs
         .iter()
         .find_map(service_worker_attached_output)
-        .expect("in-scope worker");
+        .expect("same-origin worker");
     assert!(attach.sessions()[0].waiting_for_debugger());
     assert_eq!(conn.service_worker_pause_on_start_owner_count(), 0);
 }
@@ -3132,30 +3133,67 @@ fn service_worker_fetch_diagnostics_bind_the_exact_run_and_enabled_sessions() {
         },
     };
     let renderer_run = renderer_run();
-    let outputs = record_service_worker_target_fetch_diagnostic(
-        &mut conn,
-        "BID-1",
-        25,
-        renderer_run,
-        diagnostic.clone(),
-    )
-    .worker_target_lifecycle_outputs;
-
-    assert_eq!(outputs.len(), 1);
-    let WorkerTargetLifecycleOutput::ServiceWorkerFetchDiagnostics {
-        runtime,
-        diagnostics,
-        diagnostic_start,
-        diagnostic_end,
-    } = &outputs[0]
+    let publish = |conn: &mut CdpConnection| {
+        record_service_worker_target_fetch_diagnostic(
+            conn,
+            "BID-1",
+            25,
+            renderer_run.clone(),
+            diagnostic.clone(),
+        )
+        .worker_target_lifecycle_outputs
+    };
+    let outputs = publish(&mut conn);
+    let [
+        WorkerTargetLifecycleOutput::ServiceWorkerFetchDiagnostic {
+            runtime,
+            diagnostic: captured,
+            index,
+        },
+    ] = outputs.as_slice()
     else {
-        panic!("fetch diagnostic must retain its exact ServiceWorker run");
+        panic!("only the enabled session should receive the fetch diagnostic");
     };
     assert_eq!(runtime.target_id(), "TID-service-worker");
     assert_eq!(runtime.session_id(), "SID-second");
-    assert_eq!(diagnostics, &[diagnostic]);
-    assert_eq!(*diagnostic_start, 0);
-    assert_eq!(*diagnostic_end, 1);
+    assert_eq!(captured.as_ref(), &diagnostic);
+    assert_eq!(*index, 0);
+    let weak = std::sync::Arc::downgrade(captured);
+    drop(outputs);
+    assert!(
+        weak.upgrade().is_none(),
+        "the target must not retain the payload"
+    );
+
+    let listen = |conn: &mut CdpConnection, id, enabled| {
+        let target = conn
+            .browser_context_by_id_mut("BID-1")
+            .unwrap()
+            .service_worker_target_mut("TID-service-worker")
+            .unwrap();
+        assert!(target.set_network_enabled(id, enabled));
+    };
+    listen(&mut conn, "SID-first", true);
+    let outputs = publish(&mut conn);
+    let [
+        WorkerTargetLifecycleOutput::ServiceWorkerFetchDiagnostic {
+            diagnostic: a,
+            index: 1,
+            ..
+        },
+        WorkerTargetLifecycleOutput::ServiceWorkerFetchDiagnostic {
+            diagnostic: b,
+            index: 1,
+            ..
+        },
+    ] = outputs.as_slice()
+    else {
+        panic!("both sessions should see only the new diagnostic");
+    };
+    assert!(std::sync::Arc::ptr_eq(a, b));
+    listen(&mut conn, "SID-first", false);
+    listen(&mut conn, "SID-second", false);
+    assert!(publish(&mut conn).is_empty());
 }
 
 #[test]

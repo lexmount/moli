@@ -569,19 +569,6 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
-    pub(super) fn enqueue_target_fetch_diagnostic(
-        &self,
-        version_id: ServiceWorkerVersionId,
-        run: RendererServiceWorkerRunIdentity,
-        diagnostic: RendererServiceWorkerFetchDiagnostic,
-    ) {
-        let mut state = self.inner.state.lock();
-        if !state.observes_live_target_run(version_id, &run) {
-            return;
-        }
-        state.record_target_fetch_diagnostic(version_id, run, diagnostic);
-    }
-
     pub(super) fn enqueue_target_runtime_inspector_messages(
         &self,
         version_id: ServiceWorkerVersionId,

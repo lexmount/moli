@@ -1,7 +1,6 @@
-use super::*;
 use crate::conn::{
-    CdpConnection, CdpSessionRoute, CommandOwnerScope, PageTargetHost, SharedWorkerTargetState,
-    TargetRuntimeSlot, state::TargetFetchOwner,
+    CdpConnection, CdpSessionRoute, CommandOwnerScope, PageTargetHost, TargetRuntimeSlot,
+    state::{TargetFetchOwner, WorkerResourceState},
 };
 use moli_core::{
     network::ResourceInterceptionPolicy,
@@ -67,14 +66,18 @@ impl<'a> ResourceTargetStateMut<'a> {
         }
     }
 
-    fn for_worker(browser_context_id: &'a str, target: &'a mut SharedWorkerTargetState) -> Self {
+    fn for_worker(
+        browser_context_id: &'a str,
+        target_id: &'a str,
+        resources: &'a mut WorkerResourceState,
+    ) -> Self {
         Self {
             browser_context_id,
-            target_id: &target.target_id,
+            target_id,
             command_session_id: None,
-            fetch_owner: &mut target.fetch_owner,
-            runtime_slot: &mut target.runtime_slot,
-            policy: ResourceTargetPolicy::Worker(target.interception_policy.as_ref()),
+            fetch_owner: &mut resources.fetch_owner,
+            runtime_slot: &mut resources.runtime_slot,
+            policy: ResourceTargetPolicy::Worker(resources.interception_policy.as_ref()),
         }
     }
 
@@ -120,40 +123,6 @@ impl<'a> ResourceTargetStateMut<'a> {
     }
 }
 
-impl BrowserContext {
-    pub(crate) fn worker_resource_target(&self, id: &str) -> Option<&TargetRuntimeSlot> {
-        self.shared_worker_target(id)
-            .map(|target| &target.runtime_slot)
-            .or_else(|| {
-                self.dedicated_worker_target(id)
-                    .map(|target| &target.inner.runtime_slot)
-            })
-            .or_else(|| {
-                self.service_worker_target(id)
-                    .map(|target| &target.runtime_slot)
-            })
-    }
-
-    fn worker_resource_target_mut(&mut self, id: &str) -> Option<&mut TargetRuntimeSlot> {
-        self.shared_worker_targets
-            .values_mut()
-            .find(|target| target.target_id == id)
-            .or_else(|| {
-                self.dedicated_worker_targets
-                    .values_mut()
-                    .find(|target| target.target_id == id)
-                    .map(|target| &mut target.inner)
-            })
-            .map(|target| &mut target.runtime_slot)
-            .or_else(|| {
-                self.service_worker_targets
-                    .values_mut()
-                    .find(|target| target.target_id == id)
-                    .map(|target| &mut target.runtime_slot)
-            })
-    }
-}
-
 impl CdpConnection {
     pub(crate) fn native_network_request_id(
         &mut self,
@@ -165,15 +134,18 @@ impl CdpConnection {
 
     pub(crate) fn ingest_worker_network_output(
         &mut self,
-        context: &str,
-        target: &str,
+        owner: &CommandOwnerScope,
         item: &moli_core::page::ScriptNetworkOutputItem,
     ) -> Option<crate::domains::network::PendingNetworkBacklogDeliverySnapshot> {
         let mut allocator = std::mem::take(&mut self.network_request_id_allocator);
         let delivery = self
-            .browser_context_by_id_mut(context)
-            .and_then(|context| context.worker_resource_target_mut(target))
-            .map(|target| target.ingest_worker_network_output(item, &mut allocator));
+            .resource_target_state_mut_for_owner(owner)
+            .filter(|target| target.is_worker())
+            .map(|target| {
+                target
+                    .runtime_slot
+                    .ingest_worker_network_output(item, &mut allocator)
+            });
         self.network_request_id_allocator = allocator;
         delivery
     }
@@ -233,7 +205,7 @@ impl CdpConnection {
     ) -> Option<ResourceTargetStateRef<'_>> {
         let (context_id, route) = self.resource_target_route_for_owner(owner)?;
         let context = self.browser_context_by_id(&context_id)?;
-        let worker = match route {
+        let (target_id, resources) = match route {
             ResourceTargetRoute::Page { target_id, .. } => {
                 let id = target_id
                     .as_deref()
@@ -247,28 +219,24 @@ impl CdpConnection {
                     is_worker: false,
                 });
             }
-            ResourceTargetRoute::ServiceWorker(target_id) => {
-                let target = context.service_worker_target(&target_id)?;
-                return Some(ResourceTargetStateRef {
-                    browser_context_id: &context.id,
-                    target_id: &target.target_id,
-                    fetch_owner: &target.fetch_owner,
-                    runtime_slot: &target.runtime_slot,
-                    is_worker: true,
-                });
+            ResourceTargetRoute::ServiceWorker(id) => {
+                let target = context.service_worker_target(&id)?;
+                (&target.target_id, &target.resources)
             }
-            ResourceTargetRoute::SharedWorker(target_id) => {
-                context.shared_worker_target(&target_id)?
+            ResourceTargetRoute::SharedWorker(id) => {
+                let target = context.shared_worker_target(&id)?;
+                (&target.target_id, &target.resources)
             }
-            ResourceTargetRoute::DedicatedWorker(target_id) => {
-                &context.dedicated_worker_target(&target_id)?.inner
+            ResourceTargetRoute::DedicatedWorker(id) => {
+                let target = context.dedicated_worker_target(&id)?;
+                (&target.target_id, &target.resources)
             }
         };
         Some(ResourceTargetStateRef {
             browser_context_id: &context.id,
-            target_id: &worker.target_id,
-            fetch_owner: &worker.fetch_owner,
-            runtime_slot: &worker.runtime_slot,
+            target_id,
+            fetch_owner: &resources.fetch_owner,
+            runtime_slot: &resources.runtime_slot,
             is_worker: true,
         })
     }
@@ -316,28 +284,33 @@ impl CdpConnection {
                     .service_worker_targets
                     .values_mut()
                     .find(|target| target.target_id == target_id)?;
-                ResourceTargetStateMut {
-                    browser_context_id: &context.id,
-                    target_id: &target.target_id,
-                    command_session_id: None,
-                    fetch_owner: &mut target.fetch_owner,
-                    runtime_slot: &mut target.runtime_slot,
-                    policy: ResourceTargetPolicy::Worker(target.interception_policy.as_ref()),
-                }
+                ResourceTargetStateMut::for_worker(
+                    &context.id,
+                    &target.target_id,
+                    &mut target.resources,
+                )
             }
             ResourceTargetRoute::SharedWorker(target_id) => {
                 let target = context
                     .shared_worker_targets
                     .values_mut()
                     .find(|target| target.target_id == target_id)?;
-                ResourceTargetStateMut::for_worker(&context.id, target)
+                ResourceTargetStateMut::for_worker(
+                    &context.id,
+                    &target.target_id,
+                    &mut target.resources,
+                )
             }
             ResourceTargetRoute::DedicatedWorker(target_id) => {
                 let target = context
                     .dedicated_worker_targets
                     .values_mut()
                     .find(|target| target.target_id == target_id)?;
-                ResourceTargetStateMut::for_worker(&context.id, &mut target.inner)
+                ResourceTargetStateMut::for_worker(
+                    &context.id,
+                    &target.inner.target_id,
+                    &mut target.inner.resources,
+                )
             }
         };
         target.command_session_id = owner.session_id().map(str::to_owned);
@@ -356,6 +329,7 @@ impl CdpConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conn::{BrowserContext, SharedWorkerTargetState};
     use moli_core::RendererOwnerLocalHostId;
     use moli_shared_worker::SharedWorkerInstanceId;
 

@@ -1615,7 +1615,12 @@ fn abort_controlled_fetch_cancels_unstarted_navigation_preload() {
     assert!(!completion_queue.has_ready_completion());
 }
 #[test]
-fn abort_controlled_fetch_records_aborted_network_diagnostic() {
+fn abort_controlled_fetch_publishes_diagnostics_only_to_network_listeners() {
+    check_aborted_fetch_diagnostic(false);
+    check_aborted_fetch_diagnostic(true);
+}
+
+fn check_aborted_fetch_diagnostic(subscribed: bool) {
     let service = new_service_worker_runtime_service();
     let registration_id = ServiceWorkerRegistrationId(1);
     let version_id = ServiceWorkerVersionId(1);
@@ -1639,6 +1644,9 @@ fn abort_controlled_fetch_records_aborted_network_diagnostic() {
     {
         let mut state = service.inner.state.lock();
         state.record_target_created(registration_id, version_id, script_url, scope_url);
+        state.service_worker_target_infos[&version_id]
+            .network_events
+            .set_enabled(subscribed);
         service.take_target_output_events_for_test();
         let version = state.versions.get_mut(&version_id).unwrap();
         version.run = run.clone();
@@ -1667,6 +1675,13 @@ fn abort_controlled_fetch_records_aborted_network_diagnostic() {
     assert!(!completion_queue.has_ready_completion());
 
     let target_events = service.take_target_output_events_for_test();
+    if !subscribed {
+        assert!(!target_events.iter().any(|event| matches!(
+            event,
+            crate::runtime::RendererServiceWorkerTargetEvent::FetchDiagnostic { .. }
+        )));
+        return;
+    }
     let Some(crate::runtime::RendererServiceWorkerTargetEvent::FetchDiagnostic {
         version_id: diagnostic_version_id,
         diagnostic,

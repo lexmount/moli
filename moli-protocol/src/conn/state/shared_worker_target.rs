@@ -43,9 +43,7 @@ pub(crate) struct SharedWorkerTargetState {
     pub(crate) renderer_owner_local_host_id: RendererOwnerLocalHostId,
     pub(crate) renderer_instance_id: SharedWorkerInstanceId,
     pub(crate) target_id: String,
-    pub(crate) runtime_slot: super::TargetRuntimeSlot,
-    pub(crate) fetch_owner: super::TargetFetchOwner,
-    pub(crate) interception_policy: Option<moli_core::network::ResourceInterceptionPolicy>,
+    pub(crate) resources: super::WorkerResourceState,
     owner_target_id: Option<String>,
     sessions: BTreeMap<String, SharedWorkerTargetSessionState>,
     pub(crate) url: String,
@@ -79,9 +77,7 @@ impl SharedWorkerTargetState {
         name: String,
     ) -> Self {
         Self {
-            runtime_slot: Default::default(),
-            fetch_owner: Default::default(),
-            interception_policy: None,
+            resources: Default::default(),
             renderer_owner_local_host_id,
             renderer_instance_id,
             target_id,
@@ -311,7 +307,8 @@ impl SharedWorkerTargetState {
     }
 
     pub(crate) fn detach_session(&mut self, session_id: &str) -> Option<String> {
-        self.runtime_slot
+        self.resources
+            .runtime_slot
             .remove_attached_network_session(session_id);
         self.sessions
             .remove(session_id)
@@ -344,6 +341,9 @@ impl SharedWorkerTargetState {
         session_id: &str,
     ) -> Option<TargetSharedWorkerProtocolAttachmentRetirement> {
         let identity = self.protocol_attachment_identity(browser_context_id, session_id)?;
+        self.resources
+            .runtime_slot
+            .remove_attached_network_session(session_id);
         let session = self.sessions.remove(session_id)?;
         Some(session.attachment_scope.into_retirement(identity))
     }
@@ -382,17 +382,11 @@ impl SharedWorkerTargetState {
     }
 
     pub(crate) fn set_network_enabled(&mut self, session_id: &str, enabled: bool) -> bool {
-        let Some(state) = self.session_state_mut(session_id) else {
+        let Some(session) = self.sessions.get_mut(session_id) else {
             return false;
         };
-        if enabled {
-            state.network_session_state.network_enabled = true;
-            self.runtime_slot.enable_attached_network_events(session_id);
-        } else {
-            state.network_session_state = Default::default();
-            self.runtime_slot
-                .remove_attached_network_session(session_id);
-        }
+        self.resources
+            .set_network_enabled(session_id, &mut session.devtools, enabled);
         true
     }
 
