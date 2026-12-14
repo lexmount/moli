@@ -2036,6 +2036,50 @@ pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
     rv.set(gradient.into());
 }
 
+/// `createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1)`.
+///
+/// The arguments are restricted `double`s, so WebIDL rejects non-finite values
+/// with a TypeError before the IndexSizeError check for negative radii.
+pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_canvas_context_receiver(scope, args.this(), "createRadialGradient") {
+        return;
+    }
+    let prefix = "CanvasRenderingContext2D.createRadialGradient";
+    let mut values = [0.0; 6];
+    for (index, value) in values.iter_mut().enumerate() {
+        match webidl::argument::<webidl::Double>(
+            scope,
+            &args,
+            index as i32,
+            webidl::Context::argument(prefix, index + 1),
+        ) {
+            Ok(argument) => *value = f64::from(argument),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    }
+    let [_, _, r0, _, _, r1] = values;
+    if r0 < 0.0 || r1 < 0.0 {
+        webidl::throw_dom_exception(
+            scope,
+            "IndexSizeError",
+            &format!(
+                "The {} provided is less than 0.",
+                if r0 < 0.0 { "r0" } else { "r1" }
+            ),
+        );
+        return;
+    }
+    let gradient = moli_webapi::canvas_gradient::build(scope);
+    rv.set(gradient.into());
+}
+
 pub(crate) fn canvas_context_measure_text_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

@@ -1219,6 +1219,50 @@ fn html_canvas_linear_gradient_surface_is_available_for_fingerprinting_scripts()
     );
 }
 
+// CreepJS paints its canvas fingerprint with radial gradients; without the
+// method its whole canvas 2d section fails.
+#[test]
+fn html_canvas_radial_gradient_matches_chromium_argument_handling() {
+    let mut vm = new_storage_test_vm("https://canvas-radial-gradient-surface.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const probe = fn => {
+    try {
+      fn();
+      return 'ok';
+    } catch (error) {
+      return error.name;
+    }
+  };
+  const gradient = ctx.createRadialGradient(5, 5, 0, 5, 5, 10);
+  const addStops = probe(() => {
+    gradient.addColorStop(0, 'red');
+    gradient.addColorStop(1, 'blue');
+  });
+  return JSON.stringify({
+    length: ctx.createRadialGradient.length,
+    instance: gradient instanceof CanvasGradient,
+    addStops,
+    negativeRadius: probe(() => ctx.createRadialGradient(0, 0, -1, 0, 0, 1)),
+    nonFinite: probe(() => ctx.createRadialGradient(0, 0, 0, NaN, 0, 1)),
+    tooFewArguments: probe(() => ctx.createRadialGradient(0, 0, 0, 0, 0)),
+    illegalInvocation: probe(() => ctx.createRadialGradient.call({}, 0, 0, 0, 0, 0, 1))
+  });
+})()
+"#,
+        )
+        .expect("canvas radial gradient surface should evaluate");
+
+    assert_eq!(
+        result,
+        r##"{"length":6,"instance":true,"addStops":"ok","negativeRadius":"IndexSizeError","nonFinite":"TypeError","tooFewArguments":"TypeError","illegalInvocation":"TypeError"}"##
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn canvas_to_blob_encodes_jpeg_and_keeps_png_fallback() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
