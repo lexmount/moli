@@ -6,8 +6,7 @@ use super::*;
 use crate::dom::native::Node;
 use crate::native_bridge::document::{
     DetachedNativeAttributeSnapshot, detached_attribute_name, detached_attributes_map,
-    detached_map_has, read_detached_native_attribute_names,
-    read_detached_native_attribute_snapshot,
+    detached_map_has, read_detached_native_attribute_snapshot,
 };
 use crate::util::get_private_object;
 
@@ -47,12 +46,10 @@ fn native_named_node_map_attribute_names<'s>(
             .collect::<Vec<_>>();
         return Some(names);
     }
-    read_detached_native_attribute_names(scope, element).map(|names| {
-        names
-            .into_iter()
-            .filter(|name| !is_synthetic_detached_style_name(scope, element, name))
-            .collect()
-    })
+    // CSSOM can write a real inline declaration without populating the
+    // detached wrapper's map. Count exactly the attributes item() exposes.
+    detached_attributes(scope, element)
+        .map(|attrs| attrs.into_iter().map(|attr| attr.name).collect())
 }
 
 pub(super) fn named_node_map_attribute_names<'s>(
@@ -108,22 +105,15 @@ fn live_indexed_attribute(
         .map(attr_metadata_from_native_attribute)
 }
 
-fn detached_indexed_attribute<'s>(
+fn detached_attributes<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
-    index: usize,
-) -> Option<DetachedNativeAttributeSnapshot> {
-    read_detached_native_attribute_snapshot(scope, element)?
-        .into_iter()
-        .filter(|attribute| {
-            !is_synthetic_detached_style_attribute(
-                scope,
-                element,
-                &attribute.name,
-                &attribute.value,
-            )
-        })
-        .nth(index)
+) -> Option<Vec<DetachedNativeAttributeSnapshot>> {
+    let mut attrs = read_detached_native_attribute_snapshot(scope, element)?;
+    attrs.retain(|attribute| {
+        !is_synthetic_detached_style_attribute(scope, element, &attribute.name, &attribute.value)
+    });
+    Some(attrs)
 }
 
 fn is_synthetic_detached_style_name<'s>(
@@ -151,7 +141,7 @@ fn indexed_attribute<'s>(
     index: usize,
 ) -> Option<DetachedNativeAttributeSnapshot> {
     live_indexed_attribute(scope, element, index)
-        .or_else(|| detached_indexed_attribute(scope, element, index))
+        .or_else(|| detached_attributes(scope, element)?.into_iter().nth(index))
 }
 
 fn indexed_attribute_object<'s>(
@@ -225,7 +215,7 @@ fn attribute_index_by_namespace<'s>(
             attribute.namespace() == namespace && attribute.local_name() == local_name
         });
     }
-    read_detached_native_attribute_snapshot(scope, element)?
+    detached_attributes(scope, element)?
         .iter()
         .position(|attribute| {
             attribute.namespace_uri.as_deref().unwrap_or_default() == namespace
