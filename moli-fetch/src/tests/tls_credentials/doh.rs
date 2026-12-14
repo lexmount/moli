@@ -6,16 +6,33 @@ use parking_lot::Mutex;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Notify,
     task::{JoinHandle, JoinSet},
+    time::{Duration, timeout},
 };
 use tokio_rustls::TlsAcceptor;
 use url::Url;
 
 use super::{TlsCredentials, TlsServer, Transport};
+use crate::tests::support::{ScriptedHttpServer, ScriptedResponse};
 use crate::{DnsOverHttps, EchMode, FetchClient, FetchConfig, Request};
 
 #[cfg(unix)]
 mod ech;
+mod transport;
+
+enum Replies {
+    Normal,
+    #[cfg(unix)]
+    HttpsRecord(Vec<u8>),
+    AddressHeaders(String),
+    Chunked,
+    AddIpv6OnSecondLookup,
+    PauseAddress {
+        started: Arc<Notify>,
+        resume: Arc<Notify>,
+    },
+}
 
 struct Resolver {
     port: u16,
@@ -31,14 +48,14 @@ impl Drop for Resolver {
 
 impl Resolver {
     async fn spawn(credentials: &TlsCredentials) -> Result<Self> {
-        Self::with_ech_config(credentials, Vec::new()).await
+        Self::with_replies(credentials, Replies::Normal).await
     }
 
-    async fn with_ech_config(credentials: &TlsCredentials, config: Vec<u8>) -> Result<Self> {
+    async fn with_replies(credentials: &TlsCredentials, replies: Replies) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let acceptor = credentials.acceptor.clone();
-        let config = Arc::new(config);
+        let replies = Arc::new(replies);
         let queries = Arc::new(Mutex::new(Vec::new()));
         let observed = queries.clone();
         let task = tokio::spawn(async move {
@@ -46,9 +63,9 @@ impl Resolver {
             while let Ok((socket, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 let observed = observed.clone();
-                let config = config.clone();
+                let replies = replies.clone();
                 connections
-                    .spawn(async move { answer(acceptor, socket, &observed, &config).await });
+                    .spawn(async move { answer(acceptor, socket, &observed, &replies).await });
             }
         });
         Ok(Self {
@@ -72,7 +89,7 @@ async fn answer(
     acceptor: TlsAcceptor,
     socket: TcpStream,
     observed: &Mutex<Vec<(String, u16)>>,
-    ech_config: &[u8],
+    replies: &Replies,
 ) -> Result<()> {
     let mut stream = acceptor.accept(socket).await?;
     let mut head = Vec::new();
@@ -97,6 +114,9 @@ async fn answer(
     );
     ensure!(head.starts_with("post /dns-query http/1.1\r\n"));
     ensure!(head.contains("content-type: application/dns-message"));
+    ensure!(head.contains("accept: application/dns-message"));
+    ensure!(!head.contains("x-moli-origin-only:"));
+    ensure!(!head.contains("\r\ncookie:"));
     let len = head
         .lines()
         .find_map(|line| line.strip_prefix("content-length: "))
@@ -112,6 +132,14 @@ async fn answer(
     }
     let name = labels.join(".");
     let qtype = u16::from_be_bytes([packet[cursor + 1], packet[cursor + 2]]);
+    let repeated = {
+        let mut queries = observed.lock();
+        let key = (name.clone(), qtype);
+        let repeated = queries.contains(&key);
+        queries.push(key);
+        repeated
+    };
+    let mut headers = "200 OK\r\nContent-Type: application/dns-message";
     packet.truncate(cursor + 5);
     packet[2..4].copy_from_slice(&[0x81, 0x80]);
     packet[6..12].fill(0);
@@ -121,28 +149,60 @@ async fn answer(
             "origin.invalid" | "ech.invalid" | "mixed.invalid" | "localhost"
         )
     {
+        match replies {
+            Replies::AddressHeaders(custom) => headers = custom,
+            Replies::PauseAddress { started, resume } if !repeated => {
+                started.notify_one();
+                resume.notified().await;
+            }
+            _ => {}
+        }
         packet[7] = 1;
         packet.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1]);
-    } else if qtype == 28 && name == "mixed.invalid" {
+    } else if qtype == 28
+        && (name == "mixed.invalid"
+            || (matches!(replies, Replies::AddIpv6OnSecondLookup) && repeated))
+    {
         packet[7] = 1;
         packet.extend_from_slice(&[0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 30, 0, 16]);
         packet.extend_from_slice(&std::net::Ipv6Addr::LOCALHOST.octets());
     } else if qtype == 28 && name == "localhost" {
         packet[3] = 0x82; // SERVFAIL after a usable IPv4 answer.
-    } else if qtype == 65 && name.ends_with("._https.ech.invalid") && !ech_config.is_empty() {
-        packet[7] = 1;
-        // HTTPS 1 . ech=<ECHConfigList containing one ECHConfig>
-        let len = u16::try_from(ech_config.len())?;
-        packet.extend_from_slice(&[0xc0, 12, 0, 65, 0, 1, 0, 0, 0, 30]);
-        packet.extend_from_slice(&(len + 9).to_be_bytes());
-        packet.extend_from_slice(&[0, 1, 0, 0, 5]);
-        packet.extend_from_slice(&(len + 2).to_be_bytes());
-        packet.extend_from_slice(&len.to_be_bytes());
-        packet.extend_from_slice(ech_config);
+    } else if qtype == 28 && !matches!(replies, Replies::AddIpv6OnSecondLookup) {
+        // A cacheable NODATA response. The SOA has a 30s TTL and MINIMUM.
+        packet[9] = 1;
+        packet.extend_from_slice(&[0xc0, 12, 0, 6, 0, 1, 0, 0, 0, 30, 0, 22, 0, 0]);
+        packet.extend_from_slice(&[0; 16]);
+        packet.extend_from_slice(&30u32.to_be_bytes());
     }
-    observed.lock().push((name, qtype));
+    #[cfg(unix)]
+    if let Replies::HttpsRecord(rdata) = replies
+        && qtype == 65
+        && name.ends_with("._https.ech.invalid")
+    {
+        packet[7] = 1;
+        packet.extend_from_slice(&[0xc0, 12, 0, 65, 0, 1, 0, 0, 0, 30]);
+        packet.extend_from_slice(&u16::try_from(rdata.len())?.to_be_bytes());
+        packet.extend_from_slice(rdata);
+    }
+    if matches!(replies, Replies::Chunked) {
+        let head = format!(
+            "HTTP/1.1 {headers}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await?;
+        for chunk in packet.chunks(7) {
+            stream
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await?;
+            stream.write_all(chunk).await?;
+            stream.write_all(b"\r\n").await?;
+        }
+        stream.write_all(b"0\r\n\r\n").await?;
+        stream.flush().await?;
+        return Ok(());
+    }
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         packet.len()
     );
     stream.write_all(head.as_bytes()).await?;
@@ -182,12 +242,11 @@ async fn doh_https_record_changes_the_outer_name_for_https_and_wss() -> Result<(
         ProxyRoute,
         websocket::{CurlWebSocketEvent, CurlWebSocketRequest},
     };
-    use tokio::time::{Duration, timeout};
     use tokio_rustls::{LazyConfigAcceptor, rustls::server::Acceptor};
 
     let credentials = TlsCredentials::new()?;
     let (_, ech_config) = ech::server(&credentials)?;
-    let resolver = Resolver::with_ech_config(&credentials, ech_config).await?;
+    let resolver = Resolver::with_replies(&credentials, ech::record(&ech_config, &[])).await?;
     let mut config = credentials.fetch_config();
     resolver.configure(&mut config, Some(EchMode::Required))?;
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
@@ -274,7 +333,6 @@ async fn doh_bootstraps_only_the_resolver_and_connects_to_the_named_origin() -> 
 
 #[tokio::test]
 async fn doh_checks_the_entire_cached_answer_for_http_and_websocket() -> Result<()> {
-    use crate::tests::support::{ScriptedHttpServer, ScriptedResponse};
     use moli_curl::websocket::{CurlWebSocketEvent, CurlWebSocketRequest};
 
     let credentials = TlsCredentials::new()?;
@@ -320,8 +378,6 @@ async fn doh_checks_the_entire_cached_answer_for_http_and_websocket() -> Result<
 
 #[tokio::test]
 async fn doh_does_not_fall_back_to_system_dns_or_partial_answers() -> Result<()> {
-    use crate::tests::support::{ScriptedHttpServer, ScriptedResponse};
-
     let credentials = TlsCredentials::new()?;
     let resolver = Resolver::spawn(&credentials).await?;
     let mut config = credentials.fetch_config();
@@ -376,8 +432,6 @@ async fn doh_private_network_policy_applies_to_the_resolver_itself() -> Result<(
 
 #[tokio::test]
 async fn doh_requires_trusted_resolver_tls_even_for_an_http_origin() -> Result<()> {
-    use crate::tests::support::{ScriptedHttpServer, ScriptedResponse};
-
     let credentials = TlsCredentials::new()?;
     let resolver = Resolver::spawn(&credentials).await?;
     let server = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("ok")]);

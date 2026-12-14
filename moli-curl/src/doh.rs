@@ -311,3 +311,19 @@ impl Handler for Body {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_size_limit_applies_across_chunks() {
+        let mut body = Body::default();
+        let limit = usize::from(u16::MAX);
+        assert_eq!(body.write(&vec![0; limit - 1]).unwrap(), limit - 1);
+        assert_eq!(body.write(&[1]).unwrap(), 1);
+        assert_eq!(body.write(&[2]).unwrap(), 0);
+        assert_eq!(body.0.wire.len(), limit);
+        assert_eq!(body.0.wire.last(), Some(&1));
+    }
+}

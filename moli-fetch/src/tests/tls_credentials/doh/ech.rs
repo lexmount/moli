@@ -1,9 +1,9 @@
 use std::{
     fs::OpenOptions,
     io::{Read, Write},
-    time::Duration,
 };
 
+use anyhow::Context;
 use foreign_types::ForeignTypeRef;
 use openssl::{
     pkey::PKey,
@@ -14,9 +14,34 @@ use openssl_sys as ffi;
 
 use super::*;
 
+// Wire data for HTTPS 1 . [alpn=...] ech=<one length-prefixed ECHConfig>.
+pub(super) fn record(config: &[u8], alpn: &[&str]) -> Replies {
+    let mut data = vec![0, 1, 0];
+    if !alpn.is_empty() {
+        let mut protocols = Vec::new();
+        for id in alpn {
+            protocols.push(u8::try_from(id.len()).unwrap());
+            protocols.extend_from_slice(id.as_bytes());
+        }
+        data.extend_from_slice(&1u16.to_be_bytes());
+        data.extend_from_slice(&u16::try_from(protocols.len()).unwrap().to_be_bytes());
+        data.extend_from_slice(&protocols);
+    }
+    let len = u16::try_from(config.len()).unwrap();
+    data.extend_from_slice(&5u16.to_be_bytes());
+    data.extend_from_slice(&(len + 2).to_be_bytes());
+    data.extend_from_slice(&len.to_be_bytes());
+    data.extend_from_slice(config);
+    Replies::HttpsRecord(data)
+}
+
 // The client learns the public configuration exclusively from the DoH response.
 // AWS-LC exposes server-side ECH through its C API.
 pub(super) fn server(credentials: &TlsCredentials) -> Result<(SslContext, Vec<u8>)> {
+    make_server(credentials, true)
+}
+
+fn make_server(credentials: &TlsCredentials, accept_ech: bool) -> Result<(SslContext, Vec<u8>)> {
     let identity = rcgen::generate_simple_self_signed(["ech.invalid".into(), "outer.test".into()])?;
     let mut roots = OpenOptions::new()
         .append(true)
@@ -46,7 +71,9 @@ pub(super) fn server(credentials: &TlsCredentials) -> Result<(SslContext, Vec<u8
         let keys = ffi::SSL_ECH_KEYS_new();
         assert!(!keys.is_null());
         assert_eq!(ffi::SSL_ECH_KEYS_add(keys, 1, bytes, len, hpke), 1);
-        assert_eq!(ffi::SSL_CTX_set1_ech_keys(ctx.as_ptr(), keys), 1);
+        if accept_ech {
+            assert_eq!(ffi::SSL_CTX_set1_ech_keys(ctx.as_ptr(), keys), 1);
+        }
         let config = std::slice::from_raw_parts(bytes, len).to_vec();
         ffi::OPENSSL_free(bytes.cast());
         ffi::SSL_ECH_KEYS_free(keys);
@@ -57,12 +84,172 @@ pub(super) fn server(credentials: &TlsCredentials) -> Result<(SslContext, Vec<u8
 }
 
 #[tokio::test]
-async fn hard_ech_completes_an_accepted_handshake_and_http_request() -> Result<()> {
+async fn hard_ech_with_an_unsupported_version_sends_no_client_hello() -> Result<()> {
     let credentials = TlsCredentials::new()?;
-    let (context, ech_config) = server(&credentials)?;
-    let resolver = Resolver::with_ech_config(&credentials, ech_config).await?;
+    // Chromium ECHModeStrictUnusableConfig. Only change the version of
+    // an otherwise usable config so invalid framing cannot mask the result.
+    let (_, mut unsupported) = server(&credentials)?;
+    unsupported[0] ^= 1;
+    let err = assert_no_client_hello(&credentials, record(&unsupported, &[])).await?;
+    assert!(
+        format!("{err:#}").contains("no supported ECH configuration"),
+        "{err:#}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn hard_ech_rejects_an_invalid_config_list_before_client_hello() -> Result<()> {
+    let credentials = TlsCredentials::new()?;
+    // Valid HTTPS service, but the list has only one byte of its length.
+    let reply = Replies::HttpsRecord(vec![0, 1, 0, 0, 5, 0, 1, 0]);
+    let err = assert_no_client_hello(&credentials, reply).await?;
+    assert!(
+        err.downcast_ref::<curl::Error>()
+            .is_some_and(curl::Error::is_ssl_connect_error),
+        "{err:#}"
+    );
+    Ok(())
+}
+
+async fn assert_no_client_hello(
+    credentials: &TlsCredentials,
+    reply: Replies,
+) -> Result<anyhow::Error> {
+    let resolver = Resolver::with_replies(credentials, reply).await?;
     let mut config = credentials.fetch_config();
     resolver.configure(&mut config, Some(EchMode::Required))?;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let url = format!("https://ech.invalid:{port}/private");
+    let err = client.fetch(Request::get(&url)?).await.unwrap_err();
+    assert!(client.shutdown().is_clean());
+    let (mut socket, _) = timeout(Duration::from_secs(3), listener.accept()).await??;
+    let mut byte = [0];
+    assert_eq!(
+        timeout(Duration::from_secs(3), socket.read(&mut byte)).await??,
+        0
+    );
+    Ok(err)
+}
+
+#[tokio::test]
+async fn hard_ech_rejection_does_not_send_an_http_request_or_retry_in_clear() -> Result<()> {
+    let credentials = TlsCredentials::new()?;
+    // Advertise a usable config but withhold its key from the TLS server.
+    // The certificate is valid for both the public and private names.
+    let (context, config) = make_server(&credentials, false)?;
+    assert_rejected(&credentials, context, &config).await
+}
+
+#[tokio::test]
+async fn hard_ech_rejects_stale_keys_after_rotation() -> Result<()> {
+    // Chromium ECHWrongKeys. The server still supports ECH and has the
+    // same public name and config ID, but the client has the previous key.
+    let credentials = TlsCredentials::new()?;
+    let (_, previous) = server(&credentials)?;
+    let (context, current) = server(&credentials)?;
+    assert_ne!(previous, current);
+    assert_rejected(&credentials, context, &previous).await
+}
+
+async fn assert_rejected(
+    credentials: &TlsCredentials,
+    context: SslContext,
+    advertised: &[u8],
+) -> Result<()> {
+    let resolver = Resolver::with_replies(credentials, record(advertised, &[])).await?;
+    let mut config = credentials.fetch_config();
+    resolver.configure(&mut config, Some(EchMode::Required))?;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let url = format!("https://ech.invalid:{port}/private");
+    let origin = async {
+        let socket = listener.accept().await?.0.into_std()?;
+        tokio::task::spawn_blocking(move || {
+            socket.set_nonblocking(false)?;
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+            let mut stream = openssl::ssl::SslStream::new(Ssl::new(&context)?, socket)?;
+            if stream.accept().is_ok() {
+                assert!(
+                    !matches!(stream.read(&mut [0]), Ok(1)),
+                    "unexpected application data"
+                );
+            }
+            assert_eq!(
+                stream.ssl().servername(NameType::HOST_NAME),
+                Some("outer.test")
+            );
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?
+    };
+    let request = Request::get(&url)?;
+    let (served, fetched) = timeout(Duration::from_secs(8), async {
+        tokio::join!(origin, client.fetch(request))
+    })
+    .await?;
+    served?;
+    let err = fetched.unwrap_err();
+    // curl-sys does not expose libcurl's dedicated ECH rejection code.
+    const CURLE_ECH_REQUIRED: curl_sys::CURLcode = 101;
+    assert_eq!(
+        err.downcast_ref::<curl::Error>().map(curl::Error::code),
+        Some(CURLE_ECH_REQUIRED),
+        "{err:#}"
+    );
+    assert!(client.shutdown().is_clean());
+    assert_eq!(
+        listener.into_std()?.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn hard_ech_completes_an_accepted_handshake_and_http_request() -> Result<()> {
+    verify_handshake(EchMode::Required, &[], true).await
+}
+
+#[tokio::test]
+async fn opportunistic_ech_distinguishes_usable_and_unsupported_versions() -> Result<()> {
+    for supported in [true, false] {
+        verify_handshake(EchMode::Opportunistic, &[], supported).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn hard_ech_preserves_default_protocols_with_advertised_alpn() -> Result<()> {
+    // Firefox test_httpssvc_ech_with_alpn.js. Without no-default-alpn,
+    // other protocol IDs in the HTTPS RR do not exclude the default ALPN.
+    for alpn in [
+        &["http/1.1"][..],
+        &["h2"],
+        &["h3"],
+        &["http/1.1", "h2"],
+        &["h3", "h2"],
+        &["unknown"],
+    ] {
+        verify_handshake(EchMode::Required, alpn, true)
+            .await
+            .with_context(|| format!("HTTPS RR alpn={alpn:?}"))?;
+    }
+    Ok(())
+}
+
+async fn verify_handshake(mode: EchMode, alpn: &[&str], supported: bool) -> Result<()> {
+    let credentials = TlsCredentials::new()?;
+    let (context, mut ech_config) = server(&credentials)?;
+    if !supported {
+        ech_config[0] ^= 1;
+    }
+    let resolver = Resolver::with_replies(&credentials, record(&ech_config, alpn)).await?;
+    let mut config = credentials.fetch_config();
+    resolver.configure(&mut config, Some(mode))?;
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -76,7 +263,10 @@ async fn hard_ech_completes_an_accepted_handshake_and_http_request() -> Result<(
             socket.set_write_timeout(Some(Duration::from_secs(5)))?;
             let mut stream = Ssl::new(&context)?.accept(socket)?;
             // SAFETY: the connected stream owns this SSL for the entire call.
-            assert_eq!(unsafe { ffi::SSL_ech_accepted(stream.ssl().as_ptr()) }, 1);
+            assert_eq!(
+                unsafe { ffi::SSL_ech_accepted(stream.ssl().as_ptr()) },
+                i32::from(supported)
+            );
             assert_eq!(
                 stream.ssl().servername(NameType::HOST_NAME),
                 Some("ech.invalid")
