@@ -1324,10 +1324,11 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
         return new_editing_range(scope, document, from, to);
     }
     if input_type.deletion_direction().is_some()
-        && deletion::selected_empty_list(runtime, host, [start, end], &is_editable).is_some()
+        && let Some(list) =
+            deletion::selected_list_deletion(runtime, host, [start, end], &is_editable)
     {
-        // The entire list and its selected spacing are removed together.
-        return new_editing_range(scope, document, start, end);
+        let [from, to] = list.bounds;
+        return new_editing_range(scope, document, from, to);
     }
     if let Some(forward) = input_type.deletion_direction()
         && let Some(bounds) = deletion::deletion_target_range(
