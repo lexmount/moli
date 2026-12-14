@@ -2807,6 +2807,69 @@ fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_delete_unwraps_the_preceding_anchor_without_losing_its_content() {
+    let mut vm = new_storage_html_test_vm("https://delete-before-anchor.test/");
+    vm.eval(
+        r#"
+        const host = document.createElement("div");
+        host.contentEditable = "true";
+        document.body.append(host);
+        host.focus();
+        const selection = getSelection();
+        function unwrap(attrs) {
+          host.innerHTML = "<span><a " + attrs + "><i>ab</i>cd</a></span>ef";
+          const link = host.querySelector("a");
+          const italic = link.firstChild;
+          const text = italic.firstChild;
+          const after = host.lastChild;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const contents = document.createRange();
+          contents.selectNodeContents(link);
+          selection.collapse(after, 0);
+          const changed = document.execCommand("delete");
+          return [changed, host.innerHTML, link.isConnected, italic === host.firstChild.firstChild,
+                  selection.isCollapsed, selection.anchorNode === after, selection.anchorOffset,
+                  range.startContainer === text, range.toString(),
+                  contents.startContainer === host.firstChild, contents.toString()].join("|");
+        }
+    "#,
+    )
+    .unwrap();
+    for attrs in ["", "name=target", "href=/", "name=target href=/"] {
+        assert_eq!(
+            vm.eval(&format!("unwrap('{attrs}')")).unwrap(),
+            "true|<span><i>ab</i>cd</span>ef|false|true|true|true|0|true|ab|true|abcd",
+            "{attrs}"
+        );
+    }
+    assert_eq!(
+        vm.eval(
+            r#"
+          host.innerHTML = "<a href='/'>abc</a>def";
+          selection.collapse(host.firstChild.firstChild, 3);
+          document.execCommand("delete");
+          host.innerHTML
+        "#
+        )
+        .unwrap(),
+        r#"<a href="/">ab</a>def"#
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+          host.innerHTML = "abc<a href='/'>def</a>";
+          selection.collapse(host.firstChild, 3);
+          document.execCommand("forwardDelete");
+          host.innerHTML
+        "#
+        )
+        .unwrap(),
+        r#"abc<a href="/">ef</a>"#
+    );
+}
+
+#[test]
 fn exec_command_delete_includes_empty_inline_wrappers_on_the_way_to_content() {
     for command in ["delete", "forwardDelete"] {
         let mut vm = new_storage_html_test_vm("https://delete-empty-inline.test/");
