@@ -2064,64 +2064,60 @@ async fn cache_bypass_replaces_raw_subresource_memory_entry() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn browser_fetch_raw_stream_uses_shared_memory_resource_cache_without_http_cache_dir()
--> Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        read_http_request_head(&mut stream).await.unwrap();
-        let body = b"cached-fetch-body";
-        let response_head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=60\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(response_head.as_bytes()).await.unwrap();
-        stream.write_all(body).await.unwrap();
-
-        assert!(
-            timeout(Duration::from_millis(100), listener.accept())
-                .await
-                .is_err(),
-            "second browser fetch raw stream should be served from the loader memory cache"
-        );
-    });
-
-    let loader = ResourceRequestClient::new(&FetchConfig::default())?;
-    let url = format!("http://{addr}/cached-fetch.txt");
-    let request = || {
-        browser_navigation_request(&url).map(|request| {
-            request
-                .with_page_network_policy()
-                .with_browser_request_metadata(BrowserRequestMetadata::Fetch)
-        })
+#[tokio::test]
+async fn fetch_and_xhr_observe_http_cache_replacements_from_other_pages() -> Result<()> {
+    use moli_fetch::{
+        BrowserRequestMetadata::{Fetch, Xhr},
+        RequestCacheMode::{Bypass, Default},
     };
 
-    let mut first = loader
-        .fetch_raw_stream_with_cancel(request()?, FetchCancelHandle::new())
-        .await?;
-    assert!(!first.from_cache);
-    let mut first_body = Vec::new();
-    while let Some(chunk) = first.next_chunk().await {
-        first_body.extend_from_slice(&chunk);
+    let cache_dir = tempfile::tempdir()?;
+    let mut config = FetchConfig::default();
+    config.set_http_cache_dir(Some(cache_dir.path().display().to_string()));
+    let owner = ResourceRequestClient::new(&config)?;
+    let peer = owner.fork_with_isolated_page_network_policy();
+
+    for api in [Fetch, Xhr] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/{api:?}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            for body in ["v1", "v2"] {
+                let (mut stream, _) = listener.accept().await?;
+                read_http_request_head(&mut stream).await?;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(response.as_bytes()).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+
+        // Both pages read v1. A reload in the owner must also update the
+        // existing peer, even if it originally read the response with XHR.
+        for (page, metadata, mode, expected, cached) in [
+            (&*owner, Fetch, Default, "v1", false),
+            (&peer, api, Default, "v1", true),
+            (&*owner, Fetch, Bypass, "v2", false),
+            (&peer, api, Default, "v2", true),
+        ] {
+            let request = browser_navigation_request(&url)?
+                .with_page_network_policy()
+                .with_browser_request_metadata(metadata)
+                .with_cache_mode(mode);
+            let response = page
+                .fetch_raw_stream_with_cancel(request, FetchCancelHandle::new())
+                .await?
+                .into_materialized_raw_response()
+                .await?;
+            assert_eq!(response.body_bytes(), expected.as_bytes(), "{api:?}");
+            assert_eq!(response.from_cache, cached, "{api:?}");
+        }
+        server.await??;
     }
-    first.finish().await?;
-
-    let mut second = loader
-        .fetch_raw_stream_with_cancel(request()?, FetchCancelHandle::new())
-        .await?;
-    assert!(second.from_cache);
-    let mut second_body = Vec::new();
-    while let Some(chunk) = second.next_chunk().await {
-        second_body.extend_from_slice(&chunk);
-    }
-    second.finish().await?;
-
-    assert_eq!(first_body, b"cached-fetch-body");
-    assert_eq!(second_body, b"cached-fetch-body");
-
-    server.await?;
+    assert_eq!(
+        owner.memory_cache_diagnostics().raw_subresource_entry_count,
+        0
+    );
     Ok(())
 }
 
