@@ -126,8 +126,8 @@ pub(crate) fn delete_editable_selection(
             action = normalized;
         }
         Some(action)
-    } else if source == DeletionSource::Keyboard && focus_inert.is_none() {
-        selected_list_deletion(runtime, host, [start, end], &is_editable)
+    } else if focus_inert.is_none() {
+        selected_list_deletion(runtime, host, [start, end], source, &is_editable)
             .map(AdjacentDeletion::List)
     } else {
         None
@@ -692,6 +692,7 @@ pub(super) fn selected_list_deletion(
     runtime: &PageScriptHost,
     host: DomHandle,
     [start, end]: [Boundary; 2],
+    source: DeletionSource,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<ListDeletion> {
     let dom = runtime.dom_host();
@@ -740,6 +741,21 @@ pub(super) fn selected_list_deletion(
             return None;
         }
         last = item;
+    }
+    if source == DeletionSource::ExecCommand {
+        // Selecting all the contents of an editor also selects its list
+        // wrapper. Keep the first item as the next line for typing.
+        if has_noneditable || empty_list_at_caret(runtime, host, first, is_editable).is_some() {
+            return None;
+        }
+        return Some(ListDeletion {
+            bounds: [start, end],
+            node: list,
+            spacing,
+            action: ListAction::Clear {
+                retain: Some(first),
+            },
+        });
     }
     if !has_noneditable {
         let mut empty = empty_list_at_caret(runtime, host, first, is_editable)?;

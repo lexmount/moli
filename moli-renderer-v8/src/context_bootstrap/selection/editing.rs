@@ -6,7 +6,7 @@ use super::{selection_dispatch_change, selection_set_collapsed};
 use crate::context_bootstrap::{live_ranges_character_data_edit, selection_value_for_window};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{ContentEditableState, DomHost, DomStringValue, Node, NodeType};
-use crate::native_bridge::document::XHTML_NS;
+use crate::native_bridge::document::{DeletionSource, XHTML_NS};
 use crate::native_bridge::{
     DocumentSelectionSnapshot, PageScriptHost, SelectionBoundarySnapshot,
     element::ComputedStyleRead,
@@ -1324,8 +1324,13 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
         return new_editing_range(scope, document, from, to);
     }
     if input_type.deletion_direction().is_some()
-        && let Some(list) =
-            deletion::selected_list_deletion(runtime, host, [start, end], &is_editable)
+        && let Some(list) = deletion::selected_list_deletion(
+            runtime,
+            host,
+            [start, end],
+            DeletionSource::Keyboard,
+            &is_editable,
+        )
     {
         let [from, to] = list.bounds;
         return new_editing_range(scope, document, from, to);
