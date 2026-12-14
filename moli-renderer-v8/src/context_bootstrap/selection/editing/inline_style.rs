@@ -97,14 +97,21 @@ impl EditingInlineStyle {
         }
     }
 
+    fn semantic_tag(self, node: &Node) -> Option<&'static str> {
+        if node.is_html_element_named(self.tag()) {
+            return Some(self.tag());
+        }
+        let alias = match self {
+            Self::Bold => "strong",
+            Self::Italic => "em",
+            Self::StrikeThrough => "s",
+            _ => return None,
+        };
+        node.is_html_element_named(alias).then_some(alias)
+    }
+
     fn is_semantic(self, node: &Node) -> bool {
-        node.is_html_element_named(self.tag())
-            || match self {
-                Self::Bold => node.is_html_element_named("strong"),
-                Self::Italic => node.is_html_element_named("em"),
-                Self::StrikeThrough => node.is_html_element_named("s"),
-                _ => false,
-            }
+        self.semantic_tag(node).is_some()
     }
 
     fn decoration_line(self) -> Option<TextDecorationLine> {
@@ -784,15 +791,17 @@ impl<'a> InlineStyleChange<'a> {
 #[derive(Clone)]
 pub(crate) struct EditingInlineStyleOverrides {
     pub(crate) host: DomHandle,
+    run_tags: Vec<(EditingInlineStyle, &'static str)>,
     toggles: [Option<bool>; EditingInlineStyle::INDEPENDENT_TOGGLES.len()],
     script_position: Option<ScriptPosition>,
-    values: [Option<EditingPropertyValue>; EditingInlineProperty::ALL.len()],
+    values: [Option<Arc<EditingPropertyValue>>; EditingInlineProperty::ALL.len()],
 }
 
 impl EditingInlineStyleOverrides {
     fn new(host: DomHandle) -> Self {
         Self {
             host,
+            run_tags: Vec::new(),
             toggles: [None; EditingInlineStyle::INDEPENDENT_TOGGLES.len()],
             script_position: None,
             values: std::array::from_fn(|_| None),
@@ -909,13 +918,46 @@ impl EditingInlineStyleOverrides {
                         continue;
                     };
                     if property.effective_value(observation, parent).as_ref() != Some(&value) {
-                        *slot = property.typing_value(observation, node, value);
+                        *slot = property
+                            .typing_value(observation, node, value)
+                            .map(Arc::new);
                     }
                 }
             }
             node = parent;
         }
         Some(())
+    }
+
+    // A caret between surviving runs continues the deleted run on input.
+    // Keep its plain semantic tags in nesting order, even in styleWithCSS mode.
+    pub(super) fn preserve_run_markup(
+        &mut self,
+        dom: &DomHost,
+        mut text: DomHandle,
+        run: DomHandle,
+    ) {
+        while text != run {
+            let Some(parent) = dom.parent_node(text) else {
+                break;
+            };
+            let Some(element) = dom.node(parent) else {
+                break;
+            };
+            if let Some(position) = ScriptPosition::specified(element) {
+                self.script_position.get_or_insert(position);
+                // The script element supplies its own reduced font size.
+                self.values[EditingInlineProperty::FontSize as usize] = None;
+            } else if let Some((style, tag)) = EditingInlineStyle::INDEPENDENT_TOGGLES
+                .into_iter()
+                .find_map(|style| style.semantic_tag(element).map(|tag| (style, tag)))
+                && self.get(style) == Some(true)
+                && !self.run_tags.iter().any(|&(existing, _)| existing == style)
+            {
+                self.run_tags.push((style, tag));
+            }
+            text = parent;
+        }
     }
 
     pub(super) fn restore_at_caret(
@@ -952,10 +994,11 @@ impl EditingInlineStyleOverrides {
         }
         match value {
             InlineStyleChange::Toggle(style, enabled) => {
+                self.run_tags.retain(|&(source, _)| source != style);
                 self.toggles[style as usize] = Some(enabled)
             }
             InlineStyleChange::Value(property, value) => {
-                self.values[property as usize] = Some(value.clone())
+                self.values[property as usize] = Some(Arc::new(value.clone()))
             }
         }
     }
@@ -965,7 +1008,7 @@ impl EditingInlineStyleOverrides {
             .into_iter()
             .filter_map(|property| {
                 self.values[property as usize]
-                    .as_ref()
+                    .as_deref()
                     .map(|value| InlineStyleChange::Value(property, value))
             })
             .chain(
@@ -2491,12 +2534,7 @@ fn wrap_typing_text(
     let runtime = unsafe { &mut *runtime_ptr };
     let css = css_styling_enabled(runtime, document);
     let mut root = text;
-    for change in styles
-        .changes()
-        .rev()
-        .filter(|change| !change.needs_source_edit())
-    {
-        let wrapper = create_inline_style_wrapper(runtime, document, change, css, None);
+    let mut wrap = |runtime: &mut PageScriptHost, wrapper| {
         runtime
             .insert_before_appending_to_current_reaction_queue(
                 scope,
@@ -2507,6 +2545,26 @@ fn wrap_typing_text(
             )
             .then_some(())?;
         root = wrapper;
+        Some(())
+    };
+    for &(style, tag) in &styles.run_tags {
+        if styles.get(style) == Some(true) {
+            let wrapper = create_editing_element(runtime, document, tag);
+            wrap(runtime, wrapper)?;
+        }
+    }
+    for change in styles
+        .changes()
+        .rev()
+        .filter(|change| !change.needs_source_edit())
+    {
+        if let InlineStyleChange::Toggle(style, true) = change
+            && styles.run_tags.iter().any(|&(source, _)| source == style)
+        {
+            continue;
+        }
+        let wrapper = create_inline_style_wrapper(runtime, document, change, css, None);
+        wrap(runtime, wrapper)?;
     }
     Some(root)
 }
