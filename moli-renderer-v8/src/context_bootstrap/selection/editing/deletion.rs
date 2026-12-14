@@ -625,7 +625,24 @@ pub(super) fn deletion_target_range(
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<[Boundary; 2]> {
     if start != end {
-        return selected_final_item_contents(runtime, [start, end], is_editable);
+        let dom = runtime.dom_host();
+        if end.offset != 0 || !dom.is_html_element_named(end.container, "li") {
+            return selected_final_item_contents(runtime, [start, end], is_editable);
+        }
+        // Joining a nested item to a separate, shallower list pulls in
+        // the first line of the incoming item. Describe its text edge in
+        // beforeinput while keeping the actual selection on the item.
+        let [left, right] = blocks_to_join(runtime, host, [start, end])?;
+        let list = dom.parent_node(right)?;
+        if right != end.container
+            || dom.dom().contains(list, left)
+            || !is_deeper_list_item(dom, host, left, right)
+        {
+            return None;
+        }
+        let (container, offset) = text_boundary(dom, right, 0, RangeBoundarySide::Start)?;
+        return (is_editable(runtime, container) && inert_ancestor(dom, container).is_none())
+            .then_some([start, Boundary { container, offset }]);
     }
     let caret = start;
     if by_word && let Some(bounds) = word_deletion_range(runtime, host, caret, forward, is_editable)
@@ -1227,11 +1244,13 @@ fn ignorable_line_edge(
 }
 
 fn keep_nested_item(dom: &DomHost, host: DomHandle, [left, right]: [DomHandle; 2]) -> bool {
-    if !dom.is_html_element_named(left, "li")
-        || !dom.is_html_element_named(right, "li")
-        || dom.first_child(left).is_some()
-        || dom.first_child(right).is_none()
-    {
+    dom.first_child(left).is_none()
+        && dom.first_child(right).is_some()
+        && is_deeper_list_item(dom, host, right, left)
+}
+
+fn is_deeper_list_item(dom: &DomHost, host: DomHandle, item: DomHandle, other: DomHandle) -> bool {
+    if !dom.is_html_element_named(item, "li") || !dom.is_html_element_named(other, "li") {
         return false;
     }
     // Count list ancestors directly because editing can leave a nested
@@ -1242,8 +1261,8 @@ fn keep_nested_item(dom: &DomHost, host: DomHandle, [left, right]: [DomHandle; 2
             .filter(|&node| EditingListKind::at(dom, node).is_some())
             .count()
     };
-    let left_depth = depth(left);
-    left_depth > 0 && depth(right) > left_depth
+    let other_depth = depth(other);
+    other_depth > 0 && depth(item) > other_depth
 }
 
 pub(super) fn list_line_separator(
