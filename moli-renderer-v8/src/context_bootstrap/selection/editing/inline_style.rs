@@ -627,8 +627,13 @@ impl<'a> InlineStyleChange<'a> {
         matches!(self, Self::Value(EditingInlineProperty::BackgroundColor, value) if !value.clears_background)
     }
 
+    fn clears_font_style(self) -> bool {
+        matches!(self.font_toggle(), Some((_, false)))
+    }
+
     fn needs_source_edit(self) -> bool {
-        self.removed_decoration().is_some()
+        self.clears_font_style()
+            || self.removed_decoration().is_some()
             || self.clears_background()
             || self.script_position().is_some()
     }
@@ -2601,6 +2606,46 @@ fn wrap_typing_text(
     Some(root)
 }
 
+// Keep a real line break with the text being unformatted, without
+// extending the edit into the next line. A trailing padding break inside
+// the formatting would otherwise leave an empty copy of the wrapper.
+fn font_reset_end(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    host: DomHandle,
+    change: InlineStyleChange<'_>,
+    end: Boundary,
+) -> Option<Boundary> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let block = super::deletion::editing_block(runtime, host, end.container);
+    let Some(br) = super::adjacent_plain_break(dom, block, end, true) else {
+        return Some(end);
+    };
+    let parent = dom.parent_node(br)?;
+    // A break outside the formatting being split belongs to the enclosing
+    // run. In particular, keep the BR in <i><b>text|</b><br></i>.
+    if parent == block
+        || !super::is_inline_formatting(dom.node(parent)?)
+        || !is_inline_node(runtime, br)
+        || change.matches(&mut StyleObservation::new(runtime), parent)
+    {
+        return Some(end);
+    }
+    if matches!(
+        super::line_break::after_typing_break(runtime, block, br),
+        Some(super::line_break::AfterTypingBreak::End)
+    ) && !super::line_break::starts_line(runtime, block, br)
+    {
+        unsafe { &mut *runtime_ptr }
+            .remove_child(scope, runtime_ptr, parent, br)
+            .then_some(())?;
+    } else if dom.parent_node(end.container) == Some(parent) {
+        return Some(node_edges(dom, br)?.1);
+    }
+    Some(end)
+}
+
 fn apply_typing_source_edits(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -2617,7 +2662,14 @@ fn apply_typing_source_edits(
             break;
         }
         let dom = runtime.dom_host();
-        let length = editing_boundary_length(dom, dom.node(text)?, text) as u32;
+        let mut end = Boundary {
+            container: text,
+            offset: editing_boundary_length(dom, dom.node(text)?, text) as u32,
+        };
+        if change.clears_font_style() {
+            end = font_reset_end(scope, runtime_ptr, styles.host, change, end)?;
+        }
+        let dom = unsafe { &*runtime_ptr }.dom_host();
         let mut bookmarks = [
             SelectionBookmark::new(
                 dom,
@@ -2627,14 +2679,7 @@ fn apply_typing_source_edits(
                 },
                 false,
             ),
-            SelectionBookmark::new(
-                dom,
-                Boundary {
-                    container: text,
-                    offset: length,
-                },
-                true,
-            ),
+            SelectionBookmark::new(dom, end, true),
         ];
         with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             InlineStyleEdit {
