@@ -22,11 +22,6 @@ pub fn event_subclass_kind<'s>(
 pub fn new_uninitialized_before_unload_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = moli_v8_util::global_constructor_prototype(scope, "BeforeUnloadEvent")?;
-    let wrapper = v8::Object::new(scope);
-    if wrapper.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
     let event = new_event_state(scope);
     initialize_event_object(scope, event, "", false, false);
     set_event_initialized(scope, event, false);
@@ -37,8 +32,7 @@ pub fn new_uninitialized_before_unload_event<'s>(
         v8str(scope, "").into(),
     );
     web_api_interfaces::initialize(scope, event, "BeforeUnloadEvent").ok()?;
-    initialize_event_wrapper(scope, wrapper, event)?;
-    Some(wrapper)
+    crate::events::new_event_wrapper(scope, event)
 }
 
 pub(super) fn before_unload_event_return_value_getter<'s>(

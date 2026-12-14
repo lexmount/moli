@@ -7,7 +7,7 @@ use moli_v8_util::{
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::PerformanceEntry, scope_lifetime = 'scope)]
+#[webapi(fragment, scope_lifetime = 'scope)]
 struct PerformanceEntryObjectDeclaration<'scope, 'entry_type> {
     #[webapi(slot = PERFORMANCE_ENTRY_ID_SLOT)]
     id: f64,
@@ -681,30 +681,19 @@ pub fn create_performance_entry<'s>(
         .get_creation_context(scope)
         .expect("native Performance must retain its relevant Realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let detail = detail.unwrap_or_else(|| v8::null(scope).into());
-    let entry = PerformanceEntryObjectDeclaration {
-        id: 0.0,
-        name,
-        entry_type,
-        start_time,
-        duration,
-        navigation_id: 0.0,
-        detail,
-    }
-    .bind(scope)
-    .expect("PerformanceEntry declaration should bind");
-    let prototype_name = match entry_type {
-        "navigation" => "PerformanceNavigationTiming",
-        "mark" => "PerformanceMark",
-        "measure" => "PerformanceMeasure",
-        "resource" => "PerformanceResourceTiming",
-        _ => "PerformanceEntry",
+    let interface = match entry_type {
+        "navigation" => web_api_interfaces::PerformanceNavigationTiming::DESCRIPTOR,
+        "mark" => web_api_interfaces::PerformanceMark::DESCRIPTOR,
+        "measure" => web_api_interfaces::PerformanceMeasure::DESCRIPTOR,
+        "resource" => web_api_interfaces::PerformanceResourceTiming::DESCRIPTOR,
+        _ => web_api_interfaces::PerformanceEntry::DESCRIPTOR,
     };
-    web_api_interfaces::initialize(scope, entry, prototype_name)
-        .expect("PerformanceEntry primary interface should initialize");
-    if let Some(prototype) = moli_v8_util::global_constructor_prototype(scope, prototype_name) {
-        let _ = entry.set_prototype(scope, prototype.into());
-    }
+    let entry = interface
+        .new_instance(scope)
+        .expect("Performance entry should be installed in its realm");
+    initialize_performance_entry_slots(
+        scope, entry, entry_type, name, start_time, duration, detail,
+    );
     entry
 }
 

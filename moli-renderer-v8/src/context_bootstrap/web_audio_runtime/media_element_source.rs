@@ -5,15 +5,15 @@ pub(in crate::context_bootstrap) use moli_webapi::web_audio::media_element_sourc
 
 pub(super) fn initialize_native_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     context: v8::Local<'s, v8::Object>,
     element: v8::Local<'s, v8::Object>,
-) -> bool {
+) -> Option<v8::Local<'s, v8::Object>> {
     let Ok((host, handle)) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, element)
     else {
         throw_type_error(scope, "The media element has no native backing.");
-        return false;
+        return None;
     };
     let already_connected = unsafe { &*host }
         .dom_host()
@@ -27,13 +27,11 @@ pub(super) fn initialize_native_source<'s>(
             11,
             "The media element is already connected to an audio source node.",
         );
-        return false;
+        return None;
     }
-    if !moli_webapi::web_audio::media_element_source::bind_native_source(
-        scope, node, context, element,
-    ) {
-        return false;
-    }
+    let node = moli_webapi::web_audio::media_element_source::bind_native_source(
+        scope, receiver, context, element,
+    )?;
     if let Some(element) = unsafe { &mut *host }
         .dom_host_mut()
         .node_mut(handle)
@@ -41,5 +39,5 @@ pub(super) fn initialize_native_source<'s>(
     {
         element.mark_media_audio_source_created();
     }
-    true
+    Some(node)
 }

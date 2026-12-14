@@ -354,10 +354,10 @@ fn audio_media_source_delegates_native_ownership_before_graph_binding() {
 
 fn bind_media_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     context: v8::Local<'s, v8::Object>,
     element: v8::Local<'s, v8::Object>,
-) -> bool {
+) -> Option<v8::Local<'s, v8::Object>> {
     const BOUND: &str = "testNativeAudioSource";
     if moli_v8_util::get_private_value(scope, element, BOUND).is_some() {
         moli_webapi::dom_exception::throw_dom_exception_value(
@@ -365,11 +365,9 @@ fn bind_media_source<'s>(
             "already bound",
             "InvalidStateError",
         );
-        return false;
+        return None;
     }
-    if !audio::media_element_source::bind_native_source(scope, node, context, element) {
-        return false;
-    }
+    let node = audio::media_element_source::bind_native_source(scope, receiver, context, element)?;
     set_private_value(scope, element, BOUND, node.into());
-    true
+    Some(node)
 }

@@ -8,7 +8,7 @@ const RELEASE: &str = "__moliCompressorRelease";
 const REDUCTION: &str = "__moliDynamicsCompressorReduction";
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::DynamicsCompressorNode)]
+#[webapi(interface = web_api_interfaces::DynamicsCompressorNode, require_prototype)]
 struct ObjectDeclaration<'scope> {
     #[webapi(slot = THRESHOLD)]
     threshold: v8::Local<'scope, v8::Object>,
@@ -74,8 +74,7 @@ pub fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
-    let node = args.this();
-    if initialize(scope, node, parsed.context, parsed.options) {
+    if let Some(node) = bind_node(scope, Some(args.this()), parsed.context, parsed.options) {
         moli_v8_util::apply_webidl_constructor_prototype_fallback(
             scope,
             node,
@@ -103,22 +102,17 @@ pub(super) fn create<'s>(
         .get_creation_context(scope)
         .expect("Audio context realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let Some(node) =
-        moli_v8_util::new_intrinsic_interface_instance(scope, "DynamicsCompressorNode")
-    else {
-        return;
-    };
-    if initialize(scope, node, context, Options::default()) {
+    if let Some(node) = bind_node(scope, None, context, Options::default()) {
         rv.set(node.into());
     }
 }
 
-fn initialize<'s>(
+fn bind_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     context: v8::Local<'s, v8::Object>,
     options: Options,
-) -> bool {
+) -> Option<v8::Local<'s, v8::Object>> {
     let [threshold, knee, ratio, attack, release] = [
         (options.threshold, -24.0, -100.0, 0.0),
         (options.knee, 30.0, 0.0, 40.0),
@@ -134,14 +128,11 @@ fn initialize<'s>(
         audio_param::initialize_rate(scope, param, "k-rate", true);
         param
     });
-    if ObjectDeclaration::new(threshold, knee, ratio, attack, release, 0.0)
-        .initialize(scope, node)
-        .is_err()
-    {
-        return false;
-    }
+    let node = ObjectDeclaration::new(threshold, knee, ratio, attack, release, 0.0)
+        .bind_or_initialize(scope, receiver)
+        .ok()?;
     graph::initialize_node(scope, node, context);
-    node::apply_options(scope, node, options.node)
+    node::apply_options(scope, node, options.node).then_some(node)
 }
 
 fn slot_getter<'s>(

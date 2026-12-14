@@ -74,8 +74,6 @@ fn initialize<'s>(
     sample_rate: f64,
     channel_data: &[v8::Local<'s, v8::Float32Array>],
 ) {
-    web_api_interfaces::initialize(scope, buffer, "AudioBuffer")
-        .expect("AudioBuffer brand should initialize");
     set_web_audio_number_slot(scope, buffer, LENGTH, f64::from(length));
     set_web_audio_number_slot(scope, buffer, SAMPLE_RATE, sample_rate);
     let channels = private_array(scope, channel_data.len() as i32);
@@ -143,6 +141,9 @@ pub fn constructor<'s>(
         }
     };
     if validate(scope, &options) {
+        web_api_interfaces::AudioBuffer::DESCRIPTOR
+            .initialize(scope, args.this())
+            .expect("AudioBuffer brand");
         initialize_empty(scope, args.this(), options);
         rv.set(args.this().into());
     }
@@ -175,11 +176,9 @@ pub fn create<'s>(
 }
 
 fn new_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    let prototype = moli_v8_util::global_constructor_prototype(scope, "AudioBuffer")
-        .expect("AudioBuffer prototype should exist");
-    let buffer = v8::Object::new(scope);
-    let _ = buffer.set_prototype(scope, prototype.into());
-    buffer
+    web_api_interfaces::AudioBuffer::DESCRIPTOR
+        .new_instance(scope)
+        .expect("AudioBuffer should be installed")
 }
 
 pub(super) fn rendered<'s>(

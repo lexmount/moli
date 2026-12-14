@@ -1,6 +1,5 @@
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::global_constructor_prototype;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CanvasGradient, enumerable)]
@@ -37,15 +36,14 @@ pub fn canvas_gradient_add_color_stop_callback<'s>(
     rv.set_undefined();
 }
 
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::CanvasGradient)]
+struct CanvasGradient {}
+
 pub fn build<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    let gradient = v8::Object::new(scope);
-    if let Some(prototype) = global_constructor_prototype(scope, "CanvasGradient") {
-        let _ = gradient.set_prototype(scope, prototype.into());
-    }
-    web_api_interfaces::CanvasGradient::DESCRIPTOR
-        .initialize(scope, gradient)
-        .expect("CanvasGradient must accept its native brand");
-    gradient
+    CanvasGradient::new()
+        .bind(scope)
+        .expect("CanvasGradient should bind")
 }
 pub fn install<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,

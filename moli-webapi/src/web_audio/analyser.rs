@@ -10,7 +10,7 @@ const SPECTRUM: &str = "__moliAnalyserSpectrum";
 const SAMPLE_BYTES: usize = size_of::<f32>();
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::AnalyserNode)]
+#[webapi(interface = web_api_interfaces::AnalyserNode, require_prototype)]
 struct ObjectDeclaration {
     #[webapi(slot = FFT_SIZE)]
     fft_size: f64,
@@ -80,8 +80,7 @@ pub fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
-    let node = args.this();
-    if initialize(scope, node, parsed.context, parsed.options) {
+    if let Some(node) = bind_node(scope, Some(args.this()), parsed.context, parsed.options) {
         moli_v8_util::apply_webidl_constructor_prototype_fallback(
             scope,
             node,
@@ -109,20 +108,17 @@ pub(super) fn create<'s>(
         .get_creation_context(scope)
         .expect("Audio context realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let Some(node) = moli_v8_util::new_intrinsic_interface_instance(scope, "AnalyserNode") else {
-        return;
-    };
-    if initialize(scope, node, context, Options::default()) {
+    if let Some(node) = bind_node(scope, None, context, Options::default()) {
         rv.set(node.into());
     }
 }
 
-fn initialize<'s>(
+fn bind_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     context: v8::Local<'s, v8::Object>,
     options: Options,
-) -> bool {
+) -> Option<v8::Local<'s, v8::Object>> {
     let fft_size = options.fft_size.unwrap_or(2048);
     let min_decibels = options.min_decibels.unwrap_or(-100.0);
     let max_decibels = options.max_decibels.unwrap_or(-30.0);
@@ -132,14 +128,14 @@ fn initialize<'s>(
             scope,
             min_decibels < max_decibels && (0.0..=1.0).contains(&smoothing),
         )
-        || ObjectDeclaration::new(f64::from(fft_size), min_decibels, max_decibels, smoothing)
-            .initialize(scope, node)
-            .is_err()
     {
-        return false;
+        return None;
     }
+    let node = ObjectDeclaration::new(f64::from(fft_size), min_decibels, max_decibels, smoothing)
+        .bind_or_initialize(scope, receiver)
+        .ok()?;
     graph::initialize_node(scope, node, context);
-    node::apply_options(scope, node, options.node)
+    node::apply_options(scope, node, options.node).then_some(node)
 }
 
 fn get_number<'s>(

@@ -3,9 +3,7 @@
 use crate::{blob, interfaces as web_api_interfaces};
 use moli_file_api::file::normalize_file_last_modified;
 use moli_time::unix_epoch_millis;
-use moli_v8_util::{
-    get_private_value, global_constructor_prototype, set_private_value, throw_type_error, v8_string,
-};
+use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_string};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
@@ -24,15 +22,11 @@ pub fn bind_file_world_wrapper<'s>(
     initialize_file_metadata(scope, wrapper, &name, modified);
     let relative_path = file_relative_path_from_object(scope, source).unwrap_or_default();
     set_file_relative_path(scope, wrapper, &relative_path);
-    let prototype = global_constructor_prototype(scope, "File")?;
-    wrapper
-        .set_prototype(scope, prototype.into())?
-        .then_some(())?;
     Some(())
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::File)]
+#[webapi(interface = web_api_interfaces::File, require_prototype)]
 struct FileMetadataDeclaration {
     #[webapi(slot = FILE_NAME_SLOT)]
     name: String,
@@ -166,7 +160,6 @@ pub fn file_object_with_metadata<'s>(
     name: &str,
     last_modified: f64,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let _ = global_constructor_prototype(scope, "File")?;
     let last_modified = normalize_file_last_modified(last_modified, unix_epoch_millis());
     FileMetadataDeclaration::new(name.to_owned(), last_modified, String::new())
         .bind(scope)

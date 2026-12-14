@@ -46,7 +46,7 @@ fn event_subclass_constructor_callback<'s>(
     };
     if let Some(wrapper) = moli_webapi::events::subclasses::construct_subclass(
         scope,
-        wrapper,
+        Some(wrapper),
         kind,
         event_type,
         init.values.event_flags(),

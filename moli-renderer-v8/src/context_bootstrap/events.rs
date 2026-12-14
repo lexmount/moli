@@ -59,12 +59,6 @@ pub(crate) fn construct_original_event<'s>(
 pub(in crate::context_bootstrap) fn new_uninitialized_text_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = global_constructor_prototype(scope, "TextEvent")?;
-    let event = v8::Object::new(scope);
-    if event.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
-    let wrapper = event;
     let event = new_event_state(scope);
     base::initialize_event_object(scope, event, "", false, false);
     if !subclasses::initialize_text_event(scope, event, None) {
@@ -78,8 +72,7 @@ pub(in crate::context_bootstrap) fn new_uninitialized_text_event<'s>(
     );
     base::set_event_initialized(scope, event, false);
     web_api_interfaces::initialize(scope, event, "TextEvent").ok()?;
-    initialize_event_wrapper(scope, wrapper, event)?;
-    Some(wrapper)
+    new_event_wrapper(scope, event)
 }
 
 #[cfg(feature = "devtools")]

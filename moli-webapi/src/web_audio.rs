@@ -6,7 +6,7 @@ use moli_audio::dsp;
 use moli_v8_util::{
     get_private_value, set_private_value, throw_range_error, throw_type_error, v8str,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiObjectDeclaration};
 use moli_webidl as webidl;
 
 pub mod analyser;
@@ -189,10 +189,10 @@ pub fn install<'s>(
 pub struct AudioRuntime {
     pub initialize_media_source: for<'s, 'i> fn(
         &mut v8::PinScope<'s, 'i>,
+        Option<v8::Local<'s, v8::Object>>,
         v8::Local<'s, v8::Object>,
         v8::Local<'s, v8::Object>,
-        v8::Local<'s, v8::Object>,
-    ) -> bool,
+    ) -> Option<v8::Local<'s, v8::Object>>,
 }
 
 pub fn install_runtime(scope: &mut v8::PinScope<'_, '_>, runtime: AudioRuntime) {

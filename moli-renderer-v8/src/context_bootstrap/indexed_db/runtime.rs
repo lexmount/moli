@@ -1,6 +1,5 @@
 use super::typed_state::sql::indexed_db_task_is_ready;
 use super::*;
-use crate::context_bootstrap::exposed_interfaces::build_intrinsic_interface_instance;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use std::rc::Rc;
@@ -322,9 +321,8 @@ fn build_indexed_db_factory_object<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     // Materialize the realm's intrinsic before constructing the factory, without
     // reading an author-replaced public IDBFactory binding on first use.
-    let factory = build_intrinsic_interface_instance(scope, "IDBFactory").ok()?;
-    web_api_interfaces::IDBFactory::DESCRIPTOR
-        .initialize(scope, factory)
+    let factory = web_api_interfaces::IDBFactory::DESCRIPTOR
+        .new_instance(scope)
         .ok()?;
     let owner = indexed_db_execution_owner_for_object(scope, factory);
     let storage_scope = owner

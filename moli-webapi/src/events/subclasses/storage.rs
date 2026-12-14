@@ -159,10 +159,9 @@ pub fn construct_original_storage_event_utf16<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let event_type = v8_string(scope, event_type)?;
     let init = StorageEventInitMembers::from_native(key, old_value, new_value, url, storage_area);
-    let wrapper = moli_v8_util::new_intrinsic_interface_instance(scope, "StorageEvent")?;
     super::construct_subclass(
         scope,
-        wrapper,
+        None,
         super::EventSubclassKind::StorageEvent,
         event_type,
         init.event_flags(),

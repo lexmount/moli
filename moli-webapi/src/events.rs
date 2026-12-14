@@ -49,7 +49,8 @@ pub fn event_constructor_callback<'s>(
     let Some(init) = init::parse_event_dictionary(scope, &args, "Event") else {
         return;
     };
-    if initialize_event_from_init(scope, args.this(), event_type, init).is_some() {
+    let state = event_from_init(scope, event_type, init);
+    if initialize_event_wrapper(scope, args.this(), state).is_some() {
         rv.set(args.this().into());
     }
 }
@@ -61,17 +62,15 @@ pub fn construct_native_event<'s>(
     init: EventInit,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let event_type = moli_v8_util::v8_string(scope, event_type)?;
-    let wrapper = moli_v8_util::new_intrinsic_interface_instance(scope, "Event")?;
-    initialize_event_from_init(scope, wrapper, event_type, init)?;
-    Some(wrapper)
+    let state = event_from_init(scope, event_type, init);
+    new_event_wrapper(scope, state)
 }
 
-fn initialize_event_from_init<'s>(
+fn event_from_init<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    wrapper: v8::Local<'s, v8::Object>,
     event_type: v8::Local<'s, v8::String>,
     init: EventInit,
-) -> Option<()> {
+) -> v8::Local<'s, v8::Object> {
     let event = new_event_state(scope);
     initialize_event_object_with_type(scope, event, event_type, init.bubbles, init.cancelable);
     define_event_property(
@@ -80,7 +79,7 @@ fn initialize_event_from_init<'s>(
         "composed",
         v8::Boolean::new(scope, init.composed).into(),
     );
-    initialize_event_wrapper(scope, wrapper, event)
+    event
 }
 
 /// Materialize browser-created event state through the same intrinsic and
@@ -90,13 +89,26 @@ pub fn new_event_wrapper<'s>(
     state: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let state = state::event_backing(scope, state);
-    let interface = moli_webapi_declare::web_api_object_type(scope, state)?.name();
-    let prototype = moli_v8_util::global_constructor_prototype(scope, interface)?;
-    let wrapper = v8::Object::new(scope);
-    if wrapper.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
-    initialize_event_wrapper(scope, wrapper, state)?;
+    bind_event_wrapper(scope, None, state)
+}
+
+// Both paths take the interface from the completed backing. A JavaScript
+// constructor keeps its original receiver, including a subclass prototype.
+fn bind_event_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
+    state: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let name = moli_webapi_declare::web_api_object_type(scope, state)?.name();
+    let interface = crate::interfaces::descriptor(name)?;
+    let wrapper = match receiver {
+        Some(wrapper) => {
+            interface.initialize(scope, wrapper).ok()?;
+            wrapper
+        }
+        None => interface.new_instance(scope).ok()?,
+    };
+    (runtime(scope).initialize_wrapper)(scope, wrapper, state, name)?;
     Some(wrapper)
 }
 
@@ -112,11 +124,12 @@ pub struct EventRuntime {
     /// Samples an accessible event view's layout viewport scroll offset.
     pub window_scroll_offset:
         for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>) -> (f64, f64),
-    /// Binds the author's wrapper to private state and the embedder's world cache.
+    /// Attaches the branded wrapper to private state and the embedder's world cache.
     pub initialize_wrapper: for<'s, 'i> fn(
         &mut v8::PinScope<'s, 'i>,
         v8::Local<'s, v8::Object>,
         v8::Local<'s, v8::Object>,
+        &'static str,
     ) -> Option<()>,
 }
 
@@ -137,7 +150,7 @@ fn initialize_event_wrapper<'s>(
     wrapper: v8::Local<'s, v8::Object>,
     state: v8::Local<'s, v8::Object>,
 ) -> Option<()> {
-    (runtime(scope).initialize_wrapper)(scope, wrapper, state)
+    bind_event_wrapper(scope, Some(wrapper), state).map(drop)
 }
 
 fn initialize_event_object_with_type<'s>(

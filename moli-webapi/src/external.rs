@@ -1,15 +1,8 @@
 //! HTML's legacy External object. Both operations are specified to do nothing.
 
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::WebApiFunctionTemplate;
 
 use crate::interfaces as web_api_interfaces;
-
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::External)]
-struct ExternalObjectDeclaration<'s> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'s, v8::Object>,
-}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::External, enumerable)]
@@ -36,8 +29,9 @@ pub fn install_external_template_bindings<'s>(
 pub fn build_external_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = moli_v8_util::global_constructor_prototype(scope, "External")?;
-    ExternalObjectDeclaration::new(prototype).bind(scope).ok()
+    web_api_interfaces::External::DESCRIPTOR
+        .new_instance(scope)
+        .ok()
 }
 
 fn external_noop<'s>(

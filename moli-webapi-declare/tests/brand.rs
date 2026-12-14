@@ -112,7 +112,8 @@ fn identity_is_own_private_and_never_invokes_author_code() {
         assert_eq!(web_api_object_target(scope, object), None, "{source}");
     }
     let plain = PlainObject::new(7).bind(scope).unwrap();
-    let prototype = PrototypeMembers::new().bind(scope).unwrap();
+    let prototype = v8::Object::new(scope);
+    PrototypeMembers::new().bind_into(scope, prototype).unwrap();
     assert_eq!(web_api_object_type(scope, plain), None);
     assert_eq!(web_api_object_type(scope, prototype), None);
     assert_eq!(web_api_object_target(scope, plain), None);
@@ -392,4 +393,115 @@ fn shared_fragments_preserve_target_identity_and_prototype() {
             .uint32_value(scope),
         Some(7)
     );
+}
+
+#[test]
+fn managed_failures_are_terminal_but_do_not_affect_explicit_receivers_or_shells() {
+    use moli_v8_util::{
+        WebApiIntrinsicKind, WebApiIntrinsicLookup, install_web_api_intrinsic_resolver,
+    };
+    use moli_webapi_declare::WebApiObjectDeclaration;
+
+    #[derive(WebApiObject)]
+    #[webapi(interface = interfaces::TestBase, prototype = "Object")]
+    struct CustomShell {}
+
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    eval(
+        scope,
+        "let reads = 0; Object.defineProperty(globalThis, 'TestBase', { get() { ++reads; return Object; } })",
+    );
+    install_web_api_intrinsic_resolver(scope, |_, name, kind| {
+        assert_eq!(name, "TestBase");
+        assert!(matches!(kind, WebApiIntrinsicKind::Instance));
+        WebApiIntrinsicLookup::Managed(None)
+    });
+    assert!(Base::new().bind(scope).is_err());
+    assert!(
+        interfaces::TestBase::DESCRIPTOR
+            .new_instance(scope)
+            .is_err()
+    );
+    let plain = PlainObject::new(1).bind(scope).unwrap();
+    assert!(web_api_object_type(scope, plain).is_none());
+    let custom = CustomShell::new().bind(scope).unwrap();
+    assert!(interfaces::TestBase::is_instance(scope, custom));
+    let receiver = v8::Local::<v8::Object>::try_from(eval(scope, "Object.create(null)")).unwrap();
+    let bound = Base::new()
+        .bind_or_initialize(scope, Some(receiver))
+        .unwrap();
+    assert_eq!(bound, receiver);
+    assert!(bound.get_prototype(scope).unwrap().is_null());
+    assert!(interfaces::TestBase::is_instance(scope, bound));
+    assert_eq!(eval(scope, "reads").uint32_value(scope), Some(0));
+}
+
+#[test]
+fn failed_declaration_fields_leave_a_template_instance_unbranded() {
+    use moli_v8_util::{WebApiIntrinsicLookup, install_web_api_intrinsic_resolver};
+
+    #[derive(WebApiObject)]
+    #[webapi(interface = interfaces::TestBase)]
+    struct InvalidPrototype {
+        #[webapi(prototype)]
+        prototype: i32,
+    }
+
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    install_web_api_intrinsic_resolver(scope, |scope, _, _| {
+        let instance = v8::Object::new(scope);
+        let global = scope.get_current_context().global(scope);
+        moli_v8_util::set_private_value(scope, global, "allocated", instance.into());
+        WebApiIntrinsicLookup::Managed(Some(instance))
+    });
+    assert!(InvalidPrototype::new(1).bind(scope).is_err());
+    let global = context.global(scope);
+    let instance = moli_v8_util::get_private_object(scope, global, "allocated").unwrap();
+    assert!(web_api_object_type(scope, instance).is_none());
+}
+
+#[test]
+fn unmanaged_factories_share_the_registered_prototype_even_when_the_global_changes() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let global = context.global(scope);
+    moli_v8_util::initialize_ecmascript_intrinsic_registry(scope, global);
+    let constructor = v8::Object::new(scope);
+    let prototype = v8::Object::new(scope);
+    assert!(moli_v8_util::register_ecmascript_intrinsic(
+        scope,
+        global,
+        "TestBase",
+        constructor,
+        prototype
+    ));
+    eval(scope, "globalThis.TestBase = class {}");
+    for instance in [
+        Base::new().bind(scope).unwrap(),
+        interfaces::TestBase::DESCRIPTOR
+            .new_instance(scope)
+            .unwrap(),
+    ] {
+        assert!(
+            instance
+                .get_prototype(scope)
+                .unwrap()
+                .strict_equals(prototype.into())
+        );
+        assert!(interfaces::TestBase::is_instance(scope, instance));
+    }
 }

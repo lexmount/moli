@@ -6,7 +6,7 @@ use crate::image_data::new_uint8_clamped_array_from_bytes;
 use crate::interfaces as web_api_interfaces;
 use moli_canvas::DEFAULT_FONT;
 use moli_v8_util::{set_private_value, throw_type_error};
-use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject};
+use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration};
 use moli_webidl as webidl;
 use std::str::FromStr;
 
@@ -36,7 +36,7 @@ pub const DEFAULT_MITER_LIMIT: f64 = 10.0;
 pub const DEFAULT_LINE_DASH_OFFSET: f64 = 0.0;
 
 #[derive(WebApiObject)]
-#[webapi(fragment, prototype = "CanvasRenderingContext2D")]
+#[webapi(fragment)]
 struct CanvasLikeContextObjectDeclaration {
     #[webapi(slot = CANVAS_CONTEXT_FONT_SLOT, constructor_default = DEFAULT_FONT)]
     font: &'static str,
@@ -79,7 +79,7 @@ struct CanvasLikeContextObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(fragment)]
+#[webapi(interface = web_api_interfaces::OffscreenCanvas, require_prototype)]
 struct OffscreenCanvasObjectDeclaration {
     #[webapi(slot = OFFSCREEN_CANVAS_WIDTH_SLOT)]
     width: f64,
@@ -120,8 +120,11 @@ pub fn offscreen_canvas_constructor_callback<'s>(
     let Some(parsed) = webidl::parse_args::<OffscreenCanvasConstructorArgs>(scope, &args) else {
         return;
     };
-    init_offscreen_canvas_object(scope, args.this(), parsed.width, parsed.height);
-    rv.set(args.this().into());
+    if let Some(canvas) =
+        bind_offscreen_canvas(scope, Some(args.this()), parsed.width, parsed.height)
+    {
+        rv.set(canvas.into());
+    }
 }
 
 fn build_2d_context<'s>(
@@ -156,22 +159,18 @@ pub fn build_offscreen_canvas_object<'s>(
     width: u32,
     height: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let canvas = web_api_interfaces::OffscreenCanvas::DESCRIPTOR
-        .new_instance(scope)
-        .ok()?;
-    init_offscreen_canvas_object(scope, canvas, width, height);
-    Some(canvas)
+    bind_offscreen_canvas(scope, None, width, height)
 }
 
-fn init_offscreen_canvas_object<'s>(
+fn bind_offscreen_canvas<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     width: u32,
     height: u32,
-) {
-    OffscreenCanvasObjectDeclaration::new(f64::from(width), f64::from(height))
-        .initialize(scope, object)
-        .expect("OffscreenCanvas declaration should initialize object");
+) -> Option<v8::Local<'s, v8::Object>> {
+    let object = OffscreenCanvasObjectDeclaration::new(f64::from(width), f64::from(height))
+        .bind_or_initialize(scope, receiver)
+        .ok()?;
     // A fresh OffscreenCanvas has no HTMLCanvasElement or attached context.
     // Allocate its initial pixels once; native drawing attaches its owner later.
     if let Some(bytes) = moli_canvas::byte_len(width, height)
@@ -179,6 +178,7 @@ fn init_offscreen_canvas_object<'s>(
     {
         set_private_value(scope, object, CANVAS_BACKING_STORE_SLOT, bytes.into());
     }
+    Some(object)
 }
 
 #[derive(

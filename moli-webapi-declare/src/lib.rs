@@ -94,18 +94,19 @@
 //!
 //! Object declarations choose one role:
 //!
-//! - `#[webapi(interface = interfaces::Event)]` creates a native instance. It
-//!   receives private identity after its fields initialize successfully, whether
-//!   called through `bind`, `bind_into`, or `initialize`. Its default prototype
-//!   comes from the descriptor; an explicit `prototype` can preserve another
-//!   public shape without changing native identity.
+//! - `#[webapi(interface = interfaces::Event)]` binds a native instance.
+//!   `bind` uses the realm's original instance template without calling the
+//!   public constructor. An unmanaged interface can use a standalone prototype.
+//!   An explicit `prototype` selects an ordinary object with the requested shape.
+//!   `bind`, `bind_into` and `initialize` all commit the native identity only
+//!   after the declared fields initialize successfully.
 //! - `#[webapi(plain)]` describes an ordinary unbranded object, defaulting to
 //!   `Object.prototype`. Field annotations and `data_properties` still control
 //!   which Rust fields become JavaScript properties.
 //! - `#[webapi(fragment)]` installs shared state or members on an existing
-//!   target. It assigns no identity and has no implicit prototype. Explicit
-//!   prototype or tag declarations are applied by `bind_into`; `initialize`
-//!   installs only the declared fields. Fragments never erase native identity.
+//!   target. It has no allocating `bind` method or implicit value conversion.
+//!   `bind_into` applies any explicit prototype and tags. `initialize` installs
+//!   only the declared fields. Both preserve the existing native identity.
 //!
 //! Empty declarations need no special opt-in: creating an empty plain object,
 //! branding a native instance and installing prototype metadata all have defined roles.

@@ -217,12 +217,9 @@ pub fn create<'s>(
         .get_creation_context(scope)
         .expect("Audio context should have a realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let prototype = moli_v8_util::global_constructor_prototype(scope, "OscillatorNode")
-        .expect("OscillatorNode prototype should exist");
-    let oscillator = v8::Object::new(scope);
-    let _ = oscillator.set_prototype(scope, prototype.into());
-    web_api_interfaces::initialize(scope, oscillator, "OscillatorNode")
-        .expect("OscillatorNode brand should initialize");
+    let Ok(oscillator) = web_api_interfaces::OscillatorNode::DESCRIPTOR.new_instance(scope) else {
+        return;
+    };
     if initialize(
         scope,
         oscillator,

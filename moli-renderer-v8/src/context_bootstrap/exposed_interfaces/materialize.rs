@@ -168,7 +168,7 @@ pub(crate) fn ensure_intrinsic_interface_constructor<'s>(
         .map_err(|_| anyhow!("intrinsic constructor `{name}` is not a Function"))
 }
 
-pub(crate) fn build_intrinsic_interface_instance<'s>(
+fn build_intrinsic_interface_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
 ) -> Result<v8::Local<'s, v8::Object>> {

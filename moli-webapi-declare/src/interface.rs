@@ -44,10 +44,36 @@ impl WebApiInterfaceDescriptor {
         self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Result<v8::Local<'s, v8::Object>, BindError> {
-        let object = moli_v8_util::new_intrinsic_interface_instance(scope, self.name)
-            .ok_or_else(|| BindError::new(format!("failed to allocate `{}`", self.name)))?;
+        let (object, _) = self.allocate(scope, true)?;
         self.initialize(scope, object)?;
         Ok(object)
+    }
+
+    /// The derive installs the declared fields before committing the brand.
+    #[doc(hidden)]
+    pub fn allocate<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        require_prototype: bool,
+    ) -> Result<(v8::Local<'s, v8::Object>, bool), BindError> {
+        use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup, lookup_web_api_intrinsic};
+        match lookup_web_api_intrinsic(scope, self.name, WebApiIntrinsicKind::Instance) {
+            WebApiIntrinsicLookup::Managed(Some(instance)) => Ok((instance, true)),
+            WebApiIntrinsicLookup::Managed(None) => Err(BindError::new(format!(
+                "failed to allocate `{}`",
+                self.name
+            ))),
+            WebApiIntrinsicLookup::Unmanaged => {
+                let object = v8::Object::new(scope);
+                let bound = if require_prototype {
+                    crate::set_required_interface_prototype(scope, object, self.name)?;
+                    true
+                } else {
+                    crate::set_interface_prototype(scope, object, self.name)
+                };
+                Ok((object, bound))
+            }
+        }
     }
 
     /// Build the public constructor for an interface with no Web IDL constructor.

@@ -236,15 +236,6 @@ pub(in crate::network_host) fn request_slot_object<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
-pub(in crate::network_host) fn mark_response_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) {
-    web_api_interfaces::Response::DESCRIPTOR
-        .initialize(scope, object)
-        .expect("Response brand declaration should initialize");
-}
-
 pub(crate) fn is_branded_response_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -760,7 +751,6 @@ fn response_clone_callback<'s>(
             body_source::set_network_body_stream_source(scope, clone, source);
         }
     }
-    mark_response_object(scope, clone);
     rv.set(clone.into());
 }
 

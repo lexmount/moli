@@ -3,7 +3,7 @@
 use moli_webapi_declare::WebApiObject;
 
 #[derive(WebApiObject)]
-#[webapi(fragment, prototype = "StorageEstimate")]
+#[webapi(plain, prototype = "StorageEstimate")]
 struct StorageEstimateObjectDeclaration<'scope> {
     #[webapi(data_property, enumerable)]
     quota: f64,

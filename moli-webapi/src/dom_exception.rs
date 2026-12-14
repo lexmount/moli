@@ -1,7 +1,5 @@
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{
-    get_private_value, global_constructor_prototype, throw_type_error, v8_string, v8str,
-};
+use moli_v8_util::{get_private_value, throw_type_error, v8_string, v8str};
 use moli_web_errors::{DOM_EXCEPTION_CONSTANTS, dom_exception_legacy_code};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiTemplateValue};
 use moli_webidl as webidl;
@@ -78,7 +76,7 @@ struct DomExceptionObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::DOMError, fallback_to_string_tag = "DOMError")]
+#[webapi(interface = web_api_interfaces::DOMError, require_prototype)]
 struct DomErrorObjectDeclaration<'scope> {
     #[webapi(slot = DOM_ERROR_NAME_SLOT)]
     name: Option<v8::Local<'scope, v8::String>>,
@@ -461,17 +459,6 @@ fn websocket_error_reason_getter_callback<'s>(
     }
 }
 
-fn initialize_dom_exception<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    exception: v8::Local<'s, v8::Object>,
-    message: &str,
-    name: &str,
-) {
-    dom_exception_declaration(scope, message, name)
-        .initialize(scope, exception)
-        .expect("DOMException declaration should initialize");
-}
-
 pub(super) fn capture_dom_exception_stack(
     scope: &mut v8::PinScope<'_, '_>,
     exception: v8::Local<'_, v8::Object>,
@@ -534,14 +521,6 @@ pub fn build_dom_exception_object<'s>(
     message: &str,
     name: &str,
 ) -> v8::Local<'s, v8::Object> {
-    // The embedding resolver uses its canonical realm cache. It must not
-    // consult an author-controlled Window property, including after detach.
-    if let Some(prototype) = global_constructor_prototype(scope, "DOMException") {
-        let exception = v8::Object::new(scope);
-        initialize_dom_exception(scope, exception, message, name);
-        let _ = exception.set_prototype(scope, prototype.into());
-        return exception;
-    }
     dom_exception_declaration(scope, message, name)
         .bind(scope)
         .expect("DOMException declaration should bind")
@@ -638,8 +617,6 @@ pub fn new_dom_error_value<'s>(
     name: &str,
     message: &str,
 ) -> v8::Local<'s, v8::Value> {
-    global_constructor_prototype(scope, "DOMError")
-        .expect("DOMError prototype should materialize before callback delivery");
     DomErrorObjectDeclaration::new(v8_string(scope, name), v8_string(scope, message))
         .bind(scope)
         .expect("DOMError declaration should bind")

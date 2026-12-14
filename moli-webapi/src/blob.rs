@@ -2,8 +2,8 @@
 
 use crate::interfaces as web_api_interfaces;
 use moli_file_api::{BlobData, BlobId, blob_slice_relative_index, normalize_blob_mime_type};
-use moli_v8_util::{get_private_value, global_constructor_prototype, throw_type_error, v8_string};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_v8_util::{get_private_value, throw_type_error, v8_string};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiObjectDeclaration};
 use moli_webidl as webidl;
 
 const BLOB_ID_SLOT: &str = "__lmBlobId";
@@ -115,7 +115,7 @@ fn native_blob_line_ending() -> &'static str {
 }
 
 #[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::Blob)]
+#[webapi(interface = web_api_interfaces::Blob, require_prototype)]
 struct BlobInstanceDeclaration<'scope> {
     #[webapi(slot = BLOB_ID_SLOT)]
     blob_id: v8::Local<'scope, v8::BigInt>,
@@ -313,17 +313,7 @@ pub fn try_init_blob_object_from_data<'s>(
     bytes: BlobData,
     mime_type: String,
 ) -> Option<BlobId> {
-    let runtime = runtime(scope)?;
-    let blob_id = (runtime.allocate)(scope, bytes, mime_type);
-    if BlobInstanceDeclaration::new(v8::BigInt::new_from_u64(scope, blob_id))
-        .initialize(scope, object)
-        .is_err()
-    {
-        (runtime.release_wrapper)(blob_id);
-        return None;
-    }
-    (runtime.track_wrapper)(scope, object, blob_id);
-    Some(blob_id)
+    bind_blob(scope, Some(object), bytes, mime_type).map(|(_, id)| id)
 }
 
 pub fn build_blob_object<'s>(
@@ -347,20 +337,23 @@ pub fn build_blob_object_unpublished<'s>(
     bytes: BlobData,
     mime_type: String,
 ) -> Option<(v8::Local<'s, v8::Object>, BlobId)> {
-    let prototype = global_constructor_prototype(scope, "Blob")?;
+    bind_blob(scope, None, bytes, mime_type)
+}
+
+fn bind_blob<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
+    bytes: BlobData,
+    mime_type: String,
+) -> Option<(v8::Local<'s, v8::Object>, BlobId)> {
     let runtime = runtime(scope)?;
     let blob_id = (runtime.allocate)(scope, bytes, mime_type);
-    let object = BlobInstanceDeclaration::new(v8::BigInt::new_from_u64(scope, blob_id))
-        .bind(scope)
-        .ok()
-        .or_else(|| {
-            (runtime.release_wrapper)(blob_id);
-            None
-        })?;
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
+    let Ok(object) = BlobInstanceDeclaration::new(v8::BigInt::new_from_u64(scope, blob_id))
+        .bind_or_initialize(scope, receiver)
+    else {
         (runtime.release_wrapper)(blob_id);
         return None;
-    }
+    };
     (runtime.track_wrapper)(scope, object, blob_id);
     Some((object, blob_id))
 }
@@ -381,14 +374,18 @@ pub fn world_wrapper<'s>(
     let id = blob_id_from_object(scope, source)?;
     // The wrapper cache binds this view to source, retaining its native Blob
     // reference. No payload copy or independent Blob identity is created.
-    let object = BlobInstanceDeclaration::new(v8::BigInt::new_from_u64(scope, id))
-        .bind(scope)
-        .ok()?;
-    let prototype = global_constructor_prototype(scope, "Blob")?;
-    object
-        .set_prototype(scope, prototype.into())?
-        .then_some(())?;
-    Some(object)
+    let receiver = if web_api_interfaces::File::is_instance(scope, source) {
+        Some(
+            web_api_interfaces::File::DESCRIPTOR
+                .new_instance(scope)
+                .ok()?,
+        )
+    } else {
+        None
+    };
+    BlobInstanceDeclaration::new(v8::BigInt::new_from_u64(scope, id))
+        .bind_or_initialize(scope, receiver)
+        .ok()
 }
 
 fn blob_id_from_value(

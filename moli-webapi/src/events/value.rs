@@ -240,7 +240,6 @@ pub fn construct_native_animation_playback_event<'s>(
     timeline_time: Option<f64>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let event_type = moli_v8_util::v8_string(scope, event_type)?;
-    let wrapper = moli_v8_util::new_intrinsic_interface_instance(scope, "AnimationPlaybackEvent")?;
     let state = new_event_state(scope);
     initialize_event_object_with_type(scope, state, event_type, false, false);
     for (slot, time) in [
@@ -254,8 +253,7 @@ pub fn construct_native_animation_playback_event<'s>(
         set_event_private_value(scope, state, slot, time);
     }
     web_api_interfaces::initialize(scope, state, "AnimationPlaybackEvent").ok()?;
-    initialize_event_wrapper(scope, wrapper, state)?;
-    Some(wrapper)
+    super::new_event_wrapper(scope, state)
 }
 
 #[derive(webidl::WebIdlDictionary)]

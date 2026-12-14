@@ -9,9 +9,7 @@ use super::methods::{
 };
 use super::slots::{location_href_slot, sync_location_object_fields};
 use super::*;
-use crate::context_bootstrap::exposed_interfaces::build_intrinsic_interface_instance;
 use crate::util::{callback_data_index_value, callback_data_item};
-use crate::web_api_interfaces;
 use anyhow::{Result, anyhow};
 use moli_webapi_declare::WebApiObject;
 
@@ -30,7 +28,7 @@ enum LocationAttribute {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(interface = web_api_interfaces::Location)]
+#[webapi(fragment)]
 struct LocationOwnSurfaceDeclaration {
     #[webapi(
         accessor_property,
@@ -199,12 +197,6 @@ fn configure_location_instance_template(
             .flags(v8::PropertyHandlerFlags::ONLY_INTERCEPT_STRINGS),
     );
     template.set_immutable_proto();
-}
-
-pub(in crate::context_bootstrap) fn build_location_runtime_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Result<v8::Local<'s, v8::Object>> {
-    build_intrinsic_interface_instance(scope, "Location")
 }
 
 fn location_same_origin_named_property_getter(

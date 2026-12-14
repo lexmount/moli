@@ -4,7 +4,7 @@ use moli_fetch_types::FetchResponseMetadata;
 use moli_v8_util::{
     get_private_object, get_private_value, set_private_value, throw_range_error, throw_type_error,
 };
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiObject, WebApiObjectDeclaration};
 use moli_webidl as webidl;
 
 mod metadata;
@@ -33,7 +33,7 @@ struct ResponseCloneShellDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::Response)]
+#[webapi(interface = web_api_interfaces::Response, require_prototype)]
 struct ResponseInstanceDeclaration {
     #[webapi(slot = RESPONSE_STATUS_SLOT)]
     status: f64,
@@ -46,7 +46,7 @@ struct ResponseInstanceDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(plain, prototype = "Response")]
+#[webapi(interface = web_api_interfaces::Response)]
 pub struct FetchResponseHeadDeclaration {
     #[webapi(slot = RESPONSE_STATUS_SLOT)]
     status: f64,
@@ -55,7 +55,7 @@ pub struct FetchResponseHeadDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(plain)]
+#[webapi(fragment)]
 pub struct FetchResponseBodyDeclaration<'scope> {
     #[webapi(slot = RESPONSE_STATUS_TEXT_SLOT)]
     status_text: String,
@@ -155,17 +155,22 @@ impl ParsedResponseInit {
     }
 }
 
-pub fn initialize_response_values<'s>(
+pub fn bind_response_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    response: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     status: u16,
     status_text: String,
     metadata: &FetchResponseMetadata,
-) {
-    ResponseInstanceDeclaration::new(f64::from(status), status_text, (200..300).contains(&status))
-        .initialize(scope, response)
-        .expect("Response instance declaration should initialize");
+) -> Option<v8::Local<'s, v8::Object>> {
+    let response = ResponseInstanceDeclaration::new(
+        f64::from(status),
+        status_text,
+        (200..300).contains(&status),
+    )
+    .bind_or_initialize(scope, receiver)
+    .ok()?;
     set_response_metadata(scope, response, metadata);
+    Some(response)
 }
 
 /// Project the Response state that does not require inspection of its live body.

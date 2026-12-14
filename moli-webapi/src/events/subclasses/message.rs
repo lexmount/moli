@@ -123,10 +123,9 @@ pub fn construct_original_message_event<'s>(
         },
         ports,
     };
-    let wrapper = moli_v8_util::new_intrinsic_interface_instance(scope, "MessageEvent")?;
     super::construct_subclass(
         scope,
-        wrapper,
+        None,
         super::EventSubclassKind::MessageEvent,
         event_type,
         init.event_flags(),

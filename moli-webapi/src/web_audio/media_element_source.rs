@@ -7,7 +7,7 @@ const ELEMENT: &str = "__moliAudioSourceMediaElement";
 const SOURCE: &str = "__moliMediaElementAudioSource";
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::MediaElementAudioSourceNode)]
+#[webapi(interface = web_api_interfaces::MediaElementAudioSourceNode, require_prototype)]
 struct MediaElementSourceObjectDeclaration<'scope> {
     #[webapi(slot = ELEMENT)]
     element: v8::Local<'scope, v8::Object>,
@@ -58,12 +58,14 @@ pub fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
-    if initialize(
+    if bind_node(
         scope,
-        args.this(),
+        Some(args.this()),
         parsed.context,
         parsed.options.media_element,
-    ) {
+    )
+    .is_some()
+    {
         moli_v8_util::apply_webidl_constructor_prototype_fallback(
             scope,
             args.this(),
@@ -92,43 +94,40 @@ pub fn create<'s>(
     let Some(parsed) = webidl::parse_args::<CreateSourceArgs>(scope, &args) else {
         return;
     };
-    let Some(node) =
-        moli_v8_util::new_intrinsic_interface_instance(scope, "MediaElementAudioSourceNode")
-    else {
-        return;
-    };
-    if initialize(scope, node, args.this(), parsed.media_element) {
+    let context = args.this();
+    let realm = context
+        .get_creation_context(scope)
+        .expect("Audio context realm");
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    if let Some(node) = bind_node(scope, None, context, parsed.media_element) {
         rv.set(node.into());
     }
 }
 
-fn initialize<'s>(
+fn bind_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     context: v8::Local<'s, v8::Object>,
     element: v8::Local<'s, v8::Object>,
-) -> bool {
+) -> Option<v8::Local<'s, v8::Object>> {
     let initialize = scope
         .get_current_context()
         .get_slot::<AudioRuntime>()
         .expect("install Audio capabilities before creating media sources")
         .initialize_media_source;
-    initialize(scope, node, context, element)
+    initialize(scope, receiver, context, element)
 }
 
 /// Initializes traced JS state after the host has checked native element ownership.
 pub fn bind_native_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     context: v8::Local<'s, v8::Object>,
     element: v8::Local<'s, v8::Object>,
-) -> bool {
-    if MediaElementSourceObjectDeclaration::new(element)
-        .initialize(scope, node)
-        .is_err()
-    {
-        return false;
-    }
+) -> Option<v8::Local<'s, v8::Object>> {
+    let node = MediaElementSourceObjectDeclaration::new(element)
+        .bind_or_initialize(scope, receiver)
+        .ok()?;
     graph::initialize_node(scope, node, context);
     // A source has no input port. It is driven by its media element, not by
     // AudioScheduledSourceNode.start() or the synthetic offline oscillator.
@@ -136,7 +135,7 @@ pub fn bind_native_source<'s>(
     // The native element owns uniqueness across wrapper worlds and adoption.
     // Its wrapper keeps the existing traced edge back to the source node.
     set_private_value(scope, element, SOURCE, node.into());
-    true
+    Some(node)
 }
 
 fn media_element<'s>(

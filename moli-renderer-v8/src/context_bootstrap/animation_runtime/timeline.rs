@@ -49,8 +49,9 @@ fn document_timeline<'s>(
     if let Some(timeline) = get_private_object(scope, document, DOCUMENT_TIMELINE_SLOT) {
         return Some(timeline);
     }
-    let timeline = moli_v8_util::new_intrinsic_interface_instance(scope, "DocumentTimeline")?;
-    web_api_interfaces::initialize(scope, timeline, "DocumentTimeline").ok()?;
+    let timeline = web_api_interfaces::DocumentTimeline::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
     set_private_value(scope, timeline, TIMELINE_DOCUMENT_SLOT, document.into());
     set_private_value(scope, document, DOCUMENT_TIMELINE_SLOT, timeline.into());
     Some(timeline)

@@ -1,7 +1,7 @@
 use super::*;
 use crate::interfaces as web_api_interfaces;
 use crate::text_decoder::init_text_decoder_state;
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiObject, WebApiObjectDeclaration};
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
@@ -13,7 +13,7 @@ struct TextEncoderStreamObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::TextDecoderStream)]
+#[webapi(interface = web_api_interfaces::TextDecoderStream, require_prototype)]
 struct TextDecoderStreamObjectDeclaration {
     #[webapi(data_property)]
     encoding: String,
@@ -313,29 +313,34 @@ pub(in crate::streams) fn text_decoder_stream_constructor_callback<'s>(
         );
         return;
     };
-    initialize_text_decoder_stream(scope, args.this(), encoding, parsed.options);
-    rv.set(args.this().into());
+    if let Some(stream) =
+        bind_text_decoder_stream(scope, Some(args.this()), encoding, parsed.options)
+    {
+        rv.set(stream.into());
+    }
 }
 
 pub(super) fn new_utf8_decoder_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let stream = moli_v8_util::new_intrinsic_interface_instance(scope, "TextDecoderStream")?;
-    initialize_text_decoder_stream(
+    bind_text_decoder_stream(
         scope,
-        stream,
+        None,
         encoding_rs::UTF_8,
         TextDecoderStreamOptions::default(),
-    );
-    Some(stream)
+    )
 }
 
-fn initialize_text_decoder_stream<'s>(
+fn bind_text_decoder_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    stream: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     encoding: &'static encoding_rs::Encoding,
     options: TextDecoderStreamOptions,
-) {
+) -> Option<v8::Local<'s, v8::Object>> {
+    let encoding_name = crate::text_decoder::canonical_text_decoder_encoding_name(encoding);
+    let stream = TextDecoderStreamObjectDeclaration::new(encoding_name)
+        .bind_or_initialize(scope, receiver)
+        .ok()?;
     initialize_transform_stream_object(
         scope,
         stream,
@@ -349,13 +354,8 @@ fn initialize_text_decoder_stream<'s>(
     let writable = stream_slot_object(scope, stream, TRANSFORM_STREAM_WRITABLE_SLOT)
         .expect("a new text decoder stream owns its writable endpoint");
     init_text_decoder_state(scope, writable, encoding, options.fatal, options.ignore_bom);
-    let encoding_name = crate::text_decoder::canonical_text_decoder_encoding_name(encoding);
-    TextDecoderStreamObjectDeclaration::new(encoding_name)
-        .initialize(scope, stream)
-        .expect("TextDecoderStream declaration should initialize object");
-    options
-        .initialize_snapshot(scope, stream)
-        .expect("TextDecoderStream options");
+    options.initialize_snapshot(scope, stream)?;
+    Some(stream)
 }
 
 pub(in crate::streams) use crate::queuing_strategy::{

@@ -1,12 +1,10 @@
 mod init;
 
 use self::init::{install_response_body_stream, install_response_headers, response_body_init};
-use super::super::fetch_surface::mark_response_object;
 use super::*;
 use crate::webidl;
 use moli_fetch_types::{FetchResponseMetadata, FetchResponseType};
-use moli_v8_util::new_intrinsic_interface_instance;
-use moli_webapi::fetch_response::{initialize_response_values, parse_response_init};
+use moli_webapi::fetch_response::{bind_response_values, parse_response_init};
 
 pub(crate) fn response_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -31,15 +29,16 @@ pub(crate) fn response_constructor_callback<'s>(
             return;
         }
     };
-    if init.validate(scope, body.is_some()) {
-        initialize_response(
+    if init.validate(scope, body.is_some())
+        && let Some(response) = bind_response(
             scope,
-            args.this(),
+            Some(args.this()),
             init,
             body,
             &FetchResponseMetadata::default(),
-        );
-        rv.set(args.this().into());
+        )
+    {
+        rv.set(response.into());
     }
 }
 
@@ -52,21 +51,12 @@ pub(in crate::network_host) fn new_response_with_init<'s>(
     if !init.validate(scope, body.is_some()) {
         return None;
     }
-    let response = new_intrinsic_interface_instance(scope, "Response")?;
-    initialize_response(
-        scope,
-        response,
-        init,
-        body,
-        &FetchResponseMetadata::default(),
-    );
-    Some(response)
+    bind_response(scope, None, init, body, &FetchResponseMetadata::default())
 }
 
 pub(in crate::network_host) fn new_error_response<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let response = new_intrinsic_interface_instance(scope, "Response")?;
     let init = ParsedResponseInit {
         status: 0,
         ..ParsedResponseInit::default()
@@ -76,7 +66,7 @@ pub(in crate::network_host) fn new_error_response<'s>(
         timing_allow_passed: false,
         ..FetchResponseMetadata::default()
     };
-    initialize_response(scope, response, init, None, &metadata);
+    let response = bind_response(scope, None, init, None, &metadata)?;
     if let Some(headers) = response_slot_object(scope, response, RESPONSE_HEADERS_SLOT) {
         super::super::headers::mark_headers_immutable(scope, headers);
     }
@@ -96,17 +86,17 @@ fn prepare_response_body<'s>(
     }
 }
 
-fn initialize_response<'s>(
+fn bind_response<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    obj: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     init: ParsedResponseInit,
     body: Option<PreparedBodyInit>,
     metadata: &FetchResponseMetadata,
-) {
-    initialize_response_values(scope, obj, init.status, init.status_text, metadata);
+) -> Option<v8::Local<'s, v8::Object>> {
+    let obj = bind_response_values(scope, receiver, init.status, init.status_text, metadata)?;
     let default_content_type = body.as_ref().and_then(|body| body.content_type.as_deref());
     install_response_headers(scope, obj, &init.headers, default_content_type);
     let body_stream = body.and_then(|body| body.source.into_body_stream(scope, obj));
     install_response_body_stream(scope, obj, None, body_stream);
-    mark_response_object(scope, obj);
+    Some(obj)
 }

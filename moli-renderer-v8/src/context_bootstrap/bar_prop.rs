@@ -169,8 +169,7 @@ fn bar_getter<'s>(
             .get_creation_context(scope)
             .ok_or_else(|| anyhow!("BarProp cache has no realm"))?;
         let scope = &mut v8::ContextScope::new(scope, context);
-        let prototype = super::ensure_intrinsic_interface_prototype(scope, "BarProp")?;
-        let object = new_bar_prop(scope, prototype, cache)?;
+        let object = new_bar_prop(scope, cache)?;
         cache.set_index(scope, index, object.into());
         Ok(object)
     })();
