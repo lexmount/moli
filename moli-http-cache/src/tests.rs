@@ -935,6 +935,81 @@ fn clear_prevents_pending_writes_from_replacing_a_new_body() -> Result<()> {
 }
 
 #[test]
+fn cache_root_with_missing_parent_component_keeps_its_identity_after_creation() -> Result<()> {
+    let root = temp_root("clear-parent-component");
+    let store = HttpCacheStore::new(root.join("new/../cache"));
+    let url = "https://example.test/script";
+    let key = HttpCacheStore::key_for_url(url);
+    let generation = store.write_generation();
+    assert!(!root.exists());
+
+    store.store_body(&key, test_metadata(url, 200, Vec::new(), 0, None), b"old")?;
+    let rebuilt = HttpCacheStore::with_max_bytes(store.root(), Some(5_000));
+    rebuilt.clear()?;
+    assert!(load_test_entry(&store, &key)?.is_none());
+    assert!(
+        store
+            .create_body_writer_for_generation(&key, generation)?
+            .is_none()
+    );
+
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_root_resolves_symlinks_reached_after_missing_components() -> Result<()> {
+    let root = temp_root("clear-parent-symlink");
+    let target = root.join("target");
+    fs::create_dir_all(target.join("child"))?;
+    std::os::unix::fs::symlink(target.join("child"), root.join("link"))?;
+
+    let store = HttpCacheStore::new(root.join("new/../link/../cache"));
+    let generation = store.write_generation();
+    HttpCacheStore::new(target.join("cache")).clear()?;
+    assert_ne!(store.write_generation(), generation);
+    assert!(!root.join("new").exists());
+    assert!(!target.join("cache").exists());
+
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn clear_through_a_missing_parent_component_removes_the_shared_entry() -> Result<()> {
+    let root = temp_root("clear-root-alias");
+    let direct = HttpCacheStore::new(root.join("cache"));
+    let alias = HttpCacheStore::new(root.join("new/../cache"));
+    let url = "https://example.test/script";
+    let key = HttpCacheStore::key_for_url(url);
+    direct.store_body(&key, test_metadata(url, 200, Vec::new(), 0, None), b"old")?;
+
+    alias.clear()?;
+    assert!(load_test_entry(&direct, &key)?.is_none());
+    assert!(!root.join("new").exists());
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_does_not_collapse_a_dangling_symlink_into_its_parent() -> Result<()> {
+    let root = temp_root("clear-dangling-parent");
+    let direct = HttpCacheStore::new(root.join("cache"));
+    let url = "https://example.test/script";
+    let key = HttpCacheStore::key_for_url(url);
+    direct.store_body(&key, test_metadata(url, 200, Vec::new(), 0, None), b"keep")?;
+    std::os::unix::fs::symlink("missing/child", root.join("link"))?;
+
+    HttpCacheStore::new(root.join("link/../cache")).clear()?;
+    assert!(load_test_entry(&direct, &key)?.is_some());
+
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
 fn clear_is_noop_when_root_is_missing() -> Result<()> {
     let root = temp_root("clear-missing");
     let store = HttpCacheStore::new(&root);
