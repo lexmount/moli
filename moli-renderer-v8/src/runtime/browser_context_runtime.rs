@@ -888,6 +888,12 @@ impl RendererBrowserContextRuntimeOwnerAccess {
         self.resource_runtime_registrar.current_registered()
     }
 
+    pub fn clear_resource_memory_caches(
+        &self,
+    ) -> Result<(), crate::network::BrowserResourceRuntimeOwnerError> {
+        self.resource_runtime_registrar.clear_memory_caches()
+    }
+
     pub fn replace_owned(
         &self,
         registration: crate::network::BrowserResourceRuntimeOwnerRegistration,

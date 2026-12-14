@@ -694,6 +694,19 @@ impl BrowserResourceRuntimeOwnerRegistrar {
         owners.current_registered()
     }
 
+    pub(crate) fn clear_memory_caches(&self) -> Result<(), BrowserResourceRuntimeOwnerError> {
+        self.with_owner_set(|owners| {
+            // Existing Documents and Workers may still use a runtime that was
+            // replaced when the browser context's network settings changed.
+            for owner in &owners.owners {
+                if let Some(runtime) = owner.runtime.upgrade() {
+                    runtime.memory_cache.lock().clear();
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn validate_registered(
         &self,
         runtime: &BrowserResourceRuntime,

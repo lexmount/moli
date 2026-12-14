@@ -27,7 +27,7 @@ use crate::{
 use super::{
     backend::{
         BrowserResourceRuntime, BrowserResourceRuntimeDiagnostics, BrowserResourceRuntimeOwner,
-        BrowserResourceRuntimeOwnerRoot, RawSubresourceCacheKey, ScriptTextCacheKey,
+        BrowserResourceRuntimeOwnerRoot, RawSubresourceCacheWrite, ScriptTextCacheKey,
         ScriptTextCacheLookup, SharedMemoryResourceCacheDiagnostics, SharedScriptTextLoad,
         raw_subresource_memory_cache_expiry, raw_subresource_memory_cache_key,
         script_text_cache_key, script_text_request_is_memory_cacheable,
@@ -921,24 +921,29 @@ impl ResourceRequestClient {
     fn lookup_cached_raw_subresource(
         &self,
         request: &Request,
-        cache_key: Option<&RawSubresourceCacheKey>,
-    ) -> Option<Resource<RawResponse>> {
-        if !request.effective_cache_mode().allows_memory_cache_lookup() {
-            return None;
+    ) -> (
+        Option<Resource<RawResponse>>,
+        Option<RawSubresourceCacheWrite>,
+    ) {
+        let Some(key) = raw_subresource_memory_cache_key(request) else {
+            return (None, None);
+        };
+        let key =
+            key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id());
+        let mut cache = self.resource_runtime.memory_cache().lock();
+        if request.effective_cache_mode().allows_memory_cache_lookup()
+            && let Some(mut cached) = cache.lookup_raw_subresource(&key)
+        {
+            // Cache admission requires a direct response whose final URL equals
+            // the original request URL. Project this consumer's fragment onto the hit.
+            cached
+                .payload
+                .final_url
+                .set_fragment(request.url.fragment());
+            return (Some(cached), None);
         }
-        let cache_key = cache_key?;
-        let mut cached = self
-            .resource_runtime
-            .memory_cache()
-            .lock()
-            .lookup_raw_subresource(cache_key)?;
-        // Cache admission requires a direct response whose final URL equals
-        // the original request URL. Project this consumer's fragment onto the hit.
-        cached
-            .payload
-            .final_url
-            .set_fragment(request.url.fragment());
-        Some(cached)
+        // Capture the generation under the lookup lock, before awaiting headers.
+        (None, Some(cache.prepare_raw_write(key)))
     }
 
     async fn fetch_raw_stream_with_cancel_after_policy(
@@ -953,10 +958,8 @@ impl ResourceRequestClient {
             return Ok(streaming_raw_response_from_local_response(response?));
         }
 
-        let cache_key = raw_subresource_memory_cache_key(&request).map(|key| {
-            key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
-        });
-        if let Some(cached) = self.lookup_cached_raw_subresource(&request, cache_key.as_ref()) {
+        let (cached, cache_write) = self.lookup_cached_raw_subresource(&request);
+        if let Some(cached) = cached {
             return Ok(streaming_raw_response_from_cached_subresource(
                 cached.payload,
             ));
@@ -968,8 +971,8 @@ impl ResourceRequestClient {
             .fetch_raw_stream_with_cancel(request.clone(), cancel_handle)
             .await?
             .with_lifetime_lease(self.resource_runtime.clone());
-        Ok(if let Some(cache_key) = cache_key {
-            self.tee_raw_subresource_response_for_memory_cache(request, cache_key, response)
+        Ok(if let Some(cache_write) = cache_write {
+            self.tee_raw_subresource_response_for_memory_cache(request, cache_write, response)
                 .payload
         } else {
             response
@@ -994,10 +997,8 @@ impl ResourceRequestClient {
             ));
         }
 
-        let cache_key = raw_subresource_memory_cache_key(&request).map(|key| {
-            key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
-        });
-        if let Some(cached) = self.lookup_cached_raw_subresource(&request, cache_key.as_ref()) {
+        let (cached, cache_write) = self.lookup_cached_raw_subresource(&request);
+        if let Some(cached) = cached {
             return Ok(NetworkFetchResult::without_request_observation(
                 cached.map(streaming_raw_response_from_cached_subresource),
             ));
@@ -1010,8 +1011,8 @@ impl ResourceRequestClient {
             .await?;
         let (response, observation_journal) = observed.into_parts_with_observation_journal();
         let response = response.with_lifetime_lease(self.resource_runtime.clone());
-        let response = if let Some(cache_key) = cache_key {
-            self.tee_raw_subresource_response_for_memory_cache(request, cache_key, response)
+        let response = if let Some(cache_write) = cache_write {
+            self.tee_raw_subresource_response_for_memory_cache(request, cache_write, response)
         } else {
             Resource::uncached(response)
         };
@@ -1045,18 +1046,21 @@ impl ResourceRequestClient {
     fn tee_raw_subresource_response_for_memory_cache(
         &self,
         request: Request,
-        cache_key: RawSubresourceCacheKey,
+        cache_write: RawSubresourceCacheWrite,
         response: StreamingRawResponse,
     ) -> Resource<StreamingRawResponse> {
         self.tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
-            request, cache_key, response, None,
+            request,
+            cache_write,
+            response,
+            None,
         )
     }
 
     fn tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
         &self,
         request: Request,
-        cache_key: RawSubresourceCacheKey,
+        cache_write: RawSubresourceCacheWrite,
         mut response: StreamingRawResponse,
         mut body_eof_observer: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Resource<StreamingRawResponse> {
@@ -1071,10 +1075,7 @@ impl ResourceRequestClient {
         let resource_runtime = self.resource_runtime.clone();
         let backing = response.body_backing().cloned();
         tokio::spawn(async move {
-            let limit = resource_runtime
-                .memory_cache()
-                .lock()
-                .raw_body_bytes_limit();
+            let limit = cache_write.body_bytes_limit;
             let mut body = expires_at.map(|_| Vec::new());
             let completion = 'forwarding: {
                 loop {
@@ -1125,7 +1126,7 @@ impl ResourceRequestClient {
                 resource_runtime
                     .memory_cache()
                     .lock()
-                    .insert_raw_subresource(cache_key, materialized, expires_at);
+                    .insert_raw_subresource(cache_write, materialized, expires_at);
             }
 
             // The outward terminal is also the exact cleanup barrier. Release

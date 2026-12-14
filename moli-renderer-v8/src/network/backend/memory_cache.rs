@@ -142,9 +142,17 @@ impl MemoryCacheEntry {
 
 pub(in crate::network) struct SharedMemoryResourceCache {
     entries: IndexMap<MemoryCacheKey, MemoryCacheEntry>,
+    generation: u64,
     retained_bytes: usize,
     retained_bytes_limit: usize,
     resource_body_bytes_limit: usize,
+}
+
+/// Raw streams have no entry to detach on clear until their body completes.
+pub(in crate::network) struct RawSubresourceCacheWrite {
+    key: RawSubresourceCacheKey,
+    generation: u64,
+    pub(in crate::network) body_bytes_limit: usize,
 }
 
 pub(in crate::network) enum ScriptTextCacheLookup {
@@ -375,10 +383,19 @@ impl SharedMemoryResourceCache {
     fn with_limits(retained_bytes_limit: usize, resource_body_bytes_limit: usize) -> Self {
         Self {
             entries: IndexMap::new(),
+            generation: 0,
             retained_bytes: 0,
             retained_bytes_limit,
             resource_body_bytes_limit,
         }
+    }
+
+    pub(super) fn clear(&mut self) {
+        // Existing consumers own their resources and pending downloads.
+        // Scripts can only finish into their original entry (Arc::ptr_eq).
+        self.entries.clear();
+        self.retained_bytes = 0;
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub(in crate::network) fn lookup_script_text(
@@ -571,20 +588,31 @@ impl SharedMemoryResourceCache {
         Some(hit)
     }
 
-    pub(in crate::network) fn raw_body_bytes_limit(&self) -> usize {
-        self.resource_body_bytes_limit
-            .min(self.retained_bytes_limit)
+    pub(in crate::network) fn prepare_raw_write(
+        &self,
+        key: RawSubresourceCacheKey,
+    ) -> RawSubresourceCacheWrite {
+        RawSubresourceCacheWrite {
+            key,
+            generation: self.generation,
+            body_bytes_limit: self
+                .resource_body_bytes_limit
+                .min(self.retained_bytes_limit),
+        }
     }
 
     pub(in crate::network) fn insert_raw_subresource(
         &mut self,
-        key: RawSubresourceCacheKey,
+        write: RawSubresourceCacheWrite,
         mut response: Resource<RawResponse>,
         expires_at_unix_ms: u64,
     ) {
-        if response.payload.body_bytes().len() > self.resource_body_bytes_limit {
+        if write.generation != self.generation
+            || response.payload.body_bytes().len() > write.body_bytes_limit
+        {
             return;
         }
+        let key = write.key;
         let retained_bytes = raw_subresource_retained_bytes(&key, &response.payload)
             .saturating_add(response.derived_storage_bytes());
         if retained_bytes > self.retained_bytes_limit {
@@ -1467,7 +1495,11 @@ mod tests {
         let key = raw_subresource_memory_cache_key(&image).unwrap();
         let mut raw = raw_response(image.url.as_str(), b"image");
         raw.network_metadata.connection = Some(connection.clone());
-        cache.insert_raw_subresource(key.clone(), Resource::uncached(raw), u64::MAX);
+        cache.insert_raw_subresource(
+            cache.prepare_raw_write(key.clone()),
+            Resource::uncached(raw),
+            u64::MAX,
+        );
         assert!(cache.contains_raw_subresource(&key));
         assert_eq!(Arc::strong_count(&connection), 1);
     }
@@ -1490,7 +1522,11 @@ mod tests {
             SharedMemoryResourceCache::with_limits(script_weight.max(raw_weight), usize::MAX);
 
         insert_script(&mut cache, &script_request, script_response);
-        cache.insert_raw_subresource(raw_key.clone(), Resource::uncached(raw_response), u64::MAX);
+        cache.insert_raw_subresource(
+            cache.prepare_raw_write(raw_key.clone()),
+            Resource::uncached(raw_response),
+            u64::MAX,
+        );
 
         assert!(!cache.contains_script_text(&script_key));
         assert!(cache.contains_raw_subresource(&raw_key));
@@ -1509,12 +1545,16 @@ mod tests {
         };
         let raw_bytes = raw_subresource_retained_bytes(&key, &image.payload);
         let mut cache = SharedMemoryResourceCache::with_limits(raw_bytes, usize::MAX);
-        cache.insert_raw_subresource(key.clone(), image.clone(), u64::MAX);
+        cache.insert_raw_subresource(
+            cache.prepare_raw_write(key.clone()),
+            image.clone(),
+            u64::MAX,
+        );
         assert!(cache.lookup_raw_subresource(&key).is_none());
 
         let total = raw_bytes + image.derived_storage_bytes();
         let mut cache = SharedMemoryResourceCache::with_limits(total, usize::MAX);
-        cache.insert_raw_subresource(key.clone(), image, u64::MAX);
+        cache.insert_raw_subresource(cache.prepare_raw_write(key.clone()), image, u64::MAX);
         assert!(
             cache
                 .lookup_raw_subresource(&key)
@@ -1572,7 +1612,11 @@ mod tests {
         let mut cache = SharedMemoryResourceCache::with_limits(1024 * 1024, 4096);
 
         insert_script(&mut cache, &script_request, script_response);
-        cache.insert_raw_subresource(raw_key, Resource::uncached(raw_response), u64::MAX);
+        cache.insert_raw_subresource(
+            cache.prepare_raw_write(raw_key),
+            Resource::uncached(raw_response),
+            u64::MAX,
+        );
 
         let diagnostics = cache.diagnostics();
         assert_eq!(diagnostics.entry_count, 2);
