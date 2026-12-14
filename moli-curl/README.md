@@ -52,6 +52,11 @@ per-runtime cache. A worker sends the DNS questions on a separate HTTPS
 connection outside the origin connection limits. This also works when the
 requested site and the resolver share a host and port.
 
+The cache lifetime includes negative answers. For example, an empty AAAA
+response limits how long Moli can reuse the combined result even when the
+A records have a long TTL. Without an applicable SOA, Moli can use those
+addresses for the current request and must query again on the next lookup.
+
 `--block-private-networks` and `--block-cidrs` apply both to the resolver's
 bootstrap addresses and to all A and AAAA results, including cached answers
 and fixed addresses. The local resolver above requires loopback access.
@@ -66,6 +71,29 @@ plaintext HTTP or WebSocket URLs to TLS.
 
 Proxy routes keep proxy-side target resolution. Hard mode rejects proxied
 TLS connections and IP-literal TLS targets.
+
+### DoH and ECH regression tests
+
+Run the resolver, transport and TLS cases locally from the workspace root.
+The transport tests use loopback servers. The ECH handshake tests require
+the Unix AWS-LC backend.
+
+```sh
+cargo nextest run -p moli-dns-resolver -p moli-curl -p moli-fetch \
+  -E 'package(moli-dns-resolver) | test(doh) | test(hard_ech)'
+```
+
+These Rust tests adapt scenarios from pinned browser tests using Moli's own
+fixtures. Links identify the upstream cases and the local assertions.
+
+| Upstream scenarios | Moli coverage |
+|---|---|
+| Firefox [`test_follow_cnames_same_response`](https://github.com/mozilla-firefox/firefox/blob/fe174cf273ba9ec243633da2d4f32cebae81fdbd/netwerk/test/unit/test_trr_cname_chain.js#L50), [`test_trr_casing`](https://github.com/mozilla-firefox/firefox/blob/fe174cf273ba9ec243633da2d4f32cebae81fdbd/netwerk/test/unit/test_trr_case_sensitivity.js#L29) and [`ignoreUnknownTypes`](https://github.com/mozilla-firefox/firefox/blob/fe174cf273ba9ec243633da2d4f32cebae81fdbd/netwerk/test/unit/test_trr_decoding.js#L28) | [CNAME resolution](../moli-dns-resolver/src/doh/tests.rs) checks mixed-case, unordered chains in one or two messages, query counts and TTL. |
+| Firefox [`testPortPrefixedName`](https://github.com/mozilla-firefox/firefox/blob/fe174cf273ba9ec243633da2d4f32cebae81fdbd/netwerk/test/unit/test_trr_httpssvc.js#L989) and Chromium [`IgnoresHttpsRecordWithUnsupportedMandatoryParam`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/dns/dns_response_result_extractor_unittest.cc#L1067), [`IgnoresHttpsRecordWithMismatchingPort`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/dns/dns_response_result_extractor_unittest.cc#L1376) and [`IgnoresAdditionalHttpsRecords`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/dns/dns_response_result_extractor_unittest.cc#L1857) | [HTTPS service selection](../moli-dns-resolver/src/doh/tests/https.rs) checks the selected config and preserves the original addresses. |
+| Chromium [`HttpsPostTestNoCookies`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/dns/dns_transaction_unittest.cc#L2620), [`HttpsPostNoContentLength`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/dns/dns_transaction_unittest.cc#L2667), `HttpsPostWithBadRequestResponse`, `HttpsPostWithWrongType` and [`HttpsPostWithNoType`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/dns/dns_transaction_unittest.cc#L2801) | [DoH transport](../moli-fetch/src/tests/tls_credentials/doh/transport.rs) checks cookie isolation in both directions, chunked responses, status and media type. |
+| Chromium [`HttpsGetResponseTooLargeWithoutContentLength`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/dns/dns_transaction_unittest.cc#L2783) | [Response body collector](src/doh.rs) enforces the DNS message size limit across writes for Moli's POST transport. |
+| Chromium [`ECHWrongKeys`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/socket/ssl_client_socket_unittest.cc#L6260), `ECHSecurelyDisabled`, [`InvalidECHConfigList`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/socket/ssl_client_socket_unittest.cc#L6399), [`ECHModeStrictUnusableConfig`](https://github.com/chromium/chromium/blob/76d9e48511358fa6346f404cf60000dfb8ae6aa5/net/socket/ssl_client_socket_unittest.cc#L6581) and `ECHModeOpportunisticUnusableConfig` | [TLS handshakes](../moli-fetch/src/tests/tls_credentials/doh/ech.rs) distinguish rejection, unusable versions and malformed lists. Hard mode stops on rejection. These tests do not implement Chromium's retry-config handling. |
+| Firefox [`h1Advertised` through `unknownAdvertised`](https://github.com/mozilla-firefox/firefox/blob/fe174cf273ba9ec243633da2d4f32cebae81fdbd/netwerk/test/unit/test_httpssvc_ech_with_alpn.js#L224) | [ECH with advertised ALPN](../moli-fetch/src/tests/tls_credentials/doh/ech.rs) checks server acceptance and HTTP success for all six advertisements when default protocols are allowed. |
 
 ## TLS trust
 
