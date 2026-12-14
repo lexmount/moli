@@ -6,10 +6,13 @@ edition = "2024"
 
 [features]
 default = []
+tls-observation = ["dep:foreign-types", "dep:openssl"]
 test-support = ["moli-cookie-jar/test-support"]
 tls-certificate-exceptions = ["moli-curl/tls-certificate-exceptions"]
 
 [dependencies]
+foreign-types = { version = "0.3", optional = true }
+openssl = { version = "0.10", optional = true }
 moli-file-api = { path = "../moli-file-api" }
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }
 moli-header-field = { path = "../moli-header-field" }

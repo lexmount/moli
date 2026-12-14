@@ -131,6 +131,7 @@ fn live_progress_source() -> (
     let (sender, receiver) = unbounded_channel();
     (
         MainDocumentLiveNetworkProgressSource {
+            certificate: Default::default(),
             announced_redirects: 0,
             sender: Some(sender),
             progress_queue: super::gate::MainDocumentProgressQueueHandle::from_source(
@@ -401,6 +402,7 @@ fn response_progress_batch_for_output_target() -> MainDocumentProgressEventBatch
     MainDocumentProgressEventBatch::from_events(vec![
         MainDocumentNavigationProgressEvent::ResponseReceived {
             peer: None,
+            tls: None,
             target: MainDocumentProgressEventTarget {
                 session_ids: vec![None, Some("SID-2".to_owned())],
                 request_id: "REQ-2".to_owned(),

@@ -882,12 +882,13 @@ pub(crate) fn emit_cdp_network_automation_event(
     event: AutomationEvent,
     session_id: Option<&str>,
 ) {
-    emit_cdp_network_event_with_peer(out, None, event, session_id);
+    emit_cdp_network_event_with_peer(out, None, None, event, session_id);
 }
 
 pub(super) fn emit_cdp_network_event_with_peer(
     out: &mut impl CdpNetworkAutomationEventSink,
     peer: Option<std::net::SocketAddr>,
+    tls: Option<&moli_fetch::TlsConnectionInfo>,
     event: AutomationEvent,
     session_id: Option<&str>,
 ) {
@@ -940,6 +941,22 @@ pub(super) fn emit_cdp_network_event_with_peer(
                     },
                     "hasExtraInfo": network_event.has_extra_info,
                 });
+                if let Some(tls) = tls {
+                    params["response"]["securityDetails"] = json!({
+                        "protocol": tls.protocol,
+                        "keyExchange": "",
+                        "cipher": tls.cipher,
+                        "certificateId": 0,
+                        "subjectName": tls.subject_name,
+                        "sanList": tls.san_list,
+                        "issuer": tls.issuer,
+                        "validFrom": tls.valid_from,
+                        "validTo": tls.valid_to,
+                        "signedCertificateTimestampList": [],
+                        "certificateTransparencyCompliance": "unknown",
+                        "encryptedClientHello": false,
+                    });
+                }
                 if let Some(peer) = peer {
                     let address = match peer.ip() {
                         std::net::IpAddr::V4(ip) => ip.to_string(),

@@ -336,6 +336,7 @@ pub enum NetworkAction {
     ClearBrowserCookies,
     GetCookies,
     GetAllCookies,
+    GetCertificate,
     GetResponseBody,
     GetRequestPostData,
     LoadNetworkResource,

@@ -60,6 +60,8 @@ impl NetworkRequestObservation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetworkResponseObservation {
     peer: Option<std::net::SocketAddr>,
+    #[cfg(feature = "tls-observation")]
+    tls: Option<Arc<crate::TlsConnectionInfo>>,
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
     truncated: bool,
@@ -69,10 +71,17 @@ impl NetworkResponseObservation {
     pub fn new(status: u16, headers: Vec<(String, Vec<u8>)>) -> Self {
         Self {
             peer: None,
+            #[cfg(feature = "tls-observation")]
+            tls: None,
             status,
             headers,
             truncated: false,
         }
+    }
+
+    #[cfg(feature = "tls-observation")]
+    pub fn tls(&self) -> Option<&Arc<crate::TlsConnectionInfo>> {
+        self.tls.as_ref()
     }
 
     pub fn peer(&self) -> Option<std::net::SocketAddr> {
@@ -302,6 +311,10 @@ impl NetworkObservationRecorder {
     ) {
         let mut state = self.state.lock();
         state.peer = None;
+        #[cfg(feature = "tls-observation")]
+        {
+            state.tls = None;
+        }
         state.current_request_cookie_report = cookie_report;
         state.current_redirect_hop = request.redirect_chain().len();
         state.request_observer = request.network_request_observer().cloned();
@@ -349,6 +362,11 @@ impl NetworkObservationRecorder {
         }
     }
 
+    #[cfg(feature = "tls-observation")]
+    pub(crate) fn record_tls(&self, info: Option<crate::TlsConnectionInfo>) {
+        self.state.lock().tls = info.map(Arc::new);
+    }
+
     pub(crate) fn record_peer(&self, address: &str, port: u16) {
         self.state.lock().peer = address
             .parse()
@@ -364,6 +382,8 @@ impl NetworkObservationRecorder {
         if let Some(status) = parse_status_line(line) {
             state.pending_response = Some(PendingResponseObservation {
                 peer: state.peer,
+                #[cfg(feature = "tls-observation")]
+                tls: state.tls.clone(),
                 status,
                 headers: Vec::new(),
                 observed_bytes: data.len(),
@@ -426,6 +446,8 @@ impl NetworkObservationRecorder {
 #[derive(Default)]
 struct NetworkObservationRecorderState {
     peer: Option<std::net::SocketAddr>,
+    #[cfg(feature = "tls-observation")]
+    tls: Option<Arc<crate::TlsConnectionInfo>>,
     journal: NetworkObservationJournal,
     current_request_cookie_report: Option<StoredCookieQueryReport>,
     current_redirect_hop: usize,
@@ -437,6 +459,8 @@ struct NetworkObservationRecorderState {
 
 struct PendingResponseObservation {
     peer: Option<std::net::SocketAddr>,
+    #[cfg(feature = "tls-observation")]
+    tls: Option<Arc<crate::TlsConnectionInfo>>,
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
     observed_bytes: usize,
@@ -447,6 +471,8 @@ impl PendingResponseObservation {
     fn finish(self) -> NetworkResponseObservation {
         NetworkResponseObservation {
             peer: self.peer,
+            #[cfg(feature = "tls-observation")]
+            tls: self.tls,
             status: self.status,
             headers: self.headers,
             truncated: self.truncated,

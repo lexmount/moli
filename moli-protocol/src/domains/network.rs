@@ -40,6 +40,8 @@ pub fn cdp_request_headers_object(
 mod activity;
 mod agent;
 mod backlog;
+mod certificate;
+pub(crate) use certificate::DocumentCertificate;
 mod collectors;
 mod cookies;
 mod events;
@@ -309,6 +311,9 @@ pub(crate) fn start_network_domain_command_dispatch(
         }
         NetworkAction::GetAllCookies => {
             NetworkDomainCommandTaskStep::Storage(start_get_all_cookies_command(conn, cmd))
+        }
+        NetworkAction::GetCertificate => {
+            NetworkDomainCommandTaskStep::Complete(certificate::get_certificate(conn, cmd))
         }
         NetworkAction::GetResponseBody => {
             NetworkDomainCommandTaskStep::Network(start_response_body(conn, cmd))

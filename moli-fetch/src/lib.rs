@@ -4,6 +4,10 @@
 //! execution, authorized file streaming, and cookie-aware helper utilities
 //! used by higher-level browser code.
 
+#[cfg(feature = "tls-observation")]
+mod tls_observation;
+#[cfg(feature = "tls-observation")]
+pub use tls_observation::TlsConnectionInfo;
 mod auth_retry;
 mod blocking;
 mod cancellation;
