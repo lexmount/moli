@@ -148,6 +148,8 @@ fn renderer_run() -> RendererServiceWorkerRunIdentity {
 
 fn service_worker_info(version_id: u64) -> RendererServiceWorkerTargetInfo {
     RendererServiceWorkerTargetInfo {
+        first_party: true,
+        interception_policy: None,
         registration_id: 41,
         version_id,
         script_url: "https://example.test/service-worker.js".to_owned(),
@@ -1473,6 +1475,43 @@ fn service_worker_target_registration_updates_browser_context_and_emits_when_dis
             .target_info(&target_id)
             .is_none()
     );
+}
+
+#[test]
+fn page_auto_attach_is_limited_to_first_party_service_workers_in_scope() {
+    let (mut conn, _, _) = dedicated_worker_fixture();
+    conn.browser_context
+        .as_mut()
+        .unwrap()
+        .set_committed_url_for_test("https://example.test/app/index.html".into());
+    enable_dedicated_worker_auto_attach_for_owner_page(&mut conn, true);
+    for (context, scope, first_party, expected) in [
+        ("BID-1", "https://example.test/app/", true, true),
+        ("BID-2", "https://example.test/app/", true, false),
+        ("BID-1", "https://example.test/app/", false, false),
+        ("BID-1", "https://example.test/other/", true, false),
+        ("BID-1", "https://other.test/", true, false),
+    ] {
+        assert_eq!(
+            service_worker_auto_attach_owner_allowed(
+                &conn,
+                Some("SID-page-base"),
+                context,
+                scope,
+                first_party,
+            ),
+            expected,
+            "{context} {scope} {first_party}"
+        );
+    }
+    let outputs = register_service_worker_target(&mut conn, "BID-1", service_worker_info(9));
+    let (_, attach) = outputs
+        .worker_target_lifecycle_outputs
+        .iter()
+        .find_map(service_worker_attached_output)
+        .expect("in-scope worker");
+    assert!(attach.sessions()[0].waiting_for_debugger());
+    assert_eq!(conn.service_worker_pause_on_start_owner_count(), 0);
 }
 
 #[test]

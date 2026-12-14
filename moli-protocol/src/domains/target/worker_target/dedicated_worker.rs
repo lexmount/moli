@@ -307,15 +307,44 @@ pub(super) fn shared_worker_auto_attach_owner_sessions(
         .collect()
 }
 
+pub(in crate::domains::target) fn service_worker_auto_attach_owner_allowed(
+    conn: &CdpConnection,
+    session: Option<&str>,
+    context: &str,
+    scope: &str,
+    first_party: bool,
+) -> bool {
+    if super::super::browser_level_auto_attach_owner_session_allowed(conn, session) {
+        return true;
+    }
+    let Some(CdpSessionRoute::PageTarget {
+        browser_context_id, ..
+    }) = conn.session_route(session)
+    else {
+        return false;
+    };
+    if !first_party || browser_context_id != context {
+        return false;
+    }
+    let owner = CommandOwnerScope::capture(conn, session);
+    conn.runtime_session_owner_committed_url_for_owner(&owner)
+        .is_some_and(|url| url.as_str().starts_with(scope))
+}
+
 pub(super) fn service_worker_auto_attach_owner_sessions(
     conn: &CdpConnection,
+    context: &str,
+    info: &RendererServiceWorkerTargetInfo,
 ) -> Vec<Option<String>> {
     conn.auto_attach_owner_sessions_for_target_type("service_worker")
         .into_iter()
-        .filter(|owner_session_id| {
-            super::super::browser_level_auto_attach_owner_session_allowed(
+        .filter(|owner| {
+            service_worker_auto_attach_owner_allowed(
                 conn,
-                owner_session_id.as_deref(),
+                owner.as_deref(),
+                context,
+                &info.scope_url,
+                info.first_party,
             )
         })
         .collect()

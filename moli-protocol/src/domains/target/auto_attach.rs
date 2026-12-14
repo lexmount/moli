@@ -414,9 +414,8 @@ fn prepare_context_sweep(
             && super::browser_level_auto_attach_owner_session_allowed(conn, owner_session_id);
         let attach_dedicated_worker_targets =
             conn.auto_attach_owner_allows_target_type(owner_session_id, "worker");
-        let attach_service_worker_targets = conn
-            .auto_attach_owner_allows_target_type(owner_session_id, "service_worker")
-            && super::browser_level_auto_attach_owner_session_allowed(conn, owner_session_id);
+        let attach_service_worker_targets =
+            conn.auto_attach_owner_allows_target_type(owner_session_id, "service_worker");
         // waitForDebuggerOnStart applies to targets created after the
         // policy is installed. Chromium reports every target found by the
         // initial AddClient sweep as already running.
@@ -514,7 +513,13 @@ fn prepare_context_sweep(
                 bc.service_worker_targets
                     .values()
                     .filter(|target| {
-                        !owner_already_auto_attached_to_exact_target(
+                        super::worker_target::service_worker_auto_attach_owner_allowed(
+                            conn,
+                            owner_session_id,
+                            &bc.id,
+                            &target.scope_url,
+                            target.first_party,
+                        ) && !owner_already_auto_attached_to_exact_target(
                             conn,
                             owner_session_id,
                             &target.target_id,

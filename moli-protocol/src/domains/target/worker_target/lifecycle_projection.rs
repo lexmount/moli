@@ -287,6 +287,25 @@ pub(super) fn service_worker_target_lifecycle_outputs_for_events(
     let mut outputs = TargetPreparedOutputs::default();
     for event in events {
         match event {
+            RendererServiceWorkerTargetEvent::Resource {
+                version_id,
+                run,
+                event,
+            } => {
+                if let Some(target) = conn
+                    .browser_context_by_id_mut(&browser_context_id)
+                    .and_then(|context| context.service_worker_targets.get_mut(&version_id))
+                    && target
+                        .observe_worker_run(&browser_context_id, run)
+                        .is_some()
+                {
+                    outputs.push(WorkerTargetLifecycleOutput::Resource {
+                        browser_context_id: browser_context_id.clone(),
+                        target_id: target.target_id.clone(),
+                        event,
+                    });
+                }
+            }
             RendererServiceWorkerTargetEvent::Created { info, active_run } => {
                 outputs.extend(register_service_worker_target_with_active_run(
                     conn,

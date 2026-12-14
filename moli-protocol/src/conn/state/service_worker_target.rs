@@ -40,6 +40,10 @@ const SERVICE_WORKER_SYNTHETIC_EXECUTION_CONTEXT_ID_BASE: i64 = -20_000_000;
 /// state only records the CDP-observable projection for target-scoped events.
 #[derive(Debug)]
 pub(crate) struct ServiceWorkerTargetState {
+    pub(crate) first_party: bool,
+    pub(crate) runtime_slot: super::TargetRuntimeSlot,
+    pub(crate) fetch_owner: super::TargetFetchOwner,
+    pub(crate) interception_policy: Option<moli_core::network::ResourceInterceptionPolicy>,
     pub(crate) renderer_registration_id: u64,
     pub(crate) renderer_version_id: u64,
     pub(crate) target_id: String,
@@ -150,6 +154,10 @@ impl ServiceWorkerTargetState {
             },
         };
         Self {
+            first_party: false,
+            runtime_slot: Default::default(),
+            fetch_owner: Default::default(),
+            interception_policy: None,
             renderer_registration_id,
             renderer_version_id,
             target_id,
@@ -464,6 +472,8 @@ impl ServiceWorkerTargetState {
 
     pub(crate) fn detach_session(&mut self, session_id: &str) -> bool {
         self.inspector_target_crashed_session_ids.remove(session_id);
+        self.runtime_slot
+            .remove_attached_network_session(session_id);
         self.sessions.remove(session_id).is_some()
     }
 
@@ -474,6 +484,8 @@ impl ServiceWorkerTargetState {
     ) -> Option<TargetServiceWorkerProtocolAttachmentRetirement> {
         self.inspector_target_crashed_session_ids.remove(session_id);
         let session = self.sessions.remove(session_id)?;
+        self.runtime_slot
+            .remove_attached_network_session(session_id);
         let identity = session
             .attachment_scope
             .bind(self.version_identity(browser_context_id)?, session_id);

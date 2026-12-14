@@ -400,7 +400,26 @@ impl ServiceWorkerRuntimeState {
         }
         let status = self.target_status_for_version(version_id);
         let active_run = self.live_target_run(version_id);
+        let first_party = self
+            .registrations
+            .get(&registration_id)
+            .and_then(|registration| {
+                moli_storage_key::deserialize_serialized_storage_key(&registration.storage_key)
+            })
+            .is_some_and(|key| {
+                key == moli_storage_key::MoliStorageKey::first_party_from_url(&scope_url, None)
+            });
         let info = RendererServiceWorkerTargetInfo {
+            first_party,
+            interception_policy: self.versions.get(&version_id).map(|version| {
+                crate::network::ResourceInterceptionPolicy(
+                    version
+                        .launch_config
+                        .request_client()
+                        .page_network_policy()
+                        .isolated_copy(),
+                )
+            }),
             registration_id: registration_id.as_u64(),
             version_id: version_id.as_u64(),
             script_url: script_url.to_string(),
@@ -606,6 +625,36 @@ impl ServiceWorkerRuntimeState {
                 version_id: version_id.as_u64(),
                 run,
                 message,
+            },
+        );
+        true
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(super) fn record_target_resource(
+        &mut self,
+        version_id: ServiceWorkerVersionId,
+        run: RendererServiceWorkerRunIdentity,
+        event: crate::network::ResourceInterceptionEvent,
+    ) -> bool {
+        // A request can complete after the version has started a different
+        // run. Serialize the live-run check and publication with stop/restart.
+        if !self.observes_live_target_run(version_id, &run) {
+            return false;
+        }
+        let Some(run) = self
+            .service_worker_target_run_projections
+            .get_mut(&version_id)
+            .and_then(|residence| residence.observe_run(run))
+        else {
+            return false;
+        };
+        self.target_output_streams.publish(
+            version_id,
+            RendererServiceWorkerTargetEvent::Resource {
+                version_id: version_id.as_u64(),
+                run,
+                event,
             },
         );
         true

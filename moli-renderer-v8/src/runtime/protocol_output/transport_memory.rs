@@ -435,6 +435,9 @@ fn service_worker_event_transport_charge_bytes(
     event: &crate::runtime::RendererServiceWorkerTargetEvent,
 ) -> usize {
     match event {
+        crate::runtime::RendererServiceWorkerTargetEvent::Resource { event, .. } => {
+            resource_event_transport_charge_bytes(event)
+        }
         crate::runtime::RendererServiceWorkerTargetEvent::Created { info, .. } => {
             string_charge(&info.script_url).saturating_add(string_charge(&info.scope_url))
         }

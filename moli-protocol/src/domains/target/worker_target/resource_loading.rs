@@ -19,6 +19,15 @@ pub(crate) fn prepare(
             browser_context_id: browser_context_id.clone(),
             target_id: target_id.clone(),
         }
+    } else if conn
+        .browser_context_by_id(&browser_context_id)?
+        .service_worker_target(&target_id)
+        .is_some()
+    {
+        CdpSessionRoute::ServiceWorkerTarget {
+            browser_context_id: browser_context_id.clone(),
+            target_id: target_id.clone(),
+        }
     } else {
         CdpSessionRoute::DedicatedWorkerTarget {
             browser_context_id: browser_context_id.clone(),
