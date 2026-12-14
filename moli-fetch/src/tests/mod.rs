@@ -9,6 +9,7 @@ mod fetch_metadata;
 mod header_bytes;
 mod header_eof;
 mod mixed_transport;
+mod net_profile;
 mod redirect_auth;
 mod redirect_policy;
 mod request_security;
@@ -18,6 +19,7 @@ mod response_timing;
 mod support;
 mod tls_credentials;
 mod websocket_transport;
+mod wire_recorder;
 
 use anyhow::{Context, Result};
 use curl::easy::Handler;

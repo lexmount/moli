@@ -1,0 +1,175 @@
+//! Wire fingerprints of the fetch transport, recorded offline.
+//!
+//! `default_*` tests pin what Moli sends today, so the opt-in Chrome network
+//! profile cannot silently change the default ClientHello, HTTP/2 preface or
+//! header order.
+
+use super::wire_recorder::{ConnectionRecord, WireRecorder};
+use super::*;
+
+const DEADLINE: Duration = Duration::from_secs(10);
+
+async fn record_one(
+    config: FetchConfig,
+    request: impl FnOnce(&str) -> Result<Request>,
+    alpn: &[&[u8]],
+) -> Result<ConnectionRecord> {
+    let recorder = WireRecorder::start(alpn).await?;
+    let request = request(&recorder.url("/wire"))?;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let response = tokio::time::timeout(DEADLINE, client.fetch(request)).await??;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body_text(), "ok");
+    recorder.only_record()
+}
+
+fn insecure_config() -> FetchConfig {
+    let mut config = FetchConfig::default();
+    config.set_tls_verify_host(false);
+    config
+}
+
+fn navigation(url: &str) -> Result<Request> {
+    Ok(Request::get(url)?.with_top_level_navigation_cookie_context())
+}
+
+/// Moli v1.1.31 / curl 8.23 / AWS-LC 0.46 ClientHello. Matches the
+/// tls.peet.ws capture of Moli 1.1.22 except for SNI-derived fields.
+const DEFAULT_JA4_R: &str = "t13d2010h2_002f,0035,003c,009c,009d,1301,1302,1303,c009,c00a,c013,c014,c027,c028,c02b,c02c,c02f,c030,cca8,cca9_000a,000b,000d,0017,002b,002d,0033,ff01_0403,0804,0401,0503,0805,0501,0603,0806,0601,0904,0905,0906,0201";
+const DEFAULT_EXTENSION_ORDER: [u16; 10] = [0, 23, 65281, 10, 11, 16, 13, 51, 45, 43];
+const DEFAULT_AKAMAI: &str = "3:100;4:65536;2:0|1048510465|0|m,s,a,p";
+
+#[tokio::test]
+async fn default_profile_client_hello_is_unchanged() -> Result<()> {
+    let record = record_one(insecure_config(), navigation, &[b"h2", b"http/1.1"]).await?;
+    let hello = &record.client_hello;
+    assert_eq!(hello.ja4_r(), DEFAULT_JA4_R);
+    assert_eq!(hello.ja4(), "t13d2010h2_a8347f2c98c8_08b0b9cb7c24");
+    assert_eq!(hello.extensions, DEFAULT_EXTENSION_ORDER);
+    assert!(
+        !hello
+            .ciphers
+            .iter()
+            .copied()
+            .any(super::wire_recorder::tls::is_grease)
+    );
+    assert_eq!(hello.supported_groups, [4588, 4587, 4589, 29, 23, 24]);
+    assert_eq!(hello.key_share_groups, [4588, 29]);
+    assert_eq!(hello.supported_versions, [0x0304, 0x0303]);
+    assert_eq!(hello.alpn, ["h2", "http/1.1"]);
+    assert_eq!(hello.server_name.as_deref(), Some("localhost"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_profile_http2_preface_is_unchanged() -> Result<()> {
+    let record = record_one(insecure_config(), navigation, &[b"h2", b"http/1.1"]).await?;
+    assert_eq!(record.alpn.as_deref(), Some(b"h2".as_slice()));
+    let h2 = record.h2.context("expected an HTTP/2 preface")?;
+    assert_eq!(h2.akamai(), DEFAULT_AKAMAI);
+    assert_eq!(
+        h2.headers_flags,
+        super::wire_recorder::h2::FLAG_END_STREAM | super::wire_recorder::h2::FLAG_END_HEADERS
+    );
+    assert_eq!(h2.headers_priority, None);
+    assert_eq!(
+        h2.pseudo_order(),
+        [":method", ":scheme", ":authority", ":path"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_profile_navigation_header_order_is_unchanged() -> Result<()> {
+    let record = record_one(insecure_config(), navigation, &[b"h2", b"http/1.1"]).await?;
+    let h2 = record.h2.context("expected an HTTP/2 preface")?;
+    assert_eq!(
+        h2.header_names(),
+        [
+            "user-agent",
+            "accept",
+            "accept-encoding",
+            "accept-language",
+            "upgrade-insecure-requests",
+            "sec-fetch-mode",
+            "sec-fetch-dest",
+            "sec-fetch-site",
+            "sec-fetch-user",
+            "sec-ch-ua",
+            "sec-ch-ua-mobile",
+            "sec-ch-ua-platform",
+        ]
+    );
+    assert_eq!(h2.header("accept-encoding"), Some("deflate, gzip, br"));
+    assert_eq!(h2.header("priority"), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_profile_http11_header_order_is_unchanged() -> Result<()> {
+    let record = record_one(insecure_config(), navigation, &[b"http/1.1"]).await?;
+    let fields = record
+        .http1_fields
+        .context("expected an HTTP/1.1 request")?;
+    let names: Vec<_> = fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Host",
+            "User-Agent",
+            "Accept",
+            "Accept-Encoding",
+            "Accept-Language",
+            "Upgrade-Insecure-Requests",
+            "Sec-Fetch-Mode",
+            "Sec-Fetch-Dest",
+            "Sec-Fetch-Site",
+            "Sec-Fetch-User",
+            "Sec-CH-UA",
+            "Sec-CH-UA-Mobile",
+            "Sec-CH-UA-Platform",
+        ]
+    );
+    Ok(())
+}
+
+/// Google Chrome 158.0.8127.109 (macOS, headless) on tls.peet.ws, 2026-12-13.
+/// Hand-copied from the capture; independent of Moli's profile constants.
+mod chrome_capture {
+    pub(super) const JA4: &str = "t13d1517h2_8daaf6152771_cb7bf5808d99";
+    pub(super) const JA4_R: &str = "t13d1517h2_002f,0035,009c,009d,1301,1302,1303,c013,c014,c02b,c02c,c02f,c030,cca8,cca9_0005,000a,000b,000d,0012,0017,001b,0023,002b,002d,0033,44cd,ca34,fe0d,ff01_0904,0905,0906,0403,0804,0401,0503,0805,0501,0806,0601";
+    pub(super) const CIPHERS: [u16; 16] = [
+        0x2a2a, 0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013,
+        0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
+    ];
+    /// One permutation; Chrome shuffles all but GREASE per connection.
+    pub(super) const EXTENSIONS: [u16; 19] = [
+        0xdada, 16, 51764, 11, 13, 65281, 65037, 43, 5, 51, 18, 23, 0, 17613, 27, 35, 10, 45,
+        0xcaca,
+    ];
+    pub(super) const SUPPORTED_GROUPS: [u16; 5] = [0xfafa, 4588, 29, 23, 24];
+    pub(super) const KEY_SHARE_GROUPS: [u16; 3] = [0xfafa, 4588, 29];
+    pub(super) const SIGNATURE_ALGORITHMS: [u16; 11] = [
+        0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
+    ];
+    pub(super) const SUPPORTED_VERSIONS: [u16; 3] = [0x8a8a, 0x0304, 0x0303];
+}
+
+#[test]
+fn recorder_ja4_matches_tls_peet_for_the_chrome_capture() {
+    let hello = super::wire_recorder::ClientHello {
+        ciphers: chrome_capture::CIPHERS.to_vec(),
+        extensions: chrome_capture::EXTENSIONS.to_vec(),
+        supported_groups: chrome_capture::SUPPORTED_GROUPS.to_vec(),
+        key_share_groups: chrome_capture::KEY_SHARE_GROUPS.to_vec(),
+        // tls.peet.ws lists the BoringSSL sigalg GREASE value first.
+        signature_algorithms: std::iter::once(0xcaca)
+            .chain(chrome_capture::SIGNATURE_ALGORITHMS)
+            .collect(),
+        supported_versions: chrome_capture::SUPPORTED_VERSIONS.to_vec(),
+        alpn: vec!["h2".to_owned(), "http/1.1".to_owned()],
+        ..Default::default()
+    };
+    assert_eq!(hello.ja4_r(), chrome_capture::JA4_R);
+    assert_eq!(hello.ja4(), chrome_capture::JA4);
+}
