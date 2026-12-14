@@ -700,7 +700,10 @@ pub(super) fn after_typing_break(
     }
 }
 
-fn inline_has_no_box_content(style: ComputedStyleRead<'_>, display: ComputedDisplayKind) -> bool {
+pub(super) fn inline_has_no_box_content(
+    style: ComputedStyleRead<'_>,
+    display: ComputedDisplayKind,
+) -> bool {
     if !matches!(
         display,
         ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
