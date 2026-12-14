@@ -5,6 +5,7 @@
 //! Every value that has to be refreshed when Chrome changes lives in
 //! [`chrome`]; the reference capture is Chrome 158.0.8127.109 on tls.peet.ws.
 
+mod headers;
 mod tls;
 
 use std::{fmt, str::FromStr};
@@ -104,6 +105,10 @@ fn enable_chrome_http2() {
 /// the Chrome version Moli's default User-Agent claims.
 pub mod chrome {
     use std::ffi::CStr;
+
+    pub use super::headers::{
+        ACCEPT_ENCODING_ORDER, CONNECTION, ChromeRequestKind, order_request_headers, priority,
+    };
 
     /// TLS 1.2 cipher suites in Chrome's order; AWS-LC already orders the
     /// fixed TLS 1.3 suites 1301, 1302, 1303 as Chrome does.

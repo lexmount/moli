@@ -67,17 +67,35 @@ static void moli_chrome_pseudo_order(nghttp2_nv *nva, size_t count)
   }
 }
 
+/* Chrome's HTTP/2 weight for the RFC 9218 urgency in its `priority` header
+ * (net::RequestPriority HIGHEST..IDLE). Recorded: u=0 256, u=1 220, u=2 183. */
+static int32_t moli_chrome_weight(const nghttp2_nv *nva, size_t count)
+{
+  static const int32_t weights[] = { 256, 220, 183, 147, 110, 74, 37, 1 };
+  size_t i;
+  for(i = 0; i < count; ++i) {
+    if(nva[i].namelen == 8 && !memcmp(nva[i].name, "priority", 8) &&
+       nva[i].valuelen >= 3 && nva[i].value[0] == 'u' &&
+       nva[i].value[1] == '=' && nva[i].value[2] >= '0' &&
+       nva[i].value[2] <= '7')
+      return weights[nva[i].value[2] - '0'];
+  }
+  return 256;
+}
+
 /* Chrome sends request HEADERS with the PRIORITY flag: exclusive, stream 0,
- * weight 256. nghttp2 >= 1.61 ignores the priority spec on submit, so add
- * the 5 priority bytes to a complete, unpadded request HEADERS frame here.
- * The frame is queued whole (the soft limit lets the one-chunk output queue
+ * and the stream's weight (moli_chrome_weight, stored at submit). nghttp2
+ * >= 1.61 ignores the priority spec on submit, so add the 5 priority bytes
+ * to a complete, unpadded request HEADERS frame here. The frame is queued whole (the soft limit lets the one-chunk output queue
  * grow), so the caller can report the original frame as fully written.
  * Returns 1 when queued, 0 when not applicable, -1 on allocation failure. */
 static int moli_chrome_queue_priority_headers(struct cf_h2_ctx *ctx,
                                               const uint8_t *buf,
                                               size_t blen)
 {
-  static const uint8_t priority[5] = { 0x80, 0, 0, 0, 255 };
+  uint8_t priority[5] = { 0x80, 0, 0, 0, 255 };
+  struct h2_stream_ctx *stream;
+  int32_t sid;
   uint8_t hd[9];
   size_t flen, n;
   int opts;
@@ -94,6 +112,11 @@ static int moli_chrome_queue_priority_headers(struct cf_h2_ctx *ctx,
        ctx->h2, NGHTTP2_SETTINGS_MAX_FRAME_SIZE))
     return 0;
 
+  sid = (int32_t)(((uint32_t)(buf[5] & 0x7f) << 24) | ((uint32_t)buf[6] << 16) |
+                  ((uint32_t)buf[7] << 8) | buf[8]);
+  stream = nghttp2_session_get_stream_user_data(ctx->h2, sid);
+  if(stream && stream->moli_weight)
+    priority[4] = (uint8_t)(stream->moli_weight - 1);
   memcpy(hd, buf, sizeof(hd));
   flen += sizeof(priority);
   hd[0] = (uint8_t)(flen >> 16);

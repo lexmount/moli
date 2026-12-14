@@ -941,13 +941,19 @@ fn http2_source(dst: &Path) -> PathBuf {
         "  rc = nghttp2_session_set_local_window_size(ctx->h2, NGHTTP2_FLAG_NONE, 0,\n                                             HTTP2_HUGE_WINDOW_SIZE);",
         "  rc = nghttp2_session_set_local_window_size(ctx->h2, NGHTTP2_FLAG_NONE, 0,\n                                             moli_h2_chrome_enabled() ?\n                                             MOLI_CHROME_CONN_WINDOW :\n                                             HTTP2_HUGE_WINDOW_SIZE);",
     );
-    // Pseudo-header order m,a,s,p.
+    // Per-stream HEADERS weight, derived from the `priority` urgency.
+    patch(
+        "stream weight",
+        "  curl_off_t nrcvd_data;  /* number of DATA bytes received */\n",
+        "  curl_off_t nrcvd_data;  /* number of DATA bytes received */\n  int32_t moli_weight; /* Moli: Chrome HEADERS weight, 0 = unset */\n",
+    );
+    // Pseudo-header order m,a,s,p, and the stream weight.
     patch(
         "pseudo-header order",
         "  nva = Curl_dynhds_to_nva(&h2_headers, &nheader);\n  if(!nva) {\n    result = CURLE_OUT_OF_MEMORY;\n    goto out;\n  }\n\n  h2_pri_spec(data, &pri_spec);",
-        "  nva = Curl_dynhds_to_nva(&h2_headers, &nheader);\n  if(!nva) {\n    result = CURLE_OUT_OF_MEMORY;\n    goto out;\n  }\n  if(moli_h2_chrome_enabled())\n    moli_chrome_pseudo_order(nva, nheader);\n\n  h2_pri_spec(data, &pri_spec);",
+        "  nva = Curl_dynhds_to_nva(&h2_headers, &nheader);\n  if(!nva) {\n    result = CURLE_OUT_OF_MEMORY;\n    goto out;\n  }\n  if(moli_h2_chrome_enabled()) {\n    moli_chrome_pseudo_order(nva, nheader);\n    stream->moli_weight = moli_chrome_weight(nva, nheader);\n  }\n\n  h2_pri_spec(data, &pri_spec);",
     );
-    // HEADERS PRIORITY flag (exclusive, depends on 0, weight 256).
+    // HEADERS PRIORITY flag (exclusive, depends on 0, stream weight).
     patch(
         "headers priority",
         "  (void)h2;\n  (void)flags;\n  DEBUGASSERT(data);\n\n  if(!cf->connected)",

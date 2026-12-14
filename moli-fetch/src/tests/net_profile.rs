@@ -322,3 +322,124 @@ async fn chrome_profile_http2_keeps_oversized_headers_within_frame_limit() -> Re
     assert_eq!(h2.headers_priority, None);
     Ok(())
 }
+
+fn subresource(metadata: BrowserRequestMetadata) -> impl FnOnce(&str) -> Result<Request> {
+    move |url| {
+        let target = Url::parse(url)?;
+        Ok(Request::get(url)?
+            .with_initiator_url(&target.join("/creator")?)
+            .with_request_origin(moli_url::WebOrigin::from_url(&target))
+            .with_request_mode(RequestMode::NoCors)
+            .with_browser_request_metadata(metadata))
+    }
+}
+
+/// Chrome 158 h2 header order recorded offline (local h2 server, 2026-12-14);
+/// optional headers Moli does not send for these requests are left out.
+#[tokio::test]
+async fn chrome_profile_navigation_header_order_matches_chrome() -> Result<()> {
+    let record = record_one(chrome_config(), navigation, &[b"h2", b"http/1.1"]).await?;
+    let h2 = record.h2.context("expected an HTTP/2 preface")?;
+    assert_eq!(
+        h2.pseudo_order(),
+        [":method", ":authority", ":scheme", ":path"]
+    );
+    assert_eq!(
+        h2.header_names(),
+        [
+            "sec-ch-ua",
+            "sec-ch-ua-mobile",
+            "sec-ch-ua-platform",
+            "upgrade-insecure-requests",
+            "user-agent",
+            "accept",
+            "sec-fetch-site",
+            "sec-fetch-mode",
+            "sec-fetch-user",
+            "sec-fetch-dest",
+            "accept-encoding",
+            "accept-language",
+            "priority",
+        ]
+    );
+    assert_eq!(h2.header("priority"), Some("u=0, i"));
+    // zstd is left out: the bundled libcurl cannot decode it.
+    assert_eq!(h2.header("accept-encoding"), Some("gzip, deflate, br"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn chrome_profile_subresource_header_order_matches_chrome() -> Result<()> {
+    use super::wire_recorder::h2::H2Priority;
+
+    for (metadata, priority, weight) in [
+        (BrowserRequestMetadata::Fetch, "u=1, i", 220),
+        (BrowserRequestMetadata::Image, "u=2, i", 183),
+    ] {
+        let record = record_one(chrome_config(), subresource(metadata), &[b"h2"]).await?;
+        let h2 = record.h2.context("expected an HTTP/2 preface")?;
+        assert_eq!(
+            h2.header_names(),
+            [
+                "sec-ch-ua-platform",
+                "user-agent",
+                "sec-ch-ua",
+                "sec-ch-ua-mobile",
+                "accept",
+                "sec-fetch-site",
+                "sec-fetch-mode",
+                "sec-fetch-dest",
+                "referer",
+                "accept-encoding",
+                "accept-language",
+                "priority",
+            ],
+            "{metadata:?}"
+        );
+        assert_eq!(h2.header("priority"), Some(priority), "{metadata:?}");
+        // Chrome also chains subresource streams by dependency; Moli does not.
+        assert_eq!(
+            h2.headers_priority,
+            Some(H2Priority {
+                exclusive: true,
+                depends_on: 0,
+                weight,
+            }),
+            "{metadata:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn chrome_profile_http11_header_order_is_close_to_chrome() -> Result<()> {
+    // Known gaps on HTTP/1.1: libcurl writes Connection after all custom
+    // headers (Chrome: right after Host), and `priority` is chosen before ALPN
+    // so it is also sent when the server only speaks HTTP/1.1.
+    let record = record_one(chrome_config(), navigation, &[b"http/1.1"]).await?;
+    let fields = record
+        .http1_fields
+        .context("expected an HTTP/1.1 request")?;
+    let names: Vec<_> = fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Host",
+            "sec-ch-ua",
+            "sec-ch-ua-mobile",
+            "sec-ch-ua-platform",
+            "Upgrade-Insecure-Requests",
+            "User-Agent",
+            "Accept",
+            "Sec-Fetch-Site",
+            "Sec-Fetch-Mode",
+            "Sec-Fetch-User",
+            "Sec-Fetch-Dest",
+            "Accept-Encoding",
+            "Accept-Language",
+            "priority",
+            "Connection",
+        ]
+    );
+    Ok(())
+}

@@ -13,7 +13,10 @@ use moli_cookie_jar::{
     NetworkCookieRequestContext, SharedBrowserCookieStore, StoredCookieQueryReport,
     StoredCookieSetReport, same_site_urls,
 };
-use moli_curl::ProxyScheme;
+use moli_curl::{
+    NetProfile, ProxyScheme,
+    net_profile::chrome::{self, ChromeRequestKind},
+};
 use moli_url::{is_potentially_trustworthy_url, same_origin};
 use tracing::debug;
 use url::Url;
@@ -278,7 +281,7 @@ fn outgoing_request_header_bytes_for_url(
         let value = if header_present(&outgoing, "range") {
             "identity".to_owned()
         } else {
-            crate::content_coding::default_accept_encoding()
+            crate::content_coding::accept_encoding_for(config.net_profile())
         };
         outgoing.push(("Accept-Encoding".to_owned(), value.into_bytes()));
     }
@@ -602,8 +605,12 @@ pub(crate) fn configure_easy<H: Handler>(
             request.allows_credentials_for_url(request_url),
         )?;
     }
-    easy.useragent(request.browser_identity(config).user_agent())
-        .context("failed to set curl user-agent")?;
+    // The Chrome profile sends User-Agent through the ordered header list;
+    // libcurl would otherwise put its own User-Agent line first.
+    if config.net_profile() == NetProfile::Default {
+        easy.useragent(request.browser_identity(config).user_agent())
+            .context("failed to set curl user-agent")?;
+    }
     easy.url(request_url.as_str())
         .with_context(|| anyhow!("failed to set curl request url to {}", request_url))?;
 
@@ -660,6 +667,15 @@ pub(crate) fn configure_easy<H: Handler>(
         && !header_present(&outgoing_headers, "proxy-authorization")
     {
         outgoing_headers.push(("Proxy-Authorization".to_owned(), authorization.into_bytes()));
+    }
+    if config.net_profile() == NetProfile::Chrome {
+        apply_chrome_request_headers(
+            &mut outgoing_headers,
+            config,
+            request,
+            request_url,
+            http_version,
+        );
     }
     if let Some(web_bot_auth) = config.web_bot_auth() {
         let mut signed_headers = outgoing_headers.to_byte_strings();
@@ -742,6 +758,42 @@ pub(crate) fn request_sends_body(request: &Request) -> bool {
         "POST" | "PUT" => true,
         _ => request.body.is_some(),
     }
+}
+
+/// Chrome network profile: the headers libcurl would add itself, Chrome's
+/// `priority`, then Chrome's order. Web Bot Auth signs afterwards, and its
+/// headers follow Chrome's.
+fn apply_chrome_request_headers(
+    outgoing: &mut crate::RequestHeaders,
+    config: &FetchConfig,
+    request: &Request,
+    request_url: &Url,
+    http_version: RequestHttpVersion,
+) {
+    append_encoded_header_if_missing(
+        outgoing,
+        "User-Agent",
+        request.browser_identity(config).user_agent().to_owned(),
+    );
+    append_encoded_header_if_missing(outgoing, "Connection", chrome::CONNECTION.to_owned());
+    let kind = if request.is_navigation_request() {
+        ChromeRequestKind::Navigation
+    } else {
+        ChromeRequestKind::Subresource
+    };
+    // Chrome sends `priority` only over HTTP/2. The protocol is negotiated
+    // later, so send it whenever HTTP/2 is possible (https with ALPN h2).
+    if request_url.scheme() == "https" && http_version == RequestHttpVersion::PreferHttp2 {
+        let destination = request
+            .browser_request_metadata()
+            .map_or("", |metadata| metadata.fetch_destination());
+        append_encoded_header_if_missing(
+            outgoing,
+            "priority",
+            chrome::priority(kind, destination).to_owned(),
+        );
+    }
+    chrome::order_request_headers(kind, outgoing);
 }
 
 fn append_curl_request_header(headers: &mut List, name: &str, value: &[u8]) -> Result<()> {
