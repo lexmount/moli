@@ -2807,6 +2807,67 @@ fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_delete_includes_empty_inline_wrappers_on_the_way_to_content() {
+    for command in ["delete", "forwardDelete"] {
+        let mut vm = new_storage_html_test_vm("https://delete-empty-inline.test/");
+        vm.eval(
+            r#"
+          const host = document.createElement("div");
+          host.contentEditable = "true";
+          document.body.append(host);
+          host.focus();
+          const selection = getSelection();
+          function erase(command, gap) {
+            host.innerHTML = "<b>abc</b>" + gap + "<i>def</i>";
+            const from = host.firstChild.firstChild;
+            const to = host.lastChild.firstChild;
+            if (command === "delete") selection.collapse(to, 0);
+            else selection.collapse(from, from.length);
+            const changed = document.execCommand(command);
+            return [changed, host.innerHTML, from.isConnected, to.isConnected,
+                    selection.isCollapsed].join("|");
+          }
+        "#,
+        )
+        .unwrap();
+        let backward = command == "delete";
+        let expected = if backward {
+            "<b>ab</b><i>def</i>"
+        } else {
+            "<b>abc</b><i>ef</i>"
+        };
+        for gap in [
+            "<span></span>",
+            "<em><span></span></em>",
+            "<unknown></unknown>",
+            "<b></b><i></i>",
+        ] {
+            assert_eq!(
+                vm.eval(&format!("erase('{command}', '{gap}')")).unwrap(),
+                format!("true|{expected}|true|true|true"),
+                "{command} {gap}"
+            );
+        }
+        let gap = if backward {
+            "<br><span></span>"
+        } else {
+            "<span></span><br>"
+        };
+        assert_eq!(
+            vm.eval(&format!("erase('{command}', '{gap}')")).unwrap(),
+            "true|<b>abc</b><i>def</i>|true|true|true"
+        );
+        for gap in ["<span contenteditable=false></span>", "<img>"] {
+            assert_eq!(
+                vm.eval(&format!("erase('{command}', '{gap}')")).unwrap(),
+                "true|<b>abc</b><i>def</i>|true|true|true",
+                "{command} {gap}"
+            );
+        }
+    }
+}
+
+#[test]
 fn exec_command_delete_joins_editable_lines_across_noneditable_blocks() {
     for command in ["delete", "forwardDelete"] {
         let mut vm = new_storage_html_test_vm("https://delete-across-blocks.test/");
