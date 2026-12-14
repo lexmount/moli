@@ -173,6 +173,8 @@ pub(crate) fn main_document_commit_background_events(
             &commit.secure_context_type,
         );
     }
+    // A history update changes the URL but keeps the Document's controller.
+    // Reconcile page-owned SW sessions only when a new Document commits.
     crate::domains::target::refresh_page_service_workers(conn, owner, &mut events);
     events
 }
