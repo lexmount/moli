@@ -26,14 +26,14 @@ use skrifa::{
 use style::computed_values::direction;
 
 use crate::{
-    DocumentLayoutServices,
+    DocumentLayoutServices, LAYOUT_SUBPIXELS_PER_CSS_PIXEL,
     glyph_metrics::{ScalerFont, em_scale, harfbuzz_position},
     stylo_to_parley::{TextBrush, canvas_text_style},
     text::ParleyDocumentServices,
 };
 
 const HANGING_AS_PERCENT_OF_ASCENT: f32 = 80.0;
-/// HarfBuzz and Chromium's `LayoutUnit` both count 1/65536 of a pixel.
+/// HarfBuzz positions use 16.16 fixed point.
 const FIXED_POINT: f32 = 65536.0;
 /// Scaler fonts kept per document; each one owns its font data.
 const MAX_SCALER_FONTS: usize = 64;
@@ -47,6 +47,8 @@ pub struct CanvasTextMetrics {
     pub actual_bounding_box_descent: f32,
     pub font_bounding_box_ascent: f32,
     pub font_bounding_box_descent: f32,
+    pub em_height_ascent: f32,
+    pub em_height_descent: f32,
     pub hanging_baseline: f32,
     pub alphabetic_baseline: f32,
     pub ideographic_baseline: f32,
@@ -61,6 +63,8 @@ impl CanvasTextMetrics {
         actual_bounding_box_descent: 0.0,
         font_bounding_box_ascent: 0.0,
         font_bounding_box_descent: 0.0,
+        em_height_ascent: 0.0,
+        em_height_descent: 0.0,
         hanging_baseline: 0.0,
         alphabetic_baseline: 0.0,
         ideographic_baseline: 0.0,
@@ -110,6 +114,8 @@ fn same_variations(a: &[FontVariation], b: &[FontVariation]) -> bool {
 struct PrimaryFont {
     ascent: f32,
     descent: f32,
+    em_ascent: f32,
+    em_descent: f32,
     hanging_baseline: Option<f32>,
     alphabetic_baseline: Option<f32>,
     ideographic_baseline: Option<f32>,
@@ -268,6 +274,8 @@ impl ParleyDocumentServices {
             actual_bounding_box_descent: bounds.bottom(),
             font_bounding_box_ascent: primary.ascent,
             font_bounding_box_descent: primary.descent,
+            em_height_ascent: primary.em_ascent,
+            em_height_descent: primary.em_descent,
             hanging_baseline: primary
                 .hanging_baseline
                 .unwrap_or_else(|| primary.ascent * HANGING_AS_PERCENT_OF_ASCENT / 100.0),
@@ -374,41 +382,37 @@ impl ParleyDocumentServices {
         };
         let attributes = Attributes::new(style.font_width, style.font_style, style.font_weight);
         let variations = style_variations(style);
-        let faces: Vec<Option<FontData>> = families
-            .iter()
-            .map(|family| {
-                let query_family = match family {
-                    FontFamilyName::Named(name) => QueryFamily::Named(name),
-                    FontFamilyName::Generic(family) => QueryFamily::Generic(*family),
-                };
-                let FontContext {
-                    collection,
-                    source_cache,
-                } = &mut self.font_context;
-                let mut query = collection.query(source_cache);
-                query.set_families([query_family]);
-                query.set_attributes(attributes);
-                let mut data = None;
-                query.matches_with(|font| {
-                    data = Some(FontData::new(font.blob.clone(), font.index));
-                    QueryStatus::Stop
-                });
-                data
-            })
-            .collect();
-        let data = faces.into_iter().flatten().next()?;
+        let data = families.iter().find_map(|family| {
+            let query_family = match family {
+                FontFamilyName::Named(name) => QueryFamily::Named(name),
+                FontFamilyName::Generic(family) => QueryFamily::Generic(*family),
+            };
+            let FontContext {
+                collection,
+                source_cache,
+            } = &mut self.font_context;
+            let mut query = collection.query(source_cache);
+            query.set_families([query_family]);
+            query.set_attributes(attributes);
+            let mut data = None;
+            query.matches_with(|font| {
+                data = Some(FontData::new(font.blob.clone(), font.index));
+                QueryStatus::Stop
+            });
+            data
+        })?;
         let scaler = self.scaler_font(data.clone(), style.font_size, variations, &[])?;
         let (ascent, descent) = scaler.ascent_descent();
         let scale = style.font_size / f32::from(scaler.units_per_em);
-        let baseline = |tag: &[u8; 4]| {
-            FontRef::from_index(data.data.data(), data.index)
-                .ok()
-                .and_then(|font| base_baseline(&font, tag))
-                .map(|value| value * scale)
-        };
+        let font = FontRef::from_index(data.data.data(), data.index).ok()?;
+        let baseline = |tag: &[u8; 4]| base_baseline(&font, tag).map(|value| value * scale);
+        let (em_ascent, em_descent) =
+            normalized_em_metrics(&font, style.font_size, ascent, descent);
         Some(PrimaryFont {
             ascent,
             descent,
+            em_ascent,
+            em_descent,
             hanging_baseline: baseline(b"hang"),
             alphabetic_baseline: baseline(b"romn"),
             ideographic_baseline: baseline(b"idmo"),
@@ -725,6 +729,30 @@ impl GlyphBounds {
             height: self.max_y - self.min_y,
         }
     }
+}
+
+/// The top, middle and bottom baselines use the em box. Preserve the OS/2
+/// typographic ascent ratio while rounding the full em to layout precision.
+fn normalized_em_metrics(font: &FontRef<'_>, size: f32, ascent: f32, descent: f32) -> (f32, f32) {
+    let (a, d) = font
+        .os2()
+        .ok()
+        .map(|table| {
+            (
+                f32::from(table.s_typo_ascender()),
+                -f32::from(table.s_typo_descender()),
+            )
+        })
+        .filter(|&(a, d)| a > 0.0 && d >= 0.0)
+        .unwrap_or((ascent, descent));
+    if a < 0.0 || d < 0.0 || a + d <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let round = |value: f32| {
+        (value * LAYOUT_SUBPIXELS_PER_CSS_PIXEL).round() / LAYOUT_SUBPIXELS_PER_CSS_PIXEL
+    };
+    let above = round(a * size / (a + d));
+    (above, round(size) - above)
 }
 
 /// Baseline position from the BASE table for the default script, in font

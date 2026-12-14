@@ -2065,17 +2065,25 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
             canvas_text::measure_canvas_text(unsafe { &*runtime }, canvas, &font, &parsed.text)
         },
     );
+    let baseline = match canvas_text_baseline(scope, args.this()) {
+        TextBaseline::Top => metrics.em_height_ascent,
+        TextBaseline::Hanging => metrics.hanging_baseline,
+        TextBaseline::Middle => (metrics.em_height_ascent - metrics.em_height_descent) * 0.5,
+        TextBaseline::Alphabetic => metrics.alphabetic_baseline,
+        TextBaseline::Ideographic => metrics.ideographic_baseline,
+        TextBaseline::Bottom => -metrics.em_height_descent,
+    };
     let declaration = CanvasTextMetricsDeclaration {
         width: f64::from(metrics.width),
         actual_bounding_box_left: f64::from(metrics.actual_bounding_box_left),
         actual_bounding_box_right: f64::from(metrics.actual_bounding_box_right),
-        font_bounding_box_ascent: f64::from(metrics.font_bounding_box_ascent),
-        font_bounding_box_descent: f64::from(metrics.font_bounding_box_descent),
-        actual_bounding_box_ascent: f64::from(metrics.actual_bounding_box_ascent),
-        actual_bounding_box_descent: f64::from(metrics.actual_bounding_box_descent),
-        hanging_baseline: f64::from(metrics.hanging_baseline),
-        alphabetic_baseline: f64::from(metrics.alphabetic_baseline),
-        ideographic_baseline: f64::from(metrics.ideographic_baseline),
+        font_bounding_box_ascent: f64::from(metrics.font_bounding_box_ascent - baseline),
+        font_bounding_box_descent: f64::from(metrics.font_bounding_box_descent + baseline),
+        actual_bounding_box_ascent: f64::from(metrics.actual_bounding_box_ascent - baseline),
+        actual_bounding_box_descent: f64::from(metrics.actual_bounding_box_descent + baseline),
+        hanging_baseline: f64::from(metrics.hanging_baseline - baseline),
+        alphabetic_baseline: f64::from(metrics.alphabetic_baseline - baseline),
+        ideographic_baseline: f64::from(metrics.ideographic_baseline - baseline),
     };
     let relevant_context = canvas_context_relevant_context(scope, args.this())
         .unwrap_or_else(|| scope.get_current_context());

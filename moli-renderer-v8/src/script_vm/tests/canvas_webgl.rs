@@ -966,6 +966,44 @@ fn canvas_text_metrics_width_is_a_branded_readonly_snapshot() {
 }
 
 #[test]
+fn canvas_text_metrics_follow_the_selected_baseline_without_changing_width() {
+    let mut vm = new_storage_test_vm("https://canvas-metrics-baseline.test/");
+    let result = vm.eval(r#"
+(() => {
+  const close = (a, b) => Math.abs(a - b) < 0.0001;
+  for (const ctx of [document.createElement('canvas').getContext('2d'),
+                     new OffscreenCanvas(2, 2).getContext('2d')]) {
+    ctx.font = '20px Arial';
+    const measure = baseline => {
+      ctx.textBaseline = baseline;
+      return ctx.measureText('Hg');
+    };
+    const alpha = measure('alphabetic');
+    const top = measure('top'), bottom = measure('bottom'), middle = measure('middle');
+    if (!close(alpha.alphabeticBaseline, 0) ||
+        !close(bottom.alphabeticBaseline - top.alphabeticBaseline, 20) ||
+        !close(middle.alphabeticBaseline, (top.alphabeticBaseline + bottom.alphabeticBaseline) / 2))
+      return 'em box';
+    const hanging = measure('hanging'), ideographic = measure('ideographic');
+    if (!close(hanging.hangingBaseline, 0) || !close(ideographic.ideographicBaseline, 0))
+      return 'named baselines';
+    for (const m of [top, bottom, middle, hanging, ideographic]) {
+      if (m.width !== alpha.width || m.actualBoundingBoxLeft !== alpha.actualBoundingBoxLeft ||
+          m.actualBoundingBoxRight !== alpha.actualBoundingBoxRight) return 'horizontal';
+      for (const key of ['actualBoundingBoxAscent', 'fontBoundingBoxAscent', 'hangingBaseline',
+                         'ideographicBaseline', 'actualBoundingBoxDescent', 'fontBoundingBoxDescent']) {
+        const sign = key.endsWith('Descent') ? -1 : 1;
+        if (!close(m[key] - alpha[key], sign * m.alphabeticBaseline)) return key;
+      }
+    }
+  }
+  return 'ok';
+})()
+"#).expect("measureText across baselines");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_text_metrics_uses_the_context_realm() {
     let mut vm = new_storage_test_vm("https://text-metrics-realm.test/");
     let result = vm
