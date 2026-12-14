@@ -2,10 +2,16 @@
 
 const ciWorkflowPaths = new Set([
   '.github/workflows/ci.yml',
+  '.github/workflows/linux-armv7.yml',
+  '.github/workflows/macos-tls.yml',
   '.github/workflows/molio-ci.yml',
 ]);
 
 function belongsToPr(run, pullRequest) {
+  const created = Date.parse(run.created_at);
+  const duringPr = created >= Date.parse(pullRequest.created_at) &&
+    created <= Date.parse(pullRequest.closed_at);
+  if (!duringPr) return false;
   if (run.pull_requests?.length) {
     return run.pull_requests.some((pr) => pr.number === pullRequest.number);
   }
@@ -13,53 +19,71 @@ function belongsToPr(run, pullRequest) {
   // commits may no longer link to the PR either, so use the source repository
   // and branch during the PR's lifetime, never just its latest HEAD SHA.
   const repositoryId = pullRequest.head.repo?.id;
-  const created = Date.parse(run.created_at);
   return Number.isInteger(repositoryId) &&
     run.head_repository?.id === repositoryId &&
-    run.head_branch === pullRequest.head.ref &&
-    created >= Date.parse(pullRequest.created_at) &&
-    created <= Date.parse(pullRequest.closed_at);
+    run.head_branch === pullRequest.head.ref;
+}
+
+async function* closedPrRuns({ github, context, core }) {
+  // Snapshot before cancelling so pagination can't shift under us. A run can
+  // transition from queued to in_progress between requests.
+  const runs = new Map();
+  let oldest = Infinity;
+  for (const status of ['requested', 'waiting', 'pending', 'queued', 'in_progress']) {
+    const active = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+      ...context.repo,
+      event: 'pull_request',
+      status,
+      per_page: 100,
+    });
+    for (const run of active) {
+      if (run.event !== 'pull_request' || run.status === 'completed' || !ciWorkflowPaths.has(run.path)) continue;
+      const created = Date.parse(run.created_at);
+      if (!Number.isFinite(created)) continue;
+      oldest = Math.min(oldest, created);
+      runs.set(run.id, run);
+    }
+  }
+  if (!runs.size) return;
+
+  // A PR closed before the oldest active run cannot own any of these runs.
+  // Read only trusted API data, never PR numbers or branch names from the signal.
+  const pages = github.paginate.iterator(github.rest.pulls.list, {
+    ...context.repo,
+    state: 'closed',
+    sort: 'updated',
+    direction: 'desc',
+    per_page: 100,
+  });
+  for await (const { data } of pages) {
+    for (const pr of data) {
+      if (Date.parse(pr.updated_at) < oldest) return;
+      const matches = [...runs.values()].filter((run) => belongsToPr(run, pr));
+      if (!matches.length) continue;
+
+      const { data: current } = await github.rest.pulls.get({
+        ...context.repo,
+        pull_number: pr.number,
+      });
+      if (current.state !== 'closed') {
+        core.notice(`PR #${pr.number} has reopened; keeping its CI runs.`);
+        continue;
+      }
+      for (const run of matches) {
+        if (!belongsToPr(run, current)) continue;
+        runs.delete(run.id);
+        yield { run, number: current.number };
+      }
+      if (!runs.size) return;
+    }
+  }
 }
 
 async function cancelClosedPrCi({ github, context, core }) {
-  const pullRequest = context.payload.pull_request;
-  if (context.payload.action !== 'closed' || !Number.isInteger(pullRequest?.number)) {
-    throw new Error('A closed pull request event is required');
-  }
-
   const { owner, repo } = context.repo;
-  const number = pullRequest.number;
-  const { data: current } = await github.rest.pulls.get({
-    owner,
-    repo,
-    pull_number: number,
-  });
-  if (current.state !== 'closed') {
-    core.notice(`PR #${number} has reopened; keeping its CI runs.`);
-    return [];
-  }
-
-  // Collect every page before cancelling: all revisions belong to the PR,
-  // including queued runs for older HEADs. A branch name alone is not identity.
-  const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
-    owner,
-    repo,
-    event: 'pull_request',
-    branch: current.head.ref,
-    created: `${current.created_at}..${current.closed_at}`,
-    per_page: 100,
-  });
   const cancelled = [];
   const errors = [];
-  for (const run of runs) {
-    if (
-      run.event !== 'pull_request' ||
-      run.status === 'completed' ||
-      !ciWorkflowPaths.has(run.path) ||
-      !belongsToPr(run, current)
-    ) {
-      continue;
-    }
+  for await (const { run, number } of closedPrRuns({ github, context, core })) {
     try {
       await github.rest.actions.cancelWorkflowRun({ owner, repo, run_id: run.id });
       cancelled.push(run.id);
@@ -88,9 +112,9 @@ async function cancelClosedPrCi({ github, context, core }) {
     }
   }
   if (errors.length > 0) {
-    throw new AggregateError(errors, `Could not cancel ${errors.length} CI run(s) for PR #${number}`);
+    throw new AggregateError(errors, `Could not cancel ${errors.length} CI run(s) for closed PRs`);
   }
-  core.info(`Requested cancellation of ${cancelled.length} unfinished CI run(s) for PR #${number}.`);
+  core.info(`Requested cancellation of ${cancelled.length} unfinished CI run(s) for closed PRs.`);
   return cancelled;
 }
 

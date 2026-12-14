@@ -1,11 +1,20 @@
 name: Cancel closed PR CI
 
 on:
-  pull_request_target:
-    types: [closed]
+  workflow_run:
+    workflows: [PR closed]
+    types: [requested]
+  # Also catch missed close events (e.g. merge conflicts) and old queued runs.
+  schedule:
+    - cron: '17 * * * *'
 
-# Run trusted default-branch code so closing an unmerged or fork PR can also
-# cancel its validation. CI revisions otherwise run independently.
+# Each sweep covers all closed PRs. Coalesce bursts without interrupting cleanup.
+concurrency:
+  group: cancel-closed-pr-ci
+  cancel-in-progress: false
+
+# Only default-branch code can request cancellation. The triggering workflow
+# supplies no PR numbers, code or artifacts.
 permissions:
   actions: write
   contents: read
@@ -14,11 +23,12 @@ permissions:
 jobs:
   cancel:
     name: Cancel closed PR validation
+    if: github.event_name == 'schedule' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout trusted cancellation helper
-        uses: actions/checkout@v4
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
