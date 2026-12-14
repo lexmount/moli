@@ -5465,6 +5465,61 @@ fn exec_command_toggles_and_converts_lists_without_losing_selection() {
 }
 
 #[test]
+fn exec_command_lists_merge_across_collapsed_text_and_keep_its_ranges() {
+    let mut vm = new_parsed_test_vm(
+        "https://list-whitespace.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  for (const [command, tag] of [["insertOrderedList", "ol"], ["insertUnorderedList", "ul"]]) {
+    const list = word => "<" + tag + "><li>" + word + "</li></" + tag + ">";
+    for (const side of ["before", "after", "both"]) {
+      const before = side !== "after", after = side !== "before";
+      host.innerHTML = (before ? list("a") + " \n" : "") + "<p>text</p>" + (after ? "\t " + list("b") : "");
+      const paragraph = host.querySelector("p");
+      const kept = before ? host.firstChild : host.lastChild;
+      const gap = before ? paragraph.previousSibling : paragraph.nextSibling;
+      const tail = gap.splitText(1);
+      const live = document.createRange();
+      live.setStart(gap, 0);
+      live.setEnd(tail, 1);
+      const text = paragraph.firstChild;
+      selection.setBaseAndExtent(text, 3, text, 1);
+      const range = selection.getRangeAt(0);
+      const items = (before ? "<li>a</li> \n" : "") + "<li>text</li>" + (after ? "\t <li>b</li>" : "");
+      if (!document.execCommand(command) || host.firstChild !== kept || host.lastChild !== kept
+          || kept.innerHTML !== items || gap.parentNode !== kept || tail.parentNode !== kept
+          || live.startContainer !== gap || live.endContainer !== tail || live.toString() !== (before ? " \n" : "\t ")
+          || selection.getRangeAt(0) !== range || selection.anchorNode !== text || selection.anchorOffset !== 3
+          || selection.focusNode !== text || selection.focusOffset !== 1 || !document.queryCommandState(command))
+        return command + " " + side + " " + host.innerHTML + " " + JSON.stringify(live.toString());
+    }
+    for (const [whiteSpace, gap] of [["normal", "&nbsp;"], ["normal", "x"], ["normal", "<br>"],
+                                     ["pre", " "], ["pre-line", "\n"], ["break-spaces", "\t"]]) {
+      host.style.whiteSpace = whiteSpace;
+      host.innerHTML = list("a") + gap + "<p>text</p>";
+      const separator = host.firstChild.nextSibling;
+      selection.selectAllChildren(host.querySelector("p").firstChild);
+      if (!document.execCommand(command) || host.querySelectorAll(tag).length !== 2
+          || host.firstChild.nextSibling !== separator)
+        return command + " " + whiteSpace + " " + host.innerHTML;
+    }
+    host.style.whiteSpace = "";
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_lists_split_inline_formatting_at_line_breaks() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-list-lines.test/",

@@ -7,12 +7,29 @@ use super::{
 };
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
+use crate::dom::native::{Node, NodeType};
 use crate::native_bridge::element::ComputedStyleRead;
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 
 const SPACE: u16 = 0x20;
 const NBSP: u16 = 0xa0;
+
+pub(super) fn is_collapsed_whitespace(
+    runtime: &PageScriptHost,
+    parent: DomHandle,
+    node: &Node,
+) -> bool {
+    if !matches!(node.node_type(), NodeType::Text | NodeType::CDataSection) {
+        return false;
+    }
+    let Some(text) = node.character_data_value().and_then(|text| text.as_str()) else {
+        return false;
+    };
+    let collapse = white_space(runtime, parent);
+    text.encode_utf16()
+        .all(|unit| collapses_white_space(collapse, unit))
+}
 
 pub(super) fn prepare_boundaries(
     scope: &mut v8::PinScope<'_, '_>,
