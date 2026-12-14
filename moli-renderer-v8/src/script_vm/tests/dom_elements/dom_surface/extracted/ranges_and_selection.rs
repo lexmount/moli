@@ -1546,6 +1546,96 @@ fn keyboard_deletion_clears_the_selected_final_list_item() {
 }
 
 #[test]
+fn keyboard_deletion_preserves_a_selected_list_containing_noneditable_items() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://list-selection.test/",
+            "<!doctype html><div contenteditable><ul id=items></ul></div>",
+        );
+        vm.eval(
+            r#"
+            const host = document.querySelector("div");
+            const list = host.firstChild;
+            const selection = getSelection();
+            const events = [];
+            host.focus();
+            function select(items) {
+              events.length = 0;
+              list.innerHTML = items;
+              selection.setBaseAndExtent(host, 1, host, 0);
+            }
+            host.onbeforeinput = event => {
+              const [range] = event.getTargetRanges();
+              events.push([range.startContainer.nodeName, range.startOffset,
+                           range.endContainer.nodeName, range.endOffset].join("/"));
+            };
+            host.oninput = () => events.push("input");
+            const locked = '<li contenteditable="false">xyz</li>';
+            select('<li value="4"><b>abc</b></li>' + locked + '<li>😀</li>');
+            const first = list.firstChild;
+            const island = first.nextSibling;
+            host.addEventListener("beforeinput", event => event.preventDefault(), { once: true });
+            "#,
+        )
+        .unwrap();
+        let press = |vm: &mut StandaloneScriptVmHarness| {
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+        };
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("island.isConnected && list.childNodes.length === 3 && events.join()")
+                .unwrap(),
+            "#text/0/#text/2",
+            "{key}"
+        );
+        press(&mut vm);
+        assert_eq!(
+            vm.eval(
+                r#"
+                [events.join(), host.firstChild === list, first === list.firstChild,
+                 list.innerHTML, island.textContent, selection.anchorNode === first,
+                 selection.anchorOffset].join("|")
+                "#,
+            )
+            .unwrap(),
+            r#"#text/0/#text/2,#text/0/#text/2,input|true|true|<li value="4"><br></li>|xyz|true|0"#,
+            "{key}"
+        );
+        vm.eval("select(locked); const only = list.firstChild")
+            .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval(
+                r#"
+                [events.join(), list.isConnected, only.isConnected, only.textContent,
+                 list.innerHTML, selection.anchorNode === list.firstChild].join("|")
+                "#,
+            )
+            .unwrap(),
+            "UL/0/UL/1,input|true|false|xyz|<li><br></li>|true",
+            "{key}"
+        );
+        vm.eval(
+            r#"
+            select(locked + "<li>abc</li>");
+            const last = list.lastChild;
+            host.addEventListener("beforeinput", () => {
+              selection.setBaseAndExtent(last.firstChild, 0, last.firstChild, 1);
+            }, { once: true });
+            "#,
+        )
+        .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("events.join() + '|' + list.innerHTML").unwrap(),
+            r#"UL/0/#text/3,input|<li contenteditable="false">xyz</li><li>bc</li>"#,
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn keyboard_deletion_replaces_a_selected_empty_list_in_its_parent() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
