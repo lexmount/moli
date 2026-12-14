@@ -1473,6 +1473,7 @@ async fn collect_streaming_raw_response_as_text(
 fn streaming_raw_response_from_cached_subresource(response: RawResponse) -> StreamingRawResponse {
     let mut head = response.head();
     head.from_cache = true;
+    head.network_metadata.connection = None;
     head.cache_state = moli_fetch::ResponseCacheState::Local;
     head.cookie_set_reports.clear();
     mark_redirects_as_cached(&mut head.redirect_chain);
@@ -1487,6 +1488,7 @@ fn streaming_raw_response_from_local_response(response: Response) -> StreamingRa
 fn response_with_memory_cache_hit(mut response: Response) -> Response {
     response.from_cache = true;
     response.cache_state = moli_fetch::ResponseCacheState::Local;
+    response.network_metadata.connection = None;
     response.cookie_set_reports.clear();
     mark_redirects_as_cached(&mut response.redirect_chain);
     response.with_network_request_extra_info(None)
@@ -1495,6 +1497,7 @@ fn response_with_memory_cache_hit(mut response: Response) -> Response {
 fn mark_redirects_as_cached(redirects: &mut [moli_fetch::RedirectInfo]) {
     for redirect in redirects {
         redirect.from_cache = true;
+        redirect.network_metadata.connection = None;
         redirect.network_extra_info_available = false;
         redirect.request_extra_info = None;
         redirect.response_extra_info = None;

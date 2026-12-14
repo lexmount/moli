@@ -62,7 +62,7 @@ impl WorkerScriptResource {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         moli_fetch::Response::from_head_and_lossy_body_bytes(head, bytes.into())
     }
@@ -421,7 +421,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
 
         let resource =
@@ -819,7 +819,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         let mut resource =
             WorkerScriptResource::from_response_parts(script_url.clone(), &head, body, 0);

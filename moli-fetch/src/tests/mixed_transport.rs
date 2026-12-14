@@ -150,7 +150,7 @@ async fn mixed_http2_and_websocket(tls: bool, shutdown: bool) -> Result<()> {
     )
     .await??;
     assert_eq!(
-        fast.negotiated_http_version,
+        fast.network_metadata.negotiated_http_version,
         Some(NegotiatedHttpVersion::Http2)
     );
     assert_eq!(fast.body_text(), "fast");
@@ -206,7 +206,7 @@ async fn mixed_http2_and_websocket(tls: bool, shutdown: bool) -> Result<()> {
     release_tx.send(()).unwrap();
     let response = tokio::time::timeout(DEADLINE, held).await???;
     assert_eq!(
-        response.negotiated_http_version,
+        response.network_metadata.negotiated_http_version,
         Some(NegotiatedHttpVersion::Http2)
     );
     assert_eq!(response.body_text(), "held");
@@ -216,7 +216,7 @@ async fn mixed_http2_and_websocket(tls: bool, shutdown: bool) -> Result<()> {
     )
     .await??;
     assert_eq!(
-        after.negotiated_http_version,
+        after.network_metadata.negotiated_http_version,
         Some(NegotiatedHttpVersion::Http2)
     );
     assert_eq!(after.body_text(), "fast");

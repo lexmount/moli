@@ -301,7 +301,7 @@ fn external_script_redirect_final_url_obeys_script_src_csp() {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         "globalThis.__redirectScriptRan = true;".to_owned(),
     ));
@@ -364,7 +364,7 @@ fn module_csp_snapshot_checks_cached_middle_hop_and_dispatches_reports_once() {
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: true,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     };
     let response = moli_fetch::Response::from_head_and_text_body(
         moli_fetch::ResponseHead {
@@ -378,7 +378,7 @@ fn module_csp_snapshot_checks_cached_middle_hop_and_dispatches_reports_once() {
             redirect_chain: vec![redirect(&original, &middle), redirect(&middle, &final_url)],
             from_cache: true,
             cache_state: moli_fetch::ResponseCacheState::Local,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         "export default 1;".to_owned(),
     );
@@ -453,7 +453,7 @@ fn module_csp_admission_reports_once_for_service_worker_response_alias() {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: moli_fetch::ResponseCacheState::None,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         },
         "export default 42;".to_owned(),
     );

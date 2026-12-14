@@ -588,6 +588,7 @@ fn navigation_response_transport_charge_bytes(
     response: &crate::protocol_types::NavigationResponse,
 ) -> usize {
     string_charge(response.final_url.as_str())
+        .saturating_add(response.network_metadata.retained_bytes())
         .saturating_add(headers_charge(&response.headers))
         .saturating_add(response.body_bytes().len())
         .saturating_add(

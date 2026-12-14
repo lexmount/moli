@@ -425,7 +425,7 @@ impl PendingFetchAuthNavigation {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 b"auth required".to_vec(),
             ),
@@ -1191,7 +1191,7 @@ impl PausedDocumentTransfer {
         head.cookie_set_reports.clear();
         head.from_cache = false;
         head.cache_state = Default::default();
-        head.negotiated_http_version = None;
+        head.network_metadata = Default::default();
         let body = DocumentBodySource::CapturedRaw {
             requested_url: self.pending.navigation.requested_url.clone(),
             request_method: self.pending.navigation.request_method.clone(),

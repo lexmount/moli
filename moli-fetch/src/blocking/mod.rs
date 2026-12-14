@@ -36,9 +36,8 @@ pub(crate) use self::collectors::{
 };
 
 use crate::{
-    CookieHeaderPolicy, FetchConfig, NegotiatedHttpVersion, NetworkRequestExtraInfo, RedirectInfo,
-    Request, RequestAuthScheme, RequestAuthTarget, ResponseHead, dns::HttpConnection,
-    proxy::HttpProxyRoute,
+    CookieHeaderPolicy, FetchConfig, NetworkRequestExtraInfo, RedirectInfo, Request,
+    RequestAuthScheme, RequestAuthTarget, ResponseHead, dns::HttpConnection, proxy::HttpProxyRoute,
 };
 
 const MAX_REDIRECTS: usize = 10;
@@ -73,7 +72,7 @@ pub struct StreamingHtmlResponseStart {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: crate::NetworkResponseMetadata,
     pub network_request_extra_info: Option<NetworkRequestExtraInfo>,
 }
 
@@ -90,7 +89,7 @@ impl StreamingHtmlResponseStart {
             redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
         }
     }
 }
@@ -972,7 +971,7 @@ mod tests {
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         }
     }
 

@@ -326,7 +326,7 @@ impl RendererPreparedAppManifestLoad {
                         response.cookie_set_reports,
                     )
                     .with_from_cache(response.from_cache)
-                    .with_negotiated_http_version(response.negotiated_http_version)
+                    .with_network_metadata(response.network_metadata.clone())
                     .with_network_request_headers(response.network_request_headers)
                     .with_request_initiator_type(SubresourceRequestInitiatorType::Other);
                     (result, record, cacheable)

@@ -15,7 +15,7 @@ use moli_core::page::{
     RendererRuntimeRealmInfo, SubresourceRequestInitiatorType,
 };
 use moli_fetch::{
-    NegotiatedHttpVersion, NetworkObservationJournal, RedirectInfo, RequestHeaders, ResponseHead,
+    NetworkObservationJournal, NetworkResponseMetadata, RedirectInfo, RequestHeaders, ResponseHead,
     StreamingRawResponse,
 };
 
@@ -675,7 +675,7 @@ impl MainDocumentBodyProgressSource {
             &network_observation_journal,
             network_extra_info_available,
             head.from_cache,
-            head.negotiated_http_version,
+            head.network_metadata.clone(),
         );
         self.body_network_progress_for_completed_events(
             CompletedMainDocumentNetworkEvents::new(
@@ -687,7 +687,7 @@ impl MainDocumentBodyProgressSource {
                 network_extra_info_available,
                 head.from_cache,
             )
-            .with_negotiated_http_version(head.negotiated_http_version)
+            .with_network_metadata(head.network_metadata.clone())
             .with_network_observation_journal(network_observation_journal),
         )
     }
@@ -703,16 +703,14 @@ impl MainDocumentBodyProgressSource {
         network_observation_journal: &NetworkObservationJournal,
         network_extra_info_available: bool,
         response_from_cache: bool,
-        negotiated_http_version: Option<NegotiatedHttpVersion>,
+        network_metadata: NetworkResponseMetadata,
     ) {
         let Some(live_source) = self.live_source.as_ref() else {
             return;
         };
-        live_source.certificate.observe(
-            final_url,
-            network_observation_journal,
-            redirect_chain.len(),
-        );
+        live_source
+            .certificate
+            .observe(final_url, &network_metadata);
         match self.response_visibility {
             MainDocumentResponseVisibility::Immediate => {
                 live_source.emit_redirect_requests(
@@ -730,7 +728,7 @@ impl MainDocumentBodyProgressSource {
                     redirect_chain.len(),
                     network_extra_info_available,
                     response_from_cache,
-                    negotiated_http_version,
+                    network_metadata,
                 );
             }
             MainDocumentResponseVisibility::AfterResponseStageContinue => {
@@ -742,7 +740,7 @@ impl MainDocumentBodyProgressSource {
                     response_headers,
                     network_extra_info_available,
                     response_from_cache,
-                    negotiated_http_version,
+                    network_metadata,
                 );
             }
         }
@@ -751,10 +749,7 @@ impl MainDocumentBodyProgressSource {
     pub(crate) fn emit_response_without_extra_info_into_background_events(
         &self,
         out: &mut Vec<BackgroundProtocolEvent>,
-        final_url: &Url,
-        response_status: u16,
-        response_headers: &[(String, Vec<u8>)],
-        response_from_cache: bool,
+        response: &moli_fetch::RawResponse,
     ) {
         let Some(live_source) = self.live_source.as_ref() else {
             return;
@@ -766,12 +761,12 @@ impl MainDocumentBodyProgressSource {
                 live_source.progress_target(),
                 0,
                 DocumentNetworkResponse {
-                    final_url,
-                    status: response_status,
-                    headers: response_headers,
+                    final_url: &response.final_url,
+                    status: response.status,
+                    headers: &response.headers,
                     cookie_set_reports: &[],
-                    from_cache: response_from_cache,
-                    negotiated_http_version: None,
+                    from_cache: response.from_cache,
+                    network_metadata: response.network_metadata.clone(),
                     encoded_data_length: 0,
                 },
                 false,
@@ -976,7 +971,7 @@ pub(crate) struct CompletedMainDocumentNetworkEvents {
     pub(crate) redirect_chain: Vec<RedirectInfo>,
     pub(crate) network_extra_info_available: bool,
     pub(crate) response_from_cache: bool,
-    negotiated_http_version: Option<NegotiatedHttpVersion>,
+    network_metadata: NetworkResponseMetadata,
     network_observation_journal: NetworkObservationJournal,
     response_stage_metadata_already_emitted: bool,
 }
@@ -999,17 +994,17 @@ impl CompletedMainDocumentNetworkEvents {
             redirect_chain,
             network_extra_info_available,
             response_from_cache,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
             network_observation_journal: NetworkObservationJournal::default(),
             response_stage_metadata_already_emitted: false,
         }
     }
 
-    pub(crate) fn with_negotiated_http_version(
+    pub(crate) fn with_network_metadata(
         mut self,
-        negotiated_http_version: Option<NegotiatedHttpVersion>,
+        network_metadata: NetworkResponseMetadata,
     ) -> Self {
-        self.negotiated_http_version = negotiated_http_version;
+        self.network_metadata = network_metadata;
         self
     }
 
@@ -1191,7 +1186,7 @@ impl MainDocumentLiveNetworkProgressSource {
         redirect_count: usize,
         network_extra_info_available: bool,
         response_from_cache: bool,
-        negotiated_http_version: Option<NegotiatedHttpVersion>,
+        network_metadata: NetworkResponseMetadata,
     ) {
         self.send_progress_events(
             MainDocumentProgressPhase::ResponseReceived,
@@ -1205,7 +1200,7 @@ impl MainDocumentLiveNetworkProgressSource {
                         headers: response_headers,
                         cookie_set_reports: response_cookie_reports,
                         from_cache: response_from_cache,
-                        negotiated_http_version,
+                        network_metadata,
                         encoded_data_length: 0,
                     },
                     network_extra_info_available,
@@ -1225,7 +1220,7 @@ impl MainDocumentLiveNetworkProgressSource {
         response_headers: &[(String, Vec<u8>)],
         network_extra_info_available: bool,
         response_from_cache: bool,
-        negotiated_http_version: Option<NegotiatedHttpVersion>,
+        network_metadata: NetworkResponseMetadata,
     ) {
         self.send_progress_events(
             MainDocumentProgressPhase::ResponseReceived,
@@ -1239,7 +1234,7 @@ impl MainDocumentLiveNetworkProgressSource {
                         headers: response_headers,
                         cookie_set_reports: &[],
                         from_cache: response_from_cache,
-                        negotiated_http_version,
+                        network_metadata,
                         encoded_data_length: 0,
                     },
                     network_extra_info_available,
@@ -1388,7 +1383,7 @@ pub(crate) fn emit_fetch_navigation_redirect_request_background_events(
             None,
             &redirect.headers,
             redirect.from_cache,
-            redirect.negotiated_http_version,
+            &redirect.network_metadata,
         )),
         redirect.redirect_has_extra_info,
         cookie_access_report,
@@ -1523,7 +1518,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
             headers: &network.response_headers,
             cookie_set_reports: &[],
             from_cache: network.from_cache,
-            negotiated_http_version: network.negotiated_http_version,
+            network_metadata: network.network_metadata.clone(),
             encoded_data_length: 0,
         },
         has_extra_info,
@@ -1836,11 +1831,7 @@ impl CompletedMainDocumentProgressContext {
             return Vec::new();
         };
         if let Some(certificate) = &self.certificate {
-            certificate.observe(
-                final_url,
-                &events.network_observation_journal,
-                events.redirect_chain.len(),
-            );
+            certificate.observe(final_url, &events.network_metadata);
         }
         vec![
             DocumentNetworkObservations::Journal(&events.network_observation_journal)
@@ -1853,7 +1844,7 @@ impl CompletedMainDocumentProgressContext {
                         headers: &events.response_headers,
                         cookie_set_reports: &events.response_cookie_reports,
                         from_cache: events.response_from_cache,
-                        negotiated_http_version: events.negotiated_http_version,
+                        network_metadata: events.network_metadata.clone(),
                         encoded_data_length,
                     },
                     events.network_extra_info_available,
@@ -1928,8 +1919,6 @@ enum MainDocumentNavigationProgressEvent {
         cookie_set_reports: Vec<StoredCookieSetReport>,
     },
     ResponseReceived {
-        peer: Option<std::net::SocketAddr>,
-        tls: Option<Arc<moli_fetch::TlsConnectionInfo>>,
         target: MainDocumentProgressEventTarget,
         final_url: Url,
         status: u16,
@@ -1941,7 +1930,7 @@ enum MainDocumentNavigationProgressEvent {
         emit_extra_info: bool,
         encoded_data_length: usize,
         from_cache: bool,
-        negotiated_http_version: Option<NegotiatedHttpVersion>,
+        network_metadata: NetworkResponseMetadata,
         has_extra_info: bool,
     },
     LoadingFinished {
@@ -1960,7 +1949,7 @@ pub(crate) struct MainDocumentRedirectResponse {
     pub(crate) status_text: Option<String>,
     pub(crate) headers: Vec<(String, Vec<u8>)>,
     pub(crate) from_cache: bool,
-    pub(crate) negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub(crate) network_metadata: NetworkResponseMetadata,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2066,7 +2055,7 @@ impl MainDocumentNavigationProgressEvent {
                         redirect.status_text.as_deref(),
                         redirect.headers.as_slice(),
                         redirect.from_cache,
-                        redirect.negotiated_http_version,
+                        &redirect.network_metadata,
                     )
                 });
                 emit::emit_main_document_request_will_be_sent(
@@ -2122,8 +2111,6 @@ impl MainDocumentNavigationProgressEvent {
                 }
             }
             Self::ResponseReceived {
-                peer,
-                tls,
                 target,
                 final_url,
                 status,
@@ -2135,14 +2122,12 @@ impl MainDocumentNavigationProgressEvent {
                 emit_extra_info,
                 encoded_data_length,
                 from_cache,
-                negotiated_http_version,
+                network_metadata,
                 has_extra_info,
             } => {
                 for session_id in &target.session_ids {
                     emit::emit_main_document_response_received(
                         output,
-                        peer,
-                        tls.as_deref(),
                         session_id.as_deref(),
                         &target.request_id,
                         &target.frame_id,
@@ -2158,7 +2143,7 @@ impl MainDocumentNavigationProgressEvent {
                         emit_extra_info,
                         encoded_data_length,
                         from_cache,
-                        negotiated_http_version,
+                        &network_metadata,
                         has_extra_info,
                     );
                 }

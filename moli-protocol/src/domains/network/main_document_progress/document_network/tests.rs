@@ -54,7 +54,7 @@ fn redirects(exchanges: &[NetworkResponseExtraInfo]) -> Vec<RedirectInfo> {
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             from_cache: false,
-            negotiated_http_version: Some(NegotiatedHttpVersion::Http11),
+            network_metadata: moli_fetch::NegotiatedHttpVersion::Http11.into(),
         })
         .collect()
 }
@@ -124,7 +124,7 @@ fn document_observations_preserve_each_hop_after_fetch_announcement() {
                     headers: &headers,
                     cookie_set_reports: &[],
                     from_cache: false,
-                    negotiated_http_version: Some(NegotiatedHttpVersion::Http2),
+                    network_metadata: moli_fetch::NegotiatedHttpVersion::Http2.into(),
                     encoded_data_length: 31,
                 },
                 true,
@@ -297,7 +297,7 @@ fn document_snapshot_uses_transport_cookie_reports_after_response_rewrite() {
             headers: &[],
             cookie_set_reports: &[],
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
             encoded_data_length: 0,
         },
         true,

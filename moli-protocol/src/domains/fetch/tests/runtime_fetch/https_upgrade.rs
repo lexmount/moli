@@ -167,6 +167,11 @@ async fn serve_request(
     } else {
         let (mime, body) = match (secure, path) {
             (true, "/legacy") | (false, "/repeat" | "/download") => return stream.shutdown().await,
+            (true, "/certificate") => (
+                "text/html",
+                r#"<!doctype html><script src="/certificate.js"></script>"#,
+            ),
+            (true, "/certificate.js") => ("text/javascript", "void 0;"),
             (true, "/controlled/sw.js") => ("text/javascript", WORKER),
             (false, "/legacy") => ("text/html", "<!doctype html><title>HTTP fallback</title>"),
             _ => ("text/html", "<!doctype html><title>origin response</title>"),
@@ -200,6 +205,23 @@ async fn network_certificate_comes_from_the_observed_document_connection() {
     assert!(tls["protocol"].as_str().unwrap().starts_with("TLS"));
     assert_eq!(tls["sanList"], json!([HOST, "192.0.2.1", "2001:db8::1"]));
     assert!(tls["validFrom"].as_i64().unwrap() < tls["validTo"].as_i64().unwrap());
+    let script = ctx
+        .sent
+        .iter()
+        .find(|event| {
+            event["method"] == "Network.responseReceived"
+                && event["params"]["response"]["url"] == format!("{HTTPS}/certificate.js")
+        })
+        .expect("script response");
+    let script = &script["params"]["response"];
+    assert_eq!(script["securityDetails"]["sanList"], tls["sanList"]);
+    assert_eq!(script["securityDetails"]["issuer"], tls["issuer"]);
+    assert_eq!(script["remoteIPAddress"], "127.0.0.1");
+    assert_eq!(
+        script["remotePort"],
+        url::Url::parse(&proxy.url).unwrap().port().unwrap()
+    );
+    assert_eq!(proxy.secure_attempts("/certificate.js"), [true]);
     for (id, origin, expected) in [
         (3, HTTPS, json!([proxy.certificate])),
         (4, HTTP, json!([])),

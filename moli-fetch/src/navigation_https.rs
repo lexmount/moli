@@ -158,6 +158,6 @@ fn redirect(from_url: Url, to_url: Url, kind: InternalRedirectKind) -> RedirectI
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: Some(NegotiatedHttpVersion::Http11),
+        network_metadata: NegotiatedHttpVersion::Http11.into(),
     }
 }

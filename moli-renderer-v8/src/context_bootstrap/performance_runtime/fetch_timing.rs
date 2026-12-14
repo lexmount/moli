@@ -104,7 +104,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         let delivered = AsyncSubresourceFetchResponseFilter::service_worker(Default::default());
         for (kind, tao, service_worker, transfer, size, status) in [

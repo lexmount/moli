@@ -25,6 +25,20 @@ pub struct TlsConnectionInfo {
     pub chain: Vec<Vec<u8>>,
 }
 
+impl TlsConnectionInfo {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+            + self.protocol.capacity()
+            + self.cipher.capacity()
+            + self.subject_name.capacity()
+            + self.issuer.capacity()
+            + self.san_list.capacity() * std::mem::size_of::<String>()
+            + self.san_list.iter().map(String::capacity).sum::<usize>()
+            + self.chain.capacity() * std::mem::size_of::<Vec<u8>>()
+            + self.chain.iter().map(Vec::capacity).sum::<usize>()
+    }
+}
+
 // curl-sys does not expose curl_tlssessioninfo or CURLINFO_TLS_SSL_PTR.
 // libcurl's OpenSSL backend ID also covers the AWS-LC build used by Moli.
 #[repr(C)]
@@ -38,7 +52,10 @@ const CURLSSLBACKEND_OPENSSL: c_int = 1;
 /// # Safety
 /// The caller must be in the pre-request callback of the live easy handle.
 /// The SSL pointer is borrowed from libcurl only for this callback.
-pub(crate) unsafe fn capture(handle: NonZeroUsize) -> Option<TlsConnectionInfo> {
+pub(crate) unsafe fn capture(
+    handle: NonZeroUsize,
+    include_chain: bool,
+) -> Option<TlsConnectionInfo> {
     let mut session: *const TlsSession = ptr::null();
     // SAFETY: this option accepts a pointer to the session-info pointer.
     let code = unsafe {
@@ -60,12 +77,17 @@ pub(crate) unsafe fn capture(handle: NonZeroUsize) -> Option<TlsConnectionInfo> 
     // libcurl. Only owned metadata leaves this function.
     let ssl = unsafe { SslRef::from_ptr(session.internals.cast()) };
     let leaf = ssl.peer_certificate()?;
-    let mut chain = vec![leaf.to_der().ok()?];
-    if let Some(peers) = ssl.peer_cert_chain() {
-        for peer in peers {
-            let der = peer.to_der().ok()?;
-            if der != chain[0] {
-                chain.push(der);
+    // Only the document certificate API needs DER. Other responses share
+    // the leaf details with DevTools without copying the entire chain.
+    let mut chain = Vec::new();
+    if include_chain {
+        chain.push(leaf.to_der().ok()?);
+        if let Some(peers) = ssl.peer_cert_chain() {
+            for peer in peers {
+                let der = peer.to_der().ok()?;
+                if der != chain[0] {
+                    chain.push(der);
+                }
             }
         }
     }

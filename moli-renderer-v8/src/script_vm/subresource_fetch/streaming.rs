@@ -859,8 +859,8 @@ impl ScriptVm {
                                 started.head.cookie_set_reports.clone(),
                             )
                             .with_from_cache(started.head.from_cache)
-                            .with_negotiated_http_version(
-                                started.head.negotiated_http_version,
+                            .with_network_metadata(
+                                started.head.network_metadata.clone(),
                             )
                             .with_network_request_extra_info(
                                 started.network_request_headers.clone().map(|headers| {
@@ -939,7 +939,7 @@ impl ScriptVm {
                             started.head.cookie_set_reports.clone(),
                         )
                         .with_from_cache(started.head.from_cache)
-                        .with_negotiated_http_version(started.head.negotiated_http_version)
+                        .with_network_metadata(started.head.network_metadata.clone())
                         .with_network_request_extra_info(
                             started.network_request_headers.clone().map(|headers| {
                                 moli_fetch::NetworkRequestExtraInfo {
@@ -1108,8 +1108,8 @@ impl ScriptVm {
                                     started.head.cookie_set_reports.clone(),
                                 )
                                 .with_from_cache(started.head.from_cache)
-                                .with_negotiated_http_version(
-                                    started.head.negotiated_http_version,
+                                .with_network_metadata(
+                                    started.head.network_metadata.clone(),
                                 )
                                 .with_network_request_extra_info(
                                     started.network_request_headers.clone().map(|headers| {
@@ -1452,7 +1452,7 @@ impl ScriptVm {
                     streaming.head.cookie_set_reports,
                 )
                 .with_from_cache(streaming.head.from_cache)
-                .with_negotiated_http_version(streaming.head.negotiated_http_version)
+                .with_network_metadata(streaming.head.network_metadata.clone())
                 .with_network_request_headers(streaming.network_request_headers)
                 .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
                 .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone())
@@ -1480,7 +1480,7 @@ impl ScriptVm {
                                 streaming.head.cookie_set_reports,
                             )
                             .with_from_cache(streaming.head.from_cache)
-                            .with_negotiated_http_version(streaming.head.negotiated_http_version)
+                            .with_network_metadata(streaming.head.network_metadata.clone())
                             .with_network_request_extra_info(
                                 (streaming.network_request_headers).map(|headers| {
                                     moli_fetch::NetworkRequestExtraInfo {
@@ -1845,8 +1845,8 @@ impl ScriptVm {
                                     streaming.head.cookie_set_reports.clone(),
                                 )
                                 .with_from_cache(streaming.head.from_cache)
-                                .with_negotiated_http_version(
-                                    streaming.head.negotiated_http_version,
+                                .with_network_metadata(
+                                    streaming.head.network_metadata.clone(),
                                 )
                                 .with_network_request_headers(
                                     streaming.network_request_headers.clone(),
@@ -1965,8 +1965,8 @@ impl ScriptVm {
                                             streaming.head.cookie_set_reports.clone(),
                                         )
                                         .with_from_cache(streaming.head.from_cache)
-                                        .with_negotiated_http_version(
-                                            streaming.head.negotiated_http_version,
+                                        .with_network_metadata(
+                                            streaming.head.network_metadata.clone(),
                                         )
                                         .with_network_request_extra_info(
                                             streaming.network_request_headers.clone().map(|headers| {

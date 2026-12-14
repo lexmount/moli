@@ -85,7 +85,7 @@ fn sample_response_head() -> ResponseHead {
         redirect_chain: Vec::new(),
         from_cache: false,
         cache_state: Default::default(),
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }
 }
 
@@ -184,11 +184,11 @@ fn http_status_messages_preserve_bytes_and_explicit_empty_values() {
     let mut head = sample_response_head();
     head.status = 200;
     assert_eq!(head.status_text(), "OK");
-    head.negotiated_http_version = Some(NegotiatedHttpVersion::Http2);
+    head.network_metadata.negotiated_http_version = Some(NegotiatedHttpVersion::Http2);
     assert_eq!(head.status_text(), "");
     head.status_text = Some("Explicit override".to_owned());
     assert_eq!(head.status_text(), "Explicit override");
-    head.negotiated_http_version = Some(NegotiatedHttpVersion::Http11);
+    head.network_metadata.negotiated_http_version = Some(NegotiatedHttpVersion::Http11);
     head.status_text = Some(String::new());
     assert_eq!(head.status_text(), "");
 }
@@ -1931,6 +1931,7 @@ async fn fetch_raw_stream_uses_disk_cache_for_safe_gets() -> Result<()> {
         .fetch_raw_stream_with_cancel(Request::get(&server.url())?, FetchCancelHandle::new())
         .await?;
     assert!(!first.from_cache);
+    assert!(first.network_metadata.connection.is_some());
     let mut first_body = Vec::new();
     while let Some(chunk) = first.next_chunk().await {
         first_body.extend_from_slice(&chunk);
@@ -1942,6 +1943,7 @@ async fn fetch_raw_stream_uses_disk_cache_for_safe_gets() -> Result<()> {
         .fetch_raw_stream_with_cancel(Request::get(&server.url())?, FetchCancelHandle::new())
         .await?;
     assert!(second.from_cache);
+    assert!(second.network_metadata.connection.is_none());
     let mut second_body = Vec::new();
     while let Some(chunk) = second.next_chunk().await {
         second_body.extend_from_slice(&chunk);
@@ -4517,6 +4519,13 @@ fn network_metadata_keeps_raw_304_separate_from_merged_cached_response() {
         crate::ResponseCacheState::Validated
     );
     assert_eq!(second.response().body_bytes(), b"cached");
+    let peer = second
+        .response()
+        .network_metadata
+        .connection
+        .as_ref()
+        .and_then(|connection| connection.peer)
+        .expect("304 network connection");
     let exchange = second
         .observation_journal()
         .exchanges()
@@ -4526,13 +4535,9 @@ fn network_metadata_keeps_raw_304_separate_from_merged_cached_response() {
         header_value(exchange.request().headers(), "If-None-Match"),
         Some("\"v1\"")
     );
-    assert_eq!(
-        exchange
-            .response()
-            .expect("raw revalidation response")
-            .status(),
-        304
-    );
+    let validation = exchange.response().expect("raw revalidation response");
+    assert_eq!(validation.status(), 304);
+    assert_eq!(validation.peer(), Some(peer));
 
     assert!(client.shutdown().is_clean());
     server.shutdown();
@@ -5900,7 +5905,7 @@ fn fetch_runtime_negotiates_http2_over_tls() {
     assert_eq!(response.status_text.as_deref(), Some(""));
     assert_eq!(response.head().status_text(), "");
     assert_eq!(
-        response.negotiated_http_version,
+        response.network_metadata.negotiated_http_version,
         Some(NegotiatedHttpVersion::Http2)
     );
     assert_eq!(server.hits(), 1);
@@ -5922,7 +5927,7 @@ fn fetch_runtime_reports_http10_from_wire_response() {
 
     assert_eq!(response.body_text(), "http10-ok");
     assert_eq!(
-        response.negotiated_http_version,
+        response.network_metadata.negotiated_http_version,
         Some(NegotiatedHttpVersion::Http10)
     );
     server.shutdown();
@@ -5944,7 +5949,7 @@ async fn fetch_runtime_raw_stream_reports_negotiated_http2() -> Result<()> {
     assert_eq!(response.status_text.as_deref(), Some(""));
     assert_eq!(response.head().status_text(), "");
     assert_eq!(
-        response.negotiated_http_version,
+        response.network_metadata.negotiated_http_version,
         Some(NegotiatedHttpVersion::Http2)
     );
     let mut body = Vec::new();

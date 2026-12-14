@@ -51,6 +51,46 @@ impl NegotiatedHttpVersion {
     }
 }
 
+/// Transport facts for one response, including when it becomes a redirect.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkResponseMetadata {
+    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub connection: Option<Arc<NetworkConnectionInfo>>,
+}
+
+impl NetworkResponseMetadata {
+    /// Charge each cache entry or queued response for the shared connection it keeps alive.
+    pub fn retained_bytes(&self) -> usize {
+        let Some(connection) = self.connection.as_deref() else {
+            return 0;
+        };
+        let bytes = std::mem::size_of_val(connection);
+        #[cfg(feature = "tls-observation")]
+        if let Some(tls) = connection.tls.as_deref() {
+            return bytes + tls.retained_bytes();
+        }
+        bytes
+    }
+}
+
+impl From<NegotiatedHttpVersion> for NetworkResponseMetadata {
+    fn from(version: NegotiatedHttpVersion) -> Self {
+        Self {
+            negotiated_http_version: Some(version),
+            connection: None,
+        }
+    }
+}
+
+/// Shared by the response, its wire observation and protocol subscribers.
+/// Local cache hits and synthetic responses have no live connection.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct NetworkConnectionInfo {
+    pub peer: Option<std::net::SocketAddr>,
+    #[cfg(feature = "tls-observation")]
+    pub tls: Option<Arc<crate::TlsConnectionInfo>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResponseHead {
     pub final_url: Url,
@@ -66,7 +106,7 @@ pub struct ResponseHead {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: NetworkResponseMetadata,
 }
 
 impl ResponseHead {
@@ -94,7 +134,7 @@ impl ResponseHead {
             request_cookie_report: self.request_cookie_report,
             cookie_set_reports: self.cookie_set_reports,
             from_cache: self.from_cache,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata,
         }
     }
 
@@ -186,7 +226,7 @@ impl ResponseHead {
     pub fn status_text(&self) -> &str {
         self.status_text.as_deref().unwrap_or_else(|| {
             if matches!(
-                self.negotiated_http_version,
+                self.network_metadata.negotiated_http_version,
                 Some(NegotiatedHttpVersion::Http2 | NegotiatedHttpVersion::Http3)
             ) {
                 ""
@@ -463,7 +503,7 @@ pub struct Response {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
 }
 
@@ -484,7 +524,7 @@ impl Clone for Response {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
             network_request_extra_info: self.network_request_extra_info.clone(),
         }
     }
@@ -539,7 +579,7 @@ impl Response {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
         }
     }
 
@@ -578,7 +618,7 @@ impl Response {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
-            negotiated_http_version: head.negotiated_http_version,
+            network_metadata: head.network_metadata,
             network_request_extra_info: None,
         })
     }
@@ -597,7 +637,7 @@ impl Response {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
-            negotiated_http_version: head.negotiated_http_version,
+            network_metadata: head.network_metadata,
             network_request_extra_info: None,
         })
     }
@@ -614,7 +654,7 @@ impl Response {
             redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata,
         };
         let (body, body_bytes) = self
             .body
@@ -652,7 +692,7 @@ impl Response {
             redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata,
         };
         (head, self.body)
     }
@@ -679,7 +719,7 @@ pub struct RawResponse {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
 }
 
@@ -700,7 +740,7 @@ impl Clone for RawResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
             network_request_extra_info: self.network_request_extra_info.clone(),
         }
     }
@@ -749,7 +789,7 @@ impl RawResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
         }
     }
 
@@ -774,7 +814,7 @@ impl RawResponse {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
-            negotiated_http_version: head.negotiated_http_version,
+            network_metadata: head.network_metadata,
             network_request_extra_info: None,
         })
     }
@@ -793,7 +833,7 @@ impl RawResponse {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
-            negotiated_http_version: head.negotiated_http_version,
+            network_metadata: head.network_metadata,
             network_request_extra_info: None,
         })
     }
@@ -810,7 +850,7 @@ impl RawResponse {
             redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata,
         };
         (head, self.body)
     }
@@ -914,5 +954,5 @@ pub struct RedirectInfo {
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub cookie_set_reports: Vec<StoredCookieSetReport>,
     pub from_cache: bool,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: NetworkResponseMetadata,
 }

@@ -940,7 +940,7 @@ pub(super) fn stale_loaded_completion(
                     request_body: None,
                     redirect_chain: Vec::new(),
                     network_response_extra_info: None,
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 }),
             },
         ))),

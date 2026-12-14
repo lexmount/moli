@@ -45,7 +45,7 @@ async fn assert_streaming_redirect_chain(reply_boundary: RendererReplyBoundary) 
                     request_cookie_report: None,
                     cookie_set_reports: Vec::new(),
                     from_cache: false,
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 };
                 from_url = to_url;
                 redirect

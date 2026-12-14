@@ -44,7 +44,7 @@ use http_auth::parser::ChallengeParser;
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
 use moli_dom::NodeId;
 use moli_fetch::{
-    NegotiatedHttpVersion, NetworkRequestExtraInfo, NetworkResponseExtraInfo, RedirectInfo,
+    NetworkRequestExtraInfo, NetworkResponseExtraInfo, NetworkResponseMetadata, RedirectInfo,
     RequestAuth, RequestAuthScheme, RequestAuthTarget, Response, ResponseBody, ResponseHead,
 };
 use moli_web_mime::{extract_response_mime_essence, is_json_mime};
@@ -278,7 +278,7 @@ pub struct NavigationResponse {
     pub redirect_chain: Vec<NavigationRedirect>,
     pub from_cache: bool,
     pub cache_state: moli_fetch::ResponseCacheState,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: NetworkResponseMetadata,
     redirect_source: moli_fetch::RedirectSource,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     network_response_extra_info: Option<Box<NetworkResponseExtraInfo>>,
@@ -301,7 +301,7 @@ impl Clone for NavigationResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
             redirect_source: self.redirect_source,
             network_request_extra_info: self.network_request_extra_info.clone(),
             network_response_extra_info: self.network_response_extra_info.clone(),
@@ -360,7 +360,7 @@ impl NavigationResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
         }
     }
 
@@ -442,7 +442,7 @@ impl NavigationResponse {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
-            negotiated_http_version: head.negotiated_http_version,
+            network_metadata: head.network_metadata,
             redirect_source: moli_fetch::RedirectSource::Network,
             network_request_extra_info: None,
             network_response_extra_info: None,
@@ -471,7 +471,7 @@ impl NavigationResponse {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             body,
         )
@@ -506,7 +506,7 @@ impl NavigationResponse {
             redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata,
         };
         let (body, body_bytes) = self
             .body
@@ -544,7 +544,7 @@ impl NavigationResponse {
             redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata,
         };
         (head, self.body)
     }
@@ -1117,7 +1117,7 @@ struct SubresourceNetworkRecordInner {
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
     network_request_headers: Option<Vec<(String, String)>>,
-    negotiated_http_version: Option<NegotiatedHttpVersion>,
+    network_metadata: NetworkResponseMetadata,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1195,7 +1195,7 @@ pub struct SubresourceResponseStarted {
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
-    negotiated_http_version: Option<NegotiatedHttpVersion>,
+    network_metadata: NetworkResponseMetadata,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1245,7 +1245,7 @@ impl PartialEq for SubresourceNetworkRecord {
                 && left.cookie_set_reports == right.cookie_set_reports
                 && left.from_cache == right.from_cache
                 && left.network_request_headers == right.network_request_headers
-                && left.negotiated_http_version == right.negotiated_http_version)
+                && left.network_metadata == right.network_metadata)
     }
 }
 
@@ -1381,7 +1381,7 @@ impl SubresourceResponseStarted {
             cookie_set_reports,
             from_cache: false,
             network_request_extra_info: None,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         }
     }
 
@@ -1407,11 +1407,8 @@ impl SubresourceResponseStarted {
         self.network_request_extra_info.as_ref()
     }
 
-    pub fn with_negotiated_http_version(
-        mut self,
-        negotiated_http_version: Option<NegotiatedHttpVersion>,
-    ) -> Self {
-        self.negotiated_http_version = negotiated_http_version;
+    pub fn with_network_metadata(mut self, network_metadata: NetworkResponseMetadata) -> Self {
+        self.network_metadata = network_metadata;
         self
     }
 
@@ -1453,8 +1450,8 @@ impl SubresourceResponseStarted {
             .map(|info| info.headers.as_slice())
     }
 
-    pub fn negotiated_http_version(&self) -> Option<NegotiatedHttpVersion> {
-        self.negotiated_http_version
+    pub fn network_metadata(&self) -> &NetworkResponseMetadata {
+        &self.network_metadata
     }
 }
 
@@ -2093,8 +2090,9 @@ impl SubresourceNetworkRecord {
                 network_request_headers: response
                     .and_then(SubresourceResponseStarted::network_request_headers)
                     .map(<[_]>::to_vec),
-                negotiated_http_version: response
-                    .and_then(|response| response.negotiated_http_version),
+                network_metadata: response
+                    .map(|response| response.network_metadata.clone())
+                    .unwrap_or_default(),
             }),
         })
     }
@@ -2175,7 +2173,7 @@ impl SubresourceNetworkRecord {
                 cookie_set_reports,
                 from_cache: false,
                 network_request_headers: None,
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             }),
         }
     }
@@ -2209,7 +2207,7 @@ impl SubresourceNetworkRecord {
                 cookie_set_reports: Vec::new(),
                 from_cache: false,
                 network_request_headers: None,
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             }),
         }
     }
@@ -2289,11 +2287,8 @@ impl SubresourceNetworkRecord {
         self
     }
 
-    pub fn with_negotiated_http_version(
-        mut self,
-        negotiated_http_version: Option<NegotiatedHttpVersion>,
-    ) -> Self {
-        Arc::make_mut(&mut self.inner).negotiated_http_version = negotiated_http_version;
+    pub fn with_network_metadata(mut self, network_metadata: NetworkResponseMetadata) -> Self {
+        Arc::make_mut(&mut self.inner).network_metadata = network_metadata;
         self
     }
 
@@ -2389,8 +2384,8 @@ impl SubresourceNetworkRecord {
         self.inner.network_request_headers.as_deref()
     }
 
-    pub fn negotiated_http_version(&self) -> Option<NegotiatedHttpVersion> {
-        self.inner.negotiated_http_version
+    pub fn network_metadata(&self) -> &NetworkResponseMetadata {
+        &self.inner.network_metadata
     }
 }
 
@@ -3504,7 +3499,7 @@ pub struct ChildFrameDocumentNetworkSnapshot {
     #[serde(skip)]
     pub network_response_extra_info: Option<Box<NetworkResponseExtraInfo>>,
     #[serde(skip)]
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: NetworkResponseMetadata,
 }
 
 /// A completed child main-resource request whose Network facts remain
@@ -4259,7 +4254,7 @@ mod tests {
             request_body: None,
             redirect_chain: Vec::new(),
             network_response_extra_info: None,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         let before = snapshot.renderer_transport_charge_bytes();
         snapshot.redirect_chain.push(request.redirect.unwrap());
@@ -4509,7 +4504,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             "hello".to_owned(),
             b"hello".to_vec(),
@@ -4545,7 +4540,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             "é".to_owned(),
             vec![0xe9],
@@ -4584,7 +4579,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             String::new(),
             b"encoded-image".to_vec(),

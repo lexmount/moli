@@ -415,7 +415,7 @@ pub(super) fn dedicated_worker_main_script_worker_events(
             &response.headers,
             response.body_bytes().len(),
             response.from_cache,
-            response.negotiated_http_version,
+            &response.network_metadata,
             has_extra_info,
             DevToolsNetworkResourceType::Script,
         );

@@ -83,7 +83,7 @@ fn prerequest_timing_survives_moves_and_reuse_without_verbose() -> Result<()> {
             .buffered_mut()
             .unwrap()
             .begin_request(None, false);
-        configure_network_observation(&mut easy, &request, None, false)?;
+        configure_network_observation(&mut easy, &request, &request.url, None, false)?;
         install_debug_counter(&mut easy, &mut debug_calls);
         easy.url(request.url.as_str())?;
         easy.proxy("")?;
@@ -136,7 +136,7 @@ fn verbose_remains_enabled_for_header_observation_and_proxy_diagnostics() -> Res
         let mut easy = Easy2::new(FetchTransferHandler::new_buffered(ResponseCollector::new(
             Some(cancel.clone()),
         )));
-        configure_network_observation(&mut easy, &request, None, capture_proxy)?;
+        configure_network_observation(&mut easy, &request, &request.url, None, capture_proxy)?;
         install_debug_counter(&mut easy, &mut debug_calls);
         easy.url(request.url.as_str())?;
         easy.proxy("")?;
@@ -165,7 +165,7 @@ fn failed_proxy_connect_does_not_start_the_origin_request() -> Result<()> {
     let mut easy = Easy2::new(FetchTransferHandler::new_buffered(ResponseCollector::new(
         Some(cancel.clone()),
     )));
-    configure_network_observation(&mut easy, &request, None, true)?;
+    configure_network_observation(&mut easy, &request, &request.url, None, true)?;
     easy.url(request.url.as_str())?;
     easy.proxy(&proxy)?;
     easy.noproxy("")?;

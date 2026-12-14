@@ -187,7 +187,7 @@ pub(super) fn record_xhr_response_success(
             response.cookie_set_reports.clone(),
         )
         .with_from_cache(response.from_cache)
-        .with_negotiated_http_version(response.negotiated_http_version),
+        .with_network_metadata(response.network_metadata.clone()),
     );
 }
 

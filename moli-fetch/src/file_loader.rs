@@ -98,6 +98,6 @@ fn file_head(url: Url, path: &Path, size: u64) -> ResponseHead {
         redirect_chain: Vec::new(),
         from_cache: false,
         cache_state: Default::default(),
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }
 }

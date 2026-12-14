@@ -1118,6 +1118,7 @@ fn network_response_event_for_target(
         status_text: None,
         response_headers: Vec::new(),
         response_mime_type: None,
+        response_connection: None,
         response_protocol: None,
         has_extra_info: false,
         encoded_data_length: Some(0),

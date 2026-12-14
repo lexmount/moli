@@ -300,7 +300,7 @@ async fn browser_context_cookie_manager_surface_tracks_redirected_navigation_tra
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }];
     let navigation = conn
         .build_navigation_from_network_response_async(

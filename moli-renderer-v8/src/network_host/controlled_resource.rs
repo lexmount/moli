@@ -479,7 +479,7 @@ impl ControlledResourceLoad {
                 redirect_chain: self.request.redirect_chain().to_vec(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             body: crate::network::ResourceInterceptionBody::from_complete(
                 body.into_subresource_response_body(),

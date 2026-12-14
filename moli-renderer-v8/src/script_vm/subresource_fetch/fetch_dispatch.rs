@@ -78,7 +78,7 @@ impl ScriptVm {
                     response.cookie_set_reports,
                 )
                 .with_from_cache(response.from_cache)
-                .with_negotiated_http_version(response.negotiated_http_version)
+                .with_network_metadata(response.network_metadata.clone())
                 .with_network_request_headers(network_request_headers)
                 .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
                 .with_request_body_bytes(pending.info.request_body_bytes.clone())
@@ -259,8 +259,8 @@ impl ScriptVm {
                                         )
                                         .with_status_text(response_status_text)
                                         .with_from_cache(response.from_cache)
-                                        .with_negotiated_http_version(
-                                            response.negotiated_http_version,
+                                        .with_network_metadata(
+                                            response.network_metadata.clone(),
                                         )
                                         .with_network_request_extra_info(
                                             response.network_request_extra_info().cloned(),
@@ -716,7 +716,7 @@ impl ScriptVm {
                             response.cookie_set_reports.clone(),
                         )
                         .with_from_cache(response.from_cache)
-                        .with_negotiated_http_version(response.negotiated_http_version)
+                        .with_network_metadata(response.network_metadata.clone())
                         .with_network_request_headers(
                             response.network_request_headers().map(|headers| headers.to_vec()),
                         )

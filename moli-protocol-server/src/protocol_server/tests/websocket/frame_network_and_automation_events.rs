@@ -1,6 +1,101 @@
 use super::*;
 
 #[tokio::test]
+async fn websocket_cdp_reports_each_resource_and_redirects_actual_peer() {
+    use axum::response::{Html, Redirect};
+    let (asset, _asset_server) = spawn_dedicated_fixture_server(
+        Router::new().route(
+            "/script.js",
+            get(|| async { ([("content-type", "text/javascript")], "void 0;") }),
+        ),
+        "connection-metadata-asset",
+    );
+    let (page, _page_server) =
+        spawn_dedicated_fixture_server(
+            Router::new()
+                .route(
+                    "/page",
+                    get(|| async {
+                        Html(
+                            r#"<!doctype html>
+                <link rel="stylesheet" href="/style.css">
+                <script src="/redirect"></script>
+                <img src="/image.svg"><iframe src="/child"></iframe>"#,
+                        )
+                    }),
+                )
+                .route("/child", get(|| async { Html("<!doctype html>child") }))
+                .route(
+                    "/style.css",
+                    get(|| async { ([("content-type", "text/css")], "body { color: green }") }),
+                )
+                .route(
+                    "/image.svg",
+                    get(|| async {
+                        (
+                            [("content-type", "image/svg+xml")],
+                            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#,
+                        )
+                    }),
+                )
+                .route(
+                    "/redirect",
+                    get(move || async move {
+                        Redirect::temporary(&format!("http://{asset}/script.js"))
+                    }),
+                ),
+            "connection-metadata-page",
+        );
+    let (addr, server) = spawn_test_protocol_server_with_image_fetch_enabled(true).await;
+    let (mut socket, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let target = cdp_create_attached_target(&mut socket, 1, "BID-default").await;
+    let session = target.session_id.as_str();
+    send_cdp_command(&mut socket, 3, "Network.enable", Some(session), json!({})).await;
+    let messages =
+        cdp_navigate_and_wait_for_load(&mut socket, 4, session, &format!("http://{page}/page"))
+            .await;
+    for (peer, path) in [
+        (page, "page"),
+        (page, "style.css"),
+        (page, "image.svg"),
+        (page, "child"),
+        (asset, "script.js"),
+    ] {
+        let url = format!("http://{peer}/{path}");
+        let event = messages
+            .iter()
+            .find(|event| {
+                event["method"] == "Network.responseReceived"
+                    && event["params"]["response"]["url"] == url
+            })
+            .unwrap_or_else(|| panic!("missing response for {url}"));
+        let response = &event["params"]["response"];
+        assert_eq!(response["remoteIPAddress"], "127.0.0.1", "{url}");
+        assert_eq!(response["remotePort"], peer.port(), "{url}");
+        assert!(response.get("securityDetails").is_none());
+    }
+    let redirect = messages
+        .iter()
+        .find(|event| {
+            event["method"] == "Network.requestWillBeSent"
+                && event["params"]["redirectResponse"]["url"] == format!("http://{page}/redirect")
+        })
+        .expect("script redirect");
+    assert_eq!(
+        redirect["params"]["redirectResponse"]["remotePort"],
+        page.port()
+    );
+    assert_eq!(
+        redirect["params"]["request"]["url"],
+        format!("http://{asset}/script.js")
+    );
+    let _ = socket.close(None).await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test]
 async fn websocket_cdp_navigation_keeps_network_child_frame_visible_at_load_boundary() {
     async fn parent() -> impl IntoResponse {
         (

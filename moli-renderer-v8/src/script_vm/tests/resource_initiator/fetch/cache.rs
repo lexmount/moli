@@ -410,7 +410,7 @@ async fn cached_fetch_keeps_timing_authorization_for_ready_and_pending_bodies() 
                 request_cookie_report: None,
                 cookie_set_reports: Vec::new(),
                 from_cache: false,
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             });
             if streaming {
                 let body_source_id = crate::network_host::new_network_body_source_id();

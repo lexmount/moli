@@ -279,7 +279,6 @@ fn prepare_auth_challenge_response(
         .observation_journal()
         .terminal_response_is_failed_proxy_connect();
     if !accept_challenge_response || failed_connect {
-        let head = response.response();
         let progress = network::fetch_navigation_network_progress(
             conn,
             &pending.navigation,
@@ -289,10 +288,7 @@ fn prepare_auth_challenge_response(
         let mut events = Vec::new();
         progress.emit_response_without_extra_info_into_background_events(
             &mut events,
-            &head.final_url,
-            head.status,
-            &head.headers,
-            false,
+            response.response(),
         );
         let error = if accept_challenge_response {
             HTTP_RESPONSE_CODE_FAILURE

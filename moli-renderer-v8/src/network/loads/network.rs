@@ -99,7 +99,7 @@ impl ResourceLoadNetwork {
                             .with_network_request_extra_info(
                                 response.network_request_extra_info().cloned(),
                             )
-                            .with_negotiated_http_version(response.negotiated_http_version),
+                            .with_network_metadata(response.network_metadata.clone()),
                         ),
                     ));
                 if self.resource_type == SubresourceResourceType::Script && response.status >= 400 {

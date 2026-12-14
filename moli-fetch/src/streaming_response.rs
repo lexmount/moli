@@ -6,8 +6,8 @@ use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
 use crate::{
-    FetchCancelHandle, NegotiatedHttpVersion, NetworkRequestExtraInfo, RawResponse, RedirectInfo,
-    Response, ResponseBody, ResponseHead,
+    FetchCancelHandle, NetworkRequestExtraInfo, RawResponse, RedirectInfo, Response, ResponseBody,
+    ResponseHead,
 };
 
 struct StreamingResponseLifetimeLease {
@@ -32,7 +32,7 @@ pub struct StreamingHtmlResponse {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: crate::NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     body_chunks: mpsc::UnboundedReceiver<String>,
     cancel_handle: FetchCancelHandle,
@@ -60,7 +60,7 @@ impl StreamingHtmlResponse {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             body_chunks,
             cancel_handle,
@@ -85,7 +85,7 @@ impl StreamingHtmlResponse {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
-            negotiated_http_version: head.negotiated_http_version,
+            network_metadata: head.network_metadata,
             network_request_extra_info: None,
             body_chunks,
             cancel_handle,
@@ -105,7 +105,7 @@ impl StreamingHtmlResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
         }
     }
 
@@ -179,7 +179,7 @@ pub struct StreamingRawResponse {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    pub network_metadata: crate::NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     body_chunks: mpsc::Receiver<Vec<u8>>,
     body_waker: Option<curl::multi::MultiWaker>,
@@ -238,7 +238,7 @@ impl StreamingRawResponse {
                 redirect_chain,
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             body_chunks,
             cancel_handle,
@@ -264,7 +264,7 @@ impl StreamingRawResponse {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
-            negotiated_http_version: head.negotiated_http_version,
+            network_metadata: head.network_metadata,
             network_request_extra_info: None,
             body_chunks,
             body_waker: None,
@@ -384,7 +384,7 @@ impl StreamingRawResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
-            negotiated_http_version: self.negotiated_http_version,
+            network_metadata: self.network_metadata.clone(),
         }
     }
 
@@ -451,7 +451,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         }
     }
 

@@ -214,7 +214,7 @@ fn recorded_redirect(from_url: Url, to_url: Url) -> crate::RedirectInfo {
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         from_cache: false,
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }
 }
 

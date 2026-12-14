@@ -838,6 +838,7 @@ fn script_text_memory_cache_expiry(request: &Request, response: &Response) -> Op
 
 fn script_text_retained_bytes(key: &ScriptTextCacheKey, response: &Response) -> usize {
     script_text_key_retained_bytes(key)
+        .saturating_add(response.network_metadata.retained_bytes())
         .saturating_add(response_head_retained_bytes(
             response.final_url.as_str(),
             &response.headers,
@@ -848,6 +849,7 @@ fn script_text_retained_bytes(key: &ScriptTextCacheKey, response: &Response) -> 
 
 fn raw_subresource_retained_bytes(key: &RawSubresourceCacheKey, response: &RawResponse) -> usize {
     raw_subresource_key_retained_bytes(key)
+        .saturating_add(response.network_metadata.retained_bytes())
         .saturating_add(response_head_retained_bytes(
             response.final_url.as_str(),
             &response.headers,
@@ -1126,7 +1128,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             body.to_owned(),
         )
@@ -1145,7 +1147,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             body.to_vec(),
         )
@@ -1394,7 +1396,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             "x".repeat(64),
             vec![b'x'; 16],

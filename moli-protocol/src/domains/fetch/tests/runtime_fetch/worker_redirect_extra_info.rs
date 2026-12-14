@@ -26,7 +26,8 @@ async fn worker_xhr_synthetic_redirect_has_no_transport_extra_info() {
 async fn assert_worker_redirect_extra_info(api: &str, synthetic: bool) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("http://{addr}");
     let recorded = Arc::clone(&requests);
     let server = tokio::spawn(async move {
         axum::serve(
@@ -192,7 +193,22 @@ async fn assert_worker_redirect_extra_info(api: &str, synthetic: bool) {
     assert_eq!(starts[2]["params"]["redirectHasExtraInfo"], true);
     assert_eq!(by_method("Network.loadingFinished").len(), 1);
     assert!(by_method("Network.loadingFailed").is_empty());
-    assert_eq!(by_method("Network.responseReceived").len(), 1);
+    let responses = by_method("Network.responseReceived");
+    assert_eq!(responses.len(), 1);
+    let first = &starts[1]["params"]["redirectResponse"];
+    let check_peer = |response: &serde_json::Value| {
+        assert_eq!(response["remoteIPAddress"], "127.0.0.1");
+        assert_eq!(response["remotePort"], addr.port());
+        assert!(response.get("securityDetails").is_none());
+    };
+    if synthetic {
+        assert!(first.get("remoteIPAddress").is_none());
+        assert!(first.get("remotePort").is_none());
+    } else {
+        check_peer(first);
+    }
+    check_peer(&starts[2]["params"]["redirectResponse"]);
+    check_peer(&responses[0]["params"]["response"]);
     let mut expected = vec![
         ("/first".to_owned(), "hop=initial".to_owned()),
         ("/second".to_owned(), "hop=first".to_owned()),

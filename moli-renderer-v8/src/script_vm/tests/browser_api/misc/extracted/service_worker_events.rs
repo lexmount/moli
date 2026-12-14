@@ -2056,7 +2056,7 @@ async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 id,
             );

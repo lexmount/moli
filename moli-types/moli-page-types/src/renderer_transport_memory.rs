@@ -18,6 +18,7 @@ impl ChildFrameDocumentNetworkSnapshot {
             .sum::<usize>()
             .saturating_add(headers_charge(&self.request_headers))
             .saturating_add(headers_charge(&self.response_headers))
+            .saturating_add(self.network_metadata.retained_bytes())
             .saturating_add(
                 self.response_body
                     .as_ref()
@@ -327,8 +328,12 @@ fn request_data_charge(request: &SubresourceRequestData) -> usize {
 fn response_started_charge(response: &SubresourceResponseStarted) -> usize {
     response
         .redirect_chain
-        .len()
-        .saturating_mul(256)
+        .iter()
+        .map(redirect_charge)
+        .fold(
+            response.network_metadata.retained_bytes(),
+            usize::saturating_add,
+        )
         .saturating_add(url_charge(&response.final_url))
         .saturating_add(
             response
@@ -360,6 +365,7 @@ fn request_extra_info_charge(info: &NetworkRequestExtraInfo) -> usize {
 
 fn redirect_charge(redirect: &NavigationRedirect) -> usize {
     std::mem::size_of::<NavigationRedirect>()
+        .saturating_add(redirect.network_metadata.retained_bytes())
         .saturating_add(url_charge(&redirect.from_url))
         .saturating_add(url_charge(&redirect.to_url))
         .saturating_add(headers_charge(&redirect.headers))
@@ -409,8 +415,12 @@ fn network_record_charge(record: &SubresourceNetworkRecord) -> usize {
             response_body,
             ..
         } => redirect_chain
-            .len()
-            .saturating_mul(256)
+            .iter()
+            .map(redirect_charge)
+            .fold(
+                record.network_metadata.retained_bytes(),
+                usize::saturating_add,
+            )
             .saturating_add(url_charge(final_url))
             .saturating_add(status_text.as_deref().map(string_charge).unwrap_or(0))
             .saturating_add(headers_charge(response_headers))

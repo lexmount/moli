@@ -1,5 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use moli_fetch::{NetworkObservationJournal, TlsConnectionInfo};
+use moli_fetch::{NetworkResponseMetadata, TlsConnectionInfo};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
@@ -20,10 +20,11 @@ struct Observation {
 }
 
 impl DocumentCertificate {
-    pub(super) fn observe(&self, url: &Url, journal: &NetworkObservationJournal, hop: usize) {
-        let tls = journal
-            .response_observation_for_redirect_hop(hop)
-            .and_then(|response| response.tls());
+    pub(super) fn observe(&self, url: &Url, metadata: &NetworkResponseMetadata) {
+        let tls = metadata
+            .connection
+            .as_ref()
+            .and_then(|connection| connection.tls.as_ref());
         *self.0.lock() = tls.map(|tls| Observation {
             origin: url.origin(),
             tls: tls.clone(),

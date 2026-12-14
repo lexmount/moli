@@ -7,7 +7,7 @@ use moli_core::page::{
     SubresourceResponseBody, SubresourceResponseStarted, WebSocketFrameDirection,
     WebSocketFrameOpcode, WebSocketLifecycleEvent, WebSocketLifecycleKind, WebSocketNetworkEvent,
 };
-use moli_fetch::NegotiatedHttpVersion;
+use moli_fetch::NetworkResponseMetadata;
 use moli_page_types::SubresourceRequestData;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -1488,7 +1488,7 @@ pub(crate) struct TargetSubresourceResponseStartedOutput {
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
     network_request_headers: Option<Vec<(String, String)>>,
-    negotiated_http_version: Option<NegotiatedHttpVersion>,
+    network_metadata: NetworkResponseMetadata,
 }
 
 impl TargetSubresourceResponseStartedOutput {
@@ -1512,7 +1512,7 @@ impl TargetSubresourceResponseStartedOutput {
             network_request_headers: response
                 .network_request_headers()
                 .map(|headers| headers.to_vec()),
-            negotiated_http_version: response.negotiated_http_version(),
+            network_metadata: response.network_metadata().clone(),
         }
     }
 
@@ -1564,8 +1564,8 @@ impl TargetSubresourceResponseStartedOutput {
         self.network_request_headers.as_deref()
     }
 
-    pub(crate) fn negotiated_http_version(&self) -> Option<NegotiatedHttpVersion> {
-        self.negotiated_http_version
+    pub(crate) fn network_metadata(&self) -> &NetworkResponseMetadata {
+        &self.network_metadata
     }
 }
 
@@ -1725,7 +1725,7 @@ pub(crate) struct TargetSubresourceMetadataOutput {
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
     network_request_headers: Option<Vec<(String, String)>>,
-    negotiated_http_version: Option<NegotiatedHttpVersion>,
+    network_metadata: NetworkResponseMetadata,
 }
 
 impl TargetSubresourceMetadataOutput {
@@ -1753,7 +1753,7 @@ impl TargetSubresourceMetadataOutput {
             network_request_headers: record
                 .network_request_headers()
                 .map(|headers| headers.to_vec()),
-            negotiated_http_version: record.negotiated_http_version(),
+            network_metadata: record.network_metadata().clone(),
         }
     }
 
@@ -1822,8 +1822,8 @@ impl TargetSubresourceMetadataOutput {
         self.network_request_headers.as_deref()
     }
 
-    pub(crate) fn negotiated_http_version(&self) -> Option<NegotiatedHttpVersion> {
-        self.negotiated_http_version
+    pub(crate) fn network_metadata(&self) -> &NetworkResponseMetadata {
+        &self.network_metadata
     }
 }
 
@@ -2855,7 +2855,7 @@ impl TargetNetworkOutputQueue {
                 .with_status_text(status_text.clone())
                 .with_from_cache(record.from_cache())
                 .with_network_request_extra_info(extra_info)
-                .with_negotiated_http_version(record.negotiated_http_version());
+                .with_network_metadata(record.network_metadata().clone());
                 self.append_subresource_response_started(index, &response);
                 let body = SubresourceBodyFinished::ready(handle, response_body.clone());
                 self.append_subresource_body_finished(index, &body);
@@ -3847,7 +3847,7 @@ mod tests {
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         let redirected = snapshot(&second).with_redirect(Some(redirect.clone()));
         let response = |url: &Url, cookie: &str, status, redirects| {
@@ -4041,7 +4041,7 @@ mod tests {
                 request_cookie_report: None,
                 cookie_set_reports: Vec::new(),
                 from_cache: true,
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             }],
             final_url.clone(),
             200,
@@ -4194,7 +4194,7 @@ mod tests {
             cookie_set_reports: Vec::new(),
             from_cache: false,
             network_request_headers: None,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         }
     }
 

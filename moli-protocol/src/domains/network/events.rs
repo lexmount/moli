@@ -278,7 +278,7 @@ pub(crate) fn emit_request_will_be_sent(
         u16,
         &[(String, Vec<u8>)],
         bool,
-        Option<moli_fetch::NegotiatedHttpVersion>,
+        &moli_fetch::NetworkResponseMetadata,
     )>,
     redirect_has_extra_info: bool,
     cookie_access_report: Option<&moli_cookie_jar::StoredCookieQueryReport>,
@@ -312,7 +312,7 @@ pub(crate) fn emit_request_will_be_sent(
                     redirect_status,
                     redirect_headers,
                     redirect_from_cache,
-                    negotiated_http_version,
+                    network_metadata,
                 )| {
                     NetworkRedirectResponseEvent {
                         url: redirect_url.as_str().to_owned(),
@@ -321,7 +321,9 @@ pub(crate) fn emit_request_will_be_sent(
                         response_headers: redirect_headers.to_vec(),
                         encoded_data_length: 0,
                         from_cache: redirect_from_cache,
-                        response_protocol: negotiated_http_version
+                        response_connection: network_metadata.connection.clone(),
+                        response_protocol: network_metadata
+                            .negotiated_http_version
                             .map(|version| version.protocol_name().to_owned()),
                     }
                 },
@@ -335,6 +337,7 @@ pub(crate) fn emit_request_will_be_sent(
             status_text: None,
             response_headers: Vec::new(),
             response_mime_type: None,
+            response_connection: None,
             response_protocol: None,
             encoded_data_length: None,
             from_cache: false,
@@ -402,7 +405,9 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
                 response_headers: redirect.headers.clone(),
                 encoded_data_length: 0,
                 from_cache: redirect.from_cache,
+                response_connection: redirect.network_metadata.connection.clone(),
                 response_protocol: redirect
+                    .network_metadata
                     .negotiated_http_version
                     .map(|version| version.protocol_name().to_owned()),
             }),
@@ -415,6 +420,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
         status_text: None,
         response_headers: Vec::new(),
         response_mime_type: None,
+        response_connection: None,
         response_protocol: None,
         encoded_data_length: None,
         from_cache: false,
@@ -540,13 +546,17 @@ pub(crate) fn emit_response_received(
     cookie_set_reports: &[StoredCookieSetReport],
     encoded_data_length: usize,
     from_cache: bool,
-    negotiated_http_version: Option<moli_fetch::NegotiatedHttpVersion>,
+    network_metadata: &moli_fetch::NetworkResponseMetadata,
     network_extra_info_available: bool,
     resource_type: DevToolsNetworkResourceType,
     blocked_intercepts: &[DevToolsNetworkInterceptId],
     fetch_request_id: Option<&str>,
 ) {
-    emit_response_received_with_extra_info_delivery(
+    if from_cache {
+        emit_request_served_from_cache(out, session_id, request_id);
+    }
+    let has_extra_info = network_extra_info_available || !cookie_set_reports.is_empty();
+    emit_response_started(
         out,
         session_id,
         request_id,
@@ -557,16 +567,24 @@ pub(crate) fn emit_response_received(
         status,
         status_text,
         response_headers,
-        cookie_set_reports,
         encoded_data_length,
         from_cache,
-        negotiated_http_version,
-        network_extra_info_available,
-        true,
+        network_metadata,
+        has_extra_info,
         resource_type,
         blocked_intercepts,
         fetch_request_id,
     );
+    if has_extra_info {
+        emit_response_received_extra_info(
+            out,
+            session_id,
+            request_id,
+            response_headers,
+            status,
+            cookie_set_reports,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -583,11 +601,14 @@ pub(crate) fn emit_response_received_without_extra_info_event(
     response_headers: &[(String, Vec<u8>)],
     encoded_data_length: usize,
     from_cache: bool,
-    negotiated_http_version: Option<moli_fetch::NegotiatedHttpVersion>,
+    network_metadata: &moli_fetch::NetworkResponseMetadata,
     network_extra_info_available: bool,
     resource_type: DevToolsNetworkResourceType,
 ) {
-    emit_response_received_with_extra_info_delivery(
+    if from_cache {
+        emit_request_served_from_cache(out, session_id, request_id);
+    }
+    emit_response_started(
         out,
         session_id,
         request_id,
@@ -598,12 +619,10 @@ pub(crate) fn emit_response_received_without_extra_info_event(
         status,
         status_text,
         response_headers,
-        &[],
         encoded_data_length,
         from_cache,
-        negotiated_http_version,
+        network_metadata,
         network_extra_info_available,
-        false,
         resource_type,
         &[],
         None,
@@ -611,7 +630,7 @@ pub(crate) fn emit_response_received_without_extra_info_event(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_response_received_with_extra_info_delivery(
+pub(super) fn emit_response_started(
     out: &mut impl CdpNetworkAutomationEventSink,
     session_id: Option<&str>,
     request_id: &str,
@@ -622,20 +641,14 @@ fn emit_response_received_with_extra_info_delivery(
     status: u16,
     status_text: Option<&str>,
     response_headers: &[(String, Vec<u8>)],
-    cookie_set_reports: &[StoredCookieSetReport],
     encoded_data_length: usize,
     from_cache: bool,
-    negotiated_http_version: Option<moli_fetch::NegotiatedHttpVersion>,
-    network_extra_info_available: bool,
-    emit_extra_info_event: bool,
+    network_metadata: &moli_fetch::NetworkResponseMetadata,
+    has_extra_info: bool,
     resource_type: DevToolsNetworkResourceType,
     blocked_intercepts: &[DevToolsNetworkInterceptId],
     fetch_request_id: Option<&str>,
 ) {
-    if from_cache {
-        emit_request_served_from_cache(out, session_id, request_id);
-    }
-    let has_extra_info = network_extra_info_available || !cookie_set_reports.is_empty();
     emit_cdp_network_automation_event(
         out,
         AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
@@ -661,7 +674,9 @@ fn emit_response_received_with_extra_info_delivery(
             status_text: status_text.map(str::to_owned),
             response_headers: response_headers.to_vec(),
             response_mime_type: None,
-            response_protocol: negotiated_http_version
+            response_connection: network_metadata.connection.clone(),
+            response_protocol: network_metadata
+                .negotiated_http_version
                 .map(|version| version.protocol_name().to_owned()),
             encoded_data_length: Some(encoded_data_length),
             from_cache,
@@ -676,16 +691,6 @@ fn emit_response_received_with_extra_info_delivery(
         }),
         session_id,
     );
-    if has_extra_info && emit_extra_info_event {
-        emit_response_received_extra_info(
-            out,
-            session_id,
-            request_id,
-            response_headers,
-            status,
-            cookie_set_reports,
-        );
-    }
 }
 
 pub(crate) fn emit_body_finished(
@@ -753,6 +758,7 @@ pub(crate) fn emit_loading_finished(
             status_text: None,
             response_headers: Vec::new(),
             response_mime_type: None,
+            response_connection: None,
             response_protocol: None,
             encoded_data_length: Some(encoded_data_length),
             from_cache: false,
@@ -861,6 +867,7 @@ pub(crate) fn emit_loading_failed(
             status_text: None,
             response_headers: Vec::new(),
             response_mime_type: None,
+            response_connection: None,
             response_protocol: None,
             encoded_data_length: None,
             from_cache: false,
@@ -879,16 +886,6 @@ pub(crate) fn emit_loading_failed(
 
 pub(crate) fn emit_cdp_network_automation_event(
     out: &mut impl CdpNetworkAutomationEventSink,
-    event: AutomationEvent,
-    session_id: Option<&str>,
-) {
-    emit_cdp_network_event_with_peer(out, None, None, event, session_id);
-}
-
-pub(super) fn emit_cdp_network_event_with_peer(
-    out: &mut impl CdpNetworkAutomationEventSink,
-    peer: Option<std::net::SocketAddr>,
-    tls: Option<&moli_fetch::TlsConnectionInfo>,
     event: AutomationEvent,
     session_id: Option<&str>,
 ) {
@@ -941,30 +938,10 @@ pub(super) fn emit_cdp_network_event_with_peer(
                     },
                     "hasExtraInfo": network_event.has_extra_info,
                 });
-                if let Some(tls) = tls {
-                    params["response"]["securityDetails"] = json!({
-                        "protocol": tls.protocol,
-                        "keyExchange": "",
-                        "cipher": tls.cipher,
-                        "certificateId": 0,
-                        "subjectName": tls.subject_name,
-                        "sanList": tls.san_list,
-                        "issuer": tls.issuer,
-                        "validFrom": tls.valid_from,
-                        "validTo": tls.valid_to,
-                        "signedCertificateTimestampList": [],
-                        "certificateTransparencyCompliance": "unknown",
-                        "encryptedClientHello": false,
-                    });
-                }
-                if let Some(peer) = peer {
-                    let address = match peer.ip() {
-                        std::net::IpAddr::V4(ip) => ip.to_string(),
-                        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
-                    };
-                    params["response"]["remoteIPAddress"] = json!(address);
-                    params["response"]["remotePort"] = json!(peer.port());
-                }
+                apply_connection_metadata(
+                    &mut params["response"],
+                    network_event.response_connection.as_deref(),
+                );
                 if let Some(frame_id) = network_event.frame_id.as_ref() {
                     params["frameId"] = json!(frame_id.as_str());
                 }
@@ -1412,6 +1389,39 @@ pub(crate) fn build_response_payload_with_status_text(
     })
 }
 
+fn apply_connection_metadata(
+    response: &mut Value,
+    connection: Option<&moli_fetch::NetworkConnectionInfo>,
+) {
+    let Some(connection) = connection else {
+        return;
+    };
+    if let Some(tls) = connection.tls.as_deref() {
+        response["securityDetails"] = json!({
+            "protocol": tls.protocol,
+            "keyExchange": "",
+            "cipher": tls.cipher,
+            "certificateId": 0,
+            "subjectName": tls.subject_name,
+            "sanList": tls.san_list,
+            "issuer": tls.issuer,
+            "validFrom": tls.valid_from,
+            "validTo": tls.valid_to,
+            "signedCertificateTimestampList": [],
+            "certificateTransparencyCompliance": "unknown",
+            "encryptedClientHello": false,
+        });
+    }
+    if let Some(peer) = connection.peer {
+        let address = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        };
+        response["remoteIPAddress"] = json!(address);
+        response["remotePort"] = json!(peer.port());
+    }
+}
+
 fn network_redirect_response_payload(response: &NetworkRedirectResponseEvent) -> Value {
     if let Ok(url) = Url::parse(&response.url) {
         let mut payload = build_response_payload_with_status_text(
@@ -1425,6 +1435,7 @@ fn network_redirect_response_payload(response: &NetworkRedirectResponseEvent) ->
         if let Some(protocol) = response.response_protocol.as_ref() {
             payload["protocol"] = json!(protocol);
         }
+        apply_connection_metadata(&mut payload, response.response_connection.as_deref());
         return payload;
     }
     let mime_type =
@@ -1656,7 +1667,7 @@ mod tests {
             &[],
             128,
             false,
-            Some(moli_fetch::NegotiatedHttpVersion::Http2),
+            &moli_fetch::NegotiatedHttpVersion::Http2.into(),
             false,
             DevToolsNetworkResourceType::Fetch,
             &[],
@@ -1709,7 +1720,7 @@ mod tests {
             &[],
             29,
             true,
-            None,
+            &Default::default(),
             false,
             DevToolsNetworkResourceType::Script,
             &[],
@@ -1731,6 +1742,10 @@ mod tests {
         let (response, response_sidecar) = events.remove(0).into_parts();
         assert_eq!(response["method"], json!("Network.responseReceived"));
         assert_eq!(response["params"]["response"]["fromDiskCache"], json!(true));
+        let cached = &response["params"]["response"];
+        for field in ["remoteIPAddress", "remotePort", "securityDetails"] {
+            assert!(cached.get(field).is_none());
+        }
         assert!(matches!(
             response_sidecar,
             Some(AutomationEvent::NetworkResponseStarted(event))
@@ -1768,7 +1783,7 @@ mod tests {
                 302,
                 &[("Content-Type".into(), b"text/plain; charset=utf-8".to_vec())],
                 true,
-                Some(moli_fetch::NegotiatedHttpVersion::Http2),
+                &moli_fetch::NegotiatedHttpVersion::Http2.into(),
             )),
             false,
             None,
@@ -1829,7 +1844,7 @@ mod tests {
             &[],
             0,
             false,
-            None,
+            &Default::default(),
             false,
             DevToolsNetworkResourceType::Fetch,
             &[],
@@ -1861,7 +1876,7 @@ mod tests {
             &[],
             0,
             false,
-            None,
+            &Default::default(),
             false,
             DevToolsNetworkResourceType::Fetch,
             &[DevToolsNetworkInterceptId::from("intercept-response")],
@@ -2057,6 +2072,7 @@ mod tests {
                 status_text: None,
                 response_headers: Vec::new(),
                 response_mime_type: None,
+                response_connection: None,
                 response_protocol: None,
                 encoded_data_length: None,
                 from_cache: false,
