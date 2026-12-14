@@ -31,9 +31,11 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::node_wrapper_from_handle;
 use style::color::{ColorFlags, ColorSpace};
+use style::computed_values::text_decoration_style::T as TextDecorationStyle;
 use style::properties::{ComputedValues, LonghandId, PropertyDeclaration, PropertyDeclarationId};
 use style::servo_arc::Arc as ServoArc;
 use style::values::computed::{Image, Length, font::FontStyle, text::TextDecorationLine};
+use style::values::generics::text::GenericTextDecorationLength;
 use style::values::specified::font::{FontSize, FontSizeKeyword};
 use style_traits::ToCss;
 
@@ -751,6 +753,11 @@ impl<'a> InlineStyleChange<'a> {
 
     fn preserves_other_wrapper(self, node: &Node) -> bool {
         let styles = match self {
+            Self::Toggle(style, true)
+                if style.decoration_line().is_some() && is_modification_element(node) =>
+            {
+                return true;
+            }
             Self::Toggle(style, _)
                 if style.decoration_line().is_some() || style.script_position().is_some() =>
             {
@@ -1758,15 +1765,26 @@ impl InlineStyleEdit<'_, '_, '_> {
     }
 
     fn combine_decorations(&mut self, node: DomHandle, line: TextDecorationLine) -> Option<bool> {
-        let element = self.dom().node(node)?.as_element()?;
-        let presentation = is_decoration_element(self.dom().node(node)?);
+        let dom_node = self.dom().node(node)?;
+        let element = dom_node.as_element()?;
+        let presentation = is_decoration_element(dom_node);
         let declared = DeclaredDecoration::read(self.runtime(), node);
-        if !(presentation || element.is_html_element("span") && declared.is_some())
+        // An insertion or deletion carries meaning beyond its default line.
+        // Add the new decoration in place without replacing the element.
+        if !(presentation
+            || element.is_html_element("span") && declared.is_some()
+            || is_modification_element(dom_node) && is_inline_node(self.runtime(), node))
             || !self.subtree_is_editable(node)
         {
             return Some(false);
         }
-        let lines = computed_decoration_lines(&mut StyleObservation::new(self.runtime()), node);
+        let Some(style) = StyleObservation::new(self.runtime())
+            .read(node)
+            .computed_values()
+        else {
+            return Some(false);
+        };
+        let lines = style.clone_text_decoration_line();
         if lines.is_empty() || lines.contains(line) {
             return Some(false);
         }
@@ -1778,19 +1796,19 @@ impl InlineStyleEdit<'_, '_, '_> {
         } else {
             node
         };
-        let (property, important) =
-            declared
-                .as_ref()
-                .map_or((TEXT_DECORATION, false), |declared| {
-                    (
-                        if declared.simple_shorthand {
-                            TEXT_DECORATION
-                        } else {
-                            TEXT_DECORATION_LINE
-                        },
-                        declared.important,
-                    )
-                });
+        // Using the shorthand also resets the color, style and thickness.
+        let property = if declared.as_ref().is_none_or(|d| d.simple_shorthand)
+            && style.clone_text_decoration_color().is_currentcolor()
+            && style.clone_text_decoration_style() == TextDecorationStyle::Solid
+            && matches!(
+                style.clone_text_decoration_thickness(),
+                GenericTextDecorationLength::Auto
+            ) {
+            TEXT_DECORATION
+        } else {
+            TEXT_DECORATION_LINE
+        };
+        let important = declared.is_some_and(|d| d.important);
         self.write_style(node, property, &(lines | line).to_css_string(), important)?;
         Some(true)
     }
@@ -2517,6 +2535,10 @@ pub(super) fn block_decoration_for_join(
 fn is_decoration_element(node: &Node) -> bool {
     EditingInlineStyle::Underline.is_semantic(node)
         || EditingInlineStyle::StrikeThrough.is_semantic(node)
+}
+
+fn is_modification_element(node: &Node) -> bool {
+    node.is_html_element_named("ins") || node.is_html_element_named("del")
 }
 
 fn create_inline_style_wrapper(

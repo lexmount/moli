@@ -5029,6 +5029,63 @@ fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
 }
 
 #[test]
+fn exec_command_inline_decorations_keep_insertions_and_deletions() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-modifications.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [tag, command, wrapper] of [["ins", "strikeThrough", "strike"], ["del", "underline", "u"]]) {
+    for (const css of ["true", "false"]) {
+      document.execCommand("styleWithCSS", false, css);
+      box.innerHTML = 'a<' + tag + ' cite="change" datetime="2026-01-02">bcd</' + tag + '>e';
+      const original = box.innerHTML;
+      const change = box.firstElementChild;
+      const text = change.firstChild;
+      const other = document.createRange();
+      other.setStart(text, 1);
+      other.setEnd(text, 2);
+      selection.setBaseAndExtent(text, 3, text, 0);
+      const range = selection.getRangeAt(0);
+      if (!document.execCommand(command) || change.parentNode !== box ||
+          change.getAttribute("cite") !== "change" || change.getAttribute("datetime") !== "2026-01-02" ||
+          selection.getRangeAt(0) !== range || selection.direction !== "backward" ||
+          selection.toString() !== "bcd" || other.toString() !== "c" ||
+          !document.queryCommandState("strikeThrough") || !document.queryCommandState("underline"))
+        failures.push([tag, css, "selection", box.innerHTML]);
+      if (css === "true"
+          ? change.firstChild !== text || change.style.textDecorationLine !== "underline line-through"
+          : change.innerHTML !== "<" + wrapper + ">bcd</" + wrapper + ">")
+        failures.push([tag, css, "decoration", box.innerHTML]);
+      const changed = box.innerHTML;
+      if (!document.execCommand("undo") || box.innerHTML !== original ||
+          !document.execCommand("redo") || box.innerHTML !== changed)
+        failures.push([tag, css, "history", box.innerHTML]);
+    }
+  }
+  document.execCommand("styleWithCSS", false, "true");
+  box.innerHTML = '<del style="text-decoration-color: red; text-decoration-style: wavy">abc</del>';
+  const del = box.firstChild;
+  selection.selectAllChildren(del);
+  if (!document.execCommand("underline") || del.parentNode !== box ||
+      del.style.textDecorationColor !== "red" || del.style.textDecorationStyle !== "wavy" ||
+      del.style.textDecorationLine !== "underline line-through")
+    failures.push(["appearance", box.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("editing an insertion or deletion should preserve its markup");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_strikethrough_keeps_unselected_semantic_runs() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-strikethrough.test/",
