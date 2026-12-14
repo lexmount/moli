@@ -842,10 +842,22 @@ impl EditingInlineStyleOverrides {
         {
             return None;
         }
+        Self::for_inline_context(runtime, host, text, dom.parent_node(last)?)
+    }
+
+    pub(super) fn for_inline_context(
+        runtime: &PageScriptHost,
+        host: DomHandle,
+        context: DomHandle,
+        limit: DomHandle,
+    ) -> Option<Self> {
+        if context == limit {
+            return None;
+        }
         let mut styles = Self::new(host);
         let mut observation = StyleObservation::new(runtime);
-        styles.collect_wrappers(&mut observation, text, dom.parent_node(last)?)?;
-        let position = ScriptPosition::effective(&mut observation, text);
+        styles.collect_wrappers(&mut observation, context, limit)?;
+        let position = ScriptPosition::effective(&mut observation, context);
         if matches!(
             position,
             ScriptPosition::Subscript | ScriptPosition::Superscript

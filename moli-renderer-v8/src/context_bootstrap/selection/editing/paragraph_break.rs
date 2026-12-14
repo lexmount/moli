@@ -1,4 +1,5 @@
 use super::deletion::prune_empty_editor;
+use super::inline_style::EditingInlineStyleOverrides;
 use super::line_break::{
     BreakInsertion, InsertionKind, PreparedBreak, allows_inline_editing_content, collapsed_prefix,
     collapsed_suffix, collapses_white_space, create_break, insert_line_break_at_range,
@@ -26,6 +27,7 @@ enum ParagraphContainer {
 
 struct ParagraphInsertion<'s> {
     document: DomHandle,
+    host: DomHandle,
     separator: &'static str,
     edit: BreakInsertion<'s>,
 }
@@ -72,8 +74,9 @@ pub(crate) fn replace_editable_selection_paragraph(
     let Some(container) = paragraph_container(runtime, host, point.container) else {
         return Some(edit.deleted_selection);
     };
-    let insertion = ParagraphInsertion {
+    let mut insertion = ParagraphInsertion {
         document,
+        host,
         separator: runtime
             .dom_host()
             .node(document)?
@@ -156,7 +159,14 @@ pub(crate) fn replace_editable_selection_paragraph(
             offset: 0,
         }
     } else {
-        split_paragraph(scope, runtime_ptr, &insertion, block, point, &is_editable)?
+        split_paragraph(
+            scope,
+            runtime_ptr,
+            &mut insertion,
+            block,
+            point,
+            &is_editable,
+        )?
     };
     finish_paragraph(scope, runtime_ptr, insertion, caret)
 }
@@ -368,7 +378,7 @@ fn wrap_inline_run<'s>(
 fn split_paragraph<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
-    insertion: &ParagraphInsertion<'s>,
+    insertion: &mut ParagraphInsertion<'s>,
     block: DomHandle,
     point: SelectionBoundarySnapshot,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
@@ -384,7 +394,7 @@ fn split_paragraph<'s>(
     {
         return None;
     }
-    let start = lift_split_point(dom, point, block);
+    let mut start = lift_split_point(dom, point, block);
     let end = SelectionBoundarySnapshot {
         container: block,
         offset: dom.child_handles(block).count() as u32,
@@ -405,14 +415,27 @@ fn split_paragraph<'s>(
             None
         };
     let attributes = new_tag.map(|_| element.attributes().to_vec());
-    let cloned_wrappers =
-        std::iter::successors(Some(start.container), |&node| dom.parent_node(node))
-            .take_while(|&node| node != block)
-            .filter(|&node| dom.node(node).is_some_and(Node::is_element))
-            .map(|node| (node, dom.next_sibling(node)))
-            .collect::<Vec<_>>();
     let mut formatting = Vec::new();
-    if at_start || at_end {
+    if at_end
+        && !at_start
+        && !insertion.edit.deleted_selection
+        && let Some(link) = super::link::enclosing_link(dom, block, point.container)
+        && (matches!(tail, ParagraphTail::Placeholder(br) if dom.dom().contains(link, br))
+            || ends_with_space(dom, point))
+    {
+        // Leave a padding break inside the original link. Splitting before
+        // it would clone the link into the empty paragraph.
+        let outside = super::boundary_of_node(dom, link, true)?;
+        start = lift_split_point(dom, outside, block);
+        // At a space or padding break, defer outer formatting until typing.
+        // An ordinary text edge still carries its wrappers across the split.
+        insertion.edit.typing_styles = EditingInlineStyleOverrides::for_inline_context(
+            runtime,
+            insertion.host,
+            outside.container,
+            block,
+        );
+    } else if at_start || at_end {
         // Extraction already clones ancestors that straddle the split. Only
         // formatting crossed while lifting the boundary needs to be recreated.
         for handle in std::iter::successors(Some(point.container), |&node| dom.parent_node(node))
@@ -432,6 +455,12 @@ fn split_paragraph<'s>(
             }
         }
     }
+    let cloned_wrappers =
+        std::iter::successors(Some(start.container), |&node| dom.parent_node(node))
+            .take_while(|&node| node != block)
+            .filter(|&node| dom.node(node).is_some_and(Node::is_element))
+            .map(|node| (node, dom.next_sibling(node)))
+            .collect::<Vec<_>>();
     let trailing = new_editing_range(scope, insertion.document, start, end)?;
     let runtime = unsafe { &mut *runtime_ptr };
     let continuation = if let Some((tag, attributes)) = new_tag.zip(attributes) {
@@ -528,6 +557,18 @@ fn split_paragraph<'s>(
         };
     }
     Some(caret)
+}
+
+fn ends_with_space(dom: &DomHost, point: SelectionBoundarySnapshot) -> bool {
+    // At paragraph end the preceding text, if any, ends at the caret.
+    super::text_boundary(
+        dom,
+        point.container,
+        point.offset,
+        super::RangeBoundarySide::End,
+    )
+    .and_then(|(node, _)| dom.node(node)?.as_text())
+    .is_some_and(|text| text.data().ends_with(char::is_whitespace))
 }
 
 enum ParagraphTail {
