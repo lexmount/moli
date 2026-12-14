@@ -3,8 +3,8 @@ use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, BufReader},
-    path::{Component, Path, PathBuf},
-    sync::{Arc, LazyLock, OnceLock, Weak},
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Weak},
 };
 
 #[cfg(test)]
@@ -96,9 +96,9 @@ impl HttpCachedEntryReader {
 /// Directory-backed cache store.
 #[derive(Debug, Clone)]
 pub struct HttpCacheStore {
-    root: PathBuf,
+    root: Arc<Path>,
     max_bytes: Option<u64>,
-    usage: Arc<OnceLock<SharedCacheUsage>>,
+    usage: SharedCacheUsage,
 }
 
 type SharedCacheUsage = Arc<Mutex<CacheUsage>>;
@@ -131,10 +131,11 @@ impl HttpCacheStore {
 
     /// Creates a store with a maximum on-disk size.
     pub fn with_max_bytes(root: impl Into<PathBuf>, max_bytes: Option<u64>) -> Self {
+        let root = root.into();
         Self {
+            usage: shared_cache_usage(&root),
             root: root.into(),
             max_bytes,
-            usage: Arc::default(),
         }
     }
 
@@ -147,21 +148,18 @@ impl HttpCacheStore {
         self.max_bytes
     }
 
-    // A request can already be in flight before a cacheable response creates
-    // the directory. Share its generation without opening the writer lock.
-    fn usage(&self) -> MutexGuard<'_, CacheUsage> {
-        self.usage
-            .get_or_init(|| shared_cache_usage(&self.root))
-            .lock()
+    /// Change this handle's quota without reopening the directory.
+    pub fn set_max_bytes(&mut self, max_bytes: Option<u64>) {
+        self.max_bytes = max_bytes;
     }
 
     /// Capture before sending a request, including requests that bypass reads.
     pub fn write_generation(&self) -> u64 {
-        self.usage().generation
+        self.usage.lock().generation
     }
 
     pub(crate) fn lock_usage(&self) -> io::Result<MutexGuard<'_, CacheUsage>> {
-        let mut usage = self.usage();
+        let mut usage = self.usage.lock();
         usage.ensure_write_lock()?;
         Ok(usage)
     }
@@ -365,14 +363,13 @@ impl HttpCacheStore {
 
     /// Clears all cache entry directories managed by this store.
     pub fn clear(&self) -> Result<()> {
-        let mut usage = self.usage();
+        let mut usage = self.usage.lock();
         usage.generation = usage.generation.wrapping_add(1);
         match usage.ensure_write_lock() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             result => result?,
         }
-        // The configured spelling may still cross a missing component via
-        // `..`. Clear the same directory that owns the write lock.
+        // Use the directory we locked even if the configured alias goes away.
         for entry_path in Self::cache_entry_dirs(&usage.root)? {
             match fs::remove_dir_all(&entry_path) {
                 Ok(()) => {}
@@ -484,7 +481,7 @@ impl HttpCacheStore {
         let entry_dir = self
             .try_entry_dir(key)
             .ok_or_else(|| anyhow!("invalid HTTP cache key `{key}`; keys must be lowercase hex"))?;
-        let mut usage = self.usage();
+        let mut usage = self.usage.lock();
         if generation != usage.generation {
             return Ok(None);
         }
@@ -636,48 +633,25 @@ impl CacheUsage {
     }
 }
 
-fn cache_root_identity(root: &Path) -> PathBuf {
+// Independent store opens (including the public clear-by-path API) must
+// share the directory lock, quota and generation. Clones skip this lookup.
+fn shared_cache_usage(root: &Path) -> SharedCacheUsage {
     let root = if root.as_os_str().is_empty() {
         Path::new(".")
     } else {
         root
     };
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
-    // Keep the same key before and after the first write creates the directory.
-    // Resolve symlinks before applying .., including links reached again after
-    // backing out of a missing directory (e.g. new/../link/../cache).
-    for prefix in root.ancestors() {
-        let mut path = match fs::canonicalize(prefix) {
-            Ok(path) => path,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(_) => break,
-        };
-        let suffix = root.strip_prefix(prefix).expect("ancestor is a prefix");
-        if !suffix.components().any(|part| part == Component::ParentDir) {
-            return path.join(suffix);
-        }
-        for part in suffix.components() {
-            match fs::canonicalize(path.join(part)) {
-                Ok(resolved) => path = resolved,
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return root,
-                Err(_) if part == Component::ParentDir => {
-                    // A dangling link is not a directory we can create and
-                    // back out of. Its lexical parent could own another cache.
-                    if path.is_symlink() {
-                        return root;
-                    }
-                    path.pop();
-                }
-                Err(_) => path.push(part),
-            }
-        }
-        return path;
+    // Let the filesystem resolve symlinks and `..` in the parent. Leave the
+    // cache itself absent until the first write. Report I/O failures on use.
+    if let Some(parent) = root.parent() {
+        let _ = fs::create_dir_all(parent);
     }
-    root
-}
-
-fn shared_cache_usage(root: &Path) -> SharedCacheUsage {
-    let root = cache_root_identity(root);
+    let root = root
+        .canonicalize()
+        .ok()
+        .or_else(|| Some(root.parent()?.canonicalize().ok()?.join(root.file_name()?)))
+        .unwrap_or(root);
     let mut roots = CACHE_USAGE_BY_ROOT.lock();
     if let Some(usage) = roots.get(&root).and_then(Weak::upgrade) {
         return usage;
