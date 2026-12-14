@@ -1,0 +1,21 @@
+<!doctype html>
+<p>This creates an implicit body before the explicit body's attributes arrive.</p>
+<script>
+window.mergedBodyTrace = [];
+window.mergedBodyStaleHandler = () => window.mergedBodyTrace.push('stale');
+window.onload = window.mergedBodyStaleHandler;
+</script>
+<body onload="mergedBodyTrace.push('attribute:' + (this === window))">
+<script>
+window.mergedBodyHandler = document.body.onload;
+</script>
+<body onload="mergedBodyTrace.push('ignored')">
+<script>
+window.mergedBodySnapshot = {
+  sameHandler: typeof mergedBodyHandler === 'function' &&
+    mergedBodyHandler !== mergedBodyStaleHandler &&
+    mergedBodyHandler === document.body.onload && mergedBodyHandler === window.onload,
+  attributeRetained: document.body.getAttribute('onload').startsWith("mergedBodyTrace.push('attribute:")
+};
+window.mergedBodyScriptDone = true;
+</script>

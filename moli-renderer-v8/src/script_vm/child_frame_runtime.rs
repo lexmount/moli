@@ -686,6 +686,17 @@ impl ScriptVm {
         })
     }
 
+    pub(crate) fn initialize_parser_added_body_window_handlers(
+        &mut self,
+        handlers: crate::native_bridge::element::ParserAddedBodyWindowHandlers,
+    ) -> Result<()> {
+        self.with_current_main_world_scope(|scope, host_ptr| {
+            handlers.initialize(scope, host_ptr);
+            Ok(())
+        })
+        .map(|_| ())
+    }
+
     pub(crate) fn apply_parser_created_null_registry_associations_in_default_context(
         &mut self,
         handles: &[NativeNodeId],
