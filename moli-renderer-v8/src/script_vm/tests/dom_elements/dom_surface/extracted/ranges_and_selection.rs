@@ -5520,6 +5520,62 @@ fn exec_command_lists_merge_across_collapsed_text_and_keep_its_ranges() {
 }
 
 #[test]
+fn exec_command_lists_continue_at_the_indented_level() {
+    let mut vm = new_parsed_test_vm(
+        "https://list-indent.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  for (const [command, tag] of [["insertOrderedList", "ol"], ["insertUnorderedList", "ul"]]) {
+    const list = content => "<" + tag + ">" + content + "</" + tag + ">";
+    const first = "<li>one</li>", second = "<li>two</li>";
+    for (const [prefix, quote, trailing, expected] of [
+      [list(first), "<blockquote><p>two</p></blockquote>", "", list(first + list(second))],
+      ["<p>one</p>", "<blockquote><p>two</p><p>end</p></blockquote>", "<blockquote><p>end</p></blockquote>", list(first + list(second))],
+      [list(first), "<blockquote>two<br>end</blockquote>", "<blockquote>end</blockquote>", list(first + list(second))],
+      [list("<li>one" + list("<li>sub</li>") + "</li>"), "<blockquote>two</blockquote>", "", list(first + list("<li>sub</li>" + second))],
+      [list(first), '<div style="margin-left: 2em;">two</div>', "", list(first + list(second))],
+    ]) {
+      host.innerHTML = prefix + quote;
+      const leading = host.firstChild;
+      const wrapper = host.lastChild;
+      const reuse = leading.querySelector(tag);
+      const nestedRange = document.createRange();
+      if (reuse) nestedRange.selectNodeContents(reuse.firstChild.firstChild);
+      const text = wrapper.querySelector("p")?.firstChild || wrapper.firstChild;
+      const live = document.createRange();
+      live.setStart(text, 1);
+      live.setEnd(text, 3);
+      const start = leading.localName === "p" ? leading.firstChild : text;
+      selection.setBaseAndExtent(text, 2, start, 1);
+      const range = selection.getRangeAt(0);
+      if (!document.execCommand(command) || host.innerHTML !== expected + trailing
+          || (trailing && host.lastChild !== wrapper) || (reuse && (host.firstChild.lastChild !== reuse || nestedRange.toString() !== "sub"))
+          || selection.getRangeAt(0) !== range || selection.anchorNode !== text || selection.anchorOffset !== 2
+          || selection.focusNode !== start || selection.focusOffset !== 1 || live.toString() !== "wo"
+          || !document.queryCommandState(command))
+        return command + " " + quote + " " + host.innerHTML + " " + live.toString();
+    }
+    for (const prefix of [list(first), '<' + tag + ' contenteditable="false">' + first + "</" + tag + ">",
+                          tag === "ol" ? "<ul>" + first + "</ul>" : "<ol>" + first + "</ol>"]) {
+      const attr = prefix === list(first) ? ' cite="source"' : "";
+      host.innerHTML = prefix + "<blockquote" + attr + ">two</blockquote>";
+      const wrapper = host.lastChild;
+      selection.selectAllChildren(wrapper.firstChild);
+      if (!document.execCommand(command) || host.lastChild !== wrapper || wrapper.innerHTML !== list(second))
+        return command + " preserved " + host.innerHTML;
+    }
+  }
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_lists_split_inline_formatting_at_line_breaks() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-list-lines.test/",

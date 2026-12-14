@@ -38,6 +38,68 @@ pub(crate) fn indent_editable_selection(
     .map(|_| ())
 }
 
+pub(super) fn is_indentation_element(node: &Node) -> bool {
+    indentation_kind(node).is_some()
+}
+
+// A list created at the start of an indentation can continue the preceding
+// list one level deeper. Keep any unselected tail in its original wrapper.
+pub(super) fn nest_indented_list(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+    bookmarks: &mut [SelectionBookmark; 2],
+    list: DomHandle,
+) -> Option<()> {
+    let mut edit = IndentationEdit {
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        is_editable,
+        bookmarks,
+        changed: false,
+    };
+    let wrapper = edit.dom().parent_node(list)?;
+    let tag = list_tag(edit.dom(), list)?;
+    let Some(outer) = edit
+        .previous(wrapper)
+        .filter(|&node| edit.can_join(node, Some(tag)))
+    else {
+        return Some(());
+    };
+    if edit.previous(list).is_some()
+        || !edit.can_join(wrapper, None)
+        || edit
+            .dom()
+            .next_sibling(list)
+            .is_some_and(|node| edit.can_join(node, Some(tag)))
+    {
+        return Some(());
+    }
+
+    if let Some(last) = edit.dom().last_child(outer) {
+        edit.normalize_sublists(last)?;
+    }
+    let existing = edit
+        .dom()
+        .last_child(outer)
+        .filter(|&node| edit.can_join(node, Some(tag)));
+    if let Some(existing) = existing {
+        edit.move_contents_and_remove(list, existing, None)?;
+        if edit.dom().first_child(wrapper).is_none() {
+            edit.remove_at_boundary(wrapper)?;
+        }
+    } else if edit.dom().next_sibling(list).is_none() {
+        edit.move_contents_and_remove(wrapper, outer, None)?;
+    } else {
+        edit.move_children_preserving_ranges(wrapper, &[list], outer, None, false)?;
+    }
+    Some(())
+}
+
 pub(super) enum BackspaceEdit {
     Outdent,
     LiftFirstItem(DomHandle),
@@ -71,7 +133,7 @@ pub(super) fn backspace_at_block_start(
                 && !dom.is_html_element_named(node, "th")
                 && is_editable(runtime, node)
         })
-        .any(|node| dom.node(node).and_then(indentation_kind).is_some())
+        .any(|node| dom.node(node).is_some_and(is_indentation_element))
         .then_some(BackspaceEdit::Outdent)
 }
 
@@ -585,6 +647,38 @@ impl IndentationEdit<'_, '_, '_> {
                 .is_some_and(|previous| self.inline(previous) && !self.is_break(previous))
     }
 
+    fn move_children_preserving_ranges(
+        &mut self,
+        source: DomHandle,
+        children: &[DomHandle],
+        parent: DomHandle,
+        reference: Option<DomHandle>,
+        move_outer_edges: bool,
+    ) -> Option<()> {
+        // Selection bookmarks restore the caret, but other live ranges can
+        // also point into the unwrapped subtree or at the edges of its content.
+        let runtime_ptr = self.runtime_ptr;
+        PageScriptHost::preserve_ranges_when_moving_editing_children(
+            self.scope,
+            runtime_ptr,
+            source,
+            (parent, reference),
+            children,
+            move_outer_edges,
+            |scope| {
+                move_editing_nodes(
+                    scope,
+                    runtime_ptr,
+                    children.iter().copied(),
+                    parent,
+                    reference,
+                )
+            },
+        )?;
+        self.changed = true;
+        Some(())
+    }
+
     fn move_contents_and_remove(
         &mut self,
         old: DomHandle,
@@ -598,26 +692,7 @@ impl IndentationEdit<'_, '_, '_> {
         } as u32;
         let children = self.dom().child_nodes(old)?;
         let count = children.len() as u32;
-        // Selection bookmarks restore the caret, but other live ranges can
-        // also point into the unwrapped subtree or at the edges of its content.
-        let runtime_ptr = self.runtime_ptr;
-        PageScriptHost::preserve_ranges_when_moving_editing_children(
-            self.scope,
-            runtime_ptr,
-            old,
-            (parent, reference),
-            &children,
-            true,
-            |scope| {
-                move_editing_nodes(
-                    scope,
-                    runtime_ptr,
-                    children.iter().copied(),
-                    parent,
-                    reference,
-                )
-            },
-        )?;
+        self.move_children_preserving_ranges(old, &children, parent, reference, true)?;
         self.remove(old)?;
         self.follow_removed(
             old,
