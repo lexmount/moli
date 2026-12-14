@@ -2883,6 +2883,82 @@ fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_delete_joins_editable_lines_across_noneditable_blocks() {
+    for command in ["delete", "forwardDelete"] {
+        let mut vm = new_storage_html_test_vm("https://delete-across-blocks.test/");
+        vm.eval(
+            r#"
+          const host = document.createElement("div");
+          host.contentEditable = "true";
+          document.body.append(host);
+          host.focus();
+          const selection = getSelection();
+          function erase(command, html) {
+            host.innerHTML = html;
+            const left = host.querySelector("b").firstChild;
+            const right = host.querySelector("i");
+            const locked = host.querySelector("[contenteditable=false]");
+            const forward = command === "forwardDelete";
+            selection.collapse(forward ? left : right.firstChild, forward ? left.length : 0);
+            const changed = document.execCommand(command);
+            return [changed, host.innerHTML, right.isConnected, locked.isConnected,
+                    locked.textContent, selection.isCollapsed, selection.anchorNode === left,
+                    selection.anchorOffset].join("|");
+          }
+        "#,
+        )
+        .unwrap();
+        let item = "<li contenteditable=false>xyz</li>";
+        for (html, expected) in [
+            (
+                "<p><b>a😀</b></p><ol contenteditable=false><li>xyz</li></ol><p><i>cd</i></p>",
+                "<p><b>a😀</b><i>cd</i></p>",
+            ),
+            (
+                "<p><b>a😀</b></p><ul>LOCK</ul><p><i>cd</i></p>",
+                "<p><b>a😀</b><i>cd</i></p>",
+            ),
+            (
+                "<ul><li><b>a😀</b></li>LOCK</ul><p><i>cd</i></p>",
+                "<ul><li><b>a😀</b><i>cd</i></li></ul>",
+            ),
+            (
+                "<p><b>a😀</b></p><ol>LOCK<li><i>cd</i></li><li>tail</li></ol>",
+                "<p><b>a😀</b><i>cd</i></p><ol><li>tail</li></ol>",
+            ),
+            (
+                "<ul><li><b>a😀</b></li> LOCK LOCK <li><i>cd</i></li></ul>",
+                "<ul><li><b>a😀</b><i>cd</i></li></ul>",
+            ),
+        ] {
+            let html = html.replace("LOCK", item);
+            assert_eq!(
+                vm.eval(&format!("erase('{command}', '{html}')")).unwrap(),
+                format!("true|{expected}|true|false|xyz|true|true|3"),
+                "{command} {html}"
+            );
+        }
+        // Deleting an inline atom must not join its paragraph to another line.
+        vm.eval(r#"
+           host.innerHTML = "<p>before</p><p>ab<span contenteditable=false>xyz</span>cd</p><p>after</p>";
+           const line = host.children[1];
+        "#).unwrap();
+        let point = if command == "delete" {
+            "line.lastChild, 0"
+        } else {
+            "line.firstChild, 2"
+        };
+        assert_eq!(
+            vm.eval(&format!(
+                "selection.collapse({point}); document.execCommand('{command}'); host.innerHTML"
+            ))
+            .unwrap(),
+            "<p>before</p><p>abcd</p><p>after</p>"
+        );
+    }
+}
+
+#[test]
 fn exec_command_delete_leaves_an_editable_item_when_the_selection_covers_a_list() {
     for command in ["delete", "forwardDelete"] {
         let mut vm = new_storage_html_test_vm("https://delete-list-command.test/");
