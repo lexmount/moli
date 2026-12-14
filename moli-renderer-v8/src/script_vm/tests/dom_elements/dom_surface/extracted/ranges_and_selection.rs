@@ -4202,6 +4202,66 @@ fn exec_command_font_toggles_respect_selection_edges_and_existing_semantics() {
 }
 
 #[test]
+fn exec_command_font_toggles_reuse_nested_wrappers_without_losing_ranges() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-order.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag, outer] of [["bold", "b", "i"], ["italic", "i", "b"]]) {
+    const wrap = text => "<"+tag+">"+text+"</"+tag+">";
+    const nest = text => "<"+outer+">"+text+"</"+outer+">";
+    for (const css of ["false", "true"]) {
+      document.execCommand("styleWithCSS", false, css);
+      host.innerHTML = nest(wrap("ab"))+"cd"+nest(wrap("ef"));
+      const [left, text, right] = host.childNodes;
+      const reused = left.firstChild;
+      const inside = document.createRange(), other = document.createRange();
+      inside.selectNodeContents(reused);
+      other.selectNodeContents(right.firstChild.firstChild);
+      selection.setBaseAndExtent(text, 2, text, 0);
+      const active = selection.getRangeAt(0);
+      if (!document.execCommand(command) || host.innerHTML !== wrap(nest("ab")+"cd"+nest("ef")) ||
+          host.firstChild !== reused || reused.firstChild !== left || reused.lastChild !== right ||
+          selection.getRangeAt(0) !== active || selection.direction !== "backward" ||
+          selection.toString() !== "cd" || inside.toString() !== "ab" || other.toString() !== "ef" ||
+          !document.queryCommandState(command))
+        failures.push([command, css, host.innerHTML, selection.toString(), inside.toString(), other.toString()]);
+    }
+  }
+  document.execCommand("styleWithCSS", false, "false");
+  host.innerHTML = '<font color="blue" face="monospace"><i><b>a</b></i></font>b';
+  const font = host.firstChild;
+  selection.setBaseAndExtent(host.lastChild, 0, host.lastChild, 1);
+  if (!document.execCommand("bold") || host.firstChild.localName !== "b" ||
+      host.firstChild.firstChild !== font || font.outerHTML !== '<font color="blue" face="monospace"><i>a</i></font>' ||
+      host.firstChild.textContent !== "ab" || selection.toString() !== "b")
+    failures.push(["font", host.innerHTML, selection.toString()]);
+
+  for (const html of ['<i id="note"><b>a</b></i>', '<i><b>a</b>b</i>',
+                      '<i style="font-weight: normal"><b>a</b></i>', '<i><strong>a</strong></i>',
+                      '<i><b contenteditable="false">a</b></i>']) {
+    host.innerHTML = html+"x";
+    const before = host.firstChild.outerHTML;
+    selection.setBaseAndExtent(host.lastChild, 0, host.lastChild, 1);
+    if (!document.execCommand("bold") || host.innerHTML !== before+"<b>x</b>")
+      failures.push(["separate", html, host.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("formatting between nested wrappers should evaluate");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_reuses_equivalent_font_spans_without_losing_ranges() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-span.test/",
