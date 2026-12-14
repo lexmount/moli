@@ -1538,6 +1538,83 @@ fn keyboard_deletion_keeps_block_attributes_when_joining_items() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_preserves_the_unselected_nested_list_and_its_caret() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://nested-list.test/",
+            "<!doctype html><div contenteditable></div>",
+        );
+        vm.eval(
+            r##"
+            const host = document.querySelector("div");
+            host.focus();
+            const selection = getSelection();
+            const events = [];
+            host.onbeforeinput = event => {
+              const [range] = event.getTargetRanges();
+              events.push([range.startContainer.nodeName, range.startOffset,
+                           range.endContainer.nodeName, range.endOffset].join("/"));
+            };
+            host.oninput = () => events.push("input");
+            function select(html) {
+              host.innerHTML = html;
+              events.length = 0;
+              const from = host.querySelector("#from").firstChild;
+              const item = host.querySelector("#to");
+              const list = item.parentNode;
+              const text = item.firstChild;
+              selection.setBaseAndExtent(item, 0, from, 0);
+              return () => [
+                events.join(), host.innerHTML, item.parentNode === list,
+                item.isConnected, text === item.firstChild, selection.isCollapsed,
+                selection.anchorNode === text, selection.anchorOffset
+              ].join("|");
+            }
+            let result = select("<ul><li id=from>ab</li></ul><ol start=4><li><ul><li id=to>cd</li></ul></li></ol>");
+            const outer = host.lastChild;
+            "##,
+        )
+        .unwrap();
+        let press = |vm: &mut StandaloneScriptVmHarness| {
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+        };
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("host.firstChild === outer && result()").unwrap(),
+            r#"#text/0/LI/0,input|<ol start="4"><li><ul><li id="to">cd</li></ul></li></ol>|true|true|true|true|true|0"#,
+            "{key}"
+        );
+        vm.eval(
+            r#"
+            result = select("<ul><li>one</li><li id=from>two</li><ol><li>three</li><li id=to>four</li></ol></ul>");
+            "#,
+        )
+        .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("result()").unwrap(),
+            r#"#text/0/LI/0,input|<ul><li>one</li><ol><li id="to">four</li></ol></ul>|true|true|true|true|true|0"#,
+            "{key}"
+        );
+        vm.eval(
+            r#"
+            host.innerHTML = "<ol><li>ab</li></ol><ul><li><ol><li>cd</li></ol></li></ul>";
+            selection.setBaseAndExtent(host.querySelector("li").firstChild, 0,
+                                       host.querySelector("ul ol li").firstChild, 2);
+            "#,
+        )
+        .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("host.innerHTML").unwrap(),
+            "<ol><li><br></li></ol>",
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn keyboard_deletion_joins_only_the_first_line_of_a_multiline_list_item() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(

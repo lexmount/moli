@@ -292,6 +292,35 @@ pub(crate) fn delete_editable_selection(
             || runtime.dom_host().first_child(right).is_none()
             || has_inline_before_child_block(runtime, host, right)
     });
+    // When the selection consumes a whole item leading into a deeper list,
+    // the surviving line belongs to that list. Reverse the join to prune
+    // only the empty branch, and anchor the caret before it is removed.
+    let (other_blocks, caret_range) = if source == DeletionSource::Keyboard
+        && !order.is_eq()
+        && let Some([left, right]) = other_blocks
+        && keep_nested_item(runtime.dom_host(), host, [left, right])
+        && is_editable(runtime, left)
+        && is_editable(runtime, right)
+    {
+        let point = Boundary {
+            container: right,
+            offset: 0,
+        };
+        let retained = new_editing_range(scope, document, point, point)?;
+        let _ = join_blocks(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            [right, left],
+            None,
+            &is_editable,
+        );
+        (None, retained)
+    } else {
+        (other_blocks, caret_range)
+    };
+    let runtime = unsafe { &*runtime_ptr };
     // A hard break inside the incoming item ends the line being joined.
     // The following line still belongs to that item and its enclosing lists.
     let first_line = siblings
@@ -1195,6 +1224,26 @@ fn ignorable_line_edge(
                     .iter()
                     .all(|&unit| collapses_white_space(collapse, unit))
             })
+}
+
+fn keep_nested_item(dom: &DomHost, host: DomHandle, [left, right]: [DomHandle; 2]) -> bool {
+    if !dom.is_html_element_named(left, "li")
+        || !dom.is_html_element_named(right, "li")
+        || dom.first_child(left).is_some()
+        || dom.first_child(right).is_none()
+    {
+        return false;
+    }
+    // Count list ancestors directly because editing can leave a nested
+    // list without an intervening item wrapper.
+    let depth = |item| {
+        std::iter::successors(dom.parent_node(item), |&node| dom.parent_node(node))
+            .take_while(|&node| node != host)
+            .filter(|&node| EditingListKind::at(dom, node).is_some())
+            .count()
+    };
+    let left_depth = depth(left);
+    left_depth > 0 && depth(right) > left_depth
 }
 
 pub(super) fn list_line_separator(
