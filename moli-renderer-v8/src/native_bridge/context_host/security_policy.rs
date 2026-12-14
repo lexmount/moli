@@ -1171,14 +1171,34 @@ impl PageScriptHost {
         .1
     }
 
+    pub(crate) fn isolated_world_trusted_types_policy(
+        &self,
+        context: v8::Local<'_, v8::Context>,
+    ) -> Option<std::rc::Rc<IsolatedWorldTrustedTypesPolicy>> {
+        let snapshot = context.get_slot::<IsolatedWorldTrustedTypesPolicy>();
+        // A preload may run before DevTools sets a policy for this world.
+        // Cache only explicit policies (including the empty one), so a document
+        // fallback never hides a policy subsequently set through another frame.
+        #[cfg(feature = "devtools")]
+        let snapshot = snapshot.or_else(|| {
+            let world = context.get_slot::<super::IsolatedWindowWorld>()?;
+            let policy = self
+                .isolated_world_policies
+                .get(world.devtools_session.as_ref()?)?
+                .get(&world.name)?
+                .clone();
+            context.set_slot(policy.clone());
+            Some(policy)
+        });
+        snapshot
+    }
+
     pub(crate) fn allows_trusted_type_policy_name(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         policy_name: &str,
     ) -> bool {
-        if let Some(policy) = scope
-            .get_current_context()
-            .get_slot::<IsolatedWorldTrustedTypesPolicy>()
+        if let Some(policy) = self.isolated_world_trusted_types_policy(scope.get_current_context())
         {
             return moli_csp::content_security_policy_allows_trusted_type_policy_name(
                 &policy.0,
@@ -1213,9 +1233,7 @@ impl PageScriptHost {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> TrustedTypesForScriptRequirements {
-        if let Some(policy) = scope
-            .get_current_context()
-            .get_slot::<IsolatedWorldTrustedTypesPolicy>()
+        if let Some(policy) = self.isolated_world_trusted_types_policy(scope.get_current_context())
         {
             return TrustedTypesForScriptRequirements::enforced_only(
                 moli_csp::content_security_policy_requires_trusted_types_for_script(&policy.0),
@@ -1226,9 +1244,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn allows_trusted_types_eval(&self, scope: &mut v8::PinScope<'_, '_>) -> bool {
-        if let Some(policy) = scope
-            .get_current_context()
-            .get_slot::<IsolatedWorldTrustedTypesPolicy>()
+        if let Some(policy) = self.isolated_world_trusted_types_policy(scope.get_current_context())
         {
             return moli_csp::content_security_policy_allows_trusted_types_eval(&policy.0);
         }
