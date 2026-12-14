@@ -1,10 +1,12 @@
-use super::block_selection::{is_inline_node, ordered_selection, selection_overlap};
+use super::block_selection::{
+    is_inline_node, ordered_selection, outward_boundary, selection_overlap,
+};
 use super::bookmarks::{
     SelectionBookmark, restore_editing_selection, split_bookmarked_element, split_bookmarked_text,
 };
 use super::{
     boundary_at_ancestor_edge, boundary_order, is_inline_formatting, is_prohibited_paragraph_child,
-    lift_editing_boundary, move_editing_nodes, unwrap_editing_element,
+    move_editing_nodes, unwrap_editing_element,
 };
 use crate::context_bootstrap::selection::selection_range;
 use crate::context_bootstrap::selection_value_for_window;
@@ -65,17 +67,6 @@ pub(crate) fn remove_editable_selection_formatting(
         }
         Some(changed)
     })
-}
-
-fn outward_boundary(dom: &DomHost, host: DomHandle, point: Boundary, end: bool) -> Boundary {
-    // Include fully selected wrappers and exclude siblings that merely touch
-    // the selection.
-    let inward_edge = lift_editing_boundary(dom, host, point, !end);
-    if inward_edge != point {
-        inward_edge
-    } else {
-        lift_editing_boundary(dom, host, point, end)
-    }
 }
 
 fn is_formatting_element(node: &Node) -> bool {
