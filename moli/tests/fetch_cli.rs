@@ -2542,6 +2542,7 @@ fn cli_dump_json_trace_network_includes_subresource_summary() -> Result<()> {
     assert_eq!(payload["final_url"], url);
     assert_eq!(payload["status"], 200);
     assert_eq!(payload["network"]["main_document"]["status"], 200);
+    assert_eq!(payload["network"]["config"]["http_cache"], true);
     let subresources = payload["network"]["subresources"]
         .as_array()
         .expect("network.subresources should be an array");

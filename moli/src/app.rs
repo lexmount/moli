@@ -135,6 +135,9 @@ async fn run_cli_with_transport<W: Write>(
                     .map_err(|error| with_fetch_context(error, &args.url))?;
             }
             let browser = Browser::new(config.browser.clone())?;
+            if config.fetch.trace_network {
+                config.fetch.network_trace_config = Some(browser.config().fetch().into());
+            }
             let result = async {
                 browser.import_cookies(initial_cookies)?;
                 let fetch_result = readiness

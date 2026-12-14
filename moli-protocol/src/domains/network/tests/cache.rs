@@ -654,10 +654,8 @@ fn new_browser_context_inherits_effective_http_cache_owner() {
 }
 
 #[test]
-fn temporary_http_cache_is_scoped_to_its_browser_context() {
-    let mut fetch_config = FetchConfig::default();
-    fetch_config.set_temporary_http_cache(true);
-    let conn = crate::conn::CdpConnection::new_with_fetch_config(fetch_config);
+fn default_http_cache_is_scoped_to_its_browser_context() {
+    let conn = crate::conn::CdpConnection::new();
     let default_context = conn.new_browser_context("default-cache".to_owned());
     let first = conn
         .new_ephemeral_browser_context("first-cache".to_owned())
@@ -706,9 +704,7 @@ async fn global_bidi_user_agent_update_keeps_loaded_page_caches_isolated() {
         .with_state(hits.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
-    let mut fetch_config = FetchConfig::default();
-    fetch_config.set_temporary_http_cache(true);
-    let mut ctx = TestContext::from_conn(CdpConnection::new_with_fetch_config(fetch_config));
+    let mut ctx = TestContext::new();
     let (active_cache, inactive_cache) = ctx.with_fixture(|conn| {
         let mut active = conn
             .new_ephemeral_browser_context("BID-1".to_owned())
