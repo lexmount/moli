@@ -331,9 +331,7 @@ impl ParserDomMutationConsumer for PhaseOneParserOwner<'_> {
         node_id: NativeNodeId,
         text: String,
     ) -> DomMutationEffects {
-        self.vm
-            .document_runtime
-            .prepend_text_to_text_node_in_live_dom_host(node_id, text)
+        self.vm.merge_main_parser_text(node_id, &text, true)
     }
 
     fn append_text_to_text_node(
@@ -341,9 +339,7 @@ impl ParserDomMutationConsumer for PhaseOneParserOwner<'_> {
         node_id: NativeNodeId,
         text: String,
     ) -> DomMutationEffects {
-        self.vm
-            .document_runtime
-            .append_text_to_text_node_in_live_dom_host(node_id, text)
+        self.vm.merge_main_parser_text(node_id, &text, false)
     }
 
     fn push_parse_error(&mut self, error: String) {

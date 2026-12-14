@@ -663,6 +663,25 @@ impl ScriptVm {
         })
     }
 
+    pub(crate) fn merge_main_parser_text(
+        &mut self,
+        handle: NativeNodeId,
+        text: &str,
+        prepend: bool,
+    ) -> DomMutationEffects {
+        let effects = if prepend {
+            self.document_runtime
+                .prepend_text_to_text_node_in_live_dom_host(handle, text)
+        } else {
+            self.document_runtime
+                .append_text_to_text_node_in_live_dom_host(handle, text)
+        };
+        self._context_host
+            .borrow_mut()
+            .merge_parser_text_utf16_override(handle, text, prepend, &effects);
+        effects
+    }
+
     pub(crate) fn apply_parser_dom_mutation_to_live_dom_host_in_default_context(
         &mut self,
         mutation: crate::parser::ParserDomMutation,
