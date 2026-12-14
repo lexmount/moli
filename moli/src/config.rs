@@ -289,6 +289,10 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
             .as_ref()
             .and_then(|certificate| certificate.password().map(str::to_owned)),
     );
+    config
+        .browser
+        .fetch_mut()
+        .set_net_profile(common.net_profile);
     configure_web_bot_auth(config.browser.fetch_mut(), common)?;
 
     for source in &common.document_start_script {

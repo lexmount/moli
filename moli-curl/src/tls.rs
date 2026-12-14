@@ -24,6 +24,9 @@ pub struct CurlTlsConfig {
     pub client_cert_password: Option<String>,
     #[cfg(feature = "tls-certificate-exceptions")]
     pub certificate_exceptions: Option<CurlTlsCertificateExceptions>,
+    /// Wire fingerprint of the TLS ClientHello (and, via the fetch layer,
+    /// HTTP/2 framing and header order).
+    pub net_profile: crate::NetProfile,
 }
 
 impl Default for CurlTlsConfig {
@@ -36,6 +39,7 @@ impl Default for CurlTlsConfig {
             client_cert_password: None,
             #[cfg(feature = "tls-certificate-exceptions")]
             certificate_exceptions: None,
+            net_profile: crate::NetProfile::Default,
         }
     }
 }
@@ -51,6 +55,7 @@ impl fmt::Debug for CurlTlsConfig {
                 "client_cert_password",
                 &self.client_cert_password.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("net_profile", &self.net_profile)
             .finish()
     }
 }
@@ -124,6 +129,7 @@ impl CurlTlsConfig {
             .context("failed to configure curl TLS peer verification")?;
         easy.ssl_verify_host(verify)
             .context("failed to configure curl TLS host verification")?;
+        crate::net_profile::configure_tls(easy, self.net_profile)?;
         if verify {
             self.configure_ca_sources(easy)?;
         }

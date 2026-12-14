@@ -805,6 +805,18 @@ pub struct CommonArgs {
     )]
     pub accept_language: Vec<String>,
 
+    /// Wire fingerprint of HTTP(S) and WebSocket connections: `default` keeps
+    /// libcurl's TLS ClientHello, HTTP/2 framing and header order; `chrome`
+    /// imitates Google Chrome's. Not a guarantee against bot detection.
+    #[arg(
+        long,
+        value_name = "PROFILE",
+        env = "MOLI_NET_PROFILE",
+        default_value = "default",
+        value_parser = clap::value_parser!(moli_fetch::NetProfile)
+    )]
+    pub net_profile: moli_fetch::NetProfile,
+
     /// Unencrypted PKCS#8 Ed25519 private key used for Web Bot Auth signatures.
     #[arg(long, value_name = "PATH", requires = "web_bot_auth_domain")]
     pub web_bot_auth_key_file: Option<String>,

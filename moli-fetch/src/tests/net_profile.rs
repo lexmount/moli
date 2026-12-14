@@ -153,6 +153,9 @@ mod chrome_capture {
         0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
     ];
     pub(super) const SUPPORTED_VERSIONS: [u16; 3] = [0x8a8a, 0x0304, 0x0303];
+    pub(super) const ALPN: [&str; 2] = ["h2", "http/1.1"];
+    /// Chrome's ClientHello extension that AWS-LC has no API to emit.
+    pub(super) const TRUST_ANCHORS: u16 = 51764;
 }
 
 #[test]
@@ -172,4 +175,104 @@ fn recorder_ja4_matches_tls_peet_for_the_chrome_capture() {
     };
     assert_eq!(hello.ja4_r(), chrome_capture::JA4_R);
     assert_eq!(hello.ja4(), chrome_capture::JA4);
+}
+
+fn chrome_config() -> FetchConfig {
+    let mut config = insecure_config();
+    config.set_net_profile(crate::NetProfile::Chrome);
+    config
+}
+
+/// Chrome's JA4_r without the one extension AWS-LC cannot send.
+fn chrome_ja4_r_without_trust_anchors() -> String {
+    chrome_capture::JA4_R
+        .replace("t13d1517", "t13d1516")
+        .replace(&format!(",{:04x}", chrome_capture::TRUST_ANCHORS), "")
+}
+
+fn non_grease(values: &[u16]) -> Vec<u16> {
+    values
+        .iter()
+        .copied()
+        .filter(|value| !super::wire_recorder::tls::is_grease(*value))
+        .collect()
+}
+
+fn sorted(mut values: Vec<u16>) -> Vec<u16> {
+    values.sort_unstable();
+    values
+}
+
+#[tokio::test]
+async fn chrome_profile_client_hello_matches_chrome_capture() -> Result<()> {
+    use super::wire_recorder::tls::is_grease;
+
+    let record = record_one(chrome_config(), navigation, &[b"h2", b"http/1.1"]).await?;
+    let hello = &record.client_hello;
+    assert_eq!(hello.ja4_r(), chrome_ja4_r_without_trust_anchors());
+    assert_eq!(
+        non_grease(&hello.ciphers),
+        non_grease(&chrome_capture::CIPHERS)
+    );
+    assert!(
+        is_grease(hello.ciphers[0]),
+        "cipher GREASE leads: {:?}",
+        hello.ciphers
+    );
+    let mut expected_extensions = non_grease(&chrome_capture::EXTENSIONS);
+    expected_extensions.retain(|extension| *extension != chrome_capture::TRUST_ANCHORS);
+    assert_eq!(
+        sorted(non_grease(&hello.extensions)),
+        sorted(expected_extensions)
+    );
+    assert_eq!(
+        hello
+            .extensions
+            .iter()
+            .filter(|value| is_grease(**value))
+            .count(),
+        2,
+        "two GREASE extensions: {:?}",
+        hello.extensions
+    );
+    assert_eq!(
+        non_grease(&hello.supported_groups),
+        non_grease(&chrome_capture::SUPPORTED_GROUPS)
+    );
+    assert!(is_grease(hello.supported_groups[0]));
+    assert_eq!(
+        non_grease(&hello.key_share_groups),
+        non_grease(&chrome_capture::KEY_SHARE_GROUPS)
+    );
+    assert!(is_grease(hello.key_share_groups[0]));
+    assert_eq!(
+        hello.signature_algorithms,
+        chrome_capture::SIGNATURE_ALGORITHMS
+    );
+    assert_eq!(
+        non_grease(&hello.supported_versions),
+        non_grease(&chrome_capture::SUPPORTED_VERSIONS)
+    );
+    assert!(is_grease(hello.supported_versions[0]));
+    assert_eq!(hello.alpn, chrome_capture::ALPN);
+    assert_eq!(hello.alps, ["h2"]);
+    assert_eq!(hello.cert_compression, [2]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn chrome_profile_permutes_extensions_per_connection() -> Result<()> {
+    let first = record_one(chrome_config(), navigation, &[b"h2", b"http/1.1"]).await?;
+    let second = record_one(chrome_config(), navigation, &[b"h2", b"http/1.1"]).await?;
+    let (first, second) = (
+        non_grease(&first.client_hello.extensions),
+        non_grease(&second.client_hello.extensions),
+    );
+    assert_eq!(sorted(first.clone()), sorted(second.clone()));
+    // 16! orders: two fresh connections repeating one is a defect, not luck.
+    assert_ne!(
+        first, second,
+        "extension order must be permuted per connection"
+    );
+    Ok(())
 }

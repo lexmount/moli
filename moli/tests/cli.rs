@@ -14,7 +14,7 @@ use moli::cli::{
 };
 use moli::config::AppConfig;
 use moli_core::OptionalResourceFetchMask;
-use moli_fetch::{FetchConfig, WebBotAuthProfile};
+use moli_fetch::{FetchConfig, NetProfile, WebBotAuthProfile};
 
 #[path = "cli/realtime.rs"]
 mod realtime;
@@ -167,6 +167,7 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
                 user_agent: None,
                 user_agent_suffix: Some("internal-tester".to_owned()),
                 accept_language: Vec::new(),
+                net_profile: NetProfile::Default,
                 web_bot_auth_key_file: None,
                 web_bot_auth_keyid: None,
                 web_bot_auth_domain: None,
@@ -470,6 +471,48 @@ fn parses_web_bot_auth_flags() {
     assert_eq!(
         args.common.web_bot_auth_profile,
         WebBotAuthProfileChoice::IetfDraft01
+    );
+}
+
+#[test]
+fn parses_net_profile_flag_with_default_off() {
+    for (args, expected) in [
+        (vec![], NetProfile::Default),
+        (vec!["--net-profile", "chrome"], NetProfile::Chrome),
+        (vec!["--net-profile", "default"], NetProfile::Default),
+    ] {
+        for command in ["fetch", "serve"] {
+            let mut argv = vec!["moli", command];
+            argv.extend(args.iter().copied());
+            if command == "fetch" {
+                argv.push("https://example.com");
+            }
+            let cli = Cli::try_parse_from(normalize_args_for_compat(argv.clone())).unwrap();
+            let common = match cli.command {
+                Commands::Fetch(args) => args.common,
+                Commands::Serve(args) => args.common,
+                _ => panic!("expected {command}"),
+            };
+            assert_eq!(common.net_profile, expected, "{command} {args:?}");
+            let config = AppConfig::from_cli(
+                &Cli::try_parse_from(normalize_args_for_compat(argv.clone())).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(config.browser.fetch().net_profile(), expected);
+        }
+    }
+    let error = Cli::try_parse_from([
+        "moli",
+        "fetch",
+        "--net-profile",
+        "firefox",
+        "https://example.com",
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("expected one of: default, chrome"),
+        "{error}"
     );
 }
 

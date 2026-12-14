@@ -5154,7 +5154,9 @@ name = "moli-curl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-sys",
  "base64 0.22.1",
+ "brotlic-sys",
  "cidr",
  "crossbeam-channel",
  "curl",
