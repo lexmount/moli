@@ -1912,8 +1912,6 @@ domparsing/tentative/stream-insertion-logic.html
 domparsing/tentative/stream-positional.html
 domxpath/fn-id.html
 editing/event.html
-editing/other/inline-editing-host-has-placeholder-with-after-pseudo-element.html
-editing/other/inline-editing-host-has-placeholder-with-before-pseudo-element.html
 editing/other/paste_text_with_text_transform.html
 editing/run/bold.html?1-1000
 editing/run/bold.html?1001-2000
@@ -1960,14 +1958,12 @@ editing/run/insertlinebreak.html?1-1000
 editing/run/insertlinebreak.html?1001-last
 editing/run/insertorderedlist.html?1-1000
 editing/run/insertorderedlist.html?1001-last
-editing/run/insertparagraph.html?1-1000
 editing/run/insertparagraph.html?1001-2000
 editing/run/insertparagraph.html?2001-3000
 editing/run/insertparagraph.html?3001-4000
 editing/run/insertparagraph.html?4001-5000
 editing/run/insertparagraph.html?5001-6000
 editing/run/insertparagraph.html?6001-7000
-editing/run/insertparagraph.html?7001-last
 editing/run/inserttext.html?1001-2000
 editing/run/inserttext.html?2001-last
 editing/run/insertunorderedlist.html?1-1000
@@ -1981,7 +1977,6 @@ editing/run/justifycenter.html?1001-2000
 editing/run/justifycenter.html?2001-3000
 editing/run/justifycenter.html?3001-4000
 editing/run/justifycenter.html?4001-5000
-editing/run/justifycenter.html?5001-6000
 editing/run/justifycenter.html?6001-last
 editing/run/justifyfull.html?1-1000
 editing/run/justifyfull.html?1001-2000
