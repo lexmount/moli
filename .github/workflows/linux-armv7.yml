@@ -30,6 +30,7 @@ permissions:
   contents: read
 
 env:
+  ARMV7_TARGET: armv7-unknown-linux-gnueabihf
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   GIT_CONFIG_COUNT: "1"
@@ -51,10 +52,25 @@ jobs:
       - name: Set up Linux ARMv7
         uses: ./.github/actions/setup-linux-armv7
 
+      # Retry only dependency downloads. Never rerun a failed build or test.
+      - name: Fetch locked ARMv7 dependencies
+        shell: bash
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          for delay in 0 5 10; do
+            if (( delay )); then
+              echo "::warning::Cargo fetch failed. Retrying in ${delay}s."
+              sleep "$delay"
+            fi
+            cargo fetch --locked --target "$ARMV7_TARGET" && exit 0
+          done
+          exit 1
+
       - name: Check the Moli ARMv7 build
-        run: cargo check --locked --target armv7-unknown-linux-gnueabihf --package moli
+        run: cargo check --frozen --target "$ARMV7_TARGET" --package moli
 
       - name: Run V8 and certificate tests on Cortex-A7
         run: >-
-          cargo test --locked --release --target armv7-unknown-linux-gnueabihf
+          cargo test --frozen --release --target "$ARMV7_TARGET"
           --package moli-v8-test-util --package moli-crypto
