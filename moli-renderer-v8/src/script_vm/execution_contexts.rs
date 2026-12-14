@@ -1153,47 +1153,58 @@ impl ScriptVm {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn set_isolated_world_trusted_types_policy(
-        &self,
-        execution_context_id: i64,
+    pub(crate) fn ensure_inspector_isolated_world(
+        &mut self,
+        session: &DevToolsSessionKey,
+        frame_id: Option<&str>,
+        name: &str,
+        grant_universal_access: bool,
         policy: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         use crate::content_security_policy::IsolatedWorldTrustedTypesPolicy;
-        let world = self
-            .page_isolated_world_contexts
-            .context(execution_context_id)
-            .context("missing isolated execution context")?;
-        let session = world
-            .devtools_session
-            .as_ref()
-            .context("missing isolated world session")?;
-        let policy = policy.map(IsolatedWorldTrustedTypesPolicy::parse);
-        let mut host = self._context_host.borrow_mut();
-        if let Some(policy) = &policy {
-            host.isolated_world_policies
-                .entry(session.clone())
-                .or_default()
-                .insert(world.name.clone(), policy.clone());
-        } else if let Some(policies) = host.isolated_world_policies.get_mut(session) {
-            policies.remove(&world.name);
+
+        // Validate the document before changing the policy shared by its sibling frames.
+        {
+            let host = self._context_host.borrow();
+            match frame_id {
+                Some(frame) => host
+                    .child_browsing_context_handle_by_frame_id(frame)
+                    .and_then(|handle| host.current_child_document_task_owner(handle)),
+                None => host.current_main_document_task_owner(),
+            }
+            .context("no current document for isolated world")?;
         }
-        drop(host);
-        // A preload may have created the context before its first explicit
-        // policy. Once installed, the document keeps its snapshot.
-        self.renderer_document_isolate
-            .with_entered_renderer_document_isolate(|isolate| {
-                let scope = pin!(v8::HandleScope::new(isolate));
-                let scope = &mut scope.init();
-                let context = v8::Local::new(scope, &world.context);
-                if let Some(policy) = policy
-                    && context
-                        .get_slot::<IsolatedWorldTrustedTypesPolicy>()
-                        .is_none()
-                {
-                    context.set_slot(policy);
-                }
-                Ok(())
-            })
+
+        // Bootstrap can read the policy as soon as it creates the V8 context.
+        // Leave an existing document's explicit snapshot alone.
+        let context_host = self._context_host.clone();
+        let replace_policy = |policy| {
+            let mut host = context_host.borrow_mut();
+            if let Some(policy) = policy {
+                host.isolated_world_policies
+                    .entry(session.clone())
+                    .or_default()
+                    .insert(name.to_owned(), policy)
+            } else {
+                host.isolated_world_policies.get_mut(session)?.remove(name)
+            }
+        };
+        let previous = replace_policy(policy.map(IsolatedWorldTrustedTypesPolicy::parse));
+        let result = match frame_id {
+            Some(frame) => self.ensure_isolated_world_for_frame_owner(
+                Some(session),
+                frame,
+                name,
+                grant_universal_access,
+            ),
+            None => {
+                self.ensure_isolated_world_for_owner(Some(session), name, grant_universal_access)
+            }
+        };
+        if result.is_err() {
+            replace_policy(previous);
+        }
+        result
     }
 
     pub(crate) fn ensure_isolated_world_for_owner(

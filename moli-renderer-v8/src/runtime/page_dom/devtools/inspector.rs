@@ -534,22 +534,11 @@ impl PageVm {
         let had_world =
             self.vm()
                 .has_isolated_world_for_owner(Some(&devtools_session), frame_id, name);
-        let execution_context_id = match frame_id {
-            Some(frame_id) => self.vm_mut().ensure_isolated_world_for_frame_owner(
-                Some(&devtools_session),
-                frame_id,
-                name,
-                grant_universal_access,
-            )?,
-            None => self.vm_mut().ensure_isolated_world_for_owner(
-                Some(&devtools_session),
-                name,
-                grant_universal_access,
-            )?,
-        };
-        // A named preload can already have materialized the context.
-        self.vm().set_isolated_world_trusted_types_policy(
-            execution_context_id,
+        let execution_context_id = self.vm_mut().ensure_inspector_isolated_world(
+            &devtools_session,
+            frame_id,
+            name,
+            grant_universal_access,
             content_security_policy,
         )?;
         // Renderer-initiated navigations restore from this session snapshot.
