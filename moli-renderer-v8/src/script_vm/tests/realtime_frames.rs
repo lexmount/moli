@@ -284,6 +284,44 @@ fn realtime_hidden_frame_cssom_keeps_computed_values_until_the_frame_retires() {
 }
 
 #[test]
+fn realtime_held_computed_style_follows_slot_assignment_across_sibling_documents() {
+    let mut vm = new_parsed_test_vm("https://frame-adoption.test/", "<!doctype html><body>");
+    vm.set_layout_policy(LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const makeFrame = name => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    const body = frame.contentDocument.body;
+    body.attachShadow({mode: 'open'}).innerHTML = '<slot name="' + name + '"></slot>';
+    return body;
+  };
+  const first = makeFrame('other');
+  const second = makeFrame('visible');
+  const item = first.ownerDocument.createElement('div');
+  item.slot = 'visible';
+  item.style.color = 'rgb(1, 2, 3)';
+  first.appendChild(item);
+  const held = getComputedStyle(item);
+  const before = held.color;
+  second.appendChild(item);
+  const after = held.color;
+  const fresh = getComputedStyle(item).color;
+  const count = held.length;
+  item.style.setProperty('--from-child', '1');
+  if (held.length !== count + 1 || held.length !== getComputedStyle(item).length)
+    return 'stale property count';
+  first.appendChild(item);
+  return [before, after, fresh, held.color].join('|');
+})()
+"#,
+        )
+        .expect("adopt an element with a live computed style");
+    assert_eq!(result, "|rgb(1, 2, 3)|rgb(1, 2, 3)|");
+}
+
+#[test]
 fn realtime_frame_unassigned_host_children_read_empty_styles_in_rendered_and_hidden_frames() {
     let mut vm = new_parsed_test_vm(
         "https://realtime-frame.test/",

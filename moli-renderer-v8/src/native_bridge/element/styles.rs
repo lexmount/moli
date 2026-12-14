@@ -45,28 +45,23 @@ pub(crate) use named::{live_style_named_property_value, set_live_style_named_pro
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
 
 pub(super) const STYLE_DECLARATION_BASE_URL_SLOT: &str = "__moliStyleDeclarationBaseUrl";
-pub(crate) const STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT: &str =
-    "__moliStyleDeclarationViewportWidth";
-pub(crate) const STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT: &str =
-    "__moliStyleDeclarationViewportHeight";
+const STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT: &str = "__moliStyleDeclarationViewportWidth";
+const STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT: &str = "__moliStyleDeclarationViewportHeight";
 const STYLE_DECLARATION_DEVICE_PIXEL_RATIO_SLOT: &str = "__moliStyleDeclarationDevicePixelRatio";
-pub(crate) const STYLE_DECLARATION_SCREEN_WIDTH_SLOT: &str = "__moliStyleDeclarationScreenWidth";
-pub(crate) const STYLE_DECLARATION_SCREEN_HEIGHT_SLOT: &str = "__moliStyleDeclarationScreenHeight";
+const STYLE_DECLARATION_SCREEN_WIDTH_SLOT: &str = "__moliStyleDeclarationScreenWidth";
+const STYLE_DECLARATION_SCREEN_HEIGHT_SLOT: &str = "__moliStyleDeclarationScreenHeight";
 pub(crate) const STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT: &str =
     "__moliStyleDeclarationForcedEmptyComputed";
-pub(crate) const STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT: &str =
+const STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT: &str =
     "__moliStyleDeclarationTargetEmptyComputed";
-pub(crate) const STYLE_DECLARATION_TARGET_CONTEXT_EPOCH_SLOT: &str =
-    "__moliStyleDeclarationTargetContextEpoch";
+const STYLE_DECLARATION_TARGET_CONTEXT_KEY_SLOT: &str = "__moliStyleDeclarationTargetContextKey";
 pub(crate) const STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT: &str =
     "__moliStyleDeclarationPseudoElement";
 pub(crate) const STYLE_DECLARATION_READ_DOCUMENT_SLOT: &str = "__moliStyleDeclarationReadDocument";
 const STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_SLOT: &str =
     "__moliStyleDeclarationComputedPropertyCount";
-const STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_GENERATION_SLOT: &str =
-    "__moliStyleDeclarationComputedPropertyCountGeneration";
-const STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_TARGET_EPOCH_SLOT: &str =
-    "__moliStyleDeclarationComputedPropertyCountTargetEpoch";
+const STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_KEY_SLOT: &str =
+    "__moliStyleDeclarationComputedPropertyCountKey";
 
 pub(crate) fn is_live_style_declaration_object(
     scope: &mut v8::PinScope<'_, '_>,
@@ -109,10 +104,19 @@ fn style_object_forces_empty_computed<'s>(
         get_private_value(scope, style, STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT)
         && value.is_boolean()
         && let BridgeHandle::ComputedStyle(handle, _) = &bridge_handle
-        && owner_document_is_active(unsafe { &*runtime_ptr }, *handle)
-        && target_context_epoch_is_current(scope, unsafe { &*runtime_ptr }, style, *handle)
     {
-        return value.boolean_value(scope);
+        let runtime = unsafe { &*runtime_ptr };
+        let (document, epoch) = runtime.style_target_context_key(*handle);
+        if document_is_active(runtime, document)
+            && private_key_equals(
+                scope,
+                style,
+                STYLE_DECLARATION_TARGET_CONTEXT_KEY_SLOT,
+                [document.index() as u64, epoch],
+            )
+        {
+            return value.boolean_value(scope);
+        }
     }
     let empty = match bridge_handle {
         BridgeHandle::ComputedStyle(handle, ref descriptor) => match descriptor.target {
@@ -122,8 +126,7 @@ fn style_object_forces_empty_computed<'s>(
                 // outgoing Document still becomes empty when it is retired.
                 let context = computed_style_target_context(scope, runtime, handle, None);
                 let empty = context.returns_empty_style(runtime);
-                cache_target_empty_context(scope, runtime, style, handle, empty);
-                cache_computed_viewport(scope, style, (!empty).then(|| context.viewport(runtime)));
+                cache_computed_style_target(scope, runtime, style, handle, context, empty);
                 empty
             }
             ComputedStyleTargetKey::PopupDocument(document_handle) => {
@@ -170,12 +173,6 @@ fn target_is_outside_flat_tree_in_active_document(
         && document_is_active(host, document)
 }
 
-fn owner_document_is_active(host: &PageScriptHost, handle: DomHandle) -> bool {
-    host.dom_host()
-        .owner_document_handle(handle)
-        .is_some_and(|document| document_is_active(host, document))
-}
-
 /// A Document is active while it is the main Document, the current Document
 /// of a child browsing context, or the Document of an open popup.
 fn document_is_active(host: &PageScriptHost, document: DomHandle) -> bool {
@@ -203,92 +200,55 @@ fn popup_document_target_is_current(
             .is_some_and(|popup_id| runtime.lightweight_popup_is_open(popup_id))
 }
 
-fn target_context_epoch_is_current<'s>(
+/// Populate the same viewport and availability cache on creation and on a
+/// live declaration's first read after its target context changes.
+pub(crate) fn cache_computed_style_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime: &PageScriptHost,
     style: v8::Local<'s, v8::Object>,
     handle: DomHandle,
-) -> bool {
-    let Some(value) = get_private_value(scope, style, STYLE_DECLARATION_TARGET_CONTEXT_EPOCH_SLOT)
-    else {
-        return false;
-    };
-    let Ok(value) = v8::Local::<v8::BigInt>::try_from(value) else {
-        return false;
-    };
-    let (epoch, lossless) = value.u64_value();
-    lossless && epoch == runtime.style_target_context_epoch_for_target(handle)
-}
-
-fn cache_target_empty_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime: &PageScriptHost,
-    style: v8::Local<'s, v8::Object>,
-    handle: DomHandle,
+    context: ComputedStyleTargetContext,
     empty: bool,
 ) {
-    let empty = v8::Boolean::new(scope, empty);
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT,
-        empty.into(),
-    );
-    let epoch =
-        v8::BigInt::new_from_u64(scope, runtime.style_target_context_epoch_for_target(handle));
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_TARGET_CONTEXT_EPOCH_SLOT,
-        epoch.into(),
-    );
-}
-
-fn cache_computed_viewport<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    viewport: Option<StyleViewport>,
-) {
-    let width = viewport
-        .and_then(|viewport| viewport.width)
-        .map(|width| v8::Number::new(scope, width).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(scope, style, STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT, width);
-    let height = viewport
-        .and_then(|viewport| viewport.height)
-        .map(|height| v8::Number::new(scope, height).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(scope, style, STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT, height);
-    let screen_width = viewport
-        .and_then(|viewport| viewport.screen_width)
-        .map(|screen_width| v8::Number::new(scope, screen_width).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_SCREEN_WIDTH_SLOT,
-        screen_width,
-    );
-    let screen_height = viewport
-        .and_then(|viewport| viewport.screen_height)
-        .map(|screen_height| v8::Number::new(scope, screen_height).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_SCREEN_HEIGHT_SLOT,
-        screen_height,
-    );
-    let ratio = viewport
-        .and_then(|viewport| viewport.device_pixel_ratio)
-        .map(|ratio| v8::Number::new(scope, ratio).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_DEVICE_PIXEL_RATIO_SLOT,
-        ratio,
-    );
+    if matches!(
+        context,
+        ComputedStyleTargetContext::ChildFrameDocument { .. }
+    ) {
+        let (document, epoch) = runtime.style_target_context_key(handle);
+        cache_private_key(
+            scope,
+            style,
+            STYLE_DECLARATION_TARGET_CONTEXT_KEY_SLOT,
+            &[document.index() as u64, epoch],
+        );
+        let value = v8::Boolean::new(scope, empty);
+        set_private_value(
+            scope,
+            style,
+            STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT,
+            value.into(),
+        );
+    }
+    let viewport = if empty {
+        StyleViewport::default()
+    } else {
+        context.viewport(runtime)
+    };
+    for (slot, value) in [
+        (STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT, viewport.width),
+        (STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT, viewport.height),
+        (STYLE_DECLARATION_SCREEN_WIDTH_SLOT, viewport.screen_width),
+        (STYLE_DECLARATION_SCREEN_HEIGHT_SLOT, viewport.screen_height),
+        (
+            STYLE_DECLARATION_DEVICE_PIXEL_RATIO_SLOT,
+            viewport.device_pixel_ratio,
+        ),
+    ] {
+        let value = value
+            .map(|number| v8::Number::new(scope, number).into())
+            .unwrap_or_else(|| v8::undefined(scope).into());
+        set_private_value(scope, style, slot, value);
+    }
 }
 
 fn style_object_pseudo_element<'s>(
@@ -422,18 +382,14 @@ fn style_object_property_count_with_context<'s>(
         return style_property_count_with_context(runtime, handle, mode, context);
     }
 
-    let generation = runtime.computed_style_cache_generation_for_handle(handle);
-    let target_epoch = runtime.style_target_context_epoch();
-    if private_u64_equals(
+    let (document, epoch) = runtime.style_target_context_key(handle);
+    let generation = runtime.computed_style_cache_generation_for_document(document);
+    let key = [document.index() as u64, epoch, generation];
+    if private_key_equals(
         scope,
         style,
-        STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_GENERATION_SLOT,
-        generation,
-    ) && private_u64_equals(
-        scope,
-        style,
-        STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_TARGET_EPOCH_SLOT,
-        target_epoch,
+        STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_KEY_SLOT,
+        key,
     ) && let Some(count) =
         get_private_value(scope, style, STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_SLOT)
             .and_then(|value| value.uint32_value(scope))
@@ -449,45 +405,43 @@ fn style_object_property_count_with_context<'s>(
         STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_SLOT,
         count_value.into(),
     );
-    cache_private_u64(
+    cache_private_key(
         scope,
         style,
-        STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_GENERATION_SLOT,
-        generation,
-    );
-    cache_private_u64(
-        scope,
-        style,
-        STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_TARGET_EPOCH_SLOT,
-        target_epoch,
+        STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_KEY_SLOT,
+        &key,
     );
     count
 }
 
-fn private_u64_equals<'s>(
+// Store the components in separate BigInt words so equality is exact. V8
+// omits high zero words, which the zero-initialized buffer restores.
+fn private_key_equals<'s, const N: usize>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     slot: &str,
-    expected: u64,
+    expected: [u64; N],
 ) -> bool {
-    let Some(value) = get_private_value(scope, object, slot) else {
+    let Some(value) = get_private_value(scope, object, slot)
+        .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())
+    else {
         return false;
     };
-    let Ok(value) = v8::Local::<v8::BigInt>::try_from(value) else {
-        return false;
-    };
-    let (value, lossless) = value.u64_value();
-    lossless && value == expected
+    let mut words = [0; N];
+    let _ = value.to_words_array(&mut words);
+    words == expected
 }
 
-fn cache_private_u64<'s>(
+fn cache_private_key<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     slot: &str,
-    value: u64,
+    words: &[u64],
 ) {
-    let value = v8::BigInt::new_from_u64(scope, value);
-    set_private_value(scope, object, slot, value.into());
+    let value = v8::BigInt::new_from_words(scope, false, words)
+        .map(Into::into)
+        .unwrap_or_else(|| v8::undefined(scope).into());
+    set_private_value(scope, object, slot, value);
 }
 
 fn style_object_read_document<'s>(
