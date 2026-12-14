@@ -240,6 +240,16 @@ impl ScriptVmContextBootstrap {
             let world = isolated_world
                 .ok_or_else(|| anyhow::anyhow!("isolated bootstrap requires a wrapper world"))?;
             let id = world.id;
+            #[cfg(feature = "devtools")]
+            if let Some(session) = &world.devtools_session
+                && let Some(policy) = context_host
+                    .borrow()
+                    .isolated_world_policies
+                    .get(session)
+                    .and_then(|policies| policies.get(&world.name))
+            {
+                local_context.set_slot(policy.clone());
+            }
             crate::native_bridge::install_isolated_window_world_definition(local_context, world);
             debug_assert_eq!(
                 crate::native_bridge::isolated_window_world_for_context(local_context),

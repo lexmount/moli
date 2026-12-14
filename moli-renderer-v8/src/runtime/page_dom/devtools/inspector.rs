@@ -552,6 +552,20 @@ impl PageVm {
             execution_context_id,
             content_security_policy,
         )?;
+        // Renderer-initiated navigations restore from this session snapshot.
+        let configurations = &mut self.devtools.inspector_protocol_configurations;
+        if let Some(policy) = content_security_policy {
+            configurations
+                .entry(devtools_session.clone())
+                .or_default()
+                .isolated_world_policies
+                .insert(name.to_owned(), policy.to_owned());
+        } else if let Some(config) = configurations.get_mut(&devtools_session) {
+            config.isolated_world_policies.remove(name);
+            if !config.requires_restore() {
+                configurations.remove(&devtools_session);
+            }
+        }
         for binding in self.inspector_session_runtime_bindings_for_world(inspector_session_id, name)
         {
             self.install_runtime_binding(&binding.name, Some(name), Some(execution_context_id))?;

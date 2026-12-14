@@ -954,6 +954,11 @@ pub(crate) struct PageScriptHost {
     backend_node_registry: SharedRendererBackendNodeRegistry,
     dom_agent_state: crate::runtime::RendererDomAgentState,
     dom_debugger_state: dom_debugger::DomDebuggerState,
+    #[cfg(feature = "devtools")]
+    pub(crate) isolated_world_policies: HashMap<
+        moli_page_types::DevToolsSessionKey,
+        HashMap<String, Rc<crate::content_security_policy::IsolatedWorldTrustedTypesPolicy>>,
+    >,
     #[cfg(test)]
     bridge_ref_count: Rc<Cell<usize>>,
     range_record_registry: range_records::RangeRecordRegistry,

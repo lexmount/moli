@@ -2,9 +2,23 @@
 
 pub(crate) use moli_csp::*;
 
-// Scoped to a single isolated V8 context. A present, empty policy is
-// distinct from the absence of a policy, which inherits the document's.
+// An explicit empty policy is distinct from inheriting the document's policy.
 pub(crate) struct IsolatedWorldTrustedTypesPolicy(pub(crate) Vec<ContentSecurityPolicy>);
+
+#[cfg(feature = "devtools")]
+impl IsolatedWorldTrustedTypesPolicy {
+    pub(crate) fn parse(policy: &str) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(Self(
+            policy
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ContentSecurityPolicy::from)
+                .collect(),
+        ))
+    }
+}
+
 mod module_fetch;
 mod stylesheet_fetch;
 pub(crate) use module_fetch::ModuleFetchCspContext;
