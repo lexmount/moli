@@ -503,6 +503,8 @@ impl PageTargetHost {
         let policy = self.effective_policy();
         engine.set_bypass_service_worker(policy.bypass_service_worker());
         engine.set_cache_disabled(policy.cache_disabled());
+        self.runtime_slot
+            .bind_network_subscription(engine.network_event_subscription());
         self.navigation_engine = Some(engine);
     }
 

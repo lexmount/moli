@@ -2044,6 +2044,7 @@ async fn navigation_engine_bypasses_service_worker_for_main_resource() -> Result
         true,
     )?;
     engine.set_bypass_service_worker(true);
+    engine.network_event_subscription().set_enabled(true);
     let navigation = engine
         .fetch_navigation_streaming_raw_response_with_storage_async(
             NavigationResourceStorageHandles::new(

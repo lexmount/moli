@@ -15,7 +15,9 @@ async fn buffered_response_commits_completion_before_delivery() -> Result<()> {
         for (status, body) in [(200, "body"), (204, ""), (302, "redirect body")] {
             let parent = FetchCancelHandle::new();
             let child = parent.child_for_subrequest();
-            let request = Request::get(&server.url())?.with_single_hop();
+            let request = Request::get(&server.url())?
+                .with_single_hop()
+                .with_network_observation(crate::NetworkObservationMode::Headers);
             let response = if use_callback {
                 let (tx, rx) = oneshot::channel();
                 let observer = child.clone();
@@ -32,7 +34,7 @@ async fn buffered_response_commits_completion_before_delivery() -> Result<()> {
             assert_eq!(response.status, status);
             assert_eq!(response.body_text(), body);
             let extra = response.network_request_extra_info().expect(
-                "completed HTTP transfers retain request metadata for async and callback clients",
+                "observed HTTP transfers retain request metadata for async and callback clients",
             );
             assert!(
                 extra

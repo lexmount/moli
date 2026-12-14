@@ -50,7 +50,7 @@ pub(crate) async fn fetch_intercepted_window_hop(
     let response_cancel = cancel.child_for_subrequest();
     let observed = fetch_subresource_hop(
         &loader,
-        request,
+        request.with_network_observation(moli_fetch::NetworkObservationMode::Headers),
         response_cancel.clone(),
         preflight_headers,
         None,
@@ -605,7 +605,7 @@ pub(crate) fn spawn_async_subresource_fetch(
     request_body: Option<String>,
 ) {
     let request = request.with_body_text(request_body.as_deref().map(std::sync::Arc::from));
-    let request = completion_tx.observe_subresource_request(request, internal_id);
+    let request = completion_tx.observe_subresource_request(&loader, request, internal_id);
     let parkable_image_manager = matches!(
         request.browser_request_metadata(),
         Some(BrowserRequestMetadata::Image)

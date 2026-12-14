@@ -42,6 +42,20 @@ pub enum CookieHeaderPolicy {
     PreserveExplicit,
 }
 
+/// Extra data requested by the consumer of a network response.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NetworkObservationMode {
+    /// Only explicit fetch-with-metadata calls request observation by default.
+    #[default]
+    Auto,
+    /// Keep failure context without recording successful exchanges.
+    ErrorsOnly,
+    /// Capture the HTTP exchange without inspecting the connection.
+    Headers,
+    /// Include peer and TLS details for Network domain events.
+    Full,
+}
+
 #[derive(Debug, Clone)]
 pub struct Request {
     pub url: Url,
@@ -90,6 +104,7 @@ pub struct Request {
     auth: Option<ScopedRequestAuth>,
     pub cookie_context: NetworkCookieRequestContext,
     timeout_policy: RequestTimeoutPolicy,
+    pub network_observation: NetworkObservationMode,
     network_observation_recorder: Option<NetworkObservationRecorder>,
     network_request_observer: Option<NetworkRequestObserver>,
     browser_identity: Option<std::sync::Arc<moli_browser_profile::BrowserIdentityProfile>>,
@@ -663,6 +678,7 @@ impl Request {
             auth: None,
             cookie_context: NetworkCookieRequestContext::top_level_navigation("GET"),
             timeout_policy: RequestTimeoutPolicy::default(),
+            network_observation: NetworkObservationMode::Auto,
             network_observation_recorder: None,
             network_request_observer: None,
             browser_identity: None,
@@ -705,6 +721,7 @@ impl Request {
             auth: None,
             cookie_context: NetworkCookieRequestContext::top_level_navigation("GET"),
             timeout_policy: RequestTimeoutPolicy::default(),
+            network_observation: NetworkObservationMode::Auto,
             network_observation_recorder: None,
             network_request_observer: None,
             browser_identity: None,
@@ -780,6 +797,7 @@ impl Request {
             auth: None,
             cookie_context: NetworkCookieRequestContext::subresource(method),
             timeout_policy: RequestTimeoutPolicy::default(),
+            network_observation: NetworkObservationMode::Auto,
             network_observation_recorder: None,
             network_request_observer: None,
             browser_identity: None,
@@ -1070,10 +1088,19 @@ impl Request {
         self.use_page_network_policy
     }
 
+    pub fn with_network_observation(mut self, mode: NetworkObservationMode) -> Self {
+        self.network_observation = mode;
+        self
+    }
+
     pub(crate) fn with_network_observation_recorder(
         mut self,
         recorder: NetworkObservationRecorder,
     ) -> Self {
+        // The fetch client's explicit metadata APIs opt in on their own.
+        if self.network_observation == NetworkObservationMode::Auto {
+            self.network_observation = NetworkObservationMode::Full;
+        }
         self.network_observation_recorder = Some(recorder);
         self
     }

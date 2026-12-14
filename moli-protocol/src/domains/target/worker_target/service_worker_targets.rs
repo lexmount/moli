@@ -65,8 +65,9 @@ pub(super) fn register_service_worker_target_with_active_run(
             active_renderer_run,
         ));
         let target = context
-            .service_worker_target(&target_id)
+            .service_worker_target_mut(&target_id)
             .expect("inserted service-worker target must remain resident");
+        target.network_events = info.network_events;
         let version = target
             .version_identity(browser_context_id)
             .expect("inserted service-worker target must own its version scope");

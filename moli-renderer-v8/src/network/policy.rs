@@ -3,7 +3,7 @@ use std::{
     fmt,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -124,6 +124,28 @@ impl PageNetworkConditionsState {
     }
 }
 
+/// Live target-level demand, shared with existing Documents and frozen loaders.
+/// Each dispatch samples it once so a hop never has a partial observation.
+#[derive(Clone, Debug, Default)]
+pub struct NetworkEventSubscription(Arc<AtomicBool>);
+
+impl NetworkEventSubscription {
+    pub fn enabled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.0.store(enabled, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for NetworkEventSubscription {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for NetworkEventSubscription {}
+
 /// Mutable network policy owned by one Page/target.
 ///
 /// Clones intentionally share state. A committed Document and its child
@@ -137,6 +159,7 @@ impl PageNetworkConditionsState {
 /// observes conditions in effect when it is actually resumed.
 #[derive(Debug, Clone)]
 pub struct PageNetworkPolicy {
+    pub(crate) network_events: NetworkEventSubscription,
     state: Arc<Mutex<PageNetworkPolicyState>>,
     network_conditions: Arc<Mutex<PageNetworkConditionsState>>,
     // Unit-test fixtures also use native pauses to supply synthetic network responses.
@@ -148,6 +171,7 @@ impl Default for PageNetworkPolicy {
     fn default() -> Self {
         Self {
             state: Arc::new(Mutex::new(PageNetworkPolicyState::default())),
+            network_events: NetworkEventSubscription::default(),
             network_conditions: Arc::new(Mutex::new(PageNetworkConditionsState::default())),
             #[cfg(any(test, feature = "devtools"))]
             subresource_interception: Arc::default(),
@@ -156,6 +180,10 @@ impl Default for PageNetworkPolicy {
 }
 
 impl PageNetworkPolicy {
+    pub fn network_event_subscription(&self) -> NetworkEventSubscription {
+        self.network_events.clone()
+    }
+
     pub fn new(
         optional_resource_fetch_mask: OptionalResourceFetchMask,
         subframe_loading_enabled: bool,
@@ -169,6 +197,7 @@ impl PageNetworkPolicy {
         };
         Self {
             state: Arc::new(Mutex::new(state)),
+            network_events: NetworkEventSubscription::default(),
             network_conditions: Arc::new(Mutex::new(PageNetworkConditionsState::default())),
             #[cfg(any(test, feature = "devtools"))]
             subresource_interception: Arc::default(),
@@ -189,6 +218,7 @@ impl PageNetworkPolicy {
     /// owned by the stable Page.
     pub fn isolated_same_page_copy(&self) -> Self {
         Self {
+            network_events: self.network_events.clone(),
             #[cfg(any(test, feature = "devtools"))]
             subresource_interception: Arc::clone(&self.subresource_interception),
             ..Self::from_snapshot_with_memory_cache_partition(
@@ -223,6 +253,7 @@ impl PageNetworkPolicy {
                 bypass_service_worker: snapshot.bypass_service_worker,
                 cache_disabled: snapshot.cache_disabled,
             })),
+            network_events: NetworkEventSubscription::default(),
             network_conditions: Arc::new(Mutex::new(PageNetworkConditionsState {
                 revision: snapshot.network_conditions_revision,
                 offline: snapshot.network_offline,
@@ -256,6 +287,7 @@ impl PageNetworkPolicy {
                 cache_disabled: snapshot.cache_disabled,
             })),
             network_conditions: Arc::clone(&self.network_conditions),
+            network_events: self.network_events.clone(),
             #[cfg(any(test, feature = "devtools"))]
             subresource_interception: Arc::clone(&self.subresource_interception),
         }

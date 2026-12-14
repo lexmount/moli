@@ -252,7 +252,12 @@ async fn header_eof_applies_critical_client_hints_before_publishing() -> Result<
             b"HTTP/1.1 200 OK\r\nX-Test: restarted\r\n".to_vec(),
         ]));
         let client = FetchClient::new(&FetchConfig::default(), new_shared_browser_cookie_store());
-        let (head, body) = fetch_in_mode(&client, Request::get(&url)?, mode).await?;
+        let (head, body) = fetch_in_mode(
+            &client,
+            Request::get(&url)?.with_network_observation(crate::NetworkObservationMode::Headers),
+            mode,
+        )
+        .await?;
         assert_eq!(head.status, 200, "{mode}");
         assert_eq!(head.redirect_chain.len(), 1);
         let restart = &head.redirect_chain[0];

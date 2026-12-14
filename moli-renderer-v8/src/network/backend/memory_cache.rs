@@ -509,6 +509,28 @@ impl SharedMemoryResourceCache {
         if retained_bytes > self.retained_bytes_limit {
             return;
         }
+        // In-flight consumers (including reserved callbacks) still need the
+        // live response. Only the completed cache entry loses connection data.
+        let cached_load = if response.network_metadata.connection.is_some()
+            || response
+                .redirect_chain
+                .iter()
+                .any(|hop| hop.network_metadata.connection.is_some())
+        {
+            let mut cached = response.clone();
+            cached.network_metadata.connection = None;
+            for hop in &mut cached.redirect_chain {
+                hop.network_metadata.connection = None;
+            }
+            Arc::new(ScriptTextLoad {
+                state: Mutex::new(ScriptTextLoadState {
+                    result: Some(Ok(cached.with_network_request_extra_info(None))),
+                    ..Default::default()
+                }),
+            })
+        } else {
+            cached_load
+        };
         self.insert_entry(
             cache_key,
             MemoryCacheEntry::ScriptText {
@@ -557,7 +579,7 @@ impl SharedMemoryResourceCache {
     pub(in crate::network) fn insert_raw_subresource(
         &mut self,
         key: RawSubresourceCacheKey,
-        response: Resource<RawResponse>,
+        mut response: Resource<RawResponse>,
         expires_at_unix_ms: u64,
     ) {
         if response.payload.body_bytes().len() > self.resource_body_bytes_limit {
@@ -569,6 +591,10 @@ impl SharedMemoryResourceCache {
             return;
         }
 
+        response.payload.network_metadata.connection = None;
+        for hop in &mut response.payload.redirect_chain {
+            hop.network_metadata.connection = None;
+        }
         let cache_key = MemoryCacheKey::RawSubresource(key);
         self.remove_entry(&cache_key);
         self.insert_entry(
@@ -838,7 +864,6 @@ fn script_text_memory_cache_expiry(request: &Request, response: &Response) -> Op
 
 fn script_text_retained_bytes(key: &ScriptTextCacheKey, response: &Response) -> usize {
     script_text_key_retained_bytes(key)
-        .saturating_add(response.network_metadata.retained_bytes())
         .saturating_add(response_head_retained_bytes(
             response.final_url.as_str(),
             &response.headers,
@@ -849,7 +874,6 @@ fn script_text_retained_bytes(key: &ScriptTextCacheKey, response: &Response) -> 
 
 fn raw_subresource_retained_bytes(key: &RawSubresourceCacheKey, response: &RawResponse) -> usize {
     raw_subresource_key_retained_bytes(key)
-        .saturating_add(response.network_metadata.retained_bytes())
         .saturating_add(response_head_retained_bytes(
             response.final_url.as_str(),
             &response.headers,
@@ -1408,6 +1432,44 @@ mod tests {
 
         assert!(!cache.contains_script_text(&key));
         assert!(load.try_result().is_some());
+    }
+
+    #[test]
+    fn memory_cache_drops_connections_at_insertion_without_changing_live_script_results() {
+        let connection = Arc::new(moli_fetch::NetworkConnectionInfo {
+            peer: Some("127.0.0.1:8123".parse().unwrap()),
+            ..Default::default()
+        });
+        let mut cache = SharedMemoryResourceCache::default();
+        let script = script_request("https://cache.test/app.js");
+        let mut text = response(script.url.as_str(), "ok");
+        text.network_metadata.connection = Some(connection.clone());
+        let load = insert_script(&mut cache, &script, text);
+        assert!(
+            load.state
+                .lock()
+                .result
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .network_metadata
+                .connection
+                .is_some()
+        );
+        drop(load);
+        assert!(cache.contains_script_text(&script_text_cache_key(&script)));
+        assert_eq!(Arc::strong_count(&connection), 1);
+
+        let image = Request::get("https://cache.test/app.png")
+            .unwrap()
+            .with_resource_type(RequestResourceType::Image);
+        let key = raw_subresource_memory_cache_key(&image).unwrap();
+        let mut raw = raw_response(image.url.as_str(), b"image");
+        raw.network_metadata.connection = Some(connection.clone());
+        cache.insert_raw_subresource(key.clone(), Resource::uncached(raw), u64::MAX);
+        assert!(cache.contains_raw_subresource(&key));
+        assert_eq!(Arc::strong_count(&connection), 1);
     }
 
     #[test]

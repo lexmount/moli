@@ -155,8 +155,10 @@ impl PageScriptHost {
             .page_token();
         self.publish_live_turn_output_prefix();
         let context = self.dedicated_worker_interception_context_for_instance(renderer_instance_id);
+        let network_events = crate::network::NetworkEventSubscription::default();
         let mut worker_handle = spawn_worker_with_options(
             options
+                .with_network_event_subscription(network_events.clone())
                 .with_interception_context(context)
                 .with_diagnostic_source(crate::DiagnosticSource::DedicatedWorker {
                     instance_id: renderer_instance_id,
@@ -180,6 +182,7 @@ impl PageScriptHost {
             worker_id,
             WorkerConnectionState {
                 renderer_instance_id,
+                network_events: network_events.clone(),
                 target_created: true,
                 wrapper: v8::Global::new(scope, wrapper),
                 owner,
@@ -196,6 +199,7 @@ impl PageScriptHost {
                     owner_local_host_id: page_token.local_host_id(),
                     page_id: page_token.page_id(),
                     instance_id: renderer_instance_id,
+                    network_events,
                     request_url: request_url.to_string(),
                     document_url: document_url.to_string(),
                     name,
@@ -243,6 +247,7 @@ impl PageScriptHost {
             worker_id,
             WorkerConnectionState {
                 renderer_instance_id,
+                network_events: Default::default(),
                 target_created: false,
                 wrapper: v8::Global::new(scope, wrapper),
                 owner,
@@ -515,7 +520,9 @@ impl PageScriptHost {
                                 .take(),
                             module_credentials_mode: *module_credentials_mode,
                             module_static_import_policy: module_static_import_policy.take(),
-                            request_client: outside_settings_load.request_client(),
+                            request_client: outside_settings_load
+                                .request_client()
+                                .with_network_event_subscription(state.network_events.clone()),
                         }))
                     }
                 }
@@ -640,7 +647,7 @@ impl PageScriptHost {
         request_url: Url,
         name: String,
     ) -> bool {
-        let renderer_instance_id = {
+        let (renderer_instance_id, network_events) = {
             let Some(state) = self.workers.get_mut(&worker_id) else {
                 return false;
             };
@@ -648,7 +655,7 @@ impl PageScriptHost {
                 return false;
             }
             state.target_created = true;
-            state.renderer_instance_id
+            (state.renderer_instance_id, state.network_events.clone())
         };
         let page_token = self
             .page_dedicated_worker_client_event_sender()
@@ -659,6 +666,7 @@ impl PageScriptHost {
                     owner_local_host_id: page_token.local_host_id(),
                     page_id: page_token.page_id(),
                     instance_id: renderer_instance_id,
+                    network_events,
                     request_url: request_url.to_string(),
                     document_url: document_url.to_string(),
                     name,

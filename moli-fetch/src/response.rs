@@ -59,7 +59,7 @@ pub struct NetworkResponseMetadata {
 }
 
 impl NetworkResponseMetadata {
-    /// Charge each cache entry or queued response for the shared connection it keeps alive.
+    /// Charge each queued response for the shared connection it keeps alive.
     pub fn retained_bytes(&self) -> usize {
         let Some(connection) = self.connection.as_deref() else {
             return 0;

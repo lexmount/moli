@@ -406,6 +406,7 @@ impl ServiceWorkerRuntimeState {
             script_url: script_url.to_string(),
             scope_url: scope_url.to_string(),
             status,
+            network_events: Default::default(),
         };
         self.service_worker_target_infos
             .insert(version_id, info.clone());

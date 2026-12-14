@@ -61,6 +61,11 @@ async fn dedicated_worker_main_scripts_publish_split_target_lifecycle_records() 
         let document_url = Url::parse(&format!("{base_url}/page.html")).expect("document URL");
         let external_url = Url::parse(&format!("{base_url}/worker.js")).expect("worker URL");
         let mut page_vm = test_page_vm_with_document_url(document_url.clone());
+        page_vm
+            .request_client
+            .page_network_policy()
+            .network_event_subscription()
+            .set_enabled(true);
         let output_journal = crate::runtime::RendererTurnOutputJournal::new(
             crate::runtime::RendererOutputStreamIdentity::new_page_for_protocol_test(
                 page_vm.page_id,

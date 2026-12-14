@@ -613,7 +613,11 @@ impl ControlledResourceLoad {
                         return Err("Network emulation offline".into());
                     }
                     let mut request = self.request.clone();
-                    if self.interception.observes_request_headers()
+                    if next_request_pause || intercept_response || handle_auth_requests {
+                        request.network_observation = moli_fetch::NetworkObservationMode::Headers;
+                    }
+                    if loader.network_events_enabled()
+                        && self.interception.observes_request_headers()
                         && let Some(handle) = self.info.network_request_handle
                     {
                         let output = self.interception.clone();

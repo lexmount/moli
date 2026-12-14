@@ -642,6 +642,7 @@ pub enum RendererSharedWorkerTargetEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererDedicatedWorkerTargetInfo {
+    pub network_events: crate::network::NetworkEventSubscription,
     pub owner_local_host_id: super::RendererOwnerLocalHostId,
     pub page_id: super::PageId,
     pub instance_id: u64,
@@ -808,6 +809,7 @@ pub struct RendererServiceWorkerTargetInfo {
     pub script_url: String,
     pub scope_url: String,
     pub status: RendererServiceWorkerVersionStatus,
+    pub network_events: crate::network::NetworkEventSubscription,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

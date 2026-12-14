@@ -72,6 +72,7 @@ pub(crate) struct TargetRuntimeSlot {
     pending_renderer_call_replacements: PreparedRendererCallReplacements,
     javascript_dialog_scope: TargetJavaScriptDialogScope,
     network_agent: TargetNetworkAgentState,
+    network_subscription: Option<moli_core::network::NetworkEventSubscription>,
     prepared_document_output: Option<PreparedDocumentOutput>,
     retiring_renderer_document_outputs: Vec<RetiringRendererDocumentOutput>,
     last_started_output_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
@@ -1365,15 +1366,38 @@ impl TargetRuntimeSlot {
 
     pub(crate) fn set_primary_network_events_enabled(&mut self, enabled: bool) {
         self.network_agent.set_primary_events_enabled(enabled);
+        self.sync_network_subscription();
     }
 
     #[cfg(test)]
     pub(crate) fn enable_primary_network_events(&mut self) {
         self.network_agent.enable_primary_events();
+        self.sync_network_subscription();
     }
 
     pub(crate) fn disable_primary_network_events(&mut self) {
         self.network_agent.disable_primary_events();
+        self.sync_network_subscription();
+    }
+
+    pub(crate) fn bind_network_subscription(
+        &mut self,
+        subscription: moli_core::network::NetworkEventSubscription,
+    ) {
+        subscription.set_enabled(self.has_network_event_listeners());
+        self.network_subscription = Some(subscription);
+    }
+
+    fn sync_network_subscription(&mut self) {
+        let enabled = self.has_network_event_listeners();
+        if let Some(subscription) = &self.network_subscription {
+            if !enabled && subscription.enabled() {
+                // A late completion from the old observation must not populate
+                // the next subscriber's document certificate.
+                self.document_certificate = Default::default();
+            }
+            subscription.set_enabled(enabled);
+        }
     }
 
     pub(crate) fn has_network_event_listeners(&self) -> bool {
@@ -1382,14 +1406,18 @@ impl TargetRuntimeSlot {
 
     pub(crate) fn enable_attached_network_events(&mut self, session_id: &str) {
         self.network_agent.enable_attached_events(session_id);
+        self.sync_network_subscription();
     }
 
     pub(crate) fn disable_attached_network_events(&mut self, session_id: &str) -> bool {
-        self.network_agent.disable_attached_events(session_id)
+        let removed = self.network_agent.disable_attached_events(session_id);
+        self.sync_network_subscription();
+        removed
     }
 
     pub(crate) fn remove_attached_network_session(&mut self, session_id: &str) {
         self.network_agent.remove_attached_session(session_id);
+        self.sync_network_subscription();
     }
 
     pub(crate) fn attached_network_events_enabled_for_session(&self, session_id: &str) -> bool {
@@ -1832,6 +1860,26 @@ mod tests {
     use super::*;
     use crate::conn::{BrowserContext, CdpConnection, SharedWorkerTargetState};
     use crate::domains::target::prepare_worker_resource;
+
+    #[test]
+    fn network_capture_follows_primary_and_attached_listeners_until_the_last_detach() {
+        let subscription = moli_core::network::NetworkEventSubscription::default();
+        let mut slot = TargetRuntimeSlot::default();
+        slot.enable_primary_network_events();
+        slot.bind_network_subscription(subscription.clone());
+        assert!(subscription.enabled());
+        slot.enable_attached_network_events("a");
+        slot.enable_attached_network_events("b");
+        slot.disable_primary_network_events();
+        slot.disable_attached_network_events("a");
+        assert!(subscription.enabled());
+        slot.remove_attached_network_session("b");
+        assert!(!subscription.enabled());
+        slot.enable_primary_network_events();
+        assert!(subscription.enabled());
+        slot.disable_primary_network_events();
+        assert!(!subscription.enabled());
+    }
 
     #[test]
     fn worker_network_disable_reclaims_websocket_frames_with_another_listener() {

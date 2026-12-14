@@ -66,6 +66,7 @@ impl WorkerRelayTerminalState {
 }
 
 pub(super) struct WorkerConnectionState {
+    network_events: crate::network::NetworkEventSubscription,
     pub(super) renderer_instance_id: u64,
     pub(super) target_created: bool,
     pub(super) wrapper: v8::Global<v8::Object>,
