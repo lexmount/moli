@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::super::block_selection::{block_bounds, is_inline_node, node_edges, visible_content};
 use super::super::bookmarks::{SelectionBookmark, split_bookmarked_element};
 use super::super::horizontal_rule::requires_phrasing_content;
-use super::super::indentation::nest_indented_list;
+use super::super::indentation::{nest_indented_list, normalize_selected_sublists};
 use super::super::inline_style::create_block_style_wrapper;
 use super::super::line_break::allows_inline_editing_content;
 use super::super::whitespace::is_collapsed_whitespace;
@@ -82,7 +82,22 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         } else {
             self.record_text_styles(&nodes)
         };
-        let mut changed = !disable && self.split_inline_line_breaks(&nodes, selection)?;
+        let mut changed = if disable {
+            // A caret promotes a single item with its trailing sublist. A range
+            // removes list formatting from selected lines independently.
+            selection[0] != selection[1]
+                && normalize_selected_sublists(
+                    self.scope,
+                    self.runtime_ptr,
+                    self.document,
+                    self.host,
+                    self.is_editable,
+                    self.bookmarks,
+                    selection,
+                )?
+        } else {
+            self.split_inline_line_breaks(&nodes, selection)?
+        };
         if changed {
             let start = self.bookmarks[0].resolve(self.dom())?;
             selection = [
@@ -314,7 +329,18 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             let editable = self.editable(node);
             if editable && let Some(kind) = EditingListKind::at(self.dom(), node) {
                 let children = self.dom().child_nodes(node)?;
-                if disable || children.iter().any(|&child| !self.editable(child)) {
+                let all_editable = children.iter().all(|&child| self.editable(child));
+                if disable
+                    && all_editable
+                    && children
+                        .iter()
+                        .any(|&child| EditingListKind::at(self.dom(), child).is_some())
+                {
+                    // Removing the outer list lifts each direct sublist one
+                    // level without unlisting the items inside it.
+                    self.unlist_items(node, &children)?;
+                    changed = true;
+                } else if disable || !all_editable {
                     for child in children.into_iter().rev() {
                         if self.dom().is_html_element_named(child, "li") {
                             pending.push_front(child);
@@ -568,7 +594,8 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         }
         let position = self.split_around(list, items)?;
         if EditingListKind::at(self.dom(), position.parent).is_some() {
-            self.move_nodes(items.iter().copied(), position)?;
+            let remove_list = self.dom().child_handles(list).count() == items.len();
+            self.move_children_preserving_ranges(list, items, position, remove_list)?;
             return self.remove_empty_container(list, *items.first()?, *items.last()?);
         }
 
@@ -581,7 +608,12 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         let mut first = None;
         let mut last = None;
         for &item in items {
-            let [from, to] = self.unlist_item(item, paragraph, position)?;
+            let [from, to] = if self.dom().is_html_element_named(item, "li") {
+                self.unlist_item(item, paragraph, position)?
+            } else {
+                self.move_children_preserving_ranges(list, &[item], position, false)?;
+                [item, item]
+            };
             first.get_or_insert(from);
             last = Some(to);
         }
@@ -738,12 +770,14 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         let tag = self.dom().node(container)?.local_name()?.to_owned();
         let continuation = self.copy_element(container, &tag, true)?;
         self.insert(continuation, position)?;
-        self.move_nodes(
-            following,
+        self.move_children_preserving_ranges(
+            container,
+            &following,
             Position {
                 parent: continuation,
                 before: None,
             },
+            false,
         )?;
         self.before(continuation)
     }
@@ -945,23 +979,13 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         position: Position,
         move_outer_edges: bool,
     ) -> Option<()> {
-        let runtime_ptr = self.runtime_ptr;
-        PageScriptHost::preserve_ranges_when_moving_editing_children(
+        super::super::bookmarks::move_children_preserving_ranges(
             self.scope,
-            runtime_ptr,
+            self.runtime_ptr,
             source,
             (position.parent, position.before),
             children,
             move_outer_edges,
-            |scope| {
-                move_editing_nodes(
-                    scope,
-                    runtime_ptr,
-                    children.iter().copied(),
-                    position.parent,
-                    position.before,
-                )
-            },
         )
     }
 
