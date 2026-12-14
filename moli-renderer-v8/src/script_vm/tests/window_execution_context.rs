@@ -884,6 +884,109 @@ async fn borrowed_default_world_window_callback_keeps_target_window_and_event_id
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn window_handler_assignments_are_local_to_each_world() {
+    let mut vm = new_parsed_test_vm(
+        "https://window-handlers.test/",
+        r#"<body onerror="++window.calls; return true"></body>"#,
+    );
+    vm.eval("window.calls = 0").unwrap();
+    let first = vm.create_isolated_world("first", false).unwrap();
+    let second = vm.create_isolated_world("second", false).unwrap();
+    for world in [first, second] {
+        assert_eq!(
+            vm.eval_in_isolated_context(
+                world,
+                "window.onerror === null && document.body.onerror === null"
+            )
+            .unwrap(),
+            "true"
+        );
+        vm.eval_in_isolated_context(
+            world,
+            "window.calls = 0; window.onerror = function own() { ++calls; return true; }; true",
+        )
+        .unwrap();
+    }
+    let report = "reportError(new Error('probe')); calls";
+    assert_eq!(vm.eval(report).unwrap(), "1");
+    assert_eq!(vm.eval_in_isolated_context(first, report).unwrap(), "1");
+    assert_eq!(vm.eval_in_isolated_context(second, "calls").unwrap(), "0");
+
+    vm.eval_in_isolated_context(first, "window.onerror = null")
+        .unwrap();
+    assert_eq!(vm.eval(report).unwrap(), "2");
+    assert_eq!(vm.eval_in_isolated_context(second, report).unwrap(), "1");
+
+    // A plain Event named "error" has no world-specific exception payload.
+    assert_eq!(
+        vm.eval("dispatchEvent(new Event('error')); calls").unwrap(),
+        "3"
+    );
+    assert_eq!(vm.eval_in_isolated_context(first, "calls").unwrap(), "1");
+    assert_eq!(vm.eval_in_isolated_context(second, "calls").unwrap(), "2");
+    vm.destroy_isolated_world_context(second);
+    assert_eq!(vm.eval(report).unwrap(), "4");
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn child_window_error_handlers_are_local_to_each_world() {
+    let mut vm = new_storage_test_vm("https://window-handlers.test/");
+    let isolated = super::window_node_worlds::child_node_world(&mut vm, "sender").await;
+    let child = vm.live_child_default_runtime_realm_inventory()[0].context_id;
+    let setup = "window.calls = 0; window.onerror = () => { ++calls; return true; }; true";
+    let report = "reportError(new Error('probe')); calls";
+    vm.eval_in_child_default_context(child, setup).unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(isolated, "window.onerror === null")
+            .unwrap(),
+        "true"
+    );
+    vm.eval_in_isolated_context(isolated, "window.onerror = null")
+        .unwrap();
+    assert_eq!(
+        vm.eval_in_child_default_context(child, report).unwrap(),
+        "1"
+    );
+    vm.eval_in_isolated_context(isolated, setup).unwrap();
+    assert_eq!(
+        vm.eval_in_child_default_context(child, report).unwrap(),
+        "2"
+    );
+    assert_eq!(vm.eval_in_isolated_context(isolated, report).unwrap(), "1");
+    assert_eq!(
+        vm.eval_in_child_default_context(child, "calls").unwrap(),
+        "2"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn isolated_dispatch_compiles_inline_handlers_in_the_document_world() {
+    let mut vm = new_parsed_test_vm(
+        "https://window-handlers.test/",
+        r#"<body onresize="trace.push('body')"><button onclick="trace.push('button')"></button></body>"#,
+    );
+    vm.eval("window.trace = []; true").unwrap();
+    let isolated = vm.create_isolated_world("sender", false).unwrap();
+    let trace = vm
+        .eval_in_isolated_context(
+            isolated,
+            r#"
+        window.trace = [];
+        const button = document.querySelector("button");
+        button.onclick = () => trace.push("click");
+        window.onresize = () => trace.push("resize");
+        button.click();
+        dispatchEvent(new Event("resize"));
+        trace.join(",");
+    "#,
+        )
+        .unwrap();
+    assert_eq!(trace, "click,resize");
+    assert_eq!(vm.eval("trace.join(',')").unwrap(), "button,body");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn native_window_error_events_preserve_type_and_onerror_arguments_in_isolated_worlds() {
     for policy in [
         moli_page_types::LayoutPolicy::Mock,

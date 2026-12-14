@@ -429,7 +429,7 @@ pub(crate) fn prepare_inspected_event_handlers<'s>(
             continue;
         };
         if unsafe { &*host_ptr }
-            .event_handler_property_callback_id(target, event_type)
+            .event_handler_property_callback_id(target, event_type, None)
             .is_some()
             || !crate::context_bootstrap::event_handler_property_is_exposed(scope, object, &name)
         {

@@ -56,15 +56,14 @@ impl DocumentRuntime {
                 event.event_type,
                 index == 0 || event.bubbles,
             ) || (index == 0 || event.bubbles)
-                && match self
-                    .events
-                    .event_handler_property_callback_id(*target, event.event_type)
-                {
-                    Some(callback) => callback.is_some(),
-                    None => self
-                        .event_handler_content_attribute_node(*target, event.event_type)
-                        .is_some(),
-                }
+                && (self.events.has_handler_callback(*target, event.event_type)
+                    || self
+                        .events
+                        .event_handler_property_callback_id(*target, event.event_type, None)
+                        .is_none()
+                        && self
+                            .event_handler_content_attribute_node(*target, event.event_type)
+                            .is_some())
         })
     }
 

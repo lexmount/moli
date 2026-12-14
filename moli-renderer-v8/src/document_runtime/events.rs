@@ -363,17 +363,8 @@ impl DocumentRuntime {
         event_type: &str,
         registration: crate::host::EventListenerRegistration,
     ) {
-        // Parser-created attributes can predate the runtime. Reserve their
-        // position before the first competing listener without compiling JS.
         #[cfg(feature = "devtools")]
-        if self.events.needs_handler_discovery(target, event_type)
-            && self
-                .event_handler_content_attribute_node(target, event_type)
-                .is_some()
-        {
-            self.events
-                .update_handler_attribute(target, event_type, true);
-        }
+        self.discover_handler_attribute(target, event_type);
         self.events
             .insert_listener(target, event_type, registration);
     }
@@ -396,14 +387,31 @@ impl DocumentRuntime {
         self.events.remove_callback_registrations(retired);
     }
 
+    fn discover_handler_attribute(&mut self, target: EventTargetHandle, event_type: &str) {
+        // Parser-created attributes can predate the runtime. Reserve their
+        // position before the first competing listener without compiling JS.
+        if self.events.needs_handler_discovery(target, event_type)
+            && self
+                .event_handler_content_attribute_node(target, event_type)
+                .is_some()
+        {
+            self.events
+                .update_handler_attribute(target, event_type, true);
+        }
+    }
+
     pub(crate) fn set_event_handler_property(
         &mut self,
         target: EventTargetHandle,
         event_type: &str,
+        world: Option<crate::native_bridge::IsolatedWindowWorldId>,
         callback_id: Option<crate::native_bridge::EventCallbackId>,
     ) -> Option<crate::native_bridge::EventCallbackId> {
+        if world.is_some() && callback_id.is_some() {
+            self.discover_handler_attribute(target, event_type);
+        }
         self.events
-            .set_event_handler_property(target, event_type, callback_id)
+            .set_event_handler_property(target, event_type, world, callback_id)
     }
 
     pub(crate) fn update_handler_attribute(
@@ -432,9 +440,10 @@ impl DocumentRuntime {
         &self,
         target: EventTargetHandle,
         event_type: &str,
+        world: Option<crate::native_bridge::IsolatedWindowWorldId>,
     ) -> Option<Option<crate::native_bridge::EventCallbackId>> {
         self.events
-            .event_handler_property_callback_id(target, event_type)
+            .event_handler_property_callback_id(target, event_type, world)
     }
 
     pub(crate) fn has_event_listener(&self, target: EventTargetHandle, event_type: &str) -> bool {

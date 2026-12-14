@@ -121,6 +121,20 @@ pub(crate) fn event_is_error_event<'s>(
     event_subclass_kind(scope, event) == Some(EventSubclassKind::ErrorEvent)
 }
 
+/// ErrorEvent carries the throwing world's exception. A plain Event named
+/// "error" follows the same cross-world dispatch rules as other DOM events.
+pub(crate) fn error_event_source_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_type: &str,
+    event: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Context>> {
+    (event_type == "error" && event_is_error_event(scope, event)).then(|| {
+        event
+            .get_creation_context(scope)
+            .unwrap_or_else(|| scope.get_current_context())
+    })
+}
+
 /// Read the converted native payload without invoking author-shadowed attributes.
 pub(crate) fn error_event_handler_arguments<'s>(
     scope: &mut v8::PinScope<'s, '_>,

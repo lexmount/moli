@@ -27,11 +27,29 @@ pub(crate) fn compile_window_body_event_attribute<'s>(
         crate::document_runtime::EventTargetHandle::Window,
         event_type,
     )?;
+    // An event dispatched from another world can trigger the first compilation.
+    // The source and the Window's private slots both belong to the document.
+    if crate::native_bridge::isolated_window_world_for_context(scope.get_current_context())
+        .is_some()
+    {
+        let context = host.node_event_execution_context(scope, handle)?;
+        let scope = &mut v8::ContextScope::new(scope, context);
+        return compile_body_attribute_in_document(scope, host_ptr, handle, event_type);
+    }
+    compile_body_attribute_in_document(scope, host_ptr, handle, event_type)
+}
+
+fn compile_body_attribute_in_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    event_type: &str,
+) -> Option<v8::Local<'s, v8::Function>> {
     let name = super::generic::event_handler_content_attribute_name(event_type)?;
     if body_window_event_handler_is_compiled(scope, &name) == Some(true) {
         return None;
     }
-    let source = element_attribute(host, handle, &name)?;
+    let source = element_attribute(unsafe { &*host_ptr }, handle, &name)?;
     set_body_window_event_handler_compiled(scope, &name, true);
     let handler = super::generic::compile_registered_attribute_handler(
         scope,
@@ -130,7 +148,10 @@ fn body_window_event_handler_getter<'s>(
         rv.set(v8::null(scope).into());
         return;
     };
-    if compiled {
+    if compiled
+        || crate::native_bridge::isolated_window_world_for_context(scope.get_current_context())
+            .is_some()
+    {
         rv.set(v8::null(scope).into());
         return;
     }
@@ -264,7 +285,7 @@ pub(super) fn invalidate_body_window_event_attribute_handler(
         return;
     };
     if let Some(child) = owner.child_window() {
-        runtime.clear_child_window_event_handler_property(child, event_type);
+        runtime.clear_child_window_event_handler_property(child, event_type, None);
     }
 
     let Some((_, context)) = runtime
