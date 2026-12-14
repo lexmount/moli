@@ -25,6 +25,8 @@ enum Replies {
     Normal,
     #[cfg(unix)]
     HttpsRecord(Vec<u8>),
+    #[cfg(unix)]
+    HttpsAlias(Vec<u8>),
     AddressHeaders(String),
     Chunked,
     AddIpv6OnSecondLookup,
@@ -146,7 +148,7 @@ async fn answer(
     if qtype == 1
         && matches!(
             name.as_str(),
-            "origin.invalid" | "ech.invalid" | "mixed.invalid" | "localhost"
+            "origin.invalid" | "ech.invalid" | "edge.invalid" | "mixed.invalid" | "localhost"
         )
     {
         match replies {
@@ -176,9 +178,8 @@ async fn answer(
         packet.extend_from_slice(&30u32.to_be_bytes());
     }
     #[cfg(unix)]
-    if let Replies::HttpsRecord(rdata) = replies
-        && qtype == 65
-        && name.ends_with("._https.ech.invalid")
+    if qtype == 65
+        && let Some(rdata) = ech::https_answer(replies, &name)
     {
         packet[7] = 1;
         packet.extend_from_slice(&[0xc0, 12, 0, 65, 0, 1, 0, 0, 0, 30]);
