@@ -58,6 +58,8 @@ v8::Context* v8_inspector__V8InspectorClient__BASE__ensureDefaultContextInGroup(
     V8InspectorClient*, int);
 StringBuffer* v8_inspector__V8InspectorClient__BASE__resourceNameToUrl(
     V8InspectorClient*, const StringView&);
+void moli_v8_inspector_install_command_line_api(
+    V8InspectorClient*, v8::Context*, v8::Object*);
 StringBuffer* moli_v8_inspector_deep_serialize(
     V8InspectorClient*, v8::Context*, v8::Value*, int, v8::Object*,
     const v8::Value**, bool*);
@@ -90,6 +92,11 @@ class InspectorClient final : public V8InspectorClient {
     return ptr_to_local(
         v8_inspector__V8InspectorClient__BASE__ensureDefaultContextInGroup(
             this, group));
+  }
+  void installAdditionalCommandLineAPI(v8::Local<v8::Context> context,
+                                       v8::Local<v8::Object> api) override {
+    moli_v8_inspector_install_command_line_api(
+        this, local_to_ptr(context), local_to_ptr(api));
   }
 
   INSPECTOR_OWNED_RESULT(DeepSerializationResult, deepSerialize,

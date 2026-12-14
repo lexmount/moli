@@ -2,6 +2,101 @@
 use super::*;
 
 #[tokio::test]
+async fn runtime_evaluate_command_line_listeners_preserve_identity_and_registration_order() {
+    let mut ctx = TestContext::new();
+    with_loaded_document_async(&mut ctx, "<button id=b>go</button>").await;
+    ctx.process_async(json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": {
+            "includeCommandLineAPI": true,
+            "returnByValue": true,
+            "expression": r#"(() => {
+                const button = document.getElementById('b');
+                const fn = () => {};
+                const obj = { handleEvent() {} };
+                button.addEventListener('click', fn, { once: true });
+                button.addEventListener('click', obj, true);
+                button.addEventListener('invalid', { get handleEvent() { throw Error(); } });
+                const before = getEventListeners(button);
+                button.click();
+                const after = getEventListeners(button);
+                const target = new EventTarget();
+                target.addEventListener('__proto__', fn);
+                const special = getEventListeners(target);
+                return [
+                    Object.keys(before),
+                    before.click.map(e => [e.listener === fn, e.listener === obj, e.useCapture, e.once]),
+                    after.click.length, after.click[0].listener === obj,
+                    Object.keys(special), special.__proto__[0].listener === fn,
+                    getEventListeners() === undefined, getEventListeners(null)
+                ];
+            })()"#
+        }
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 1);
+    assert_eq!(
+        response["result"]["result"]["value"],
+        json!([
+            ["click"],
+            [[true, false, false, true], [false, true, true, false]],
+            1,
+            true,
+            ["__proto__"],
+            true,
+            true,
+            {}
+        ]),
+        "{response:?}"
+    );
+}
+
+#[tokio::test]
+async fn runtime_evaluate_command_line_listeners_respect_page_bindings_after_throw() {
+    let mut ctx = TestContext::new();
+    with_loaded_document_async(&mut ctx, "<body></body>").await;
+    ctx.process_async(json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": {
+            "includeCommandLineAPI": true,
+            "expression": "throw new Error(typeof getEventListeners)"
+        }
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 1);
+    assert!(
+        response["result"]["exceptionDetails"]["exception"]["description"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Error: function")),
+        "{response:?}"
+    );
+    for (id, include, expression, expected) in [
+        (2, false, "typeof getEventListeners", "undefined"),
+        (3, false, "window.getEventListeners = 'page'", "page"),
+        (4, true, "getEventListeners", "page"),
+        (5, false, "getEventListeners", "page"),
+    ] {
+        ctx.process_async(json!({
+            "id": id,
+            "method": "Runtime.evaluate",
+            "params": {
+                "includeCommandLineAPI": include,
+                "expression": expression,
+                "returnByValue": true
+            }
+        }))
+        .await;
+        let response = take_response_by_id(&mut ctx, id);
+        assert_eq!(
+            response["result"]["result"]["value"], expected,
+            "{response:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn runtime_evaluate_detached_document_xpath_returns_iterator_results() {
     let mut ctx = TestContext::new();
     with_loaded_document_async(&mut ctx, "<html><body></body></html>").await;

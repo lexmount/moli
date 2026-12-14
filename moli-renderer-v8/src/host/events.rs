@@ -98,10 +98,21 @@ enum EventHandlerPropertyValue {
     Null,
 }
 
+#[cfg(not(feature = "devtools"))]
+type EventTypeOrder = u64;
+
+#[cfg(feature = "devtools")]
+struct EventTypeOrder {
+    first: u64,
+    // Lazy attributes already present when the first listener was registered
+    // precede it. A later attribute activation reserves its own position.
+    attribute: u64,
+}
+
 pub(crate) struct HostEventTargetRegistry {
     listeners: HashMap<EventTargetHandle, HashMap<String, Vec<EventListenerEntry>>>,
     handler_properties: HashMap<EventTargetHandle, HashMap<String, EventHandlerPropertyEntry>>,
-    event_type_registration_ids: HashMap<EventTargetHandle, HashMap<String, u64>>,
+    event_type_registration_ids: HashMap<EventTargetHandle, HashMap<String, EventTypeOrder>>,
     next_listener_id: u64,
 }
 
@@ -1062,11 +1073,54 @@ impl HostEventTargetRegistry {
         event_type: &str,
         registration_id: u64,
     ) {
+        #[cfg(feature = "devtools")]
+        let registration_id = EventTypeOrder {
+            first: registration_id,
+            attribute: 0,
+        };
         self.event_type_registration_ids
             .entry(target)
             .or_default()
             .entry(event_type.to_owned())
             .or_insert(registration_id);
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn activate_handler_attribute(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &str,
+    ) {
+        let Some(order) = self
+            .event_type_registration_ids
+            .get_mut(&target)
+            .and_then(|types| types.get_mut(event_type))
+        else {
+            return;
+        };
+        order.attribute = self.next_listener_id;
+        self.allocate_listener_id();
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn use_handler_attribute_order(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &str,
+    ) {
+        if let Some(order) = self
+            .event_type_registration_ids
+            .get(&target)
+            .and_then(|types| types.get(event_type))
+            && let Some(EventHandlerPropertyEntry::Callback {
+                registration_id, ..
+            }) = self
+                .handler_properties
+                .get_mut(&target)
+                .and_then(|handlers| handlers.get_mut(event_type))
+        {
+            *registration_id = order.attribute;
+        }
     }
 
     #[cfg(feature = "devtools")]
@@ -1078,7 +1132,7 @@ impl HostEventTargetRegistry {
         self.event_type_registration_ids
             .get(&target)
             .and_then(|event_types| event_types.get(event_type))
-            .copied()
+            .map(|order| order.first)
     }
 
     fn event_type_has_live_registration(

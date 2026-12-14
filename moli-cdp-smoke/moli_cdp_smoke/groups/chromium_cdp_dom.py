@@ -535,6 +535,84 @@ async def _verify_chromium_dom_single_text_child_projection_sample(
 
     state.record("chromium_dom_single_text_child_projection_sample")
 
+async def _verify_command_line_event_listeners(session: Any, isolated_context_id: int) -> None:
+    async def evaluate(expression: str, **params: Any) -> Any:
+        response = await session.send(
+            "Runtime.evaluate", {"expression": expression, "returnByValue": True, **params}
+        )
+        if "exceptionDetails" in response:
+            raise SmokeError(f"Command line listener evaluation failed: {response}")
+        return response["result"].get("value")
+
+    probe = "typeof getEventListeners"
+    assert_equal(await evaluate(probe), "undefined", "Page without the command line API")
+    listeners = await evaluate(
+        """
+        (() => {
+            const root = document.querySelector('#listener-root');
+            const events = getEventListeners(root);
+            const capture = events['root-capture'][0];
+            const button = document.createElement('button');
+            button.setAttribute('onclick', 'return false');
+            function first() {}
+            function second() {}
+            button.addEventListener('click', first);
+            button.setAttribute('onclick', 'return true');
+            let reads = 0;
+            Object.defineProperty(button, 'onclick', {
+                configurable: true, get() { ++reads; return null; }
+            });
+            const inline = getEventListeners(button).click[0].listener;
+            delete button.onclick;
+            const sameHandler = inline === button.onclick;
+            button.removeAttribute('onclick');
+            button.setAttribute('onclick', 'return false');
+            button.addEventListener('click', second);
+            const order = getEventListeners(button).click.map(entry => entry.listener.name);
+            button.onclick = null;
+            button.removeEventListener('click', first);
+            button.removeEventListener('click', second);
+            return {
+                types: Object.keys(events),
+                fields: Object.keys(capture),
+                options: [capture.type, capture.useCapture, capture.passive, capture.once],
+                property: events.click[0].listener === root.onclick,
+                object: events['object-event'][0].listener === __domDebuggerObjectListener,
+                group: events['group-a'].map(entry => entry.listener.name),
+                inline: [reads, sameHandler, order, Object.keys(getEventListeners(button))],
+            };
+        })()
+        """,
+        includeCommandLineAPI=True,
+    )
+    assert_equal(
+        listeners,
+        {
+            "types": [
+                "duplicate", "root-bubble", "root-capture", "click", "object-event",
+                "group-a", "group-b",
+            ],
+            "fields": ["listener", "useCapture", "passive", "once", "type"],
+            "options": ["root-capture", True, True, True],
+            "property": True,
+            "object": True,
+            "group": ["groupAFirst", "groupASecond"],
+            "inline": [0, True, ["first", "onclick", "second"], []],
+        },
+        "Command line listeners on the main-world target in registration order",
+    )
+    assert_equal(
+        await evaluate(
+            "Object.keys(getEventListeners(document.querySelector('#listener-root')))",
+            contextId=isolated_context_id,
+            includeCommandLineAPI=True,
+        ),
+        ["isolated-listener"],
+        "Command line listeners in the isolated world",
+    )
+    assert_equal(await evaluate(probe, includeCommandLineAPI=False), "undefined", "API cleanup")
+
+
 async def _verify_chromium_dom_debugger_event_listeners_sample(state: SmokeState) -> None:
     page = await state.context.new_page()
     primary = None
@@ -624,6 +702,8 @@ async def _verify_chromium_dom_debugger_event_listeners_sample(state: SmokeState
                 """,
             },
         )
+
+        await _verify_command_line_event_listeners(primary, isolated_context_id)
 
         default_result = await primary.send(
             "DOMDebugger.getEventListeners", {"objectId": object_id}

@@ -12,8 +12,13 @@ use crate::{
     host::EventListenerInspectorSnapshot,
     native_bridge::{OwnerDispatchScope, PageScriptHost, node_runtime_and_handle_from_object},
     runtime::{RendererDomDebuggerEventListener, RendererDomDebuggerEventListenersResolution},
-    util::v8str,
+    util::{context_host_ptr_from_global_bridge, v8str},
 };
+
+enum ListenerQuery {
+    CommandLine,
+    DomDebugger { depth: i32, pierce: bool },
+}
 
 struct RootedEventListenerSnapshot {
     event_type: String,
@@ -77,8 +82,7 @@ impl ScriptVm {
                             host_ptr,
                             source_object,
                             source_context,
-                            depth,
-                            pierce,
+                            ListenerQuery::DomDebugger { depth, pierce },
                         );
                         // Chromium performs a stable two-pass partition: all capture
                         // listeners first, while preserving node traversal and target-local
@@ -148,31 +152,94 @@ impl ScriptVm {
     }
 }
 
+pub(super) fn get_event_listeners<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if args.length() == 0 {
+        return;
+    }
+    let result = v8::Object::new(scope);
+    rv.set(result.into());
+    let (Ok(target), Some(host)) = (
+        v8::Local::<v8::Object>::try_from(args.get(0)),
+        context_host_ptr_from_global_bridge(scope),
+    ) else {
+        return;
+    };
+    let context = scope.get_current_context();
+    let snapshots =
+        rooted_event_listener_snapshots(scope, host, target, context, ListenerQuery::CommandLine);
+    if snapshots.is_empty() {
+        return;
+    }
+    // Both registries group a target's listeners by type in registration order.
+    // Only the DOMDebugger protocol response partitions them by capture.
+    let keys =
+        ["listener", "useCapture", "passive", "once", "type"].map(|key| v8str(scope, key).into());
+    let prototype = result
+        .get_prototype(scope)
+        .expect("ordinary object prototype");
+    for group in snapshots.chunk_by(|a, b| a.event_type == b.event_type) {
+        let Some(event_type) = v8::String::new(scope, &group[0].event_type) else {
+            return;
+        };
+        let mut entries = Vec::with_capacity(group.len());
+        for snapshot in group {
+            if effective_listener_function(scope, snapshot).is_none() {
+                continue;
+            }
+            let values = [
+                v8::Local::new(scope, &snapshot.original),
+                v8::Boolean::new(scope, snapshot.use_capture).into(),
+                v8::Boolean::new(scope, snapshot.passive).into(),
+                v8::Boolean::new(scope, snapshot.once).into(),
+                event_type.into(),
+            ];
+            let entry = v8::Object::with_prototype_and_properties(scope, prototype, &keys, &values);
+            entries.push(entry.into());
+        }
+        if !entries.is_empty() {
+            let listeners = v8::Array::new_with_elements(scope, &entries);
+            // Event names such as "__proto__" must become ordinary own properties.
+            result.create_data_property(scope, event_type.into(), listeners.into());
+        }
+    }
+}
+
 fn rooted_event_listener_snapshots<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
     source_object: v8::Local<'s, v8::Object>,
     source_context: v8::Local<'s, v8::Context>,
-    depth: i32,
-    pierce: bool,
+    query: ListenerQuery,
 ) -> Vec<RootedEventListenerSnapshot> {
-    let host = unsafe { &mut *host_ptr };
-    if let Ok((runtime_ptr, root)) = node_runtime_and_handle_from_object(scope, source_object)
+    let target = if let Ok((runtime_ptr, root)) =
+        node_runtime_and_handle_from_object(scope, source_object)
         && runtime_ptr == host_ptr
-        && host.dom_host().node(root).is_some()
+        && unsafe { &*host_ptr }.dom_host().node(root).is_some()
     {
-        return rooted_node_event_listener_snapshots(
+        if let ListenerQuery::DomDebugger { depth, pierce } = query {
+            return rooted_node_event_listener_snapshots(
+                scope,
+                unsafe { &mut *host_ptr },
+                root,
+                source_context,
+                depth,
+                pierce,
+            );
+        }
+        crate::native_bridge::element::prepare_inspected_node_handlers(
             scope,
-            host,
+            host_ptr,
             root,
-            source_context,
-            depth,
-            pierce,
+            source_object,
         );
-    }
-
-    if source_object.strict_equals(source_context.global(scope).into()) {
-        let target = match host
+        Some(EventTargetHandle::Node(root))
+    } else if source_object.strict_equals(source_context.global(scope).into()) {
+        let host = unsafe { &*host_ptr };
+        match host
             .window_execution_context_identity_for_v8_context(scope, source_context)
             .map(|identity| identity.dispatch_scope())
         {
@@ -183,23 +250,24 @@ fn rooted_event_listener_snapshots<'s>(
                 Some(EventTargetHandle::Window)
             }
             None => None,
-        };
-        return target
-            .map(|target| {
-                rooted_registered_event_listener_snapshots(
-                    scope,
-                    host,
-                    host_listener_snapshots(host, target),
-                    source_context,
-                    false,
-                    None,
-                )
-            })
-            .unwrap_or_default();
-    }
-
-    let snapshots = simple_event_target_inspector_listener_snapshots(scope, source_object);
-    rooted_simple_event_listener_snapshots(scope, snapshots, source_context)
+        }
+    } else {
+        let snapshots = simple_event_target_inspector_listener_snapshots(scope, source_object);
+        return rooted_simple_event_listener_snapshots(scope, snapshots, source_context);
+    };
+    let host = unsafe { &*host_ptr };
+    target
+        .map(|target| {
+            rooted_registered_event_listener_snapshots(
+                scope,
+                host,
+                host_listener_snapshots(host, target),
+                source_context,
+                false,
+                None,
+            )
+        })
+        .unwrap_or_default()
 }
 
 fn rooted_node_event_listener_snapshots<'s>(
