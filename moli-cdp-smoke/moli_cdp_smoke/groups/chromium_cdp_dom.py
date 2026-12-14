@@ -709,6 +709,55 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
     await evaluate("window.onerror = null")
     assert_equal(await evaluate(report, **isolated), 2, "Clearing main preserves isolated onerror")
     await evaluate("window.onerror = null", **isolated)
+    borrowed = await evaluate(
+        """
+        (() => {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            frame.id = 'handler-source';
+            const other = frame.contentWindow;
+            const handler = other.Function(
+                'return function fromFrame() { window.ran = true; return true; }'
+            )();
+            window.onerror = handler;
+            const button = document.createElement('button');
+            button.onclick = handler;
+            button.addEventListener('probe', handler);
+            const signal = new AbortController().signal;
+            signal.onabort = handler;
+            const foreign = other.document.createElement('button');
+            foreign.onclick = function fromParent() {};
+            const matches = (target, type) =>
+                (getEventListeners(target)[type] ?? []).map(e => e.listener === handler);
+            reportError(new Error('borrowed'));
+            return {
+                window: matches(window, 'error'),
+                property: matches(button, 'click'),
+                listener: matches(button, 'probe'),
+                signal: matches(signal, 'abort'),
+                foreign: Object.keys(getEventListeners(foreign)),
+                ranInFrame: other.ran === true,
+            };
+        })()
+        """,
+        includeCommandLineAPI=True,
+    )
+    assert_equal(
+        borrowed,
+        {
+            "window": [True], "property": [True], "listener": [True], "signal": [True],
+            "foreign": [], "ranInFrame": True,
+        },
+        "Borrowed listeners belong to the target document and run in the callback realm",
+    )
+    window = await session.send(
+        "Runtime.evaluate", {"expression": "window", "objectGroup": "dom-debugger-smoke"}
+    )
+    assert_equal(
+        await _debugger_handler_names(session, window["result"]["objectId"], "error"),
+        ["fromFrame"],
+        "DOMDebugger sees a main-world handler borrowed from an iframe",
+    )
+    await evaluate("window.onerror = null; document.querySelector('#handler-source').remove()")
     assert_equal(await evaluate(probe, includeCommandLineAPI=False), "undefined", "API cleanup")
 
 

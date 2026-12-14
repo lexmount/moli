@@ -16,7 +16,7 @@ pub(super) struct InertDocumentExecutionContexts {
 
 /// Scalar provenance only. Live execution remains authorized by the existing
 /// Window/Realm registry; this record never keeps a V8 Context or Host alive.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DocumentExecutionContext {
     owner: WindowExecutionContextOwner,
     dispatch_scope: OwnerDispatchScope,

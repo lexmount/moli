@@ -48,10 +48,17 @@ pub(crate) struct EventListenerRegistration {
     passive: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListenerRegistrationKind {
+    EventListener,
+    EventHandlerProperty(Option<IsolatedWindowWorldId>),
+}
+
 #[cfg(feature = "devtools")]
 #[derive(Clone, Debug)]
 pub(crate) struct EventListenerInspectorSnapshot {
     pub(crate) registration_id: u64,
+    pub(crate) registration_kind: ListenerRegistrationKind,
     pub(crate) event_type: String,
     pub(crate) callback_id: crate::native_bridge::EventCallbackId,
     pub(crate) capture: bool,
@@ -1076,6 +1083,7 @@ impl HostEventTargetRegistry {
                         event_type_registration_id,
                         EventListenerInspectorSnapshot {
                             registration_id: entry.id,
+                            registration_kind: ListenerRegistrationKind::EventListener,
                             event_type: event_type.clone(),
                             callback_id: entry.callback_id,
                             capture: entry.capture,
@@ -1090,9 +1098,9 @@ impl HostEventTargetRegistry {
             for (event_type, entries) in target_handlers {
                 for entry in entries {
                     let EventHandlerPropertyEntry::Callback {
+                        world,
                         callback_id,
                         registration_id,
-                        ..
                     } = *entry
                     else {
                         continue;
@@ -1102,6 +1110,9 @@ impl HostEventTargetRegistry {
                             .unwrap_or(registration_id),
                         EventListenerInspectorSnapshot {
                             registration_id,
+                            registration_kind: ListenerRegistrationKind::EventHandlerProperty(
+                                world,
+                            ),
                             event_type: event_type.clone(),
                             callback_id,
                             capture: false,

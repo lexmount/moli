@@ -1055,6 +1055,41 @@ async fn native_window_error_events_preserve_type_and_onerror_arguments_in_isola
         })
         .unwrap();
         drop(onerror_callback);
+        // The main setter registered the borrowed callback. Its creation
+        // context must neither hide it here nor expose it in the source world.
+        #[cfg(feature = "devtools")]
+        for (context, expected) in [
+            (None, serde_json::json!([true, [true]])),
+            (Some(isolated), serde_json::json!([false, []])),
+        ] {
+            let mut params = serde_json::json!({
+                "expression": r#"[
+                    typeof window.onerror === "function",
+                    (getEventListeners(window).error ?? []).map(e => e.listener === window.onerror)
+                ]"#,
+                "includeCommandLineAPI": true,
+                "returnByValue": true,
+            });
+            if let Some(id) = context {
+                params["contextId"] = id.into();
+            }
+            let replies = vm
+                .dispatch_inspector_protocol_message(
+                    &serde_json::json!({
+                        "id": 1,
+                        "method": "Runtime.evaluate",
+                        "params": params,
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            let reply = replies.iter().find(|reply| reply["id"] == 1).unwrap();
+            assert_eq!(
+                reply["result"]["result"]["value"], expected,
+                "{policy:?}, {context:?}: {reply}"
+            );
+        }
+
         vm.eval("addEventListener('error', event => { defaultErrorEvent = event; });")
             .unwrap();
         vm.eval_in_isolated_context(

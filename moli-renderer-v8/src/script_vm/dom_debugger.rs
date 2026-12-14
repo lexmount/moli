@@ -9,8 +9,11 @@ use crate::{
         simple_event_target_inspector_listener_snapshots,
     },
     document_runtime::{DomHandle, EventTargetHandle},
-    host::EventListenerInspectorSnapshot,
-    native_bridge::{OwnerDispatchScope, PageScriptHost, node_runtime_and_handle_from_object},
+    host::{EventListenerInspectorSnapshot, ListenerRegistrationKind},
+    native_bridge::{
+        OwnerDispatchScope, PageScriptHost, isolated_window_world_for_context,
+        node_runtime_and_handle_from_object,
+    },
     runtime::{RendererDomDebuggerEventListener, RendererDomDebuggerEventListenersResolution},
     util::{context_host_ptr_from_global_bridge, v8str},
 };
@@ -220,6 +223,19 @@ fn rooted_event_listener_snapshots<'s>(
         && runtime_ptr == host_ptr
         && unsafe { &*host_ptr }.dom_host().node(root).is_some()
     {
+        // A node can be adopted or reached through a different frame's wrapper.
+        // Match its current document before resolving any lazy handlers.
+        if !matches!(query, ListenerQuery::DomDebugger { pierce: true, .. }) {
+            let host = unsafe { &*host_ptr };
+            let Some(identity) =
+                host.window_execution_context_identity_for_v8_context(scope, source_context)
+            else {
+                return Vec::new();
+            };
+            if host.document_execution_context_for_node(root) != Some(identity.into()) {
+                return Vec::new();
+            }
+        }
         Some(EventTargetHandle::Node(root))
     } else if source_object.strict_equals(source_context.global(scope).into()) {
         let host = unsafe { &*host_ptr };
@@ -236,6 +252,9 @@ fn rooted_event_listener_snapshots<'s>(
             None => None,
         }
     } else {
+        if source_object.get_creation_context(scope) != Some(source_context) {
+            return Vec::new();
+        }
         let snapshots = simple_event_target_inspector_listener_snapshots(scope, source_object);
         return rooted_simple_event_listener_snapshots(scope, snapshots, source_context);
     };
@@ -337,13 +356,22 @@ fn rooted_registered_event_listener_snapshots<'s>(
     report_for_all_contexts: bool,
     backend_node_id: Option<u32>,
 ) -> Vec<RootedEventListenerSnapshot> {
+    let source_world = isolated_window_world_for_context(source_context);
     snapshots
         .into_iter()
         .filter_map(|snapshot| {
-            let relevant_context =
-                host.event_callback_relevant_context(scope, snapshot.callback_id)?;
-            if !report_for_all_contexts && relevant_context != source_context {
-                return None;
+            if !report_for_all_contexts {
+                // A borrowed function runs in its own realm. Visibility follows
+                // the IDL setter or the incumbent world of addEventListener.
+                let world = match snapshot.registration_kind {
+                    ListenerRegistrationKind::EventHandlerProperty(world) => world,
+                    ListenerRegistrationKind::EventListener => isolated_window_world_for_context(
+                        host.event_callback_incumbent_context(scope, snapshot.callback_id)?,
+                    ),
+                };
+                if world != source_world {
+                    return None;
+                }
             }
             let original = host.event_callback_value(scope, snapshot.callback_id)?;
             let callback = v8::Local::<v8::Object>::try_from(original).ok()?;
@@ -366,10 +394,11 @@ fn rooted_simple_event_listener_snapshots<'s>(
     snapshots: Vec<SimpleObjectEventListenerInspectorSnapshot<'s>>,
     source_context: v8::Local<'s, v8::Context>,
 ) -> Vec<RootedEventListenerSnapshot> {
+    let source_world = isolated_window_world_for_context(source_context);
     snapshots
         .into_iter()
         .filter_map(|snapshot| {
-            if snapshot.relevant_context != source_context {
+            if isolated_window_world_for_context(snapshot.incumbent_context) != source_world {
                 return None;
             }
             Some(RootedEventListenerSnapshot {
