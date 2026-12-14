@@ -415,10 +415,37 @@ pub(crate) fn construct_focus_event<'s>(
     event_type: &str,
     related_target: Option<v8::Local<'s, v8::Value>>,
     bubbles: bool,
+    view: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let event = construct_native_focus_event(scope, event_type, related_target, bubbles)?;
+    let event = construct_native_focus_event(scope, event_type, related_target, bubbles, view)?;
     mark_event_trusted(scope, event);
     Some(event)
+}
+
+/// An element's focus event carries its Document's Window as `view` and is
+/// created in that Document's Realm.
+pub(crate) fn construct_element_focus_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+    event_type: &str,
+    related_target: Option<v8::Local<'s, v8::Value>>,
+    bubbles: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let view = unsafe { &*runtime_ptr }
+        .dom_host()
+        .owner_document_handle(target)
+        .and_then(|document| {
+            crate::native_bridge::document::document_associated_window_for_handle(
+                scope,
+                runtime_ptr,
+                document,
+            )
+        });
+    let context =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    construct_focus_event(scope, event_type, related_target, bubbles, view)
 }
 
 pub(crate) fn construct_input_event<'s>(

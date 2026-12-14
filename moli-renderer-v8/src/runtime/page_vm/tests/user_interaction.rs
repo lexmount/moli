@@ -102,6 +102,68 @@ JSON.stringify([document.activeElement === button, focusCheckEvents])
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn focus_fixup_blurs_a_focused_control_that_a_mutation_makes_unfocusable() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        for (mutation, keeps_focus) in [
+            ("", true),
+            ("button.disabled = true;", false),
+            ("button.disabled = true; button.disabled = false;", true),
+            ("button.removeAttribute('tabindex');", true),
+            ("wrap.hidden = true;", false),
+        ] {
+            let url = Url::parse("https://example.com/focus-fixup").unwrap();
+            let (mut page_vm, _resource_source, _owner_wake_rx) =
+                page_vm_with_bound_task_sources_and_owner_wake(&loader, url);
+            assert_eq!(
+                page_vm.vm_mut().eval(
+                    r#"
+document.body.innerHTML = '<div id="wrap"><button id="button" tabindex="1">b</button></div>';
+globalThis.focusFixupEvents = [];
+for (const type of ["blur", "focusout"]) button.addEventListener(type, () => focusFixupEvents.push(type));
+button.focus({preventScroll: true});
+JSON.stringify([document.activeElement === button, focusFixupEvents])
+"#,
+                )?,
+                "[true,[]]",
+                "{mutation}"
+            );
+            if !mutation.is_empty() {
+                page_vm.vm_mut().eval(mutation)?;
+            }
+            let task = take_next_user_interaction_task_for_authorization_test(&mut page_vm);
+            assert_eq!(task.is_some(), !mutation.is_empty(), "{mutation}");
+            assert_eq!(
+                page_vm
+                    .vm_mut()
+                    .eval("document.activeElement === button")?,
+                "true",
+                "the fixup must not blur synchronously: {mutation}"
+            );
+            if let Some(task) = task {
+                page_vm.apply_selected_page_user_interaction_turn(task)?;
+            }
+            let expected = if keeps_focus {
+                "[true,[]]"
+            } else {
+                r#"[false,["blur","focusout"]]"#
+            };
+            assert_eq!(
+                page_vm
+                    .vm_mut()
+                    .eval("JSON.stringify([document.activeElement === button, focusFixupEvents])")?,
+                expected,
+                "{mutation}"
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("a mutation that makes the focused control unfocusable should blur it");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn user_interaction_body_leaves_reactions_for_selected_callback_completion() {
     run_page_vm_async_test(async move {
         let loader =

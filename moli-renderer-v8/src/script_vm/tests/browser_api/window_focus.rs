@@ -354,3 +354,60 @@ fn window_focus_and_blur_validate_the_receiver_in_the_callee_realm() {
         "true"
     );
 }
+
+#[test]
+fn focus_events_carry_their_document_window_and_window_events_are_plain_events() {
+    let mut vm = new_storage_html_test_vm("https://focus-event-shape.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+  document.body.innerHTML = '<input id=a><iframe id=frame></iframe>';
+  const [a, frame] = document.body.children;
+  const w = frame.contentWindow;
+  const b = w.document.body.appendChild(w.document.createElement('input'));
+  const out = [];
+  const element = (label, type) => e => out.push([
+    label, type, e.constructor.name, e instanceof FocusEvent, e instanceof w.FocusEvent,
+    e.view === window, e.view === w, e.isTrusted, e.bubbles, e.composed,
+    e.relatedTarget === a || e.relatedTarget === b
+  ].join(':'));
+  for (const type of ['focus', 'blur', 'focusin', 'focusout']) {
+    a.addEventListener(type, element('a', type));
+    b.addEventListener(type, element('b', type));
+  }
+  const windowEvent = label => e => {
+    if (e.target === e.currentTarget)
+      out.push([label, e.type, e.constructor.name, 'view' in e, e.bubbles, e.cancelable, e.composed].join(':'));
+  };
+  for (const target of [window, w]) {
+    for (const type of ['focus', 'blur'])
+      target.addEventListener(type, windowEvent(target === window ? 'top' : 'frame'));
+  }
+  a.focus();
+  b.focus();
+  a.focus();
+  return [document.hasFocus(), w.document.hasFocus(), out.join(' | ')].join(' # ');
+})()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "true # false # ",
+            "a:focus:FocusEvent:true:false:true:false:true:false:true:false | ",
+            "a:focusin:FocusEvent:true:false:true:false:true:true:true:false | ",
+            "a:blur:FocusEvent:true:false:true:false:true:false:true:false | ",
+            "a:focusout:FocusEvent:true:false:true:false:true:true:true:false | ",
+            "top:blur:Event:false:false:false:false | ",
+            "frame:focus:Event:false:false:false:false | ",
+            "b:focus:FocusEvent:false:true:false:true:true:false:true:false | ",
+            "b:focusin:FocusEvent:false:true:false:true:true:true:true:false | ",
+            "b:blur:FocusEvent:false:true:false:true:true:false:true:false | ",
+            "b:focusout:FocusEvent:false:true:false:true:true:true:true:false | ",
+            "frame:blur:Event:false:false:false:false | ",
+            "top:focus:Event:false:false:false:false | ",
+            "a:focus:FocusEvent:true:false:true:false:true:false:true:false | ",
+            "a:focusin:FocusEvent:true:false:true:false:true:true:true:false"
+        )
+    );
+}

@@ -10,8 +10,8 @@ use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
 use super::rendered_state::{ElementBoxState, ElementRenderedState, ElementRenderedStyle};
 use super::styles::{StyleMode, StyleObservation, style_property_value};
 use super::{
-    ClickEventSource, InputEventCoordinates, construct_focus_event, construct_interest_event,
-    dispatch_popover_show_events, dispatch_public_event,
+    ClickEventSource, InputEventCoordinates, construct_element_focus_event,
+    construct_interest_event, dispatch_popover_show_events, dispatch_public_event,
     resolved_reflected_element_attribute_handle,
 };
 use super::{element_attribute, label_control_handle, label_receives_programmatic_focus};
@@ -424,7 +424,7 @@ pub(crate) fn clear_focused_element_if_unavailable(
         return false;
     };
     if runtime.dom_host().owner_document_handle(active) != Some(document)
-        || focus_target_is_available(runtime, active)
+        || focused_target_remains_focusable(runtime, active)
     {
         return false;
     }
@@ -432,10 +432,31 @@ pub(crate) fn clear_focused_element_if_unavailable(
     true
 }
 
+/// Focus set explicitly is kept until its target is detached, disabled or no
+/// longer rendered. A removed `tabindex` alone does not drop it.
+pub(crate) fn focused_target_remains_focusable(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> bool {
+    let dom = runtime.dom_host().dom();
+    dom.node(handle).is_some_and(Node::is_connected)
+        && dom.focus_support(handle) != FocusSupport::Blocked
+        && focus_target_is_available(runtime, handle)
+}
+
 pub(crate) fn schedule_focus_blur_if_needed(runtime: &mut PageScriptHost, active: DomHandle) {
-    if !focus_target_is_available(runtime, active) {
+    if !focused_target_remains_focusable(runtime, active) {
         runtime.queue_focused_element_check(active);
     }
+}
+
+/// Queues the fixup whenever something is focused. The check itself runs in
+/// the task, so a mutation that is undone in the same task never blurs.
+pub(crate) fn schedule_focused_element_check(runtime: &mut PageScriptHost) {
+    let Some(active) = runtime.active_element_handle() else {
+        return;
+    };
+    runtime.queue_focused_element_check(active);
 }
 
 fn wrap_handle_value<'s>(
@@ -659,7 +680,13 @@ fn transition_focus(
         return false;
     }
     runtime.set_element_focus(next);
-    dispatch_element_focus_events(scope, runtime_ptr, previous, next, selection)
+    // Blink's relatedTarget never crosses a Document: a frame switch clears the
+    // old element and focuses the new one without one.
+    let previous_related = previous.filter(|&handle| {
+        runtime.dom_host().owner_document_handle(handle)
+            == runtime.dom_host().owner_document_handle(next)
+    });
+    dispatch_element_focus_events(scope, runtime_ptr, previous_related, next, selection)
 }
 
 fn clear_element_focus_and_dispatch_blur(
@@ -670,16 +697,37 @@ fn clear_element_focus_and_dispatch_blur(
 ) -> Option<DomHandle> {
     let runtime = unsafe { &mut *runtime_ptr };
     runtime.clear_element_focus(next);
-    let next_value = wrap_handle_value(scope, runtime_ptr, next);
     dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
-    if let Some(event) = construct_focus_event(scope, "blur", next_value, false) {
+    // Blink's relatedTarget never crosses a Document: a frame switch clears the
+    // old element and focuses the new one without one.
+    let blur_related = next.filter(|&handle| {
+        runtime.dom_host().owner_document_handle(handle)
+            == runtime.dom_host().owner_document_handle(previous)
+    });
+    let blur_related_value = wrap_handle_value(scope, runtime_ptr, blur_related);
+    if let Some(event) = construct_element_focus_event(
+        scope,
+        runtime_ptr,
+        previous,
+        "blur",
+        blur_related_value,
+        false,
+    ) {
         let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
     }
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
         next = None;
     }
-    let related_target = next_value.filter(|_| next.is_some());
-    if let Some(event) = construct_focus_event(scope, "focusout", related_target, true) {
+    let related_target =
+        wrap_handle_value(scope, runtime_ptr, blur_related.filter(|_| next.is_some()));
+    if let Some(event) = construct_element_focus_event(
+        scope,
+        runtime_ptr,
+        previous,
+        "focusout",
+        related_target,
+        true,
+    ) {
         let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
     }
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
@@ -712,13 +760,27 @@ fn dispatch_element_focus_events(
         let scope = &mut v8::ContextScope::new(scope, context);
         crate::context_bootstrap::focus_editing_host_selection(scope, next_handle);
     }
-    if let Some(event) = construct_focus_event(scope, "focus", previous_value, false) {
+    if let Some(event) = construct_element_focus_event(
+        scope,
+        runtime_ptr,
+        next_handle,
+        "focus",
+        previous_value,
+        false,
+    ) {
         let _ = dispatch_public_event(scope, runtime_ptr, next_handle, event);
     }
     if !still_focused() {
         return false;
     }
-    if let Some(event) = construct_focus_event(scope, "focusin", previous_value, true) {
+    if let Some(event) = construct_element_focus_event(
+        scope,
+        runtime_ptr,
+        next_handle,
+        "focusin",
+        previous_value,
+        true,
+    ) {
         let _ = dispatch_public_event(scope, runtime_ptr, next_handle, event);
     }
     if !still_focused() {

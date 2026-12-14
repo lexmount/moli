@@ -3,6 +3,8 @@ mod dispatch;
 
 pub(crate) use self::constructors::ClickEventSource;
 pub(super) use self::constructors::construct_click_event;
+pub(crate) use self::constructors::construct_element_focus_event;
+#[cfg(test)]
 pub(crate) use self::constructors::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use self::constructors::construct_keyboard_event;

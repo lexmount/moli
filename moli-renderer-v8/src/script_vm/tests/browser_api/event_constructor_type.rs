@@ -74,9 +74,10 @@ fn native_value_event_factories_keep_renderer_templates_without_author_dictionar
             scope, "change", true, false, false,
         )
         .unwrap();
-        let focus =
-            crate::native_bridge::element::construct_focus_event(scope, "focusin", None, true)
-                .unwrap();
+        let focus = crate::native_bridge::element::construct_focus_event(
+            scope, "focusin", None, true, None,
+        )
+        .unwrap();
         let input = moli_webapi::events::subclasses::construct_native_input_event(
             scope,
             "beforeinput",

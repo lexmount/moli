@@ -2034,6 +2034,10 @@ pub(super) fn finish_runtime_mutation_effects(
         finish_runtime_script_start_candidate(runtime, scope, host_ptr, candidate);
     }
 
+    if changed {
+        crate::native_bridge::element::schedule_focused_element_check(unsafe { &mut *host_ptr });
+    }
+
     changed
 }
 
