@@ -30,10 +30,10 @@
 
 <p align="center">
   <a href="https://discord.gg/4eXGtdWWnq">
-    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2" alt="Discord" />
+    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="加入 Discord" height="32" />
   </a>
   <a href="../assets/moli-feedback-wechat-group.png">
-    <img src="https://img.shields.io/badge/WeChat-Join%20Community-07C160" alt="WeChat" />
+    <img src="https://img.shields.io/badge/WeChat-Join%20Community-078442?style=for-the-badge&amp;logo=wechat&amp;logoColor=white" alt="查看微信群二维码" height="32" />
   </a>
 </p>
 
@@ -387,3 +387,9 @@ Kitesurf 是远程服务，无法测量 CPU、内存和进程数，因此资源�
 ## Moli 的朋友们
 
 相关项目、集成和部署方案见 [Awesome Moli](https://github.com/lexmount/awesome-moli)。
+
+## 加入 Moli 社区
+
+欢迎来提问、分享你用 Moli 做的项目，或者随便聊聊。
+
+**[加入 Discord](https://discord.gg/4eXGtdWWnq)** · **[查看微信群二维码](../assets/moli-feedback-wechat-group.png)**

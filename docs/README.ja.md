@@ -30,10 +30,10 @@
 
 <p align="center">
   <a href="https://discord.gg/4eXGtdWWnq">
-    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2" alt="Discord" />
+    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Discord に参加する" height="32" />
   </a>
   <a href="../assets/moli-feedback-wechat-group.png">
-    <img src="https://img.shields.io/badge/WeChat-Join%20Community-07C160" alt="WeChat" />
+    <img src="https://img.shields.io/badge/WeChat-Join%20Community-078442?style=for-the-badge&amp;logo=wechat&amp;logoColor=white" alt="WeChat グループの QR コードを開く" height="32" />
   </a>
 </p>
 
@@ -387,3 +387,9 @@ Moli のエージェント向けブラウザとしての対応範囲を検証す
 
 関連プロジェクトや連携ツール、デプロイ方法については、
 [Awesome Moli](https://github.com/lexmount/awesome-moli) をご覧ください。
+
+## Moli コミュニティに参加する
+
+Moli についての質問や、Moli を使ったプロジェクトの紹介、気軽な雑談も大歓迎です。
+
+**[Discord に参加](https://discord.gg/4eXGtdWWnq)** · **[WeChat の QR コード](../assets/moli-feedback-wechat-group.png)**

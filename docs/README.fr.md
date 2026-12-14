@@ -30,10 +30,10 @@
 
 <p align="center">
   <a href="https://discord.gg/4eXGtdWWnq">
-    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2" alt="Discord" />
+    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Rejoindre le serveur Discord" height="32" />
   </a>
   <a href="../assets/moli-feedback-wechat-group.png">
-    <img src="https://img.shields.io/badge/WeChat-Join%20Community-07C160" alt="WeChat" />
+    <img src="https://img.shields.io/badge/WeChat-Join%20Community-078442?style=for-the-badge&amp;logo=wechat&amp;logoColor=white" alt="Rejoindre le groupe WeChat (code QR)" height="32" />
   </a>
 </p>
 
@@ -389,3 +389,9 @@ Généré chaque heure à partir de la chronologie des stars par [lexmount/moli-
 
 Découvrez des projets, des intégrations et des options de déploiement dans
 [Awesome Moli](https://github.com/lexmount/awesome-moli).
+
+## Rejoignez la communauté Moli
+
+Posez vos questions, montrez-nous ce que vous faites avec Moli ou passez simplement dire bonjour.
+
+**[Discord](https://discord.gg/4eXGtdWWnq)** · **[Groupe WeChat (code QR)](../assets/moli-feedback-wechat-group.png)**
