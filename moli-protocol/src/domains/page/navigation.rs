@@ -3118,7 +3118,6 @@ fn emit_same_document_navigation_background_event(
             state.document.frame_index.insert(frame);
         }
     });
-    crate::domains::target::refresh_page_service_workers(conn, owner, out);
     out.push(BackgroundProtocolEvent::automation_only(
         AutomationEvent::SameDocumentNavigation(event.clone()),
     ));

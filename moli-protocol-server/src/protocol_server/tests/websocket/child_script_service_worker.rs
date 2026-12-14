@@ -537,6 +537,80 @@ async fn websocket_service_worker_network_subscription_follows_page_scope() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_service_worker_keeps_interception_across_same_document_history_changes() {
+    let mut tab = ControlledPage::open().await;
+    for (id, method, params) in [
+        (11, "Network.enable", json!({})),
+        (
+            12,
+            "Fetch.enable",
+            json!({"patterns": [{"urlPattern":"*/data?*"}]}),
+        ),
+    ] {
+        let reply = send_cdp_command(&mut tab.socket, id, method, Some(&tab.worker), params).await;
+        assert_eq!(reply.last().unwrap()["result"], json!({}), "{reply:?}");
+    }
+
+    for (id, action) in [(13, "pushState"), (16, "replaceState")] {
+        let address = format!("/outside?{action}");
+        let changed = send_cdp_command(
+            &mut tab.socket,
+            id,
+            "Runtime.evaluate",
+            Some(&tab.page),
+            json!({"expression": format!(
+                "history.{action}(null, '', '{address}'); location.pathname + location.search"
+            )}),
+        )
+        .await;
+        assert_eq!(
+            changed.last().unwrap()["result"]["result"]["value"],
+            address
+        );
+        assert!(
+            !changed
+                .iter()
+                .any(|m| m["method"] == "Target.detachedFromTarget"
+                    && m["params"]["sessionId"] == tab.worker),
+            "{changed:?}"
+        );
+
+        tab.fetch(id + 1, action).await;
+        let mut events = recv_until_match(&mut tab.socket, |m| {
+            m["method"] == "Fetch.requestPaused" || m["id"] == id + 1
+        })
+        .await;
+        let paused = events.last().unwrap();
+        let url = format!("{}/data?{action}", tab.base);
+        assert_eq!(paused["sessionId"], tab.worker, "{events:?}");
+        assert_eq!(paused["params"]["request"]["url"], url, "{events:?}");
+        send_cdp_command_without_wait(
+            &mut tab.socket,
+            id + 2,
+            "Fetch.continueRequest",
+            Some(&tab.worker),
+            json!({"requestId": paused["params"]["requestId"]}),
+        )
+        .await;
+        events.extend(recv_until_id(&mut tab.socket, id + 1).await);
+        assert_eq!(
+            events.last().unwrap()["result"]["result"]["value"],
+            "from worker",
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|m| m["method"] == "Network.requestWillBeSent"
+                    && m["sessionId"] == tab.worker
+                    && m["params"]["request"]["url"] == url),
+            "{events:?}"
+        );
+    }
+    tab.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn websocket_service_worker_detach_releases_only_its_own_interceptor() {
     let mut tab = ControlledPage::open().await;
     let attach = send_cdp_command(
