@@ -333,6 +333,28 @@ fn computed_style_resolves_pseudo_element_argument() {
 }
 
 #[test]
+fn marker_content_distinguishes_automatic_and_suppressed_numbering() {
+    let mut vm = new_storage_html_test_vm("https://marker-style.test/");
+    let result = vm.eval(r#"(() => {
+        document.body.innerHTML = '<ol start="4998" style="list-style:upper-roman"><li>item</li></ol>';
+        const li = document.querySelector("li");
+        const marker = getComputedStyle(li, "::marker");
+        const rule = document.createElement('style');
+        document.head.append(rule);
+        const values = [marker.content, getComputedStyle(li, "::before").content];
+        for (const pseudo of ["::first-letter", "::first-line", "::selection"]) {
+            getComputedStyle(li, pseudo).fontFamily;
+        }
+        for (const content of ['none', '"count"', 'normal']) {
+            rule.textContent = 'li::marker { content: ' + content + '; }';
+            values.push(marker.getPropertyValue('content'));
+        }
+        return values.join('|');
+    })()"#).unwrap();
+    assert_eq!(result, r#"normal|none|none|"count"|normal"#);
+}
+
+#[test]
 fn computed_style_refreshes_details_content_when_attributes_change() {
     let mut vm = new_storage_test_vm("https://details-content-style.test/");
 
