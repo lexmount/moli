@@ -322,15 +322,23 @@ pub(crate) fn delete_editable_selection(
         (other_blocks, caret_range)
     };
     let runtime = unsafe { &*runtime_ptr };
-    // A hard break inside the incoming item ends the line being joined.
-    // The following line still belongs to that item and its enclosing lists.
-    let first_line = siblings
+    let keyboard_blocks = siblings
         .map(|(left, right, _)| [left, right])
         .or(other_blocks)
-        .filter(|_| source == DeletionSource::Keyboard)
-        .and_then(|blocks| {
-            list_line_separator(runtime, blocks, &is_editable).map(|separator| (blocks, separator))
+        .filter(|_| source == DeletionSource::Keyboard);
+    // Joining two selected items must leave unselected items in their
+    // own list. Deleting a separator between lists can still combine them.
+    let joined_selected_items = !order.is_eq()
+        && keyboard_blocks.is_some_and(|blocks| {
+            blocks
+                .into_iter()
+                .all(|block| runtime.dom_host().is_html_element_named(block, "li"))
         });
+    // A hard break inside the incoming item ends the line being joined.
+    // The following line still belongs to that item and its enclosing lists.
+    let first_line = keyboard_blocks.and_then(|blocks| {
+        list_line_separator(runtime, blocks, &is_editable).map(|separator| (blocks, separator))
+    });
     if let Some((blocks, separator)) = first_line {
         let _ = join_blocks(
             scope,
@@ -365,7 +373,8 @@ pub(crate) fn delete_editable_selection(
         );
     }
 
-    let caret_range = if first_line.is_none()
+    let caret_range = if !joined_selected_items
+        && first_line.is_none()
         && (siblings.is_some() || other_blocks.is_some() || removed_list_separator)
     {
         merge_lists_after_deletion(
