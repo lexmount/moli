@@ -538,3 +538,65 @@ fn native_exception_uses_the_realm_registry_before_eager_capture() {
     let id = registry.id_by_name("DOMException").unwrap();
     assert_eq!(registry.materialization_count(id), 1);
 }
+
+#[test]
+fn response_declarations_and_descriptor_use_the_same_unpublished_template() {
+    use moli_webapi::fetch_response::{FetchResponseHeadDeclaration, RESPONSE_STATUS_SLOT};
+    use moli_webapi::interfaces::Response;
+
+    with_unpublished_interface(Response::NAME, |scope, interface| {
+        let response = FetchResponseHeadDeclaration::new(204.0, true)
+            .bind(scope)
+            .unwrap();
+        let shell = Response::DESCRIPTOR.new_instance(scope).unwrap();
+        assert_ne!(response, shell);
+        let template = interface
+            .registry
+            .ready_template(scope, interface.id)
+            .unwrap();
+        for object in [response, shell] {
+            assert!(template.has_instance(object.into()));
+            assert!(Response::is_instance(scope, object));
+            assert!(
+                object
+                    .get_prototype(scope)
+                    .unwrap()
+                    .strict_equals(interface.prototype.into())
+            );
+        }
+        assert_eq!(
+            get_private_value(scope, response, RESPONSE_STATUS_SLOT)
+                .unwrap()
+                .number_value(scope),
+            Some(204.0)
+        );
+        assert_eq!(lazy_getter_calls(), 0);
+    });
+}
+
+#[test]
+fn shared_performance_fields_use_the_concrete_entry_template() {
+    use moli_webapi::interfaces::{PerformanceEntry, PerformanceMark};
+    use moli_webapi::performance::{PerformanceEntryName, entries};
+
+    with_unpublished_interface(PerformanceMark::NAME, |scope, interface| {
+        let owner = v8::Object::new(scope);
+        let mark = entries::create_performance_entry(
+            scope,
+            owner,
+            "mark",
+            PerformanceEntryName::from("ready"),
+            7.0,
+            0.0,
+            None,
+        );
+        let template = interface
+            .registry
+            .ready_template(scope, interface.id)
+            .unwrap();
+        assert!(template.has_instance(mark.into()));
+        assert!(PerformanceMark::is_instance(scope, mark));
+        assert!(PerformanceEntry::is_instance(scope, mark));
+        assert_eq!(lazy_getter_calls(), 0);
+    });
+}

@@ -1,8 +1,8 @@
 //! Native MediaStream track sets and track lifecycle.
 
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiObjectDeclaration};
 
-use super::{exposed_interfaces, media_queries};
+use super::media_queries;
 use crate::{
     util::{get_private_object, get_private_value, set_private_value, throw_type_error, v8str},
     web_api_interfaces, webidl,
@@ -33,7 +33,7 @@ const HANDLER_SLOTS: &[&str] = &[
 ];
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::MediaStream)]
+#[webapi(interface = web_api_interfaces::MediaStream, require_prototype)]
 struct StreamSlots<'s> {
     #[webapi(slot = ID)]
     id: v8::Local<'s, v8::String>,
@@ -226,8 +226,8 @@ pub(super) fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
-    if initialize_stream(scope, args.this(), parsed.tracks).is_some() {
-        rv.set(args.this().into());
+    if let Some(stream) = bind_stream(scope, Some(args.this()), parsed.tracks) {
+        rv.set(stream.into());
     }
 }
 
@@ -257,11 +257,11 @@ pub(super) fn initialize_event_target<'s>(
     media_queries::initialize_simple_event_target(scope, object);
 }
 
-fn initialize_stream<'s>(
+fn bind_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     tracks: Vec<v8::Local<'s, v8::Object>>,
-) -> Option<()> {
+) -> Option<v8::Local<'s, v8::Object>> {
     let id = identifier(scope)?;
     let mut unique: Vec<v8::Local<v8::Value>> = Vec::new();
     let mut identities = Vec::new();
@@ -275,11 +275,11 @@ fn initialize_stream<'s>(
             unique.push(track.into());
         }
     }
-    StreamSlots::new(id, v8::Array::new_with_elements(scope, &unique))
-        .initialize(scope, object)
-        .expect("MediaStream slots");
+    let object = StreamSlots::new(id, v8::Array::new_with_elements(scope, &unique))
+        .bind_or_initialize(scope, receiver)
+        .ok()?;
     initialize_event_target(scope, object);
-    Some(())
+    Some(object)
 }
 
 fn track_set<'s>(
@@ -545,15 +545,7 @@ fn new_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     tracks: Vec<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let stream = exposed_interfaces::build_intrinsic_interface_instance(scope, "MediaStream")
-        .expect("MediaStream instance");
-    let prototype = exposed_interfaces::ensure_intrinsic_interface_prototype(scope, "MediaStream")
-        .expect("MediaStream prototype");
-    if stream.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
-    initialize_stream(scope, stream, tracks)?;
-    Some(stream)
+    bind_stream(scope, None, tracks)
 }
 
 fn new_track<'s>(
@@ -569,20 +561,10 @@ fn new_track<'s>(
     } else {
         web_api_interfaces::MediaStreamTrack::DESCRIPTOR
     };
-    let object = exposed_interfaces::build_intrinsic_interface_instance(scope, interface.name())
-        .expect("media track instance");
-    let prototype =
-        exposed_interfaces::ensure_intrinsic_interface_prototype(scope, interface.name())
-            .expect("media track prototype");
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
+    let object = interface.new_instance(scope).ok()?;
     TrackSlots::new(id, source, enabled, state)
         .initialize(scope, object)
         .expect("MediaStreamTrack slots");
-    interface
-        .initialize(scope, object)
-        .expect("media track identity");
     initialize_event_target(scope, object);
     if let Some(canvas) = canvas {
         canvas_capture::register(scope, canvas, object);

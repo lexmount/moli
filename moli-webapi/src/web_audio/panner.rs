@@ -144,6 +144,9 @@ pub fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
+    web_api_interfaces::PannerNode::DESCRIPTOR
+        .initialize(scope, args.this())
+        .expect("PannerNode brand");
     if initialize(scope, args.this(), parsed.context, parsed.options) {
         moli_v8_util::apply_webidl_constructor_prototype_fallback(
             scope,
@@ -165,7 +168,7 @@ pub(super) fn create<'s>(
         .get_creation_context(scope)
         .expect("Audio context realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let Some(node) = moli_v8_util::new_intrinsic_interface_instance(scope, "PannerNode") else {
+    let Ok(node) = web_api_interfaces::PannerNode::DESCRIPTOR.new_instance(scope) else {
         return;
     };
     if initialize(scope, node, context, Options::default()) {
@@ -179,7 +182,6 @@ fn initialize<'s>(
     context: v8::Local<'s, v8::Object>,
     options: Options,
 ) -> bool {
-    web_api_interfaces::initialize(scope, node, "PannerNode").expect("PannerNode brand");
     graph::initialize_node(scope, node, context);
     if !node::apply_options(scope, node, options.node) {
         return false;

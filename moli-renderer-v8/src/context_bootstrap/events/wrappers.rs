@@ -85,9 +85,8 @@ pub(crate) fn initialize_event_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     wrapper: v8::Local<'s, v8::Object>,
     state: v8::Local<'s, v8::Object>,
+    interface: &'static str,
 ) -> Option<()> {
-    let interface = moli_webapi_declare::web_api_object_type(scope, state)?.name();
-    crate::web_api_interfaces::initialize(scope, wrapper, interface).ok()?;
     set_private_value(
         scope,
         wrapper,

@@ -12,10 +12,7 @@ mod navigation;
 mod slots;
 mod surface;
 
-pub(super) use install::{
-    build_location_constructor_template, build_location_runtime_object,
-    install_location_runtime_state,
-};
+pub(super) use install::{build_location_constructor_template, install_location_runtime_state};
 pub(super) use navigation::{
     is_same_document_fragment_navigation, resolve_location_navigation_target,
     urls_equal_ignoring_fragment, urls_refer_to_same_document,

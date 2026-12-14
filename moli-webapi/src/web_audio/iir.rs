@@ -227,12 +227,9 @@ pub fn create<'s>(
         .get_creation_context(scope)
         .expect("Audio context should have a creation realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let prototype = moli_v8_util::global_constructor_prototype(scope, "IIRFilterNode")
-        .expect("IIRFilterNode prototype should exist");
-    let node = v8::Object::new(scope);
-    let _ = node.set_prototype(scope, prototype.into());
-    web_api_interfaces::initialize(scope, node, "IIRFilterNode")
-        .expect("IIRFilterNode brand should initialize");
+    let Ok(node) = web_api_interfaces::IIRFilterNode::DESCRIPTOR.new_instance(scope) else {
+        return;
+    };
     if initialize(
         scope,
         node,

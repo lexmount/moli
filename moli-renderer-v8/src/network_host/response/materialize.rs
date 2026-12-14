@@ -1,7 +1,6 @@
 use super::super::fetch_surface::{
     RESPONSE_BODY_USED_SLOT, RESPONSE_INTERNAL_HEADERS_SLOT, RESPONSE_INTERNAL_STATUS_SLOT,
-    RESPONSE_INTERNAL_STATUS_TEXT_SLOT, body_already_used, mark_response_object,
-    response_slot_number,
+    RESPONSE_INTERNAL_STATUS_TEXT_SLOT, body_already_used, response_slot_number,
 };
 use super::*;
 use crate::network_host::headers::headers_list;
@@ -245,7 +244,6 @@ fn build_fetch_response_object_head<'s>(
             internal_headers_obj.into(),
         );
     }
-    mark_response_object(scope, obj);
     obj
 }
 
@@ -300,7 +298,6 @@ pub(crate) fn build_filtered_cached_response_object<'s>(
         .bind(scope)
         .ok()?;
     set_response_metadata(scope, obj, &head.metadata);
-    mark_response_object(scope, obj);
     let headers = filter_headers_for_guard(&[], HeadersGuard::Response);
     let headers_obj =
         build_headers_object_with_state(scope, &headers, HeadersGuard::Response, true);

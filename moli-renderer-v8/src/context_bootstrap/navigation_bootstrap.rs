@@ -1,8 +1,7 @@
 use super::history_runtime::state::{history_window_owner, window_has_shared_history};
 use super::location_history_storage::WINDOW_RUNTIME_OWNER_SLOT;
 use super::location_runtime::{
-    build_location_runtime_object, install_location_runtime_state,
-    sync_window_location_history_navigation_runtime_surface,
+    install_location_runtime_state, sync_window_location_history_navigation_runtime_surface,
 };
 use super::navigation_activation::{
     install_navigation_activation_runtime_state, set_navigation_current_entry,
@@ -39,12 +38,10 @@ fn new_location_runtime_object<'s>(
     window: v8::Local<'s, v8::Object>,
     href: &str,
 ) -> Result<v8::Local<'s, v8::Object>> {
-    let location = build_location_runtime_object(scope)?;
     let owner = history_window_owner(scope, window);
     LocationRuntimeObjectDeclaration::new(owner, href.to_owned())
-        .initialize(scope, location)
-        .map_err(|error| anyhow::anyhow!("failed to initialize Location object: {error}"))?;
-    Ok(location)
+        .bind(scope)
+        .map_err(|error| anyhow::anyhow!("failed to initialize Location object: {error}"))
 }
 
 pub(crate) fn install_window_location_history_navigation_runtime_state<'s>(

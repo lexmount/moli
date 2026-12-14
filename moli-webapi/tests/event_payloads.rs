@@ -29,9 +29,8 @@ fn initialize_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     wrapper: v8::Local<'s, v8::Object>,
     backing: v8::Local<'s, v8::Object>,
+    interface: &'static str,
 ) -> Option<()> {
-    let interface = moli_webapi_declare::web_api_object_type(scope, backing)?.name();
-    interfaces::initialize(scope, wrapper, interface).ok()?;
     set_private_value(scope, wrapper, state::EVENT_BACKING_SLOT, backing.into());
     state::define_event_is_trusted_accessor(scope, wrapper);
     // Minimal value projection. DOM targets and isolated-world wrappers are

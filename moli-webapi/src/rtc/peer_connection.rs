@@ -91,7 +91,7 @@ struct RtcPeerConnectionObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::RTCDataChannel)]
+#[webapi(interface = web_api_interfaces::RTCDataChannel, require_prototype)]
 struct RtcDataChannelObjectDeclaration<'scope> {
     #[webapi(slot = RTC_DATA_CHANNEL_LABEL_SLOT)]
     label: v8::Local<'scope, v8::String>,
@@ -460,11 +460,10 @@ fn build_rtc_data_channel<'s>(
     label: v8::Local<'s, v8::String>,
     options: &peer_options::DataChannelInit,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let channel = moli_v8_util::new_intrinsic_interface_instance(scope, "RTCDataChannel")?;
-    options.initialize_snapshot(scope, channel)?;
-    RtcDataChannelObjectDeclaration::new(label)
-        .initialize(scope, channel)
+    let channel = RtcDataChannelObjectDeclaration::new(label)
+        .bind(scope)
         .ok()?;
+    options.initialize_snapshot(scope, channel)?;
     Some(channel)
 }
 

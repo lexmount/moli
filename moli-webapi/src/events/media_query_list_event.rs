@@ -3,7 +3,7 @@ use super::state::{
 };
 use super::{EventInit, initialize_event_object, initialize_event_wrapper};
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{new_intrinsic_interface_instance, throw_type_error, v8str};
+use moli_v8_util::{throw_type_error, v8str};
 use moli_webapi_declare::WebApiFunctionTemplate;
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
@@ -138,12 +138,7 @@ pub fn create_media_query_list_event<'s>(
     web_api_interfaces::initialize(scope, event, "MediaQueryListEvent")
         .expect("MediaQueryListEvent brand");
     mark_event_trusted(scope, event);
-    {
-        let wrapper = new_intrinsic_interface_instance(scope, "MediaQueryListEvent")
-            .expect("MediaQueryListEvent intrinsic wrapper");
-        initialize_event_wrapper(scope, wrapper, event).expect("MediaQueryListEvent wrapper");
-        wrapper
-    }
+    super::new_event_wrapper(scope, event).expect("MediaQueryListEvent wrapper")
 }
 
 pub fn create_live_media_query_list_event<'s>(

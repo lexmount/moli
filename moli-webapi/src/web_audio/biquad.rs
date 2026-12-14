@@ -42,7 +42,7 @@ impl Kind {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::BiquadFilterNode)]
+#[webapi(interface = web_api_interfaces::BiquadFilterNode, require_prototype)]
 struct BiquadFilterNodeObjectDeclaration<'scope> {
     #[webapi(slot = TYPE)]
     kind: &'static str,
@@ -134,7 +134,7 @@ pub fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
-    if initialize(scope, args.this(), parsed.context, parsed.options) {
+    if bind_node(scope, Some(args.this()), parsed.context, parsed.options).is_some() {
         moli_v8_util::apply_webidl_constructor_prototype_fallback(
             scope,
             args.this(),
@@ -155,21 +155,17 @@ pub fn create_biquad_filter<'s>(
         .get_creation_context(scope)
         .expect("Audio context should have a creation realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let Some(node) = moli_v8_util::new_intrinsic_interface_instance(scope, "BiquadFilterNode")
-    else {
-        return;
-    };
-    if initialize(scope, node, context, Options::default()) {
+    if let Some(node) = bind_node(scope, None, context, Options::default()) {
         rv.set(node.into());
     }
 }
 
-fn initialize<'s>(
+fn bind_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     context: v8::Local<'s, v8::Object>,
     options: Options,
-) -> bool {
+) -> Option<v8::Local<'s, v8::Object>> {
     let nyquist = audio_context_sample_rate(scope, context) / 2.0;
     let frequency = audio_param(scope, f64::from(DEFAULT_FREQUENCY), 0.0, nyquist);
     let detune = detune_param(scope);
@@ -189,14 +185,12 @@ fn initialize<'s>(
     ] {
         audio_param::set_value(scope, param, value);
     }
-    if BiquadFilterNodeObjectDeclaration::new(options.kind.token(), frequency, detune, q, gain)
-        .initialize(scope, node)
-        .is_err()
-    {
-        return false;
-    }
+    let node =
+        BiquadFilterNodeObjectDeclaration::new(options.kind.token(), frequency, detune, q, gain)
+            .bind_or_initialize(scope, receiver)
+            .ok()?;
     graph::initialize_node(scope, node, context);
-    options.node.apply(scope, node)
+    options.node.apply(scope, node).then_some(node)
 }
 
 fn slot_getter<'s>(

@@ -3,7 +3,7 @@ use super::*;
 const GAIN: &str = "__moliGainNodeGain";
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::GainNode)]
+#[webapi(interface = web_api_interfaces::GainNode, require_prototype)]
 struct GainNodeObjectDeclaration<'scope> {
     #[webapi(slot = GAIN)]
     gain: v8::Local<'scope, v8::Object>,
@@ -46,7 +46,13 @@ pub fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
-    if !initialize(scope, args.this(), parsed.context, parsed.options.gain)
+    if bind_node(
+        scope,
+        Some(args.this()),
+        parsed.context,
+        parsed.options.gain,
+    )
+    .is_none()
         || !parsed.options.node.apply(scope, args.this())
     {
         return;
@@ -75,30 +81,29 @@ pub fn create<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = moli_v8_util::new_intrinsic_interface_instance(scope, "GainNode") else {
-        return;
-    };
-    if initialize(scope, node, args.this(), 1.0) {
+    let context = args.this();
+    let realm = context
+        .get_creation_context(scope)
+        .expect("Audio context realm");
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    if let Some(node) = bind_node(scope, None, context, 1.0) {
         rv.set(node.into());
     }
 }
 
-fn initialize<'s>(
+fn bind_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     context: v8::Local<'s, v8::Object>,
     value: f32,
-) -> bool {
+) -> Option<v8::Local<'s, v8::Object>> {
     let gain = audio_param(scope, 1.0, f32::MIN as f64, f32::MAX as f64);
     audio_param::set_value(scope, gain, value);
-    if GainNodeObjectDeclaration::new(gain)
-        .initialize(scope, node)
-        .is_err()
-    {
-        return false;
-    }
+    let node = GainNodeObjectDeclaration::new(gain)
+        .bind_or_initialize(scope, receiver)
+        .ok()?;
     graph::initialize_node(scope, node, context);
-    true
+    Some(node)
 }
 
 pub(super) fn gain_parameter<'s>(

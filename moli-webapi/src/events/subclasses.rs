@@ -3,7 +3,7 @@
 use super::init::{EventInit, event_type_argument, parse_event_dictionary};
 use super::kind::EventSubclassKind;
 use super::state::*;
-use super::{initialize_event_object, initialize_event_object_with_type, initialize_event_wrapper};
+use super::{initialize_event_object, initialize_event_object_with_type};
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{set_private_value, throw_type_error, v8str};
 use moli_webidl as webidl;
@@ -227,7 +227,7 @@ impl<'s> SubclassInit<'s> {
 /// The initializer is a direct Rust call; it introduces no embedder callback.
 pub fn construct_subclass<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    wrapper: v8::Local<'s, v8::Object>,
+    wrapper: Option<v8::Local<'s, v8::Object>>,
     kind: EventSubclassKind,
     event_type: v8::Local<'s, v8::String>,
     flags: (bool, bool, bool),
@@ -253,8 +253,7 @@ pub fn construct_subclass<'s>(
         EVENT_SUBCLASS_KIND_SLOT,
         v8::Integer::new(scope, kind as i32).into(),
     );
-    initialize_event_wrapper(scope, wrapper, event)?;
-    Some(wrapper)
+    super::bind_event_wrapper(scope, wrapper, event)
 }
 
 fn construct_trusted_subclass<'s>(
@@ -275,10 +274,9 @@ fn construct_native_subclass<'s>(
     init: SubclassInit<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let event_type = moli_v8_util::v8_string(scope, event_type)?;
-    let wrapper = moli_v8_util::new_intrinsic_interface_instance(scope, kind.constructor_name())?;
     construct_subclass(
         scope,
-        wrapper,
+        None,
         kind,
         event_type,
         init.event_flags(),
@@ -359,7 +357,7 @@ fn constructor_callback<'s>(
     };
     if let Some(wrapper) = construct_subclass(
         scope,
-        wrapper,
+        Some(wrapper),
         kind,
         event_type,
         init.event_flags(),

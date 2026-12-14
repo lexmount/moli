@@ -192,8 +192,6 @@ pub fn new_offline_audio_completion_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rendered_buffer: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype =
-        moli_v8_util::global_constructor_prototype(scope, "OfflineAudioCompletionEvent")?;
     let state = new_event_state(scope);
     super::initialize_event_object(scope, state, "complete", false, false);
     OfflineAudioCompletionEventInit {
@@ -202,11 +200,7 @@ pub fn new_offline_audio_completion_event<'s>(
     }
     .initialize_snapshot(scope, state)?;
     web_api_interfaces::initialize(scope, state, "OfflineAudioCompletionEvent").ok()?;
-    let event = v8::Object::new(scope);
-    if event.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
-    initialize_event_wrapper(scope, event, state)?;
+    let event = super::new_event_wrapper(scope, state)?;
     super::mark_event_trusted(scope, event);
     Some(event)
 }

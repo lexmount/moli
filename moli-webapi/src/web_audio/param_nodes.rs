@@ -26,10 +26,10 @@ enum Kind {
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
+    fn interface(self) -> moli_webapi_declare::WebApiInterfaceDescriptor {
         match self {
-            Self::Delay => "DelayNode",
-            Self::StereoPanner => "StereoPannerNode",
+            Self::Delay => web_api_interfaces::DelayNode::DESCRIPTOR,
+            Self::StereoPanner => web_api_interfaces::StereoPannerNode::DESCRIPTOR,
         }
     }
 
@@ -86,7 +86,8 @@ fn parse_options<'s>(
         value: kind.default_value(),
         max_delay: 1.0,
     };
-    let Some(object) = webidl::dictionary_value(value, webidl::Context::argument(kind.name(), 2))?
+    let Some(object) =
+        webidl::dictionary_value(value, webidl::Context::argument(kind.interface().name(), 2))?
     else {
         return Ok(options);
     };
@@ -188,7 +189,8 @@ fn construct<'s>(
         }
     };
     let node = args.this();
-    web_api_interfaces::initialize(scope, node, kind.name())
+    kind.interface()
+        .initialize(scope, node)
         .expect("Audio node brand should initialize");
     if initialize(scope, node, context, kind, options) {
         rv.set(node.into());
@@ -218,12 +220,14 @@ fn create<'s>(
     kind: Kind,
     max_delay: f64,
 ) {
-    let prototype = moli_v8_util::global_constructor_prototype(scope, kind.name())
-        .expect("Audio node prototype should exist");
-    let node = v8::Object::new(scope);
-    let _ = node.set_prototype(scope, prototype.into());
-    web_api_interfaces::initialize(scope, node, kind.name())
-        .expect("Audio node brand should initialize");
+    let context = args.this();
+    let realm = context
+        .get_creation_context(scope)
+        .expect("Audio context realm");
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let Ok(node) = kind.interface().new_instance(scope) else {
+        return;
+    };
     let options = Options {
         node: node::AudioNodeOptions::default(),
         value: kind.default_value(),

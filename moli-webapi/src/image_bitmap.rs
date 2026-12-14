@@ -1,7 +1,6 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, global_constructor_prototype,
-    set_private_value,
+    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 const IMAGE_BITMAP_WIDTH_SLOT: &str = "__moliImageBitmapWidth";
@@ -11,7 +10,7 @@ const IMAGE_BITMAP_RGBA_SLOT: &str = "__moliImageBitmapRGBA";
 const IMAGE_BITMAP_DIMENSION_SLOTS: &[&str] = &[IMAGE_BITMAP_WIDTH_SLOT, IMAGE_BITMAP_HEIGHT_SLOT];
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::ImageBitmap)]
+#[webapi(interface = web_api_interfaces::ImageBitmap, require_prototype)]
 struct ImageBitmapObjectDeclaration {
     #[webapi(slot = IMAGE_BITMAP_WIDTH_SLOT)]
     width: f64,
@@ -53,15 +52,9 @@ pub fn build_image_bitmap_object<'s>(
     width: u32,
     height: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = global_constructor_prototype(scope, "ImageBitmap")?;
-    let bitmap = v8::Object::new(scope);
-    if bitmap.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
     ImageBitmapObjectDeclaration::new(width as f64, height as f64)
-        .initialize(scope, bitmap)
-        .ok()?;
-    Some(bitmap)
+        .bind(scope)
+        .ok()
 }
 
 /// Bind immutable native RGBA storage to a fresh ImageBitmap. Closing one

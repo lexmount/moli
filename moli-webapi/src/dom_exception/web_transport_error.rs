@@ -40,7 +40,7 @@ struct ConstructorArgs {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::WebTransportError)]
+#[webapi(interface = web_api_interfaces::WebTransportError, require_prototype)]
 struct ObjectDeclaration<'s> {
     #[webapi(slot = DOM_EXCEPTION_MESSAGE_SLOT)]
     message: v8::Local<'s, v8::String>,
@@ -166,7 +166,6 @@ pub fn build_web_transport_error_from_clone_payload<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: &WebTransportErrorClonePayload,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    global_constructor_prototype(scope, "WebTransportError")?;
     let object = declaration(scope, payload)?.bind(scope).ok()?;
     capture_dom_exception_stack(scope, object);
     Some(object)

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_value, new_null_prototype_object, throw_type_error, v8str};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::WebApiFunctionTemplate;
 use moli_webidl as webidl;
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
 
@@ -50,13 +50,6 @@ struct MotionPrototype {
     interval: (),
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::DeviceMotionEventAcceleration)]
-struct AccelerationObject<'s> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'s, v8::Object>,
-}
-
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DeviceMotionEventAcceleration, enumerable)]
 struct AccelerationPrototype {
@@ -66,13 +59,6 @@ struct AccelerationPrototype {
     y: (),
     #[webapi(accessor_property, getter = vector_getter, data = v8str(scope, Z))]
     z: (),
-}
-
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::DeviceMotionEventRotationRate)]
-struct RotationRateObject<'s> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'s, v8::Object>,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -204,9 +190,9 @@ fn acceleration_value<'s>(
     value: &AccelerationInit,
     _: SnapshotPrototype,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let prototype =
-        moli_v8_util::global_constructor_prototype(scope, "DeviceMotionEventAcceleration")?;
-    let object = AccelerationObject::new(prototype).bind(scope).ok()?;
+    let object = web_api_interfaces::DeviceMotionEventAcceleration::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
     value.initialize_snapshot(scope, object)?;
     Some(object.into())
 }
@@ -216,9 +202,9 @@ fn rotation_rate_value<'s>(
     value: &RotationRateInit,
     _: SnapshotPrototype,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let prototype =
-        moli_v8_util::global_constructor_prototype(scope, "DeviceMotionEventRotationRate")?;
-    let object = RotationRateObject::new(prototype).bind(scope).ok()?;
+    let object = web_api_interfaces::DeviceMotionEventRotationRate::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
     value.initialize_snapshot(scope, object)?;
     Some(object.into())
 }

@@ -78,10 +78,8 @@ struct VisualViewportObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::BarProp)]
+#[webapi(interface = web_api_interfaces::BarProp, require_prototype)]
 struct BarPropObjectDeclaration<'s> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'s, v8::Object>,
     #[webapi(slot = BAR_PROP_OWNER_SLOT)]
     owner: v8::Local<'s, v8::Array>,
 }
@@ -130,10 +128,9 @@ pub fn new_visual_viewport<'s>(
 
 pub fn new_bar_prop<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    prototype: v8::Local<'s, v8::Object>,
     owner: v8::Local<'s, v8::Array>,
 ) -> Result<v8::Local<'s, v8::Object>, BindError> {
-    BarPropObjectDeclaration::new(prototype, owner).bind(scope)
+    BarPropObjectDeclaration::new(owner).bind(scope)
 }
 
 pub const MEDIA_SESSION_HANDLERS_SLOT: &str = "__moliMediaSessionHandlers";

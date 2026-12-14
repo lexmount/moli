@@ -1,8 +1,8 @@
 use crate::interfaces as web_api_interfaces;
 use crate::webgl_values as interfaces;
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, global_constructor_prototype,
-    set_private_value, throw_type_error, v8_string, v8str,
+    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
+    throw_type_error, v8_string, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
@@ -330,7 +330,7 @@ struct WebGlUniform4fArgs<'s> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(plain)]
+#[webapi(fragment)]
 struct WebGlContextStateDeclaration {
     #[webapi(slot = WEBGL_VIEWPORT_SLOT, constructor_default = [0, 0, 300, 150])]
     viewport: [i32; 4],
@@ -424,7 +424,7 @@ struct WebGlFramebufferHandleDeclaration {}
 struct WebGlRenderbufferHandleDeclaration {}
 
 #[derive(WebApiObject)]
-#[webapi(fragment)]
+#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, require_prototype)]
 struct WebGl2ContextObjectDeclaration {
     #[webapi(slot = WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT)]
     drawing_buffer_color_space: String,
@@ -1330,19 +1330,15 @@ pub fn webgl_get_shader_precision_format_callback(
     _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let prototype = global_constructor_prototype(scope, "WebGLShaderPrecisionFormat")
-        .expect("WebGLShaderPrecisionFormat intrinsic prototype should be available");
-    let value = WebGlShaderPrecisionFormat::new(prototype, 23, 127, 127)
+    let value = WebGlShaderPrecisionFormat::new(23, 127, 127)
         .bind(scope)
         .expect("WebGL shader precision format declaration should bind");
     rv.set(value.into());
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::WebGLShaderPrecisionFormat)]
-struct WebGlShaderPrecisionFormat<'s> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'s, v8::Object>,
+#[webapi(interface = web_api_interfaces::WebGLShaderPrecisionFormat, require_prototype)]
+struct WebGlShaderPrecisionFormat {
     #[webapi(slot = interfaces::PRECISION)]
     precision: i32,
     #[webapi(slot = interfaces::RANGE_MIN)]
@@ -1356,16 +1352,6 @@ pub fn webgl_lose_context_noop_callback(
     _args: v8::FunctionCallbackArguments<'_>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-}
-
-pub fn init_webgl2_context_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) {
-    init_webgl_context_object(scope, object);
-    WebGl2ContextObjectDeclaration::new("srgb".to_owned(), "srgb".to_owned())
-        .initialize(scope, object)
-        .expect("WebGL2RenderingContext declaration should initialize object");
 }
 
 fn is_webgl2_context<'s>(
@@ -1496,10 +1482,10 @@ pub fn build_webgl_context_object<'s>(
 pub fn build_webgl2_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR
-        .new_instance(scope)
+    let object = WebGl2ContextObjectDeclaration::new("srgb".to_owned(), "srgb".to_owned())
+        .bind(scope)
         .ok()?;
-    init_webgl2_context_object(scope, object);
+    init_webgl_context_object(scope, object);
     Some(object)
 }
 pub fn build_webgl_debug_renderer_info_object<'s>(

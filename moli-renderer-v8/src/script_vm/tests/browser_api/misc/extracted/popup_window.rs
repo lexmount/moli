@@ -2366,19 +2366,16 @@ async fn lightweight_popup_javascript_url_uses_inline_navigation_csp_not_eval_cs
             .expect("allowed javascript URL setup should evaluate"),
         "true"
     );
-    for _ in 0..4 {
-        if allowed
-            .eval("__javascriptUrlMessages.length")
-            .expect("javascript URL message count should evaluate")
-            == "1"
-        {
-            break;
-        }
-        let _ = allowed
-            .run_one_oldest_ready_page_task_executor_turn(&loader)
-            .await
-            .expect("wait driver should advance javascript URL task");
-    }
+    // V8 foreground work can run between popup load, the javascript: task
+    // and message delivery. The number of intervening turns is unbounded.
+    advance_page_task_executor_until_eval_equals(
+        &mut allowed,
+        &loader,
+        "String(__javascriptUrlMessages.length)",
+        "1",
+        "popup javascript URL allowed by the inline navigation hash",
+    )
+    .await;
     assert_eq!(
         allowed
             .eval("JSON.stringify([__javascriptUrlMessages, __javascriptUrlViolations])")

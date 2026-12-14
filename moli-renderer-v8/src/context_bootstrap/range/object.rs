@@ -40,10 +40,9 @@ pub(in crate::context_bootstrap) fn range_in_current_world<'s>(
     if let Some(wrapper) = world_wrappers::get(scope, range, context) {
         return Some(wrapper);
     }
-    let wrapper =
-        super::super::exposed_interfaces::build_intrinsic_interface_instance(scope, "Range")
-            .ok()?;
-    crate::web_api_interfaces::initialize(scope, wrapper, "Range").ok()?;
+    let wrapper = crate::web_api_interfaces::Range::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
     // This view retains the original wrapper and uses its record. Only that
     // original wrapper owns the registry's weak finalizer for the live Range.
     world_wrappers::insert(scope, range, wrapper);
@@ -81,11 +80,10 @@ fn new_range_for_document_in_current_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let range =
-        super::super::exposed_interfaces::build_intrinsic_interface_instance(scope, "Range")
-            .ok()?;
+    let range = crate::web_api_interfaces::Range::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
     initialize_range_object(scope, range, document);
-    crate::web_api_interfaces::initialize(scope, range, "Range").ok()?;
     Some(range)
 }
 
@@ -113,10 +111,7 @@ pub(in crate::context_bootstrap) fn live_range_from_static_range<'s>(
     let start_offset = static_range_boundary_offset(scope, source, RangeBoundarySide::Start) as u32;
     let end_offset = static_range_boundary_offset(scope, source, RangeBoundarySide::End) as u32;
     let document = current_document_object(scope)?;
-    let range =
-        super::super::exposed_interfaces::build_intrinsic_interface_instance(scope, "Range")
-            .ok()?;
-    initialize_range_object(scope, range, document);
+    let range = new_range_for_document_in_current_context(scope, document)?;
     super::super::range_surface::set_range_boundary_checked(
         scope,
         range,
@@ -131,7 +126,6 @@ pub(in crate::context_bootstrap) fn live_range_from_static_range<'s>(
         end,
         end_offset,
     )?;
-    crate::web_api_interfaces::initialize(scope, range, "Range").ok()?;
     Some(range)
 }
 
@@ -143,19 +137,10 @@ pub(in crate::context_bootstrap) fn static_range_snapshot<'s>(
     let end = range_boundary_container_object(scope, source, RangeBoundarySide::End)?;
     let start_offset = range_boundary_offset(scope, source, RangeBoundarySide::Start) as u32;
     let end_offset = range_boundary_offset(scope, source, RangeBoundarySide::End) as u32;
-    let range =
-        super::super::exposed_interfaces::build_intrinsic_interface_instance(scope, "StaticRange")
-            .ok()?;
+    let range = crate::web_api_interfaces::StaticRange::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
     super::initialize_static_range_object(scope, range, start, start_offset, end, end_offset);
-    let prototype = super::super::exposed_interfaces::ensure_intrinsic_interface_prototype(
-        scope,
-        "StaticRange",
-    )
-    .ok()?;
-    range
-        .set_prototype(scope, prototype.into())?
-        .then_some(())?;
-    crate::web_api_interfaces::initialize(scope, range, "StaticRange").ok()?;
     Some(range)
 }
 

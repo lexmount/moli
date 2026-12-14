@@ -412,7 +412,26 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
             .insert(0, syn::parse_quote!('__webapi_scope));
     }
     let (trait_impl_generics, _, trait_where_clause) = trait_generics.split_for_impl();
-    let trait_impl = quote! {
+    // Explicit prototypes opt out of intrinsic allocation. This includes
+    // custom shells whose prototype is installed by the embedding code.
+    let bind_body = match role {
+        ObjectRole::Instance(interface) if attrs.prototype.is_none() => {
+            let required = attrs.require_prototype;
+            quote! {
+                let (object, prototype_bound) = <#interface>::DESCRIPTOR.allocate(scope, #required)?;
+                #define_own_to_string_tag
+                #define_fallback_to_string_tag
+                self.initialize(scope, object)?;
+            }
+        }
+        ObjectRole::Instance(_) | ObjectRole::Plain => quote! {
+            let object = ::moli_webapi_declare::v8::Object::new(scope);
+            self.bind_into(scope, object)?;
+        },
+        ObjectRole::Fragment => quote!(),
+    };
+    let allocates = !matches!(role, ObjectRole::Fragment);
+    let trait_impl = allocates.then(|| quote! {
         impl #trait_impl_generics ::moli_webapi_declare::WebApiObjectDeclaration<#method_scope_lifetime> for #struct_name #ty_generics #trait_where_clause {
             fn initialize(
                 &self,
@@ -449,7 +468,19 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
                 self.bind(scope).ok().map(::std::convert::Into::into)
             }
         }
-    };
+    });
+    let bind = allocates.then(|| quote! {
+        pub fn bind #method_scope_generic(
+            &self,
+            scope: &mut ::moli_webapi_declare::v8::PinScope<#method_scope_lifetime, '_>,
+        ) -> ::std::result::Result<
+            ::moli_webapi_declare::v8::Local<#method_scope_lifetime, ::moli_webapi_declare::v8::Object>,
+            ::moli_webapi_declare::BindError,
+        > {
+            #bind_body
+            ::std::result::Result::Ok(object)
+        }
+    });
 
     Ok(quote! {
         impl #impl_generics #struct_name #ty_generics #where_clause {
@@ -474,17 +505,7 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
                 self.initialize(scope, object)
             }
 
-            pub fn bind #method_scope_generic(
-                &self,
-                scope: &mut ::moli_webapi_declare::v8::PinScope<#method_scope_lifetime, '_>,
-            ) -> ::std::result::Result<
-                ::moli_webapi_declare::v8::Local<#method_scope_lifetime, ::moli_webapi_declare::v8::Object>,
-                ::moli_webapi_declare::BindError,
-            > {
-                let object = ::moli_webapi_declare::v8::Object::new(scope);
-                self.bind_into(scope, object)?;
-                ::std::result::Result::Ok(object)
-            }
+            #bind
         }
 
         #trait_impl
@@ -2100,6 +2121,23 @@ mod tests {
             }
         };
         expand_webapi_object(input).expect("default data-property initializer should expand");
+    }
+
+    #[test]
+    fn fragments_only_initialize_existing_objects() {
+        let input = syn::parse_quote! {
+            #[webapi(fragment)]
+            struct SharedState {
+                #[webapi(slot = "state")]
+                state: u32,
+            }
+        };
+        let tokens = expand_webapi_object(input).unwrap().to_string();
+        assert!(tokens.contains("pub fn initialize"));
+        assert!(tokens.contains("pub fn bind_into"));
+        assert!(!tokens.contains("pub fn bind "));
+        assert!(!tokens.contains("WebApiObjectDeclaration"));
+        assert!(!tokens.contains("fn to_v8_value"));
     }
 
     #[test]
