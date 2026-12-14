@@ -1677,6 +1677,63 @@ fn beforeinput_ranges_end_at_the_incoming_text_when_joining_from_a_nested_list()
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_keeps_unselected_items_in_their_original_list() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://separate-lists.test/",
+            "<!doctype html><div contenteditable></div>",
+        );
+        vm.eval(
+            r#"
+            const host = document.querySelector("div");
+            host.focus();
+            const selection = getSelection();
+            let first, second, tail;
+            function prepare(left, right) {
+              host.innerHTML = "<ol>" + left + "</ol><ol start=7>" + right + "</ol>";
+              first = host.firstChild;
+              second = host.lastChild;
+              tail = second.lastChild;
+            }
+            function check() {
+              return [host.innerHTML, first === host.firstChild, second === host.lastChild,
+                      tail.parentNode === second, selection.isCollapsed,
+                      selection.anchorNode === first.firstChild.firstChild,
+                      selection.anchorOffset].join("|");
+            }
+            prepare("<li>ab</li>", "<li>cd</li><li>ef</li>");
+            selection.setBaseAndExtent(first.firstChild.firstChild, 2, second.firstChild, 0);
+            "#,
+        )
+        .unwrap();
+        let press = |vm: &mut StandaloneScriptVmHarness| {
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+        };
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("check()").unwrap(),
+            r#"<ol><li>abcd</li></ol><ol start="7"><li>ef</li></ol>|true|true|true|true|true|2"#,
+            "{key}"
+        );
+        vm.eval(
+            r#"
+            prepare("<li>ab</li><li>cd</li>", "<li>ef</li>");
+            selection.setBaseAndExtent(first.firstChild.firstChild, 2, first.lastChild.firstChild, 2);
+            "#,
+        )
+        .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("check()").unwrap(),
+            r#"<ol><li>ab</li></ol><ol start="7"><li>ef</li></ol>|true|true|true|true|true|2"#,
+            "{key}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_keeps_the_cleared_sublist_under_a_sibling_item() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
