@@ -135,7 +135,13 @@ impl IndentationEdit<'_, '_, '_> {
             if list_tag(self.dom(), child).is_some()
                 || continuation.is_none() && self.dom().node(child).is_some_and(is_space_text)
             {
-                self.move_nodes([child], parent, self.dom().next_sibling(item))?;
+                self.move_children_preserving_ranges(
+                    item,
+                    &[child],
+                    parent,
+                    self.dom().next_sibling(item),
+                    false,
+                )?;
                 continuation = None;
             } else {
                 let next_item = if let Some(next_item) = continuation {
@@ -146,7 +152,13 @@ impl IndentationEdit<'_, '_, '_> {
                     continuation = Some(next_item);
                     next_item
                 };
-                self.move_nodes([child], next_item, self.dom().first_child(next_item))?;
+                self.move_children_preserving_ranges(
+                    item,
+                    &[child],
+                    next_item,
+                    self.dom().first_child(next_item),
+                    false,
+                )?;
             }
         }
         Some(())
