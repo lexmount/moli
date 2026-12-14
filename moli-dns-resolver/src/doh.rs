@@ -98,6 +98,24 @@ impl DohQuery {
     }
 }
 
+/// A combined entry also caches the absence of a family or HTTPS record.
+/// Without an applicable SOA, use the other results only for this request.
+/// RFC 2308 §5 caps negative caching at the lesser of SOA TTL and MINIMUM.
+fn negative_ttl(response: &Message, name: &Name) -> u32 {
+    response
+        .authorities
+        .iter()
+        .filter_map(|rr| {
+            let RData::SOA(soa) = &rr.data else {
+                return None;
+            };
+            (rr.dns_class == DNSClass::IN && rr.name.zone_of(name))
+                .then_some(rr.ttl.min(soa.minimum))
+        })
+        .min()
+        .unwrap_or_default()
+}
+
 /// Follow a bounded alias chain, including records in the same response.
 /// Only accept IN answers belonging to the current name and question.
 fn records(
@@ -148,6 +166,7 @@ fn records(
                     }
                     RData::HTTPS(s) if ty == RecordType::HTTPS && s.svc_priority == 0 => {
                         if s.target_name.is_root() {
+                            *ttl = (*ttl).min(record.ttl.saturating_sub(age));
                             return Ok(Vec::new());
                         }
                         alias = Some(s.target_name.clone());
@@ -159,11 +178,7 @@ fn records(
             }
             let Some(next) = alias else {
                 if answers.is_empty() {
-                    for rr in &response.authorities {
-                        if let RData::SOA(soa) = &rr.data {
-                            *ttl = (*ttl).min(rr.ttl.min(soa.minimum).saturating_sub(age));
-                        }
-                    }
+                    *ttl = (*ttl).min(negative_ttl(&response, &name).saturating_sub(age));
                 }
                 return Ok(answers);
             };
