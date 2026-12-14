@@ -70,19 +70,39 @@ pub(super) fn split_bookmarked_element(
             next,
         )
         .then_some(())?;
-    PageScriptHost::preserve_ranges_when_moving_editing_children(
+    move_children_preserving_ranges(
         scope,
         runtime_ptr,
         point.container,
         (trailing, None),
         &children,
         false,
-        |scope| move_editing_nodes(scope, runtime_ptr, children.iter().copied(), trailing, None),
     )?;
     for bookmark in bookmarks {
         bookmark.follow_split_element(point.container, trailing);
     }
     Some(after)
+}
+
+// Bookmarks restore the selection, but other live ranges can also point
+// into the moved run. Include its outer edges when the source goes away.
+pub(super) fn move_children_preserving_ranges(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    source: DomHandle,
+    (parent, before): (DomHandle, Option<DomHandle>),
+    children: &[DomHandle],
+    remove_source: bool,
+) -> Option<()> {
+    PageScriptHost::preserve_ranges_when_moving_editing_children(
+        scope,
+        runtime_ptr,
+        source,
+        (parent, before),
+        children,
+        remove_source,
+        |scope| move_editing_nodes(scope, runtime_ptr, children.iter().copied(), parent, before),
+    )
 }
 
 impl SelectionBookmark {

@@ -4106,6 +4106,73 @@ fn exec_command_font_toggles_respect_selection_edges_and_existing_semantics() {
 }
 
 #[test]
+fn exec_command_reuses_equivalent_font_spans_without_losing_ranges() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-span.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag, property, value] of [
+    ["bold", "b", "font-weight", "bold"],
+    ["bold", "b", "font-weight", "700"],
+    ["italic", "i", "font-style", "italic"],
+  ]) {
+    const span = '<span style="' + property + ':' + value + '">bar</span>';
+    for (const css of ["false", "true"]) {
+      document.execCommand("styleWithCSS", false, css);
+      for (const before of [true, false]) {
+        host.innerHTML = "foo" + span + "baz";
+        const wrapper = host.firstElementChild;
+        const text = wrapper.firstChild;
+        const live = document.createRange();
+        live.selectNodeContents(text);
+        if (before) selection.setBaseAndExtent(text, 1, host.firstChild, 2);
+        else selection.setBaseAndExtent(text, 2, host.lastChild, 1);
+        const range = selection.getRangeAt(0);
+        if (!document.execCommand(command) || host.children.length !== 1 || host.firstElementChild !== wrapper
+            || wrapper.textContent !== (before ? "obar" : "barb") || live.toString() !== "bar"
+            || selection.getRangeAt(0) !== range || !wrapper.contains(selection.anchorNode)
+            || selection.toString() !== (before ? "ob" : "rb") || !document.queryCommandState(command))
+          failures.push(["partial", value, css, before, host.innerHTML]);
+      }
+    }
+
+    document.execCommand("styleWithCSS", false, "false");
+    const left = "<" + tag + ">foo</" + tag + ">";
+    host.innerHTML = left + "mid" + span;
+    const first = host.firstChild, middle = first.nextSibling, last = host.lastChild;
+    const right = document.createRange(), inner = document.createRange();
+    right.selectNodeContents(last);
+    inner.setStart(middle, 1);
+    inner.setEnd(middle, 3);
+    selection.setBaseAndExtent(middle, 3, middle, 0);
+    if (!document.execCommand(command) || host.childNodes.length !== 1 || first !== host.firstChild
+        || first.textContent !== "foomidbar" || right.toString() !== "bar" || inner.toString() !== "id"
+        || selection.anchorNode !== middle || selection.anchorOffset !== 3 || selection.focusOffset !== 0)
+      failures.push(["join", value, host.innerHTML, right.toString(), inner.toString()]);
+
+    for (const attr of ['class="note" style="' + property + ':' + value + '"',
+                        'style="' + property + ':' + value + ';color:red"',
+                        'style="' + property + ':' + value + ' !important"']) {
+      host.innerHTML = '<span ' + attr + '>foo</span>bar';
+      const original = host.firstChild;
+      selection.setBaseAndExtent(host.lastChild, 0, host.lastChild, 3);
+      if (!document.execCommand(command) || host.firstChild !== original || original.textContent !== "foo"
+          || host.lastChild.localName !== tag || host.lastChild.textContent !== "bar")
+        failures.push(["attributed", value, host.innerHTML]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_font_name_retains_other_formatting_and_applies_to_typing() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-name.test/",

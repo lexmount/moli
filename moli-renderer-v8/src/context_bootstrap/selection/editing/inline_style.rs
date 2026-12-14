@@ -5,7 +5,8 @@ use std::sync::Arc;
 use super::super::editing_caret::{InlineWhitespaceNeighbors, is_collapsible_space};
 use super::block_selection::{is_inline_node, node_edges, ordered_selection, selection_overlap};
 use super::bookmarks::{
-    SelectionBookmark, restore_editing_selection, split_bookmarked_element, split_bookmarked_text,
+    SelectionBookmark, move_children_preserving_ranges, restore_editing_selection,
+    split_bookmarked_element, split_bookmarked_text,
 };
 use super::line_break::{
     allows_inline_editing_content, collapses_white_space, is_inline_container,
@@ -13,8 +14,7 @@ use super::line_break::{
 use super::{
     boundary_at_ancestor_edge, copy_editing_element, create_editing_element,
     editing_boundary_length, fragment_insertion_point, is_prohibited_paragraph_child, is_text,
-    lift_editing_boundary, move_editing_nodes, range_insert_node_at_boundary,
-    unwrap_editing_element,
+    lift_editing_boundary, range_insert_node_at_boundary, unwrap_editing_element,
 };
 use crate::context_bootstrap::{selection::selection_range, selection_value_for_window};
 use crate::custom_elements::with_custom_element_reaction_scope;
@@ -1921,7 +1921,14 @@ impl InlineStyleEdit<'_, '_, '_> {
                 Some(node),
             )
             .then_some(())?;
-        move_editing_nodes(self.scope, self.runtime_ptr, children, span, None)?;
+        move_children_preserving_ranges(
+            self.scope,
+            self.runtime_ptr,
+            node,
+            (span, None),
+            &children,
+            true,
+        )?;
         unsafe { &mut *self.runtime_ptr }
             .remove_child_appending_to_current_reaction_queue(
                 self.scope,
@@ -2028,7 +2035,24 @@ impl InlineStyleEdit<'_, '_, '_> {
                 Some(node),
             )
             .then_some(())?;
-        move_editing_nodes(self.scope, self.runtime_ptr, [node], wrapper, None)
+        self.move_into_wrapper(node, wrapper, None)
+    }
+
+    fn move_into_wrapper(
+        &mut self,
+        node: DomHandle,
+        wrapper: DomHandle,
+        before: Option<DomHandle>,
+    ) -> Option<()> {
+        let parent = self.dom().parent_node(node)?;
+        move_children_preserving_ranges(
+            self.scope,
+            self.runtime_ptr,
+            parent,
+            (wrapper, before),
+            &[node],
+            false,
+        )
     }
 
     fn reuse_sibling_wrapper(
@@ -2047,13 +2071,13 @@ impl InlineStyleEdit<'_, '_, '_> {
             .next_sibling(node)
             .filter(|&sibling| self.compatible_wrapper(sibling, change, css, declaration));
         if let Some(previous) = previous {
-            move_editing_nodes(self.scope, self.runtime_ptr, [node], previous, None)?;
+            self.move_into_wrapper(node, previous, None)?;
             if let Some(next) = next {
                 self.merge_wrappers(previous, next)?;
             }
         } else if let Some(next) = next {
             let first_child = self.dom().first_child(next);
-            move_editing_nodes(self.scope, self.runtime_ptr, [node], next, first_child)?;
+            self.move_into_wrapper(node, next, first_child)?;
         } else {
             return Some(false);
         }
@@ -2100,7 +2124,10 @@ impl InlineStyleEdit<'_, '_, '_> {
             .flatten();
         let matches = match (legacy_tag, change) {
             (Some(tag), InlineStyleChange::Toggle(_, _)) => {
+                // styleWithCSS chooses the new wrapper. An existing simple
+                // span can already express the requested font style.
                 element.attributes().is_empty() && element.is_html_element(tag)
+                    || Self::is_css_font_wrapper(element, change)
             }
             (Some("font"), InlineStyleChange::Value(_, _)) => {
                 element.is_html_element("font")
@@ -2133,7 +2160,14 @@ impl InlineStyleEdit<'_, '_, '_> {
         let offset = self.dom().child_handles(first).count() as u32;
         let children = self.dom().child_handles(second).collect::<Vec<_>>();
         let count = children.len() as u32;
-        move_editing_nodes(self.scope, self.runtime_ptr, children, first, None)?;
+        move_children_preserving_ranges(
+            self.scope,
+            self.runtime_ptr,
+            second,
+            (first, None),
+            &children,
+            true,
+        )?;
         unsafe { &mut *self.runtime_ptr }
             .remove_child_appending_to_current_reaction_queue(
                 self.scope,
