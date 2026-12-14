@@ -21,20 +21,7 @@ fn with_canvas_values(test: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
         interfaces::TextMetrics::DESCRIPTOR,
         interfaces::CanvasGradient::DESCRIPTOR,
     ] {
-        let template = match interface.name() {
-            "WebGLRenderingContext" => v8::FunctionTemplate::new(
-                scope,
-                webgl::webgl_rendering_context_constructor_callback,
-            ),
-            "WEBGL_debug_renderer_info" => v8::FunctionTemplate::new(
-                scope,
-                webgl::webgl_debug_renderer_info_constructor_callback,
-            ),
-            "WEBGL_lose_context" => {
-                v8::FunctionTemplate::new(scope, webgl::webgl_lose_context_constructor_callback)
-            }
-            _ => v8::FunctionTemplate::new(scope, illegal_constructor),
-        };
+        let template = v8::FunctionTemplate::new(scope, illegal_constructor);
         webgl::install_template_bindings(scope, template, interface.name());
         match interface.name() {
             "ImageBitmap" => image_bitmap::install_image_bitmap_template_bindings(scope, template),

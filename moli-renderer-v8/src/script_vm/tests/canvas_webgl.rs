@@ -522,6 +522,88 @@ fn webgl_handle_objects_use_chromium_illegal_constructors_and_prototype_hierarch
 }
 
 #[test]
+fn context_constructors_are_illegal_while_getcontext_still_builds_instances() {
+    let mut vm = new_storage_test_vm("https://context-constructor-misuse.test/");
+
+    let misuse = vm
+        .eval(
+            r#"
+(() => {
+  const message = callback => {
+    try {
+      callback();
+      return 'no error';
+    } catch (error) {
+      return String(error);
+    }
+  };
+  const names = [
+    'WebGLRenderingContext',
+    'WebGL2RenderingContext',
+    'CanvasRenderingContext2D',
+    'OffscreenCanvasRenderingContext2D',
+    'WEBGL_debug_renderer_info',
+    'WEBGL_lose_context',
+  ];
+  return names.flatMap(name => [
+    name,
+    message(() => globalThis[name]()),
+    message(() => new globalThis[name]()),
+    message(() => Reflect.construct(globalThis[name], [], Object)),
+  ]).join('\n');
+})()
+"#,
+        )
+        .expect("context constructor misuse should evaluate");
+
+    let mut expected = String::new();
+    for name in [
+        "WebGLRenderingContext",
+        "WebGL2RenderingContext",
+        "CanvasRenderingContext2D",
+        "OffscreenCanvasRenderingContext2D",
+        "WEBGL_debug_renderer_info",
+        "WEBGL_lose_context",
+    ] {
+        expected.push_str(&format!(
+            "{name}\n\
+             TypeError: Failed to construct '{name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.\n\
+             TypeError: Failed to construct '{name}': Illegal constructor\n\
+             TypeError: Failed to construct '{name}': Illegal constructor\n"
+        ));
+    }
+    assert_eq!(misuse, expected.trim_end());
+
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const gl = document.createElement('canvas').getContext('webgl');
+  const rendererInfo = gl.getExtension('WEBGL_debug_renderer_info');
+  const loseContext = gl.getExtension('WEBGL_lose_context');
+  const offscreen = new OffscreenCanvas(4, 3);
+  return JSON.stringify([
+    gl instanceof WebGLRenderingContext,
+    Object.prototype.toString.call(gl),
+    gl.getParameter(gl.VERSION).startsWith('WebGL 1.0'),
+    Object.prototype.toString.call(rendererInfo),
+    rendererInfo instanceof WEBGL_debug_renderer_info,
+    rendererInfo.UNMASKED_VENDOR_WEBGL,
+    Object.prototype.toString.call(loseContext),
+    typeof loseContext.restoreContext,
+    document.createElement('canvas').getContext('2d') instanceof CanvasRenderingContext2D,
+    offscreen.getContext('2d') instanceof OffscreenCanvasRenderingContext2D,
+    new OffscreenCanvas(4, 3).getContext('webgl') instanceof WebGLRenderingContext,
+  ]);
+})()
+"#,
+        )
+        .unwrap(),
+        r#"[true,"[object WebGLRenderingContext]",true,"[object WEBGL_debug_renderer_info]",true,37445,"[object WEBGL_lose_context]","function",true,true,true]"#
+    );
+}
+
+#[test]
 fn webgl_fingerprint_pipeline_methods_are_available() {
     let mut vm = new_storage_test_vm("https://webgl-fingerprint-pipeline.test/");
 
