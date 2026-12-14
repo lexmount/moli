@@ -384,7 +384,7 @@ impl PageScriptHost {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn event_callback_relevant_context<'s>(
+    pub(crate) fn event_callback_incumbent_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         id: EventCallbackId,
@@ -392,7 +392,7 @@ impl PageScriptHost {
         self.event_callbacks
             .records
             .get(&id)
-            .map(|record| record.callback.relevant_context(scope))
+            .map(|record| record.callback.incumbent_context(scope))
     }
 
     #[cfg(test)]

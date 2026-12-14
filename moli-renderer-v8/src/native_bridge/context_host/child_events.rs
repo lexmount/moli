@@ -11,8 +11,8 @@ use crate::{
     exception_reporting::invoke_event_handler,
     frame_owner_model::{FrameDocumentTaskOwner, LocalWindowId},
     host::{
-        ChildWindowEventTarget, DispatchStatus, create_host_event, event_dispatch_status,
-        invoke_prepared_event_callback,
+        ChildWindowEventTarget, DispatchStatus, ListenerRegistrationKind, create_host_event,
+        event_dispatch_status, invoke_prepared_event_callback,
     },
     native_bridge::{
         ACTIVE_CHILD_WINDOW_HANDLE_SLOT, EventCallbackId, PreparedEventCallback,
@@ -24,18 +24,12 @@ use crate::{
 use std::{collections::HashSet, convert::TryFrom};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChildWindowEventRegistrationKind {
-    EventListener,
-    EventHandlerProperty(Option<IsolatedWindowWorldId>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ChildWindowEventRegistrationId(u64);
 
 pub(super) struct ChildWindowEventListenerEntry {
     registration_id: ChildWindowEventRegistrationId,
     callback_id: EventCallbackId,
-    registration_kind: ChildWindowEventRegistrationKind,
+    registration_kind: ListenerRegistrationKind,
     local_window_id: Option<LocalWindowId>,
     capture: bool,
     once: bool,
@@ -43,7 +37,7 @@ pub(super) struct ChildWindowEventListenerEntry {
 
 struct ChildWindowEventListenerSnapshot {
     callback_id: EventCallbackId,
-    registration_kind: ChildWindowEventRegistrationKind,
+    registration_kind: ListenerRegistrationKind,
     local_window_id: Option<LocalWindowId>,
     once: bool,
 }
@@ -55,7 +49,7 @@ struct ChildWindowEventDispatchSlot {
 
 struct ReadyChildWindowEventListenerInvocation {
     registration_id: ChildWindowEventRegistrationId,
-    registration_kind: ChildWindowEventRegistrationKind,
+    registration_kind: ListenerRegistrationKind,
     once: bool,
     target: ChildWindowEventTarget,
     callback: PreparedEventCallback,
@@ -114,7 +108,7 @@ impl PageScriptHost {
             .into_iter()
             .flatten()
             .filter(|entry| {
-                entry.registration_kind == ChildWindowEventRegistrationKind::EventListener
+                entry.registration_kind == ListenerRegistrationKind::EventListener
                     && entry.capture == capture
             })
             .map(|entry| entry.callback_id)
@@ -139,6 +133,7 @@ impl PageScriptHost {
                     .filter(|entry| entry.local_window_id == Some(target.owner().local_window_id))
                     .map(|entry| crate::host::EventListenerInspectorSnapshot {
                         registration_id: entry.registration_id.0,
+                        registration_kind: entry.registration_kind,
                         event_type: event_type.clone(),
                         callback_id: entry.callback_id,
                         capture: entry.capture,
@@ -166,7 +161,7 @@ impl PageScriptHost {
             .push(ChildWindowEventListenerEntry {
                 registration_id,
                 callback_id,
-                registration_kind: ChildWindowEventRegistrationKind::EventListener,
+                registration_kind: ListenerRegistrationKind::EventListener,
                 local_window_id: Some(target.owner().local_window_id),
                 capture,
                 once,
@@ -202,7 +197,7 @@ impl PageScriptHost {
             incumbent_context,
         );
         self.capture_event_callback_initiator(scope, callback_id);
-        let registration_kind = ChildWindowEventRegistrationKind::EventHandlerProperty(world);
+        let registration_kind = ListenerRegistrationKind::EventHandlerProperty(world);
         let previous_callback_id = self
             .child_window_event_listeners
             .get_mut(&handle)
@@ -246,7 +241,7 @@ impl PageScriptHost {
     ) -> Option<v8::Local<'s, v8::Value>> {
         let event_type = child_window_event_type_from_handler_name(handler_name)?;
         let world = isolated_window_world_for_context(scope.get_current_context());
-        let kind = ChildWindowEventRegistrationKind::EventHandlerProperty(world);
+        let kind = ListenerRegistrationKind::EventHandlerProperty(world);
         let entry = self
             .child_window_event_listeners
             .get(&handle)?
@@ -268,7 +263,7 @@ impl PageScriptHost {
         let Some(entries) = target_map.get_mut(event_type) else {
             return;
         };
-        let kind = ChildWindowEventRegistrationKind::EventHandlerProperty(world);
+        let kind = ListenerRegistrationKind::EventHandlerProperty(world);
         let Some(index) = entries
             .iter()
             .position(|entry| entry.registration_kind == kind)
@@ -394,7 +389,7 @@ impl PageScriptHost {
             return DispatchStatus::Continue;
         }
         let registration_kind =
-            (!at_target && capture_only).then_some(ChildWindowEventRegistrationKind::EventListener);
+            (!at_target && capture_only).then_some(ListenerRegistrationKind::EventListener);
         let capture = (!at_target).then_some(capture_only);
         let dispatch_slots = self.child_window_event_dispatch_slots(
             target.child_handle(),
@@ -453,8 +448,7 @@ impl PageScriptHost {
                 }
                 continue;
             };
-            if let ChildWindowEventRegistrationKind::EventHandlerProperty(world) =
-                ready.registration_kind
+            if let ListenerRegistrationKind::EventHandlerProperty(world) = ready.registration_kind
                 && let Some(context) = error_context
                 && world != isolated_window_world_for_context(context)
             {
@@ -475,7 +469,7 @@ impl PageScriptHost {
                 self.invoke_ready_child_window_event_listener(scope, ready, event_type, event);
             if matches!(
                 registration_kind,
-                ChildWindowEventRegistrationKind::EventHandlerProperty(_)
+                ListenerRegistrationKind::EventHandlerProperty(_)
             ) {
                 apply_child_window_event_handler_return(scope, event_type, event, returned);
             }
@@ -546,7 +540,7 @@ impl PageScriptHost {
         &self,
         handle: DomHandle,
         event_type: &str,
-        registration_kind: Option<ChildWindowEventRegistrationKind>,
+        registration_kind: Option<ListenerRegistrationKind>,
         capture: Option<bool>,
     ) -> Vec<ChildWindowEventDispatchSlot> {
         self.child_window_event_listeners
@@ -666,7 +660,7 @@ impl PageScriptHost {
             .and_then(|target_map| target_map.get(event_type))
             .and_then(|entries| {
                 entries.iter().find_map(|entry| {
-                    (entry.registration_kind == ChildWindowEventRegistrationKind::EventListener
+                    (entry.registration_kind == ListenerRegistrationKind::EventListener
                         && entry.callback_id == callback_id
                         && entry.capture == capture)
                         .then_some(entry.registration_id)
@@ -735,13 +729,13 @@ fn child_window_event_type_from_handler_name(name: &str) -> Option<&str> {
 
 fn child_window_event_callback_arguments<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    registration_kind: ChildWindowEventRegistrationKind,
+    registration_kind: ListenerRegistrationKind,
     event_type: &str,
     event: v8::Local<'s, v8::Object>,
 ) -> Vec<v8::Local<'s, v8::Value>> {
     if matches!(
         registration_kind,
-        ChildWindowEventRegistrationKind::EventHandlerProperty(_)
+        ListenerRegistrationKind::EventHandlerProperty(_)
     ) && event_type == "error"
         && let Some(arguments) = error_event_handler_arguments(scope, event)
     {
