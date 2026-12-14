@@ -3238,7 +3238,9 @@ impl PageScriptHost {
 
     pub(crate) fn can_defer_cssom_attribute(&self, handle: DomHandle) -> bool {
         let dom = self.dom_host();
+        // Undo and redo need both serialized values even without a MutationObserver.
         !dom.devtools_mutation_records_enabled()
+            && !dom.editing_mutation_records_enabled()
             && !self.has_dom_debugger_dom_breakpoints()
             && (!dom.is_connected(handle)
                 || !self

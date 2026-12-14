@@ -113,10 +113,14 @@ impl DomHost {
         self.editing_mutation_records_enabled.replace(enabled)
     }
 
+    pub fn editing_mutation_records_enabled(&self) -> bool {
+        self.editing_mutation_records_enabled.get()
+    }
+
     pub fn mutation_records_enabled(&self) -> bool {
         self.mutation_observer_records_enabled.get()
-            || self.devtools_mutation_records_enabled.get()
-            || self.editing_mutation_records_enabled.get()
+            || self.devtools_mutation_records_enabled()
+            || self.editing_mutation_records_enabled()
     }
 
     pub fn register_shadow_disabled_custom_element_definition(&self, name: &str) {
