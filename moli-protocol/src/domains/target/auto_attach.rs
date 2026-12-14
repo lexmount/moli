@@ -84,34 +84,13 @@ pub(super) fn auto_attach_related(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> Co
         params.wait_for_debugger_on_start,
     );
     let mut plan = CommandOutputPlan::default();
-    if allow_service_worker_targets
-        && !owner_already_auto_attached_to_target(conn, cmd.session_id, &target.target_id)
-        && let Some((session_id, target_info)) =
-            attach_service_worker_target_for_auto_attach_related(conn, &target.target_id)
-    {
-        let route = CdpSessionRoute::ServiceWorkerTarget {
-            browser_context_id: target.browser_context_id.clone(),
-            target_id: target.target_id.clone(),
-        };
-        let attachment = conn
-            .worker_protocol_attachment_identity_for_route(&route, &session_id)
-            .expect("related worker attach retains its original native scope");
-        let event_plan = conn.commit_prepared_attach_event_plan(
-            PreparedTargetAttach::new(
-                &target.target_id,
-                target_info,
-                [TargetAttachSessionCommit::auto_attached(
-                    session_id,
-                    cmd.session_id.map(str::to_owned),
-                    route,
-                    false,
-                )],
-            )
-            .with_worker_attachment(attachment),
-        );
-        for event in event_plan {
-            plan.push_background_event(event);
-        }
+    if allow_service_worker_targets {
+        plan.extend_background_events(attach_existing_service_worker(
+            conn,
+            cmd.session_id,
+            &target.browser_context_id,
+            &target.target_id,
+        ));
     }
     restore_previously_active_browser_context(conn, restore_browser_context_id.as_deref());
     // Chromium completes autoAttachRelated only after its existing-target
@@ -156,14 +135,125 @@ fn service_worker_auto_attach_related_target(
     })
 }
 
-fn attach_service_worker_target_for_auto_attach_related(
+fn attach_existing_service_worker(
     conn: &mut CdpConnection,
+    owner: Option<&str>,
+    context: &str,
     target_id: &str,
-) -> Option<(String, DevToolsTargetInfo)> {
+) -> crate::conn::TargetEventPlan {
+    if owner_already_auto_attached_to_target(conn, owner, target_id) {
+        return Default::default();
+    }
     let session_id = conn.gen_session_id();
-    let target_info = conn
-        .prepare_auto_attached_service_worker_session_binding_info(target_id, session_id.clone())?;
-    Some((session_id, target_info))
+    let Some(info) = conn
+        .prepare_auto_attached_service_worker_session_binding_info_in_browser_context(
+            context,
+            target_id,
+            session_id.clone(),
+        )
+    else {
+        return Default::default();
+    };
+    let route = CdpSessionRoute::ServiceWorkerTarget {
+        browser_context_id: context.to_owned(),
+        target_id: target_id.to_owned(),
+    };
+    let attachment = conn
+        .worker_protocol_attachment_identity_for_route(&route, &session_id)
+        .expect("existing worker retains its native attachment");
+    conn.commit_prepared_attach_event_plan(
+        PreparedTargetAttach::new(
+            target_id,
+            info,
+            [TargetAttachSessionCommit::auto_attached(
+                session_id,
+                owner.map(str::to_owned),
+                route,
+                false,
+            )],
+        )
+        .with_worker_attachment(attachment),
+    )
+}
+
+/// Reconcile only the committing page's automatic Service Worker attachments.
+/// Manual sessions and attachments belonging to other pages stay independent.
+pub(crate) fn refresh_page_service_workers(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    out: &mut Vec<BackgroundProtocolEvent>,
+) {
+    let Some(page) = conn.page_target_identity_for_owner(owner) else {
+        return;
+    };
+    for session in conn
+        .auto_attach_owner_sessions_for_target_type("service_worker")
+        .into_iter()
+        .flatten()
+    {
+        let Some(CdpSessionRoute::PageTarget {
+            browser_context_id,
+            target_id,
+            ..
+        }) = conn.session_route(Some(&session))
+        else {
+            continue;
+        };
+        if browser_context_id != page.browser_context_id()
+            || target_id != page.target_id()
+            || conn.session_is_closing(&session)
+        {
+            continue;
+        }
+        let Some(context) = conn.browser_context_by_id(&browser_context_id) else {
+            continue;
+        };
+        let matching = context
+            .service_worker_targets
+            .values()
+            .filter(|target| {
+                super::worker_target::service_worker_auto_attach_owner_allowed(
+                    conn,
+                    Some(&session),
+                    &browser_context_id,
+                    &target.scope_url,
+                    target.first_party,
+                )
+            })
+            .map(|target| target.target_id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+
+        let mut retiring = Vec::new();
+        for child in conn.auto_attached_sessions_for_owner(Some(&session)) {
+            if let Some(CdpSessionRoute::ServiceWorkerTarget {
+                target_id,
+                browser_context_id: context_id,
+            }) = conn.session_route(Some(&child))
+                && context_id == browser_context_id
+                && !matching.contains(&target_id)
+                && !conn.session_is_closing(&child)
+            {
+                retiring.extend(conn.attached_session_cascade_for_owner(Some(&child)));
+                retiring.push(child);
+            }
+        }
+        if !retiring.is_empty() {
+            let detached =
+                super::attachment::TargetDetachment::prepare_child_sessions(conn, retiring);
+            let (_, events) = detached
+                .commit_in_browser(conn)
+                .into_command_status_and_background_events();
+            out.extend(events);
+        }
+        for target in matching {
+            out.extend(attach_existing_service_worker(
+                conn,
+                Some(&session),
+                &browser_context_id,
+                &target,
+            ));
+        }
+    }
 }
 
 fn owner_already_auto_attached_to_target(

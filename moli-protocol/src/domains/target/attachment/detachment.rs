@@ -32,6 +32,13 @@ impl TargetDetachment {
         owner_session_id: Option<&str>,
     ) -> Self {
         let declarations = conn.auto_attached_session_cascade_for_owner(owner_session_id);
+        Self::prepare_child_sessions(conn, declarations)
+    }
+
+    pub(in crate::domains::target) fn prepare_child_sessions(
+        conn: &mut CdpConnection,
+        declarations: Vec<String>,
+    ) -> Self {
         let sessions = declarations
             .into_iter()
             .filter_map(|session| {

@@ -635,11 +635,14 @@ impl ServiceWorkerTargetState {
                     .network_session_state
                     .service_worker_fetch_diagnostic_entries = diagnostic_len;
             }
+            self.runtime_slot.enable_attached_network_events(session_id);
         } else {
             state.network_session_state = Default::default();
             state
                 .network_session_state
                 .service_worker_fetch_diagnostic_entries = diagnostic_len;
+            self.runtime_slot
+                .remove_attached_network_session(session_id);
         }
         self.network_events.set_enabled(
             enabled

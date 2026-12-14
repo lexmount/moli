@@ -101,7 +101,7 @@ pub(in crate::domains) fn project_main_document_commit(
 /// Ordinary Documents use native ingress; error Documents use the activity
 /// which first publishes their network failure.
 pub(crate) fn main_document_commit_background_events(
-    conn: &CdpConnection,
+    conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
     commit: &RendererMainDocumentCommit,
 ) -> Vec<crate::conn::BackgroundProtocolEvent> {
@@ -173,6 +173,7 @@ pub(crate) fn main_document_commit_background_events(
             &commit.secure_context_type,
         );
     }
+    crate::domains::target::refresh_page_service_workers(conn, owner, &mut events);
     events
 }
 
