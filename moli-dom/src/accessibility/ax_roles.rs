@@ -162,7 +162,12 @@ fn explicit_aria_role(
     element: &Element,
 ) -> Option<&'static str> {
     let role = element
-        .attribute_ns("", "role")?
+        .attribute_ns("", "role")
+        .or_else(|| {
+            element
+                .internals_accessibility_value(true)
+                .map(|value| value.as_str_lossy())
+        })?
         .split_ascii_whitespace()
         .find_map(aria_role_to_ax_role)?;
     // Blink resolves presentational-role conflicts before selecting the native

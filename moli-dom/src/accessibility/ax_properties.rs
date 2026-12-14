@@ -195,7 +195,11 @@ fn ax_element_name(
         }
     }
 
-    if let Some(aria_label) = element.attribute_ns("", "aria-label") {
+    if let Some(aria_label) = element.attribute_ns("", "aria-label").or_else(|| {
+        element
+            .internals_accessibility_value(false)
+            .map(|value| value.as_str_lossy())
+    }) {
         let aria_label = normalize_ax_whitespace(aria_label);
         if !aria_label.is_empty() {
             return Ok(AxName::alternative(aria_label));

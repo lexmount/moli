@@ -3,7 +3,13 @@ use std::sync::{Arc, LazyLock};
 use super::svg::SvgDomState;
 use super::{Attribute, CustomElementState, ElementControlState};
 use crate::forms::{InputType, InputValueSanitizationContext};
-use crate::native::NativeNodeId;
+use crate::native::{DomStringValue, NativeNodeId};
+
+#[derive(Debug, Clone, Default)]
+struct InternalsAccessibilityDefaults {
+    role: Option<DomStringValue>,
+    label: Option<DomStringValue>,
+}
 
 static EMPTY_CONTROL_STATE: LazyLock<ElementControlState> =
     LazyLock::new(ElementControlState::default);
@@ -20,6 +26,7 @@ pub(super) struct ElementRareData {
 
 #[derive(Debug, Clone, Default)]
 struct ElementRareDataPayload {
+    internals_accessibility: Option<Arc<InternalsAccessibilityDefaults>>,
     control_state: Option<Arc<ElementControlState>>,
     svg_state: Option<Arc<SvgDomState>>,
     custom_element_state: Option<CustomElementState>,
@@ -30,7 +37,8 @@ struct ElementRareDataPayload {
 
 impl ElementRareDataPayload {
     fn is_empty(&self) -> bool {
-        self.control_state.is_none()
+        self.internals_accessibility.is_none()
+            && self.control_state.is_none()
             && self.svg_state.is_none()
             && self.custom_element_state.is_none()
             && self.custom_element_is_name.is_none()
@@ -56,6 +64,7 @@ impl ElementRareData {
         }
         Self {
             payload: Some(Box::new(ElementRareDataPayload {
+                internals_accessibility: None,
                 control_state,
                 svg_state: None,
                 custom_element_state,
@@ -115,6 +124,44 @@ impl ElementRareData {
             .and_then(|payload| payload.control_state.as_mut())
         {
             Arc::make_mut(control_state).clear_explicit_element_references(attribute);
+        }
+    }
+
+    pub(super) fn internals_accessibility_value(&self, role: bool) -> Option<&DomStringValue> {
+        let defaults = self
+            .payload
+            .as_deref()?
+            .internals_accessibility
+            .as_deref()?;
+        if role {
+            defaults.role.as_ref()
+        } else {
+            defaults.label.as_ref()
+        }
+    }
+
+    pub(super) fn set_internals_accessibility_value(
+        &mut self,
+        role: bool,
+        value: Option<DomStringValue>,
+    ) {
+        if value.is_none() && self.internals_accessibility_value(role).is_none() {
+            return;
+        }
+        let payload = self.payload_mut();
+        let defaults = Arc::make_mut(
+            payload
+                .internals_accessibility
+                .get_or_insert_with(Arc::default),
+        );
+        if role {
+            defaults.role = value;
+        } else {
+            defaults.label = value;
+        }
+        if defaults.role.is_none() && defaults.label.is_none() {
+            payload.internals_accessibility = None;
+            self.release_empty_payload();
         }
     }
 

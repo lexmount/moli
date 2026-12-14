@@ -320,3 +320,52 @@ async fn accessibility_style_reads_never_publish_cold_or_warm_layout() {
         Ok::<_, anyhow::Error>(())
     }).await.expect("AX style observation must stay independent of layout");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn element_internals_roles_and_labels_are_native_accessibility_defaults() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.test/element-internals.html")?,
+        );
+        page.vm_mut().eval(r#"
+class DefaultAction extends HTMLElement {
+  constructor() {
+    super();
+    this.accessibility = this.attachInternals();
+    this.accessibility.role = 'button';
+    this.accessibility.ariaLabel = 'Default action';
+  }
+}
+customElements.define('default-action', DefaultAction);
+globalThis.action = document.body.appendChild(document.createElement('default-action'));
+action.id = 'action';
+action.textContent = 'Contents';
+if (action.hasAttribute('role') || action.hasAttribute('aria-label')) {
+  throw new Error('ElementInternals defaults must be separate from content attributes');
+}
+"#)?;
+        let handle = page.vm().document_runtime.dom_host().element_handle_by_id("action")
+            .expect("custom element");
+        for (mutation, role, name) in [
+            ("", "button", "Default action"),
+            ("action.setAttribute('role', 'link'); action.setAttribute('aria-label', 'Author action');",
+             "link", "Author action"),
+            ("action.removeAttribute('role'); action.removeAttribute('aria-label');",
+             "button", "Default action"),
+            ("action.accessibility.ariaLabel = null;", "button", "Contents"),
+        ] {
+            page.vm_mut().eval(mutation)?;
+            let node = page.accessibility_node_payload_for_live_handle(handle).expect("AX node");
+            assert_eq!(node["role"]["value"], role, "{mutation}");
+            assert_eq!(node["name"]["value"], name, "{mutation}");
+        }
+        assert_eq!(
+            page.vm_mut().eval(r#"action.accessibility.ariaLabel = '\uD800'; String(action.accessibility.ariaLabel.charCodeAt(0))"#)?,
+            "55296",
+        );
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("custom element defaults should appear in accessibility projection");
+}
