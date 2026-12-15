@@ -90,6 +90,77 @@ async fn body_gated_server() -> (
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn xhr_budget_increase_keeps_an_intact_prefix_but_reenable_cannot_recover_it() {
+    async fn enable(ctx: &mut TestContext, id: u64, session: &str, limit: usize) {
+        ctx.process_async(json!({
+            "id": id, "method": "Network.enable", "sessionId": session,
+            "params": {"maxResourceBufferSize": limit}
+        }))
+        .await;
+        ctx.expect_result(id, json!({}), Some(session));
+    }
+
+    let (base, release, server) = body_gated_server().await;
+    let mut ctx = TestContext::new();
+    with_loaded_http_document(&mut ctx, &format!("{base}/page"), "SID-1", "TID-1").await;
+    ctx.with_fixture(|conn| {
+        assert!(
+            conn.browser_context
+                .as_mut()
+                .unwrap()
+                .assign_attached_session_to_target("TID-1", "SID-2".into())
+        );
+    });
+    enable(&mut ctx, 1, "SID-1", 8).await;
+    enable(&mut ctx, 2, "SID-2", 4).await;
+    ctx.process_async(json!({
+        "id": 3, "method": "Runtime.evaluate", "sessionId": "SID-1",
+        "params": {"expression": "const xhr=new XMLHttpRequest(); xhr.open('GET','/body'); xhr.send()"}
+    })).await;
+    let first = ctx
+        .wait_for_scheduler_message("first XHR chunk", |message| {
+            message["sessionId"] == "SID-2"
+                && message["method"] == "Network.dataReceived"
+                && message["params"]["dataLength"] == 5
+        })
+        .await;
+    let request_id = &first["params"]["requestId"];
+    let read = |id: u64, session: &str| {
+        json!({
+            "id": id, "method": "Network.getResponseBody", "sessionId": session,
+            "params": {"requestId": request_id}
+        })
+    };
+    ctx.process_async(read(4, "SID-2")).await;
+    ctx.expect_error(
+        4,
+        -32000,
+        "Request content was evicted from inspector cache",
+    );
+
+    enable(&mut ctx, 5, "SID-1", 32).await;
+    ctx.process_async(json!({"id": 6, "method": "Network.disable", "sessionId": "SID-2"}))
+        .await;
+    ctx.expect_result(6, json!({}), Some("SID-2"));
+    enable(&mut ctx, 7, "SID-2", 32).await;
+    release.notify_one();
+    ctx.wait_for_scheduler_message("XHR completion", |message| {
+        message["method"] == "Network.loadingFinished"
+            && &message["params"]["requestId"] == request_id
+    })
+    .await;
+    ctx.process_async(read(8, "SID-1")).await;
+    ctx.expect_result(
+        8,
+        json!({"body": "firstlast", "base64Encoded": false}),
+        Some("SID-1"),
+    );
+    ctx.process_async(read(9, "SID-2")).await;
+    ctx.expect_error(9, -32000, "No resource with given identifier found");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn response_pause_can_fail_or_fulfill_before_body_eof() {
     for (worker, synchronous) in [(false, true), (false, false), (true, true), (true, false)] {
         for fulfill in [false, true] {

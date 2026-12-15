@@ -25,6 +25,28 @@ fn lowering_limits_removes_oversized_entries_before_evicting_in_order() {
 }
 
 #[test]
+fn updating_a_charge_keeps_fifo_order_and_never_recreates_an_eviction() {
+    let mut buffer = BoundedByteBuffer::new(ByteLimits::new(8, 6));
+    buffer.insert("first", "pending", 3);
+    buffer.insert("second", "pending", 4);
+    assert_eq!(buffer.update("first", "ready", 4), Ok(vec![]));
+    assert_eq!(buffer.used_bytes(), 8);
+    assert_eq!(buffer.update("second", "ready", 2), Ok(vec![]));
+    assert_eq!(buffer.used_bytes(), 6);
+    assert_eq!(
+        buffer.update("second", "larger", 5),
+        Ok(vec![("first", "ready")])
+    );
+    assert_eq!(buffer.update("first", "late", 1), Err("late"));
+    assert_eq!(buffer.used_bytes(), 5);
+    assert_eq!(
+        buffer.update("second", "too large", 7),
+        Ok(vec![("second", "too large")])
+    );
+    assert_eq!(buffer.used_bytes(), 0);
+}
+
+#[test]
 fn growing_an_entry_preserves_order_and_drops_oversized_entries() {
     let mut buffer = BoundedByteBuffer::new(ByteLimits::new(6, 5));
     buffer.insert("first", (), 2);

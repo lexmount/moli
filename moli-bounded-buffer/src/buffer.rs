@@ -92,6 +92,26 @@ where
         self.used_bytes
     }
 
+    /// Replace a value and reconcile its charge without changing FIFO order.
+    /// Return the supplied value if the key no longer exists.
+    pub fn update<Q>(&mut self, key: &Q, value: V, byte_len: usize) -> Result<Vec<(K, V)>, V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Err(value);
+        };
+        entry.value = value;
+        if byte_len <= entry.byte_len {
+            self.used_bytes -= entry.byte_len - byte_len;
+            entry.byte_len = byte_len;
+            return Ok(Vec::new());
+        }
+        let extra = byte_len - entry.byte_len;
+        Ok(self.grow(key, extra))
+    }
+
     /// Charge another chunk to an in-flight entry without moving it to the
     /// back of the queue. An evicted entry stays absent on subsequent chunks.
     pub fn grow<Q>(&mut self, key: &Q, bytes: usize) -> Vec<(K, V)>

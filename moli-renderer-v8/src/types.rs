@@ -1267,18 +1267,19 @@ impl StreamingSubresourceBody {
         }
     }
 
-    pub(super) fn limit_xhr_capture(&mut self, limit: usize) {
+    fn limit_xhr_capture(&mut self, observers: &crate::network::NetworkEventSubscription) {
+        let limit = observers.response_body_limit();
         match self {
             Self::Local(writer) => writer.limit_capture(limit),
             Self::Native {
                 body,
                 capture_limit,
-                ..
+                delivered,
             } => {
-                if limit < *capture_limit {
-                    *capture_limit = limit;
-                    body.limit_xhr_capture(limit);
+                if *delivered == 0 {
+                    body.bind_xhr_capture(observers);
                 }
+                *capture_limit = limit;
             }
         }
     }
@@ -1418,10 +1419,8 @@ impl XhrStreamingResponseState {
         if self.loaded == 0 {
             self.decoder = create_decoder();
         }
-        // A listener can detach mid-response. Only lower the limit: a later
-        // subscriber cannot reconstruct a prefix that was never kept.
         if !matches!(self.decoder, XhrStreamingDecoder::Bytes) {
-            capture.limit_xhr_capture(self.observers.response_body_limit());
+            capture.limit_xhr_capture(&self.observers);
         }
         capture.append(bytes);
         self.loaded = self.loaded.saturating_add(bytes.len());
