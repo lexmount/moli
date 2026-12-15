@@ -1393,11 +1393,23 @@ fn opening_a_linked_bitmap_paints_the_response_and_keeps_each_referrer_policy() 
 
 #[test]
 fn opening_a_local_jpeg_paints_the_original_file() -> Result<()> {
+    verify_local_image("photo.jpg")
+}
+
+#[test]
+fn opening_a_local_gif_paints_the_original_file() -> Result<()> {
+    verify_local_image("photo.gif")
+}
+
+fn verify_local_image(filename: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("start.html");
-    let photo = dir.path().join("photo.jpg");
+    let photo = dir.path().join(filename);
     image::RgbImage::from_pixel(32, 24, image::Rgb([128, 128, 128])).save(&photo)?;
-    std::fs::write(&path, r#"<title>Ready</title><img src="photo.jpg">"#)?;
+    std::fs::write(
+        &path,
+        format!(r#"<title>Ready</title><img src="{filename}">"#),
+    )?;
     let source = url::Url::from_file_path(path).unwrap();
     let (browser, mut cx) = open_url(source.to_string(), None)?;
     let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(16.), px(16.));

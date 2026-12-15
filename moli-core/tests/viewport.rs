@@ -1291,6 +1291,10 @@ async fn viewport_bitmap_documents_keep_the_url_and_ignore_response_markup() -> 
             document.images[0].naturalWidth, document.images[0].naturalHeight, document.scripts.length
         ].join("|")"#).await?;
         assert_eq!(result["value"], expected);
+        let body = page
+            .evaluate_runtime_expression_async("document.body.textContent")
+            .await?;
+        assert_eq!(body["value"], "", "image bytes must never become body text");
     }
 
     let svg = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E";
