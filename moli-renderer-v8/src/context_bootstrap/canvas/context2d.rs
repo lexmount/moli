@@ -8,6 +8,7 @@ use super::backing_store::{
 use super::color::{CanvasColorStyle, canvas_srgb_components, serialize_canvas_color};
 use super::helpers::canvas_unrestricted_double_arg;
 use super::path2d::path_2d_object;
+use super::pattern::PatternPaint;
 use super::state::{
     canvas_color, canvas_path_state, canvas_text_baseline, set_canvas_color,
     set_canvas_text_baseline,
@@ -25,7 +26,7 @@ use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
     CompositeOperation, DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline,
     blit_draw_image_composited, blit_image_data, byte_len, clear_transformed_rect,
-    composite_rgba8_over, decode_raster_data_url, draw_text_with_baseline, extract_image_data,
+    composite_rgba8_over, decode_raster_data_url, draw_text_composited, extract_image_data,
     measure_text_vertical_bounds, measure_text_width,
 };
 use moli_layout::{
@@ -45,6 +46,8 @@ pub(super) fn reset_canvas_context_state<'s>(
     let dash = v8::Array::new(scope, 0);
     set_private_value(scope, context, CANVAS_CONTEXT_LINE_DASH_SLOT, dash.into());
     super::state::reset_canvas_state(scope, context);
+    pattern::assign(scope, context, CanvasColorStyle::Fill, None);
+    pattern::assign(scope, context, CanvasColorStyle::Stroke, None);
 }
 
 macro_rules! canvas_rect_declaration {
@@ -414,6 +417,10 @@ fn get_canvas_color_style<'s>(
     if !require_canvas_context_receiver(scope, context, member) {
         return;
     }
+    if let Some(pattern) = pattern::object(scope, context, style) {
+        rv.set(pattern.into());
+        return;
+    }
     let color = canvas_color(scope, context, style);
     let css = serialize_canvas_color(color);
     rv.set(
@@ -436,10 +443,25 @@ fn assign_canvas_color_style<'s>(
     if !require_canvas_context_receiver(scope, args.this(), member) {
         return;
     }
+    if let Ok(pattern) = v8::Local::<v8::Object>::try_from(args.get(0))
+        && web_api_interfaces::CanvasPattern::is_instance(scope, pattern)
+    {
+        pattern::assign(scope, args.this(), style, Some(pattern));
+        // Rasterize coverage with opaque ink before sampling the tile.
+        set_canvas_color(
+            scope,
+            args.this(),
+            style,
+            style::color::AbsoluteColor::BLACK,
+        );
+        rv.set_undefined();
+        return;
+    }
     let color =
         canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", property)
             .and_then(|value| moli_css_parse::parse_absolute_css_color(&value));
     if let Some(color) = color {
+        pattern::assign(scope, args.this(), style, None);
         set_canvas_color(scope, args.this(), style, color);
     }
     rv.set_undefined();
@@ -1655,20 +1677,43 @@ fn context_line_dash<'s>(
         .collect()
 }
 
-fn rasterize_canvas_fragment<'s>(
+fn context_composite_operation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    canvas: v8::Local<'s, v8::Object>,
-    mut fragment: PaintFragment,
-) {
-    let operation = context_string_slot(
+) -> CompositeOperation {
+    context_string_slot(
         scope,
         context,
         CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
     )
     .as_deref()
-    .and_then(moli_canvas::CompositeOperation::parse)
-    .unwrap_or_default();
+    .and_then(CompositeOperation::parse)
+    .unwrap_or_default()
+}
+
+fn rasterize_canvas_fragment<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    canvas: v8::Local<'s, v8::Object>,
+    fragment: PaintFragment,
+) {
+    let style = match fragment {
+        PaintFragment::Fill { .. } => CanvasColorStyle::Fill,
+        PaintFragment::Stroke(_) => CanvasColorStyle::Stroke,
+        _ => unreachable!("Canvas paths only have fill and stroke styles"),
+    };
+    let pattern = PatternPaint::resolve(scope, context, style);
+    let operation = context_composite_operation(scope, context);
+    rasterize_canvas_coverage(scope, canvas, fragment, pattern, operation);
+}
+
+fn rasterize_canvas_coverage<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+    mut fragment: PaintFragment,
+    pattern: Option<PatternPaint>,
+    operation: CompositeOperation,
+) {
     let unbounded = operation.affects_transparent_source();
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         let (bounds, transform) = match &mut fragment {
@@ -1710,10 +1755,13 @@ fn rasterize_canvas_fragment<'s>(
             PaintColor::new(0.0, 0.0, 0.0, 0.0),
         );
         snapshot.push_fragment(fragment);
-        if let Ok(raster) = moli_paint::raster_snapshot(&snapshot)
+        if let Ok(mut raster) = moli_paint::raster_snapshot(&snapshot)
             && raster.width == region_width
             && raster.height == region_height
         {
+            if let Some(pattern) = pattern {
+                pattern.apply(&mut raster.rgba, region_width, region.x0, region.y0);
+            }
             let offset = region.x0 as usize * 4;
             // The cropped raster represents a transparent source everywhere
             // else. These operators clear those pixels even for an opaque path.
@@ -1732,7 +1780,7 @@ fn rasterize_canvas_fragment<'s>(
                     destination[offset + source.len()..].fill(0);
                 }
                 let destination = &mut destination[offset..offset + source.len()];
-                if operation == moli_canvas::CompositeOperation::SourceOver {
+                if operation == CompositeOperation::SourceOver {
                     composite_rgba8_over(destination, source);
                 } else {
                     for (dst, src) in destination
@@ -1827,31 +1875,49 @@ fn draw_canvas_context_text<'s>(
     y: f64,
     style: CanvasColorStyle,
 ) {
+    if text.is_empty() {
+        return;
+    }
+    let transform = {
+        let path = canvas_path_state(scope, context);
+        let state = path.borrow();
+        if state.inverse_transform().is_none() {
+            return;
+        }
+        state.transform()
+    };
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, context);
-    let mut color = canvas_srgb_components(canvas_color(scope, context, style));
-    let alpha = context_number_slot(scope, context, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
-        .unwrap_or(DEFAULT_GLOBAL_ALPHA);
-    color[3] *= alpha as f32;
-    let color = color.map(clamp_unit_f32);
-    let operation = context_string_slot(
-        scope,
-        context,
-        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
-    )
-    .as_deref()
-    .and_then(moli_canvas::CompositeOperation::parse)
-    .unwrap_or_default();
-    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        if operation == moli_canvas::CompositeOperation::SourceOver {
-            draw_text_with_baseline(pixels, width, height, text, x, y, &font, baseline, color);
-        } else {
-            moli_canvas::draw_text_composited(
-                pixels, width, height, text, x, y, &font, baseline, color, operation,
+    let color = context_paint_color(scope, context, style);
+    let operation = context_composite_operation(scope, context);
+    let pattern = PatternPaint::resolve(scope, context, style);
+    if pattern.is_none() && transform == PaintTransform2D::IDENTITY {
+        let rgba = color.components().map(clamp_unit_f32);
+        let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
+            draw_text_composited(
+                pixels, width, height, text, x, y, &font, baseline, rgba, operation,
             );
-        }
+        });
+        return;
+    }
+
+    // Both text styles use the bitmap font's coverage. Transform the glyphs
+    // with the CTM, but apply the pattern's own transform only when sampling.
+    let mut glyphs = super::path::Canvas2dPathState::default();
+    moli_canvas::visit_text_rects(text, x, y, &font, baseline, |x, y, w, h| {
+        glyphs.rect(x, y, w, h);
     });
+    if glyphs.is_empty() {
+        return;
+    }
+    let fragment = PaintFragment::Fill {
+        fill_rule: PaintFillRule::NonZero,
+        shape: PaintShape::Path(glyphs.paint_path()),
+        brush: PaintBrush::Solid(color),
+        transform,
+    };
+    rasterize_canvas_coverage(scope, canvas, fragment, pattern, operation);
 }
 
 pub(crate) fn canvas_context_text_baseline_getter_callback<'s>(
@@ -2007,14 +2073,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         ScaleFilter::Nearest
     };
-    let operation = context_string_slot(
-        scope,
-        args.this(),
-        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
-    )
-    .as_deref()
-    .and_then(CompositeOperation::parse)
-    .unwrap_or_default();
+    let operation = context_composite_operation(scope, args.this());
     let alpha =
         context_number_slot(scope, args.this(), CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT).unwrap_or(1.0);
     let _ = with_canvas_like_pixels_mut(scope, canvas, origin_clean, |pixels, width, height| {
