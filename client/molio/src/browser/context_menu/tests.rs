@@ -204,6 +204,37 @@ fn menu_key_releases_do_not_reach_the_focused_page_button() -> Result<()> {
 }
 
 #[test]
+fn a_late_page_menu_cannot_replace_the_tab_menu() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <script>
+        oncontextmenu = () => {
+            const end = performance.now() + 150;
+            while (performance.now() < end) {}
+            setTimeout(() => document.title = 'Handled', 50);
+        };
+        </script>"#,
+    )?;
+    let surface = cx.debug_bounds("moli-surface").unwrap().center();
+    let tab = cx.debug_bounds("tab-1").unwrap().center();
+    right_click(&mut cx, surface);
+    open_menu(&browser, &mut cx, tab)?;
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "page did not handle contextmenu",
+        |view| view.current().unwrap().title() == "Handled",
+    )?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        assert_eq!(menu.items[0].label.as_ref(), "New tab");
+    })?;
+    Ok(())
+}
+
+#[test]
 fn editor_menu_preserves_focus_for_paste_and_protects_passwords() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title><style>body{margin:0}input{display:block;width:220px;height:60px}</style>

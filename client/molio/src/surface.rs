@@ -564,8 +564,12 @@ impl MoliSurface {
         }
     }
 
-    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn cancel_pending_menu(&mut self) {
         self.pending_menu = None;
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_pending_menu();
         self.focus_page(window, cx);
         self.sync_activity(window);
         if let Some((document, position)) = self.viewport_input_position(event.position) {
