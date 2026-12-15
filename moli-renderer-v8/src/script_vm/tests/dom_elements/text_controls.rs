@@ -2152,3 +2152,36 @@ fn select_options_length_uses_the_select_owner_document() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn boolean_form_properties_ignore_foreign_attributes_before_and_after_insertion() {
+    let mut vm = new_storage_html_test_vm(
+        "https://boolean-form-properties-ignore-foreign-attributes-before-and-after-insertion.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const foreign = "urn:foreign";
+          for (const [tag, properties] of [
+            ["input", ["disabled", "readOnly", "required", "multiple", "formNoValidate"]],
+            ["button", ["disabled", "formNoValidate"]], ["fieldset", ["disabled"]]
+          ]) {
+            const control = document.createElement(tag);
+            for (const property of properties) control.setAttributeNS(foreign, property.toLowerCase(), "keep");
+            for (const attached of [false, true]) {
+              if (attached) document.body.append(control);
+              for (const property of properties) {
+                const attr = property.toLowerCase();
+                if (control[property] !== false) throw Error(tag + "." + property);
+                control[property] = true;
+                if (!control[property] || !control.hasAttributeNS(null, attr)) return false;
+                control[property] = false;
+                if (control[property] || control.hasAttributeNS(null, attr) ||
+                    control.getAttributeNS(foreign, attr) !== "keep") return false;
+              }
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
