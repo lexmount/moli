@@ -2,6 +2,7 @@
 //! completion transport as transaction commands. No SQL runs on this thread.
 
 use super::*;
+use crate::context_bootstrap::storage_buckets::current_storage_bucket_service;
 use moli_indexeddb::sqlite::service::{
     Command, CommandResult, DatabaseClient, DatabaseConnection, ServiceClient,
 };
@@ -43,6 +44,27 @@ pub(super) struct FactoryRequest {
     client: Option<DatabaseClient>,
     stage: Stage,
     wake: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl FactoryRequest {
+    // The factory checks the bucket at admission. If that exact bucket was
+    // removed while a delete was queued, its database has already gone away.
+    fn retired_bucket_delete_version(&self, scope: &mut v8::PinScope<'_, '_>) -> Option<u64> {
+        if !matches!(self.operation, FactoryOperation::Delete) || self.service.is_closed() {
+            return None;
+        }
+        let identity = self.storage_scope.bucket_identity()?;
+        let buckets = current_storage_bucket_service(scope)?;
+        if buckets.bucket_locator_for_identity(identity).is_some() {
+            return None;
+        }
+        match &self.stage {
+            // Preserve the version already reported by a blocked event.
+            Stage::Notifying { old_version, .. } => Some(*old_version),
+            Stage::Queued | Stage::Resolving(_) => Some(0),
+            Stage::Waiting | Stage::Failed(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -189,26 +211,28 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_factory_task<'s>(
         table.borrow_mut().factory_requests.remove(&id);
         return;
     };
-    if payload.borrow().service.is_closed()
-        || payload
-            .borrow()
-            .lease
-            .as_ref()
-            .is_none_or(|lease| !lease.handle().is_active())
-    {
-        fail(
-            scope,
-            request,
-            &payload,
-            &table,
-            id,
-            IndexedDbError::InvalidState("IndexedDB storage is closed".into()),
-        );
-        return;
-    }
-    let storage_scope = payload.borrow().storage_scope.clone();
-    if let Err(error) = validate_storage_bucket_scope(scope, &storage_scope) {
-        fail(scope, request, &payload, &table, id, error);
+    let status = {
+        let state = payload.borrow();
+        if state.service.is_closed()
+            || state
+                .lease
+                .as_ref()
+                .is_none_or(|lease| !lease.handle().is_active())
+        {
+            Err(IndexedDbError::InvalidState(
+                "IndexedDB storage is closed".into(),
+            ))
+        } else {
+            validate_storage_bucket_scope(scope, &state.storage_scope)
+        }
+    };
+    if let Err(error) = status {
+        let deleted = payload.borrow().retired_bucket_delete_version(scope);
+        if let Some(old_version) = deleted {
+            finish_delete(scope, request, &payload, &table, id, old_version);
+        } else {
+            fail(scope, request, &payload, &table, id, error);
+        }
         return;
     }
     let stage = std::mem::replace(&mut payload.borrow_mut().stage, Stage::Waiting);

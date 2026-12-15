@@ -62,6 +62,44 @@ async fn idb_sqlite_bucket_delete_clears_storage_and_invalidates_retained_object
 }
 
 #[tokio::test]
+async fn idb_sqlite_bucket_delete_completes_blocked_and_queued_database_deletes() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    let output = run(&mut page, &loader, r#"
+        const buckets = navigator.storageBuckets;
+        const bucket = await buckets.open('overlap');
+        const factory = bucket.indexedDB;
+        const db = await result(factory.open('records', 3));
+        function outcome(request) {
+            return new Promise(resolve => {
+                request.onsuccess = event => resolve([event.oldVersion, event.newVersion, request.result === undefined]);
+                request.onerror = () => resolve(request.error.name);
+            });
+        }
+        // Keep the connection open so the second delete is still in the queue
+        // when deleting the bucket retires both requests.
+        const first = factory.deleteDatabase('records');
+        const blocked = await new Promise(resolve => { first.onblocked = e => resolve(e.oldVersion); });
+        const pending = outcome(first);
+        const queued = outcome(factory.deleteDatabase('records'));
+        await buckets.delete('overlap');
+        const replacement = await buckets.open('overlap');
+        const fresh = await result(replacement.indexedDB.open('records', 7));
+        const stale = await outcome(factory.deleteDatabase('records'));
+        const deletes = await Promise.all([pending, queued]);
+        const databases = await replacement.indexedDB.databases();
+        db.close();
+        fresh.close();
+        return {blocked, deletes, stale, versions: databases.map(entry => entry.version)};
+    "#).await;
+    assert_eq!(
+        output,
+        r#"{"blocked":3,"deletes":[[3,null,true],[0,null,true]],"stale":"UnknownError","versions":[7]}"#
+    );
+}
+
+#[tokio::test]
 async fn idb_sqlite_bucket_delete_completes_on_the_accepting_worker() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
