@@ -1,9 +1,7 @@
 use super::{
-    DomHandle, InputEventCoordinates, PageScriptHost,
-    activation::hyperlink_download_initiator,
-    contenteditable_editing_host, image_selected_source, is_text_control,
-    is_text_control_user_editable,
-    url_attributes::{parsed_hyperlink_url, parsed_url_attribute_value},
+    DomHandle, InputEventCoordinates, PageScriptHost, activation::hyperlink_download_initiator,
+    contenteditable_editing_host, images::image_selected_source_url, is_text_control,
+    is_text_control_user_editable, url_attributes::parsed_hyperlink_url,
 };
 use crate::runtime::{RendererViewportContextMenu, RendererViewportMenuResource};
 
@@ -22,8 +20,8 @@ pub(crate) fn viewport_context_menu(
     let mut menu = RendererViewportContextMenu {
         backend_node_id: runtime.renderer_backend_node_id_for_live_handle(target),
         allows_downloads: runtime.document_allows_downloads_for_handle(target),
-        image: image_selected_source(runtime, target)
-            .and_then(|src| parsed_url_attribute_value(runtime, target, &src))
+        image: url::Url::parse(&image_selected_source_url(runtime, target))
+            .ok()
             .map(|url| RendererViewportMenuResource {
                 url,
                 suggested_filename: None,

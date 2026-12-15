@@ -127,6 +127,64 @@ fn page_context_menu_obeys_cancellation_and_uses_the_linked_image_target() -> Re
 }
 
 #[test]
+fn image_menu_uses_the_loaded_srcset_url_in_a_gbk_document() -> Result<()> {
+    use axum::{Router, http::Uri, routing::get};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let (sent, received) = std::sync::mpsc::channel();
+    let app = Router::new()
+        .route(
+            "/",
+            get(async || {
+                (
+                    [("Content-Type", "text/html; charset=gbk")],
+                    r#"<img width="160" height="80" srcset="/p?q=&#x4e2d; 1x"
+                onload="document.title='Ready'"
+                oncontextmenu="document.title=document.characterSet+'|'+this.currentSrc">"#,
+                )
+            }),
+        )
+        .route(
+            "/p",
+            get(async move |uri: Uri| {
+                let _ = sent.send(uri.to_string());
+                (
+                    [("Content-Type", "image/svg+xml")],
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"/>"#,
+                )
+            }),
+        );
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+    let (browser, mut cx) = open_url(origin.clone(), None)?;
+    let loaded = format!("{origin}{}", received.try_recv()?);
+    assert_eq!(loaded, format!("{origin}/p?q=%E4%B8%AD"));
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(30.), px(20.));
+    open_menu(&browser, &mut cx, position)?;
+    wait_for_browser(&browser, &mut cx, "currentSrc was not reported", |view| {
+        view.current().unwrap().title() != "Ready"
+    })?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), format!("GBK|{loaded}"));
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        assert!(menu.items.iter().any(
+            |item| matches!(&item.command, Some(Command::CopyAddress(url)) if url == &loaded)
+        ));
+        assert!(menu.items.iter().any(|item|
+            matches!(&item.command, Some(Command::Download(download)) if download.url == loaded)
+        ));
+    })?;
+    server.abort();
+    Ok(())
+}
+
+#[test]
 fn page_menu_fits_at_the_edge_and_skips_disabled_commands() -> Result<()> {
     let (browser, mut cx) = page(
         "<title>Ready</title><body style='height:100vh' onclick='document.title=\"clicked\"'>",
