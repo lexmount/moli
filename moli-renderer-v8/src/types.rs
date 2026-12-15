@@ -1382,6 +1382,10 @@ pub(super) struct XhrStreamingResponseState {
 }
 
 impl XhrStreamingResponseState {
+    pub(super) fn retain_for_page(&self) -> bool {
+        self.observers.retain_xhr_response_bodies
+    }
+
     pub(super) fn new(
         headers: &[(String, Vec<u8>)],
         observers: crate::network::NetworkEventSubscription,

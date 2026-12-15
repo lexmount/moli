@@ -27,7 +27,7 @@ enum RendererSubresourceTeardownDisposition {
 pub struct TargetNetworkAgentState {
     primary_enabled: bool,
     attached_event_session_ids: Vec<String>,
-    response_body_limits: HashMap<Option<String>, ByteLimits>,
+    primary_body_session_id: Option<String>,
     output_queue: TargetNetworkOutputQueue,
     active_renderer_subresource_requests:
         HashMap<SubresourceNetworkRequestHandle, RendererSubresourceTeardownDisposition>,
@@ -212,7 +212,9 @@ impl TargetNetworkAgentState {
     pub(crate) fn set_primary_events_enabled(&mut self, enabled: bool) {
         self.primary_enabled = enabled;
         if !enabled {
-            self.response_body_limits.remove(&None);
+            self.artifacts
+                .body_artifacts
+                .remove_session_visibility(self.primary_body_session_id.take().as_deref());
         }
     }
 
@@ -345,8 +347,9 @@ impl TargetNetworkAgentState {
     }
 
     pub(crate) fn disable_attached_events(&mut self, session_id: &str) -> bool {
-        self.response_body_limits
-            .remove(&Some(session_id.to_owned()));
+        self.artifacts
+            .body_artifacts
+            .remove_session_visibility(Some(session_id));
         let previous_len = self.attached_event_session_ids.len();
         self.attached_event_session_ids
             .retain(|enabled_session_id| enabled_session_id != session_id);
@@ -367,43 +370,49 @@ impl TargetNetworkAgentState {
         session_id: Option<&str>,
         limits: ByteLimits,
     ) {
-        let key = session_id
-            .filter(|id| self.attached_events_enabled_for_session(id))
-            .map(str::to_owned);
-        self.response_body_limits.insert(key, limits);
+        let key = session_id.map(str::to_owned);
+        if !session_id.is_some_and(|id| self.attached_events_enabled_for_session(id)) {
+            self.primary_body_session_id = key.clone();
+        }
+        self.artifacts
+            .body_artifacts
+            .captured_response_bodies
+            .entry(key)
+            .or_default()
+            .set_limits(limits);
     }
 
-    /// Sessions on a target share one inspector cache. Keep enough for the
-    /// largest active consumer and shrink it when that listener detaches.
-    pub(crate) fn sync_response_body_limits(&mut self) -> usize {
-        let listeners = self
-            .primary_enabled
-            .then_some(None)
+    /// The transport captures once for the largest interested reader. Each
+    /// session separately admits and evicts its references to that capture.
+    pub(crate) fn response_body_limit(&self) -> usize {
+        let sessions = &self.artifacts.body_artifacts.captured_response_bodies;
+        self.primary_enabled
+            .then(|| self.primary_body_session_id.clone())
             .into_iter()
-            .chain(self.attached_event_session_ids.iter().cloned().map(Some));
-        let limits = listeners
-            .map(|key| {
-                self.response_body_limits
-                    .get(&key)
-                    .copied()
-                    .unwrap_or(DEFAULT_RESPONSE_BODY_LIMITS)
+            .chain(self.attached_event_session_ids.iter().cloned().map(Some))
+            .map(|id| {
+                let limits = sessions
+                    .get(&id)
+                    .map_or(DEFAULT_RESPONSE_BODY_LIMITS, |store| {
+                        store.buffered_bodies.limits()
+                    });
+                limits.max_entry_bytes.min(limits.max_total_bytes)
             })
-            .reduce(|a, b| {
-                ByteLimits::new(
-                    a.max_total_bytes.max(b.max_total_bytes),
-                    a.max_entry_bytes.max(b.max_entry_bytes),
-                )
-            })
-            .unwrap_or(DEFAULT_RESPONSE_BODY_LIMITS);
-        let store = &mut self.artifacts.body_artifacts.captured_response_bodies;
-        for (request_id, mut body) in store.buffered_bodies.set_limits(limits) {
-            body.mark_evicted();
-            store.bodies.insert(request_id, body);
-        }
-        if self.has_event_listeners() {
-            limits.max_entry_bytes.min(limits.max_total_bytes)
-        } else {
-            0
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn charge_response_body_chunk(
+        &mut self,
+        request_id: &str,
+        sessions: &[Option<String>],
+        len: usize,
+    ) {
+        let stores = &mut self.artifacts.body_artifacts.captured_response_bodies;
+        for id in sessions {
+            if let Some(store) = stores.get_mut(id) {
+                store.charge_chunk(request_id, len);
+            }
         }
     }
 
@@ -742,35 +751,28 @@ impl TargetNetworkAgentState {
         self.artifacts == TargetNetworkArtifacts::default()
     }
 
-    #[cfg(test)]
-    pub(crate) fn record_captured_response_body(
+    pub(crate) fn record_response(
         &mut self,
         request_id: String,
-        response_body: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-    ) {
-        self.artifacts
-            .body_artifacts
-            .insert(request_id, response_body, session_ids);
-    }
-
-    pub(crate) fn record_captured_response_body_source_with_collector_scope(
-        &mut self,
-        request_id: String,
-        response_body: CapturedBody,
+        state: CapturedResponseBodyState,
         session_ids: impl IntoIterator<Item = Option<String>>,
         collector_ids: impl IntoIterator<Item = String>,
         collection_was_gated: bool,
     ) {
-        self.artifacts
-            .body_artifacts
-            .insert_captured_body_with_collector_scope(
-                request_id,
-                response_body,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
+        let collector_ids = collector_ids.into_iter().collect::<HashSet<_>>();
+        let body = CapturedResponseBody {
+            state,
+            collection_was_gated: collection_was_gated || !collector_ids.is_empty(),
+            collector_ids,
+        };
+        // CapturedBody clones share the backing, including disk-backed bodies.
+        let stores = &mut self.artifacts.body_artifacts.captured_response_bodies;
+        for id in session_ids {
+            stores
+                .entry(id)
+                .or_default()
+                .record(request_id.clone(), body.clone());
+        }
     }
 
     pub(crate) fn record_captured_request_body_with_collector_scope(
@@ -792,60 +794,25 @@ impl TargetNetworkAgentState {
             );
     }
 
+    pub(crate) fn response_body_for_session(
+        &self,
+        request_id: &str,
+        session_id: Option<&str>,
+    ) -> Option<&CapturedResponseBody> {
+        self.artifacts
+            .body_artifacts
+            .captured_response_bodies
+            .get(&session_id.map(str::to_owned))?
+            .get(request_id)
+    }
+
     #[cfg(test)]
-    pub(crate) fn record_pending_response_body(
-        &mut self,
-        request_id: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-    ) {
-        self.record_pending_response_body_with_collector_scope(
-            request_id,
-            session_ids,
-            std::iter::empty::<String>(),
-            false,
-        );
-    }
-
-    pub(crate) fn record_pending_response_body_with_collector_scope(
-        &mut self,
-        request_id: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) {
-        self.artifacts
-            .body_artifacts
-            .insert_pending_with_collector_scope(
-                request_id,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
-    }
-
-    pub(crate) fn record_failed_response_body_with_collector_scope(
-        &mut self,
-        request_id: String,
-        error_text: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) {
-        self.artifacts
-            .body_artifacts
-            .insert_failed_with_collector_scope(
-                request_id,
-                error_text,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
-    }
-
     pub(crate) fn captured_response_body(&self, request_id: &str) -> Option<&CapturedResponseBody> {
         self.artifacts
             .body_artifacts
-            .captured_response_body(request_id)
+            .captured_response_bodies
+            .values()
+            .find_map(|store| store.get(request_id))
     }
 
     pub(crate) fn captured_request_body(&self, request_id: &str) -> Option<&CapturedRequestBody> {
@@ -862,15 +829,6 @@ impl TargetNetworkAgentState {
 
     pub(crate) fn clear_body_artifacts(&mut self) {
         self.artifacts.body_artifacts.clear_session_scoped();
-    }
-
-    pub(crate) fn remove_captured_response_body_visibility_for_session(
-        &mut self,
-        session_id: Option<&str>,
-    ) {
-        self.artifacts
-            .body_artifacts
-            .remove_session_visibility(session_id);
     }
 
     pub(crate) fn allocate_io_stream_handle(&mut self) -> String {
@@ -1261,13 +1219,12 @@ fn update_active_renderer_subresource_requests(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CapturedResponseBody {
     state: CapturedResponseBodyState,
-    session_ids: HashSet<Option<String>>,
     collector_ids: HashSet<String>,
     collection_was_gated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum CapturedResponseBodyState {
+pub(crate) enum CapturedResponseBodyState {
     Pending,
     Ready(CapturedBody),
     Failed(String),
@@ -1275,50 +1232,6 @@ enum CapturedResponseBodyState {
 }
 
 impl CapturedResponseBody {
-    pub(crate) fn pending_with_collector_scope(
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) -> Self {
-        let collector_ids = collector_ids.into_iter().collect::<HashSet<_>>();
-        Self {
-            state: CapturedResponseBodyState::Pending,
-            session_ids: session_ids.into_iter().collect(),
-            collection_was_gated: collection_was_gated || !collector_ids.is_empty(),
-            collector_ids,
-        }
-    }
-
-    pub(crate) fn from_captured_body_with_collector_scope(
-        body: CapturedBody,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) -> Self {
-        let collector_ids = collector_ids.into_iter().collect::<HashSet<_>>();
-        Self {
-            state: CapturedResponseBodyState::Ready(body),
-            session_ids: session_ids.into_iter().collect(),
-            collection_was_gated: collection_was_gated || !collector_ids.is_empty(),
-            collector_ids,
-        }
-    }
-
-    pub(crate) fn failed_with_collector_scope(
-        error_text: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) -> Self {
-        let collector_ids = collector_ids.into_iter().collect::<HashSet<_>>();
-        Self {
-            state: CapturedResponseBodyState::Failed(error_text),
-            session_ids: session_ids.into_iter().collect(),
-            collection_was_gated: collection_was_gated || !collector_ids.is_empty(),
-            collector_ids,
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn body(&self) -> String {
         match &self.state {
@@ -1346,11 +1259,6 @@ impl CapturedResponseBody {
         self.captured_body()?.materialize_bytes_limited(limit)
     }
 
-    pub(crate) fn is_visible_to_session(&self, session_id: Option<&str>) -> bool {
-        self.session_ids
-            .contains(&session_id.map(std::borrow::ToOwned::to_owned))
-    }
-
     pub(crate) fn was_collected_by(&self, collector_id: &str) -> bool {
         self.collector_ids.contains(collector_id)
     }
@@ -1376,12 +1284,6 @@ impl CapturedResponseBody {
             collector_ids: sorted_collector_ids(&self.collector_ids),
             collection_was_gated: self.collection_was_gated,
         })
-    }
-
-    pub(crate) fn remove_session_visibility(&mut self, session_id: Option<&str>) -> bool {
-        self.session_ids
-            .remove(&session_id.map(std::borrow::ToOwned::to_owned));
-        !self.session_ids.is_empty()
     }
 
     fn mark_evicted(&mut self) {
@@ -1515,8 +1417,8 @@ impl CapturedRequestBodyStore {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CapturedResponseBodyStore {
-    /// Terminal entries without retained payloads. Ready entries live only in
-    /// `buffered_bodies`, making the bounded buffer the single body owner.
+    /// Pending requests without data, failures and eviction markers are free.
+    /// The FIFO owns charged transfers and completed bodies for this session.
     bodies: HashMap<String, CapturedResponseBody>,
     buffered_bodies: BoundedByteBuffer<String, CapturedResponseBody>,
 }
@@ -1535,105 +1437,70 @@ impl CapturedResponseBodyStore {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn insert(
-        &mut self,
-        request_id: String,
-        body: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-    ) {
-        self.insert_captured_body_with_collector_scope(
-            request_id,
-            CapturedBody::from_string(body),
-            session_ids,
-            std::iter::empty::<String>(),
-            false,
-        );
+    fn set_limits(&mut self, limits: ByteLimits) {
+        let evicted = self.buffered_bodies.set_limits(limits);
+        self.mark_evicted(evicted);
     }
 
-    pub(crate) fn insert_captured_body_with_collector_scope(
-        &mut self,
-        request_id: String,
-        body: CapturedBody,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) {
-        let byte_charge = body.retained_size_bytes();
-        let retained = body.is_captured();
-        let mut captured = CapturedResponseBody::from_captured_body_with_collector_scope(
-            body,
-            session_ids,
-            collector_ids,
-            collection_was_gated,
-        );
-        if !retained {
-            self.buffered_bodies.remove(&request_id);
-            captured.mark_evicted();
-            self.bodies.insert(request_id, captured);
-            return;
+    fn mark_evicted(&mut self, entries: Vec<(String, CapturedResponseBody)>) {
+        for (request_id, mut body) in entries {
+            body.mark_evicted();
+            self.bodies.insert(request_id, body);
         }
-        self.bodies.remove(&request_id);
-        match self
-            .buffered_bodies
-            .insert(request_id, captured, byte_charge)
+    }
+
+    fn charge_chunk(&mut self, request_id: &str, len: usize) {
+        if self
+            .bodies
+            .get(request_id)
+            .is_some_and(|body| matches!(body.state, CapturedResponseBodyState::Pending))
         {
-            InsertOutcome::Stored { evicted } => {
-                for (evicted_request_id, mut evicted_body) in evicted {
-                    evicted_body.mark_evicted();
-                    self.bodies.insert(evicted_request_id, evicted_body);
+            let (id, body) = self.bodies.remove_entry(request_id).unwrap();
+            self.buffer(id, body, len);
+        } else {
+            let evicted = self.buffered_bodies.grow(request_id, len);
+            self.mark_evicted(evicted);
+        }
+    }
+
+    fn record(&mut self, request_id: String, mut body: CapturedResponseBody) {
+        match &body.state {
+            CapturedResponseBodyState::Pending => {
+                if self.get(&request_id).is_some() {
+                    return;
                 }
             }
-            InsertOutcome::Rejected {
-                key: request_id,
-                value: mut rejected_body,
-            } => {
-                rejected_body.mark_evicted();
-                self.bodies.insert(request_id, rejected_body);
+            CapturedResponseBodyState::Ready(source) => {
+                // A later increase in budget cannot recover an evicted prefix.
+                if self
+                    .bodies
+                    .get(&request_id)
+                    .is_some_and(|entry| matches!(entry.state, CapturedResponseBodyState::Evicted))
+                {
+                    return;
+                }
+                if source.is_captured() {
+                    let bytes = source.retained_size_bytes();
+                    self.bodies.remove(&request_id);
+                    self.buffer(request_id, body, bytes);
+                    return;
+                }
+                body.mark_evicted();
+            }
+            CapturedResponseBodyState::Failed(_) | CapturedResponseBodyState::Evicted => {}
+        }
+        self.buffered_bodies.remove(&request_id);
+        self.bodies.insert(request_id, body);
+    }
+
+    fn buffer(&mut self, id: String, body: CapturedResponseBody, bytes: usize) {
+        match self.buffered_bodies.insert(id, body, bytes) {
+            InsertOutcome::Stored { evicted } => self.mark_evicted(evicted),
+            InsertOutcome::Rejected { key, mut value } => {
+                value.mark_evicted();
+                self.bodies.insert(key, value);
             }
         }
-    }
-
-    pub(crate) fn insert_pending_with_collector_scope(
-        &mut self,
-        request_id: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) {
-        if self.bodies.contains_key(&request_id)
-            || self.buffered_bodies.contains_key(request_id.as_str())
-        {
-            return;
-        }
-        self.bodies.insert(
-            request_id,
-            CapturedResponseBody::pending_with_collector_scope(
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            ),
-        );
-    }
-
-    pub(crate) fn insert_failed_with_collector_scope(
-        &mut self,
-        request_id: String,
-        error_text: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) {
-        self.buffered_bodies.remove(&request_id);
-        self.bodies.insert(
-            request_id,
-            CapturedResponseBody::failed_with_collector_scope(
-                error_text,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            ),
-        );
     }
 
     pub(crate) fn get(&self, request_id: &str) -> Option<&CapturedResponseBody> {
@@ -1658,31 +1525,6 @@ impl CapturedResponseBodyStore {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.bodies.is_empty() && self.buffered_bodies.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn contains_key(&self, request_id: &str) -> bool {
-        self.bodies.contains_key(request_id) || self.buffered_bodies.contains_key(request_id)
-    }
-
-    pub(crate) fn remove_session_visibility(&mut self, session_id: Option<&str>) {
-        self.bodies
-            .retain(|_, body| body.remove_session_visibility(session_id));
-
-        let buffered_request_ids = self
-            .buffered_bodies
-            .iter()
-            .map(|(request_id, _)| request_id.clone())
-            .collect::<Vec<_>>();
-        for request_id in buffered_request_ids {
-            let retain = self
-                .buffered_bodies
-                .get_mut(request_id.as_str())
-                .is_some_and(|body| body.remove_session_visibility(session_id));
-            if !retain {
-                self.buffered_bodies.remove(request_id.as_str());
-            }
-        }
     }
 
     #[cfg(test)]
@@ -1820,40 +1662,11 @@ impl TargetNetworkRequestIdAllocator {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TargetNetworkBodyArtifacts {
     captured_request_bodies: CapturedRequestBodyStore,
-    captured_response_bodies: CapturedResponseBodyStore,
+    captured_response_bodies: HashMap<Option<String>, CapturedResponseBodyStore>,
     io_stream_artifacts: TargetIoStreamArtifacts,
 }
 
 impl TargetNetworkBodyArtifacts {
-    #[cfg(test)]
-    pub(crate) fn insert(
-        &mut self,
-        request_id: String,
-        response_body: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-    ) {
-        self.captured_response_bodies
-            .insert(request_id, response_body, session_ids);
-    }
-
-    pub(crate) fn insert_captured_body_with_collector_scope(
-        &mut self,
-        request_id: String,
-        response_body: CapturedBody,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) {
-        self.captured_response_bodies
-            .insert_captured_body_with_collector_scope(
-                request_id,
-                response_body,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
-    }
-
     pub(crate) fn insert_request_body_with_collector_scope(
         &mut self,
         request_id: String,
@@ -1871,44 +1684,6 @@ impl TargetNetworkBodyArtifacts {
         );
     }
 
-    pub(crate) fn insert_pending_with_collector_scope(
-        &mut self,
-        request_id: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) {
-        self.captured_response_bodies
-            .insert_pending_with_collector_scope(
-                request_id,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
-    }
-
-    pub(crate) fn insert_failed_with_collector_scope(
-        &mut self,
-        request_id: String,
-        error_text: String,
-        session_ids: impl IntoIterator<Item = Option<String>>,
-        collector_ids: impl IntoIterator<Item = String>,
-        collection_was_gated: bool,
-    ) {
-        self.captured_response_bodies
-            .insert_failed_with_collector_scope(
-                request_id,
-                error_text,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
-    }
-
-    pub(crate) fn captured_response_body(&self, request_id: &str) -> Option<&CapturedResponseBody> {
-        self.captured_response_bodies.get(request_id)
-    }
-
     pub(crate) fn captured_request_body(&self, request_id: &str) -> Option<&CapturedRequestBody> {
         self.captured_request_bodies.get(request_id)
     }
@@ -1917,22 +1692,23 @@ impl TargetNetworkBodyArtifacts {
         let mut artifacts = self
             .captured_request_bodies
             .collected_network_data_artifacts();
-        artifacts.extend(
-            self.captured_response_bodies
-                .collected_network_data_artifacts(),
-        );
+        for store in self.captured_response_bodies.values() {
+            artifacts.extend(store.collected_network_data_artifacts());
+        }
         artifacts
     }
 
     pub(crate) fn clear_captured_response_bodies(&mut self) {
-        self.captured_response_bodies.clear();
+        for store in self.captured_response_bodies.values_mut() {
+            store.clear();
+        }
     }
 
     pub(crate) fn remove_session_visibility(&mut self, session_id: Option<&str>) {
         self.captured_request_bodies
             .remove_session_visibility(session_id);
         self.captured_response_bodies
-            .remove_session_visibility(session_id);
+            .remove(&session_id.map(str::to_owned));
     }
 
     pub(crate) fn allocate_io_stream_handle(&mut self) -> String {
@@ -1975,24 +1751,28 @@ impl TargetNetworkBodyArtifacts {
 
     pub(crate) fn clear_session_scoped(&mut self) {
         self.captured_request_bodies.clear();
-        self.captured_response_bodies.clear();
+        self.clear_captured_response_bodies();
         self.io_stream_artifacts.clear_streams();
     }
 
     pub(crate) fn reset_all(&mut self) {
         self.captured_request_bodies.clear();
-        self.captured_response_bodies.clear();
+        self.clear_captured_response_bodies();
         self.io_stream_artifacts.reset_all();
     }
 
     #[cfg(test)]
     pub(crate) fn contains_body_key(&self, request_id: &str) -> bool {
-        self.captured_response_bodies.contains_key(request_id)
+        self.captured_response_bodies
+            .values()
+            .any(|store| store.get(request_id).is_some())
     }
 
     #[cfg(test)]
     pub(crate) fn captured_response_bodies_empty(&self) -> bool {
-        self.captured_response_bodies.is_empty()
+        self.captured_response_bodies
+            .values()
+            .all(CapturedResponseBodyStore::is_empty)
     }
 
     #[cfg(test)]
@@ -2575,10 +2355,98 @@ mod tests {
         PendingWebSocketNetworkActivity, PendingWebSocketNetworkActivitySession,
     };
     use super::{
-        CapturedResponseBodyStore, NetworkBacklogPreferredRequestId, NetworkBacklogRequestIdPlan,
-        TargetNetworkAgentState, WebSocketNetworkArtifacts,
+        CapturedResponseBody, CapturedResponseBodyState, CapturedResponseBodyStore,
+        NetworkBacklogPreferredRequestId, NetworkBacklogRequestIdPlan, TargetNetworkAgentState,
+        WebSocketNetworkArtifacts,
     };
     use crate::conn::{CapturedBody, CapturedBodyWriter, ConnectionNetworkRequestIdAllocator};
+
+    impl CapturedResponseBodyStore {
+        fn finish(&mut self, id: &str, source: CapturedBody) {
+            self.record(
+                id.to_owned(),
+                CapturedResponseBody {
+                    state: CapturedResponseBodyState::Ready(source),
+                    collector_ids: Default::default(),
+                    collection_was_gated: false,
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn response_body_budgets_include_live_transfers_and_release_only_one_session() {
+        use moli_bounded_buffer::ByteLimits;
+        let mut agent = TargetNetworkAgentState::default();
+        agent.enable_primary_events();
+        agent.enable_attached_events("other");
+        agent.set_response_body_limits(Some("main"), ByteLimits::new(6, 6));
+        agent.set_response_body_limits(Some("other"), ByteLimits::new(12, 8));
+        let sessions = [Some("main".to_owned()), Some("other".to_owned())];
+        for id in ["first", "second"] {
+            agent.record_response(
+                id.to_owned(),
+                CapturedResponseBodyState::Pending,
+                sessions.clone(),
+                [],
+                false,
+            );
+            agent.charge_response_body_chunk(id, &sessions, 2);
+            agent.charge_response_body_chunk(id, &sessions, 2);
+        }
+        let read = |agent: &TargetNetworkAgentState, id, session| {
+            agent
+                .response_body_for_session(id, Some(session))
+                .unwrap()
+                .captured_body()
+                .cloned()
+        };
+        assert!(
+            read(&agent, "first", "main")
+                .unwrap_err()
+                .to_string()
+                .contains("evicted")
+        );
+        assert!(
+            read(&agent, "first", "other")
+                .unwrap_err()
+                .to_string()
+                .contains("No data")
+        );
+        agent.set_response_body_limits(Some("main"), ByteLimits::new(12, 8));
+        for id in ["first", "second"] {
+            let body = CapturedBody::from_string("abcd".to_owned());
+            agent.record_response(
+                id.to_owned(),
+                CapturedResponseBodyState::Ready(body),
+                sessions.clone(),
+                [],
+                false,
+            );
+        }
+        assert!(read(&agent, "first", "main").is_err());
+        assert!(read(&agent, "first", "other").is_ok());
+        let shared = read(&agent, "second", "other").unwrap();
+        assert!(
+            read(&agent, "second", "main")
+                .unwrap()
+                .same_storage(&shared)
+        );
+        agent.set_response_body_limits(Some("other"), ByteLimits::new(3, 3));
+        assert!(read(&agent, "second", "other").is_err());
+        assert!(
+            read(&agent, "second", "main")
+                .unwrap()
+                .same_storage(&shared)
+        );
+        agent.disable_primary_events();
+        assert!(
+            agent
+                .response_body_for_session("second", Some("main"))
+                .is_none()
+        );
+        assert_eq!(agent.response_body_limit(), 3);
+    }
 
     #[test]
     fn response_body_store_defaults_to_one_tenth_of_chromium_desktop_budget() {
@@ -2594,27 +2462,9 @@ mod tests {
     fn response_body_store_marks_oldest_payload_evicted_when_total_budget_fills() {
         let mut store =
             CapturedResponseBodyStore::with_limits(moli_bounded_buffer::ByteLimits::new(5, 4));
-        store.insert_captured_body_with_collector_scope(
-            "REQ-first".to_owned(),
-            CapturedBody::from_string("aa".to_owned()),
-            [None],
-            std::iter::empty::<String>(),
-            false,
-        );
-        store.insert_captured_body_with_collector_scope(
-            "REQ-second".to_owned(),
-            CapturedBody::from_string("bb".to_owned()),
-            [None],
-            std::iter::empty::<String>(),
-            false,
-        );
-        store.insert_captured_body_with_collector_scope(
-            "REQ-third".to_owned(),
-            CapturedBody::from_string("ccc".to_owned()),
-            [None],
-            std::iter::empty::<String>(),
-            false,
-        );
+        store.finish("REQ-first", CapturedBody::from_string("aa".to_owned()));
+        store.finish("REQ-second", CapturedBody::from_string("bb".to_owned()));
+        store.finish("REQ-third", CapturedBody::from_string("ccc".to_owned()));
 
         assert_eq!(store.buffered_body_bytes(), 5);
         assert_eq!(
@@ -2674,13 +2524,7 @@ mod tests {
             let mut store =
                 CapturedResponseBodyStore::with_limits(moli_bounded_buffer::ByteLimits::new(10, 8));
             for id in ["first", "second", "third"] {
-                store.insert_captured_body_with_collector_scope(
-                    id.to_owned(),
-                    prefix(),
-                    [None],
-                    std::iter::empty::<String>(),
-                    false,
-                );
+                store.finish(id, prefix());
                 assert_eq!(store.buffered_body_bytes(), 6, "disk={disk} id={id}");
             }
             for id in ["first", "second"] {
@@ -2710,13 +2554,7 @@ mod tests {
             }
             let mut single_entry =
                 CapturedResponseBodyStore::with_limits(moli_bounded_buffer::ByteLimits::new(10, 5));
-            single_entry.insert_captured_body_with_collector_scope(
-                "too-large".to_owned(),
-                prefix(),
-                [None],
-                std::iter::empty::<String>(),
-                false,
-            );
+            single_entry.finish("too-large", prefix());
             assert_eq!(single_entry.buffered_body_bytes(), 0);
             assert_eq!(
                 single_entry
@@ -2731,35 +2569,24 @@ mod tests {
     }
 
     #[test]
-    fn response_body_store_returns_byte_charge_on_state_and_visibility_removal() {
+    fn response_body_store_returns_byte_charge_on_failure_and_clear() {
         let mut store =
             CapturedResponseBodyStore::with_limits(moli_bounded_buffer::ByteLimits::new(8, 4));
-        store.insert_captured_body_with_collector_scope(
-            "REQ-failed".to_owned(),
-            CapturedBody::from_string("body".to_owned()),
-            [None],
-            std::iter::empty::<String>(),
-            false,
-        );
+        store.finish("REQ-failed", CapturedBody::from_string("body".to_owned()));
         assert_eq!(store.buffered_body_bytes(), 4);
-        store.insert_failed_with_collector_scope(
+        store.record(
             "REQ-failed".to_owned(),
-            "network failed".to_owned(),
-            [None],
-            std::iter::empty::<String>(),
-            false,
+            CapturedResponseBody {
+                state: CapturedResponseBodyState::Failed("network failed".to_owned()),
+                collector_ids: Default::default(),
+                collection_was_gated: false,
+            },
         );
         assert_eq!(store.buffered_body_bytes(), 0);
 
-        store.insert_captured_body_with_collector_scope(
-            "REQ-session".to_owned(),
-            CapturedBody::from_string("abc".to_owned()),
-            [Some("SID-1".to_owned())],
-            std::iter::empty::<String>(),
-            false,
-        );
+        store.finish("REQ-session", CapturedBody::from_string("abc".to_owned()));
         assert_eq!(store.buffered_body_bytes(), 3);
-        store.remove_session_visibility(Some("SID-1"));
+        store.clear();
         assert_eq!(store.buffered_body_bytes(), 0);
         assert!(store.get("REQ-session").is_none());
     }
@@ -3052,7 +2879,14 @@ mod tests {
     fn target_artifact_reset_clears_response_bodies_and_io_streams_together() {
         let mut agent = TargetNetworkAgentState::default();
 
-        agent.record_captured_response_body("REQ-1".to_owned(), "response body".to_owned(), [None]);
+        let body = CapturedBody::from_string("response body".to_owned());
+        agent.record_response(
+            "REQ-1".to_owned(),
+            CapturedResponseBodyState::Ready(body),
+            [None],
+            [],
+            false,
+        );
         agent.insert_io_stream("STREAM-1".to_owned(), b"stream body".to_vec(), 0);
         assert!(agent.has_captured_response_body("REQ-1"));
         assert!(!agent.io_streams_empty());

@@ -254,10 +254,11 @@ impl PageScriptHost {
         &mut self,
         handle: SubresourceNetworkRequestHandle,
         body: SubresourceResponseBody,
-        protocol_observed: bool,
+        retain_for_page: bool,
     ) {
         // The cumulative Page report outlives inspector cache eviction. A
         // protocol-only capture must not keep its backing alive there too.
+        let drop_capture = !retain_for_page && body.is_captured();
         let len = body.len();
         let finished = |body| {
             ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
@@ -265,23 +266,23 @@ impl PageScriptHost {
             ))
         };
         let mut item = finished(body);
-        if self.publish_network_observation(&item) && protocol_observed {
+        self.publish_network_observation(&item);
+        if drop_capture {
             item = finished(SubresourceResponseBody::uncaptured(len));
         }
         self.resource_network_output.record(item);
         self.note_subresource_activity();
     }
 
-    fn publish_network_observation(&self, item: &ScriptNetworkOutputItem) -> bool {
-        self.root_document_lifecycle_identity()
-            .is_some_and(|source_document| {
-                self.append_live_turn_observation(
-                    crate::runtime::RendererProtocolObservation::Network {
-                        source_document,
-                        item: item.clone(),
-                    },
-                )
-            })
+    fn publish_network_observation(&self, item: &ScriptNetworkOutputItem) {
+        if let Some(source_document) = self.root_document_lifecycle_identity() {
+            self.append_live_turn_observation(
+                crate::runtime::RendererProtocolObservation::Network {
+                    source_document,
+                    item: item.clone(),
+                },
+            );
+        }
     }
 
     pub(crate) fn push_network_output_item(&mut self, item: ScriptNetworkOutputItem) {

@@ -92,6 +92,35 @@ where
         self.used_bytes
     }
 
+    /// Charge another chunk to an in-flight entry without moving it to the
+    /// back of the queue. An evicted entry stays absent on subsequent chunks.
+    pub fn grow<Q>(&mut self, key: &Q, bytes: usize) -> Vec<(K, V)>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        let Some((stored_key, entry)) = self.entries.get_key_value(key) else {
+            return Vec::new();
+        };
+        let max = self.limits.max_entry_bytes.min(self.limits.max_total_bytes);
+        if bytes > max - entry.byte_len {
+            let stored_key = stored_key.clone();
+            return vec![(stored_key, self.remove(key).expect("entry exists"))];
+        }
+        let mut evicted = Vec::new();
+        while self.used_bytes > self.limits.max_total_bytes - bytes {
+            let oldest = self.pop_oldest().expect("charged entry exists");
+            let removed_self = oldest.0.borrow() == key;
+            evicted.push(oldest);
+            if removed_self {
+                return evicted;
+            }
+        }
+        self.used_bytes += bytes;
+        self.entries.get_mut(key).expect("entry exists").byte_len += bytes;
+        evicted
+    }
+
     /// Returns the number of retained entries.
     pub fn len(&self) -> usize {
         self.entries.len()

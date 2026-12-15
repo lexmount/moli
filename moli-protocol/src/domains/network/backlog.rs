@@ -199,6 +199,13 @@ fn emit_subresource_network_delivery_record(
             )
         }
         TargetSubresourceNetworkDeliveryOutput::DataReceived(output) => {
+            if let Some(slot) = conn.runtime_session_owner_slot_mut_for_owner(owner) {
+                slot.charge_response_body_chunk(
+                    output.request_id(),
+                    event_session_ids,
+                    output.output().data_length(),
+                );
+            }
             emit_staged_subresource_data_received(out, output, event_session_ids, base_timestamp)
         }
         TargetSubresourceNetworkDeliveryOutput::EventSourceMessageReceived(output) => {

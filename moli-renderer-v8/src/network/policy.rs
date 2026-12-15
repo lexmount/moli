@@ -124,10 +124,13 @@ impl PageNetworkConditionsState {
     }
 }
 
-/// Live target-level demand, shared with existing Documents and frozen loaders.
-/// Each dispatch samples it once so a hop never has a partial observation.
+/// Inspector demand is live across Documents and frozen loaders. Page reports
+/// have a separate, fixed retention policy for the lifetime of the Page.
 #[derive(Clone, Debug, Default)]
-pub struct NetworkEventSubscription(Arc<NetworkObservation>);
+pub struct NetworkEventSubscription {
+    inspector: Arc<NetworkObservation>,
+    pub(crate) retain_xhr_response_bodies: bool,
+}
 
 #[derive(Debug, Default)]
 struct NetworkObservation {
@@ -137,27 +140,33 @@ struct NetworkObservation {
 
 impl NetworkEventSubscription {
     pub fn enabled(&self) -> bool {
-        self.0.events.load(Ordering::Relaxed)
+        self.inspector.events.load(Ordering::Relaxed)
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        self.0.events.store(enabled, Ordering::Relaxed);
+        self.inspector.events.store(enabled, Ordering::Relaxed);
     }
 
-    /// Raw body consumers (DevTools, response matching and traces) opt in
-    /// independently of request header and timing observation.
+    /// Maximum raw body needed by any inspector observing this target.
     pub fn set_response_body_limit(&self, bytes: usize) {
-        self.0.response_body_limit.store(bytes, Ordering::Relaxed);
+        self.inspector
+            .response_body_limit
+            .store(bytes, Ordering::Relaxed);
     }
 
     pub fn response_body_limit(&self) -> usize {
-        self.0.response_body_limit.load(Ordering::Relaxed)
+        if self.retain_xhr_response_bodies {
+            usize::MAX
+        } else {
+            self.inspector.response_body_limit.load(Ordering::Relaxed)
+        }
     }
 }
 
 impl PartialEq for NetworkEventSubscription {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.retain_xhr_response_bodies == other.retain_xhr_response_bodies
+            && Arc::ptr_eq(&self.inspector, &other.inspector)
     }
 }
 impl Eq for NetworkEventSubscription {}
@@ -196,6 +205,11 @@ impl Default for PageNetworkPolicy {
 }
 
 impl PageNetworkPolicy {
+    pub fn with_xhr_response_bodies(mut self, retain: bool) -> Self {
+        self.network_events.retain_xhr_response_bodies = retain;
+        self
+    }
+
     pub fn network_event_subscription(&self) -> NetworkEventSubscription {
         self.network_events.clone()
     }

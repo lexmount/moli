@@ -2410,8 +2410,10 @@ fn streaming_xhr_finishes_text_without_reading_the_capture() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn streaming_xhr_native_text_only_spools_for_an_observer_with_room() {
+    use crate::types::AsyncSubresourceFetchEvent;
+
     const SIZE: usize = 2 * 1024 * 1024 + 1;
-    for limit in [0, 1024, SIZE] {
+    for (limit, disable_at_eof) in [(0, false), (1024, false), (SIZE, false), (SIZE, true)] {
         let server = StaticHttpServer::spawn_with_responder(
             1,
             "Content-Type: text/plain\r\nCache-Control: no-store\r\n",
@@ -2438,10 +2440,20 @@ async fn streaming_xhr_native_text_only_spools_for_an_observer_with_room() {
         "#,
         )
         .unwrap();
+        let mut capture = None;
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             while vm.eval("xhr.readyState").unwrap() != "4" {
                 assert!(completions.wait_for_arrival_without_timeout().await);
                 while let Some(event) = completions.pop_next_async_subresource_event() {
+                    if let AsyncSubresourceFetchEvent::StreamingStarted(started) = &event {
+                        capture = started.capture.clone();
+                    }
+                    if disable_at_eof
+                        && matches!(event, AsyncSubresourceFetchEvent::StreamingFinished(_))
+                    {
+                        subscription.set_enabled(false);
+                        subscription.set_response_body_limit(0);
+                    }
                     let activity = vm
                         .complete_async_subresource_fetch_event_body(event)
                         .unwrap();
@@ -2474,6 +2486,12 @@ async fn streaming_xhr_native_text_only_spools_for_an_observer_with_room() {
             })
             .expect("XHR should publish its terminal byte count");
         assert_eq!(body.len(), SIZE);
+        assert!(
+            !body.is_captured(),
+            "inspector bytes must never enter the Page report"
+        );
+        assert_eq!(subscription.enabled(), limit != 0 && !disable_at_eof);
+        let body = capture.unwrap().captured_response_body(SIZE);
         assert_eq!(body.is_captured(), limit == SIZE);
         if limit == SIZE {
             assert!(pool.diagnostics().disk_footprint_bytes > 0);

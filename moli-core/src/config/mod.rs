@@ -16,6 +16,7 @@ pub struct BrowserConfig {
     subframe_loading_enabled: bool,
     script_execution_disabled: bool,
     debugger_enabled: bool,
+    pub(crate) retain_xhr_response_bodies: bool,
     author_styles_disabled: bool,
     viewport_surface: Option<ViewportSurface>,
     wpt_extensions_enabled: bool,
@@ -32,6 +33,7 @@ impl Default for BrowserConfig {
             subframe_loading_enabled: true,
             script_execution_disabled: false,
             debugger_enabled: false,
+            retain_xhr_response_bodies: true,
             author_styles_disabled: false,
             viewport_surface: None,
             wpt_extensions_enabled: false,
@@ -40,6 +42,13 @@ impl Default for BrowserConfig {
 }
 
 impl BrowserConfig {
+    /// Keep raw XHR bodies in Browser page reports for traces and later
+    /// body-based response waits. Callers that only need metadata can opt out.
+    pub fn with_xhr_response_bodies(mut self, retain: bool) -> Self {
+        self.retain_xhr_response_bodies = retain;
+        self
+    }
+
     pub fn document_start_scripts(&self) -> &[String] {
         &self.document_start_scripts
     }
