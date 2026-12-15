@@ -981,6 +981,79 @@ fn exec_command_delete_prunes_empty_formatting_and_restores_typing_styles() {
 }
 
 #[test]
+fn exec_command_delete_keeps_the_start_block_when_a_formatting_element_owns_the_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-editing-block.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const display of ["flex", "grid", "block"]) {
+      for (const bold of [false, true]) {
+        box.innerHTML = '<div style="display:' + display + '"><span>one</span><span>two</span></div>';
+        const group = box.firstChild;
+        const first = group.firstChild;
+        const item = bold ? group.lastChild : first;
+        if (display === "block") item.style.display = "block";
+        if (bold) item.innerHTML = "<b>two</b>";
+        const start = bold ? item.firstChild : item;
+        if (command === "delete") selection.setBaseAndExtent(start, 0, group, 2);
+        else selection.setBaseAndExtent(group, 2, start, 0);
+        const ok = document.execCommand(command);
+        const after = box.innerHTML;
+        if (!ok || group.lastChild !== item || item.innerHTML !== "<br>" ||
+            group.firstChild !== first || (bold && first.textContent !== "one") ||
+            !selection.isCollapsed || selection.anchorNode !== item || selection.anchorOffset !== 0 ||
+            !document.execCommand("insertText", false, "g") || !document.execCommand("insertText", false, "h") ||
+            item.innerHTML !== (bold ? "<b>gh</b>" : "gh"))
+          failures.push([command, display, bold, after, box.innerHTML]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).expect("deleting content from an editing block");
+    assert_eq!(result, "[]");
+}
+
+#[test]
+fn exec_command_delete_keeps_the_caret_beside_noneditable_content() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-inline-boundary.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const after of [true, false]) {
+      box.innerHTML = "<i>before</i><b><span contenteditable=false>keep</span></b><i>after</i>";
+      const bold = box.querySelector("b"), fixed = bold.firstChild;
+      const text = document.createTextNode("x");
+      bold.insertBefore(text, after ? null : fixed);
+      selection.collapse(text, command === "delete" ? 1 : 0);
+      const removed = document.execCommand(command);
+      if (!removed || !selection.isCollapsed || selection.anchorNode !== bold ||
+          selection.anchorOffset !== Number(after) || !document.queryCommandState("bold") ||
+          !document.execCommand("insertText", false, "yz") || bold.textContent !== (after ? "keepyz" : "yzkeep") ||
+          fixed.parentNode !== bold || fixed.textContent !== "keep" ||
+          box.firstChild.textContent !== "before" || box.lastChild.textContent !== "after")
+        failures.push([command, after, box.innerHTML]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).expect("typing beside noneditable content");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_removes_an_emptied_formatting_run_between_text_nodes() {
     let mut vm = new_parsed_test_vm(
         "https://delete-formatting-run.test/",
