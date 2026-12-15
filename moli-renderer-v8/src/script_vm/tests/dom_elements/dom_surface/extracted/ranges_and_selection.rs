@@ -5723,6 +5723,80 @@ fn exec_command_mixed_font_runs_distinguish_active_and_requested_values() {
 }
 
 #[test]
+fn exec_command_font_toggles_apply_inside_stylesheet_resets() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-resets.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div"), selection = getSelection();
+  const sheet = document.createElement("style");
+  sheet.textContent = ".plain {font-weight: normal; font-style: normal} .fixed b {font-weight: normal}";
+  document.head.append(sheet);
+  const failures = [];
+  for (const [command, tag, property, value] of [
+    ["bold", "b", "font-weight", "bold"], ["italic", "i", "font-style", "italic"],
+  ]) {
+    const legacy = s => "<" + tag + ">" + s + "</" + tag + ">";
+    const styled = s => '<span style="' + property + ': ' + value + ';">' + s + '</span>';
+    const plain = s => '<span class="plain">' + s + '</span>';
+    for (const css of [false, true]) {
+      document.execCommand("styleWithCSS", false, String(css));
+      const wrap = css ? styled : legacy;
+      for (const outer of [legacy, styled]) {
+        box.innerHTML = outer(plain("word"));
+        const before = box.innerHTML, reset = box.querySelector(".plain");
+        const text = reset.firstChild, live = document.createRange();
+        live.selectNodeContents(text);
+        selection.setBaseAndExtent(text, 4, text, 0);
+        const range = selection.getRangeAt(0);
+        if (document.queryCommandState(command) || !document.execCommand(command) ||
+            box.innerHTML !== plain(wrap("word")) || box.firstChild !== reset ||
+            !document.queryCommandState(command) || selection.getRangeAt(0) !== range ||
+            selection.direction !== "backward" || selection.toString() !== "word" ||
+            live.toString() !== "word" || live.startContainer !== text) {
+          failures.push([command, css, before, box.innerHTML, selection.toString(), live.toString()]);
+        }
+        const after = box.innerHTML;
+        if (!document.execCommand("undo") || box.innerHTML !== before ||
+            !document.execCommand("redo") || box.innerHTML !== after)
+          failures.push([command, css, "history"]);
+      }
+
+      box.innerHTML = "A" + plain("mid") + "Z";
+      selection.setBaseAndExtent(box.firstChild, 0, box.lastChild, 1);
+      if (!document.execCommand(command) || box.innerHTML !== wrap("A" + plain(wrap("mid")) + "Z") ||
+          !document.queryCommandState(command) || selection.toString() !== "AmidZ")
+        failures.push([command, css, "mixed", box.innerHTML]);
+
+      box.innerHTML = legacy(plain("abc"));
+      const text = box.querySelector(".plain").firstChild;
+      selection.setBaseAndExtent(text, 1, text, 2);
+      if (!document.execCommand(command) || box.innerHTML !== legacy(plain("a" + wrap("b") + "c")))
+        failures.push([command, css, "partial", box.innerHTML]);
+
+      box.innerHTML = legacy(plain("abc"));
+      const source = box.firstChild;
+      source.id = "author";
+      selection.selectAllChildren(box.querySelector(".plain"));
+      if (!document.execCommand(command) || box.firstChild !== source ||
+          source.id !== "author" || !document.queryCommandState(command))
+        failures.push([command, css, "author", box.innerHTML]);
+    }
+  }
+  document.execCommand("styleWithCSS", false, "false");
+  box.innerHTML = 'a<span class="plain fixed">b</span>c';
+  selection.setBaseAndExtent(box.firstChild, 0, box.lastChild, 1);
+  if (!document.execCommand("bold") || !document.queryCommandState("bold") ||
+      selection.toString() !== "abc") failures.push(["overridden tag", box.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_split_font_runs_follow_the_current_styling_mode() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-split-fonts.test/",

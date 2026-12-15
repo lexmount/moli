@@ -1579,11 +1579,16 @@ impl InlineStyleEdit<'_, '_, '_> {
             }
             _ => None,
         };
+        let mut blocked_wrappers = Vec::new();
         for node in self.selection()?.elements {
             if let Some((style, line)) = added_decoration {
                 if self.css || self.is_strike_alias(node) {
                     changed |= self.combine_decorations(node, style, line)?;
                 }
+            } else if self.blocked_font_wrapper(node) {
+                // Keep the font difference visible until wrapping_targets has
+                // located the descendant that resets the inherited style.
+                blocked_wrappers.push(node);
             } else {
                 changed |= self.clear_conflicting_style(node)?;
             }
@@ -1594,6 +1599,10 @@ impl InlineStyleEdit<'_, '_, '_> {
         }
         let selection = self.selection()?;
         let targets = self.wrapping_targets(&selection);
+        for node in blocked_wrappers {
+            unwrap_editing_element(self.scope, self.runtime_ptr, node, self.bookmarks)?;
+            changed = true;
+        }
         let single_target = targets.len() == 1;
         let mut previous_parent = None;
         for (index, &(target, reuse_only)) in targets.iter().enumerate() {
@@ -1628,20 +1637,25 @@ impl InlineStyleEdit<'_, '_, '_> {
         // An inline wrapper cannot override a descendant's own CSS rule.
         // Apply the value directly to the remaining leaves in that case.
         for leaf in selection.leaves {
-            // A legacy <b> uses relative weight and can resolve to 900.
-            // Once it has made the text bold, keep the requested markup.
-            let applied = match self.change {
-                InlineStyleChange::Toggle(EditingInlineStyle::Bold, true) if !self.css => {
-                    EditingInlineStyle::Bold
-                        .is_active(&mut StyleObservation::new(self.runtime()), leaf)
-                }
-                _ => self.matches(leaf),
-            };
-            if applied {
+            if self.applied_to(leaf) {
                 continue;
             }
             if is_text(self.runtime(), leaf) {
                 if self.can_wrap(leaf) {
+                    // A reset inside a longer run needs its own formatting.
+                    // Honor legacy markup unless the tag itself is overridden.
+                    if !self.css
+                        && let Some((font, true)) = self.change.font_toggle()
+                        && !self
+                            .dom()
+                            .is_html_element_named(self.dom().parent_node(leaf)?, font.tag())
+                    {
+                        self.wrap(leaf, self.change, false, None)?;
+                        changed = true;
+                        if self.applied_to(leaf) {
+                            continue;
+                        }
+                    }
                     let declaration = self.change.declaration();
                     self.wrap(leaf, self.change, true, Some(&declaration))?;
                     changed = true;
@@ -1652,6 +1666,34 @@ impl InlineStyleEdit<'_, '_, '_> {
             }
         }
         Some(changed)
+    }
+
+    fn applied_to(&self, leaf: DomHandle) -> bool {
+        // A legacy <b> uses relative weight and can resolve to 900.
+        // Once it has made the text bold, keep the requested markup.
+        match self.change {
+            InlineStyleChange::Toggle(EditingInlineStyle::Bold, true) if !self.css => {
+                EditingInlineStyle::Bold.is_active(&mut StyleObservation::new(self.runtime()), leaf)
+            }
+            _ => self.matches(leaf),
+        }
+    }
+
+    fn blocked_font_wrapper(&self, node: DomHandle) -> bool {
+        let Some((font, true)) = self.change.font_toggle() else {
+            return false;
+        };
+        let Some(child) = self.dom().first_child(node) else {
+            return false;
+        };
+        // Only a fully selected, simple wrapper with no other content is
+        // redundant. Inline declarations are handled by clear_conflicting_style.
+        self.dom().next_sibling(child).is_none()
+            && self.dom().node(child).is_some_and(Node::is_element)
+            && self.compatible_wrapper(node, self.change, false, None)
+            && is_inline_node(self.runtime(), child)
+            && !self.change.specified(self.runtime(), child)
+            && !font.is_active(&mut StyleObservation::new(self.runtime()), child)
     }
 
     fn selection(&self) -> Option<InlineStyleSelection> {
