@@ -75,10 +75,7 @@ pub struct Frontend {
 impl Frontends {
     pub fn router(&self) -> Router {
         Router::new()
-            .route(
-                "/molio.html",
-                get(async || axum::response::Html(include_str!("molio.html"))),
-            )
+            .route("/molio.html", get(assets::desktop_entry))
             .route(
                 "/molio.js",
                 get(async || {

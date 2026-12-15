@@ -40,6 +40,8 @@ Hover over a node in Elements to see its box highlighted in molio. Use the picke
 
 molio bundles a [pinned DevTools frontend](vendor/devtools/README.md). Building and running molio requires no Chromium installation. Each inspector runs on its own Moli surface in a separate, in-memory browser context. DevTools stays responsive when a breakpoint pauses the inspected page. The inspector is private to the tab and does not appear in CDP target discovery.
 
+The inspector uses the bundled DevTools styles. Its automatic theme follows the window appearance, including when you undock it. You can also choose a theme in DevTools settings. On macOS, the generic monospace family prefers Menlo when system fonts are enabled and Menlo is available.
+
 The frontend connects to the inspected tab over a loopback page WebSocket. The upstream split view supplies the rectangle for the inspected page. Both surfaces use native molio painting and input. Background tabs suspend their docked panels. Local inspection works without an explicit debugging port.
 
 The available panels and commands depend on Moli's CDP support. Use **Computed** and **Show all** to inspect resolved styles. The Styles pane can display inline styles, but Moli does not yet report the full list of matching stylesheet rules. To record the main document request in Network, reload through DevTools. Navigation from the desktop address bar uses the native loading path.

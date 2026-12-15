@@ -47,15 +47,28 @@ pub fn font_collection(system_fonts: bool) -> Collection {
         shared: false,
         system_fonts,
     });
-    #[cfg(all(target_os = "ios", target_arch = "aarch64", target_abi = ""))]
-    let collection = {
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "ios", target_arch = "aarch64", target_abi = "")
+    ))]
+    if system_fonts {
         let mut collection = collection;
-        if system_fonts {
-            ios::prefer_pingfang(&mut collection);
-        }
-        collection
-    };
+        #[cfg(target_os = "macos")]
+        prefer_macos_monospace(&mut collection);
+        #[cfg(target_os = "ios")]
+        ios::prefer_pingfang(&mut collection);
+        return collection;
+    }
     collection
+}
+
+// Chromium's macOS fixed font is Menlo. Fontique searches collection preferences
+// before Core Text's generic families, so Courier remains available for fallback.
+#[cfg(any(test, target_os = "macos"))]
+fn prefer_macos_monospace(collection: &mut Collection) {
+    if let Some(menlo) = collection.family_id("Menlo") {
+        collection.set_generic_families(fontique::GenericFamily::Monospace, std::iter::once(menlo));
+    }
 }
 
 /// Caches named-family substitutions for one font collection.
@@ -149,6 +162,47 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_monospace_prefers_available_menlo_without_changing_ui_fonts() {
+        use fontique::{Blob, FontInfoOverride, GenericFamily};
+
+        let font = Blob::new(std::sync::Arc::new(
+            include_bytes!("../tests/fixtures/moli-ahem.ttf").as_slice(),
+        ));
+        let register = |collection: &mut Collection, name| {
+            collection.register_fonts(
+                font.clone(),
+                Some(FontInfoOverride {
+                    family_name: Some(name),
+                    ..Default::default()
+                }),
+            )[0]
+            .0
+        };
+        let mut collection = font_collection(false);
+        let ui = register(&mut collection, "System Font");
+        let courier = register(&mut collection, "Courier");
+        collection.set_generic_families(GenericFamily::SystemUi, std::iter::once(ui));
+        collection.set_generic_families(GenericFamily::Monospace, std::iter::once(courier));
+        prefer_macos_monospace(&mut collection);
+        assert_eq!(
+            collection.generic_families(GenericFamily::Monospace).next(),
+            Some(courier)
+        );
+
+        let menlo = register(&mut collection, "Menlo");
+        prefer_macos_monospace(&mut collection);
+        assert_eq!(
+            collection.generic_families(GenericFamily::Monospace).next(),
+            Some(menlo)
+        );
+        assert_eq!(
+            collection.generic_families(GenericFamily::SystemUi).next(),
+            Some(ui)
+        );
+        assert_eq!(collection.family_id("Courier"), Some(courier));
+    }
 
     #[test]
     fn font_arrival_clears_substitutions_but_preserves_the_platform_inventory() {

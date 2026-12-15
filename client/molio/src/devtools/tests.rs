@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Context as _;
-use gpui::{Keystroke, TestAppContext, VisualTestContext, px, size};
+use gpui::{Keystroke, TestAppContext, VisualTestContext, WindowAppearance, px, size};
 use moli_core::{
     RendererViewportEdit, RendererViewportEditAction,
     protocol_types::{DocumentActivity, ViewportSurface},
@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use super::{Action, DockSide, Event, Pane, Result, Update};
 use crate::{
     browser::{self, BrowserWindow},
-    host::{BrowserHost, KeyInput, TabCommand},
+    host::{BrowserHost, KeyInput, TabCommand, TabConnection},
     surface::{dom_key, modifiers},
 };
 
@@ -103,9 +103,10 @@ fn docked_frontend_runs_on_a_private_moli_surface() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
-    let (host, _events) = BrowserHost::start(None, Some(60), None)?;
+async fn open_undocked(
+    host: &BrowserHost,
+    appearance: WindowAppearance,
+) -> Result<(TabConnection, TabConnection, super::Frontend)> {
     let mut tab = host.open_tab()?;
     tab.commands
         .send(TabCommand::Navigate(Some(
@@ -124,7 +125,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     .target_id
     .clone()
     .unwrap();
-    let (mut pane, mut frontend) = host.open_devtools(target, DockSide::Undocked)?;
+    let (pane, frontend) = host.open_devtools(target, DockSide::Undocked, appearance)?;
     for command in [
         TabCommand::Activity(DocumentActivity::new(true, true)),
         TabCommand::Viewport {
@@ -141,6 +142,54 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
             .send(command)
             .map_err(|_| anyhow::anyhow!("lost inspector"))?;
     }
+    Ok((tab, pane, frontend))
+}
+
+#[tokio::test]
+async fn frontend_follows_window_appearance_at_startup_and_while_open() -> Result<()> {
+    let (host, _events) = BrowserHost::start(None, Some(60), None)?;
+    let (_tab, pane, _frontend) = open_undocked(&host, WindowAppearance::Dark).await?;
+    let mut frames = pane.viewport.subscribe();
+    // Read the empty area of the Elements panel in the actual BGRA surface.
+    // These are the pinned theme's container colors, distinct from the initial
+    // startup background, so a blank frame cannot satisfy the check.
+    let sample = || {
+        pane.viewport
+            .read(|frame| {
+                let middle = frame.layout.height / 2 * frame.layout.width + frame.layout.width / 4;
+                let offset = 4 * middle as usize;
+                frame
+                    .pixels
+                    .map(|pixels| pixels[offset..offset + 4].to_vec())
+            })
+            .flatten()
+    };
+    for (change, expected) in [
+        (None, [40, 40, 40, 255]),
+        (Some(WindowAppearance::VibrantLight), [251, 252, 253, 255]),
+        (Some(WindowAppearance::VibrantDark), [40, 40, 40, 255]),
+    ] {
+        if let Some(appearance) = change {
+            pane.commands
+                .send(TabCommand::DevToolsAppearance(appearance))
+                .map_err(|_| anyhow::anyhow!("lost inspector"))?;
+        }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while sample().as_deref() != Some(&expected) {
+                frames.changed().await?;
+            }
+            Ok::<_, tokio::sync::watch::error::RecvError>(())
+        })
+        .await
+        .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
+    let (host, _events) = BrowserHost::start(None, Some(60), None)?;
+    let (_tab, mut pane, mut frontend) = open_undocked(&host, WindowAppearance::Light).await?;
     // The pinned frontend alternates between the current and previous side.
     // Opening its own device-mode popup here would split the editor's
     // ShadowRoot selection from the selection used for keyboard input.
@@ -178,6 +227,27 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         }
         Ok(())
     };
+    // In hosted mode zoom belongs to the embedder. Check the bridge after
+    // redocking, when the inspector and the page share a window.
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    for (key, expected) in [("=", 1.1), ("0", 1.0), ("-", 0.9), ("0", 1.0)] {
+        press(&format!("{modifier}-{key}"))?;
+        let zoom = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(update) = frontend.updates.recv().await {
+                if let Update::Zoom(zoom) = update {
+                    return Some(zoom);
+                }
+            }
+            None
+        })
+        .await
+        .context("waiting for inspector zoom")?;
+        assert_eq!(zoom, Some(expected));
+    }
     press("escape")?;
     tokio::time::timeout(
         Duration::from_secs(15),
