@@ -986,6 +986,49 @@ fn svg_animated_enumerations_reflect_typed_content_attributes() {
 }
 
 #[test]
+fn svg_transform_indices_reflect_replacement_and_bounds() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-transform-indices-reflect-replacement-and-bounds.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const ns = 'http://www.w3.org/2000/svg';
+          const svg = document.createElementNS(ns, 'svg');
+          const g = document.createElementNS(ns, 'g');
+          g.setAttribute('transform', 'translate(5 6) scale(2 3)');
+          const list = g.transform.baseVal;
+          const previous = list[0];
+          if (previous.matrix.e !== 5 || list[2] !== undefined || 2 in list ||
+              Object.keys(list).filter(key => /^\d+$/.test(key)).join(',') !== '0,1') return false;
+          const desc = Object.getOwnPropertyDescriptor(list, '0');
+          if (!desc.enumerable || !desc.writable || desc.value.matrix.e !== 5 ||
+              Reflect.deleteProperty(list, '0')) return false;
+          const next = svg.createSVGTransform();
+          next.setTranslate(1, 2);
+          list[0] = next;
+          if (list.getItem(0).matrix.e !== 1 || list.length !== 2) return false;
+          const value = g.getAttribute('transform');
+          previous.setScale(4, 4);
+          if (value !== g.getAttribute('transform')) return false;
+          for (const [write, error] of [
+            [() => list[2] = next, 'IndexSizeError'],
+            [() => list[0] = null, 'TypeError'],
+            [() => g.transform.animVal[0] = next, 'NoModificationAllowedError']
+          ]) {
+            try { write(); return false; } catch (e) { if (e.name !== error) return false; }
+          }
+          list.removeItem(1);
+          return !(1 in list) && list[1] === undefined;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_value_lists_convert_arguments_before_consulting_the_list() {
     let mut vm = new_storage_html_test_vm(
         "https://svg-value-lists-convert-arguments-before-consulting-the-list.test/",

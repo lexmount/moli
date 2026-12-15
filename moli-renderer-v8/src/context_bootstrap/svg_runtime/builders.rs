@@ -330,6 +330,12 @@ pub(super) fn build_svg_animated_transform_list<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let base_val = build_svg_transform_list(scope);
     let anim_val = build_svg_transform_list(scope);
+    set_private_value(
+        scope,
+        anim_val,
+        SVG_VALUE_LIST_READ_ONLY_SLOT,
+        v8::Boolean::new(scope, true).into(),
+    );
     SvgAnimatedTransformListObjectDeclaration::new(base_val, anim_val)
         .bind(scope)
         .expect("SVGAnimatedTransformList declaration should bind")
@@ -907,9 +913,15 @@ fn serialize_svg_string_list<'s>(
 pub(super) fn build_svg_transform_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
+    let template = v8::ObjectTemplate::new(scope);
+    configure_svg_value_list_indexed_property_handler(template);
+    let list = template
+        .new_instance(scope)
+        .expect("SVGTransformList object template should instantiate");
     SvgTransformListObjectDeclaration::new(Vec::new())
-        .bind(scope)
-        .expect("SVGTransformList declaration should bind")
+        .bind_into(scope, list)
+        .expect("SVGTransformList declaration should bind");
+    list
 }
 
 pub(super) fn build_svg_transform<'s>(
