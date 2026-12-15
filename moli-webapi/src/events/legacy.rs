@@ -278,6 +278,13 @@ pub fn mouse_event_init_callback<'s>(
     ) {
         return;
     }
+    // initMouseEvent supplies an actual client position, including (0, 0).
+    super::state::set_event_internal_flag(
+        scope,
+        event,
+        super::state::EVENT_MOUSE_POSITIONLESS_SLOT,
+        false,
+    );
     initialize_legacy_ui_event(scope, event, parsed.view, parsed.detail);
     let (page_x, page_y) = super::ui::mouse_event_page_point(
         scope,

@@ -90,6 +90,37 @@ const RELATIVE_POSITION_PAGE: &str = r#"<!doctype html>
 </body>"#;
 
 #[test]
+fn element_click_has_no_offset_until_reinitialized_with_a_position() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-relative.test/",
+        r#"<!doctype html><div id="target" style="position:absolute;left:40px;top:30px;width:50px;height:20px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const target = document.getElementById("target");
+            const offsets = [];
+            let click;
+            target.onclick = event => {
+                click = event;
+                offsets.push([event.offsetX, event.offsetY]);
+            };
+            target.click();
+            offsets.push([click.offsetX, click.offsetY]);
+            click.initMouseEvent("click", true, true, window, 0, 0, 0, 45, 37,
+                                 false, false, false, false, 0, null);
+            target.dispatchEvent(click);
+            target.dispatchEvent(new PointerEvent("click", {clientX: 0, clientY: 0}));
+            return JSON.stringify(offsets);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[[0,0],[0,0],[5,7],[-40,-30]]");
+}
+
+#[test]
 fn undispatched_mouse_offsets_preserve_page_coordinates_until_dispatch() {
     let mut vm = new_rendered_test_vm(
         "https://mouse-relative.test/",
