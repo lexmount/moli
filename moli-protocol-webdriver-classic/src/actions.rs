@@ -1115,15 +1115,16 @@ impl ClassicPointerActionSource {
         }
     }
 
+    fn pointer_click(&self, button: i32) -> ClassicPointerClick {
+        ClassicPointerClick {
+            x: self.x,
+            y: self.y,
+            button,
+        }
+    }
+
     fn next_click_count(&self, button: i32) -> i32 {
-        if button == 0
-            && self.last_click
-                == Some(ClassicPointerClick {
-                    x: self.x,
-                    y: self.y,
-                    button,
-                })
-        {
+        if self.last_click == Some(self.pointer_click(button)) {
             self.click_count.saturating_add(1).max(1)
         } else {
             1
@@ -1131,19 +1132,9 @@ impl ClassicPointerActionSource {
     }
 
     fn record_click_release(&mut self, button: i32) -> i32 {
-        let click_count = self.next_click_count(button);
-        if button == 0 {
-            self.click_count = click_count;
-            self.last_click = Some(ClassicPointerClick {
-                x: self.x,
-                y: self.y,
-                button,
-            });
-        } else {
-            self.click_count = 0;
-            self.last_click = None;
-        }
-        click_count
+        self.click_count = self.next_click_count(button);
+        self.last_click = Some(self.pointer_click(button));
+        self.click_count
     }
 }
 
