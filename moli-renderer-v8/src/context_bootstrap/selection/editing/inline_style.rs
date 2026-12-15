@@ -2360,12 +2360,20 @@ impl InlineStyleEdit<'_, '_, '_> {
     }
 
     fn should_replace_font_wrapper(&self, node: &Node) -> bool {
-        let Some((style, true)) = self.change.font_toggle() else {
+        let Some((style, enabled)) = self.change.font_toggle() else {
             return false;
         };
         let Some(element) = node.as_element() else {
             return false;
         };
+        if !enabled {
+            // Removing the inner formatting can leave a redundant reset.
+            // Keep it when it still shields the text from an inherited style.
+            return Self::is_css_font_wrapper(element, self.change)
+                && self
+                    .change
+                    .can_inherit_through(&mut StyleObservation::new(self.runtime()), node.id());
+        }
         if element.attributes().is_empty() && style.is_semantic(node) {
             return self.css || !node.is_html_element_named(style.tag());
         }

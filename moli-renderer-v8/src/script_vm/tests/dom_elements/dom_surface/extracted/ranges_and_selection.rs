@@ -5126,6 +5126,14 @@ fn exec_command_partial_font_removal_keeps_containers_and_formats_their_other_ru
          "<p>"+wrap("abc")+other+"</p><p>"+wrap("ghi")+"</p>", "def"],
         ['<p style="'+property+': '+command+'">abcdefghi</p>', n => [n.firstChild,6,n.firstChild,3],
          "<p>"+wrap("abc")+"def"+wrap("ghi")+"</p>", "def"],
+        ['<span style="'+property+': normal">'+tagText("def")+"</span>",
+         n => [n.firstChild,1,n.firstChild,0], "def", "def"],
+        ['<span style="'+property+': normal !important">'+tagText("def")+"</span>",
+         n => [n.firstChild,1,n.firstChild,0],
+         '<span style="'+property+': normal !important">def</span>', "def"],
+        [tagText('abc<span style="'+property+': normal">'+tagText("def")+"</span>ghi"),
+         n => [n.firstElementChild.firstChild.firstChild,3,n.firstElementChild.firstChild.firstChild,0],
+         wrap("abc")+"def"+wrap("ghi"), "def"],
         [tagText('<span style="'+property+': normal">abc'+tagText("def")+'ghi</span>'),
          n => [n.firstChild.children[0].firstChild,3,n.firstChild.children[0].firstChild,0],
          tagText('<span style="'+property+': normal">abcdefghi</span>'), "def"],
@@ -5145,6 +5153,14 @@ fn exec_command_partial_font_removal_keeps_containers_and_formats_their_other_ru
             !document.execCommand("redo") || box.innerHTML !== actual)
           failures.push([command, css, input, actual, selection.toString()]);
       }
+      box.style.setProperty(property, command);
+      box.innerHTML = '<span style="'+property+': normal">'+tagText("abc")+'</span>';
+      const reset = box.firstChild;
+      selection.selectAllChildren(reset.firstChild);
+      if (!document.execCommand(command) || box.firstChild !== reset || reset.innerHTML !== "abc" ||
+          document.queryCommandState(command))
+        failures.push([command, css, "inherited", box.innerHTML]);
+      box.style.removeProperty(property);
     }
   }
   return JSON.stringify(failures);
