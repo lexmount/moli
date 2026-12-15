@@ -1465,15 +1465,10 @@ img, canvas, iframe, svg { display: block; margin: 0; border: 0; padding: 0 }
                     .iter()
                     .filter(|diagnostic| diagnostic.code == "replaced-content-placeholder")
                     .count(),
-                0,
-                "the unavailable HTML image now has real fallback content instead of a placeholder"
+                1,
+                "the HTML image without a source keeps its empty content-box outline"
             );
-            assert!(replaced.fragments.iter().any(|fragment| matches!(fragment,
-                moli_layout::PaintFragment::Image(icon)
-                    if icon.destination.width == 16.0 && icon.destination.height == 16.0
-                        && replaced.image(icon.image).is_some_and(|resource|
-                            resource.image.width == 32 && resource.image.height == 32))),
-                "the fallback retains the attribute ratio and paints its broken-image icon");
+            assert!(replaced.images.is_empty(), "a missing source is not a failed image");
             assert_eq!(
                 replaced
                     .diagnostics

@@ -225,6 +225,20 @@ impl super::PageScriptHost {
                 .is_some_and(|selected| selected == identity.request_key)
     }
 
+    pub(in crate::native_bridge) fn reset_image_resource(&mut self, element: DomHandle) {
+        self.with_image_layout_input_change(element, |host| {
+            if host.dom_host().is_html_element_named(element, "img")
+                && let Some(document) = host.dom_host().owner_document_handle(element)
+                && crate::native_bridge::element::image_selected_request_key(host, element)
+                    .is_some()
+            {
+                host.image_resources.prepare_replacement(element, document);
+            } else {
+                host.image_resources.retire_element(element);
+            }
+        });
+    }
+
     pub(crate) fn retire_image_resource_for_element(&mut self, element: DomHandle) -> bool {
         self.with_image_layout_input_change(element, |host| {
             host.image_resources.retire_element(element)
@@ -433,6 +447,10 @@ impl super::PageScriptHost {
     ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
         self.image_resources
             .canvas_image_pixels(element, origin, size)
+    }
+
+    pub(crate) fn image_resource_failed(&self, element: DomHandle) -> bool {
+        self.image_resources.potential_availability(element) == Some(false)
     }
 
     pub(crate) fn image_resource_is_potentially_available(&self, element: DomHandle) -> bool {

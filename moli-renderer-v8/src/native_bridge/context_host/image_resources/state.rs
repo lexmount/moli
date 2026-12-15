@@ -35,10 +35,28 @@ struct ImageResourceSlot {
 }
 
 enum ImageResourceState {
-    Pending,
-    DecodeQueued(ImageResponseDescriptor),
+    // Keep only the presentation across source changes, including the gap
+    // before a lazy request is admitted. It cannot satisfy decode() or canvas.
+    AwaitingReplacement(LayoutImageResource),
+    Pending(Option<LayoutImageResource>),
+    DecodeQueued(ImageResponseDescriptor, Option<LayoutImageResource>),
     Ready(Arc<ReadyImageResource>),
     Failed,
+}
+
+impl ImageResourceSlot {
+    fn displayed_image(&self) -> Option<LayoutImageResource> {
+        match &self.state {
+            ImageResourceState::AwaitingReplacement(image) => Some(image.clone()),
+            ImageResourceState::Pending(image) | ImageResourceState::DecodeQueued(_, image) => {
+                image.clone()
+            }
+            ImageResourceState::Ready(resource) => {
+                resource.for_layout(self.identity.request_key.density())
+            }
+            ImageResourceState::Failed => None,
+        }
+    }
 }
 
 pub(super) struct ReadyImageResource {
@@ -196,14 +214,23 @@ impl ImageResourceStore {
     }
 
     pub(super) fn begin(&mut self, identity: ImageResourceRequestIdentity) {
-        let ready = self
+        let state = self
             .ready_by_request
-            .get(identity.document_handle, &identity.request_key);
+            .get(identity.document_handle, &identity.request_key)
+            .map(ImageResourceState::Ready)
+            .unwrap_or_else(|| {
+                let displayed = self
+                    .slots
+                    .get(&identity.element)
+                    .filter(|slot| slot.identity.document_handle == identity.document_handle)
+                    .and_then(ImageResourceSlot::displayed_image);
+                ImageResourceState::Pending(displayed)
+            });
         self.slots.insert(
             identity.element,
             ImageResourceSlot {
                 identity,
-                state: ready.map_or(ImageResourceState::Pending, ImageResourceState::Ready),
+                state,
                 scanned_preload: None,
             },
         );
@@ -211,7 +238,9 @@ impl ImageResourceStore {
     }
 
     pub(super) fn identity(&self, element: DomHandle) -> Option<&ImageResourceRequestIdentity> {
-        self.slots.get(&element).map(|slot| &slot.identity)
+        let slot = self.slots.get(&element)?;
+        (!matches!(slot.state, ImageResourceState::AwaitingReplacement(_)))
+            .then_some(&slot.identity)
     }
 
     pub(super) fn claim_scanned_preload(
@@ -236,11 +265,14 @@ impl ImageResourceStore {
         let Some(slot) = self.slots.get_mut(&identity.element) else {
             return false;
         };
-        if slot.identity != *identity || !matches!(slot.state, ImageResourceState::Pending) {
+        let ImageResourceState::Pending(previous) = &mut slot.state else {
+            return false;
+        };
+        if slot.identity != *identity {
             return false;
         }
         slot.scanned_preload = None;
-        slot.state = ImageResourceState::DecodeQueued(descriptor);
+        slot.state = ImageResourceState::DecodeQueued(descriptor, previous.take());
         true
     }
 
@@ -260,7 +292,7 @@ impl ImageResourceStore {
         let descriptor = match self.slots.get(&identity.element) {
             Some(ImageResourceSlot {
                 identity: current,
-                state: ImageResourceState::DecodeQueued(descriptor),
+                state: ImageResourceState::DecodeQueued(descriptor, _),
                 ..
             }) if current == identity => descriptor.clone(),
             _ => return false,
@@ -289,13 +321,15 @@ impl ImageResourceStore {
                 slot.scanned_preload = None;
                 true
             }
-            ImageResourceState::Pending => {
+            ImageResourceState::Pending(_) => {
                 slot.state = ImageResourceState::Ready(resource);
                 slot.scanned_preload = None;
                 self.visual_generation.bump();
                 true
             }
-            ImageResourceState::DecodeQueued(_) | ImageResourceState::Failed => false,
+            ImageResourceState::AwaitingReplacement(_)
+            | ImageResourceState::DecodeQueued(..)
+            | ImageResourceState::Failed => false,
         }
     }
 
@@ -340,11 +374,7 @@ impl ImageResourceStore {
     }
 
     pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
-        let slot = self.slots.get(&element)?;
-        let ImageResourceState::Ready(resource) = &slot.state else {
-            return None;
-        };
-        resource.for_layout(slot.identity.request_key.density())
+        self.slots.get(&element)?.displayed_image()
     }
 
     pub(super) fn canvas_image_pixels(
@@ -426,7 +456,8 @@ impl ImageResourceStore {
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
-            return None;
+            let image = slot.displayed_image()?;
+            return Some((image.intrinsic_width, image.intrinsic_height));
         };
         Some(intrinsic_dimensions(
             resource,
@@ -448,6 +479,19 @@ impl ImageResourceStore {
             }
         };
         Some((width.max(0.0) as u32, height.max(0.0) as u32))
+    }
+
+    pub(super) fn prepare_replacement(&mut self, element: DomHandle, document: DomHandle) {
+        if let Some(slot) = self.slots.get_mut(&element)
+            && slot.identity.document_handle == document
+            && let Some(image) = slot.displayed_image()
+        {
+            slot.state = ImageResourceState::AwaitingReplacement(image);
+            slot.scanned_preload = None;
+            self.prune_dead_ready_requests();
+        } else {
+            self.retire_element(element);
+        }
     }
 
     pub(super) fn retire_element(&mut self, element: DomHandle) -> bool {

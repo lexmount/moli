@@ -385,6 +385,8 @@ pub struct LayoutElementMetadata {
     pub table: Option<LayoutTableData>,
     pub list: Option<LayoutListData>,
     pub form_control: Option<LayoutFormControlData>,
+    /// An HTML img can have a selected resource before it has paintable pixels.
+    pub image_has_request: bool,
 }
 
 impl LayoutReplacedKind {
@@ -430,6 +432,7 @@ impl LayoutElementSemantics {
                     .then(LayoutListData::default),
                 form_control: matches!(category, LayoutElementCategory::FormControl(_))
                     .then(LayoutFormControlData::default),
+                image_has_request: false,
             },
         }
     }

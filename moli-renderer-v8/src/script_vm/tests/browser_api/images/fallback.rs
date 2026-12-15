@@ -314,6 +314,113 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
 }
 
 #[tokio::test]
+async fn image_without_a_source_loses_its_outline_while_loading_and_shows_failure_on_error() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut page = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-fallback.test/",
+            &loader,
+        );
+        page.set_layout_policy(policy);
+        page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        page.eval("globalThis.image = new Image(88, 53); image.dataset.src = 'slow.png'; document.body.append(image)").unwrap();
+        let has_border = |paint: &moli_layout::PaintSnapshot| {
+            paint.fragments.iter().any(|fragment| matches!(fragment,
+                moli_layout::PaintFragment::Border { rect, .. } if rect.width == 88. && rect.height == 53.))
+        };
+        let empty = fallback_snapshot(&mut page);
+        assert!(empty.images.is_empty() && has_border(&empty));
+        page.eval("image.src = image.dataset.src").unwrap();
+        let pending = page.take_pending_subresource_fetch_infos();
+        assert_eq!(pending.len(), 1);
+        let loading = fallback_snapshot(&mut page);
+        assert!(loading.images.is_empty() && !has_border(&loading));
+        assert_eq!(page.eval("image.complete").unwrap(), "false");
+        page.fulfill_pending_subresource_fetch(
+            pending[0].internal_id,
+            404,
+            vec![],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(vec![]),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut page, &loader, "missing image error").await;
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+        page.eval("image.removeAttribute('src')").unwrap();
+        assert!(fallback_snapshot(&mut page).images.is_empty());
+        page.eval("image.src = ''").unwrap();
+        run_next_image_event_task(&mut page, &loader, "empty image source").await;
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+    }
+}
+
+#[tokio::test]
+async fn pending_image_replacements_keep_the_last_painted_pixels_until_ready_or_failed() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut page = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-fallback.test/",
+            &loader,
+        );
+        page.set_layout_policy(policy);
+        page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        page.eval(
+            "globalThis.image = new Image(); document.body.append(image); image.src = 'first.gif'",
+        )
+        .unwrap();
+        let first = page.take_pending_subresource_fetch_infos();
+        page.fulfill_pending_subresource_fetch(
+            first[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut page, &loader, "first image").await;
+        let original = fallback_snapshot(&mut page);
+        let dimensions =
+            "[image.width, image.height, image.naturalWidth, image.complete].join('|')";
+        assert_eq!(page.eval(dimensions).unwrap(), "1|1|1|true");
+        for src in ["superseded.png", "new.png"] {
+            page.eval(&format!("image.src = '{src}'")).unwrap();
+            let loading = fallback_snapshot(&mut page);
+            assert!(std::sync::Arc::ptr_eq(
+                &original.images[0].image,
+                &loading.images[0].image
+            ));
+            assert_eq!(page.eval(dimensions).unwrap(), "1|1|0|false");
+        }
+        let requests = page.take_pending_subresource_fetch_infos();
+        let pixels = moli_image::RgbaImage::try_new(2, 3, [0, 255, 0, 255].repeat(6)).unwrap();
+        let png = moli_image::encode_png(&pixels).unwrap();
+        page.fulfill_pending_subresource_fetch(
+            requests.last().unwrap().internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/png".to_vec())],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(png.bytes),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut page, &loader, "new image").await;
+        let new = fallback_snapshot(&mut page);
+        assert_eq!(new.images[0].image.width, 2);
+        assert_eq!(page.eval(dimensions).unwrap(), "2|3|2|true");
+        page.eval("image.src = 'missing.png'").unwrap();
+        let pending = page.take_pending_subresource_fetch_infos();
+        assert_eq!(fallback_snapshot(&mut page).images[0].image.width, 2);
+        page.fulfill_pending_subresource_fetch(
+            pending[0].internal_id,
+            404,
+            vec![],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(vec![]),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut page, &loader, "replacement image error").await;
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+    }
+}
+
+#[tokio::test]
 async fn image_size_hints_follow_cascade_and_mutation_without_overriding_css_auto() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     loader.set_image_fetch_enabled(true);
@@ -363,7 +470,9 @@ fn image_fallback_keeps_the_document_quirks_dimension_rules() {
     ] {
         let mut page = new_parsed_test_vm(
             "https://image-fallback.test/",
-            &format!("{doctype}<html><body><img id='image' width='40'></body></html>"),
+            &format!(
+                "{doctype}<html><body><img id='image' src='' width='40'><img id='empty' width='40'></body></html>"
+            ),
         );
         page.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
         assert_eq!(page.eval("document.compatMode").unwrap(), compat_mode);
@@ -377,6 +486,13 @@ fn image_fallback_keeps_the_document_quirks_dimension_rules() {
             )
             .unwrap(),
             expected
+        );
+        assert_eq!(
+            page.eval(
+                "const empty=document.getElementById('empty');[empty.width,empty.height].join('|')"
+            )
+            .unwrap(),
+            "40|0"
         );
     }
 }
