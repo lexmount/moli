@@ -312,12 +312,13 @@ struct BufferConstructorArgs<'s> {
     init: BufferInit<'s>,
 }
 
-struct CanvasImageSource;
+/// Shared Web IDL source union for VideoFrame and canvas drawing APIs.
+pub struct CanvasImageSource;
 
 impl CanvasImageSource {
-    const NAME: &'static str = "CanvasImageSource";
+    pub const NAME: &'static str = "CanvasImageSource";
 
-    fn is_instance<'s>(
+    pub fn is_instance<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         source: v8::Local<'s, v8::Object>,
     ) -> bool {

@@ -139,7 +139,8 @@ pub fn draw_text_composited(
     rgba: [u8; 4],
     operation: CompositeOperation,
 ) {
-    if !surface_matches_len(pixels, canvas_width, canvas_height)
+    if pixels.is_empty()
+        || !surface_matches_len(pixels, canvas_width, canvas_height)
         || text.is_empty()
         || !x.is_finite()
         || !y.is_finite()
@@ -156,26 +157,25 @@ pub fn draw_text_composited(
     } else {
         operation
     };
-    let target = layer.as_deref_mut().unwrap_or(pixels);
-    let scale = text_scale(font);
-    let mut cursor_x = x.round() as i64;
-    let top = (y.round() + baseline.top_offset(scale)) as i64;
-    for ch in text.chars() {
-        if let Some(glyph) = BASIC_FONTS.get(ch) {
-            draw_glyph(
-                target,
-                canvas_width,
-                canvas_height,
-                glyph,
-                cursor_x,
-                top,
-                scale,
-                rgba,
-                paint,
-            );
+    let target = layer
+        .as_deref_mut()
+        .unwrap_or(pixels)
+        .as_chunks_mut::<4>()
+        .0;
+    visit_text_rects(text, x.round(), y.round(), font, baseline, |x, y, w, h| {
+        let left = (x as u32).min(canvas_width) as usize;
+        let right = ((x + w) as u32).min(canvas_width) as usize;
+        for row in (y as u32)..((y + h) as u32).min(canvas_height) {
+            let offset = row as usize * canvas_width as usize;
+            for pixel in &mut target[offset + left..offset + right] {
+                *pixel = if paint == CompositeOperation::SourceOver && rgba[3] == 255 {
+                    rgba
+                } else {
+                    paint.apply_rgba8(*pixel, rgba)
+                };
+            }
         }
-        cursor_x = cursor_x.saturating_add(i64::from(scale) * 9);
-    }
+    });
     if let Some(layer) = layer {
         for (dst, src) in pixels
             .as_chunks_mut::<4>()
@@ -185,6 +185,44 @@ pub fn draw_text_composited(
         {
             *dst = operation.apply_rgba8(*dst, *src);
         }
+    }
+}
+
+/// Visit contiguous runs of ink in the bitmap font, in user coordinates.
+/// Both direct pixel writes and transformed paths use the same glyph layout.
+pub fn visit_text_rects(
+    text: &str,
+    mut x: f64,
+    y: f64,
+    font: &str,
+    baseline: TextBaseline,
+    mut visit: impl FnMut(f64, f64, f64, f64),
+) {
+    let scale = text_scale(font);
+    let top = y + baseline.top_offset(scale);
+    let scale = f64::from(scale);
+    for ch in text.chars() {
+        if let Some(glyph) = BASIC_FONTS.get(ch) {
+            for (row, bits) in glyph.into_iter().enumerate() {
+                let mut bits = u16::from(bits);
+                let mut col = 0;
+                while bits != 0 {
+                    let skip = bits.trailing_zeros();
+                    col += skip;
+                    bits >>= skip;
+                    let len = bits.trailing_ones();
+                    visit(
+                        x + f64::from(col) * scale,
+                        top + row as f64 * scale,
+                        f64::from(len) * scale,
+                        scale,
+                    );
+                    bits >>= len;
+                    col += len;
+                }
+            }
+        }
+        x += 9.0 * scale;
     }
 }
 
@@ -198,45 +236,6 @@ fn parse_font_size_px(font: &str) -> u32 {
 
 fn text_scale(font: &str) -> u32 {
     (parse_font_size_px(font) / 8).max(1)
-}
-
-fn draw_glyph(
-    pixels: &mut [u8],
-    canvas_width: u32,
-    canvas_height: u32,
-    glyph: [u8; 8],
-    origin_x: i64,
-    origin_y: i64,
-    scale: u32,
-    rgba: [u8; 4],
-    operation: CompositeOperation,
-) {
-    for (row, bits) in glyph.into_iter().enumerate() {
-        for col in 0..8 {
-            if (bits & (1 << col)) == 0 {
-                continue;
-            }
-            let left = origin_x.saturating_add(i64::from(col) * i64::from(scale));
-            let top = origin_y.saturating_add(row as i64 * i64::from(scale));
-            let right = left
-                .saturating_add(i64::from(scale))
-                .min(i64::from(canvas_width));
-            let bottom = top
-                .saturating_add(i64::from(scale))
-                .min(i64::from(canvas_height));
-            for y in top.max(0)..bottom {
-                for x in left.max(0)..right {
-                    let i = y as usize * canvas_width as usize + x as usize;
-                    let pixel = &mut pixels.as_chunks_mut::<4>().0[i];
-                    *pixel = if operation == CompositeOperation::SourceOver && rgba[3] == 255 {
-                        rgba
-                    } else {
-                        operation.apply_rgba8(*pixel, rgba)
-                    };
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

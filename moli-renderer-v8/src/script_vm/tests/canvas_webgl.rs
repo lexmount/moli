@@ -1176,6 +1176,174 @@ fn canvas_text_metrics_keep_the_isolated_world_realm() {
 }
 
 #[test]
+fn canvas_pattern_snapshots_pixels_and_applies_live_transforms_to_fills_and_strokes() {
+    let mut vm = new_storage_test_vm("https://canvas-pattern.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const tile = new OffscreenCanvas(2, 1);
+  const ctx = tile.getContext('2d');
+  ctx.fillStyle = 'red';
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.fillStyle = 'blue';
+  ctx.fillRect(1, 0, 1, 1);
+  const pattern = ctx.createPattern(tile, 'repeat');
+  ctx.clearRect(0, 0, 2, 1);
+  const canvas = document.createElement('canvas');
+  canvas.width = 8;
+  canvas.height = 4;
+  const dest = canvas.getContext('2d');
+  dest.fillStyle = pattern;
+  dest.strokeStyle = pattern;
+  const read = y => {
+    const data = dest.getImageData(0, y, 8, 1).data;
+    let row = '';
+    for (let i = 0; i < data.length; i += 4) {
+      row += !data[i+3] ? '.' : data[i] ? 'R' : data[i+2] ? 'B' : '?';
+    }
+    return row;
+  };
+  dest.fillRect(1, 0, 3, 1);
+  dest.fillRect(4, 0, 4, 1);
+  pattern.setTransform({e: 1});
+  dest.fillRect(0, 1, 8, 1);
+  dest.translate(1, 0);
+  dest.beginPath();
+  dest.rect(0, 2, 7, 1);
+  dest.fill();
+  dest.globalAlpha = 0.5;
+  dest.strokeRect(-2, 3.5, 10, 4);
+  const result = [pattern instanceof CanvasPattern, dest.fillStyle === pattern,
+    dest.strokeStyle === pattern, read(0), read(1), read(2), read(3),
+    dest.getImageData(3, 3, 1, 1).data[3]];
+  dest.fillStyle = 'red';
+  result.push(dest.fillStyle);
+  canvas.width = 1;
+  result.push(dest.strokeStyle);
+  return JSON.stringify(result);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r##"[true,true,true,".BRBRBRB","BRBRBRBR",".BRBRBRB","RBRBRBRB",128,"#ff0000","#000000"]"##
+    );
+}
+
+#[test]
+fn canvas_pattern_text_skips_empty_destination_surfaces() {
+    let mut vm = new_storage_test_vm("https://canvas-empty-pattern-text.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const tile = new OffscreenCanvas(1, 1);
+  tile.getContext('2d').fillRect(0, 0, 1, 1);
+  for (const [w, h] of [[0, 12], [12, 0]]) {
+    const html = document.createElement('canvas');
+    html.width = w;
+    html.height = h;
+    for (const canvas of [html, new OffscreenCanvas(w, h)]) {
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = ctx.strokeStyle = ctx.createPattern(tile, 'repeat');
+      ctx.fillText('F', 0, 8);
+      ctx.strokeText('F', 0, 8);
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_pattern_text_transforms_glyphs_and_samples_with_global_alpha() {
+    let mut vm = new_storage_test_vm("https://canvas-pattern-text.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const tile = new OffscreenCanvas(2, 1);
+  const tc = tile.getContext('2d');
+  tc.fillStyle = 'red';
+  tc.fillRect(0, 0, 1, 1);
+  tc.fillStyle = 'blue';
+  tc.fillRect(1, 0, 1, 1);
+  const html = document.createElement('canvas');
+  html.width = 48;
+  html.height = 24;
+  for (const canvas of [html, new OffscreenCanvas(48, 24)]) {
+    const ctx = canvas.getContext('2d');
+    ctx.font = '8px monospace';
+    ctx.textBaseline = 'top';
+    const pattern = ctx.createPattern(tile, 'repeat');
+    ctx.fillStyle = ctx.strokeStyle = pattern;
+    pattern.setTransform({e: 1});
+    for (const method of ['fillText', 'strokeText']) {
+      ctx.resetTransform();
+      ctx.clearRect(0, 0, 48, 24);
+      ctx.globalAlpha = 1;
+      ctx[method]('F', 0, 0);
+      const original = ctx.getImageData(0, 0, 8, 8).data;
+      if (!original.some((v,i) => i%4 === 3 && v === 255)) return 'blank reference';
+      ctx.clearRect(0, 0, 48, 24);
+      ctx.translate(13, 3);
+      ctx.scale(2, 2);
+      ctx.globalAlpha = 0.5;
+      ctx[method]('F', 0, 0);
+      const moved = ctx.getImageData(0, 0, 48, 24).data;
+      for (let y = 0; y < 24; ++y) {
+        for (let x = 0; x < 48; ++x) {
+          const u = Math.floor((x - 13)/2), v = Math.floor((y - 3)/2);
+          const ink = u >= 0 && u < 8 && v >= 0 && v < 8 && original[4*(v*8+u)+3];
+          const i = 4*(y*48+x);
+          if (moved[i+3] !== (ink ? 128 : 0)) return [method, 'alpha', x, y, moved[i+3]].join();
+          if (ink && moved[i+(u%2 ? 0 : 2)] !== 255) return [method, 'tile', x, y].join();
+        }
+      }
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_pattern_repeats_on_each_axis_and_validates_sources() {
+    let mut vm = new_storage_test_vm("https://canvas-pattern.test/");
+    let result = vm.eval(r#"
+(() => {
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 1;
+  tile.getContext('2d').fillRect(0, 0, 1, 1);
+  const dst = new OffscreenCanvas(2, 2).getContext('2d');
+  const results = ['', null, 'repeat', 'repeat-x', 'repeat-y', 'no-repeat'].map(mode => {
+    dst.clearRect(0, 0, 2, 2);
+    dst.fillStyle = dst.createPattern(tile, mode);
+    dst.fillRect(0, 0, 2, 2);
+    return [...dst.getImageData(0, 0, 2, 2).data].filter((v,i) => i % 4 === 3).map(Number).join(',');
+  });
+  const error = fn => { try { fn(); } catch (e) { return e.name; } };
+  results.push(error(() => dst.createPattern(tile, 'REPEAT')),
+    error(() => dst.createPattern({}, 'repeat')),
+    error(() => dst.createPattern(new OffscreenCanvas(0, 1), 'repeat')));
+  return JSON.stringify(results);
+})()
+"#).unwrap();
+    assert_eq!(
+        result,
+        r##"["255,255,255,255","255,255,255,255","255,255,255,255","255,255,0,0","255,0,255,0","255,0,0,0","SyntaxError","TypeError","InvalidStateError"]"##
+    );
+}
+
+#[test]
 fn html_canvas_linear_gradient_surface_is_available_for_fingerprinting_scripts() {
     let mut vm = new_storage_test_vm("https://canvas-linear-gradient-surface.test/");
 

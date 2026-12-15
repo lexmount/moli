@@ -23,7 +23,7 @@ pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
     Some((pixels, width, height))
 }
 
-fn image_source_snapshot<'s>(
+pub(super) fn image_source_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
     size: CanvasImageSize,

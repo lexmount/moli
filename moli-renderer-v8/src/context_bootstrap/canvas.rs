@@ -91,6 +91,7 @@ mod image_bitmap;
 mod offscreen;
 mod path;
 mod path2d;
+mod pattern;
 mod state;
 mod transform;
 use moli_webapi::webgl;
@@ -143,6 +144,7 @@ pub(crate) use offscreen::{
     offscreen_canvas_transfer_to_image_bitmap_callback,
 };
 pub(crate) use path2d::path_2d_constructor_callback;
+pub(crate) use pattern::canvas_context_create_pattern_callback;
 pub(crate) use webgl::{build_webgl_context_object, build_webgl2_context_object};
 
 pub(super) fn install_canvas_template_bindings<'s>(
@@ -152,6 +154,7 @@ pub(super) fn install_canvas_template_bindings<'s>(
 ) {
     webgl::install_template_bindings(scope, template, interface_name);
     match interface_name {
+        "CanvasPattern" => pattern::install(scope, template),
         "CanvasGradient" => moli_webapi::canvas_gradient::install(scope, template),
         "HTMLCanvasElement" => {
             let prototype = template.prototype_template(scope);

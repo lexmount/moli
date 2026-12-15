@@ -9,6 +9,7 @@ use style::color::AbsoluteColor;
 
 use super::color::CanvasColorStyle;
 use super::path::Canvas2dPathState;
+use super::pattern::Tile;
 use crate::util::{get_private_value, set_private_value};
 
 const CANVAS_STATE_SLOT: &str = "__moliCanvasState";
@@ -23,6 +24,7 @@ struct CanvasStates {
 struct CanvasStateEntry {
     _owner: v8::Weak<v8::Object>,
     path: Rc<RefCell<Canvas2dPathState>>,
+    tile: Option<Rc<Tile>>,
     fill: AbsoluteColor,
     stroke: AbsoluteColor,
     text_baseline: TextBaseline,
@@ -78,6 +80,7 @@ fn with_canvas_state<'s, T>(
             CanvasStateEntry {
                 _owner: owner,
                 path: Rc::new(RefCell::new(Canvas2dPathState::default())),
+                tile: None,
                 fill: AbsoluteColor::BLACK,
                 stroke: AbsoluteColor::BLACK,
                 text_baseline: TextBaseline::default(),
@@ -101,6 +104,21 @@ pub(super) fn canvas_path_state<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Rc<RefCell<Canvas2dPathState>> {
     with_canvas_state(scope, object, |state| state.path.clone())
+}
+
+pub(super) fn set_pattern_tile<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    pattern: v8::Local<'s, v8::Object>,
+    tile: Tile,
+) {
+    with_canvas_state(scope, pattern, |state| state.tile = Some(Rc::new(tile)));
+}
+
+pub(super) fn pattern_tile<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    pattern: v8::Local<'s, v8::Object>,
+) -> Option<Rc<Tile>> {
+    with_canvas_state(scope, pattern, |state| state.tile.clone())
 }
 
 pub(super) fn canvas_color<'s>(
