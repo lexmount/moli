@@ -2892,6 +2892,84 @@ fn exec_command_delete_keeps_live_ranges_and_styles_when_merging_blocks() {
 }
 
 #[test]
+fn exec_command_delete_limits_block_styles_to_the_original_text_when_joining_inline_content() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-inline-suffix.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const selection = getSelection();
+  const failures = [];
+  for (const css of [false, true]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    for (const command of ["delete", "forwardDelete"]) {
+      for (const html of [
+        '<p style="color:blue">foo</p>bar',
+        '<div style="color:blue"><p style="color:green">foo</p></div>bar',
+        '<div style="color:blue"><p>foo</p></div>bar'
+      ]) {
+        box.innerHTML = html;
+        const paragraph = box.querySelector("p");
+        const text = paragraph.firstChild, suffix = box.lastChild;
+        const color = getComputedStyle(paragraph).color;
+        const inside = new Range();
+        inside.setStart(text, 1);
+        inside.setEnd(text, 3);
+        if (command === "delete") selection.collapse(suffix, 0);
+        else selection.collapse(text, 3);
+        const ok = document.execCommand(command);
+        const wrapper = text.parentElement;
+        if (!ok || wrapper.localName !== (css ? "span" : "font") ||
+            wrapper.parentNode !== paragraph || wrapper.nextSibling !== suffix ||
+            getComputedStyle(wrapper).color !== color ||
+            paragraph.hasAttribute("style") || box.firstChild.hasAttribute("style") ||
+            selection.anchorNode !== text || selection.anchorOffset !== 3 ||
+            inside.startContainer !== text || inside.toString() !== "oo")
+          failures.push([css, command, html, box.innerHTML]);
+      }
+    }
+  }
+  document.execCommand("styleWithCSS", false, "false");
+  box.innerHTML = '<p style="font-weight:bold;font-style:italic;text-decoration:underline;text-align:center">foo</p>bar';
+  const original = box.innerHTML;
+  selection.collapse(box.lastChild, 0);
+  document.execCommand("delete");
+  const joined = box.innerHTML;
+  const p = box.firstChild;
+  if (p.style.textAlign !== "center" || p.style.fontWeight || p.style.fontStyle ||
+      p.style.textDecoration || p.lastChild.data !== "bar" ||
+      !["b", "i", "u"].every(tag => p.querySelector(tag)?.textContent === "foo") ||
+      !document.execCommand("undo") || box.innerHTML !== original ||
+      !document.execCommand("redo") || box.innerHTML !== joined)
+    failures.push(["formatting", joined, box.innerHTML]);
+
+  box.innerHTML = '<div style="color:blue"><p style="color:green">keep</p><p>foo</p></div>bar';
+  const keep = box.querySelector("p").firstChild;
+  const last = box.firstChild.lastChild;
+  selection.collapse(box.lastChild, 0);
+  if (!document.execCommand("delete") || keep.parentNode !== box.querySelector("p") ||
+      last.firstChild.textContent !== "foo" || last.lastChild.data !== "bar" ||
+      getComputedStyle(last.firstChild).color !== "rgb(0, 0, 255)")
+    failures.push(["sibling paragraph", box.innerHTML]);
+
+  box.innerHTML = '<div style="color:blue"><div contenteditable="false">keep</div><p>foo</p></div>bar';
+  const locked = box.firstChild.firstChild, suffix = box.lastChild;
+  const color = getComputedStyle(box).color;
+  selection.collapse(suffix, 0);
+  if (!document.execCommand("delete") || locked.parentNode !== box.firstChild ||
+      getComputedStyle(locked).color !== "rgb(0, 0, 255)" ||
+      getComputedStyle(suffix.parentElement).color !== color)
+    failures.push(["noneditable", box.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"#).expect("joining trailing inline content");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_joins_adjacent_lists_and_preserves_their_ranges() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-list-join.test/");
     let result = vm

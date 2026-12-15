@@ -1,4 +1,4 @@
-use super::block_join::{blocks_to_join, join_blocks};
+use super::block_join::{BlockJoin, BlockStylePolicy, blocks_to_join, join_blocks};
 use super::deletion::{editing_block, prune_empty_boundary};
 use super::line_break::{allows_inline_editing_content, table};
 use super::{
@@ -80,7 +80,7 @@ pub(crate) fn replace_editable_selection_with_image(
                 document,
                 host,
                 blocks,
-                None,
+                BlockJoin::All(BlockStylePolicy::KeepOnBlock),
                 &is_editable,
             )?;
         }
