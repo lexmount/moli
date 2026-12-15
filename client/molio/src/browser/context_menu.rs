@@ -65,6 +65,7 @@ struct Item {
 }
 
 pub(super) struct ContextMenu {
+    tab: TabId,
     position: Point<Pixels>,
     items: Vec<Item>,
     selected: Option<usize>,
@@ -80,8 +81,9 @@ fn shortcut(key: &str) -> String {
 }
 
 impl ContextMenu {
-    fn new(position: Point<Pixels>) -> Self {
+    fn new(tab: TabId, position: Point<Pixels>) -> Self {
         Self {
+            tab,
             position,
             items: Vec::new(),
             selected: None,
@@ -237,7 +239,7 @@ impl BrowserWindow {
             return;
         };
         let target = &request.target;
-        let mut menu = ContextMenu::new(request.position);
+        let mut menu = ContextMenu::new(tab.id, request.position);
         if let Some(link) = &target.link {
             menu.resource(link, false, target.allows_downloads);
         }
@@ -297,7 +299,7 @@ impl BrowserWindow {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
-        let mut menu = ContextMenu::new(position);
+        let mut menu = ContextMenu::new(id, position);
         menu.item("New tab", Command::NewTab).shortcut = Some(shortcut("T"));
         menu.separate();
         if tab.connection.is_some() {
@@ -333,7 +335,7 @@ impl BrowserWindow {
         if !self.address.read(cx).focus.is_focused(window) {
             self.focus_address(window, cx);
         }
-        let mut menu = ContextMenu::new(position);
+        let mut menu = ContextMenu::new(self.active, position);
         menu.edit_items(
             EditTarget::Address,
             !self.address.read(cx).selection().is_empty(),
@@ -341,6 +343,12 @@ impl BrowserWindow {
         );
         self.popup = Some(Popup::Context(menu));
         cx.notify();
+    }
+
+    pub(super) fn dismiss_context_menu_for_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if matches!(&self.popup, Some(Popup::Context(menu)) if menu.tab == id) {
+            self.dismiss_context_menu(cx);
+        }
     }
 
     pub(super) fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) {

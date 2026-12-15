@@ -508,6 +508,7 @@ impl BrowserWindow {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
+        self.dismiss_context_menu_for_tab(id, cx);
         let mut tab = self.tabs.remove(index);
         if let Some(mut tools) = tab.tools.take() {
             tools.close_window(cx);
@@ -599,7 +600,6 @@ impl BrowserWindow {
                 surface.update_editor(document, editor, ack, window, cx)
             });
             if document_changed || entered_error {
-                self.dismiss_context_menu(cx);
                 self.surface
                     .update(cx, |surface, cx| surface.clear_frame(window, cx));
             }
@@ -609,6 +609,10 @@ impl BrowserWindow {
                 |tab| format!("{} · molio", tab.title()),
             );
             window.set_window_title(&title);
+        }
+        // A foreground commit must leave a background tab's menu alone.
+        if document_changed || entered_error {
+            self.dismiss_context_menu_for_tab(id, cx);
         }
         cx.notify();
     }
