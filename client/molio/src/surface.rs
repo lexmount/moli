@@ -410,8 +410,24 @@ impl MoliSurface {
     }
 
     fn apply_text_edit(&mut self, action: RendererViewportEditAction) -> bool {
+        let password_selection = self
+            .text_input
+            .editor()
+            .filter(|editor| {
+                editor.password
+                    && editor.marked.is_none()
+                    && matches!(
+                        action,
+                        RendererViewportEditAction::Paste { .. }
+                            | RendererViewportEditAction::SelectAll
+                    )
+            })
+            .map(|editor| editor.selection.clone());
         if let Some(edit) = self.text_input.edit(action) {
-            self.send(TabCommand::Edit(edit));
+            self.send(TabCommand::Edit {
+                edit,
+                password_selection,
+            });
             true
         } else {
             false

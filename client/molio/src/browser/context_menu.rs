@@ -18,10 +18,27 @@ use crate::{
     text_input::EditCommand,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, PartialEq)]
 enum EditTarget {
-    Page(u32, u64),
+    Page {
+        document: RendererDocumentLifecycleIdentity,
+        target: u32,
+        selection: std::ops::Range<usize>,
+        revision: Option<u64>,
+    },
     Address,
+}
+
+impl EditTarget {
+    fn page(state: &crate::host::TabState) -> Option<Self> {
+        let editor = state.editor.as_ref()?;
+        Some(Self::Page {
+            document: state.document?,
+            target: editor.target,
+            selection: editor.selection.clone(),
+            revision: (!editor.password || editor.marked.is_some()).then_some(editor.revision),
+        })
+    }
 }
 
 enum Command {
@@ -106,7 +123,7 @@ impl ContextMenu {
             ("Paste", "V", EditCommand::Paste, can_paste),
             ("Select all", "A", EditCommand::SelectAll, true),
         ] {
-            self.item(label, enabled.then_some(Command::Edit(target, edit)))
+            self.item(label, enabled.then(|| Command::Edit(target.clone(), edit)))
                 .shortcut = Some(shortcut(key));
         }
     }
@@ -232,12 +249,11 @@ impl BrowserWindow {
             let Some(editor) = state.editor.as_ref().filter(|editor| editor.target == id) else {
                 return;
             };
+            let Some(target) = EditTarget::page(&state) else {
+                return;
+            };
             menu.separate();
-            menu.edit_items(
-                EditTarget::Page(id, editor.revision),
-                !editor.password && !editor.selection.is_empty(),
-                cx,
-            );
+            menu.edit_items(target, !editor.password && !editor.selection.is_empty(), cx);
         } else if let Some(text) = &target.selected_text {
             menu.separate();
             menu.item("Copy", Command::CopySelection(target.copy_target))
@@ -365,14 +381,23 @@ impl BrowserWindow {
                 self.send(TabCommand::SavePage { document, format })
             }
             Command::Search(text) => self.add_tab(Some(search_url(&text).into()), window, cx),
-            Command::Edit(EditTarget::Page(id, revision), edit) => {
-                let editor = self
-                    .current()
-                    .and_then(|t| t.state.editor.as_ref())
-                    .map(|e| (e.target, e.revision));
-                if editor == Some((id, revision)) {
-                    self.surface
-                        .update(cx, |surface, cx| surface.edit_command(edit, window, cx));
+            Command::Edit(expected @ EditTarget::Page { .. }, edit) => {
+                let Some(connection) = self.current().and_then(|tab| tab.connection.as_ref())
+                else {
+                    return;
+                };
+                let state = connection.state.borrow();
+                if EditTarget::page(&state) == Some(expected) {
+                    self.surface.update(cx, |surface, cx| {
+                        surface.update_editor(
+                            state.document,
+                            state.editor.clone(),
+                            state.editor_ack,
+                            window,
+                            cx,
+                        );
+                        surface.edit_command(edit, window, cx);
+                    });
                 }
             }
             Command::Edit(EditTarget::Address, edit) => {

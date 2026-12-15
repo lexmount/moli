@@ -287,6 +287,55 @@ fn editor_menu_preserves_focus_for_paste_and_protects_passwords() -> Result<()> 
 }
 
 #[test]
+fn password_menu_pastes_after_an_unrelated_dom_change() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <input style="width:200px;height:60px" type="password"
+            oninput="document.title = 'Length ' + this.value.length">
+        <script>
+        const password = document.querySelector('input');
+        let pastes = 0;
+        password.onpaste = () => ++pastes;
+        password.oncontextmenu = () => setTimeout(() => {
+            if (password.value.length) password.select();
+            document.title = password.value.length ? 'Selected' : 'Updated';
+        }, 75);
+        onkeydown = () => document.title = 'Pastes ' + pastes;
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    cx.write_to_clipboard(ClipboardItem::new_string("abcd".into()));
+    open_menu(&browser, &mut cx, origin + point(px(33.), px(28.)))?;
+    wait_for_browser(&browser, &mut cx, "DOM did not change", |view| {
+        view.current().unwrap().title() == "Updated"
+    })?;
+    let paste = cx.debug_bounds("context-item-2").unwrap().center();
+    cx.simulate_click(paste, Default::default());
+    wait_for_browser(&browser, &mut cx, "password paste did not apply", |view| {
+        view.current().unwrap().title() == "Length 4"
+    })?;
+
+    // A real selection change invalidates the original command, even when
+    // the watch receiver has not delivered an updated editor to the menu.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    open_menu(&browser, &mut cx, origin + point(px(33.), px(28.)))?;
+    wait_for_browser(&browser, &mut cx, "selection did not change", |view| {
+        view.current().unwrap().title() == "Selected"
+    })?;
+    let paste = cx.debug_bounds("context-item-2").unwrap().center();
+    cx.simulate_click(paste, Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("left");
+    wait_for_browser(&browser, &mut cx, "no paste count", |view| {
+        view.current().unwrap().title().starts_with("Pastes ")
+    })?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), "Pastes 1")
+    })?;
+    Ok(())
+}
+
+#[test]
 fn menu_select_all_includes_non_text_children_of_contenteditable() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>
