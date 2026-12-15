@@ -1,9 +1,8 @@
 use super::super::window_runtime::{
     build_legacy_storage_quota_object, initialize_service_worker_container,
-    navigator_get_battery_callback, navigator_java_enabled_callback,
-    navigator_legacy_get_user_media_callback,
-    navigator_permissions_query_callback, navigator_send_beacon_callback,
-    navigator_service_worker_controller_getter_callback,
+    navigator_can_share_callback, navigator_get_battery_callback, navigator_java_enabled_callback,
+    navigator_legacy_get_user_media_callback, navigator_permissions_query_callback,
+    navigator_send_beacon_callback, navigator_service_worker_controller_getter_callback,
     navigator_service_worker_controllerchange_handler_getter_callback,
     navigator_service_worker_controllerchange_handler_setter_callback,
     navigator_service_worker_get_registration_callback,
@@ -12,11 +11,11 @@ use super::super::window_runtime::{
     navigator_service_worker_message_handler_setter_callback,
     navigator_service_worker_messageerror_handler_getter_callback,
     navigator_service_worker_messageerror_handler_setter_callback,
-    navigator_service_worker_register_callback, navigator_storage_estimate_callback,
-    navigator_storage_get_directory_callback, navigator_storage_persist_callback,
-    navigator_storage_persisted_callback, navigator_vibrate_callback,
-    permission_status_name_getter_callback, permission_status_state_getter_callback,
-    service_worker_object_set_owner_scope,
+    navigator_service_worker_register_callback, navigator_share_callback,
+    navigator_storage_estimate_callback, navigator_storage_get_directory_callback,
+    navigator_storage_persist_callback, navigator_storage_persisted_callback,
+    navigator_vibrate_callback, permission_status_name_getter_callback,
+    permission_status_state_getter_callback, service_worker_object_set_owner_scope,
 };
 use super::super::*;
 use super::clipboard::{build_clipboard_object, install_clipboard_template_bindings};
@@ -234,6 +233,13 @@ struct NavigatorPrototypeMethodsDeclaration {
 
     #[webapi(method = "webkitGetUserMedia", enumerable, length = 3, callback = navigator_legacy_get_user_media_callback)]
     webkit_get_user_media: (),
+
+    // Web Share: [SecureContext], removed below for insecure realms.
+    #[webapi(method, enumerable, length = 0, callback = navigator_share_callback, returns_promise)]
+    share: (),
+
+    #[webapi(method, enumerable, length = 0, callback = navigator_can_share_callback)]
+    can_share: (),
 }
 
 #[derive(WebApiObject)]
@@ -769,6 +775,17 @@ pub(in crate::context_bootstrap) fn navigator_has_sticky_activation<'s>(
         .is_some_and(|(host, owner)| unsafe { &*host }.window_has_been_active(owner))
 }
 
+/// Transient activation of the Window that owns `navigator` (Web Share and
+/// other activation-gated Navigator methods).
+pub(in crate::context_bootstrap) fn navigator_has_transient_activation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    navigator: v8::Local<'s, v8::Object>,
+) -> bool {
+    navigator_runtime_data_object(scope, navigator)
+        .and_then(|backing| user_activation_owner(scope, backing))
+        .is_some_and(|(host, owner)| unsafe { &*host }.window_has_transient_user_activation(owner))
+}
+
 /// Navigator backing objects and their UserActivation wrappers share a Window owner.
 fn user_activation_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -936,6 +953,8 @@ fn filter_navigator_secure_context_exposure<'s>(
         delete_object_property(scope, prototype, "clipboard")?;
         delete_object_property(scope, prototype, "credentials")?;
         delete_object_property(scope, prototype, "mediaDevices")?;
+        delete_object_property(scope, prototype, "share")?;
+        delete_object_property(scope, prototype, "canShare")?;
         delete_object_property(scope, prototype, "storage")?;
         delete_object_property(scope, prototype, "storageBuckets")?;
         delete_object_property(scope, prototype, "serviceWorker")?;

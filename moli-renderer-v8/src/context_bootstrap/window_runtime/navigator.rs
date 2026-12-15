@@ -18,7 +18,7 @@ use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiFunctionTemplate, WebA
 use crate::context_bootstrap::navigator_runtime::{
     STORAGE_BUCKET_MANAGER_CHILD_HANDLE_SLOT, STORAGE_BUCKET_MANAGER_POPUP_ID_SLOT,
     STORAGE_MANAGER_CHILD_HANDLE_SLOT, STORAGE_MANAGER_POPUP_ID_SLOT,
-    navigator_has_sticky_activation,
+    navigator_has_sticky_activation, navigator_has_transient_activation,
 };
 use crate::context_bootstrap::storage_buckets::{
     StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
@@ -2101,3 +2101,109 @@ pub(in crate::context_bootstrap) fn navigator_legacy_get_user_media_callback<'s>
     let _ = resolver.get_promise(scope).catch(scope, error_callback);
 }
 
+/// Web Share, "validate share data": at least one of title, text, url or
+/// files; a non-empty `files` unless title/text/url is present; and a `url`
+/// that parses against the document base and uses a sharable (HTTP(S))
+/// scheme. File sharing itself is treated as supported, as on desktop Chrome.
+fn validate_share_data<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    data: v8::Local<'s, v8::Value>,
+) -> bool {
+    let Ok(data) = v8::Local::<v8::Object>::try_from(data) else {
+        return false;
+    };
+    let member = |scope: &mut v8::PinScope<'s, '_>, name: &'static str| {
+        let key = v8str(scope, name);
+        data.get(scope, key.into())
+            .filter(|value| !value.is_undefined())
+    };
+    let title = member(scope, "title");
+    let text = member(scope, "text");
+    let url = member(scope, "url");
+    let files = member(scope, "files");
+    let title_text_or_url = title.is_some() || text.is_some() || url.is_some();
+    if !title_text_or_url && files.is_none() {
+        return false;
+    }
+    if let Some(files) = files {
+        let empty = v8::Local::<v8::Object>::try_from(files)
+            .ok()
+            .and_then(|files| {
+                let key = v8str(scope, "length");
+                files.get(scope, key.into())
+            })
+            .and_then(|length| length.number_value(scope))
+            .is_none_or(|length| length == 0.0);
+        if !title_text_or_url && empty {
+            return false;
+        }
+    }
+    if let Some(url) = url {
+        let Some(url) = url
+            .to_string(scope)
+            .map(|url| url.to_rust_string_lossy(scope))
+        else {
+            return false;
+        };
+        let global = scope.get_current_context().global(scope);
+        let base = {
+            let document_key = v8str(scope, "document");
+            let base_key = v8str(scope, "baseURI");
+            global
+                .get(scope, document_key.into())
+                .and_then(|document| v8::Local::<v8::Object>::try_from(document).ok())
+                .and_then(|document| document.get(scope, base_key.into()))
+                .map(|base| base.to_rust_string_lossy(scope))
+                .and_then(|base| url::Url::parse(&base).ok())
+        };
+        let parsed = match base {
+            Some(base) => base.join(&url),
+            None => url::Url::parse(&url),
+        };
+        if !parsed.is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `navigator.canShare(data)`.
+pub(in crate::context_bootstrap) fn navigator_can_share_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let valid = validate_share_data(scope, args.get(0));
+    rv.set_bool(valid);
+}
+
+/// `navigator.share(data)` (Web Share, share() steps 6-13): without transient
+/// activation a "NotAllowedError"; invalid data a TypeError; otherwise there
+/// is no share target in a headless browser, which the spec answers with an
+/// "AbortError" as if the user dismissed the picker.
+pub(in crate::context_bootstrap) fn navigator_share_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
+    rv.set(resolver.get_promise(scope).into());
+    let error = if !navigator_has_transient_activation(scope, args.this()) {
+        crate::native_bridge::abort::dom_exception_value(
+            scope,
+            "Failed to execute 'share' on 'Navigator': Must be handling a user gesture to perform a share request.",
+            "NotAllowedError",
+        )
+    } else if !validate_share_data(scope, args.get(0)) {
+        let message = v8str(
+            scope,
+            "Failed to execute 'share' on 'Navigator': No known share data fields supplied. If using only new fields (other than title, text and url), you must feature-detect them first.",
+        );
+        v8::Exception::type_error(scope, message)
+    } else {
+        crate::native_bridge::abort::dom_exception_value(scope, "Share canceled", "AbortError")
+    };
+    let _ = resolver.reject(scope, error);
+}

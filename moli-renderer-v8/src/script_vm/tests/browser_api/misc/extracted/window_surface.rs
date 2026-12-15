@@ -867,3 +867,53 @@ fn window_interface_registration_preserves_public_order_and_alias_identity() {
         "true;true;true;true;vendorSub,productSub,vendor,maxTouchPoints,userActivation;true;true;true"
     );
 }
+
+/// Web Share as on desktop Chrome: present only in secure contexts;
+/// `canShare` runs "validate share data"; `share` without a user gesture
+/// rejects with a "NotAllowedError" DOMException.
+#[test]
+fn navigator_web_share_validates_data_and_requires_activation() {
+    let mut vm = new_storage_test_vm("https://share.test/page");
+    vm.exec(
+        r#"
+        (() => {
+          const can = [
+            navigator.canShare(),
+            navigator.canShare({}),
+            navigator.canShare({ title: "t" }),
+            navigator.canShare({ url: "/relative" }),
+            navigator.canShare({ url: "file:///etc/passwd" }),
+            navigator.canShare({ url: "ws://share.test/" }),
+            navigator.canShare({ url: "http://[" }),
+            navigator.canShare({ files: [] }),
+            navigator.canShare({ text: "t", files: [] }),
+          ];
+          return navigator.share({ title: "t" }).then(
+            () => "resolved",
+            (error) => `${error instanceof DOMException}:${error.name}`
+          ).then((share) => {
+            globalThis.__shareProbe = JSON.stringify({
+              can,
+              share,
+              lengths: [navigator.share.length, navigator.canShare.length],
+            });
+          });
+        })()
+        "#,
+        None,
+    )
+    .expect("share probe should schedule");
+    let result = vm
+        .eval("String(globalThis.__shareProbe)")
+        .expect("share probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"can":[false,false,true,true,false,false,false,false,true],"share":"true:NotAllowedError","lengths":[0,0]}"#
+    );
+
+    let mut insecure = new_storage_test_vm("http://share.test/page");
+    let exposed = insecure
+        .eval("JSON.stringify(['share' in navigator, 'canShare' in navigator, typeof navigator.getUserMedia])")
+        .expect("insecure probe should evaluate");
+    assert_eq!(exposed, r#"[false,false,"function"]"#);
+}

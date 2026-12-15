@@ -26,7 +26,8 @@ pub(in crate::context_bootstrap) use self::navigator::{
     STORAGE_MANAGER_POPUP_ID_SLOT, build_storage_manager_worker_template,
     finalize_navigator_credentials_realm_bindings,
     install_storage_manager_constructor_template_bindings, navigator_has_sticky_activation,
-    service_worker_container_for_client, service_worker_owner_token_value,
+    navigator_has_transient_activation, service_worker_container_for_client,
+    service_worker_owner_token_value,
 };
 #[cfg(test)]
 pub(crate) use self::navigator::{
