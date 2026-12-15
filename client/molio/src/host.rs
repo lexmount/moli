@@ -93,6 +93,7 @@ pub enum TabError {
 
 pub enum TabCommand {
     Navigate(Option<String>),
+    OpenResource(url::Url, moli_core::page::RendererNavigationInitiator),
     Download(Box<moli_core::page::RendererPendingDownloadActivation>),
     SavePage {
         document: RendererDocumentLifecycleIdentity,
@@ -758,6 +759,15 @@ async fn run_tab(
                         start_navigation(&page, &tab.state, target)
                             .map(|task| navigation = Some(task))
                     }
+                    TabCommand::OpenResource(url, initiator) => {
+                        let target = url.to_string();
+                        page.start_viewport_resource_navigation(url, initiator).map(|pending| {
+                            if let Some(previous) = navigation.take() {
+                                previous.abort();
+                            }
+                            navigation = Some(track_navigation(&tab.state, Some(target), pending));
+                        })
+                    }
                     TabCommand::Download(activation) if activity.visible => {
                         downloads.start(*activation);
                         Ok(())
@@ -994,17 +1004,25 @@ fn start_navigation(
     target: Option<String>,
 ) -> Result<PendingNavigation> {
     let pending = page.start_viewport_navigation(target.clone())?;
+    Ok(track_navigation(state, target, pending))
+}
+
+fn track_navigation(
+    state: &watch::Sender<TabState>,
+    target: Option<String>,
+    pending: moli_core::page::PendingPageCommand,
+) -> PendingNavigation {
     state.send_modify(|state| {
         state.loading = true;
         state.error = None;
         state.pending_url = target;
     });
-    Ok(tokio::task::spawn_local(async move {
+    tokio::task::spawn_local(async move {
         pending
             .wait()
             .await
             .map(|completion| NavigationCompletion::Page(Box::new(completion)))
-    }))
+    })
 }
 
 async fn drop_files(

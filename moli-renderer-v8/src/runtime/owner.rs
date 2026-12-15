@@ -1105,6 +1105,7 @@ fn live_page_command_should_follow_pending_navigation(command: &RendererPageComm
         } => true,
         #[cfg(feature = "molio")]
         RendererPageCommand::NavigateViewport(..)
+        | RendererPageCommand::OpenViewportResource { .. }
         | RendererPageCommand::TraverseViewportHistory(..) => true,
         _ => false,
     }
