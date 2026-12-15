@@ -1080,6 +1080,115 @@ fn pointer_crossing_sibling_svg_charts_leaves_only_the_exited_branch() {
     );
 }
 
+fn hover_removal_vm() -> StandaloneScriptVmHarness {
+    let mut vm = new_parsed_test_vm(
+        "https://hover-removal.test/",
+        r#"<!doctype html><style>
+          body { margin: 0; display: flex }
+          div { width: 100px; height: 80px }
+          span { display: block; width: 60px; height: 60px }
+        </style>
+        <div id="left"><span id="leaf"></span></div>
+        <div id="right"><span id="tap"></span></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.set_viewport_surface_for_bootstrap(Some(crate::protocol_types::ViewportSurface {
+        inner_width: 320,
+        inner_height: 160,
+        device_pixel_ratio: 1.0,
+        ..Default::default()
+    }));
+    vm.eval(
+        r#"
+        window.events = [];
+        for (const prefix of ['pointer', 'mouse']) {
+          for (const suffix of ['out','leave','over','enter','move','down','up']) {
+            document.addEventListener(prefix + suffix, e => {
+              const related = e.relatedTarget ? '/' + e.relatedTarget.id : '';
+              events.push(e.type + '@' + e.target.id + related);
+            }, true);
+          }
+        }
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousemove", -1, Some(0), 0.0, 0.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("events.splice(0).at(-1)").unwrap(),
+        "mousemove@leaf"
+    );
+    vm
+}
+
+fn move_and_read_hover_events(vm: &mut StandaloneScriptVmHarness, x: f64) -> String {
+    vm.dispatch_mouse_event_at_point(x, 20.0, "mousemove", -1, Some(0), 0.0, 0.0)
+        .unwrap();
+    vm.eval("events.splice(0).join(' ')").unwrap()
+}
+
+#[test]
+fn hover_removal_on_pointerdown_sends_over_to_the_parent_before_up() {
+    let mut vm = hover_removal_vm();
+    vm.eval("leaf.onpointerdown = () => leaf.remove()").unwrap();
+    vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousedown", 0, Some(1), 0.0, 0.0)
+        .unwrap();
+    vm.dispatch_mouse_event_at_point(20.0, 20.0, "mouseup", 0, Some(0), 0.0, 0.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("events.splice(0).join(' ')").unwrap(),
+        "pointerdown@leaf mousedown@left pointerover@left/left mouseover@left/left pointerup@left mouseup@left"
+    );
+    assert_eq!(
+        move_and_read_hover_events(&mut vm, 25.0),
+        "pointermove@left mousemove@left"
+    );
+}
+
+#[test]
+fn hover_removal_during_raw_update_is_visible_to_the_same_move() {
+    let mut vm = hover_removal_vm();
+    vm.eval("leaf.onpointerrawupdate = () => leaf.remove()")
+        .unwrap();
+    assert_eq!(
+        move_and_read_hover_events(&mut vm, 25.0),
+        "pointerover@left/left mouseover@left/left pointermove@left mousemove@left"
+    );
+}
+
+#[test]
+fn hover_removal_and_reinsertion_reenters_the_leaf_without_out_on_the_parent() {
+    let mut vm = hover_removal_vm();
+    vm.eval("{ const node = leaf; node.remove(); left.appendChild(node); }")
+        .unwrap();
+    assert_eq!(
+        move_and_read_hover_events(&mut vm, 25.0),
+        concat!(
+            "pointerover@leaf/left pointerenter@leaf/left ",
+            "mouseover@leaf/left mouseenter@leaf/left pointermove@leaf mousemove@leaf"
+        )
+    );
+}
+
+#[test]
+fn hover_removal_after_a_tap_preserves_the_independent_mouse_pointer() {
+    let mut vm = hover_removal_vm();
+    for event in ["touchstart", "touchend"] {
+        vm.dispatch_touch_event_at_point(120.0, 20.0, event, false)
+            .unwrap();
+    }
+    assert_eq!(vm.eval("events.splice(0).at(-1)").unwrap(), "mouseup@tap");
+    vm.eval("tap.remove()").unwrap();
+    assert_eq!(
+        move_and_read_hover_events(&mut vm, 25.0),
+        concat!(
+            "mouseleave@right/leaf mouseover@leaf/right mouseenter@left/right ",
+            "mouseenter@leaf/right pointermove@leaf mousemove@leaf"
+        )
+    );
+}
+
 #[test]
 fn mouse_hover_follows_the_slot_of_a_text_hit() {
     let mut vm = new_rendered_test_vm(

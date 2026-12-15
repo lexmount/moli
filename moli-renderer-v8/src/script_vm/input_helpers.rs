@@ -6,7 +6,6 @@ use crate::types::ScriptErrorConstructorKind;
 
 pub(super) fn clear_input_dispatch_state(vm: &mut ScriptVm) {
     vm.pressed_mouse_buttons = 0;
-    vm.hovered_mouse_handle = None;
     vm._context_host
         .borrow()
         .dom_host()

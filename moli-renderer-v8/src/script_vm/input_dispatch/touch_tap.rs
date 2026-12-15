@@ -45,7 +45,6 @@ pub(super) fn next_click_count(
 fn update_tap_hover(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    previous: BoundaryOrigin,
     position: InputPosition,
 ) -> Result<(Option<DomHandle>, Option<Rc<PublishedFrameGeometry>>)> {
     let (current, fallback_sample) = {
@@ -54,7 +53,9 @@ fn update_tap_hover(
         // Keep the projection available if a boundary listener clears the publication.
         (hit, host.published_frame_geometry())
     };
-    unsafe { &mut *runtime_ptr }.set_hovered_element_for_input(current);
+    let host = unsafe { &mut *runtime_ptr };
+    host.set_hovered_element_for_input(current);
+    let previous = host.replace_mouse_hover_target(current);
     let coordinates =
         |target| position.for_target(unsafe { &*runtime_ptr }, target, fallback_sample.as_deref());
     dispatch_mouse_boundary_events(
@@ -103,39 +104,32 @@ pub(super) fn dispatch_touch_tap_activation(
     tap: PendingTouchTap,
     x: f64,
     y: f64,
-    previous_hover: BoundaryOrigin,
     completed_tap: &mut Option<TouchTapState>,
-) -> Result<(RendererInputDispatchOutcome, Option<DomHandle>)> {
+) -> Result<RendererInputDispatchOutcome> {
     let position = InputPosition::headless(x, y);
     let coordinates = |target, sample: Option<&PublishedFrameGeometry>| {
         tap_event_coordinates(unsafe { &*runtime_ptr }, position, target, sample)
     };
     let clear_hover = || {
-        unsafe { &mut *runtime_ptr }.set_hovered_element_for_input(None);
-        Ok((input_dispatch_outcome(true), None))
+        let host = unsafe { &mut *runtime_ptr };
+        host.set_hovered_element_for_input(None);
+        host.replace_mouse_hover_target(None);
+        Ok(input_dispatch_outcome(true))
     };
-    let hover = previous_hover
-        .target()
-        .filter(|node| unsafe { &*runtime_ptr }.dom_host().is_connected(*node));
     if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
-        return Ok((input_dispatch_outcome(true), hover));
+        return Ok(input_dispatch_outcome(true));
     }
-    let (mut hover, mut fallback_sample) = update_tap_hover(
-        scope,
-        runtime_ptr,
-        previous_hover.with_target(hover),
-        position,
-    )?;
+    let (mut hover, mut fallback_sample) = update_tap_hover(scope, runtime_ptr, position)?;
     let Some(mut hit) = hover else {
-        return Ok((input_dispatch_outcome(true), None));
+        return Ok(input_dispatch_outcome(true));
     };
     if is_disabled_form_control(unsafe { &*runtime_ptr }, hit) {
-        return Ok((input_dispatch_outcome(true), hover));
+        return Ok(input_dispatch_outcome(true));
     }
     let pressed;
     if !tap.suppress_mouse {
         if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
-            return Ok((input_dispatch_outcome(true), hover));
+            return Ok(input_dispatch_outcome(true));
         }
         let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
             return clear_hover();
@@ -154,18 +148,17 @@ pub(super) fn dispatch_touch_tap_activation(
             let _ = dispatch_public_event(scope, runtime_ptr, hit, event);
         }
         if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
-            return Ok((input_dispatch_outcome(true), None));
+            return Ok(input_dispatch_outcome(true));
         }
-        (hover, fallback_sample) =
-            update_tap_hover(scope, runtime_ptr, BoundaryOrigin::Hit(hover), position)?;
+        (hover, fallback_sample) = update_tap_hover(scope, runtime_ptr, position)?;
         let Some(next) = hover else {
-            return Ok((input_dispatch_outcome(true), None));
+            return Ok(input_dispatch_outcome(true));
         };
         hit = next;
         if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap)
             || is_disabled_form_control(unsafe { &*runtime_ptr }, hit)
         {
-            return Ok((input_dispatch_outcome(true), hover));
+            return Ok(input_dispatch_outcome(true));
         }
         pressed = hit;
         let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
@@ -184,21 +177,20 @@ pub(super) fn dispatch_touch_tap_activation(
         ) && dispatch_public_event(scope, runtime_ptr, hit, event).allows_default()
         {
             if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
-                return Ok((input_dispatch_outcome(true), None));
+                return Ok(input_dispatch_outcome(true));
             }
             perform_mouse_focus_default_action(scope, runtime_ptr, hit);
         }
         if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
-            return Ok((input_dispatch_outcome(true), None));
+            return Ok(input_dispatch_outcome(true));
         }
-        (hover, fallback_sample) =
-            update_tap_hover(scope, runtime_ptr, BoundaryOrigin::Hit(hover), position)?;
+        (hover, fallback_sample) = update_tap_hover(scope, runtime_ptr, position)?;
         let Some(next) = hover else {
-            return Ok((input_dispatch_outcome(true), None));
+            return Ok(input_dispatch_outcome(true));
         };
         hit = next;
         if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
-            return Ok((input_dispatch_outcome(true), hover));
+            return Ok(input_dispatch_outcome(true));
         }
         let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
             return clear_hover();
@@ -225,18 +217,18 @@ pub(super) fn dispatch_touch_tap_activation(
         || host.dom_host().owner_document_handle(pressed) != Some(tap.document)
         || host.dom_host().owner_document_handle(hit) != Some(tap.document)
     {
-        return Ok((input_dispatch_outcome(true), hover));
+        return Ok(input_dispatch_outcome(true));
     }
     let Some(target) =
         crate::native_bridge::common_flat_tree_ancestor(host.dom_host(), pressed, hit)
     else {
-        return Ok((input_dispatch_outcome(true), hover));
+        return Ok(input_dispatch_outcome(true));
     };
     let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
         return clear_hover();
     };
     if is_disabled_form_control(host, target) {
-        return Ok((input_dispatch_outcome(true), hover));
+        return Ok(input_dispatch_outcome(true));
     }
     let count = tap.click_count_for(target);
     let at = Instant::now();
@@ -269,5 +261,5 @@ pub(super) fn dispatch_touch_tap_activation(
         at,
         count,
     });
-    Ok((outcome, hover))
+    Ok(outcome)
 }

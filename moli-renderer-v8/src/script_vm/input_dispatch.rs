@@ -17,9 +17,7 @@ mod touch_tap;
 mod wheel;
 use crate::native_bridge::element::InputSurfaceHit;
 use drag_source::dispatch_drag_source_event;
-use mouse_boundary::{
-    BoundaryOrigin, dispatch_mouse_boundary_events, dispatch_pointer_boundary_events,
-};
+use mouse_boundary::{dispatch_mouse_boundary_events, dispatch_pointer_boundary_events};
 use touch_tap::dispatch_touch_tap_activation;
 
 use super::input_dispatch_outcome;
@@ -55,8 +53,8 @@ use crate::native_bridge::element::{
     text_control_set_selection_range_with_direction_internal, text_control_value, update_focus,
 };
 use crate::native_bridge::{
-    CurrentInputEvent, CurrentInputEventScope, MouseReleaseFollowUp, PageScriptHost,
-    PublishedFrameGeometry, WindowDocumentTaskTarget,
+    BoundaryOrigin, CurrentInputEvent, CurrentInputEventScope, MouseReleaseFollowUp,
+    PageScriptHost, PublishedFrameGeometry, WindowDocumentTaskTarget,
 };
 use crate::runtime::{
     RendererDragData, RendererInputDispatchOutcome, RendererInterceptedDrag,
@@ -1187,7 +1185,7 @@ impl ScriptVm {
                 };
                 let last_target = || {
                     runtime()
-                        .mouse_event_target()
+                        .mouse_pointer_target()
                         .or_else(|| runtime().mouse_press_handle())
                         .filter(|target| runtime().dom_host().is_connected(*target))
                 };
@@ -1246,7 +1244,7 @@ impl ScriptVm {
                         None,
                     );
                 }
-                unsafe { &mut *runtime_ptr }.clear_mouse_input_state();
+                unsafe { &mut *runtime_ptr }.suppress_mouse_pointer();
             } else {
                 unsafe { &mut *runtime_ptr }.clear_mouse_presses();
             }
@@ -1311,23 +1309,6 @@ impl ScriptVm {
             InputHitTestPolicy::INTERACTIVE,
             mode,
         )?)
-    }
-
-    fn previous_mouse_hover(&self) -> BoundaryOrigin {
-        let host = self._context_host.borrow();
-        let pointer = host.mouse_event_target();
-        // Touch compatibility events and drag suppression can leave the mouse
-        // and pointer on different targets. Keep a live mouse target, but use
-        // the surviving parent tracked by the host after a DOM removal.
-        if let Some(parent) = pointer
-            && self.hovered_mouse_handle != pointer
-            && self
-                .hovered_mouse_handle
-                .is_none_or(|mouse| !host.dom_host().is_connected(mouse))
-        {
-            return BoundaryOrigin::RemovedChildOf(parent);
-        }
-        BoundaryOrigin::Hit(self.hovered_mouse_handle)
     }
 
     fn mouse_routed_target(
@@ -1560,19 +1541,22 @@ impl ScriptVm {
                 })?;
             }
             if tracks_hover {
-                let previous = self.previous_mouse_hover();
-                self.hovered_mouse_handle = None;
-                let previous_pointer = {
+                let (previous_pointer, previous_mouse) = {
                     let mut runtime = self._context_host.borrow_mut();
-                    let target = runtime.mouse_event_target();
-                    runtime.set_mouse_event_target(None);
-                    target
+                    (
+                        runtime.replace_mouse_pointer_target(None),
+                        runtime.replace_mouse_hover_target(None),
+                    )
                 };
-                if previous_pointer.is_some() || previous.target().is_some() || releases_capture {
+                if previous_pointer.target().is_some()
+                    || previous_mouse.target().is_some()
+                    || releases_capture
+                {
                     self.with_default_context_scope(|scope, runtime_ptr| {
                         let runtime = unsafe { &*runtime_ptr };
                         let coordinates = previous_pointer
-                            .or(previous.target())
+                            .target()
+                            .or(previous_mouse.target())
                             .or_else(|| runtime.active_pointer_capture_target(pointer_id))
                             .map_or_else(
                                 || position.coordinates(None),
@@ -1591,16 +1575,16 @@ impl ScriptVm {
                         dispatch_pointer_boundary_events(
                             scope,
                             runtime_ptr,
-                            previous.with_target(previous_pointer),
+                            previous_pointer,
                             None,
                             data,
                             None,
                         );
-                        if previous.target().is_some() {
+                        if previous_mouse.target().is_some() {
                             dispatch_mouse_boundary_events(
                                 scope,
                                 runtime_ptr,
-                                previous,
+                                previous_mouse,
                                 None,
                                 coordinates,
                                 coordinates,
@@ -1615,8 +1599,6 @@ impl ScriptVm {
             }
             return Ok(input_dispatch_outcome(false));
         };
-        let previous_hover = self.previous_mouse_hover();
-        let mut next_hover = previous_hover.target();
         let drag_start = if event_name == "mousemove"
             && buttons & 1 != 0
             && self.active_drag_session.is_none()
@@ -1711,21 +1693,19 @@ impl ScriptVm {
                 if !is_move {
                     host.set_pointer_active_document(pointer_id, input_document.owner);
                 }
-                // DOM removal retargets the pointer to the surviving parent. Drag
-                // suppression clears it independently of the legacy mouse target.
-                let previous_pointer = host.mouse_event_target();
-                host.set_mouse_event_target(Some(pointer_dispatch_handle));
+                let previous_pointer =
+                    host.replace_mouse_pointer_target(Some(pointer_dispatch_handle));
                 if event_name == "mousedown" && button >= 0 {
                     unsafe { &mut *runtime_ptr }.begin_mouse_press(pointer_dispatch_handle, button);
                 }
-                if previous_pointer != Some(pointer_dispatch_handle) {
+                if previous_pointer != BoundaryOrigin::Hit(Some(pointer_dispatch_handle)) {
                     dispatch_pointer_boundary_events(
                         scope,
                         runtime_ptr,
-                        previous_hover.with_target(previous_pointer),
+                        previous_pointer,
                         Some(pointer_dispatch_handle),
                         pointer_data,
-                        previous_pointer.map(coordinates_for),
+                        previous_pointer.target().map(coordinates_for),
                     );
                 }
                 let event = if is_move {
@@ -1749,7 +1729,7 @@ impl ScriptVm {
                             .filter(|target| input_document.contains(runtime(), *target)))
                         .or_else(|| {
                             runtime()
-                                .mouse_event_target()
+                                .mouse_pointer_target()
                                 .filter(|target| input_document.contains(runtime(), *target))
                         })
                         .unwrap_or(pointer_dispatch_handle);
@@ -1769,24 +1749,23 @@ impl ScriptVm {
                         pointer_id,
                         routed_target
                             .into_iter()
-                            .chain(runtime().mouse_event_target()),
+                            .chain(runtime().mouse_pointer_target()),
                         position,
                     ) else {
                         return Ok(input_dispatch_outcome(false));
                     };
-                    let previous = pointer_dispatch_handle;
                     pointer_dispatch_handle = target;
                     let host = unsafe { &mut *runtime_ptr };
                     host.set_pointer_active_document(pointer_id, input_document.owner);
-                    host.set_mouse_event_target(Some(pointer_dispatch_handle));
-                    if previous != target {
+                    let previous = host.replace_mouse_pointer_target(Some(target));
+                    if previous != BoundaryOrigin::Hit(Some(target)) {
                         dispatch_pointer_boundary_events(
                             scope,
                             runtime_ptr,
-                            BoundaryOrigin::Hit(Some(previous)),
+                            previous,
                             Some(target),
                             pointer_data,
-                            Some(coordinates_for(previous)),
+                            previous.target().map(coordinates_for),
                         );
                     }
                     event
@@ -1794,8 +1773,10 @@ impl ScriptVm {
                     trigger
                 };
                 pointer_event = Some((event, input_document));
-                next_hover = Some(pointer_dispatch_handle);
-                if previous_hover.target() != next_hover {
+                let next_hover = Some(pointer_dispatch_handle);
+                let previous_hover =
+                    unsafe { &mut *runtime_ptr }.replace_mouse_hover_target(next_hover);
+                if previous_hover != BoundaryOrigin::Hit(next_hover) {
                     dispatch_mouse_boundary_events(
                         scope,
                         runtime_ptr,
@@ -1831,7 +1812,7 @@ impl ScriptVm {
                 }
             }
             let mouse_dispatch_handle = if pointer_event_name.is_some() {
-                unsafe { &*runtime_ptr }.mouse_event_target()
+                unsafe { &*runtime_ptr }.mouse_pointer_target()
             } else {
                 Some(pointer_dispatch_handle)
             };
@@ -2051,9 +2032,7 @@ impl ScriptVm {
                         cancel,
                         None,
                     );
-                    // Preserve ScriptVm's legacy mouse hover cache while
-                    // marking this suppressed pointer stream as outside.
-                    unsafe { &mut *runtime_ptr }.clear_mouse_input_state();
+                    unsafe { &mut *runtime_ptr }.suppress_mouse_pointer();
                     if let Some(intercepted) = intercepted {
                         intercepted_drag.set(Some(intercepted));
                     }
@@ -2180,8 +2159,6 @@ impl ScriptVm {
         {
             self.mouse_routed_frame = None;
         }
-        self.hovered_mouse_handle = next_hover
-            .filter(|target| self._context_host.borrow().dom_host().is_connected(*target));
         self.suppress_compat_mouse_events = suppress_compat_mouse_events;
         if !mouse_down_allows_drag.get() {
             self.pending_drag_gesture = None;
@@ -2506,8 +2483,6 @@ impl ScriptVm {
             .iter()
             .map(|(id, point)| (*id, *point))
             .collect::<Vec<_>>();
-        let previous_mouse_hover = self.previous_mouse_hover();
-        let mut compatibility_hover = None;
         let mut completed_tap = None;
         let document = self.document_runtime.document_handle();
         let mut pointer_handles = std::mem::take(&mut self.active_touch_pointer_handles);
@@ -2668,17 +2643,14 @@ impl ScriptVm {
                 && let Some((point, _, _)) =
                     changed_points.iter().find(|(p, _, _)| p.id == candidate.id)
             {
-                let (outcome, hover) = dispatch_touch_tap_activation(
+                return dispatch_touch_tap_activation(
                     scope,
                     runtime_ptr,
                     candidate,
                     point.x,
                     point.y,
-                    previous_mouse_hover,
                     &mut completed_tap,
-                )?;
-                compatibility_hover = Some(hover);
-                return Ok(outcome);
+                );
             }
             Ok(input_dispatch_outcome(true))
         });
@@ -2697,10 +2669,6 @@ impl ScriptVm {
             })
             .map(TouchTapState::Pending)
             .or(completed_tap);
-        if let Some(hover) = compatibility_hover {
-            self.hovered_mouse_handle =
-                hover.filter(|node| self._context_host.borrow().dom_host().is_connected(*node));
-        }
         self.finish_input_event_dispatch_turn(result)
     }
 
