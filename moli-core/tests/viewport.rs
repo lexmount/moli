@@ -2662,6 +2662,90 @@ async fn viewport_cut_targets_the_start_of_a_contenteditable_selection() -> Resu
 }
 
 #[tokio::test]
+async fn viewport_password_paste_rechecks_the_control_after_each_event() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            r#"<input id="field" type="password"><span id="hint"></span><input id="other">"#,
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        "field.focus(); field.value = 'ab'; field.setSelectionRange(1, 1)",
+    )
+    .await?;
+    let original = page.viewport_editor().await?.context("password editor")?;
+    page.evaluate_runtime_expression_async("hint.textContent = 'ready'")
+        .await?;
+    let same = page.viewport_editor().await?.context("same editor")?;
+    assert_eq!(original.revision, same.revision);
+    page.evaluate_runtime_expression_async("field.value = 'xy'; field.setSelectionRange(1, 1)")
+        .await?;
+    let changed = page.viewport_editor().await?.context("changed editor")?;
+    assert_eq!(original.selection, changed.selection);
+    assert_ne!(original.revision, changed.revision);
+    assert!(changed.password && changed.text.is_empty());
+
+    for (index, (handler, applied, length)) in [
+        (
+            "field.onpaste = () => hint.textContent = 'pasting'",
+            true,
+            6,
+        ),
+        (
+            "field.onbeforeinput = () => hint.textContent = 'editing'",
+            true,
+            6,
+        ),
+        (
+            "field.onpaste = () => { field.value = 'xy'; field.setSelectionRange(1, 1) }",
+            false,
+            2,
+        ),
+        ("field.onbeforeinput = () => field.select()", false, 2),
+        ("field.onpaste = () => other.focus()", false, 2),
+        ("field.onpaste = e => e.preventDefault()", true, 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        page.evaluate_runtime_expression_async(&format!(
+            "field.focus(); field.value = 'ab'; field.setSelectionRange(1, 1);
+             field.onpaste = field.onbeforeinput = null; {handler}; void 0"
+        ))
+        .await?;
+        let editor = page.viewport_editor().await?.context("password editor")?;
+        assert!(editor.password && editor.text.is_empty());
+        let reply = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence: index as u64 + 1,
+                previous: None,
+                action: Action::Paste {
+                    text: "1234".into(),
+                },
+            })
+            .await?;
+        assert_eq!(reply.applied, applied, "{handler}");
+        let result = page
+            .evaluate_runtime_expression_async("field.value.length")
+            .await?;
+        assert_eq!(result["value"], length, "{handler}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_select_all_honors_selectstart_in_the_focused_editor() -> Result<()> {
     use moli_core::{RendererViewportEdit, RendererViewportEditAction};
 

@@ -380,11 +380,11 @@ fn password_menu_pastes_after_an_unrelated_dom_change() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>
         <input style="width:200px;height:60px" type="password"
-            oninput="document.title = 'Length ' + this.value.length">
+            oninput="document.title = 'Length ' + this.value.length"><span id="hint"></span>
         <script>
         const password = document.querySelector('input');
         let pastes = 0;
-        password.onpaste = () => ++pastes;
+        password.onpaste = () => { ++pastes; hint.textContent = 'Pasting' };
         password.oncontextmenu = () => setTimeout(() => {
             if (password.value.length) password.select();
             document.title = password.value.length ? 'Selected' : 'Updated';

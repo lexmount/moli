@@ -23,8 +23,7 @@ enum EditTarget {
     Page {
         document: RendererDocumentLifecycleIdentity,
         target: u32,
-        selection: std::ops::Range<usize>,
-        revision: Option<u64>,
+        revision: u64,
     },
     Address,
 }
@@ -35,8 +34,7 @@ impl EditTarget {
         Some(Self::Page {
             document: state.document?,
             target: editor.target,
-            selection: editor.selection.clone(),
-            revision: (!editor.password || editor.marked.is_some()).then_some(editor.revision),
+            revision: editor.revision,
         })
     }
 }
