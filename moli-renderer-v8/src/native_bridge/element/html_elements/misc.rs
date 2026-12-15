@@ -1,6 +1,6 @@
 use super::super::{
-    attribute_property_getter_from_object_or_detached, element_attribute,
-    html_element_getter_receiver, html_element_setter_receiver, property_dom_string_value,
+    attribute_property_getter_from_object_or_detached, html_element_getter_receiver,
+    html_element_setter_receiver, property_dom_string_value,
     set_dom_string_attribute_property_on_object, set_reflected_attribute,
 };
 
@@ -51,7 +51,10 @@ fn meta_string_getter<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute).unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, attribute)
+        .unwrap_or_default();
     if let Some(value) = crate::util::v8_string(scope, &value) {
         rv.set(value.into());
     } else {
