@@ -5244,6 +5244,7 @@ name = "moli-fetch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "brotlic-sys",
  "bytes",
  "cidr",
  "crossbeam-channel",

@@ -12,6 +12,7 @@ mod mixed_transport;
 mod net_profile;
 mod net_profile_chrome;
 mod net_profile_proxy;
+mod net_profile_robustness;
 mod redirect_auth;
 mod redirect_policy;
 mod request_security;
