@@ -1,4 +1,4 @@
-use super::super::editing_caret::is_replaced_element;
+use super::super::editing_caret::{is_collapsible_space, is_replaced_element};
 use super::deletion::is_editing_block_display;
 use super::line_break::{collapses_white_space, white_space};
 use super::{
@@ -167,6 +167,62 @@ struct SpaceEdit {
     replacement: Vec<Option<u16>>,
 }
 
+// Trim spaces that were already invisible before inserting a break.
+// Stop at NBSP and preserve spaces between words.
+pub(super) fn trim_for_line_break(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    host: DomHandle,
+    point: Boundary,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> bool {
+    let Some((spans, at_start, at_end)) = spaces_around(
+        unsafe { &*runtime_ptr },
+        host,
+        point,
+        is_editable,
+        collapses_white_space,
+    ) else {
+        return false;
+    };
+    if !at_start && !at_end {
+        return false;
+    }
+    // The scans can meet in the same text node. Remove that run in one
+    // character-data edit so observers never see an intermediate value.
+    let mut changed = false;
+    for run in spans.chunk_by(|a, b| a.node == b.node) {
+        let first = &run[0];
+        if !is_editable(unsafe { &*runtime_ptr }, first.node) {
+            continue;
+        }
+        let length = run.iter().map(|span| span.units.len()).sum::<usize>();
+        let offsets = first.start as u32..(first.start + length) as u32;
+        changed |= super::replace_text_span(scope, runtime_ptr, first.node, offsets, &[]).is_some();
+    }
+    changed
+}
+
+fn spaces_around(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: Boundary,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+    is_space: impl Fn(ComputedWhiteSpaceCollapseKind, u16) -> bool + Copy,
+) -> Option<(Vec<SpaceSpan>, bool, bool)> {
+    if !is_editable(runtime, point.container) {
+        return None;
+    }
+    let mut spans = Vec::new();
+    let scan = |forward, spans: &mut Vec<_>| {
+        scan_spaces(runtime, host, point, forward, is_editable, is_space, spans)
+    };
+    let at_start = scan(false, &mut spans)?;
+    spans.reverse();
+    let at_end = scan(true, &mut spans)?;
+    Some((spans, at_start, at_end))
+}
+
 fn edits_at(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -174,15 +230,11 @@ fn edits_at(
     trim_collapsed: bool,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Vec<SpaceEdit> {
-    if !is_editable(runtime, point.container) {
-        return Vec::new();
-    }
-    let mut spans = Vec::new();
-    let Some(at_start) = scan_spaces(runtime, host, point, false, is_editable, &mut spans) else {
-        return Vec::new();
-    };
-    spans.reverse();
-    let Some(at_end) = scan_spaces(runtime, host, point, true, is_editable, &mut spans) else {
+    let Some((spans, at_start, at_end)) =
+        spaces_around(runtime, host, point, is_editable, |collapse, unit| {
+            matches!(unit, SPACE | NBSP) && collapses_white_space(collapse, SPACE)
+        })
+    else {
         return Vec::new();
     };
     let mut units = spans
@@ -260,6 +312,7 @@ fn scan_spaces(
     mut point: Boundary,
     forward: bool,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+    accepts: impl Fn(ComputedWhiteSpaceCollapseKind, u16) -> bool,
     spans: &mut Vec<SpaceSpan>,
 ) -> Option<bool> {
     let dom = runtime.dom_host();
@@ -273,16 +326,11 @@ fn scan_spaces(
             } else {
                 offset.checked_sub(1).and_then(|index| units.get(index))
             };
-            if nearest.is_some_and(|&unit| !matches!(unit, SPACE | NBSP | 0x0a | 0x0d)) {
+            if nearest.is_some_and(|&unit| unit != NBSP && !is_collapsible_space(unit)) {
                 return Some(false);
             }
             let collapse = white_space(runtime, node.parent_node_id()?);
-            let collapsible = !matches!(
-                collapse,
-                ComputedWhiteSpaceCollapseKind::Preserve
-                    | ComputedWhiteSpaceCollapseKind::BreakSpaces
-            );
-            let is_space = |unit| collapsible && matches!(unit, SPACE | NBSP);
+            let is_space = |unit| accepts(collapse, unit);
             let (start, end) = if forward {
                 let count = units
                     .get(offset..)?
@@ -312,11 +360,7 @@ fn scan_spaces(
                 start.checked_sub(1).and_then(|index| units.get(index))
             };
             if let Some(&unit) = next {
-                return Some(
-                    matches!(unit, 0x0a | 0x0d)
-                        && (!collapsible
-                            || collapse == ComputedWhiteSpaceCollapseKind::PreserveBreaks),
-                );
+                return Some(matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit));
             }
         } else if let Some(child) = adjacent_child(dom, point, forward) {
             let candidate = dom.node(child)?;
