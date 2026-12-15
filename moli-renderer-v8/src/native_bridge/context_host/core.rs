@@ -577,8 +577,6 @@ impl PageScriptHost {
             #[cfg(test)]
             completed_child_document_networks: Vec::new(),
             active_child_subresource_request_scopes: Vec::new(),
-            child_window_event_listeners: HashMap::new(),
-            next_child_window_event_registration_id: 0,
             event_callbacks: Default::default(),
             browser_context_runtime,
             window_identity,

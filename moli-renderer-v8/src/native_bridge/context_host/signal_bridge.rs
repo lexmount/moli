@@ -29,11 +29,22 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         signal: v8::Local<'s, v8::Object>,
+        wrapper: v8::Local<'s, v8::Object>,
         target: crate::document_runtime::EventTargetHandle,
         event_type: &str,
         callback_id: EventCallbackId,
         capture: bool,
     ) {
+        let foreign_signal = if let crate::document_runtime::EventTargetHandle::Node(_) = target
+            && let Some(owner) = signal
+                .get_creation_context(scope)
+                .and_then(crate::util::context_host_ptr_from_context_slot)
+            && !std::ptr::eq(owner, self)
+        {
+            Some((&mut unsafe { &mut *owner }.bridge.abort, wrapper))
+        } else {
+            None
+        };
         self.bridge.abort.register_target_listener(
             scope,
             signal,
@@ -41,6 +52,7 @@ impl PageScriptHost {
             event_type,
             callback_id,
             capture,
+            foreign_signal,
         );
     }
 
@@ -77,20 +89,11 @@ impl PageScriptHost {
         callback_id: EventCallbackId,
         capture: bool,
     ) {
-        let removed = match target {
-            crate::document_runtime::EventTargetHandle::ChildWindow(target) => self
-                .remove_child_window_event_listener_by_id(
-                    target.child_handle(),
-                    event_type,
-                    callback_id,
-                    capture,
-                ),
-            crate::document_runtime::EventTargetHandle::Window
-            | crate::document_runtime::EventTargetHandle::Node(_) => {
-                self.remove_event_listener_by_id(target, event_type, callback_id, capture)
-            }
-        };
+        let removed = self
+            .events
+            .remove_listener_by_id(target, event_type, callback_id, capture);
         if removed {
+            self.unregister_abort_target_listener(callback_id);
             self.release_event_callback(callback_id);
         }
     }

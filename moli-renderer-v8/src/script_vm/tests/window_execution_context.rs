@@ -884,6 +884,15 @@ async fn borrowed_default_world_window_callback_keeps_target_window_and_event_id
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn listener_and_handler_order_survives_mutation_and_nested_dispatch() {
+    let mut vm = new_parsed_test_vm("https://listener-order.test/", "<body></body>");
+    assert_eq!(
+        vm.eval(include_str!("ordered_event_listeners.js")).unwrap(),
+        "ok"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn window_handler_assignments_are_local_to_each_world() {
     let mut vm = new_parsed_test_vm(
         "https://window-handlers.test/",
@@ -1038,9 +1047,8 @@ async fn native_window_error_events_preserve_type_and_onerror_arguments_in_isola
                 Ok(v8::Global::new(scope, callback))
             })
             .unwrap();
-        // Top-level onerror is stored on the target Window's global. Install
-        // the borrowed function through that Window's public setter while
-        // preserving the function's isolated relevant Realm.
+        // Register on the main Window through its setter. This preserves
+        // the borrowed function's isolated relevant Realm.
         vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
             let global = scope.get_current_context().global(scope);
             let key = v8::String::new(scope, "onerror").unwrap();
@@ -1130,13 +1138,25 @@ async fn native_window_error_events_preserve_type_and_onerror_arguments_in_isola
                     listener: errorFacts.listener,
                     handler: errorFacts.handler,
                     handlerEventIsErrorEvent,
-                    sameEvent: handlerEvent === savedErrorEvent,
-                    sameError: handlerError === savedErrorEvent.error
+                    noIsolatedListener: savedErrorEvent === null,
+                    sameError: handlerError === handlerEvent.error
                 })"#,
             )
             .unwrap(),
-            r#"{"listener":[[true,true,true,true,true,true,true,true]],"handler":[[true,true,true,true,true,true,true,true]],"handlerEventIsErrorEvent":true,"sameEvent":true,"sameError":true}"#,
-            "native ErrorEvent projection must preserve its subclass and the five onerror arguments: {policy:?}"
+            r#"{"listener":[],"handler":[[true,true,true,true,true,true,true,true]],"handlerEventIsErrorEvent":true,"noIsolatedListener":true,"sameError":true}"#,
+            "the main-world handler runs in the borrowed realm, but its listeners stay isolated: {policy:?}"
+        );
+        assert_eq!(
+            vm.eval_in_isolated_context(isolated, r#"
+                reportError(new Error('native-window-error'));
+                JSON.stringify([errorFacts.listener, errorFacts.handler.length, savedErrorEvent !== handlerEvent])
+            "#).unwrap(),
+            "[[[true,true,true,true,true,true,true,true]],1,true]",
+            "an isolated error must reach only the isolated registration: {policy:?}"
+        );
+        assert_eq!(
+            vm.eval("defaultErrorEvent.defaultPrevented").unwrap(),
+            "true"
         );
         assert_eq!(
             vm.layout_pass_observability_for_test().1,

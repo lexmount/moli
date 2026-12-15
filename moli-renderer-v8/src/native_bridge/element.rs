@@ -271,22 +271,11 @@ pub(crate) use details_dialog::{
     queue_details_toggle_event_for_attribute_change, queue_parser_details_toggle_event,
     queue_parser_details_toggle_events_in_subtree,
 };
-pub(crate) use event_handlers::compile_window_body_onmessageerror_attribute;
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
-#[cfg(feature = "devtools")]
-pub(crate) use event_handlers::prepare_inspected_event_handlers;
 pub(crate) use event_handlers::{
-    EventAttributeHandlerScope, GlobalEventHandlerOwner, compile_event_attribute_handler_for_owner,
-    compile_node_content_attribute_for_dispatch, compile_window_body_event_attribute,
-    event_handler_content_attribute_name, initialize_parser_inserted_body_window_event_handlers,
-    invalidate_event_handler_content_attribute, is_body_window_event_handler_attribute,
-    is_global_event_handler_attribute, node_event_handler_getter_function,
-    node_event_handler_setter_function, node_event_handler_value_from_wrapper,
-};
-use event_handlers::{
-    body_onerror_getter_function, body_onerror_setter_function, body_onload_getter_function,
-    body_onload_setter_function, body_onmessageerror_getter_function,
-    body_onmessageerror_setter_function,
+    GlobalEventHandlerOwner, compile_inline_handler, event_handler_value,
+    inline_handler_event_type, node_event_handler_getter_function,
+    node_event_handler_setter_function,
 };
 pub(crate) use events::ClickEventSource;
 use events::construct_click_event;
@@ -1371,6 +1360,7 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
 ) {
     let owner = match interface_name {
         "Document" => GlobalEventHandlerOwner::Document,
+        "ShadowRoot" => GlobalEventHandlerOwner::ShadowRoot,
         "HTMLElement" | "SVGElement" | "MathMLElement" => GlobalEventHandlerOwner::Element,
         _ => return,
     };
@@ -1476,15 +1466,17 @@ pub(crate) fn install_element_template_bindings<'s>(
         "HTMLLIElement" => install!(HtmlLiElementValuePrototypeDeclaration),
         "HTMLOListElement" => install!(HtmlOListElementPrototypeDeclaration),
         "HTMLUListElement" => install!(HtmlUListElementPrototypeDeclaration),
-        "HTMLBodyElement" => install!(
-            HtmlBodyOrFrameSetEventHandlersPrototypeDeclaration,
-            HtmlBodyElementLegacyPrototypeDeclaration,
-        ),
-        "HTMLFrameSetElement" => {
-            install!(
-                HtmlBodyOrFrameSetEventHandlersPrototypeDeclaration,
-                HtmlFrameSetElementLegacyPrototypeDeclaration,
+        "HTMLBodyElement" | "HTMLFrameSetElement" => {
+            install_global_event_handler_templates_for_owner(
+                scope,
+                template,
+                GlobalEventHandlerOwner::BodyOrFrameSet,
             );
+            if interface_name == "HTMLBodyElement" {
+                install!(HtmlBodyElementLegacyPrototypeDeclaration);
+            } else {
+                install!(HtmlFrameSetElementLegacyPrototypeDeclaration);
+            }
         }
         "HTMLHRElement" => install!(HtmlHrElementLegacyPrototypeDeclaration),
         "HTMLFontElement" => install!(HtmlFontElementLegacyPrototypeDeclaration),

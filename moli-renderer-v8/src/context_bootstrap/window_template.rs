@@ -258,27 +258,6 @@ struct WindowIdentityAccessorsDeclaration {
         setter = window_event_setter
     )]
     event: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onerror_getter_function,
-        setter = window_onerror_setter_function
-    )]
-    onerror: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onunhandledrejection_getter_function,
-        setter = window_onunhandledrejection_setter_function
-    )]
-    onunhandledrejection: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onrejectionhandled_getter_function,
-        setter = window_onrejectionhandled_setter_function
-    )]
-    onrejectionhandled: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

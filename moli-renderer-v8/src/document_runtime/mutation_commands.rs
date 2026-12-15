@@ -1419,9 +1419,7 @@ impl DocumentRuntime {
             {
                 self.normalize_single_select_selectedness(scope, host_ptr, handle);
             }
-            native_bridge::element::invalidate_event_handler_content_attribute(
-                scope, host_ptr, handle, name,
-            );
+            unsafe { &mut *host_ptr }.update_inline_handler(handle, name);
         }
         match policy {
             AttributeChangedReactionPolicy::DispatchNow => {
@@ -1923,7 +1921,6 @@ impl DocumentRuntime {
         let mut result = apply_runtime_mutation_effects_to_dom_host(
             &mut self.mutations,
             self.script_lifecycle.scripts_mut(),
-            &mut self.events,
             scope,
             host_ptr,
             &mut self.dom_host,
@@ -2344,7 +2341,6 @@ pub(super) fn prepare_runtime_mutation_effects(
 pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     mutations: &mut MutationCoordinator,
     scripts: &mut HostScriptScheduler,
-    events: &mut HostEventTargetRegistry,
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
     dom_host: &mut DomHost,
@@ -2359,8 +2355,7 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
         .map(|started| started.elapsed().as_micros())
         .unwrap_or_default();
     let started = dom_binding_timing_started();
-    let mutation_result =
-        mutations.apply(scope, host_ptr, dom_host, scripts, events, effects, options);
+    let mutation_result = mutations.apply(scope, host_ptr, dom_host, scripts, effects, options);
     if let Some(started) = total_started {
         let total_us = started.elapsed().as_micros();
         if total_us >= 500 {

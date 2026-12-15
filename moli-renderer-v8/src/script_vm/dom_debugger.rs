@@ -9,7 +9,6 @@ use crate::{
         simple_event_target_inspector_listener_snapshots,
     },
     document_runtime::{DomHandle, EventTargetHandle},
-    host::{EventListenerInspectorSnapshot, ListenerRegistrationKind},
     native_bridge::{
         OwnerDispatchScope, PageScriptHost, isolated_window_world_for_context,
         node_runtime_and_handle_from_object,
@@ -261,12 +260,6 @@ fn rooted_event_listener_snapshots<'s>(
     let Some(target) = target else {
         return Vec::new();
     };
-    crate::native_bridge::element::prepare_inspected_event_handlers(
-        scope,
-        host_ptr,
-        target,
-        source_object,
-    );
     if let (EventTargetHandle::Node(root), ListenerQuery::DomDebugger { depth, pierce }) =
         (target, query)
     {
@@ -279,11 +272,10 @@ fn rooted_event_listener_snapshots<'s>(
             pierce,
         );
     }
-    let host = unsafe { &*host_ptr };
     rooted_registered_event_listener_snapshots(
         scope,
-        host,
-        host_listener_snapshots(host, target),
+        unsafe { &mut *host_ptr },
+        target,
         source_context,
         false,
         None,
@@ -309,7 +301,7 @@ fn rooted_node_event_listener_snapshots<'s>(
         snapshots.extend(rooted_registered_event_listener_snapshots(
             scope,
             host,
-            host.inspector_event_listener_snapshots(EventTargetHandle::Node(node)),
+            EventTargetHandle::Node(node),
             source_context,
             pierce,
             backend_node_id,
@@ -334,45 +326,38 @@ fn rooted_node_event_listener_snapshots<'s>(
     snapshots
 }
 
-fn host_listener_snapshots(
-    host: &PageScriptHost,
-    target: EventTargetHandle,
-) -> Vec<EventListenerInspectorSnapshot> {
-    match target {
-        EventTargetHandle::ChildWindow(target) => {
-            host.child_window_inspector_listener_snapshots(target)
-        }
-        EventTargetHandle::Window | EventTargetHandle::Node(_) => {
-            host.inspector_event_listener_snapshots(target)
-        }
-    }
-}
-
 fn rooted_registered_event_listener_snapshots<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    host: &PageScriptHost,
-    snapshots: Vec<EventListenerInspectorSnapshot>,
+    host: &mut PageScriptHost,
+    target: EventTargetHandle,
     source_context: v8::Local<'s, v8::Context>,
     report_for_all_contexts: bool,
     backend_node_id: Option<u32>,
 ) -> Vec<RootedEventListenerSnapshot> {
     let source_world = isolated_window_world_for_context(source_context);
-    snapshots
-        .into_iter()
-        .filter_map(|snapshot| {
-            if !report_for_all_contexts {
-                // A borrowed function runs in its own realm. Visibility follows
-                // the IDL setter or the incumbent world of addEventListener.
-                let world = match snapshot.registration_kind {
-                    ListenerRegistrationKind::EventHandlerProperty(world) => world,
-                    ListenerRegistrationKind::EventListener => isolated_window_world_for_context(
-                        host.event_callback_incumbent_context(scope, snapshot.callback_id)?,
-                    ),
-                };
-                if world != source_world {
-                    return None;
-                }
+    host.ensure_inline_handlers(target);
+    if report_for_all_contexts || source_world.is_none() {
+        // Compilation can run script. Re-read each entry and take the final
+        // snapshot only after resolving the pending main-world handlers.
+        for event_type in host.events.uncompiled_handlers(target) {
+            if let Some(crate::host::HandlerValue::Uncompiled(handle)) =
+                host.events.handler(target, &event_type, None)
+            {
+                crate::native_bridge::element::compile_inline_handler(
+                    scope,
+                    host,
+                    handle,
+                    target,
+                    &event_type,
+                );
             }
+        }
+    }
+    host.events
+        .inspector_listener_snapshots(target)
+        .into_iter()
+        .filter(|snapshot| report_for_all_contexts || snapshot.world == source_world)
+        .filter_map(|snapshot| {
             let original = host.event_callback_value(scope, snapshot.callback_id)?;
             let callback = v8::Local::<v8::Object>::try_from(original).ok()?;
             Some(RootedEventListenerSnapshot {

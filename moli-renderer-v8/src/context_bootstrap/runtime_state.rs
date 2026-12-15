@@ -499,12 +499,6 @@ struct WindowBootstrapGlobalSlotsDeclaration<'scope> {
     console: v8::Local<'scope, v8::Object>,
     #[webapi(slot = WINDOW_EVENT_SLOT, init = "undefined")]
     event: (),
-    #[webapi(slot = WINDOW_ONERROR_SLOT, init = "null")]
-    on_error: (),
-    #[webapi(slot = WINDOW_ONUNHANDLEDREJECTION_SLOT, init = "null")]
-    on_unhandled_rejection: (),
-    #[webapi(slot = WINDOW_ONREJECTIONHANDLED_SLOT, init = "null")]
-    on_rejection_handled: (),
     #[webapi(slot = WINDOW_SELF_SLOT)]
     self_value: v8::Local<'scope, v8::Object>,
     #[webapi(slot = WINDOW_PARENT_SLOT)]

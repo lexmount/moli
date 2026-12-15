@@ -229,7 +229,6 @@ pub(crate) use child_documents::{
     ChildDocumentFetch, ChildDocumentLoadApplication, ChildDocumentLoadBodyActivity,
 };
 use child_documents::{ChildDocumentParserStore, PendingChildDocumentNavigation};
-use child_events::ChildWindowEventListenerEntry;
 use child_frame_runtime::ChildWindowProxyRecords;
 pub(crate) use child_frame_runtime::{
     caller_can_access_window, contexts_can_script_access, cross_origin_lightweight_popup_id,
@@ -1140,9 +1139,6 @@ pub(crate) struct PageScriptHost {
     completed_child_document_networks:
         Vec<crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot>,
     active_child_subresource_request_scopes: Vec<DomHandle>,
-    child_window_event_listeners:
-        HashMap<DomHandle, IndexMap<String, Vec<ChildWindowEventListenerEntry>>>,
-    next_child_window_event_registration_id: u64,
     event_callbacks: event_callbacks::EventCallbackRegistry,
     browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
     window_identity: crate::runtime::RendererPageWindowIdentity,

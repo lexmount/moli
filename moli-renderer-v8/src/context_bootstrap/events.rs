@@ -114,18 +114,38 @@ pub(crate) fn event_is_error_event<'s>(
     event_subclass_kind(scope, event) == Some(EventSubclassKind::ErrorEvent)
 }
 
-/// ErrorEvent carries the throwing world's exception. A plain Event named
-/// "error" follows the same cross-world dispatch rules as other DOM events.
-pub(crate) fn error_event_source_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event_type: &str,
-    event: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Context>> {
-    (event_type == "error" && event_is_error_event(scope, event)).then(|| {
-        event
-            .get_creation_context(scope)
-            .unwrap_or_else(|| scope.get_current_context())
-    })
+/// A plain Event is shared, even when its type is "error" or
+/// "unhandledrejection". The native subclass owns the payload restriction.
+#[derive(Clone, Copy)]
+pub(crate) enum EventWorldPolicy {
+    All,
+    Originating(Option<crate::native_bridge::IsolatedWindowWorldId>),
+}
+
+impl EventWorldPolicy {
+    pub(crate) fn for_event<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        event: v8::Local<'s, v8::Object>,
+    ) -> Self {
+        match event_subclass_kind(scope, event) {
+            Some(EventSubclassKind::ErrorEvent | EventSubclassKind::PromiseRejectionEvent) => {
+                let origin = event
+                    .get_creation_context(scope)
+                    .unwrap_or_else(|| scope.get_current_context());
+                Self::Originating(crate::native_bridge::isolated_window_world_for_context(
+                    origin,
+                ))
+            }
+            _ => Self::All,
+        }
+    }
+
+    pub(crate) fn allows(self, world: Option<crate::native_bridge::IsolatedWindowWorldId>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Originating(origin) => world == origin,
+        }
+    }
 }
 
 /// Read the converted native payload without invoking author-shadowed attributes.

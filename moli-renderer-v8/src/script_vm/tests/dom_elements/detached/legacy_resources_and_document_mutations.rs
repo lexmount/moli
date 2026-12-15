@@ -159,9 +159,11 @@ fn detached_body_legacy_accessors_use_owner_prototype() {
       assert(!own(body, name), `${label}.${name} should not be own before set`);
     }
     const handler = () => `${label}-load`;
+    const original = window.onload = () => "original";
     body.onload = handler;
-    assert(window.onload === handler, `${label}.onload setter syncs window.onload`);
-    assert(body.onload === handler, `${label}.onload getter reads window.onload`);
+    const expected = label === "detached" ? null : handler;
+    assert(window.onload === (expected ?? original), `${label}.onload setter syncs window.onload`);
+    assert(body.onload === expected, `${label}.onload getter reads window.onload`);
     body.text = `${label}-text`;
     body.link = `${label}-link`;
     body.vLink = `${label}-vlink`;
@@ -183,7 +185,7 @@ fn detached_body_legacy_accessors_use_owner_prototype() {
       assert(delete body[name], `${label}.${name} delete`);
       assert(!own(body, name), `${label}.${name} should stay inherited`);
     }
-    assert(body.onload === handler, `${label}.onload after delete`);
+    assert(body.onload === expected, `${label}.onload after delete`);
     assert(body.text === "", `${label}.text after delete`);
   }
   for (const name of ["text", "link", "vLink", "aLink"]) {

@@ -146,16 +146,7 @@ pub(crate) fn is_window_event_handler_property(property: &str) -> bool {
         || SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES.contains(&property)
 }
 
-pub(crate) use accessors::{
-    set_window_body_onerror_handler_compiled, set_window_onerror_handler_slot,
-    set_window_onerror_handler_value, window_body_onerror_handler_is_compiled,
-};
-pub(super) use accessors::{
-    window_console_getter, window_event_getter, window_event_setter,
-    window_onerror_getter_function, window_onerror_setter_function,
-    window_onrejectionhandled_getter_function, window_onrejectionhandled_setter_function,
-    window_onunhandledrejection_getter_function, window_onunhandledrejection_setter_function,
-};
+pub(super) use accessors::{window_console_getter, window_event_getter, window_event_setter};
 pub(super) use console::{
     console_assert_callback, console_count_callback, console_count_reset_callback,
     console_debug_callback, console_error_callback, console_group_callback,

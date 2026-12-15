@@ -193,7 +193,6 @@ impl DocumentRuntime {
         dispatch_script_event(
             &self.dom_host,
             self.script_lifecycle.scripts(),
-            &mut self.events,
             scope,
             host_ptr,
             task,

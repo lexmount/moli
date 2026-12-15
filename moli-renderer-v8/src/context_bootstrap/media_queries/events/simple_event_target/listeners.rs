@@ -87,7 +87,7 @@ pub(crate) struct SimpleObjectEventListenerSnapshot<'s> {
     pub(crate) original: v8::Local<'s, v8::Value>,
     callback: v8::Local<'s, v8::Object>,
     relevant_context: v8::Local<'s, v8::Context>,
-    incumbent_context: v8::Local<'s, v8::Context>,
+    pub(super) incumbent_context: v8::Local<'s, v8::Context>,
     resource_initiator: crate::resource_initiator::CallbackInitiator,
     is_callable: bool,
     pub(crate) capture: bool,

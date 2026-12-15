@@ -151,7 +151,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         target.add_event_listener(scope, &args);
         return;
     }
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = event_target_host(scope, identity.listener_owner) else {
         return;
     };
     let host = unsafe { &mut *host_ptr };
@@ -210,6 +210,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         host.register_abort_target_listener(
             scope,
             signal,
+            identity.listener_owner,
             target,
             &call.event_type,
             callback_id,
@@ -267,7 +268,7 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
         target.remove_event_listener(scope, &args);
         return;
     }
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = event_target_host(scope, identity.listener_owner) else {
         return;
     };
     let host = unsafe { &mut *host_ptr };
@@ -323,7 +324,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         target.dispatch_event(scope, &args, &mut rv);
         return;
     }
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = event_target_host(scope, identity.listener_owner) else {
         rv.set_bool(false);
         return;
     };
@@ -1957,6 +1958,19 @@ fn dom_handle_from_marker_value(
 // The public operation resolves native aliases once. DOM/Window keep their
 // existing handle identity and dispatcher; object-backed fixed dispatch targets
 // do not replace a DOM propagation target or its per-listener retargeting.
+// A wrapper retained by an opener may now represent a node in a popup.
+fn event_target_host<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<*mut PageScriptHost> {
+    if crate::web_api_interfaces::Node::is_instance(scope, receiver)
+        && let Ok((host, _)) = node_runtime_and_handle_from_object(scope, receiver)
+    {
+        return Some(host);
+    }
+    context_host_ptr_from_global_bridge(scope)
+}
+
 fn event_target_handle_from_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     this: v8::Local<'s, v8::Object>,

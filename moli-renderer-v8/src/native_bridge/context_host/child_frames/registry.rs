@@ -990,8 +990,9 @@ impl PageScriptHost {
             .retain(|handle, _| live_handles.contains(handle));
         self.child_custom_elements
             .retain(|handle, _| live_handles.contains(handle));
-        self.child_window_event_listeners
-            .retain(|handle, _| live_handles.contains(handle));
+        if !stale_frame_ids.is_empty() {
+            self.clear_child_window_listeners_matching(|handle| !live_handles.contains(&handle));
+        }
         self.child_web_storage_opaque_context_nonces
             .retain(|handle, _| live_handles.contains(handle));
         self.pending_child_document_navigations

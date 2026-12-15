@@ -3,21 +3,6 @@ use crate::host::HostTimerOwner;
 use crate::host::PublicEventDispatchResult;
 use crate::script_provenance::CompiledStringProvenance;
 
-// This module is the first extraction slice from `document_runtime.rs`.
-//
-// The goal of this move is intentionally narrow: pull event delivery, public dispatch
-// plumbing, and timer queue entrypoints into one place without changing ownership of
-// `DocumentRuntime.events` or `DocumentRuntime.timeouts`, and without renaming the public
-// methods that the rest of the runtime already calls.
-//
-// In other words, this is not yet a full "event runtime" abstraction. It is a boundary-
-// shaping step that makes the next refactors cheaper:
-// - callers still talk to `DocumentRuntime`
-// - behavior remains anchored in the same state objects
-// - but the code is no longer mixed into unrelated DOM / lifecycle / script logic
-//
-// That keeps this commit structural rather than semantic, which is the safest way to start
-// shrinking `document_runtime.rs`.
 impl DocumentRuntime {
     /// A reused Window and retained nodes keep their existing EventTargets.
     /// The new Document has a fresh handle and receives no old listeners.
@@ -36,11 +21,12 @@ impl DocumentRuntime {
         // `Document::open()` clears the shadow-including current document tree,
         // the Document, and its Window. A node that was already detached is not
         // reached by that traversal and keeps its listeners.
+        use crate::host::ListenerTarget;
         let dom_host = &self.dom_host;
         self.events.clear_targets_matching(|target| match target {
-            EventTargetHandle::Window => clear_window,
-            EventTargetHandle::ChildWindow(_) => clear_window,
-            EventTargetHandle::Node(handle) => {
+            ListenerTarget::Window => clear_window,
+            ListenerTarget::ChildWindow(..) => false,
+            ListenerTarget::Node(handle) => {
                 handle == document_handle
                     || (dom_host.owner_document_handle(handle) == Some(document_handle)
                         && dom_host.is_connected(handle))
@@ -339,113 +325,6 @@ impl DocumentRuntime {
         self.timeouts.next_deadline()
     }
 
-    pub(crate) fn event_listener_callback_ids(
-        &self,
-        target: EventTargetHandle,
-        event_type: &str,
-        capture: bool,
-    ) -> Vec<crate::native_bridge::EventCallbackId> {
-        self.events
-            .listener_callback_ids(target, event_type, capture)
-    }
-
-    #[cfg(feature = "devtools")]
-    pub(crate) fn inspector_event_listener_snapshots(
-        &self,
-        target: EventTargetHandle,
-    ) -> Vec<crate::host::EventListenerInspectorSnapshot> {
-        self.events.inspector_listener_snapshots(target)
-    }
-
-    pub(crate) fn insert_event_listener(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &str,
-        registration: crate::host::EventListenerRegistration,
-    ) {
-        #[cfg(feature = "devtools")]
-        self.discover_handler_attribute(target, event_type);
-        self.events
-            .insert_listener(target, event_type, registration);
-    }
-
-    pub(crate) fn remove_event_listener_by_id(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &str,
-        callback_id: crate::native_bridge::EventCallbackId,
-        capture: bool,
-    ) -> bool {
-        self.events
-            .remove_listener_by_id(target, event_type, callback_id, capture)
-    }
-
-    pub(crate) fn remove_event_callback_registrations(
-        &mut self,
-        retired: &std::collections::HashSet<crate::native_bridge::EventCallbackId>,
-    ) {
-        self.events.remove_callback_registrations(retired);
-    }
-
-    fn discover_handler_attribute(&mut self, target: EventTargetHandle, event_type: &str) {
-        // Parser-created attributes can predate the runtime. Reserve their
-        // position before the first competing listener without compiling JS.
-        if self.events.needs_handler_discovery(target, event_type)
-            && self
-                .event_handler_content_attribute_node(target, event_type)
-                .is_some()
-        {
-            self.events
-                .update_handler_attribute(target, event_type, true);
-        }
-    }
-
-    pub(crate) fn set_event_handler_property(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &str,
-        world: Option<crate::native_bridge::IsolatedWindowWorldId>,
-        callback_id: Option<crate::native_bridge::EventCallbackId>,
-    ) -> Option<crate::native_bridge::EventCallbackId> {
-        if world.is_some() && callback_id.is_some() {
-            self.discover_handler_attribute(target, event_type);
-        }
-        self.events
-            .set_event_handler_property(target, event_type, world, callback_id)
-    }
-
-    pub(crate) fn update_handler_attribute(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &str,
-        present: bool,
-    ) -> Option<crate::native_bridge::EventCallbackId> {
-        self.events
-            .update_handler_attribute(target, event_type, present)
-    }
-
-    pub(crate) fn begin_handler_compilation(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &str,
-    ) -> bool {
-        self.events.begin_handler_compilation(target, event_type)
-    }
-
-    pub(crate) fn handler_is_compiling(&self, target: EventTargetHandle, event_type: &str) -> bool {
-        self.events.handler_is_compiling(target, event_type)
-    }
-
-    pub(crate) fn event_handler_property_callback_id(
-        &self,
-        target: EventTargetHandle,
-        event_type: &str,
-        world: Option<crate::native_bridge::IsolatedWindowWorldId>,
-    ) -> Option<Option<crate::native_bridge::EventCallbackId>> {
-        self.events
-            .event_handler_property_callback_id(target, event_type, world)
-    }
-
     pub(crate) fn has_event_listener(&self, target: EventTargetHandle, event_type: &str) -> bool {
         self.events.has_listener(target, event_type)
     }
@@ -482,14 +361,7 @@ impl DocumentRuntime {
         };
         self.append_child_document_window_to_path(scope, host_ptr, &mut path);
         trim_window_from_subresource_load_path(dispatch_target, event_type.as_deref(), &mut path);
-        dispatch_public_event(
-            &mut self.events,
-            scope,
-            host_ptr,
-            dispatch_target,
-            &path,
-            event,
-        )
+        dispatch_public_event(scope, host_ptr, dispatch_target, &path, event)
     }
 
     pub(crate) fn build_propagation_path(
