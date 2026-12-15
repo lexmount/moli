@@ -1884,12 +1884,20 @@ pub(super) fn svg_transform_list_components<'s>(
     components
 }
 
-pub(super) fn set_svg_transform_state(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
+pub(super) fn set_svg_transform_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
     transform: SvgTransform,
 ) {
-    let matrix = build_svg_matrix(scope, transform.matrix);
+    let Some(object) = moli_webapi_declare::web_api_object_target(scope, object) else {
+        return;
+    };
+    let Some(matrix) = get_private_value(scope, object, SVG_TRANSFORM_MATRIX_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return;
+    };
+    moli_webapi::svg_values::matrix::set_svg_matrix_components(scope, matrix, transform.matrix);
     set_private_value(
         scope,
         object,
@@ -1902,7 +1910,6 @@ pub(super) fn set_svg_transform_state(
         SVG_TRANSFORM_ANGLE_SLOT,
         v8::Number::new(scope, transform.angle).into(),
     );
-    set_private_value(scope, object, SVG_TRANSFORM_MATRIX_SLOT, matrix.into());
 }
 
 pub(super) fn svg_number_slot<'s>(
