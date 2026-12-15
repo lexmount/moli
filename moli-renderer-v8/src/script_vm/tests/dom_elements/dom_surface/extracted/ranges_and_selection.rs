@@ -7482,6 +7482,55 @@ fn exec_command_toggles_and_converts_lists_without_losing_selection() {
 }
 
 #[test]
+fn exec_command_lists_keep_an_empty_div_and_its_placeholder() {
+    let mut vm = new_parsed_test_vm(
+        "https://empty-list-container.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  for (const [command, tag] of [["insertOrderedList", "ol"], ["insertUnorderedList", "ul"]]) {
+    for (const content of ["", "<br>"]) {
+      host.innerHTML = "<div>" + content + "</div>";
+      host.focus();
+      const block = host.firstChild;
+      const br = block.firstChild;
+      selection.collapse(block, 0);
+      if (!document.execCommand(command) || host.firstChild !== block ||
+          block.innerHTML !== "<" + tag + "><li><br></li></" + tag + ">")
+        return [command, "block", host.innerHTML].join(" ");
+      const item = block.firstChild.firstChild;
+      if ((br && item.firstChild !== br) || !selection.isCollapsed ||
+          selection.anchorNode !== item || selection.anchorOffset !== 0)
+        return [command, "caret", host.innerHTML, selection.anchorNode?.nodeName, selection.anchorOffset].join(" ");
+      if (!document.queryCommandState(command) || document.queryCommandIndeterm(command))
+        return [command, "empty state", host.innerHTML].join(" ");
+      if (!document.execCommand("insertText", false, "abc") || item.innerHTML !== "abc" ||
+          !document.queryCommandState(command) || document.queryCommandIndeterm(command))
+        return [command, "typing", host.innerHTML].join(" ");
+      if (!document.execCommand(command) || host.querySelector("ol, ul") || host.textContent !== "abc")
+        return [command, "toggle", host.innerHTML].join(" ");
+    }
+    const list = "<" + tag + "><li>before</li></" + tag + ">";
+    host.innerHTML = list + "<div><br></div>";
+    selection.collapse(host.lastChild, 0);
+    if (!document.execCommand(command) || host.childNodes.length !== 1 ||
+        host.firstChild.innerHTML !== "<li>before</li><li><br></li>")
+      return [command, "merge", host.innerHTML].join(" ");
+    host.innerHTML = "<p><br></p>";
+    selection.collapse(host.firstChild, 0);
+    if (!document.execCommand(command) || host.firstChild.localName !== tag)
+      return [command, "paragraph", host.innerHTML].join(" ");
+  }
+  return "ok";
+})()
+"#).expect("list insertion on an empty line");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_lists_merge_across_collapsed_text_and_keep_its_ranges() {
     let mut vm = new_parsed_test_vm(
         "https://list-whitespace.test/",

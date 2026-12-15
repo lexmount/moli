@@ -40,7 +40,7 @@ pub(super) fn selected_list_nodes(
         // An immutable inline object can move with a selected line as a unit.
         // Never descend into it or restyle it.
         if contained
-            && !keeps_block_contents(node)
+            && !keeps_block_contents(dom, node)
             && (editable
                 || is_inline_node(runtime, handle) && is_editable(runtime, before.container))
         {
@@ -104,7 +104,16 @@ pub(super) fn list_item_for_content(
     None
 }
 
-fn keeps_block_contents(node: &Node) -> bool {
+fn keeps_block_contents(dom: &DomHost, node: &Node) -> bool {
+    // Extending a selection across the entire list can also include its
+    // wrapping div. The wrapper does not add a plain paragraph to the list.
+    if node.is_html_element_named("div")
+        && let Some(child) = node.first_child()
+        && node.last_child() == Some(child)
+        && EditingListKind::at(dom, child).is_some()
+    {
+        return true;
+    }
     if is_indentation_element(node) {
         return true;
     }
