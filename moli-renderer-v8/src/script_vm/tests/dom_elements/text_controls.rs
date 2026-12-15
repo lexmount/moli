@@ -1748,6 +1748,39 @@ fn text_control_selection_accessors_parse_webidl_values() {
     );
 }
 #[test]
+fn input_stepping_uses_html_bounds_step_and_value_base() {
+    let mut vm = new_storage_html_test_vm(
+        "https://input-stepping-uses-html-bounds-step-and-value-base.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          return [
+            ["step", "7", "2", "6"],
+            ["min", "10", "0", "5"],
+            ["max", "1", "20", "5"],
+            ["value", "3", "2", "6"]
+          ].every(([name, foreign, html, expected]) => {
+            const item = document.createElement("input");
+            item.type = "number";
+            item.setAttributeNS("urn:other", name, foreign);
+            item.setAttributeNS(null, name, html);
+            if (name === "value") item.step = "2";
+            item.value = "4";
+            item.stepUp();
+            if (item.value !== expected) return false;
+            item.stepDown();
+            return item.value === "4";
+          });
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn input_step_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://forms-step-webidl.test/");
 
