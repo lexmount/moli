@@ -331,6 +331,8 @@ async fn image_without_a_source_loses_its_outline_while_loading_and_shows_failur
         };
         let empty = fallback_snapshot(&mut page);
         assert!(empty.images.is_empty() && has_border(&empty));
+        page.eval("image.removeAttribute('src')").unwrap();
+        assert!(fallback_snapshot(&mut page).images.is_empty());
         page.eval("image.src = image.dataset.src").unwrap();
         let pending = page.take_pending_subresource_fetch_infos();
         assert_eq!(pending.len(), 1);
@@ -347,7 +349,13 @@ async fn image_without_a_source_loses_its_outline_while_loading_and_shows_failur
         run_next_image_event_task(&mut page, &loader, "missing image error").await;
         assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
         page.eval("image.removeAttribute('src')").unwrap();
-        assert!(fallback_snapshot(&mut page).images.is_empty());
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+        assert!(page.take_pending_subresource_fetch_infos().is_empty());
+        page.eval("image.src = 'retry.png'").unwrap();
+        let retry = fallback_snapshot(&mut page);
+        assert!(retry.images.is_empty() && !has_border(&retry));
+        page.eval("image.removeAttributeNS(null, 'src')").unwrap();
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
         page.eval("image.src = ''").unwrap();
         run_next_image_event_task(&mut page, &loader, "empty image source").await;
         assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());

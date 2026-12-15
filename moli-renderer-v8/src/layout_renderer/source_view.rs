@@ -333,10 +333,13 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         let alt = element.attribute_ns("", "alt");
         let alt_text = alt.or_else(|| element.attribute_ns("", "title"));
         let src = element.attribute_ns("", "src");
-        let failed = self.runtime.image_resource_failed(node);
-        // A placeholder awaiting its first source keeps its normal replaced
-        // box. An explicit empty src or a failed srcset/picture uses fallback.
-        if src.is_none() && alt_text.is_none_or(str::is_empty) && !failed {
+        // Only a placeholder still awaiting its first source keeps the primary
+        // box. Reselecting without a candidate also enters fallback.
+        if src.is_none()
+            && alt_text.is_none_or(str::is_empty)
+            && !element.image_source_was_removed()
+            && !self.runtime.image_resource_failed(node)
+        {
             return None;
         }
         Some(LayoutImageFallback {
