@@ -1334,14 +1334,18 @@ impl ResolvedLayoutStyle {
         use style::color::AbsoluteColor;
         use style::values::{computed::Color, generics::color::ColorOrAuto};
 
-        if let Some(computed) = self.stylo_computed_values()
+        let computed = self.stylo_computed_values();
+        let schemes = computed
+            .map(|values| values.get_inherited_ui().color_scheme_bits())
+            .unwrap_or_default();
+        if let Some(computed) = computed
             && let ColorOrAuto::Color(color) = &computed.get_inherited_ui().accent_color
         {
             let accent = color.resolve_to_absolute(&computed.clone_color());
             // CSS UI 4 requires an opaque accent over the system Canvas before
             // contrast selection, regardless of the authored page background.
             let accent = if accent.alpha < 1.0 {
-                let canvas = scheme.canvas(computed.get_inherited_ui().color_scheme_bits());
+                let canvas = scheme.canvas(schemes);
                 let [r, g, b, alpha] = *accent.to_color_space(ColorSpace::Srgb).raw_components();
                 let over = |c: f32| c.clamp(0.0, 1.0) * alpha + canvas * (1.0 - alpha);
                 AbsoluteColor::new(ColorSpace::Srgb, over(r), over(g), over(b), 1.0)
@@ -1353,8 +1357,7 @@ impl ResolvedLayoutStyle {
                 absolute_paint_color(Color::resolve_contrast_color(&accent)),
             );
         }
-        // Stylo's default light-scheme AccentColor and AccentColorText.
-        (PaintColor::new(0.0, 0.4, 0.8, 1.0), PaintColor::WHITE)
+        scheme.auto_accent_colors(schemes)
     }
 
     pub(crate) fn caret_color(&self) -> PaintColor {
