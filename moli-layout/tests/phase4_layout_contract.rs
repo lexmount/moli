@@ -3063,11 +3063,45 @@ fn single_row_textarea_does_not_expand_its_flex_search_bar() {
     );
 }
 
+fn paint_checkable_input(
+    control: LayoutInputControlKind,
+    checked: bool,
+    computed: style::properties::ComputedValues,
+) -> PaintSnapshot {
+    use style::servo_arc::Arc as ServoArc;
+
+    let source = Source(vec![
+        Node::element("root", "div", LayoutElementCategory::Generic, None, vec![1]),
+        Node::element(
+            "control",
+            "input",
+            LayoutElementCategory::FormControl(LayoutFormControlKind::Input(control)),
+            Some(LayoutReplacedKind::FormControl),
+            Vec::new(),
+        )
+        .with_metadata(LayoutElementMetadata {
+            form_control: Some(LayoutFormControlData {
+                checked,
+                ..LayoutFormControlData::default()
+            }),
+            ..LayoutElementMetadata::default()
+        }),
+    ]);
+    let mut styles = Styles::default();
+    styles.primary.insert(
+        0,
+        sized(LayoutDisplay::Block, 80.0, 80.0, PaintColor::TRANSPARENT),
+    );
+    styles
+        .primary
+        .insert(1, ResolvedLayoutStyle::from_stylo(ServoArc::new(computed)));
+    render(&source, &mut styles, 80, 80)
+}
+
 #[test]
 fn checkbox_and_radio_paint_respects_computed_appearance() {
     use style::{
         properties::{ComputedValues, style_structs::Font},
-        servo_arc::Arc as ServoArc,
         values::computed::{Appearance, Display},
     };
 
@@ -3076,38 +3110,13 @@ fn checkbox_and_radio_paint_respects_computed_appearance() {
         LayoutInputControlKind::Checkbox,
         LayoutInputControlKind::Radio,
     ] {
-        let source = Source(vec![
-            Node::element("root", "div", LayoutElementCategory::Generic, None, vec![1]),
-            Node::element(
-                "control",
-                "input",
-                LayoutElementCategory::FormControl(LayoutFormControlKind::Input(control)),
-                Some(LayoutReplacedKind::FormControl),
-                Vec::new(),
-            )
-            .with_metadata(LayoutElementMetadata {
-                form_control: Some(LayoutFormControlData {
-                    checked: true,
-                    ..LayoutFormControlData::default()
-                }),
-                ..LayoutElementMetadata::default()
-            }),
-        ]);
-        let mut styles = Styles::default();
-        styles.primary.insert(
-            0,
-            sized(LayoutDisplay::Block, 80.0, 80.0, PaintColor::TRANSPARENT),
-        );
         for (appearance, paints_native_control) in
             [(Appearance::Auto, true), (Appearance::None, false)]
         {
             let mut computed = (*initial).clone();
             computed.mutate_box().set_display(Display::Block);
             computed.mutate_box().set_appearance(appearance);
-            styles
-                .primary
-                .insert(1, ResolvedLayoutStyle::from_stylo(ServoArc::new(computed)));
-            let snapshot = render(&source, &mut styles, 80, 80);
+            let snapshot = paint_checkable_input(control, true, computed);
             assert_eq!(
                 snapshot.fragments.iter().any(|fragment| matches!(
                     fragment,
@@ -3118,6 +3127,58 @@ fn checkbox_and_radio_paint_respects_computed_appearance() {
             );
         }
     }
+}
+
+#[test]
+fn native_checkbox_remains_visible_with_white_text_and_uses_the_checked_accent() {
+    use style::{
+        color::AbsoluteColor,
+        properties::{ComputedValues, style_structs::Font},
+        values::{
+            computed::{Appearance, Color, Display},
+            generics::color::ColorOrAuto,
+        },
+    };
+
+    let initial = ComputedValues::initial_values_with_font_override(Font::initial_values());
+    let paint = |checked, accent| {
+        let mut computed = (*initial).clone();
+        computed.mutate_box().set_display(Display::Block);
+        computed.mutate_box().set_appearance(Appearance::Auto);
+        computed
+            .mutate_inherited_text()
+            .set_color(AbsoluteColor::WHITE);
+        computed.mutate_inherited_ui().set_accent_color(accent);
+        let snapshot = paint_checkable_input(LayoutInputControlKind::Checkbox, checked, computed);
+        let (_, fill, _) = snapshot
+            .fragments
+            .iter()
+            .find_map(PaintFragment::solid_fill)
+            .expect("checkbox face");
+        let stroke = snapshot
+            .fragments
+            .iter()
+            .find_map(|fragment| match fragment {
+                PaintFragment::Stroke(stroke) => Some(stroke.color),
+                _ => None,
+            })
+            .expect("checkbox outline or checkmark");
+        (fill, stroke)
+    };
+
+    let blue = ColorOrAuto::Color(Color::Absolute(AbsoluteColor::srgb_legacy(0, 0, 255, 1.0)));
+    let (face, outline) = paint(false, blue.clone());
+    assert_ne!(outline, face);
+    assert_eq!(
+        paint(true, blue),
+        (PaintColor::new(0.0, 0.0, 1.0, 1.0), PaintColor::WHITE)
+    );
+    assert_eq!(
+        paint(true, ColorOrAuto::Color(Color::CurrentColor)),
+        (PaintColor::WHITE, PaintColor::BLACK)
+    );
+    let (face, tick) = paint(true, ColorOrAuto::Auto);
+    assert_ne!(face, tick);
 }
 
 #[test]

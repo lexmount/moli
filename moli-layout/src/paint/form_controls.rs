@@ -1,6 +1,6 @@
 //! Native form-control appearance currently owned by Blitz.
 //!
-//! Checkbox and radio geometry/color behavior is a DOM-neutral port of
+//! Checkbox and radio geometry is adapted from
 //! `blitz-paint/src/render/form_controls.rs` at Blitz d788124a. Other controls
 //! deliberately retain their CSS background/border/text until Blitz supplies
 //! an implementation or a Chromium compatibility contract is added here.
@@ -52,11 +52,16 @@ pub(super) fn project_form_control_appearance<N>(
         .as_ref()
         .cloned()
         .unwrap_or_default();
-    let accent = if data.disabled {
-        PaintColor::new(209.0 / 255.0, 209.0 / 255.0, 209.0 / 255.0, 1.0)
+    // The native outline must remain visible even when the text color is white.
+    let (ink, contrast) = if data.disabled {
+        let gray = 209.0 / 255.0;
+        (PaintColor::new(gray, gray, gray, 1.0), PaintColor::WHITE)
+    } else if !data.checked {
+        (PaintColor::new(0.5, 0.5, 0.5, 1.0), PaintColor::WHITE)
     } else {
-        layout_box.style.text_color()
+        layout_box.style.accent_colors()
     };
+    let center = crate::LayoutPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
     let minimum = rect.width.min(rect.height);
     let scale = (minimum - 4.0).max(0.0) / 16.0;
     let frame_radius = scale * 2.0;
@@ -75,28 +80,22 @@ pub(super) fn project_form_control_appearance<N>(
         LayoutInputControlKind::Checkbox => {
             let shape = canonical_shape(rect, frame_radii);
             if data.checked {
-                fill(shape, accent);
+                fill(shape, ink);
+                // Scale the checkmark about the center of the actual control.
+                let point = |x: f32, y: f32| {
+                    crate::LayoutPoint::new(center.x + x * scale, center.y + y * scale)
+                };
                 let path = PaintPath {
-                    elements: [(2.0, 9.0), (6.0, 13.0), (14.0, 2.0)]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (x, y))| {
-                            let point = crate::LayoutPoint::new(
-                                rect.x + (x + 2.0) * scale,
-                                rect.y + (y + 1.0) * scale,
-                            );
-                            if index == 0 {
-                                PaintPathElement::MoveTo(point)
-                            } else {
-                                PaintPathElement::LineTo(point)
-                            }
-                        })
-                        .collect(),
+                    elements: vec![
+                        PaintPathElement::MoveTo(point(-6.0, 1.5)),
+                        PaintPathElement::LineTo(point(-2.0, 5.5)),
+                        PaintPathElement::LineTo(point(6.0, -5.5)),
+                    ],
                     bounds: rect,
                 };
                 snapshot.push_fragment(PaintFragment::Stroke(PaintStroke {
                     path,
-                    color: PaintColor::WHITE,
+                    color: contrast,
                     width: 2.0 * scale,
                     join: PaintLineJoin::Round,
                     start_cap: PaintLineCap::Round,
@@ -110,7 +109,7 @@ pub(super) fn project_form_control_appearance<N>(
                 fill(shape, PaintColor::WHITE);
                 snapshot.push_fragment(PaintFragment::Stroke(PaintStroke {
                     path: rounded_rect_path(rect, frame_radius),
-                    color: accent,
+                    color: ink,
                     width: 1.0,
                     join: PaintLineJoin::Miter,
                     start_cap: PaintLineCap::Butt,
@@ -123,8 +122,6 @@ pub(super) fn project_form_control_appearance<N>(
             }
         }
         LayoutInputControlKind::Radio => {
-            let center =
-                crate::LayoutPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
             let circle = |radius: f32| {
                 let diameter = radius * 2.0;
                 canonical_shape(
@@ -132,13 +129,10 @@ pub(super) fn project_form_control_appearance<N>(
                     PaintCornerRadii::all(crate::PaintCornerRadius::new(radius, radius)),
                 )
             };
+            fill(circle(8.0 * scale), ink);
+            fill(circle(6.0 * scale), contrast);
             if data.checked {
-                fill(circle(8.0 * scale), accent);
-                fill(circle(6.0 * scale), PaintColor::WHITE);
-                fill(circle(4.0 * scale), accent);
-            } else {
-                fill(circle(8.0 * scale), PaintColor::new(0.5, 0.5, 0.5, 1.0));
-                fill(circle(6.0 * scale), PaintColor::WHITE);
+                fill(circle(4.0 * scale), ink);
             }
         }
         _ => unreachable!("the match above limits native appearance to checkbox/radio"),
