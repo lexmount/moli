@@ -33,7 +33,7 @@ then serializes the live DOM. The caller needs no CLI process or CDP port.
    bytes. Join the render and all possible cancellation calls before destroy.
    Keep the library loaded for the process lifetime, as V8 is process-global.
 
-## Build and smoke test on Linux
+## Build the C examples on Linux
 
 Run from the repository root with the usual Moli build prerequisites.
 
@@ -42,13 +42,44 @@ cargo nextest run -p moli-headless
 cargo rustc --locked -p moli-headless --release --lib --crate-type staticlib -- --print native-static-libs
 ```
 
-Link [the C smoke test](examples/smoke.c) with the flags printed by Cargo.
+Link [the fetch example](examples/fetch.c) and [the smoke test](examples/smoke.c)
+with the flags printed by Cargo.
 For example, on Linux with fontconfig and the GNU C++ runtime installed, run
 
 ```sh
-cc -std=c11 -I moli-headless/include moli-headless/examples/smoke.c \
-  target/release/libmoli_headless.a -Wl,--gc-sections \
-  -lstdc++ -lfontconfig -lfreetype -lz -lpthread -lm -ldl -o target/headless-smoke
+for example in fetch smoke; do
+  cc -std=c11 -O2 -I moli-headless/include "moli-headless/examples/$example.c" \
+    target/release/libmoli_headless.a -Wl,--gc-sections \
+    -lstdc++ -lfontconfig -lfreetype -lz -lpthread -lm -ldl -o "target/headless-$example"
+done
+```
+
+## Render a page
+
+`target/headless-fetch URL [CSS_SELECTOR [TIMEOUT_MS]]` writes the rendered
+HTML to stdout. It writes the HTTP status, final URL and all response headers
+to stderr. Treat that output as sensitive because it can include cookies.
+Use an empty selector (`""`) to set a timeout without waiting for an element.
+
+To try it offline, serve the [sample page](examples/product.html) locally.
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory moli-headless/examples
+```
+
+In another terminal, wait up to five seconds for JavaScript to insert the price.
+
+```sh
+NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
+  target/headless-fetch http://127.0.0.1:8765/product.html '#price' 5000 \
+  > target/product.html 2> target/product.headers
+head -1 target/product.headers
+grep -F '<p id="price">42</p>' target/product.html
+```
+
+## Run the smoke test
+
+```sh
 env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
   target/headless-smoke
 ```
