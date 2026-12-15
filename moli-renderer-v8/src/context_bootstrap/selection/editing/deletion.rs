@@ -1,7 +1,7 @@
 use super::block_join::{
     BlockJoin, BlockStylePolicy, blocks_to_join, child_within, is_inline, join_blocks,
 };
-use super::block_selection::node_edges;
+use super::block_selection::{is_table_row_container, node_edges};
 use super::indentation::{
     BackspaceEdit, allows_list_item, apply_backspace_edit, backspace_at_block_start,
     ignorable_list_spacing,
@@ -44,7 +44,10 @@ type Boundary = SelectionBoundarySnapshot;
 enum AdjacentDeletion {
     Contents([Boundary; 2]),
     BreakAfterList([Boundary; 2]),
-    SelectTable([Boundary; 2]),
+    TableEdge {
+        remove_break: Option<DomHandle>,
+        select_table: Option<DomHandle>,
+    },
     List(ListDeletion),
     Backspace(BackspaceEdit),
 }
@@ -166,7 +169,29 @@ pub(crate) fn delete_editable_selection(
                 )
                 .map(|changed| changed || whitespace_changed);
             }
-            AdjacentDeletion::SelectTable([from, to]) => {
+            AdjacentDeletion::TableEdge {
+                remove_break,
+                select_table,
+            } => {
+                let changed = remove_break.is_some_and(|br| {
+                    remove_joining_break(scope, runtime_ptr, host, br, &is_editable)
+                }) || whitespace_changed;
+                let Some(table) = select_table else {
+                    return Some(changed);
+                };
+                // Removing the break can shift the table's index in its parent.
+                let runtime = unsafe { &*runtime_ptr };
+                let Some((before, to)) = node_edges(runtime.dom_host(), table) else {
+                    return Some(changed);
+                };
+                if !is_editable(runtime, before.container) {
+                    return Some(changed);
+                }
+                let from = if remove_break.is_some() {
+                    before
+                } else {
+                    start
+                };
                 let range = new_editing_range(scope, document, from, to)?;
                 let anchor = node_wrapper_from_handle(scope, from.container)?;
                 let focus = node_wrapper_from_handle(scope, to.container)?;
@@ -181,7 +206,7 @@ pub(crate) fn delete_editable_selection(
                     "forward",
                 );
                 selection_dispatch_change(scope);
-                return Some(whitespace_changed);
+                return Some(changed);
             }
         }
     } else if let Some(inert) = focus_inert {
@@ -715,7 +740,7 @@ pub(super) fn deletion_target_range(
             Some(bounds)
         }
         AdjacentDeletion::List(list) => Some(list.bounds),
-        AdjacentDeletion::SelectTable(_) | AdjacentDeletion::Backspace(_) => None,
+        AdjacentDeletion::TableEdge { .. } | AdjacentDeletion::Backspace(_) => None,
     }
 }
 
@@ -1012,6 +1037,13 @@ fn adjacent_deletion(
     };
     let mut point = caret;
     let mut hidden_edge = None;
+    let mut skipped_break = None;
+    let extraneous = |br| {
+        is_editable(runtime, br)
+            && inert_ancestor(dom, br).is_none()
+            && is_inline(runtime, br)
+            && !super::line_break::starts_line(runtime, host, br)
+    };
     loop {
         let at_block_start = point.container == block && point.offset == 0;
         if source == DeletionSource::Keyboard
@@ -1118,7 +1150,10 @@ fn adjacent_deletion(
                 if element.is_html_element("table") {
                     // Forward Delete selects the table before a subsequent
                     // command can remove it. Backspace must leave the grid alone.
-                    return forward.then_some(AdjacentDeletion::SelectTable([caret, exit]));
+                    return forward.then(|| AdjacentDeletion::TableEdge {
+                        remove_break: skipped_break.filter(|&br| extraneous(br)),
+                        select_table: Some(child),
+                    });
                 }
                 let line_break = element.is_html_element("br");
                 let follows_block = forward
@@ -1159,17 +1194,29 @@ fn adjacent_deletion(
                         })
                         && trailing_list_break_start(runtime, block, is_editable) == Some(point);
                     if joins_next_item || terminal_break(runtime, host, child) {
+                        if forward && source == DeletionSource::ExecCommand {
+                            skipped_break = Some(child);
+                        }
                         point = exit;
                         continue;
                     }
                     // A padding break and the paragraph after it form one
                     // separator, even when the break is inside inline markup.
-                    if forward
-                        && let Some(next) = block_after_break(runtime, host, block, child)
-                        && let Some(end) = block_edge_boundary(runtime, next, true, is_editable)
-                        && blocks_to_join(runtime, host, [caret, end]).is_some()
-                    {
-                        return Some(AdjacentDeletion::Contents([caret, end]));
+                    if forward && let Some(next) = block_after_break(runtime, host, block, child) {
+                        if source == DeletionSource::ExecCommand
+                            && dom.is_html_element_named(next, "table")
+                            && extraneous(child)
+                        {
+                            return Some(AdjacentDeletion::TableEdge {
+                                remove_break: Some(child),
+                                select_table: Some(next),
+                            });
+                        }
+                        if let Some(end) = block_edge_boundary(runtime, next, true, is_editable)
+                            && blocks_to_join(runtime, host, [caret, end]).is_some()
+                        {
+                            return Some(AdjacentDeletion::Contents([caret, end]));
+                        }
                     }
                 }
                 // Across a paragraph break the first deletion joins the lines.
@@ -1306,10 +1353,19 @@ fn adjacent_deletion(
             continue;
         }
 
-        if point.container == host
-            || dom.is_html_element_named(point.container, "td")
-            || dom.is_html_element_named(point.container, "th")
-        {
+        if table::is_cell(dom, point.container) {
+            // Forward Delete found no content to delete before reaching the
+            // cell edge. Leave any skipped padding break and the caret intact.
+            if forward || source != DeletionSource::ExecCommand {
+                return None;
+            }
+            let br = break_before_cell(runtime, host, point.container, is_editable)?;
+            return extraneous(br).then_some(AdjacentDeletion::TableEdge {
+                remove_break: Some(br),
+                select_table: None,
+            });
+        }
+        if point.container == host {
             return None;
         }
         if source == DeletionSource::ExecCommand
@@ -1321,6 +1377,40 @@ fn adjacent_deletion(
         }
         point = boundary_of_node(dom, point.container, forward)?;
     }
+}
+
+fn break_before_cell(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    mut node: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    while node != host {
+        let parent = dom.parent_node(node)?;
+        let collapse = white_space(runtime, parent);
+        let previous =
+            std::iter::successors(dom.previous_sibling(node), |&n| dom.previous_sibling(n))
+                .find(|&n| !ignorable_line_edge(dom, n, collapse));
+        if dom.is_html_element_named(node, "table") {
+            // At the first cell only a break directly before the table is
+            // adjacent. Do not descend into a separate preceding paragraph.
+            return previous.filter(|&n| dom.is_html_element_named(n, "br"));
+        }
+        if let Some(previous) = previous {
+            if !table::is_cell(dom, previous) && !is_table_row_container(dom.node(previous)?) {
+                return None;
+            }
+            let edge = block_edge_boundary(runtime, previous, false, is_editable)?;
+            return trailing_break(dom, edge.container);
+        }
+        if !is_table_row_container(dom.node(parent)?) && !dom.is_html_element_named(parent, "table")
+        {
+            return None;
+        }
+        node = parent;
+    }
+    None
 }
 
 fn is_only_plain_div_line(dom: &DomHost, host: DomHandle, mut block: DomHandle) -> bool {
@@ -2082,14 +2172,16 @@ fn remove_joining_break(
     block: DomHandle,
     line_break: DomHandle,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
-) {
+) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     if let Some(container) = runtime.dom_host().parent_node(line_break)
         && is_editable(runtime, container)
         && runtime.remove_child(scope, runtime_ptr, container, line_break)
     {
         prune_empty_boundary(scope, runtime_ptr, block, container, is_editable);
+        return true;
     }
+    false
 }
 
 fn canonical_caret(runtime: &PageScriptHost, host: DomHandle, caret: Boundary) -> Boundary {

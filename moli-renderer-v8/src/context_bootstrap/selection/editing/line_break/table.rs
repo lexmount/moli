@@ -330,7 +330,10 @@ pub(in crate::context_bootstrap::selection::editing) fn enclosing_cell(
         .find(|&node| is_cell(dom, node))
 }
 
-fn is_cell(dom: &DomHost, node: DomHandle) -> bool {
+pub(in crate::context_bootstrap::selection::editing) fn is_cell(
+    dom: &DomHost,
+    node: DomHandle,
+) -> bool {
     dom.is_html_element_named(node, "td") || dom.is_html_element_named(node, "th")
 }
 

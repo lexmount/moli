@@ -9085,6 +9085,121 @@ fn keyboard_typing_at_link_edges_preserves_link_identity_and_continuations() {
 }
 
 #[test]
+fn exec_command_forward_delete_keeps_the_padding_break_at_a_cell_boundary() {
+    let mut vm = new_parsed_test_vm(
+        "https://forward-delete-cell-break.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div"), selection = getSelection();
+  const events = [];
+  editor.oninput = event => events.push(event.inputType);
+  for (const cell of ["<td>left<br></td>", "<th><b>left<br></b></th>"]) {
+    for (const next of ["", "<td>right", "</tr><tr><td>right", "</tr></thead><tbody><tr><td>right"]) {
+      editor.innerHTML = "<table><thead><tr>" + cell + next + "</table>after";
+      const before = editor.innerHTML, br = editor.querySelector("br");
+      const text = br.previousSibling;
+      for (const [node, offset] of [[text, text.length], [br.parentNode, 1]]) {
+        selection.collapse(node, offset);
+        const range = selection.getRangeAt(0);
+        if (!document.execCommand("forwardDelete") || editor.innerHTML !== before ||
+            !br.isConnected || br.previousSibling !== text || selection.getRangeAt(0) !== range ||
+            !selection.isCollapsed || selection.anchorNode !== node || selection.anchorOffset !== offset ||
+            events.length || document.queryCommandEnabled("undo")) {
+          return [before, editor.innerHTML, events, offset].join("|");
+        }
+      }
+    }
+  }
+  // A break between runs in the same cell is still a deletion target.
+  editor.innerHTML = "<table><tr><td>left<br>right</td><td>next</td></tr></table>";
+  const cell = editor.querySelector("td"), before = editor.innerHTML;
+  selection.collapse(cell.firstChild, 4);
+  if (!document.execCommand("forwardDelete") || cell.innerHTML !== "leftright" ||
+      events.join() !== "deleteContentForward" || !document.execCommand("undo") ||
+      editor.innerHTML !== before) return "visible break";
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn exec_command_backspace_removes_an_extraneous_break_without_joining_cells() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-cell-break.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div"), selection = getSelection();
+  const failures = [];
+  for (const separator of ["", "</tr>\n<tr>", "</tr></thead>\n<tbody><tr>"]) {
+    const section = separator.includes("thead") ? "thead" : "tbody";
+    editor.innerHTML = "<table><" + section + "><tr><th><b>left<br></b></th>" +
+        separator + "<td>right</td></tr></table>";
+    const grid = [...editor.querySelectorAll("table,thead,tbody,tr,th,td")];
+    const left = editor.querySelector("b"), right = editor.querySelector("td");
+    const text = right.firstChild;
+    selection.collapse(text, 0);
+    const before = editor.innerHTML;
+    const events = [];
+    editor.oninput = event => events.push(event.inputType);
+    if (!document.execCommand("delete") || left.innerHTML !== "left" || right.innerHTML !== "right" ||
+        !grid.every(node => node.isConnected) || !selection.isCollapsed ||
+        selection.anchorNode !== text || selection.anchorOffset !== 0 ||
+        events.join() !== "deleteContentBackward") {
+      failures.push([separator, editor.innerHTML, events]);
+    }
+    const after = editor.innerHTML;
+    if (!document.execCommand("undo") || editor.innerHTML !== before ||
+        !document.execCommand("redo") || editor.innerHTML !== after) {
+      failures.push([separator, "history"]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
+fn exec_command_keeps_blank_lines_and_editing_boundaries_at_table_edges() {
+    let mut vm = new_storage_html_test_vm("https://delete-table-break.test/");
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.createElement("div"), selection = getSelection();
+  editor.contentEditable = "true";
+  document.body.append(editor);
+  const table = "<table><tr><td>right</td></tr></table>";
+  for (const [prefix, expected] of [["left<br>", "left"], ["left<br><br>", "left<br><br>"],
+                                    ["<p>left<br></p>", "<p>left<br></p>"]]) {
+    editor.innerHTML = prefix + table;
+    const text = editor.querySelector("td").firstChild;
+    selection.collapse(text, 0);
+    if (!document.execCommand("delete") || selection.anchorNode !== text ||
+        editor.innerHTML !== expected + editor.querySelector("table").outerHTML) return editor.innerHTML;
+  }
+  for (const cell of ["<td><br>", "<td>left<br><br>", "<td contenteditable=false>left<br>",
+                      "<td inert>left<br>"]) {
+    editor.innerHTML = "<table><tr>" + cell + "<td>right</table>";
+    const before = editor.innerHTML;
+    selection.collapse(editor.querySelectorAll("td")[1].firstChild, 0);
+    if (!document.execCommand("delete") || editor.innerHTML !== before) return editor.innerHTML;
+  }
+  editor.innerHTML = "<p>left<br></p>" + table;
+  selection.collapse(editor.firstChild.firstChild, 4);
+  if (!document.execCommand("forwardDelete") || editor.firstChild.innerHTML !== "left" ||
+      selection.anchorNode !== editor || selection.anchorOffset !== 1 ||
+      selection.focusNode !== editor || selection.focusOffset !== 2) return "table selection";
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_deleting_table_contents_preserves_typing_lines_and_the_grid() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-table-delete.test/",
