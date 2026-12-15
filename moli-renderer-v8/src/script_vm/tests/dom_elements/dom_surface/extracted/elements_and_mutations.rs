@@ -849,6 +849,30 @@ fn live_html_get_attribute_node_normalizes_cached_attr_name() {
     assert_eq!(result, "v|v|data-case|true|data-case");
 }
 #[test]
+fn svg_style_metadata_ignores_foreign_attributes() {
+    let mut vm =
+        new_storage_html_test_vm("https://svg-style-metadata-ignores-foreign-attributes.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const svg = 'http://www.w3.org/2000/svg';
+          const xml = new DOMParser().parseFromString('<svg xmlns="' + svg + '"><style/></svg>', 'image/svg+xml');
+          for (const style of [document.createElementNS(svg, 'style'), xml.documentElement.firstChild]) {
+            for (const [field, value] of [['media', 'print'], ['type', 'text/css'], ['title', 'example']]) {
+              style.setAttributeNS('urn:other', field, 'foreign');
+              if (style[field] !== '') return false;
+              style[field] = value;
+              if (style[field] !== value || style.getAttributeNS(null, field) !== value) return false;
+              style.removeAttributeNS(null, field);
+              if (style[field] !== '' || style.getAttributeNS('urn:other', field) !== 'foreign') return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_style_element_declares_and_reflects_its_own_attributes() {
     let mut vm = new_storage_test_vm("https://svg-style-reflection.test/");
 
