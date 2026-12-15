@@ -19,7 +19,7 @@ fn custom_element_form_owner(
     handle: DomHandle,
     element: &crate::dom::native::Element,
 ) -> Option<DomHandle> {
-    if let Some(form_id) = element.attribute("form")
+    if let Some(form_id) = element.attribute_ns("", "form")
         && runtime.dom_host().is_connected_to_document(handle)
     {
         if form_id.is_empty() {
@@ -58,7 +58,7 @@ fn form_associated_reflected_form_owner(
     if !has_reflected_builtin_form_owner(element) {
         return None;
     }
-    if let Some(form_id) = element.attribute("form")
+    if let Some(form_id) = element.attribute_ns("", "form")
         && runtime.dom_host().is_connected_to_document(handle)
     {
         if form_id.is_empty() {
