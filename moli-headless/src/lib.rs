@@ -3,7 +3,9 @@
 
 use std::{
     ffi::{CStr, c_char},
+    mem::offset_of,
     path::PathBuf,
+    ptr,
     sync::{
         OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -27,14 +29,61 @@ const TIMEOUT: i32 = 4;
 const NAVIGATION_ERROR: i32 = 5;
 const SELECTOR_ERROR: i32 = 6;
 const ENGINE_ERROR: i32 = 7;
+const UNSUPPORTED_REQUEST_SIZE: i32 = 8;
 
 #[repr(C)]
+#[derive(Default)]
 pub struct MoliHeadlessRequest {
     pub url: *const c_char,
     pub wait_selector: *const c_char,
     pub temporary_root: *const c_char,
     pub ca_bundle: *const c_char,
     pub timeout_ms: u32,
+}
+
+impl MoliHeadlessRequest {
+    // The original ABI ends at timeout_ms, including C tail padding. Its
+    // unsized entry point must never start reading newly appended fields.
+    const V1_END: usize = offset_of!(Self, timeout_ms) + size_of::<u32>();
+    const V1_SIZE: usize = Self::V1_END.next_multiple_of(align_of::<*const c_char>());
+
+    // Keep published sizes here as the request grows. The latest full layout
+    // is always accepted, but a prefix must never split a pointer or integer.
+    const PREFIX_SIZES: &[usize] = &[
+        offset_of!(Self, wait_selector),
+        offset_of!(Self, temporary_root),
+        offset_of!(Self, ca_bundle),
+        offset_of!(Self, timeout_ms),
+        Self::V1_SIZE,
+    ];
+
+    unsafe fn read_prefix(request: *const Self, size: usize) -> Result<Self, Failure> {
+        if request.is_null() {
+            return Err(Failure(INVALID_ARGUMENT, "missing request".into()));
+        }
+        if size > size_of::<Self>() {
+            return Err(Failure(
+                UNSUPPORTED_REQUEST_SIZE,
+                "request is newer than this library".into(),
+            ));
+        }
+        if size != size_of::<Self>() && !Self::PREFIX_SIZES.contains(&size) {
+            return Err(Failure(INVALID_ARGUMENT, "invalid request size".into()));
+        }
+        let mut local = Self::default();
+        // Old callers need not initialize padding following timeout_ms.
+        let size = if size == Self::V1_SIZE {
+            Self::V1_END
+        } else {
+            size
+        };
+        // SAFETY: the caller provides this many bytes of the C prefix.
+        // Do not form a reference to a full struct in the caller's storage.
+        unsafe {
+            ptr::copy_nonoverlapping(request.cast::<u8>(), ptr::from_mut(&mut local).cast(), size);
+        }
+        Ok(local)
+    }
 }
 
 #[derive(Default)]
@@ -77,6 +126,7 @@ struct Snapshot {
     headers: Vec<(String, Vec<u8>)>,
 }
 
+#[derive(Debug)]
 struct Failure(i32, String);
 
 impl Failure {
@@ -234,7 +284,22 @@ pub extern "C" fn moli_headless_create() -> *mut MoliHeadless {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn moli_headless_render(
     job: Option<&MoliHeadless>,
-    request: Option<&MoliHeadlessRequest>,
+    request: *const MoliHeadlessRequest,
+) -> i32 {
+    // SAFETY: callers of the legacy entry point provide the ABI 1 layout.
+    unsafe { moli_headless_render_sized(job, request, MoliHeadlessRequest::V1_SIZE) }
+}
+
+/// # Safety
+/// Keep the job and the supplied request prefix alive and unmodified through
+/// the call. A non-null request must provide request_size bytes. Each non-null
+/// string in that prefix must remain a valid C string. Cancellation may run
+/// concurrently.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn moli_headless_render_sized(
+    job: Option<&MoliHeadless>,
+    request: *const MoliHeadlessRequest,
+    request_size: usize,
 ) -> i32 {
     let Some(job) = job else {
         return INVALID_ARGUMENT;
@@ -242,9 +307,8 @@ pub unsafe extern "C" fn moli_headless_render(
     if job.started.swap(true, Ordering::Relaxed) {
         return ALREADY_STARTED;
     }
-    let result = request
-        .ok_or_else(|| Failure(INVALID_ARGUMENT, "missing request".into()))
-        .and_then(|raw| unsafe { Options::parse(raw) })
+    let result = unsafe { MoliHeadlessRequest::read_prefix(request, request_size) }
+        .and_then(|raw| unsafe { Options::parse(&raw) })
         .and_then(|options| {
             // Mobile callbacks can have small stacks and embedders may already
             // be inside another runtime. Join before returning to the caller.

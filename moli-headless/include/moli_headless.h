@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 #define MOLI_HEADLESS_ABI_VERSION 1
+#define MOLI_HEADLESS_HAS_RENDER_SIZED 1
 #define MOLI_HEADLESS_OK 0
 #define MOLI_HEADLESS_INVALID_ARGUMENT 1
 #define MOLI_HEADLESS_ALREADY_STARTED 2
@@ -17,11 +18,13 @@ extern "C" {
 #define MOLI_HEADLESS_NAVIGATION_ERROR 5
 #define MOLI_HEADLESS_SELECTOR_ERROR 6
 #define MOLI_HEADLESS_ENGINE_ERROR 7
+#define MOLI_HEADLESS_UNSUPPORTED_REQUEST_SIZE 8
 
 typedef struct MoliHeadless MoliHeadless;
 
-/* ABI 1. Zero-initialize and set url. Input strings are NUL-terminated UTF-8
- * and must remain valid until render returns. Optional fields accept NULL. */
+/* Zero-initialize and set url. Input strings are NUL-terminated UTF-8 and
+ * must remain valid until render returns. Optional fields accept NULL.
+ * Append new fields after the previous sizeof, never in tail padding. */
 typedef struct {
     const char *url;                 /* HTTP or HTTPS */
     const char *wait_selector;       /* CSS selector to wait for after load */
@@ -53,8 +56,16 @@ typedef struct {
 uint32_t moli_headless_abi_version(void);
 MoliHeadless *moli_headless_create(void);
 
-/* Call once on a background thread. HTTP error pages also return OK.
- * A second invocation returns ALREADY_STARTED and preserves the first result. */
+/* Call one render function once on a background thread. HTTP error pages also
+ * return OK. A second call returns ALREADY_STARTED and preserves the result.
+ *
+ * Pass sizeof(*request). A shorter prefix ending before an optional field
+ * (offsetof) uses defaults for that field and all subsequent ones. A larger
+ * request returns UNSUPPORTED_REQUEST_SIZE before navigation. */
+int32_t moli_headless_render_sized(MoliHeadless *job, const MoliHeadlessRequest *request,
+                                  size_t request_size);
+
+/* Original ABI 1 entry point. Reads only the fields through timeout_ms. */
 int32_t moli_headless_render(MoliHeadless *job, const MoliHeadlessRequest *request);
 
 /* Thread-safe and idempotent, including before render starts. */

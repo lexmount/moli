@@ -5,17 +5,21 @@ HTTP(S) GET in an embedded browser. Each job owns a fresh ephemeral browser.
 It waits for load, optionally waits for a CSS selector in the main document,
 then serializes the live DOM. The caller needs no CLI process or CDP port.
 
+Start with [the C11 example](examples/fetch.c) or [run it on a local page](#render-a-page).
+
 ## Calling from a binding
 
 1. Check `moli_headless_abi_version()` against `MOLI_HEADLESS_ABI_VERSION`.
-   ABI 1 freezes the layouts and status codes in the header.
+   Use the header shipped with the library. ABI 1 preserves existing field
+   offsets, return layouts, symbols and status codes.
 2. Create one job per render. Zero-initialize a request. Supply NUL-terminated
    UTF-8 input strings, keeping them alive through the call. Use an app-private
    writable cache directory for `temporary_root` on Android. A private
    subdirectory is removed on teardown. Set `ca_bundle` to a PEM file when the
    platform has no default CA bundle.
-3. Call `moli_headless_render` on a worker thread. The total timeout covers
-   navigation, selector wait and serialization. A zero timeout selects 30 s.
+3. Call `moli_headless_render_sized(job, &request, sizeof request)` on a
+   worker thread. The total timeout covers navigation, selector wait and
+   serialization. A zero timeout selects 30 s.
    Cancellation from another thread wakes the wait, including a stalled
    navigation. It can also be requested before starting. The blocking call
    returns after browser teardown, which can add time to the budget. A result
@@ -32,6 +36,30 @@ then serializes the live DOM. The caller needs no CLI process or CDP port.
    the explicit length for each span. A header value can contain non-UTF-8
    bytes. Join the render and all possible cancellation calls before destroy.
    Keep the library loaded for the process lifetime, as V8 is process-global.
+
+## Request compatibility
+
+The sized entry point lets the library read exactly the request layout the
+caller compiled against. Pass the size of the struct, even when some fields
+are zero. The library defaults omitted trailing fields when an older caller
+supplies a shorter layout. You can also specify a prefix explicitly, for
+example `offsetof(MoliHeadlessRequest, temporary_root)` for just the URL
+and selector. A partial field returns `MOLI_HEADLESS_INVALID_ARGUMENT`.
+
+A larger layout returns `MOLI_HEADLESS_UNSUPPORTED_REQUEST_SIZE` before any
+network activity. Use a matching library or explicitly choose a supported
+prefix on a fresh job if the omitted options are unnecessary.
+
+The original `moli_headless_render(job, &request)` always reads through
+`timeout_ms`. Early ABI 1 packages only export this entry point for rendering.
+[fetch.c](examples/fetch.c) checks `MOLI_HEADLESS_HAS_RENDER_SIZED` at build
+time to work with those packages.
+
+When adding an option, append the field to the C and Rust request structs
+after the previous layout's full size, preserving its tail padding. Define
+zero or NULL as the default and handle the field in `Options::parse`. Keep
+published sizes in `PREFIX_SIZES`. Add new accessors for additional outputs
+because the response is returned by value.
 
 ## Build the C examples on Linux
 
