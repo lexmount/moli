@@ -88,55 +88,21 @@ impl ConcurrentParseTimeRuntime {
         response: Box<StreamingRawResponse>,
         boundary: CommittedNavigationBootstrapBoundary,
     ) -> Result<StreamingNavigationPageCreationResult> {
-        let response_status = response.status;
-        let response_headers = response.headers.clone();
-        debug_assert!(!response_headers_indicate_download(&response_headers));
-        let response_final_url = response.final_url.clone();
-        let mut env = env.clone();
-        env.apply_navigation_response_headers(&response_final_url, &response_headers);
-
-        let mut body_source = RawDocumentBodySource::fetch_response(response);
-        let (mut state, mut decoder) =
-            response_document_parser(response_final_url, &response_headers, &env);
-        let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
-        // Raw navigation bodies are decoded during prebootstrap scan. The decoder
-        // is carried forward so split multibyte sequences are not decoded twice or
-        // lost between the scan and parser handoff.
-        let prebootstrap_chunks = prebootstrap_scan_ready_streaming_raw_chunks(
-            &mut state,
-            &mut body_source,
-            &mut decoder,
-            loader,
-            service_worker_preload_context.as_ref(),
-        );
-        let bootstrap_outcome = Self::start_creation_from_streaming_html_bootstrap_with_state(
+        Self::create_from_committed_raw_document_response(
             page_id,
             local_executor,
             loader,
-            &env,
+            env,
             runtime_hooks,
-            state,
             stage,
             started,
-        )
-        .await?;
-        let outcome = settle_streaming_raw_response_at_boundary(
-            bootstrap_outcome,
-            body_source,
-            prebootstrap_chunks,
-            decoder,
-            service_worker_preload_context,
-            started,
+            response.final_url.clone(),
+            response.status,
+            response.headers.clone(),
+            RawDocumentBodySource::fetch_response(response),
             boundary,
         )
-        .await?;
-        Ok(StreamingNavigationPageCreationResult::Html(Box::new(
-            StreamingHtmlPageCreationResult {
-                response_status,
-                response_headers,
-                outcome,
-            },
-        )))
+        .await
     }
 
     pub(in crate::runtime) async fn create_external_raw_document_response_at_reply_boundary(
@@ -176,7 +142,7 @@ impl ConcurrentParseTimeRuntime {
         } else {
             CommittedNavigationBootstrapBoundary::DocumentCommit
         };
-        Self::create_from_committed_external_raw_document_response(
+        Self::create_from_committed_raw_document_response(
             page_id,
             local_executor,
             loader,
@@ -187,7 +153,7 @@ impl ConcurrentParseTimeRuntime {
             final_url,
             response_status,
             response_headers,
-            raw_body,
+            RawDocumentBodySource::External(raw_body),
             bootstrap_boundary,
         )
         .await
@@ -207,7 +173,7 @@ impl ConcurrentParseTimeRuntime {
         response_headers: Vec<(String, Vec<u8>)>,
         raw_body: ExternalRawDocumentBodyStream,
     ) -> Result<StreamingNavigationPageCreationResult> {
-        Self::create_from_committed_external_raw_document_response(
+        Self::create_from_committed_raw_document_response(
             page_id,
             local_executor,
             loader,
@@ -218,7 +184,7 @@ impl ConcurrentParseTimeRuntime {
             final_url,
             response_status,
             response_headers,
-            raw_body,
+            RawDocumentBodySource::External(raw_body),
             CommittedNavigationBootstrapBoundary::ContinuePhaseOne,
         )
         .await
@@ -237,7 +203,7 @@ impl ConcurrentParseTimeRuntime {
         response_headers: Vec<(String, Vec<u8>)>,
         raw_body: ExternalRawDocumentBodyStream,
     ) -> Result<StreamingNavigationPageCreationResult> {
-        Self::create_from_committed_external_raw_document_response(
+        Self::create_from_committed_raw_document_response(
             page_id,
             local_executor,
             loader,
@@ -248,13 +214,13 @@ impl ConcurrentParseTimeRuntime {
             final_url,
             response_status,
             response_headers,
-            raw_body,
+            RawDocumentBodySource::External(raw_body),
             CommittedNavigationBootstrapBoundary::DocumentCommit,
         )
         .await
     }
 
-    async fn create_from_committed_external_raw_document_response(
+    async fn create_from_committed_raw_document_response(
         page_id: PageId,
         local_executor: JsLocalExecutor,
         loader: &ResourceRequestClient,
@@ -265,40 +231,55 @@ impl ConcurrentParseTimeRuntime {
         final_url: Url,
         response_status: u16,
         response_headers: Vec<(String, Vec<u8>)>,
-        raw_body: ExternalRawDocumentBodyStream,
+        mut body_source: RawDocumentBodySource,
         boundary: CommittedNavigationBootstrapBoundary,
     ) -> Result<StreamingNavigationPageCreationResult> {
         debug_assert!(!response_headers_indicate_download(&response_headers));
-        let runtime_hooks = match raw_body.page_creation_progress() {
-            Some(progress) => runtime_hooks.with_page_creation_progress(progress),
-            None => runtime_hooks,
+        let runtime_hooks = match &body_source {
+            RawDocumentBodySource::External(body)
+                if let Some(progress) = body.page_creation_progress() =>
+            {
+                runtime_hooks.with_page_creation_progress(progress)
+            }
+            _ => runtime_hooks,
         };
         let mut env = env.clone();
         env.apply_navigation_response_headers(&final_url, &response_headers);
 
-        let mut body_source = RawDocumentBodySource::External(raw_body);
-        if response_headers_indicate_xml_document(&response_headers) {
+        if let Some(content_type) = moli_web_mime::response_document_content_type(&response_headers)
+            && (moli_web_mime::is_image_mime_essence(&content_type)
+                || moli_web_mime::is_xml_document_mime(&content_type))
+        {
             let body = collect_streaming_raw_body(&mut body_source).await?;
-            let content_type = moli_web_mime::response_document_content_type(&response_headers)
-                .unwrap_or_else(|| "application/xml".to_owned());
-            let (source, character_set) = decode_document_response(
-                &body,
-                &response_headers,
-                Some(&content_type),
-                &final_url,
-                None,
-            );
-            let outcome = Self::finish_creation_from_xml_bootstrap(
+            // SVG is an XML document, even though its MIME type starts with image/.
+            let state = if moli_web_mime::is_xml_document_mime(&content_type) {
+                let (source, character_set) = decode_document_response(
+                    &body,
+                    &response_headers,
+                    Some(&content_type),
+                    &final_url,
+                    None,
+                );
+                ParseTimeDriverState::new_xml(
+                    final_url,
+                    content_type,
+                    character_set,
+                    source,
+                    loader,
+                    &env,
+                    &runtime_hooks,
+                )
+            } else {
+                ParseTimeDriverState::new_image(final_url, content_type, body)
+            };
+            let outcome = Self::finish_creation_from_buffered_state(
                 page_id,
                 local_executor,
                 loader,
                 &env,
                 runtime_hooks,
-                final_url,
-                content_type,
-                character_set,
+                state,
                 stage,
-                source,
                 started,
             )
             .await?;
@@ -312,9 +293,8 @@ impl ConcurrentParseTimeRuntime {
         }
         let (mut state, mut decoder) = response_document_parser(final_url, &response_headers, &env);
         let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
-        // External raw bodies replay captured chunks. Pre-scan only what is already
-        // buffered before bootstrap so the producer's backpressure boundary still
-        // controls how far ahead the parser can get.
+        // Scan only buffered chunks to keep producer backpressure. Carry the
+        // decoder forward so split multibyte sequences survive the handoff.
         let prebootstrap_chunks = prebootstrap_scan_ready_streaming_raw_chunks(
             &mut state,
             &mut body_source,
@@ -426,11 +406,6 @@ impl ConcurrentParseTimeRuntime {
     ) -> Result<ParseTimePageVmStreamingProgress> {
         continue_phase_one_until_streaming_boundary_on_execution_context(self, started).await
     }
-}
-
-fn response_headers_indicate_xml_document(headers: &[(String, Vec<u8>)]) -> bool {
-    moli_web_mime::response_document_content_type(headers)
-        .is_some_and(|mime| moli_web_mime::is_xml_document_mime(&mime))
 }
 
 const EXTERNAL_RAW_DOCUMENT_BODY_BUFFERED_CHUNKS: usize = 8;
@@ -664,7 +639,7 @@ fn prebootstrap_scan_ready_streaming_raw_chunks(
 }
 
 async fn collect_streaming_raw_body(response: &mut RawDocumentBodySource) -> Result<Vec<u8>> {
-    let mut body = Vec::new();
+    let mut body = response.next_chunk().await.unwrap_or_default();
     while let Some(chunk) = response.next_chunk().await {
         body.extend_from_slice(&chunk);
     }

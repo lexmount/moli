@@ -1258,6 +1258,58 @@ async fn viewport_cancel_uses_the_press_window_and_respects_mouse_suppression() 
 }
 
 #[tokio::test]
+async fn viewport_bitmap_documents_keep_the_url_and_ignore_response_markup() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser.fetch(&html_url("<title>First</title>")).await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let mut document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+
+    for (url, expected) in [
+        (
+            "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+            "image/gif|1|true|1|1|0",
+        ),
+        (
+            "data:image/png,%3Cscript%3Edocument.title%3D%27markup%27%3C/script%3E",
+            "image/png|1|true|0|0|0",
+        ),
+    ] {
+        let pending = page.start_viewport_navigation(Some(url.to_owned()))?;
+        assert!(page.finish_viewport_navigation(pending.wait().await?)?);
+        document = frame(&mut frames, |frame| {
+            frame.document != document && frame.snapshot.is_some()
+        })
+        .await?
+        .document;
+        let result = page.evaluate_runtime_expression_async(r#"[
+            document.contentType, document.images.length, document.images[0].src === location.href,
+            document.images[0].naturalWidth, document.images[0].naturalHeight, document.scripts.length
+        ].join("|")"#).await?;
+        assert_eq!(result["value"], expected);
+    }
+
+    let svg = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E";
+    let pending = page.start_viewport_navigation(Some(svg.to_owned()))?;
+    assert!(page.finish_viewport_navigation(pending.wait().await?)?);
+    frame(&mut frames, |frame| {
+        frame.document != document && frame.snapshot.is_some()
+    })
+    .await?;
+    let root = page
+        .evaluate_runtime_expression_async(
+            "document.contentType + '|' + document.documentElement.localName",
+        )
+        .await?;
+    assert_eq!(root["value"], "image/svg+xml|svg");
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_frames_follow_realtime_animation_and_document_replacement() -> Result<()> {
     let browser =
         Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;

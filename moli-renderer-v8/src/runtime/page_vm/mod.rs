@@ -4588,7 +4588,7 @@ impl PageVm {
         runtime_hooks: PageVmRuntimeHooks,
         parser_session: &mut DocumentParserSession,
         started: Instant,
-        before_document_start: impl FnOnce(&mut Self) -> Result<()>,
+        before_document_start: impl FnOnce(&mut Self, &mut DocumentParserSession) -> Result<()>,
     ) -> Result<(Self, bool)> {
         let mut page_vm = Self::bootstrap_page_vm_from_stream(
             page_id,
@@ -4609,7 +4609,7 @@ impl PageVm {
             .apply_parser_created_null_registry_associations_in_default_context(
                 &null_custom_element_registry_elements,
             )?;
-        before_document_start(&mut page_vm)?;
+        before_document_start(&mut page_vm, parser_session)?;
         // Run document-start scripts directly on the runtime's live document.
         // The DomHost stays in the runtime; the next parser step borrows its
         // runtime DOM consumer instead of taking DOM ownership away.

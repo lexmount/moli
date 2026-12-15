@@ -70,6 +70,31 @@ pub(in crate::runtime) fn rebind_main_document_parser_before_parsing(
     });
 }
 
+/// Build the browser-owned shell in the live Document, after any initial
+/// Window reuse. The URL is assigned as a DOM attribute, never as markup.
+pub(super) fn initialize_image_document(
+    parser: &mut DocumentParserSession,
+    page: &mut PageVm,
+    mime: String,
+    bytes: Vec<u8>,
+) -> Result<()> {
+    let outcome = page.vm_mut().with_dom_host_parse_step(|vm| {
+        parser.advance_next_step(
+            super::state::IMAGE_DOCUMENT_SHELL.len(),
+            &mut PhaseOneParserOwner { vm },
+        )
+    });
+    anyhow::ensure!(
+        matches!(outcome, LiveDocumentParserStepOutcome::InputBoundary) && parser.input_is_empty(),
+        "image document shell did not finish parsing"
+    );
+    let loader = page.main_document_resource_loader();
+    let manager = loader
+        .request_client()
+        .parkable_image_manager(&loader.task_runner());
+    page.vm_mut().install_image_document(mime, bytes, &manager)
+}
+
 impl LiveDocumentParserOwner for PhaseOneParserOwner<'_> {}
 
 impl ParserMutationEffectConsumer for PhaseOneParserOwner<'_> {

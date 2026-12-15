@@ -1,6 +1,18 @@
 use super::*;
 use crate::document_script_scheduler::ParseTimeDocumentScriptEvent;
 
+pub(super) const IMAGE_DOCUMENT_SHELL: &str = concat!(
+    r#"<!doctype html><meta name=viewport content="width=device-width">"#,
+    r#"<body style="margin:0;background:#222;display:flex;align-items:center;"#,
+    r#"justify-content:center;height:100vh">"#,
+    r#"<img style="display:block;max-width:100%;max-height:100vh">"#,
+);
+
+pub(super) struct ImageDocument {
+    pub(super) mime: String,
+    pub(super) bytes: Vec<u8>,
+}
+
 pub(super) struct ParseTimeDriverState {
     pub(super) final_url: Url,
     pub(super) document_character_set: String,
@@ -10,6 +22,7 @@ pub(super) struct ParseTimeDriverState {
     pub(super) service_worker_preload_context: Option<ServiceWorkerScriptPreloadContext>,
     pub(super) input_closed: bool,
     pub(super) is_text_document: bool,
+    pub(super) image_document: Option<Box<ImageDocument>>,
 }
 
 impl ParseTimeDriverState {
@@ -18,12 +31,9 @@ impl ParseTimeDriverState {
         Self::new_with_scripting_enabled(final_url, true)
     }
 
-    pub(super) fn new_with_scripting_enabled(final_url: Url, scripting_enabled: bool) -> Self {
+    fn with_parser(final_url: Url, parser_session: DocumentParserSession) -> Self {
         Self {
-            parser_session: DocumentParserSession::start_main_document(
-                final_url.clone(),
-                scripting_enabled,
-            ),
+            parser_session,
             final_url,
             document_character_set: "UTF-8".to_owned(),
             scheduler: DocumentScriptScheduler::new(),
@@ -31,36 +41,64 @@ impl ParseTimeDriverState {
             service_worker_preload_context: None,
             input_closed: false,
             is_text_document: false,
+            image_document: None,
         }
+    }
+
+    pub(super) fn new_with_scripting_enabled(final_url: Url, scripting_enabled: bool) -> Self {
+        let parser =
+            DocumentParserSession::start_main_document(final_url.clone(), scripting_enabled);
+        Self::with_parser(final_url, parser)
     }
 
     pub(super) fn new_text(final_url: Url, mime: &str) -> Self {
-        Self {
-            parser_session: DocumentParserSession::start_main_text_document(
-                final_url.clone(),
-                mime,
-            ),
-            final_url,
-            document_character_set: "UTF-8".to_owned(),
-            scheduler: DocumentScriptScheduler::new(),
-            buffered_document_preloads: Box::default(),
-            service_worker_preload_context: None,
-            input_closed: false,
-            is_text_document: true,
-        }
+        let parser = DocumentParserSession::start_main_text_document(final_url.clone(), mime);
+        let mut state = Self::with_parser(final_url, parser);
+        state.is_text_document = true;
+        state
     }
 
-    pub(super) fn new_xml(final_url: Url) -> Self {
-        Self {
-            parser_session: DocumentParserSession::start_main_xml_document(final_url.clone()),
-            final_url,
-            document_character_set: "UTF-8".to_owned(),
-            scheduler: DocumentScriptScheduler::new(),
-            buffered_document_preloads: Box::default(),
-            service_worker_preload_context: None,
-            input_closed: false,
-            is_text_document: false,
-        }
+    pub(super) fn new_image(final_url: Url, mime: String, bytes: Vec<u8>) -> Self {
+        let mut state = Self::new_with_scripting_enabled(final_url, false);
+        // Only the browser-owned shell enters the parser. The navigation body
+        // is consumed once by the image loader, without a speculative fetch.
+        state
+            .parser_session
+            .queue_arrived_chunk(IMAGE_DOCUMENT_SHELL.to_owned());
+        state.image_document = Some(Box::new(ImageDocument { mime, bytes }));
+        state
+    }
+
+    pub(super) fn new_xml(
+        final_url: Url,
+        document_content_type: String,
+        document_character_set: &str,
+        source: String,
+        loader: &ResourceRequestClient,
+        env: &PageVmEnvConfig,
+        runtime_hooks: &PageVmRuntimeHooks,
+    ) -> Self {
+        let parser = DocumentParserSession::start_main_xml_document(final_url.clone());
+        let mut state = Self::with_parser(final_url, parser);
+        state.document_character_set = document_character_set.to_owned();
+        state
+            .buffered_document_preloads
+            .set_document_character_set(document_character_set);
+        state
+            .parser_session
+            .set_xml_document_content_type(document_content_type);
+        let service_worker_preload_context = state.bind_preload_runtime(env, runtime_hooks);
+        state
+            .buffered_document_preloads
+            .append_to_main_document_scan_with_service_worker_context(
+                &state.final_url,
+                &source,
+                loader,
+                service_worker_preload_context.as_ref(),
+            );
+        state.parser_session.queue_arrived_chunk(source);
+        state.parser_session.declare_eof();
+        state
     }
 
     pub(super) fn bind_preload_runtime(

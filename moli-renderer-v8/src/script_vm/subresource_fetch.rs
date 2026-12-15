@@ -502,7 +502,53 @@ fn window_subresource_realm_is_current(
         && binding.is_current(&context_host.borrow())
 }
 
-impl ScriptVm {}
+impl ScriptVm {
+    /// Hand off the committed response to the same decode, layout and load-event
+    /// machinery as a local image, without starting a second request.
+    pub(crate) fn install_image_document(
+        &mut self,
+        mime: String,
+        bytes: Vec<u8>,
+        manager: &moli_parkable_image::ParkableImageManager,
+    ) -> Result<()> {
+        let document = self.document_runtime.document_handle();
+        let url = self.document_runtime.document_url().clone();
+        let dom = self.document_runtime.dom_host_mut();
+        let [image] = dom.elements_by_tag_name(document, "img", false)[..] else {
+            return Err(anyhow!("image document has no image element"));
+        };
+        dom.set_document_content_type_for_handle(document, mime);
+        dom.set_attribute(image, "src", url.as_str());
+        let response = moli_image::probe_raster_image(&bytes).ok().map(|metadata| {
+            (
+                crate::native_bridge::ImageResponseDescriptor::raster(metadata),
+                crate::resource::EncodedImage::uncached(manager.from_frozen_bytes(bytes)),
+            )
+        });
+        let mut host = self._context_host.borrow_mut();
+        let target = host
+            .current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
+            .ok_or_else(|| anyhow!("image document has no current owner"))?;
+        let pending = host
+            .register_pending_image_load_event(
+                image,
+                target,
+                crate::types::SubresourceRequestInitiatorType::Other,
+                true,
+            )
+            .ok_or_else(|| anyhow!("could not register the image document load"))?;
+        let completion =
+            host.complete_pending_image_load_local_result_if_matches(image, pending.id(), response);
+        drop(host);
+        crate::native_bridge::element::queue_image_load_network_terminal_followup(
+            self._context_host.as_ref().as_ptr(),
+            image,
+            pending.id(),
+            completion.followup(),
+        );
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct AsyncSubresourceTraceFields {
