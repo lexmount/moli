@@ -1,7 +1,7 @@
-IndexedDB/idb-partitioned-coverage.sub.html
 clear-site-data/storage.https.html
 content-security-policy/embedded-enforcement/change-csp-attribute-and-history-navigation.html
 content-security-policy/form-action/form-action-self-allowed-target-blank.html
+content-security-policy/frame-src/frame-src-redirect.html
 content-security-policy/inheritance/auxiliary-blank-document.html
 content-security-policy/inheritance/iframe-srcdoc-history-inheritance.html
 content-security-policy/inheritance/javascript-url-srcdoc-cross-origin-iframe-inheritance.html
@@ -41,9 +41,6 @@ dom/events/webkit-animation-end-event.html
 dom/events/webkit-animation-iteration-event.html
 dom/events/webkit-animation-start-event.html
 dom/events/webkit-transition-end-event.html
-dom/nodes/NodeList-static-length-getter-tampered-1.html
-dom/nodes/NodeList-static-length-getter-tampered-2.html
-dom/nodes/NodeList-static-length-getter-tampered-3.html
 editing/crashtests/designMode-caret-change.html
 editing/crashtests/inserthorizontalrule-in-textarea-in-editor-and-undo-on-error-events.html
 editing/crashtests/insertimage-with-replacing-selection-in-picture-element.html
@@ -53,6 +50,7 @@ focus/hasfocus-different-site.html
 focus/hasfocus-same-site.html
 focus/nested-focus-within-iframe-focus-event.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-navigation.html
+html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-with-redirect.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-reload-navigation.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-replace-navigation.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/resume-timer-on-history-back.html
@@ -60,6 +58,7 @@ html/browsers/browsing-the-web/navigating-across-documents/009.html
 html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/form-submit-popup.html
 html/browsers/browsing-the-web/navigating-across-documents/unknown-protocol-reload-crash.html
 html/browsers/browsing-the-web/unloading-documents/prompt-and-unload-script-closeable.html
+html/browsers/browsing-the-web/unloading-documents/unload/009.html
 html/browsers/history/the-history-interface/joint_session_history/002.html
 html/browsers/history/the-history-interface/traverse_the_history_1.html
 html/browsers/history/the-history-interface/traverse_the_history_unload_1.html
@@ -90,7 +89,6 @@ html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_04.html
 html/semantics/embedded-content/the-img-element/below-viewport-image-loading-lazy-load-event.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-iframe.html
 html/semantics/embedded-content/the-img-element/environment-changes/viewport-change.html
-html/semantics/embedded-content/the-img-element/sizes/implicit-sizes-ignores-width.html
 html/semantics/embedded-content/the-img-element/sizes/sizes-auto.html
 html/semantics/embedded-content/the-img-element/srcset/srcset-w-reselect-on-resize.html
 html/semantics/embedded-content/the-object-element/object-events.html
@@ -142,12 +140,13 @@ page-visibility/unload.html
 payment-method-basic-card/apply_the_modifiers.html
 payment-method-basic-card/steps_for_selecting_the_payment_handler.html
 permissions-policy/policy-extends-to-sandbox.html
+permissions-policy/reporting/fullscreen-reporting.html
 permissions-policy/reporting/sync-xhr-report-only.html
 preload/preload-link-cached-stylesheet-different-doc.html
 requestidlecallback/callback-suspended.html
-resource-timing/buffer-full-eventually.html
 resource-timing/event-source-timing.html
 resource-timing/input-sequence-of-events.html
+resource-timing/resource_reparenting.html
 resource-timing/tentative/stylesheet-initiated.html
 scroll-to-text-fragment/find-range-from-text-directive-no-reveal.html
 selection/crashtests/selectall-and-find-svg-text-on-selectstart.html
@@ -156,18 +155,12 @@ service-workers/service-worker/ServiceWorkerGlobalScope/extendable-message-event
 service-workers/service-worker/ServiceWorkerGlobalScope/registration-attribute.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/unregister.https.html
 service-workers/service-worker/client-url-creation-url.https.html
-service-workers/service-worker/clients-get-client-types.https.html
-service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-get.https.html
 service-workers/service-worker/clients-matchall-frozen.https.html
 service-workers/service-worker/clients-matchall-on-evaluation.https.html
 service-workers/service-worker/embed-and-object-are-not-intercepted.https.html
-service-workers/service-worker/fetch-request-css-base-url.https.html
 service-workers/service-worker/fetch-request-css-images.https.html
-service-workers/service-worker/fetch-request-redirect.https.html
 service-workers/service-worker/fetch-request-resources.https.html
-service-workers/service-worker/navigation-redirect-resolution.https.html
-service-workers/service-worker/navigation-timing-extended.https.html
 service-workers/service-worker/postmessage-to-client-message-queue.https.html
 service-workers/service-worker/resource-timing-cross-origin.https.html
 service-workers/service-worker/static-router-cross-origin-navigation.https.html
@@ -178,8 +171,6 @@ svg/linking/scripted/href-animate-element.html
 svg/linking/scripted/href-mpath-element.html
 svg/linking/scripted/href-script-element.html
 trusted-types/DOMParser-parseFromString-regression.html
-trusted-types/trusted-types-navigation.html?01-05
-trusted-types/trusted-types-navigation.html?06-10
 trusted-types/trusted-types-navigation.html?11-15
 trusted-types/trusted-types-navigation.html?21-25
 trusted-types/trusted-types-navigation.html?26-30

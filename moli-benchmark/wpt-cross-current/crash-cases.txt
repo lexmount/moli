@@ -1,2 +1,4 @@
+IndexedDB/idb-partitioned-coverage.sub.html
 css/css-nesting/implicit-parent-insertion-crash.html
 editing/crashtests/insertparagraph-in-listitem-in-svg-followed-by-collapsible-spaces.html
+encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?10001-11000

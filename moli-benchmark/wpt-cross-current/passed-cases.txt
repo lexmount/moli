@@ -491,6 +491,7 @@ accessibility/crashtests/select-in-display-none.html
 accessibility/crashtests/slot-assignment-lockup.html
 accessibility/crashtests/table-ignored-child.html
 accessibility/crashtests/validation-message.html
+acid/acid3/numbered-tests.html
 apng/supported-in-source-type.html
 audio-output/secure-context.html
 autoplay-policy-detection/autoplaypolicy.html
@@ -952,6 +953,7 @@ css/css-conditional/container-queries/container-name-computed.html
 css/css-conditional/container-queries/container-name-invalidation.html
 css/css-conditional/container-queries/container-name-parsing.html
 css/css-conditional/container-queries/container-name-tree-scoped.html
+css/css-conditional/container-queries/container-parsing.html
 css/css-conditional/container-queries/container-rule-cssom.html
 css/css-conditional/container-queries/container-type-computed.html
 css/css-conditional/container-queries/container-type-parsing.html
@@ -1004,8 +1006,6 @@ css/css-counter-styles/counter-style-at-rule/system-syntax.html
 css/css-counter-styles/idlharness.html
 css/css-device-adapt/viewport-should-not-affect-devicePixelRatio.html
 css/css-easing/linear-timing-functions-chrome-406926307-crash.html
-css/css-easing/linear-timing-functions-syntax.html
-css/css-easing/step-timing-functions-syntax.html
 css/css-easing/timing-functions-syntax-computed.html
 css/css-easing/timing-functions-syntax-invalid.html
 css/css-easing/timing-functions-syntax-valid.html
@@ -2025,6 +2025,7 @@ css/css-flexbox/percentage-max-width-cross-axis.html
 css/css-flexbox/percentage-padding-001.html
 css/css-flexbox/percentage-padding-002.html
 css/css-flexbox/percentage-padding-005.html
+css/css-flexbox/percentage-size-quirks-002.html
 css/css-flexbox/percentage-size-quirks-003.html
 css/css-flexbox/percentage-size-quirks-005.html
 css/css-flexbox/percentage-size-quirks.html
@@ -2047,6 +2048,8 @@ css/css-flexbox/remove-out-of-flow-child-crash.html
 css/css-flexbox/remove-wrapped-001.html
 css/css-flexbox/remove-wrapped-002.html
 css/css-flexbox/scrollbars-auto-min-content-sizing.html
+css/css-flexbox/select-as-flex-item-child-with-overflow.html
+css/css-flexbox/select-as-flex-item-with-overflow.html
 css/css-flexbox/select-element-multiple.html
 css/css-flexbox/select-element-zero-height-001.html
 css/css-flexbox/select-element-zero-height-002.html
@@ -2082,6 +2085,7 @@ css/css-flexbox/table-as-item-inflexible-in-column-1.html
 css/css-flexbox/table-as-item-inflexible-in-column-2.html
 css/css-flexbox/table-as-item-inflexible-in-row-1.html
 css/css-flexbox/table-as-item-inflexible-in-row-2.html
+css/css-flexbox/table-as-item-large-intrinsic-size.html
 css/css-flexbox/table-as-item-min-height-1.html
 css/css-flexbox/table-as-item-narrow-content-2.html
 css/css-flexbox/table-as-item-narrow-content.html
@@ -2116,6 +2120,8 @@ css/css-font-loading/fontfaceset-clear-css-connected.html
 css/css-font-loading/fontfaceset-delete-css-connected.html
 css/css-font-loading/fontfaceset-has.html
 css/css-font-loading/fontfaceset-load-css-connected.html
+css/css-font-loading/fontfaceset-load-css-wide-keywords.html
+css/css-font-loading/fontfaceset-load-var.html
 css/css-font-loading/fontfaceset-loading-worker-crash.html
 css/css-font-loading/fontfaceset-update-after-stylesheet-change.html
 css/css-font-loading/fontfaceset-worker-fontface-crash.html
@@ -2125,29 +2131,76 @@ css/css-font-loading/nonexistent-file-url.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-computed.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-invalid.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-valid.html
+css/css-grid/abspos/absolute-positioning-changing-containing-block-001.html
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html
 css/css-grid/abspos/absolute-positioning-grid-container-containing-block-001.html
+css/css-grid/abspos/absolute-positioning-grid-container-parent-001.html
 css/css-grid/abspos/abspos-in-flexbox-in-grid-crash.html
+css/css-grid/abspos/descendant-static-position-001.html
+css/css-grid/abspos/descendant-static-position-002.html
+css/css-grid/abspos/descendant-static-position-003.html
+css/css-grid/abspos/descendant-static-position-004.html
 css/css-grid/abspos/empty-grid-001.html
+css/css-grid/abspos/grid-abspos-staticpos-align-items-center-large-border-padding.html
+css/css-grid/abspos/grid-abspos-staticpos-align-items-center.html
+css/css-grid/abspos/grid-abspos-staticpos-align-items-end-large-border-padding.html
+css/css-grid/abspos/grid-abspos-staticpos-align-items-end.html
+css/css-grid/abspos/grid-abspos-staticpos-align-items-flex-end-large-border-padding.html
+css/css-grid/abspos/grid-abspos-staticpos-align-items-flex-end.html
+css/css-grid/abspos/grid-abspos-staticpos-align-items-self-end-large-border-padding.html
+css/css-grid/abspos/grid-abspos-staticpos-align-items-self-end.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-001.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-002.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-center-large-border-padding.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-center.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-end-large-border-padding.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-end.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-flex-end-large-border-padding.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-flex-end.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-img-001.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-img-002.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-img-last-baseline-001.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-img-last-baseline-002.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-last-baseline-001.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-last-baseline-002.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-rtl-001.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-rtl-002.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-rtl-003.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-rtl-004.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-rtl-last-baseline-001.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-rtl-last-baseline-002.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-rtl-last-baseline-003.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-rtl-last-baseline-004.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-safe-001.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-self-end-large-border-padding.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-self-end.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-003.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-004.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-003.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-004.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-001.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-002.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-img-001.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-img-002.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-img-last-baseline-001.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-img-last-baseline-002.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-last-baseline-001.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-last-baseline-002.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-001.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-003.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-001.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-002.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-003.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-004.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-vertWM-003.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-vertWM-004.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-vertWM-last-baseline-003.html
+css/css-grid/abspos/grid-abspos-staticpos-justify-self-vertWM-last-baseline-004.html
+css/css-grid/abspos/grid-item-absolute-positioning-dynamic-001.html
 css/css-grid/abspos/grid-paint-positioned-children-001.html
 css/css-grid/abspos/grid-positioned-item-dynamic-change-001.html
 css/css-grid/abspos/grid-positioned-item-dynamic-change-002.html
+css/css-grid/abspos/grid-positioned-item-dynamic-change-003.html
 css/css-grid/abspos/grid-positioned-item-dynamic-change-004.html
 css/css-grid/abspos/grid-positioned-item-dynamic-change-005.html
 css/css-grid/abspos/grid-positioned-item-dynamic-change-006.html
@@ -2191,9 +2244,13 @@ css/css-grid/abspos/orthogonal-positioned-grid-items-014.html
 css/css-grid/abspos/orthogonal-positioned-grid-items-015.html
 css/css-grid/abspos/orthogonal-positioned-grid-items-016.html
 css/css-grid/abspos/orthogonal-positioned-grid-items-017.html
+css/css-grid/abspos/positioned-grid-descendants-001.html
+css/css-grid/abspos/positioned-grid-descendants-002.html
 css/css-grid/abspos/positioned-grid-descendants-003.html
+css/css-grid/abspos/positioned-grid-descendants-004.html
 css/css-grid/abspos/positioned-grid-descendants-005.html
 css/css-grid/abspos/positioned-grid-descendants-006.html
+css/css-grid/abspos/positioned-grid-descendants-007.html
 css/css-grid/abspos/positioned-grid-descendants-008.html
 css/css-grid/abspos/positioned-grid-descendants-009.html
 css/css-grid/abspos/positioned-grid-descendants-010.html
@@ -2282,6 +2339,7 @@ css/css-grid/alignment/grid-alignment-style-changes-001.html
 css/css-grid/alignment/grid-alignment-style-changes-002.html
 css/css-grid/alignment/grid-alignment-style-changes-005.html
 css/css-grid/alignment/grid-alignment-style-changes-006.html
+css/css-grid/alignment/grid-baseline-001.html
 css/css-grid/alignment/grid-baseline-002.html
 css/css-grid/alignment/grid-baseline-003.html
 css/css-grid/alignment/grid-baseline-004.html
@@ -2303,6 +2361,7 @@ css/css-grid/alignment/grid-content-alignment-auto-sized-tracks-001.html
 css/css-grid/alignment/grid-content-alignment-overflow-001.html
 css/css-grid/alignment/grid-content-alignment-overflow-002.html
 css/css-grid/alignment/grid-content-alignment-second-pass-002.html
+css/css-grid/alignment/grid-content-alignment-with-abspos-001.html
 css/css-grid/alignment/grid-content-alignment-with-span-001.html
 css/css-grid/alignment/grid-content-distribution-001.html
 css/css-grid/alignment/grid-content-distribution-002.html
@@ -2504,6 +2563,7 @@ css/css-grid/grid-definition/grid-template-columns-fit-content-001.html
 css/css-grid/grid-definition/grid-template-columns-rows-changes-001.html
 css/css-grid/grid-definition/grid-template-columns-rows-resolved-values-001.html
 css/css-grid/grid-extrinsically-sized-mutations.html
+css/css-grid/grid-important.html
 css/css-grid/grid-in-table-cell-with-img.html
 css/css-grid/grid-item-non-auto-height-stretch-001.html
 css/css-grid/grid-item-non-auto-height-stretch-002.html
@@ -2518,6 +2578,7 @@ css/css-grid/grid-items/aspect-ratio-003.html
 css/css-grid/grid-items/aspect-ratio-004.html
 css/css-grid/grid-items/aspect-ratio-005.html
 css/css-grid/grid-items/explicitly-sized-grid-item-as-table.html
+css/css-grid/grid-items/grid-auto-margin-and-replaced-item-001.html
 css/css-grid/grid-items/grid-automatic-minimum-intrinsic-aspect-ratio-001.html
 css/css-grid/grid-items/grid-img-item-percent-max-height-001.html
 css/css-grid/grid-items/grid-inline-items-001.html
@@ -2595,6 +2656,12 @@ css/css-grid/grid-items/grid-items-percentage-paddings-011.html
 css/css-grid/grid-items/grid-items-percentage-paddings-012.html
 css/css-grid/grid-items/grid-items-percentage-paddings-013.html
 css/css-grid/grid-items/grid-items-percentage-paddings-014.html
+css/css-grid/grid-items/grid-items-relative-positioned-containing-block-001.html
+css/css-grid/grid-items/grid-items-relative-positioned-containing-block-002.html
+css/css-grid/grid-items/grid-items-relative-positioned-containing-block-003.html
+css/css-grid/grid-items/grid-items-relative-positioned-containing-block-004.html
+css/css-grid/grid-items/grid-items-relative-positioned-containing-block-005.html
+css/css-grid/grid-items/grid-items-relative-positioned-containing-block-006.html
 css/css-grid/grid-items/grid-items-sizing-alignment-001.html
 css/css-grid/grid-items/grid-layout-grid-in-grid.html
 css/css-grid/grid-items/grid-layout-z-order-a.html
@@ -2852,6 +2919,8 @@ css/css-grid/parsing/grid-content-sized-columns-resolution.html
 css/css-grid/parsing/grid-row-invalid.html
 css/css-grid/parsing/grid-row-shorthand.html
 css/css-grid/parsing/grid-shorthand-invalid.html
+css/css-grid/parsing/grid-shorthand-serialization.html
+css/css-grid/parsing/grid-shorthand-valid.html
 css/css-grid/parsing/grid-shorthand.html
 css/css-grid/parsing/grid-template-areas-computed.html
 css/css-grid/parsing/grid-template-areas-invalid.html
@@ -2873,7 +2942,10 @@ css/css-grid/parsing/grid-template-rows-computed-withcontent.html
 css/css-grid/parsing/grid-template-rows-computed.html
 css/css-grid/parsing/grid-template-rows-invalid.html
 css/css-grid/parsing/grid-template-rows-valid.html
+css/css-grid/parsing/grid-template-shorthand-areas-valid.html
+css/css-grid/parsing/grid-template-shorthand-composition.html
 css/css-grid/parsing/grid-template-shorthand-invalid.html
+css/css-grid/parsing/grid-template-shorthand-valid.html
 css/css-grid/parsing/grid-template-shorthand.html
 css/css-grid/placement/grid-auto-flow-sparse-001.html
 css/css-grid/placement/grid-auto-placement-implicit-tracks-001.html
@@ -2919,6 +2991,7 @@ css/css-grid/subgrid/grid-template-invalid.html
 css/css-grid/subgrid/independent-tracks-from-parent-grid.html
 css/css-grid/subgrid/line-names-002.html
 css/css-grid/subgrid/line-names-003.html
+css/css-grid/subgrid/line-names-007.html
 css/css-grid/subgrid/line-names-013.html
 css/css-grid/subgrid/line-names-014.html
 css/css-grid/subgrid/line-names-015.html
@@ -3065,6 +3138,7 @@ css/css-shadow/host-in-host-selector.html
 css/css-shadow/host-is-featureless.html
 css/css-shadow/host-parsing.html
 css/css-shadow/idlharness.html
+css/css-shadow/keyframes-002.html
 css/css-shadow/keyframes-005.html
 css/css-shadow/part/all-hosts.html
 css/css-shadow/part/both-part-and-exportparts.html
@@ -3130,6 +3204,7 @@ css/css-sizing/abspos-auto-sizing-fit-content-percentage-006.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-007.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-008.html
 css/css-sizing/abspos-intrinsic-height-inset-percentage-child.html
+css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio-percentage-height.html
 css/css-sizing/aspect-ratio/abspos-001.html
 css/css-sizing/aspect-ratio/abspos-002.html
@@ -3311,11 +3386,9 @@ css/css-sizing/aspect-ratio/quirks-mode-001.html
 css/css-sizing/aspect-ratio/quirks-mode-002.html
 css/css-sizing/aspect-ratio/replaced-element-001.html
 css/css-sizing/aspect-ratio/replaced-element-002.html
-css/css-sizing/aspect-ratio/replaced-element-004.html
 css/css-sizing/aspect-ratio/replaced-element-007.html
 css/css-sizing/aspect-ratio/replaced-element-008.html
 css/css-sizing/aspect-ratio/replaced-element-009.html
-css/css-sizing/aspect-ratio/replaced-element-010.html
 css/css-sizing/aspect-ratio/replaced-element-011.html
 css/css-sizing/aspect-ratio/replaced-element-012.html
 css/css-sizing/aspect-ratio/replaced-element-013.html
@@ -3324,6 +3397,7 @@ css/css-sizing/aspect-ratio/replaced-element-015.html
 css/css-sizing/aspect-ratio/replaced-element-016.html
 css/css-sizing/aspect-ratio/replaced-element-024.html
 css/css-sizing/aspect-ratio/replaced-element-025.html
+css/css-sizing/aspect-ratio/replaced-element-028.html
 css/css-sizing/aspect-ratio/replaced-element-029.html
 css/css-sizing/aspect-ratio/replaced-element-030.html
 css/css-sizing/aspect-ratio/replaced-element-031.html
@@ -3381,6 +3455,7 @@ css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-018.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-027.html
 css/css-sizing/contain-intrinsic-size/parsing/contain-intrinsic-size-computed.html
 css/css-sizing/contain-intrinsic-size/parsing/contain-intrinsic-size-invalid.html
+css/css-sizing/contain-intrinsic-size/parsing/contain-intrinsic-size-valid.html
 css/css-sizing/dynamic-available-size-iframe.html
 css/css-sizing/dynamic-change-inline-size-001.html
 css/css-sizing/dynamic-change-inline-size-002.html
@@ -3428,6 +3503,7 @@ css/css-sizing/intrinsic-percent-non-replaced-004.html
 css/css-sizing/intrinsic-percent-non-replaced-005.html
 css/css-sizing/intrinsic-percent-replaced-009.html
 css/css-sizing/intrinsic-percent-replaced-010.html
+css/css-sizing/intrinsic-percent-replaced-011.html
 css/css-sizing/intrinsic-percent-replaced-017.html
 css/css-sizing/intrinsic-percent-replaced-021.html
 css/css-sizing/intrinsic-percent-replaced-024.html
@@ -3612,7 +3688,6 @@ css/css-transitions/parsing/transition-property-valid.html
 css/css-transitions/parsing/transition-shorthand.html
 css/css-transitions/parsing/transition-timing-function-computed.html
 css/css-transitions/parsing/transition-timing-function-invalid.html
-css/css-transitions/parsing/transition-timing-function-valid.html
 css/css-transitions/parsing/transition-valid.html
 css/css-typed-om/cycle-in-unparsed-value-crash.html
 css/css-typed-om/perspective-typed-arithmetic-crash.html
@@ -3768,6 +3843,7 @@ css/css-values/urls/resolve-relative-to-stylesheet.html
 css/css-values/various-values-important.html
 css/css-values/viewport-relative-lengths-scaled-viewport.html
 css/css-values/viewport-units-after-font-load.html
+css/css-values/viewport-units-compute.html
 css/css-values/viewport-units-extreme-scale.html
 css/css-values/viewport-units-gutter-001.html
 css/css-values/viewport-units-gutter-002.html
@@ -3799,9 +3875,9 @@ css/css-variables/var-parsing.html
 css/css-variables/variable-created-document.html
 css/css-variables/variable-created-element.html
 css/css-variables/variable-cssText.html
+css/css-variables/variable-definition-border-shorthand-serialize.html
 css/css-variables/variable-definition-cascading.html
 css/css-variables/variable-definition-keywords.html
-css/css-variables/variable-definition.html
 css/css-variables/variable-empty-name-reserved.html
 css/css-variables/variable-exponential-blowup.html
 css/css-variables/variable-first-letter.html
@@ -3851,6 +3927,7 @@ css/cssom-view/client-props-root.html
 css/cssom-view/client-props-zoom.html
 css/cssom-view/cssom-getBoundingClientRect-001.html
 css/cssom-view/cssom-getBoundingClientRect-002.html
+css/cssom-view/cssom-getBoundingClientRect-003.html
 css/cssom-view/cssom-getBoundingClientRect-vertical-rl.html
 css/cssom-view/cssom-getClientRects-002.html
 css/cssom-view/cssom-getClientRects.html
@@ -3878,6 +3955,8 @@ css/cssom-view/elementsFromPoint-inline-nested.html
 css/cssom-view/elementsFromPoint-inline-vlr-ltr.html
 css/cssom-view/elementsFromPoint-invalid-cases.html
 css/cssom-view/elementsFromPoint-shadowroot.html
+css/cssom-view/elementsFromPoint-svg-text.html
+css/cssom-view/elementsFromPoint.html
 css/cssom-view/getBoundingClientRect-content-visibility-hidden.html
 css/cssom-view/getBoundingClientRect-empty-inline.html
 css/cssom-view/getBoundingClientRect-scroll.html
@@ -3891,7 +3970,6 @@ css/cssom-view/historical.html
 css/cssom-view/htmlelement-offset-width-001.html
 css/cssom-view/inheritance.html
 css/cssom-view/interrupt-hidden-smooth-scroll.html
-css/cssom-view/matchMedia-display-none-iframe.html
 css/cssom-view/matchMedia.html
 css/cssom-view/negativeMargins.html
 css/cssom-view/offsetParent-block-in-inline.html
@@ -3914,6 +3992,8 @@ css/cssom-view/parsing/scroll-behavior-valid.html
 css/cssom-view/position-sticky-root-scroller-with-scroll-behavior.html
 css/cssom-view/pt-to-px-width.html
 css/cssom-view/range-bounding-client-rect-with-display-contents.html
+css/cssom-view/resize-event-on-initial-layout-001.html
+css/cssom-view/resize-event-on-initial-layout-002.html
 css/cssom-view/screenLeftTop.html
 css/cssom-view/scroll-back-to-initial-position.html
 css/cssom-view/scroll-behavior-smooth-after-hiding-iframe.html
@@ -4020,7 +4100,6 @@ css/cssom/cssom-pagerule.html
 css/cssom/cssom-ruleTypeAndOrder.html
 css/cssom/cssom-setProperty-shorthand.html
 css/cssom/cssstyledeclaration-all-shorthand.html
-css/cssom/cssstyledeclaration-csstext-all-shorthand.html
 css/cssom/cssstyledeclaration-csstext-final-delimiter.html
 css/cssom/cssstyledeclaration-csstext-important.html
 css/cssom/cssstyledeclaration-csstext.html
@@ -4032,6 +4111,7 @@ css/cssom/cssstyledeclaration-mutationrecord-003.html
 css/cssom/cssstyledeclaration-mutationrecord-004.html
 css/cssom/cssstyledeclaration-mutationrecord-005.html
 css/cssom/cssstyledeclaration-nested.html
+css/cssom/cssstyledeclaration-properties.html
 css/cssom/cssstyledeclaration-registered-custom-properties.html
 css/cssom/cssstyledeclaration-removeProperty-all.html
 css/cssom/cssstyledeclaration-setter-attr.html
@@ -4041,9 +4121,7 @@ css/cssom/cssstyledeclaration-setter-logical.html
 css/cssom/declaration-block-all-crash.html
 css/cssom/delete-namespace-rule-when-child-rule-exists.html
 css/cssom/escape.html
-css/cssom/font-family-serialization-001.html
 css/cssom/font-shorthand-serialization.html
-css/cssom/font-variant-shorthand-serialization.html
 css/cssom/getComputedStyle-animations-replaced-into-ib-split.html
 css/cssom/getComputedStyle-display-none-001.html
 css/cssom/getComputedStyle-display-none-002.html
@@ -4092,6 +4170,7 @@ css/cssom/medialist-interfaces-002.html
 css/cssom/medialist-interfaces-004.html
 css/cssom/mediaquery-sort-dedup.html
 css/cssom/overflow-serialization.html
+css/cssom/page-descriptors.html
 css/cssom/preferred-stylesheet-order.html
 css/cssom/preferred-stylesheet-reversed-order.html
 css/cssom/property-accessors.html
@@ -4105,7 +4184,6 @@ css/cssom/serialize-all-longhands.html
 css/cssom/serialize-custom-props.html
 css/cssom/serialize-media-rule.html
 css/cssom/serialize-namespaced-type-selectors.html
-css/cssom/serialize-values.html
 css/cssom/serialize-variable-reference.html
 css/cssom/set-selector-text-attachment.html
 css/cssom/set-selector-text-detached-rule-delete-crash.html
@@ -4150,6 +4228,8 @@ css/geometry/historical.html
 css/geometry/spec-examples.html
 css/geometry/structured-serialization.html
 css/mediaqueries/aspect-ratio-serialization.html
+css/mediaqueries/at-custom-media-cssom.html
+css/mediaqueries/at-custom-media-parsing.html
 css/mediaqueries/duplicate-media-stylesheet-crash.html
 css/mediaqueries/dynamic-range.html
 css/mediaqueries/forced-colors.html
@@ -4181,6 +4261,7 @@ css/selectors/eof-right-after-selector-crash.html
 css/selectors/eof-some-after-selector-crash.html
 css/selectors/first-child.html
 css/selectors/first-of-type.html
+css/selectors/focus-display-none-001.html
 css/selectors/focus-in-focus-event-001.html
 css/selectors/focus-in-focusin-event-001.html
 css/selectors/focus-visible-009.html
@@ -4191,6 +4272,7 @@ css/selectors/focus-visible-017.html
 css/selectors/focus-visible-023.html
 css/selectors/focus-visible-script-focus-001.html
 css/selectors/focus-within-009.html
+css/selectors/focus-within-display-none-001.html
 css/selectors/focus-within-focus-move.html
 css/selectors/focus-within-removal.html
 css/selectors/focus-within-toplayer-001.html
@@ -4352,6 +4434,7 @@ css/selectors/parsing/parse-has-forgiving-selector.html
 css/selectors/parsing/parse-has.html
 css/selectors/parsing/parse-heading.html
 css/selectors/parsing/parse-id.html
+css/selectors/parsing/parse-is-where.html
 css/selectors/parsing/parse-is.html
 css/selectors/parsing/parse-not.html
 css/selectors/parsing/parse-sibling.html
@@ -4531,6 +4614,7 @@ custom-elements/upgrading/Node-cloneNode.html
 custom-elements/upgrading/upgrading-enqueue-reactions.html
 custom-elements/upgrading/upgrading-parser-created-element.html
 custom-elements/when-defined-reentry-crash.html
+density-size-correction/density-corrected-natural-size.html
 digital-credentials/non-secure-contexts.http.html
 document-picture-in-picture/requires-secure-context.html
 dom/abort/abort-signal-any-crash.html
@@ -4639,6 +4723,7 @@ dom/nodes/DOMImplementation-createHTMLDocument-with-null-browsing-context-crash.
 dom/nodes/DOMImplementation-createHTMLDocument-with-saved-implementation.html
 dom/nodes/DOMImplementation-createHTMLDocument.html
 dom/nodes/DOMImplementation-hasFeature.html
+dom/nodes/Document-URL.html
 dom/nodes/Document-adoptNode.html
 dom/nodes/Document-constructor.html
 dom/nodes/Document-contentType/contentType/contenttype_bmp.html
@@ -4747,6 +4832,9 @@ dom/nodes/Node-removeChild.html
 dom/nodes/Node-replaceChild.html
 dom/nodes/Node-textContent.html
 dom/nodes/NodeList-Iterable.html
+dom/nodes/NodeList-static-length-getter-tampered-1.html
+dom/nodes/NodeList-static-length-getter-tampered-2.html
+dom/nodes/NodeList-static-length-getter-tampered-3.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-1.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-2.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-3.html
@@ -4935,7 +5023,6 @@ domxpath/elements-are-parents-of-their-attributes.html
 domxpath/evaluator-constructor.html
 domxpath/fn-concat.html
 domxpath/fn-contains.html
-domxpath/fn-id.html
 domxpath/fn-lang.html
 domxpath/fn-normalize-space.html
 domxpath/fn-starts-with.html
@@ -6085,7 +6172,6 @@ encoding/legacy-mb-tchinese/big5/big5-decode-cn-big5.html?7001-8000
 encoding/legacy-mb-tchinese/big5/big5-decode-cn-big5.html?8001-9000
 encoding/legacy-mb-tchinese/big5/big5-decode-cn-big5.html?9001-10000
 encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?1-1000
-encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?10001-11000
 encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?1001-2000
 encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?11001-12000
 encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?12001-13000
@@ -6340,8 +6426,6 @@ encoding/legacy-mb-tchinese/big5/big5-encode-href.html?9001-10000
 encoding/remove-only-one-bom.html
 encoding/sniffing.html
 encoding/streams/stringification-crash.html
-encoding/utf-32-from-win1252.html
-encoding/utf-32.html
 event-timing/supported-types-consistent-with-self.html
 fetch/api/abort/destroyed-context.html
 fetch/api/basic/request-referrer-redirected-worker.html
@@ -6390,13 +6474,20 @@ focus/focus-contenteditable-element-in-iframe-scroll-into-view.html
 focus/focus-double-sync-calls.html
 focus/focus-element-crash.html
 focus/focus-event-after-focusing-iframes.html
+focus/focus-event-after-iframe-gets-focus.html
 focus/focus-sync-when-blur.html
+focus/iframe-activeelement-after-focusing-out-iframes.html
 focus/iframe-focuses-parent-different-site.html
 focus/iframe-focuses-parent-same-site.html
 focus/scroll-matches-focus.html
 focus/synthetic-focus-event-crash.html
+fullscreen/api/document-exit-fullscreen-active-document.html
 fullscreen/api/document-fullscreen-enabled-active-document.html
+fullscreen/api/document-onfullscreenerror.html
+fullscreen/api/element-request-fullscreen-active-document.html
+fullscreen/api/element-request-fullscreen-not-allowed.html
 fullscreen/api/historical.html
+fullscreen/api/promises-reject.html
 fullscreen/crashtests/backdrop-list-item.html
 fullscreen/rendering/fullscreen-pseudo-class-support.html
 geolocation/non-secure-contexts.http.html
@@ -6523,11 +6614,8 @@ html/browsers/browsing-the-web/unloading-documents/prompt/004.html
 html/browsers/browsing-the-web/unloading-documents/unload/001.html
 html/browsers/browsing-the-web/unloading-documents/unload/002.html
 html/browsers/browsing-the-web/unloading-documents/unload/003.html
-html/browsers/browsing-the-web/unloading-documents/unload/004.html
 html/browsers/browsing-the-web/unloading-documents/unload/006.html
-html/browsers/browsing-the-web/unloading-documents/unload/007.html
 html/browsers/browsing-the-web/unloading-documents/unload/008.html
-html/browsers/browsing-the-web/unloading-documents/unload/009.html
 html/browsers/history/joint-session-history/joint-session-history-iframe-state.html
 html/browsers/history/joint-session-history/joint-session-history-only-fully-active.html
 html/browsers/history/joint-session-history/joint-session-history-remove-iframe.html
@@ -6636,6 +6724,7 @@ html/browsers/sandboxing/sandbox-new-execution-context.html
 html/browsers/sandboxing/window-open-blank-from-different-initiator.html
 html/browsers/the-window-object/Document-defaultView.html
 html/browsers/the-window-object/Window-document.html
+html/browsers/the-window-object/accessing-other-browsing-contexts/indexed-browsing-contexts-01.html
 html/browsers/the-window-object/accessing-other-browsing-contexts/indexed-browsing-contexts-03.html
 html/browsers/the-window-object/accessing-other-browsing-contexts/iterator.html
 html/browsers/the-window-object/accessing-other-browsing-contexts/window_length.html
@@ -6871,6 +6960,7 @@ html/infrastructure/fetching-resources/crossorigin-enumerated-ascii-case-insensi
 html/infrastructure/safe-passing-of-structured-data/cross-origin-transfer-resizable-arraybuffer.html
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-extra.html
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html
+html/infrastructure/safe-passing-of-structured-data/transfer-audiodata.html
 html/infrastructure/safe-passing-of-structured-data/transfer-videoframe.html
 html/infrastructure/terminology/plugins/text-plain.html
 html/infrastructure/urls/base-url/document-base-uri-synthetic-document.html
@@ -7113,6 +7203,7 @@ html/semantics/embedded-content/the-img-element/adoption.html
 html/semantics/embedded-content/the-img-element/already-loaded-image-sync-width.html
 html/semantics/embedded-content/the-img-element/available-images-onload.html
 html/semantics/embedded-content/the-img-element/current-pixel-density/basic.html
+html/semantics/embedded-content/the-img-element/current-pixel-density/error.html
 html/semantics/embedded-content/the-img-element/currentSrc-blob-cache.html
 html/semantics/embedded-content/the-img-element/data-url.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-path-changes.html
@@ -7165,6 +7256,7 @@ html/semantics/embedded-content/the-img-element/null-image-source.html
 html/semantics/embedded-content/the-img-element/picture-loading-lazy.html
 html/semantics/embedded-content/the-img-element/remove-element-and-scroll.html
 html/semantics/embedded-content/the-img-element/scrolling-below-viewport-image-lazy-loading-in-iframe.html
+html/semantics/embedded-content/the-img-element/sizes/implicit-sizes-ignores-width.html
 html/semantics/embedded-content/the-img-element/sizes/sizes-auto-resize-observer-removes-auto.html
 html/semantics/embedded-content/the-img-element/srcset-natural-size-in-dynamic-iframe.html
 html/semantics/embedded-content/the-img-element/srcset/avoid-reload-on-resize.html
@@ -7441,6 +7533,7 @@ html/semantics/forms/the-select-element/common-HTMLOptionsCollection.html
 html/semantics/forms/the-select-element/customizable-select/nested-select-crash.html
 html/semantics/forms/the-select-element/customizable-select/option-color-inheritance.html
 html/semantics/forms/the-select-element/customizable-select/option-disabled-invalid-nesting.html
+html/semantics/forms/the-select-element/customizable-select/option-disabled-optgroup.html
 html/semantics/forms/the-select-element/customizable-select/option-form-ancestor-select.html
 html/semantics/forms/the-select-element/customizable-select/option-list.html
 html/semantics/forms/the-select-element/customizable-select/select-highlight-crash.html
@@ -7516,12 +7609,14 @@ html/semantics/interactive-elements/the-details-element/toggleEvent.html
 html/semantics/interactive-elements/the-dialog-element/default-color.html
 html/semantics/interactive-elements/the-dialog-element/dialog-active-document.html
 html/semantics/interactive-elements/the-dialog-element/dialog-audio-video-crash.html
+html/semantics/interactive-elements/the-dialog-element/dialog-autofocus-just-once.html
 html/semantics/interactive-elements/the-dialog-element/dialog-close-event-async.html
 html/semantics/interactive-elements/the-dialog-element/dialog-close-event.html
 html/semantics/interactive-elements/the-dialog-element/dialog-close.html
 html/semantics/interactive-elements/the-dialog-element/dialog-closedby-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-closewatcher-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-enabled.html
+html/semantics/interactive-elements/the-dialog-element/dialog-focus-shadow-double-nested.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-disconnected.html
 html/semantics/interactive-elements/the-dialog-element/dialog-form-submission-unusual.html
 html/semantics/interactive-elements/the-dialog-element/dialog-inert.html
@@ -7980,6 +8075,7 @@ html/semantics/the-button-element/command-and-commandfor/command-close-target-no
 html/semantics/the-button-element/command-and-commandfor/event-interface.html
 html/semantics/the-button-element/command-and-commandfor/generic-eventtarget-crash.html
 html/semantics/the-button-element/command-and-commandfor/on-dialog-disconnect.html
+html/semantics/the-button-element/command-and-commandfor/on-popover-behavior.html
 html/semantics/the-button-element/command-and-commandfor/on-popover-disconnect.html
 html/semantics/the-button-element/command-and-commandfor/on-popover-invalid-behavior.html
 html/syntax/charset/inheritance-bogus-meta-utf-8.html
@@ -7992,6 +8088,7 @@ html/syntax/charset/meta-http-equiv-double-quotes.html
 html/syntax/charset/meta-http-equiv-no-quotes.html
 html/syntax/charset/meta-http-equiv-single-quotes.html
 html/syntax/charset/with-inheritance.html
+html/syntax/charset/xhr.html
 html/syntax/parsing-html-fragments/the-input-byte-stream-001.html
 html/syntax/parsing-html-fragments/the-input-byte-stream-007.html
 html/syntax/parsing-html-fragments/the-input-byte-stream-009.html
@@ -8214,7 +8311,6 @@ html/syntax/parsing/template/creating-an-element-for-the-token/template-owner-do
 html/syntax/parsing/the-end.html
 html/syntax/parsing/unclosed-svg-script.html
 html/syntax/parsing/zero.html
-html/syntax/serializing-html-fragments/escaping.html
 html/syntax/serializing-html-fragments/initial-linefeed-pre.html
 html/syntax/serializing-html-fragments/outerHTML.html
 html/syntax/serializing-html-fragments/range-on-pi-contextual-fragment-crash.html
@@ -8480,6 +8576,7 @@ import-maps/not-overridden/url-resolution-conflict.html
 import-maps/script-supports-importmap.html
 import-maps/static-after-innerText.html
 import-maps/static-integrity.html
+inert/dynamic-inert-on-focused-element.html
 inert/inert-and-contenteditable.html
 inert/inert-canvas-fallback-content.html
 inert/inert-computed-style.html
@@ -8665,13 +8762,14 @@ navigation-api/navigation-history-entry/entries-after-blob-navigation.html
 navigation-api/navigation-history-entry/entries-after-cross-document-forward-pruning.html
 navigation-api/navigation-history-entry/entries-after-javascript-url-navigation.html
 navigation-api/navigation-history-entry/entries-after-navigations-in-multiple-windows.html
+navigation-api/navigation-history-entry/entries-after-server-redirect-replace.html
+navigation-api/navigation-history-entry/entries-after-server-redirect.html
 navigation-api/navigation-history-entry/entries-after-srcdoc-navigation.html
 navigation-api/navigation-history-entry/entries-array-equality.html
 navigation-api/navigation-history-entry/entries-in-new-javascript-url-iframe.html
 navigation-api/navigation-history-entry/entries-in-new-srcdoc-iframe.html
 navigation-api/navigation-history-entry/entries-mainframe-with-iframe.html
 navigation-api/navigation-history-entry/entries-when-inactive.html
-navigation-api/navigation-history-entry/entry-after-detach.html
 navigation-api/navigation-history-entry/index-not-in-entries.html
 navigation-api/navigation-history-entry/key-id-back-cross-document.html
 navigation-api/navigation-history-entry/key-id-back-same-document.html
@@ -8720,6 +8818,7 @@ navigation-api/navigation-methods/reload-navigation-timing.html
 navigation-api/navigation-methods/reload-no-args.html
 navigation-api/navigation-methods/reload-state-and-info.html
 navigation-api/navigation-methods/reload-state-undefined.html
+navigation-api/navigation-methods/return-value/back-204-205-download.html
 navigation-api/navigation-methods/return-value/back-already-detached.html
 navigation-api/navigation-methods/return-value/back-beforeunload.html
 navigation-api/navigation-methods/return-value/back-forward-initial-about-blank.html
@@ -8799,7 +8898,6 @@ navigation-api/navigation-methods/traverseTo-with-cross-origin-in-history.html
 navigation-api/ordering-and-transition/anchor-download-aborts-previous-navigation.html
 navigation-api/ordering-and-transition/anchor-download.html
 navigation-api/ordering-and-transition/back-cross-document-event-order-with-pagehide.html
-navigation-api/ordering-and-transition/back-cross-document-event-order.html
 navigation-api/ordering-and-transition/back-same-document.html?currententrychange
 navigation-api/ordering-and-transition/back-same-document.html?no-currententrychange
 navigation-api/ordering-and-transition/currententrychange-before-popstate-intercept.html
@@ -8819,7 +8917,6 @@ navigation-api/ordering-and-transition/navigate-204-205-download-then-same-docum
 navigation-api/ordering-and-transition/navigate-canceled.html
 navigation-api/ordering-and-transition/navigate-cross-document-double.html
 navigation-api/ordering-and-transition/navigate-cross-document-event-order-with-pagehide.html
-navigation-api/ordering-and-transition/navigate-cross-document-event-order.html
 navigation-api/ordering-and-transition/navigate-double-intercept.html?currententrychange
 navigation-api/ordering-and-transition/navigate-double-intercept.html?no-currententrychange
 navigation-api/ordering-and-transition/navigate-in-transition-finished.html?currententrychange
@@ -8928,6 +9025,7 @@ navigation-timing/nav2-test-navigate-within-document.html
 navigation-timing/nav2-test-navigation-type-backforward.html
 navigation-timing/nav2-test-navigation-type-navigate.html
 navigation-timing/nav2-test-redirect-none.html
+navigation-timing/nav2-test-redirect-xserver.html
 navigation-timing/nav2-test-unique-nav-instances.html
 navigation-timing/navigation-type-post-backforward.html
 navigation-timing/po-navigation.html
@@ -8948,6 +9046,7 @@ navigation-timing/test-readwrite.html
 navigation-timing/test-timing-attributes-exist.html
 navigation-timing/test-timing-client-redirect.html
 navigation-timing/test-timing-reload.html
+navigation-timing/test-timing-xserver-redirect.html
 navigation-timing/test-unique-performance-objects.html
 netinfo/netinfo-basics.html
 old-tests/submission/Microsoft/foreigncontent/foreign_content_014.html
@@ -8981,12 +9080,12 @@ permissions-policy/historical-feature-policy-header.html
 permissions/all-permissions.html
 permissions/midi-permission.html
 permissions/permissionsstatus-name.html
+png/trns-chunk.html
 pointerevents/inheritance.html
 pointerevents/parsing/touch-action-computed.html
 pointerevents/parsing/touch-action-invalid.html
 pointerevents/parsing/touch-action-valid.html
 pointerevents/pointerevent_constructor.html
-pointerevents/pointerevent_fractional_coordinates_untrusted.html
 pointerevents/pointerevent_on_event_handlers.html
 pointerevents/pointerevent_root_computed_style.html
 pointerevents/pointerevent_root_hit_test.html
@@ -9031,6 +9130,7 @@ quirks/hashless-hex-color/quirks.html
 quirks/supports.html
 quirks/table-cell-width-calculation-applies-to.html
 quirks/table-replaced-descendant-percentage-height-crash.html
+quirks/unitless-length/excluded-properties-001.html
 quirks/unitless-length/excluded-properties-002.html
 quirks/unitless-length/excluded-properties-003.html
 quirks/unitless-length/limited-quirks.html
@@ -9057,6 +9157,7 @@ resource-timing/buffer-full-add-entries-during-callback-that-drop.html
 resource-timing/buffer-full-add-entries-during-callback.html
 resource-timing/buffer-full-add-then-clear.html
 resource-timing/buffer-full-decrease-buffer-during-callback.html
+resource-timing/buffer-full-eventually.html
 resource-timing/buffer-full-increase-buffer-during-callback.html
 resource-timing/buffer-full-inspect-buffer-during-callback.html
 resource-timing/buffer-full-set-to-current-buffer.html
@@ -9093,6 +9194,7 @@ resource-timing/shared-worker-rt-entry.html
 resource-timing/tentative/initiator-url/event-handler-overwritten.html
 resource-timing/tentative/initiator-url/event-handler.html
 resource-timing/tentative/initiator-url/iframe-post-message.html
+resource-timing/tentative/initiator-url/post-task.html
 resource-timing/tentative/initiator-url/promise.html
 resource-timing/tentative/initiator-url/queue-microtask.html
 resource-timing/tentative/initiator-url/request-animation-frame.html
@@ -9101,6 +9203,9 @@ resource-timing/tentative/initiator-url/set-interval.html
 resource-timing/tentative/initiator-url/set-timeout.html
 resource-timing/tentative/initiator-url/xml-http-request.html
 resource-timing/tojson.html
+scheduler/post-task-then-detach.html
+scheduler/post-task-with-signal-from-detached-iframe.html
+scheduler/tentative/yield/yield-then-detach.html
 screen-orientation/lock-bad-argument.html
 secure-contexts/basic-dedicated-worker.html
 secure-contexts/basic-popup-and-iframe-tests.html
@@ -9197,6 +9302,7 @@ selection/shadow-dom/tentative/Selection-isCollapsed.html
 selection/shadow-dom/tentative/Selection-later-become-slotted-content.html
 selection/textcontrols/onselectionchange-content-attribute.html
 selection/textcontrols/selectionchange-bubble.html
+selection/textcontrols/selectionchange-on-shadow-dom.html
 selection/textcontrols/selectionchange.html
 selection/toString-ff-bug-001.html
 selection/toString-user-select-none.html
@@ -9219,6 +9325,8 @@ service-workers/service-worker/claim-shared-worker-fetch.https.html
 service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/client-id.https.html
 service-workers/service-worker/client-url-of-blob-url-worker.https.html
+service-workers/service-worker/clients-get-cross-origin.https.html
+service-workers/service-worker/clients-get-resultingClientId.https.html
 service-workers/service-worker/clients-matchall-blob-url-worker.https.html
 service-workers/service-worker/controller-on-disconnect.https.html
 service-workers/service-worker/controller-on-load.https.html
@@ -9246,6 +9354,7 @@ service-workers/service-worker/fetch-event-respond-with-response-body-with-inval
 service-workers/service-worker/fetch-event-respond-with-stops-propagation.https.html
 service-workers/service-worker/fetch-event-throws-after-respond-with.https.html
 service-workers/service-worker/fetch-request-no-freshness-headers.https.html
+service-workers/service-worker/fetch-request-redirect.https.html
 service-workers/service-worker/fetch-request-xhr.https.html
 service-workers/service-worker/fetch-response-xhr.https.html
 service-workers/service-worker/getregistration.https.html
@@ -9255,6 +9364,7 @@ service-workers/service-worker/immutable-prototype-serviceworker.https.html
 service-workers/service-worker/import-scripts-data-url.https.html
 service-workers/service-worker/import-scripts-mime-types.https.html
 service-workers/service-worker/import-scripts-redirect.https.html
+service-workers/service-worker/import-scripts-updated-flag.https.html
 service-workers/service-worker/indexeddb.https.html
 service-workers/service-worker/install-event-type.https.html
 service-workers/service-worker/installing.https.html
@@ -9279,6 +9389,7 @@ service-workers/service-worker/postmessage-from-waiting-serviceworker.https.html
 service-workers/service-worker/postmessage-msgport-to-client.https.html
 service-workers/service-worker/postmessage-to-client.https.html
 service-workers/service-worker/postmessage.https.html
+service-workers/service-worker/redirected-response.https.html
 service-workers/service-worker/referer.https.html
 service-workers/service-worker/register-closed-window.https.html
 service-workers/service-worker/register-default-scope.https.html
@@ -9290,6 +9401,8 @@ service-workers/service-worker/registration-events.https.html
 service-workers/service-worker/registration-iframe.https.html
 service-workers/service-worker/registration-schedule-job.https.html
 service-workers/service-worker/registration-scope-module-static-import.https.html
+service-workers/service-worker/registration-scope.https.html
+service-workers/service-worker/registration-script-url.https.html
 service-workers/service-worker/registration-service-worker-attributes.https.html
 service-workers/service-worker/rejections.https.html
 service-workers/service-worker/request-end-to-end.https.html
@@ -9298,6 +9411,7 @@ service-workers/service-worker/serviceworker-message-event-historical.https.html
 service-workers/service-worker/serviceworkerobject-scripturl.https.html
 service-workers/service-worker/skip-waiting-without-client.https.html
 service-workers/service-worker/skip-waiting-without-using-registration.https.html
+service-workers/service-worker/skip-waiting.https.html
 service-workers/service-worker/state.https.html
 service-workers/service-worker/static-router-invalid-rules.https.html
 service-workers/service-worker/uncontrolled-page.https.html
@@ -9564,8 +9678,6 @@ streams/readable-streams/default-reader.any.js?moli-wpt-any=dedicatedworker
 streams/readable-streams/default-reader.any.js?moli-wpt-any=window
 streams/readable-streams/floating-point-total-queue-size.any.js?moli-wpt-any=dedicatedworker
 streams/readable-streams/floating-point-total-queue-size.any.js?moli-wpt-any=window
-streams/readable-streams/from.any.js?moli-wpt-any=dedicatedworker
-streams/readable-streams/from.any.js?moli-wpt-any=window
 streams/readable-streams/garbage-collection.any.js?moli-wpt-any=dedicatedworker
 streams/readable-streams/garbage-collection.any.js?moli-wpt-any=window
 streams/readable-streams/general.any.js?moli-wpt-any=dedicatedworker
@@ -9674,9 +9786,11 @@ svg/crashtests/firefox-bug-1966754.html
 svg/crashtests/firefox-bug-1980267.html
 svg/crashtests/firefox-bug-2018671.html
 svg/embedded/attr-image-fetchpriority.html
+svg/extensibility/foreignObject/containing-block.html
 svg/extensibility/foreignObject/foreign-object-circular-filter-reference-crash.html
 svg/extensibility/foreignObject/foreign-object-under-clip-path-crash.html
 svg/extensibility/foreignObject/foreign-object-under-defs-crash.html
+svg/extensibility/foreignObject/getboundingclientrect.html
 svg/geometry/svg-baseval-in-display-none.html
 svg/geometry/svg-get-bounding-client-rect-in-non-rendered-elements.html
 svg/historical.html
@@ -9685,8 +9799,13 @@ svg/interact/scripted/async-02.html
 svg/interact/scripted/async-03.html
 svg/interact/scripted/async-04.html
 svg/interact/scripted/defer-02.html
+svg/interact/scripted/ellipse-hittest.html
 svg/interact/scripted/module-02.html
-svg/linking/scripted/a.rel-noopener-policy.html
+svg/interact/scripted/rect-hittest-001.html
+svg/interact/scripted/rect-hittest-002.html
+svg/interact/scripted/svg-small-big-path.html
+svg/interact/scripted/text-hittest-001.html
+svg/interact/scripted/text-hittest-002.html
 svg/linking/scripted/a.rel-noreferrer-policy.html
 svg/linking/scripted/href-script-element-markup.html
 svg/linking/scripted/xlink-href-compat.html
@@ -9702,6 +9821,7 @@ svg/path/parsing/number-error-trailing-decimal.html
 svg/path/parsing/number-exponent.html
 svg/path/parsing/quadratic-bezier-commands.html
 svg/path/parsing/whitespace-basic.html
+svg/path/property/test_style_flush_on_dom_api_with_d_property.html
 svg/scripted/attr-script-fetchpriority.html
 svg/scripted/script-invalid-script-type.html
 svg/scripted/script-runs-in-shadow-tree.html
@@ -9754,11 +9874,9 @@ svg/types/scripted/SVGAnimatedRect.html
 svg/types/scripted/SVGGeometryElement.getTotalLength-02.html
 svg/types/scripted/SVGGraphicsElement.getBBox-01.html
 svg/types/scripted/SVGGraphicsElement.getBBox-02.html
-svg/types/scripted/SVGGraphicsElement.getBBox-03.html
 svg/types/scripted/SVGGraphicsElement.getBBox-04.html
 svg/types/scripted/SVGGraphicsElement.getBBox-06.html
 svg/types/scripted/SVGGraphicsElement.getBBox-07.html
-svg/types/scripted/SVGGraphicsElement.getBBox-08.html
 svg/types/scripted/SVGLength-ch.html
 svg/types/scripted/SVGLength-ic.html
 svg/types/scripted/SVGLength-px-with-context.html
@@ -9896,6 +10014,8 @@ trusted-types/should-sink-type-mismatch-violation-be-blocked-by-csp-003.html
 trusted-types/trusted-types-duplicate-names-list-report-only.html
 trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
+trusted-types/trusted-types-navigation.html?01-05
+trusted-types/trusted-types-navigation.html?06-10
 trusted-types/trusted-types-navigation.html?16-20
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
@@ -9947,6 +10067,7 @@ uievents/legacy-domevents-tests/approved/stopImmediatePropagation.effect.html
 uievents/legacy-domevents-tests/approved/stopPropagation.deferred.effect.html
 uievents/legacy-domevents-tests/submissions/Microsoft/converted/EventListener.dispatch.new.event.html
 uievents/legacy/Event-subclasses-init.html
+uievents/order-of-events/focus-events/focus-automated-blink-webkit.html
 uievents/textInput/api.html
 uievents/ui_event_pseudo_target.html
 url/a-element-origin.html
@@ -10494,6 +10615,7 @@ workers/interfaces/WorkerGlobalScope/close/sending-messages.html
 workers/interfaces/WorkerGlobalScope/close/setInterval.html
 workers/interfaces/WorkerGlobalScope/close/setTimeout.html
 workers/interfaces/WorkerGlobalScope/location/members.html
+workers/interfaces/WorkerGlobalScope/location/redirect-sharedworker.html
 workers/interfaces/WorkerGlobalScope/location/setting-members.html
 workers/interfaces/WorkerGlobalScope/location/worker-separate-file.html
 workers/interfaces/WorkerGlobalScope/onerror/exception-in-onerror.html
@@ -10637,6 +10759,8 @@ xhr/open-url-worker-origin.htm
 xhr/open-url-worker-simple.htm
 xhr/open-user-password-non-same-origin.htm
 xhr/overridemimetype-blob.html
+xhr/overridemimetype-headers-received-state-force-shiftjis.htm
+xhr/overridemimetype-invalid-mime-type.htm
 xhr/overridemimetype-loading-state.htm
 xhr/overridemimetype-open-state-force-utf-8.htm
 xhr/overridemimetype-open-state-force-xml.htm
@@ -10650,6 +10774,8 @@ xhr/response-json.htm
 xhr/responseText-status.html
 xhr/responseType-document-in-worker.html
 xhr/responseXML-unavailable-in-worker.html
+xhr/responsedocument-decoding.htm
+xhr/responsetext-decoding.htm
 xhr/responseurl.html
 xhr/responsexml-basic.htm
 xhr/responsexml-get-twice.htm
@@ -10674,6 +10800,7 @@ xhr/send-entity-body-none.htm
 xhr/send-no-response-event-loadend.htm
 xhr/send-no-response-event-loadstart.htm
 xhr/send-non-same-origin.htm
+xhr/send-receive-utf16.htm
 xhr/send-redirect-infinite-sync.htm
 xhr/send-redirect-infinite.htm
 xhr/send-redirect-no-location.htm
