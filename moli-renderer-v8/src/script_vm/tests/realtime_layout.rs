@@ -60,6 +60,22 @@ async fn transparent_checkbox_accents_follow_the_used_color_scheme() {
                 ticks(&mut vm),
                 [PaintColor::WHITE, PaintColor::WHITE, PaintColor::BLACK]
             );
+            // Repaint the same retained document without an intervening style read.
+            for (edit, expected) in [
+                ("content = 'light'", PaintColor::BLACK),
+                ("content = 'dark'", PaintColor::WHITE),
+                ("name = 'description'", PaintColor::BLACK),
+                ("name = 'color-scheme'", PaintColor::WHITE),
+                ("removeAttribute('content')", PaintColor::BLACK),
+            ] {
+                vm.eval(&format!("document.querySelector('meta').{edit}"))
+                    .unwrap();
+                assert_eq!(
+                    ticks(&mut vm),
+                    [expected, PaintColor::WHITE, PaintColor::BLACK],
+                    "{edit}"
+                );
+            }
         })
         .await;
 }

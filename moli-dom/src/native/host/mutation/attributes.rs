@@ -34,6 +34,8 @@ impl DomHost {
         match element.local_name() {
             "a" => matches!(name, "href" | "name"),
             "base" => name == "href",
+            // Renaming a meta element can also remove the document's color scheme.
+            "meta" => namespace.is_none() && matches!(name, "name" | "content"),
             "slot" => name == "name",
             "details" => matches!(name, "open" | "name"),
             "dialog" => name == "open",
@@ -986,7 +988,7 @@ mod tests {
         assert!(host.append_child(document, container));
         let version = host.document_layout_version(document);
         let dom_version = host.dom_version();
-        for attribute in ["x", "width", "align", "rows", "unknown"] {
+        for attribute in ["x", "width", "align", "rows", "name", "content", "unknown"] {
             assert!(host.set_attribute(container, attribute, "2"));
             assert_eq!(
                 host.document_layout_version(document),
@@ -1003,6 +1005,8 @@ mod tests {
             ("li", "value"),
             ("iframe", "scrolling"),
             ("a", "href"),
+            ("meta", "name"),
+            ("meta", "content"),
         ] {
             let element = host.create_element(tag);
             assert!(host.append_child(container, element));
