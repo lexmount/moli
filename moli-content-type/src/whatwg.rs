@@ -1,4 +1,5 @@
 use data_url::mime::Mime as WhatwgMime;
+use std::collections::HashSet;
 use std::fmt;
 
 /// A MIME type parsed according to the WHATWG MIME Sniffing Standard.
@@ -73,7 +74,16 @@ impl fmt::Display for MimeType {
 /// in an HTTP response header. Use [`crate::parse_response_content_type`] only
 /// for Chromium's separate transport-metadata interpretation.
 pub fn parse_mime_type(input: &str) -> Option<MimeType> {
-    input.parse().ok().map(|inner| MimeType { inner })
+    let mut inner = input.parse::<WhatwgMime>().ok()?;
+    // data-url checks for duplicates before lowercasing each incoming name.
+    // Keep the first valid value in the normalized parameter list.
+    if inner.parameters.len() > 1 && input.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        let mut names = HashSet::with_capacity(inner.parameters.len());
+        inner
+            .parameters
+            .retain(|(name, _)| names.insert(name.clone()));
+    }
+    Some(MimeType { inner })
 }
 
 /// Returns the MIME essence of a valid WHATWG MIME value.
