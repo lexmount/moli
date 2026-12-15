@@ -1372,6 +1372,42 @@ fn notification_permission_tracks_permission_overrides_and_request_permission() 
 }
 
 #[test]
+fn popover_actions_use_the_same_unqualified_attribute_on_click() {
+    let mut vm = new_storage_html_test_vm(
+        "https://popover-actions-use-the-same-unqualified-attribute-on-click.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          document.body.innerHTML = '<div id="target" popover></div>';
+          const target = document.querySelector('#target');
+          for (const tag of ['button', 'input']) {
+            const button = document.createElement(tag);
+            button.type = 'button';
+            button.setAttribute('popovertarget', target.id);
+            document.body.append(button);
+            button.setAttributeNS('urn:other', 'popovertargetaction', 'hide');
+            if (tag === 'button' && button.popoverTargetAction !== 'toggle') return false;
+            button.click();
+            if (!target.matches(':popover-open')) return false;
+            button.setAttributeNS(null, 'popovertargetaction', 'ShOw');
+            if (tag === 'button' && button.popoverTargetAction !== 'show') return false;
+            button.click();
+            if (!target.matches(':popover-open')) return false;
+            button.setAttributeNS(null, 'popovertargetaction', 'hide');
+            button.click();
+            if (target.matches(':popover-open')) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn popover_target_action_uses_the_declared_show_and_hide_states() {
     let mut vm = new_parsed_test_vm(
         "https://popover-target-action.test/",

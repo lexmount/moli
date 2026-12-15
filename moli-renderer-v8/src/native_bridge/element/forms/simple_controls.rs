@@ -1170,14 +1170,6 @@ pub(in crate::native_bridge) fn button_popover_target_element_setter_function<'s
     rv.set_undefined();
 }
 
-fn canonical_popover_target_action(value: Option<String>) -> &'static str {
-    match value.as_deref() {
-        Some(value) if value.eq_ignore_ascii_case("show") => "show",
-        Some(value) if value.eq_ignore_ascii_case("hide") => "hide",
-        _ => "toggle",
-    }
-}
-
 pub(in crate::native_bridge) fn button_popover_target_action_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1189,11 +1181,7 @@ pub(in crate::native_bridge) fn button_popover_target_action_getter_function<'s>
         rv.set_null();
         return;
     };
-    let action = canonical_popover_target_action(element_attribute(
-        unsafe { &*runtime_ptr },
-        handle,
-        "popovertargetaction",
-    ));
+    let action = super::super::popover::popover_target_action(unsafe { &*runtime_ptr }, handle);
     let Some(action) = v8_string(scope, action) else {
         rv.set_null();
         return;
