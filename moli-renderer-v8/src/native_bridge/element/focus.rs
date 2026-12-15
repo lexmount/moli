@@ -14,7 +14,7 @@ use super::{
     construct_interest_event, dispatch_popover_show_events, dispatch_public_event,
     resolved_reflected_element_attribute_handle,
 };
-use super::{element_attribute, label_control_handle, label_receives_programmatic_focus};
+use super::{label_control_handle, label_receives_programmatic_focus};
 use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomFocusOutcome;
@@ -1401,7 +1401,9 @@ fn access_key_target(
     stack.reverse();
     while let Some(handle) = stack.pop() {
         if runtime.dom_host().is_connected(handle)
-            && element_attribute(runtime, handle, "accesskey")
+            && runtime
+                .dom_host()
+                .get_attribute_ns(handle, None, "accesskey")
                 .is_some_and(|value| access_key_attribute_matches(&value, &needle))
         {
             return Some(handle);

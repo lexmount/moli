@@ -270,6 +270,40 @@ fn element_click_prevents_reentry_after_adoption() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn access_key_lookup_ignores_namespaced_attributes_in_tree_order() {
+    let mut vm = new_storage_html_test_vm("https://access-key-attribute.test/");
+    vm.eval(
+        r#"
+        const first = document.body.appendChild(document.createElement('button'));
+        const second = document.body.appendChild(document.createElement('button'));
+        first.setAttributeNS('urn:other', 'accesskey', 'g');
+        second.setAttribute('accesskey', 'g');
+        globalThis.clicked = [];
+        first.onclick = () => clicked.push('first');
+        second.onclick = () => clicked.push('second');
+    "#,
+    )
+    .unwrap();
+    let modifiers = if cfg!(target_os = "macos") { 3 } else { 1 };
+    for (mutation, target) in [
+        ("", "second"),
+        ("first.setAttributeNS(null, 'accesskey', 'g')", "first"),
+        ("first.removeAttributeNS(null, 'accesskey')", "second"),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.dispatch_key_event("keydown", "g", "KeyG", "", modifiers, false, false)
+            .unwrap();
+        vm.dispatch_key_event("keyup", "g", "KeyG", "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("clicked.splice(0).join(',')").unwrap(),
+            target,
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
 fn accesskey_clicks_use_the_focused_document_and_synthetic_pointer_identity() {
     let mut vm = new_storage_test_vm("https://accesskey-click-realms.test/");
     vm.eval(&format!(
