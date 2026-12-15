@@ -2321,6 +2321,15 @@ async fn fulfilling_navigation_after_see_other_stores_cookie_at_final_url() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn take_response_body_as_stream_at_response_stage_returns_stream_and_keeps_pause_state() {
+    check_response_stream(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_browser_cache_keeps_active_response_body_stream_readable() {
+    check_response_stream(true).await;
+}
+
+async fn check_response_stream(clear_cache: bool) {
     let (tail_tx, tail_rx) = tokio::sync::oneshot::channel::<()>();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2412,6 +2421,11 @@ async fn take_response_body_as_stream_at_response_stage_returns_stream_and_keeps
         None,
     );
 
+    if clear_cache {
+        ctx.process_async(json!({"id": 361, "method": "Network.clearBrowserCache"}))
+            .await;
+        ctx.expect_result(361, json!({}), None);
+    }
     tail_tx.send(()).unwrap();
     ctx.process_async(json!({
         "id": 334,
@@ -3051,116 +3065,6 @@ async fn fail_request_cancels_active_response_body_stream_and_fails_navigation()
     }))
     .await;
     ctx.expect_error(356, -32000, "StreamHandleNotFound");
-
-    server.abort();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn clear_browser_cache_cancels_active_response_body_stream_without_stale_request() {
-    let (_tail_tx, tail_rx) = tokio::sync::oneshot::channel::<()>();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut buf = [0u8; 2048];
-        let _ = stream.read(&mut buf).await.unwrap();
-        let head = "<!doctype html><html";
-        let tail = "><body><main>should-not-load</main></body></html>";
-        let response_head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-        stream.write_all(response_head.as_bytes()).await.unwrap();
-        stream
-            .write_all(format!("{:X}\r\n{head}\r\n", head.len()).as_bytes())
-            .await
-            .unwrap();
-        let _ = tail_rx.await;
-        let _ = stream
-            .write_all(format!("{:X}\r\n{tail}\r\n0\r\n\r\n", tail.len()).as_bytes())
-            .await;
-    });
-
-    let mut ctx = TestContext::new();
-    ctx.with_fixture(|conn| {
-        conn.install_browser_context_fixture_for_test(attached_browser_context())
-    });
-    let url = format!("http://{addr}/page");
-
-    ctx.process_async(json!({
-        "id": 357,
-        "method": "Fetch.enable",
-        "sessionId": "SID-1"
-    }))
-    .await;
-    ctx.expect_result(357, json!({}), Some("SID-1"));
-
-    ctx.process_async(json!({
-        "id": 358,
-        "method": "Page.navigate",
-        "sessionId": "SID-1",
-        "params": { "url": url }
-    }))
-    .await;
-
-    let paused = take_main_document_request_pause(&mut ctx).await;
-    let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
-
-    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
-        "id": 359,
-        "method": "Fetch.continueRequest",
-        "sessionId": "SID-1",
-        "params": { "requestId": request_id, "interceptResponse": true }
-    }))
-    .await;
-    ctx.expect_result(359, json!({}), Some("SID-1"));
-    assert_eq!(ctx.take_one()["method"], "Fetch.requestPaused");
-
-    ctx.process_async(json!({
-        "id": 360,
-        "method": "Fetch.takeResponseBodyAsStream",
-        "sessionId": "SID-1",
-        "params": { "requestId": "INT-1" }
-    }))
-    .await;
-    ctx.expect_result(
-        360,
-        json!({ "stream": "BID-1:TID-1:STREAM-1" }),
-        Some("SID-1"),
-    );
-
-    ctx.process_async(json!({
-        "id": 361,
-        "method": "Network.clearBrowserCache"
-    }))
-    .await;
-    ctx.expect_result(361, json!({}), None);
-
-    ctx.with_fixture(|conn| {
-        assert!({
-            conn.browser_context
-                .as_ref()
-                .unwrap()
-                .active_page_target()
-                .fetch_owner
-                .active_fetch_response_body_stream_request_id_for_test("BID-1:TID-1:STREAM-1")
-                .is_none()
-        })
-    });
-
-    ctx.process_async(json!({
-        "id": 362,
-        "method": "IO.read",
-        "params": { "handle": "BID-1:TID-1:STREAM-1" }
-    }))
-    .await;
-    ctx.expect_error(362, -32000, "StreamHandleNotFound");
-
-    ctx.process_async(json!({
-        "id": 363,
-        "method": "Fetch.continueResponse",
-        "sessionId": "SID-1",
-        "params": { "requestId": "INT-1" }
-    }))
-    .await;
-    ctx.expect_error(363, -32000, "RequestNotFound");
 
     server.abort();
 }

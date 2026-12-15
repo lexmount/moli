@@ -1457,9 +1457,8 @@ impl BrowserContext {
         Ok(())
     }
 
-    pub(crate) fn clear_browser_cache(&mut self) -> Result<(), String> {
-        self.clear_network_body_artifacts();
-
+    pub(crate) fn clear_browser_cache(&self) -> Result<(), String> {
+        // Inspector bodies and open Fetch streams belong to their sessions.
         // Clear the backing store first so a new renderer cache miss cannot
         // refill the memory cache from an old disk entry.
         if let Some(cache) = &self.http_cache {

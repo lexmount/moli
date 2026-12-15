@@ -639,23 +639,6 @@ impl PausedDocumentTransfers {
             .collect()
     }
 
-    pub(crate) fn drop_active_body_streams(&mut self) -> Vec<String> {
-        let mut dropped_request_ids = Vec::new();
-        self.transfers.retain(|request_id, transfer| {
-            let keep = !matches!(
-                transfer.state,
-                PausedDocumentTransferState::Available(PausedDocumentBody::ActiveBodyStream { .. })
-            );
-            if !keep {
-                dropped_request_ids.push(request_id.clone());
-            }
-            keep
-        });
-        self.body_stream_handles
-            .retain(|_, request_id| self.transfers.contains_key(request_id));
-        dropped_request_ids
-    }
-
     pub(crate) fn take(&mut self, request_id: &str) -> Option<PausedDocumentTransfer> {
         let transfer = self.transfers.remove(request_id)?;
         self.clear_body_stream_handle_owner(request_id);

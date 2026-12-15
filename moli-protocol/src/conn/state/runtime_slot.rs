@@ -301,6 +301,10 @@ impl TargetRuntimeSlot {
 
     fn rotate_native_document_output(&mut self) {
         self.javascript_dialog_scope.retire();
+        // This is the handoff before the new Document can publish subresources.
+        // A navigation that keeps the old Document never reaches this point.
+        self.network_agent
+            .retain_main_document_response(self.page_slot.current_document_loader_id());
         let retiring_document = self
             .prepared_document_output
             .take()
@@ -1157,7 +1161,7 @@ impl TargetRuntimeSlot {
     pub(crate) fn retire_worker_network_state(&mut self) {
         // Keep listeners and ID allocators on the version target across restarts.
         self.network_agent.rotate_document_for_replacement();
-        self.network_agent.clear_body_artifacts();
+        self.clear_network_body_artifacts();
     }
 
     pub(crate) fn ingest_worker_network_output(
@@ -1662,10 +1666,6 @@ impl TargetRuntimeSlot {
         &self,
     ) -> Vec<crate::domains::network::CollectedNetworkDataArtifact> {
         self.network_agent.collected_network_data_artifacts()
-    }
-
-    pub(crate) fn retain_in_flight_response_bodies(&mut self) {
-        self.network_agent.retain_in_flight_response_bodies();
     }
 
     pub(crate) fn clear_captured_response_bodies(&mut self) {

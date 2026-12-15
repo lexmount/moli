@@ -877,7 +877,6 @@ impl<'a> TargetSessionOwnerMut<'a> {
                 .expect("resolved Page target owner must remain live")
                 .prepare_document_navigation_request_ids(
                     network_request_id_allocator,
-                    target_has_network_event_listeners,
                     observes_document_request,
                     needs_fetch_navigation_request_id,
                 );
@@ -3455,7 +3454,7 @@ mod tests {
                 .request_headers
                 .contains(&("User-Agent".to_owned(), b"Moli/Test-UA".to_vec()))
         );
-        assert!(!active.has_captured_response_body_for_test("REQ-old"));
+        assert!(active.has_captured_response_body_for_test("REQ-old"));
     }
 
     #[test]
@@ -3571,7 +3570,7 @@ mod tests {
             Some("INT-1")
         );
         assert!(
-            !background
+            background
                 .background_target("TID-background")
                 .expect("background target should exist")
                 .runtime_slot()

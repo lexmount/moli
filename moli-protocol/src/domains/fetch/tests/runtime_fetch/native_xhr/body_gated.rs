@@ -125,34 +125,23 @@ async fn start_two_session_xhr(ctx: &mut TestContext, base: &str, limits: [usize
     first["params"]["requestId"].as_str().unwrap().to_owned()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn no_content_navigation_preserves_pending_xhr_body_and_session_charges() {
-    let (base, release, server) = body_gated_server().await;
-    let mut ctx = TestContext::new();
-    let request_id = start_two_session_xhr(&mut ctx, &base, [32, 32]).await;
+async fn navigate_to_no_content(ctx: &mut TestContext, base: &str) {
     ctx.process_and_wait_for_response_async(json!({
         "id": 4, "method": "Page.navigate", "sessionId": "SID-1",
         "params": {"url": format!("{base}/empty")}
     }))
     .await;
-    let reply = take_response_by_id(&mut ctx, 4);
+    let reply = take_response_by_id(ctx, 4);
     assert_eq!(reply["result"]["errorText"], "net::ERR_ABORTED");
+}
 
-    // The five bytes received before navigation still count against SID-2.
-    enable_network(&mut ctx, 5, "SID-2", 4).await;
-    ctx.process_async(json!({
-        "id": 6, "method": "Network.getResponseBody", "sessionId": "SID-2",
-        "params": {"requestId": request_id}
-    }))
-    .await;
-    ctx.expect_error(
-        6,
-        -32000,
-        "Request content was evicted from inspector cache",
-    );
-
+async fn finish_and_check_body(
+    ctx: &mut TestContext,
+    release: &tokio::sync::Notify,
+    request_id: &str,
+) {
     release.notify_one();
-    ctx.wait_for_scheduler_message("retained XHR completion", |message| {
+    ctx.wait_for_scheduler_message("retained response completion", |message| {
         message["method"] == "Network.loadingFinished"
             && message["params"]["requestId"] == request_id
     })
@@ -167,6 +156,84 @@ async fn no_content_navigation_preserves_pending_xhr_body_and_session_charges() 
         json!({"body": "firstlast", "base64Encoded": false}),
         Some("SID-1"),
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_content_navigation_preserves_pending_xhr_body_and_session_charges() {
+    let (base, release, server) = body_gated_server().await;
+    let mut ctx = TestContext::new();
+    let request_id = start_two_session_xhr(&mut ctx, &base, [32, 32]).await;
+    navigate_to_no_content(&mut ctx, &base).await;
+
+    // The five bytes received before navigation still count against SID-2.
+    enable_network(&mut ctx, 5, "SID-2", 4).await;
+    ctx.process_async(json!({
+        "id": 6, "method": "Network.getResponseBody", "sessionId": "SID-2",
+        "params": {"requestId": request_id}
+    }))
+    .await;
+    ctx.expect_error(
+        6,
+        -32000,
+        "Request content was evicted from inspector cache",
+    );
+
+    finish_and_check_body(&mut ctx, &release, &request_id).await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_browser_cache_keeps_in_flight_xhr_body() {
+    let (base, release, server) = body_gated_server().await;
+    let mut ctx = TestContext::new();
+    let request_id = start_two_session_xhr(&mut ctx, &base, [32, 32]).await;
+    ctx.process_async(
+        json!({"id": 4, "method": "Network.clearBrowserCache", "sessionId": "SID-1"}),
+    )
+    .await;
+    ctx.expect_result(4, json!({}), Some("SID-1"));
+
+    finish_and_check_body(&mut ctx, &release, &request_id).await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_content_navigation_preserves_intercepted_window_fetch_body() {
+    let (base, release, server) = body_gated_server().await;
+    let mut ctx = TestContext::new();
+    with_loaded_http_document(&mut ctx, &format!("{base}/page"), "SID-1", "TID-1").await;
+    enable_network(&mut ctx, 1, "SID-1", 32).await;
+    ctx.process_async(json!({
+        "id": 2, "method": "Fetch.enable", "sessionId": "SID-1",
+        "params": {"patterns": [{"urlPattern": "*/body", "requestStage": "Request"}]}
+    }))
+    .await;
+    ctx.expect_result(2, json!({}), Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 3, "method": "Runtime.evaluate", "sessionId": "SID-1",
+        "params": {"expression": "void fetch('/body').then(r => r.text())"}
+    }))
+    .await;
+    let pause = ctx
+        .wait_for_scheduler_message("Window fetch pause", |message| {
+            message["method"] == "Fetch.requestPaused"
+        })
+        .await;
+    let request_id = pause["params"]["networkId"].as_str().unwrap();
+    ctx.process_async(json!({
+        "id": 6, "method": "Fetch.continueRequest", "sessionId": "SID-1",
+        "params": {"requestId": pause["params"]["requestId"]}
+    }))
+    .await;
+    ctx.expect_result(6, json!({}), Some("SID-1"));
+    ctx.wait_for_scheduler_message("continued fetch request", |message| {
+        message["method"] == "Network.requestWillBeSentExtraInfo"
+            && message["params"]["requestId"] == request_id
+    })
+    .await;
+
+    navigate_to_no_content(&mut ctx, &base).await;
+    finish_and_check_body(&mut ctx, &release, request_id).await;
     server.abort();
 }
 
