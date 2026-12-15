@@ -918,6 +918,35 @@ async fn inline_handlers_require_an_element_with_global_event_handlers() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_handler_mutations_use_the_dom_attribute_name() {
+    let mut vm = new_parsed_test_vm("https://handler-name.test/", "<body></body>");
+    let facts = vm
+        .eval(
+            r#"
+        JSON.stringify([document.createElement('button'),
+                        document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+                        document.createElementNS('http://www.w3.org/1998/Math/MathML', 'math')]
+            .map(element => {
+                document.body.append(element);
+                window.calls = '';
+                element.setAttribute('onclick', 'window.calls += "a"');
+                element.dispatchEvent(new Event('click'));
+                element.setAttribute('OnClick', 'window.calls += "b"');
+                element.dispatchEvent(new Event('click'));
+                element.removeAttribute('ONCLICK');
+                element.dispatchEvent(new Event('click'));
+                return [calls, element.hasAttribute('onclick'), element.onclick === null];
+            }))
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        facts,
+        r#"[["ab",false,true],["aaa",true,false],["aaa",true,false]]"#
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn listener_exceptions_follow_the_callback_world_in_both_directions() {
     let mut vm = new_parsed_test_vm("https://listener-errors.test/", "<body><button></button>");
     let isolated = vm.create_isolated_world("listener-errors", false).unwrap();

@@ -42,17 +42,17 @@ pub(super) enum ListenerKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Registration {
+pub(crate) struct Registration {
     pub id: u64,
     pub world: Option<IsolatedWindowWorldId>,
-    pub kind: ListenerKind,
+    pub(super) kind: ListenerKind,
     pub capture: bool,
     pub once: bool,
     pub passive: bool,
 }
 
 impl Registration {
-    pub(super) fn callback_id(&self) -> Option<EventCallbackId> {
+    pub(crate) fn callback_id(&self) -> Option<EventCallbackId> {
         match self.kind {
             ListenerKind::Listener(id) | ListenerKind::Handler(HandlerValue::Compiled(id)) => {
                 Some(id)
@@ -64,16 +64,6 @@ impl Registration {
     fn is_handler(&self, world: Option<IsolatedWindowWorldId>) -> bool {
         matches!(self.kind, ListenerKind::Handler(_)) && self.world == world
     }
-}
-
-#[cfg(feature = "devtools")]
-pub(crate) struct EventListenerInspectorSnapshot {
-    pub(crate) world: Option<IsolatedWindowWorldId>,
-    pub(crate) event_type: String,
-    pub(crate) callback_id: EventCallbackId,
-    pub(crate) capture: bool,
-    pub(crate) once: bool,
-    pub(crate) passive: bool,
 }
 
 #[derive(Debug, Default)]
@@ -104,7 +94,6 @@ impl TargetListeners {
 pub(crate) struct HostEventTargetRegistry {
     targets: HashMap<ListenerTarget, TargetListeners>,
     next_id: u64,
-    pub(super) node_exports: u64,
 }
 
 impl HostEventTargetRegistry {
@@ -117,6 +106,19 @@ impl HostEventTargetRegistry {
             .get(&target.into())
             .and_then(|listeners| listeners.types.get(event_type))
             .map_or(&[], SmallVec::as_slice)
+    }
+
+    pub(crate) fn registration(
+        &self,
+        target: EventTargetHandle,
+        event_type: &str,
+        id: u64,
+    ) -> Option<Registration> {
+        let entries = self.entries(target, event_type);
+        entries
+            .binary_search_by_key(&id, |entry| entry.id)
+            .ok()
+            .map(|index| entries[index])
     }
 
     pub(crate) fn has_listener(&self, target: EventTargetHandle, event_type: &str) -> bool {
@@ -142,7 +144,6 @@ impl HostEventTargetRegistry {
         // IDs are compared only within one target. Carry the high-water mark
         // even if JS just removed every registration in an active snapshot.
         self.next_id = self.next_id.max(source.next_id);
-        source.node_exports += 1;
         source.targets.remove(&ListenerTarget::Node(node))
     }
 
@@ -332,26 +333,14 @@ impl HostEventTargetRegistry {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn inspector_listener_snapshots(
-        &self,
-        target: EventTargetHandle,
-    ) -> Vec<EventListenerInspectorSnapshot> {
-        let mut snapshots = Vec::new();
+    pub(crate) fn inspector_listener_ids(&self, target: EventTargetHandle) -> Vec<(String, u64)> {
+        let mut ids = Vec::new();
         if let Some(listeners) = self.targets.get(&target.into()) {
             for (event_type, entries) in &listeners.types {
-                snapshots.extend(entries.iter().filter_map(|entry| {
-                    Some(EventListenerInspectorSnapshot {
-                        world: entry.world,
-                        event_type: event_type.clone(),
-                        callback_id: entry.callback_id()?,
-                        capture: entry.capture,
-                        once: entry.once,
-                        passive: entry.passive,
-                    })
-                }));
+                ids.extend(entries.iter().map(|entry| (event_type.clone(), entry.id)));
             }
         }
-        snapshots
+        ids
     }
 
     #[cfg(test)]

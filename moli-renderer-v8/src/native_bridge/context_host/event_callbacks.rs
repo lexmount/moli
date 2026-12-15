@@ -118,6 +118,7 @@ impl PageScriptHost {
         new_node: crate::document_runtime::DomHandle,
         wrapper: v8::Local<'_, v8::Object>,
     ) {
+        crate::host::ListenerDispatch::node_adopted(scope, source, old_node, self, new_node);
         let Some(mut registrations) = self.events.take_node_from(&mut source.events, old_node)
         else {
             return;
@@ -418,7 +419,6 @@ impl PageScriptHost {
         self.event_callbacks
             .records
             .get(&id)
-            .filter(|record| !record.foreign || record.is_current(scope, self))
             .map(|record| record.callback.value(scope))
     }
 

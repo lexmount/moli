@@ -9,6 +9,7 @@ use crate::{
         simple_event_target_inspector_listener_snapshots,
     },
     document_runtime::{DomHandle, EventTargetHandle},
+    host::ListenerDispatch,
     native_bridge::{
         OwnerDispatchScope, PageScriptHost, isolated_window_world_for_context,
         node_runtime_and_handle_from_object,
@@ -22,11 +23,10 @@ enum ListenerQuery {
     DomDebugger { depth: i32, pierce: bool },
 }
 
-struct RootedEventListenerSnapshot {
+struct RootedEventListenerSnapshot<'s> {
     event_type: String,
-    original: v8::Global<v8::Value>,
-    callback: v8::Global<v8::Object>,
-    is_callable: bool,
+    original: v8::Local<'s, v8::Value>,
+    function: v8::Local<'s, v8::Function>,
     use_capture: bool,
     passive: bool,
     once: bool,
@@ -93,10 +93,7 @@ impl ScriptVm {
 
                         let mut listeners = Vec::with_capacity(snapshots.len());
                         for snapshot in snapshots {
-                            let Some(function) = effective_listener_function(scope, &snapshot)
-                            else {
-                                continue;
-                            };
+                            let function = snapshot.function;
                             let handler = if object_group.is_empty() {
                                 None
                             } else {
@@ -114,13 +111,12 @@ impl ScriptVm {
                             let original_handler = if object_group.is_empty() {
                                 None
                             } else {
-                                let original = v8::Local::new(scope, &snapshot.original);
                                 Some(
                                     wrap_remote_object(
                                         scope,
                                         session,
                                         source_context,
-                                        original,
+                                        snapshot.original,
                                         &object_group,
                                     )
                                     .context("failed to wrap Inspector event listener object")?,
@@ -189,11 +185,8 @@ pub(super) fn get_event_listeners<'s>(
         };
         let mut entries = Vec::with_capacity(group.len());
         for snapshot in group {
-            if effective_listener_function(scope, snapshot).is_none() {
-                continue;
-            }
             let values = [
-                v8::Local::new(scope, &snapshot.original),
+                snapshot.original,
                 v8::Boolean::new(scope, snapshot.use_capture).into(),
                 v8::Boolean::new(scope, snapshot.passive).into(),
                 v8::Boolean::new(scope, snapshot.once).into(),
@@ -202,11 +195,9 @@ pub(super) fn get_event_listeners<'s>(
             let entry = v8::Object::with_prototype_and_properties(scope, prototype, &keys, &values);
             entries.push(entry.into());
         }
-        if !entries.is_empty() {
-            let listeners = v8::Array::new_with_elements(scope, &entries);
-            // Event names such as "__proto__" must become ordinary own properties.
-            result.create_data_property(scope, event_type.into(), listeners.into());
-        }
+        let listeners = v8::Array::new_with_elements(scope, &entries);
+        // Event names such as "__proto__" must become ordinary own properties.
+        result.create_data_property(scope, event_type.into(), listeners.into());
     }
 }
 
@@ -216,7 +207,7 @@ fn rooted_event_listener_snapshots<'s>(
     source_object: v8::Local<'s, v8::Object>,
     source_context: v8::Local<'s, v8::Context>,
     query: ListenerQuery,
-) -> Vec<RootedEventListenerSnapshot> {
+) -> Vec<RootedEventListenerSnapshot<'s>> {
     let target = if let Ok((runtime_ptr, root)) =
         node_runtime_and_handle_from_object(scope, source_object)
         && runtime_ptr == host_ptr
@@ -260,52 +251,45 @@ fn rooted_event_listener_snapshots<'s>(
     let Some(target) = target else {
         return Vec::new();
     };
-    if let (EventTargetHandle::Node(root), ListenerQuery::DomDebugger { depth, pierce }) =
-        (target, query)
-    {
-        return rooted_node_event_listener_snapshots(
-            scope,
-            unsafe { &mut *host_ptr },
-            root,
-            source_context,
-            depth,
+    let dispatch = ListenerDispatch::new(scope, host_ptr);
+    let (targets, pierce) = match (target, query) {
+        (EventTargetHandle::Node(root), ListenerQuery::DomDebugger { depth, pierce }) => (
+            node_listener_targets(unsafe { &mut *host_ptr }, root, depth, pierce),
             pierce,
-        );
-    }
-    rooted_registered_event_listener_snapshots(
-        scope,
-        unsafe { &mut *host_ptr },
-        target,
-        source_context,
-        false,
-        None,
-    )
+        ),
+        _ => (vec![(target, None)], false),
+    };
+    targets
+        .into_iter()
+        .flat_map(|(target, backend_node_id)| {
+            rooted_registered_event_listener_snapshots(
+                scope,
+                &dispatch,
+                target,
+                source_context,
+                pierce,
+                backend_node_id,
+            )
+        })
+        .collect()
 }
 
-fn rooted_node_event_listener_snapshots<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+// Capture traversal order before handleEvent getters can mutate the tree.
+fn node_listener_targets(
     host: &mut PageScriptHost,
     root: DomHandle,
-    source_context: v8::Local<'s, v8::Context>,
     depth: i32,
     pierce: bool,
-) -> Vec<RootedEventListenerSnapshot> {
+) -> Vec<(EventTargetHandle, Option<u32>)> {
     let depth = if depth < 0 { i32::MAX } else { depth };
     let mut pending = vec![(root, depth)];
-    let mut snapshots = Vec::new();
+    let mut targets = Vec::new();
     while let Some((node, remaining_depth)) = pending.pop() {
         if host.dom_host().node(node).is_none() {
             continue;
         }
         let backend_node_id = host.renderer_backend_node_id_for_live_handle(node);
-        snapshots.extend(rooted_registered_event_listener_snapshots(
-            scope,
-            host,
-            EventTargetHandle::Node(node),
-            source_context,
-            pierce,
-            backend_node_id,
-        ));
+        targets.push((EventTargetHandle::Node(node), backend_node_id));
         if remaining_depth <= 1 {
             continue;
         }
@@ -323,29 +307,32 @@ fn rooted_node_event_listener_snapshots<'s>(
             }
         }
     }
-    snapshots
+    targets
 }
 
 fn rooted_registered_event_listener_snapshots<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    host: &mut PageScriptHost,
-    target: EventTargetHandle,
+    dispatch: &ListenerDispatch,
+    path_target: EventTargetHandle,
     source_context: v8::Local<'s, v8::Context>,
     report_for_all_contexts: bool,
     backend_node_id: Option<u32>,
-) -> Vec<RootedEventListenerSnapshot> {
+) -> Vec<RootedEventListenerSnapshot<'s>> {
     let source_world = isolated_window_world_for_context(source_context);
-    host.ensure_inline_handlers(target);
+    let (host_ptr, target) = dispatch.location(path_target);
+    unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
     if report_for_all_contexts || source_world.is_none() {
         // Compilation can run script. Re-read each entry and take the final
         // snapshot only after resolving the pending main-world handlers.
-        for event_type in host.events.uncompiled_handlers(target) {
-            if let Some(crate::host::HandlerValue::Uncompiled(handle)) =
-                host.events.handler(target, &event_type, None)
+        for event_type in unsafe { &*host_ptr }.events.uncompiled_handlers(target) {
+            let (host_ptr, target) = dispatch.location(path_target);
+            if let Some(crate::host::HandlerValue::Uncompiled(handle)) = unsafe { &*host_ptr }
+                .events
+                .handler(target, &event_type, None)
             {
                 crate::native_bridge::element::compile_inline_handler(
                     scope,
-                    host,
+                    host_ptr,
                     handle,
                     target,
                     &event_type,
@@ -353,21 +340,28 @@ fn rooted_registered_event_listener_snapshots<'s>(
             }
         }
     }
-    host.events
-        .inspector_listener_snapshots(target)
-        .into_iter()
-        .filter(|snapshot| report_for_all_contexts || snapshot.world == source_world)
-        .filter_map(|snapshot| {
-            let original = host.event_callback_value(scope, snapshot.callback_id)?;
+    // Reading handleEvent can remove, replace or move a later listener.
+    // Use the same registration identity and live lookup as dispatch.
+    let (host_ptr, target) = dispatch.location(path_target);
+    let ids = unsafe { &*host_ptr }.events.inspector_listener_ids(target);
+    ids.into_iter()
+        .filter_map(|(event_type, id)| {
+            let (host_ptr, target) = dispatch.location(path_target);
+            let host = unsafe { &*host_ptr };
+            let entry = host.events.registration(target, &event_type, id)?;
+            if !report_for_all_contexts && entry.world != source_world {
+                return None;
+            }
+            let original = host.event_callback_value(scope, entry.callback_id()?)?;
             let callback = v8::Local::<v8::Object>::try_from(original).ok()?;
+            let function = effective_listener_function(scope, callback)?;
             Some(RootedEventListenerSnapshot {
-                event_type: snapshot.event_type,
-                original: v8::Global::new(scope, original),
-                callback: v8::Global::new(scope, callback),
-                is_callable: callback.is_callable(),
-                use_capture: snapshot.capture,
-                passive: snapshot.passive,
-                once: snapshot.once,
+                event_type,
+                original,
+                function,
+                use_capture: entry.capture,
+                passive: entry.passive,
+                once: entry.once,
                 backend_node_id,
             })
         })
@@ -378,22 +372,30 @@ fn rooted_simple_event_listener_snapshots<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     snapshots: Vec<SimpleObjectEventListenerInspectorSnapshot<'s>>,
     source_context: v8::Local<'s, v8::Context>,
-) -> Vec<RootedEventListenerSnapshot> {
+) -> Vec<RootedEventListenerSnapshot<'s>> {
     let source_world = isolated_window_world_for_context(source_context);
+    let mut recheck = false;
     snapshots
         .into_iter()
         .filter_map(|snapshot| {
-            if isolated_window_world_for_context(snapshot.incumbent_context) != source_world {
+            let (event_type, listener) = snapshot.resolve(scope, recheck)?;
+            if isolated_window_world_for_context(listener.incumbent_context) != source_world {
                 return None;
             }
+            // Only object listeners require a potentially reentrant property read.
+            recheck |= !listener.is_callable;
+            let function = effective_listener_function(scope, listener.callback)?;
             Some(RootedEventListenerSnapshot {
-                event_type: snapshot.event_type,
-                original: v8::Global::new(scope, snapshot.original),
-                callback: v8::Global::new(scope, snapshot.callback),
-                is_callable: snapshot.is_callable,
-                use_capture: snapshot.capture,
-                passive: snapshot.passive,
-                once: snapshot.once,
+                event_type,
+                original: if listener.handler_slot.is_some() {
+                    listener.callback.into()
+                } else {
+                    listener.original
+                },
+                function,
+                use_capture: listener.capture,
+                passive: listener.passive,
+                once: listener.once,
                 backend_node_id: None,
             })
         })
@@ -402,10 +404,9 @@ fn rooted_simple_event_listener_snapshots<'s>(
 
 fn effective_listener_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    snapshot: &RootedEventListenerSnapshot,
+    callback: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Function>> {
-    let callback = v8::Local::new(scope, &snapshot.callback);
-    if snapshot.is_callable {
+    if callback.is_callable() {
         return v8::Local::<v8::Function>::try_from(callback).ok();
     }
 

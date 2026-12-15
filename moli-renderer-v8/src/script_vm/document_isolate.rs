@@ -395,6 +395,10 @@ impl RendererPageScriptEnvironment {
         *self.inner.document_host.borrow_mut() = Rc::downgrade(host);
     }
 
+    pub(crate) fn document_host(&self) -> Option<Rc<RefCell<PageScriptHost>>> {
+        self.inner.document_host.borrow().upgrade()
+    }
+
     pub(crate) fn enqueue_related_page_turn_completion(&self) {
         let host = self.inner.document_host.borrow().clone();
         self.inner
