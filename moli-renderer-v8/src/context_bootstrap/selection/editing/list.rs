@@ -185,7 +185,7 @@ pub(crate) fn toggle_editable_selection_list(
     let dom = runtime.dom_host();
     let [start, end] = ordered_selection(runtime, document)?;
     let collapsed = start == end;
-    let nodes = selection::selected_list_nodes(runtime, host, [start, end], &is_editable)?;
+    let mut nodes = selection::selected_list_nodes(runtime, host, [start, end], &is_editable)?;
     let state = selection::list_state(runtime, host, [start, end], &nodes, &is_editable);
     let backward = runtime.document_selection_is_backward(document);
     let window = scope.get_current_context().global(scope);
@@ -205,6 +205,11 @@ pub(crate) fn toggle_editable_selection_list(
             &is_editable,
             &mut bookmarks,
         );
+        // The caret owns an empty line inside a div. Use the same paths
+        // as an empty editor or a line containing just its placeholder.
+        if collapsed && state.plain && edit.keep_empty_container(start.container) {
+            nodes = dom.child_handles(start.container).collect();
+        }
         if nodes.is_empty() {
             if !collapsed {
                 return Some(false);
