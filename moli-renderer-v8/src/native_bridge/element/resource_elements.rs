@@ -2588,6 +2588,7 @@ pub(super) fn install_html_rel_template_bindings<'s>(
     interface: ElementReflectionInterface,
 ) {
     let getter = v8::FunctionTemplate::builder(html_rel_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .length(0)
         .build(scope);
     getter.set_class_name(v8str(scope, "get rel"));
@@ -2595,6 +2596,7 @@ pub(super) fn install_html_rel_template_bindings<'s>(
         .to_v8_template_value(scope)
         .expect("Element reflection interface must convert to V8 template data");
     let setter = v8::FunctionTemplate::builder(html_rel_setter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(setter_data)
         .length(1)
         .build(scope);
@@ -2607,6 +2609,7 @@ pub(super) fn install_html_rel_template_bindings<'s>(
     );
 
     let getter = v8::FunctionTemplate::builder(html_rel_list_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .length(0)
         .build(scope);
     getter.set_class_name(v8str(scope, "get relList"));
@@ -2614,6 +2617,7 @@ pub(super) fn install_html_rel_template_bindings<'s>(
         .to_v8_template_value(scope)
         .expect("Element reflection interface must convert to V8 template data");
     let setter = v8::FunctionTemplate::builder(html_rel_list_setter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(setter_data)
         .length(1)
         .build(scope);
@@ -2632,6 +2636,7 @@ pub(super) fn install_html_name_template_binding<'s>(
     interface: ElementReflectionInterface,
 ) {
     let getter = v8::FunctionTemplate::builder(html_name_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .length(0)
         .build(scope);
     getter.set_class_name(v8str(scope, "get name"));
@@ -2639,6 +2644,7 @@ pub(super) fn install_html_name_template_binding<'s>(
         .to_v8_template_value(scope)
         .expect("Element reflection interface must convert to V8 template data");
     let setter = v8::FunctionTemplate::builder(html_name_setter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(setter_data)
         .length(1)
         .build(scope);

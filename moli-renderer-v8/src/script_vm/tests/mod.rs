@@ -2465,6 +2465,7 @@ mod web_lock_interface_exposure_interfaces;
 mod webgl_interfaces;
 mod webidl_collections;
 mod webidl_fetch;
+mod webidl_function_shape;
 
 mod idb_object_store_native_receivers;
 

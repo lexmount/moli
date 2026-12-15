@@ -702,6 +702,7 @@ fn define_legacy_unforgeable_window_property<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
     let getter = v8::Function::builder(legacy_unforgeable_window_getter)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
         .ok_or_else(|| anyhow!("failed to build window getter"))?;
     define_get_set_property(
