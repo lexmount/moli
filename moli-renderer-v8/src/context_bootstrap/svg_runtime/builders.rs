@@ -929,13 +929,15 @@ pub(super) fn build_svg_transform<'s>(
     transform: SvgTransform,
 ) -> v8::Local<'s, v8::Object> {
     let matrix = build_svg_matrix(scope, transform.matrix);
-    SvgTransformObjectDeclaration::new(
+    let object = SvgTransformObjectDeclaration::new(
         svg_transform_type_for_kind(transform.kind),
         transform.angle,
         matrix,
     )
     .bind(scope)
-    .expect("SVGTransform declaration should bind")
+    .expect("SVGTransform declaration should bind");
+    store_rotation_center(scope, object, transform);
+    object
 }
 
 pub(super) fn build_svg_matrix<'s>(
@@ -1253,14 +1255,8 @@ pub(super) fn svg_transform_value_or_throw<'s>(
         }
         // A transform can have only one owner. Copy the native data without
         // reparsing the matrix, which would discard the type and angle.
-        let kind = svg_number_slot(scope, transform, SVG_TRANSFORM_TYPE_SLOT)
-            .unwrap_or(f64::from(SVG_TRANSFORM_TYPE_MATRIX)) as u32;
-        let angle = svg_number_slot(scope, transform, SVG_TRANSFORM_ANGLE_SLOT).unwrap_or_default();
-        let components = svg_transform_matrix_components(scope, transform);
-        let matrix = build_svg_matrix(scope, components);
-        let copy = SvgTransformObjectDeclaration::new(kind, angle, matrix)
-            .bind(scope)
-            .expect("SVGTransform declaration should bind");
+        let state = svg_transform_for_serialization(scope, transform);
+        let copy = build_svg_transform(scope, state);
         return Some(copy);
     }
     webidl::throw_type_error(scope, "Argument 1 can not be converted to SVGTransform");
@@ -1933,8 +1929,16 @@ pub(super) fn serialize_svg_transform_list_items<'s>(
     list: v8::Local<'s, v8::Object>,
 ) -> String {
     let items = svg_transform_list_items(scope, list);
-    let components = svg_transform_list_components(scope, items);
-    svg_geometry::serialize_transform_list(&components)
+    let mut parts = Vec::with_capacity(items.length() as usize);
+    for index in 0..items.length() {
+        if let Some(item) = items
+            .get_index(scope, index)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        {
+            parts.push(svg_transform_for_serialization(scope, item).serialize());
+        }
+    }
+    parts.join(" ")
 }
 
 pub(super) fn svg_transform_list_components<'s>(
@@ -1953,6 +1957,57 @@ pub(super) fn svg_transform_list_components<'s>(
     components
 }
 
+fn store_rotation_center<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    transform: SvgTransform,
+) {
+    if transform.kind == SvgTransformKind::Rotate {
+        let (x, y) = transform.rotation_center;
+        set_private_value(
+            scope,
+            object,
+            SVG_TRANSFORM_CENTER_X_SLOT,
+            v8::Number::new(scope, x).into(),
+        );
+        set_private_value(
+            scope,
+            object,
+            SVG_TRANSFORM_CENTER_Y_SLOT,
+            v8::Number::new(scope, y).into(),
+        );
+    }
+}
+
+fn svg_transform_for_serialization<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> SvgTransform {
+    let matrix = svg_transform_matrix_components(scope, object);
+    let kind = svg_number_slot(scope, object, SVG_TRANSFORM_TYPE_SLOT).unwrap_or_default() as u32;
+    let number = |scope: &mut v8::PinScope<'s, '_>, slot| {
+        svg_number_slot(scope, object, slot).unwrap_or_default()
+    };
+    let transform = match kind {
+        SVG_TRANSFORM_TYPE_TRANSLATE => SvgTransform::translate(matrix.e, matrix.f),
+        SVG_TRANSFORM_TYPE_SCALE => SvgTransform::scale(matrix.a, matrix.d),
+        SVG_TRANSFORM_TYPE_ROTATE => SvgTransform::rotate(
+            number(scope, SVG_TRANSFORM_ANGLE_SLOT),
+            number(scope, SVG_TRANSFORM_CENTER_X_SLOT),
+            number(scope, SVG_TRANSFORM_CENTER_Y_SLOT),
+        ),
+        SVG_TRANSFORM_TYPE_SKEWX => SvgTransform::skew_x(number(scope, SVG_TRANSFORM_ANGLE_SLOT)),
+        SVG_TRANSFORM_TYPE_SKEWY => SvgTransform::skew_y(number(scope, SVG_TRANSFORM_ANGLE_SLOT)),
+        _ => return SvgTransform::matrix(matrix),
+    };
+    // A component may have been written directly on the live SVGMatrix.
+    if transform.matrix == matrix {
+        transform
+    } else {
+        SvgTransform::matrix(matrix)
+    }
+}
+
 pub(super) fn set_svg_transform_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -1966,6 +2021,7 @@ pub(super) fn set_svg_transform_state<'s>(
     else {
         return;
     };
+    store_rotation_center(scope, object, transform);
     moli_webapi::svg_values::matrix::set_svg_matrix_components(scope, matrix, transform.matrix);
     set_private_value(
         scope,
