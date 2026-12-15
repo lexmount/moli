@@ -42,6 +42,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use svg_filter::{FilterArea, FilterImage, FilterPlan};
 use svg_image::SvgImageRasterCache;
+#[cfg(feature = "molio")]
+pub use svg_image::ViewportRasterCache;
 
 /// Maximum estimated bytes simultaneously owned by the output, filters, and
 /// shadow masks in one raster call.
@@ -244,32 +246,52 @@ pub fn raster_snapshot_rows_into(
     format: RasterPixelFormat,
     rows: Range<u32>,
 ) -> Result<RasterBufferLayout, PaintError> {
-    let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
-    if pixels.len() != layout.byte_len {
-        return Err(PaintError::UnexpectedBufferLength {
-            expected: layout.byte_len,
-            actual: pixels.len(),
-        });
+    ViewportRasterCache::default().raster_rows_into(snapshot, pixels, format, rows)
+}
+
+#[cfg(feature = "molio")]
+impl ViewportRasterCache {
+    /// Paint successive frames of the same viewport, retaining at most one
+    /// repeated SVG tile that was actually used in the latest paint.
+    pub fn raster_rows_into(
+        &mut self,
+        snapshot: &PaintSnapshot,
+        pixels: &mut [u8],
+        format: RasterPixelFormat,
+        rows: Range<u32>,
+    ) -> Result<RasterBufferLayout, PaintError> {
+        let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
+        if pixels.len() != layout.byte_len {
+            return Err(PaintError::UnexpectedBufferLength {
+                expected: layout.byte_len,
+                actual: pixels.len(),
+            });
+        }
+        let start = rows.start.min(layout.height);
+        let end = rows.end.min(layout.height);
+        if start >= end {
+            return Ok(layout);
+        }
+        // Vello CPU rasterizes 4-pixel-high tile rows. Keep the original device
+        // alignment so edges take the same coverage path as a full viewport.
+        const TILE_HEIGHT: u32 = 4;
+        let start = start / TILE_HEIGHT * TILE_HEIGHT;
+        let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
+        let mut resources = RasterPaintResources::for_raster(layout.byte_len);
+        if let Some(images) = &mut resources.svg_images {
+            images.previous = std::mem::take(self);
+        }
+        resources.viewport = Some(ViewportRasterCache::default());
+        let target = if (start == 0 && end == layout.height) || filter_depth > 0 {
+            render_snapshot_with_resources(snapshot, layout, pixels, &mut resources)?;
+            pixels
+        } else {
+            render_snapshot_band(snapshot, layout, pixels, start..end, &mut resources)?
+        };
+        convert_raster_output(target, format);
+        *self = resources.viewport.unwrap_or_default();
+        Ok(layout)
     }
-    let start = rows.start.min(layout.height);
-    let end = rows.end.min(layout.height);
-    if start >= end {
-        return Ok(layout);
-    }
-    // Vello CPU rasterizes 4-pixel-high tile rows. Keep the original device
-    // alignment so edges take the same coverage path as a full viewport.
-    const TILE_HEIGHT: u32 = 4;
-    let start = start / TILE_HEIGHT * TILE_HEIGHT;
-    let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
-    if (start == 0 && end == layout.height) || filter_depth > 0 {
-        render_snapshot(snapshot, layout, pixels)?;
-        convert_raster_output(pixels, format);
-        return Ok(layout);
-    }
-    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-    let target = render_snapshot_band(snapshot, layout, pixels, start..end, &mut resources)?;
-    convert_raster_output(target, format);
-    Ok(layout)
 }
 
 #[cfg(feature = "molio")]
@@ -477,6 +499,8 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
 
 pub(crate) struct RasterPaintResources {
     svg_images: Option<SvgImageRasterCache>,
+    #[cfg(feature = "molio")]
+    viewport: Option<ViewportRasterCache>,
     pub(crate) fill_rounded_borders: bool,
     remaining_bytes: usize,
 }
@@ -485,6 +509,8 @@ impl RasterPaintResources {
     fn new(surface_bytes: usize) -> Self {
         Self {
             svg_images: None,
+            #[cfg(feature = "molio")]
+            viewport: None,
             fill_rounded_borders: false,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
         }

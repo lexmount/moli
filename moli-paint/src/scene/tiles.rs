@@ -45,7 +45,8 @@ pub(super) fn paint_tiles(
     if !inverse.is_finite() {
         return Ok(());
     }
-    let visible = transform.transform_rect_bbox(coverage).intersect(input);
+    let device_coverage = transform.transform_rect_bbox(coverage);
+    let visible = device_coverage.intersect(input);
     if visible.is_zero_area() {
         return Ok(());
     }
@@ -93,13 +94,14 @@ pub(super) fn paint_tiles(
     let local = inverse.transform_rect_bbox(visible).intersect(coverage);
     let columns = grid.x.visible_tiles(local.x0, local.x1);
     let rows = grid.y.visible_tiles(local.y0, local.y1);
-    let densely_repeated = columns.len().saturating_mul(rows.len()) > MAX_VECTOR_TILES;
+    let tile_count = columns.len().saturating_mul(rows.len());
+    let densely_repeated = tile_count > MAX_VECTOR_TILES;
     let svg = match tiles.source {
         PaintTileSource::Svg(id, viewport) => {
             let Some(resource) = snapshot.svg_image(id) else {
                 return Ok(());
             };
-            Some((&*resource.image, viewport))
+            Some((&resource.image, viewport))
         }
         _ => None,
     };
@@ -129,6 +131,34 @@ pub(super) fn paint_tiles(
         ) {
             paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse)?;
         }
+        return Ok(());
+    }
+    // A regular grid of device-aligned SVGs needs only one rasterization and
+    // one image brush. Keep the vector path for cropped or nonuniform tiles.
+    if let Some((svg, viewport)) = svg
+        && tile_count > 1
+        && svg.clips_viewport()
+        && source == Rect::new(0.0, 0.0, viewport.width.into(), viewport.height.into())
+        && let [a, 0.0, 0.0, d, x, y] = transform.as_coeffs()
+        && let Some((left, width)) = grid.x.repeat_span(columns.clone(), a, x)
+        && let Some((top, height)) = grid.y.repeat_span(rows.clone(), d, y)
+        // Avoid allocating an entire large image for a sliver of two tiles.
+        && f64::from(width) * f64::from(height) <= visible.area()
+        && let Some(image) = resources.svg_tile(svg, width, height)
+    {
+        let brush = raster_brush(
+            image,
+            PaintImageSampling::Nearest,
+            Extend::Repeat,
+            Extend::Repeat,
+        );
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            brush.as_ref(),
+            Some(Affine::translate((left, top))),
+            &device_coverage,
+        );
         return Ok(());
     }
     // Ordinary brush and SVG tiles remain vector drawing commands.
@@ -315,6 +345,32 @@ impl TileAxis {
             .snap
             .map_or((start, size), |grid| grid.snap_axis(start, size));
         (start, start + size)
+    }
+
+    // Pixel snapping can alternate adjacent tile widths at fractional scales.
+    // Only collapse tiles that abut at the same integral device-pixel pitch.
+    fn repeat_span(self, mut tiles: Range<u32>, scale: f64, offset: f64) -> Option<(f64, u32)> {
+        // A clip can expose just one tile and the gap before its neighbor.
+        if self.axis.count > 1 && self.axis.step != self.axis.size {
+            return None;
+        }
+        let edges = |i| {
+            let (start, end) = self.edges(i);
+            (start * scale + offset, end * scale + offset)
+        };
+        let (start, mut end) = edges(tiles.next()?);
+        let size = end - start;
+        if start.fract() != 0.0 || size.fract() != 0.0 || size <= 0.0 {
+            return None;
+        }
+        for i in tiles {
+            let (left, right) = edges(i);
+            if left != end || right - left != size {
+                return None;
+            }
+            end = right;
+        }
+        Some((start, size as u32))
     }
 
     fn visible_tiles(self, from: f64, to: f64) -> Range<u32> {

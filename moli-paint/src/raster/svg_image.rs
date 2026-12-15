@@ -1,4 +1,4 @@
-//! Reuse device-aligned SVG image pixels within one CPU paint.
+//! Reuse device-aligned SVG pixels during paint and across viewport frames.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -23,9 +23,34 @@ struct RasterizedSvg {
     pixels: Option<Arc<RgbaImage>>,
 }
 
+/// One repeated tile from the previous viewport paint. The weak reference
+/// identifies the immutable scene without keeping its geometry alive.
+#[derive(Default)]
+pub struct ViewportRasterCache {
+    pub(super) tile: Option<(std::sync::Weak<SvgPaintScene>, Arc<RgbaImage>)>,
+}
+
+impl ViewportRasterCache {
+    fn take_matching(
+        &mut self,
+        scene: &Arc<SvgPaintScene>,
+        width: u32,
+        height: u32,
+    ) -> Option<Arc<RgbaImage>> {
+        self.tile
+            .take_if(|(previous, image)| {
+                previous.as_ptr() == Arc::as_ptr(scene)
+                    && image.width == width
+                    && image.height == height
+            })
+            .map(|(_, image)| image)
+    }
+}
+
 pub(super) struct SvgImageRasterCache {
     pixels: HashMap<SvgRasterKey, RasterizedSvg>,
     remaining: usize,
+    pub(super) previous: ViewportRasterCache,
 }
 
 impl Default for SvgImageRasterCache {
@@ -33,6 +58,7 @@ impl Default for SvgImageRasterCache {
         Self {
             pixels: HashMap::new(),
             remaining: crate::MAX_TRANSIENT_RASTER_BYTES / 16,
+            previous: ViewportRasterCache::default(),
         }
     }
 }
@@ -59,7 +85,6 @@ impl SvgImageRasterCache {
         if region.inflate(1.0, 1.0).intersect(input).is_zero_area() {
             return true;
         }
-        let key = Arc::as_ptr(svg);
         let [a, b, c, d, _, _] = transform.as_coeffs();
         if b != 0.0 || c != 0.0 || a <= 0.0 || d <= 0.0 {
             return false;
@@ -73,38 +98,7 @@ impl SvgImageRasterCache {
         }
         let [x, y, right, bottom] = snapped;
         let (width, height) = ((right - x) as u32, (bottom - y) as u32);
-        if width == 0 || height == 0 {
-            return false;
-        }
-        let Some(bytes) = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
-        else {
-            return false;
-        };
-        let raster = match self.pixels.entry((key, width, height)) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                if bytes > self.remaining {
-                    return false;
-                }
-                let raster = super::raster_svg_scene(svg, width, height)
-                    .ok()
-                    .and_then(|raster| {
-                        RgbaImage::try_new(raster.width, raster.height, raster.rgba)
-                            .ok()
-                            .map(Arc::new)
-                    });
-                if raster.is_some() {
-                    self.remaining -= bytes;
-                }
-                entry.insert(RasterizedSvg {
-                    _scene: svg.clone(),
-                    pixels: raster,
-                })
-            }
-        };
-        let Some(raster) = &raster.pixels else {
+        let Some(raster) = self.rasterize(svg, width, height) else {
             return false;
         };
         let brush = raster_brush(
@@ -115,5 +109,58 @@ impl SvgImageRasterCache {
         );
         scene.draw_image(brush.as_ref(), Affine::translate((x, y)));
         true
+    }
+
+    fn rasterize(
+        &mut self,
+        svg: &Arc<SvgPaintScene>,
+        width: u32,
+        height: u32,
+    ) -> Option<&Arc<RgbaImage>> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let bytes = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        let key = Arc::as_ptr(svg);
+        let raster = match self.pixels.entry((key, width, height)) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                if bytes > self.remaining {
+                    return None;
+                }
+                let raster = self.previous.take_matching(svg, width, height).or_else(|| {
+                    let raster = super::raster_svg_scene(svg, width, height).ok()?;
+                    RgbaImage::try_new(width, height, raster.rgba)
+                        .ok()
+                        .map(Arc::new)
+                });
+                if raster.is_some() {
+                    self.remaining -= bytes;
+                }
+                entry.insert(RasterizedSvg {
+                    _scene: svg.clone(),
+                    pixels: raster,
+                })
+            }
+        };
+        raster.pixels.as_ref()
+    }
+}
+
+impl super::RasterPaintResources {
+    pub(crate) fn svg_tile(
+        &mut self,
+        svg: &Arc<SvgPaintScene>,
+        width: u32,
+        height: u32,
+    ) -> Option<&Arc<RgbaImage>> {
+        let image = self.svg_images.as_mut()?.rasterize(svg, width, height)?;
+        #[cfg(feature = "molio")]
+        if let Some(cache) = &mut self.viewport {
+            cache.tile = Some((Arc::downgrade(svg), image.clone()));
+        }
+        Some(image)
     }
 }
