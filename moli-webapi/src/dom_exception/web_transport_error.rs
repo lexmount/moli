@@ -97,7 +97,6 @@ pub fn web_transport_error_constructor_callback<'s>(
             args.new_target(),
             "WebTransportError",
         );
-        capture_dom_exception_stack(scope, args.this());
         rv.set(args.this().into());
     }
 }
@@ -166,7 +165,7 @@ pub fn build_web_transport_error_from_clone_payload<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: &WebTransportErrorClonePayload,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = declaration(scope, payload)?.bind(scope).ok()?;
-    capture_dom_exception_stack(scope, object);
-    Some(object)
+    // Cloning carries the exception data across realms. It does not create
+    // a new failure at the deserialization site.
+    declaration(scope, payload)?.bind(scope).ok()
 }
