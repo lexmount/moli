@@ -16,7 +16,8 @@ lib=libmoli_headless.so
 # compiler runtime. Ask the matching Clang driver for its builtins archive.
 builtins=$("$tool/bin/$target$api-clang" --print-libgcc-file-name)
 [[ -f $builtins ]]
-cargo rustc --locked --release --target "$target" -p moli-headless --lib --crate-type cdylib -- \
+# Let the Headless job report a render thread panic to the embedding app.
+CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc --locked --release --target "$target" -p moli-headless --lib --crate-type cdylib -- \
     -C link-arg=-Wl,-soname,"$lib" -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,defs -C link-arg="$builtins"
 
 out="$work/dist"
