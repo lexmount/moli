@@ -3,7 +3,7 @@ use super::accessors::{
 };
 use super::{
     SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES, SECURE_WINDOW_EVENT_HANDLER_PROPERTIES,
-    WINDOW_EVENT_HANDLER_PROPERTIES,
+    TOUCH_EVENT_HANDLER_PROPERTIES, WINDOW_EVENT_HANDLER_PROPERTIES,
 };
 use crate::definitions::define_function_accessor_property;
 use crate::util::{get_private_value, set_private_value, v8str};
@@ -12,11 +12,13 @@ pub(crate) fn install_simple_window_event_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) {
+    let touch = realm_touch_events_enabled(scope);
     let properties: Vec<_> = WINDOW_EVENT_HANDLER_PROPERTIES
         .iter()
         .chain(SECURE_WINDOW_EVENT_HANDLER_PROPERTIES)
         .chain(SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES)
         .copied()
+        .filter(|property| touch || !TOUCH_EVENT_HANDLER_PROPERTIES.contains(property))
         .filter(|property| event_handler_property_is_exposed(scope, window, property))
         .collect();
     super::super::install_simple_event_target_handlers(scope, window, &properties);
@@ -41,7 +43,11 @@ pub(in crate::context_bootstrap) fn install_window_global_accessors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) {
+    let touch = realm_touch_events_enabled(scope);
     for name in WINDOW_EVENT_HANDLER_PROPERTIES {
+        if !touch && TOUCH_EVENT_HANDLER_PROPERTIES.contains(name) {
+            continue;
+        }
         let data = v8str(scope, name).into();
         define_function_accessor_property(
             scope,
@@ -89,6 +95,7 @@ pub(in crate::context_bootstrap) fn finalize_secure_global_event_handler_realm_b
     scope: &mut v8::PinScope<'s, '_>,
     prototype: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<()> {
+    filter_touch_event_handlers(scope, prototype)?;
     let global = scope.get_current_context().global(scope);
     if window_realm_has_secure_context(scope, global) {
         return Ok(());
@@ -103,6 +110,66 @@ pub(in crate::context_bootstrap) fn finalize_secure_global_event_handler_realm_b
         {
             return Err(anyhow::anyhow!(
                 "failed to remove secure GlobalEventHandlers member `{name}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const WINDOW_TOUCH_EVENTS_ENABLED_SLOT: &str = "__moliWindowTouchEventsEnabled";
+
+/// The one rule for the touch surface (handler attributes and
+/// `createEvent('TouchEvent')`): exposed iff the realm's navigator reports
+/// touch points (`Emulation.setTouchEmulationEnabled` or a touch device
+/// profile). Like Chromium it is decided once, when the realm is created;
+/// a later override applies to the next document.
+pub(in crate::context_bootstrap) fn seed_realm_touch_events<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    global: v8::Local<'s, v8::Object>,
+    enabled: bool,
+) {
+    set_private_value(
+        scope,
+        global,
+        WINDOW_TOUCH_EVENTS_ENABLED_SLOT,
+        v8::Boolean::new(scope, enabled).into(),
+    );
+}
+
+pub(crate) fn realm_touch_events_enabled(scope: &mut v8::PinScope<'_, '_>) -> bool {
+    let global = scope.get_current_context().global(scope);
+    if let Some(value) = get_private_value(scope, global, WINDOW_TOUCH_EVENTS_ENABLED_SLOT) {
+        return value.is_true();
+    }
+    let enabled = crate::util::context_host_ptr_from_global_bridge(scope)
+        // SAFETY: the live realm owns its bridge for the duration of this call.
+        .is_some_and(|host| unsafe { &*host }.navigator_overrides().max_touch_points > 0);
+    set_private_value(
+        scope,
+        global,
+        WINDOW_TOUCH_EVENTS_ENABLED_SLOT,
+        v8::Boolean::new(scope, enabled).into(),
+    );
+    enabled
+}
+
+/// Removes the touch handler accessors from a realm-local object (the Window
+/// or a GlobalEventHandlers prototype) when the realm has no touch input.
+/// Content attributes such as `ontouchstart="..."` keep working, as in Chromium.
+pub(in crate::context_bootstrap) fn filter_touch_event_handlers<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) -> anyhow::Result<()> {
+    if realm_touch_events_enabled(scope) {
+        return Ok(());
+    }
+    for name in TOUCH_EVENT_HANDLER_PROPERTIES {
+        if !target
+            .delete(scope, v8str(scope, name).into())
+            .unwrap_or(false)
+        {
+            return Err(anyhow::anyhow!(
+                "failed to remove touch GlobalEventHandlers member `{name}`"
             ));
         }
     }

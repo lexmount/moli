@@ -753,8 +753,12 @@ fn global_drag_event_handlers_cover_window_document_and_elements() {
     );
 }
 
+/// Desktop Chrome without touch input exposes no touch handler attributes and
+/// `createEvent('TouchEvent')` throws, while the TouchEvent interface and the
+/// content attributes keep working (fingerprint `touchSupport` [0,false,false]).
+/// The touch-enabled twin is `touch_surface_follows_max_touch_points_at_realm_creation`.
 #[test]
-fn global_touch_event_handlers_live_on_mixin_owners() {
+fn global_touch_event_handlers_are_absent_without_touch_points() {
     let mut vm = new_parsed_test_vm(
         "https://global-touch-event-handlers.test/",
         "<!doctype html><html><head></head><body></body></html>",
@@ -765,33 +769,20 @@ fn global_touch_event_handlers_live_on_mixin_owners() {
             r#"
 (() => {
   const names = ['ontouchstart', 'ontouchend', 'ontouchmove', 'ontouchcancel'];
-  const owners = [window, HTMLElement.prototype, SVGElement.prototype, Document.prototype];
-  const descriptorIsEventHandler = (owner, name) => {
-    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
-    return !!descriptor &&
-      typeof descriptor.get === 'function' &&
-      typeof descriptor.set === 'function' &&
-      descriptor.enumerable && descriptor.configurable;
-  };
-  const ownAccessors = names.every(name =>
-    owners.every(owner => descriptorIsEventHandler(owner, name))
-  );
-  const absentFromElement = names.every(name => !(name in Element.prototype));
+  const owners = [window, HTMLElement.prototype, SVGElement.prototype,
+    MathMLElement.prototype, Document.prototype, Element.prototype];
+  const exposed = owners.flatMap(owner => names.filter(name => name in owner)
+    .map(name => (owner === window ? 'Window' : owner.constructor.name) + '.' + name));
+  let createEvent;
+  try { document.createEvent('TouchEvent'); createEvent = 'created'; }
+  catch (error) { createEvent = error.name; }
 
   const div = document.createElement('div');
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  const calls = [];
-  for (const [label, target] of [
-    ['window', window],
-    ['document', document],
-    ['html', div],
-    ['svg', svg]
-  ]) {
-    target.ontouchstart = event => calls.push(`${label}:${event.type}`);
-    target.dispatchEvent(new Event('touchstart'));
-  }
+  div.setAttribute('ontouchstart', 'globalThis.attributeCalls = (globalThis.attributeCalls || 0) + 1');
+  div.dispatchEvent(new Event('touchstart'));
 
-  return JSON.stringify({ ownAccessors, absentFromElement, calls });
+  return JSON.stringify({ exposed, createEvent, touchEvent: typeof TouchEvent,
+    maxTouchPoints: navigator.maxTouchPoints, attributeCalls: globalThis.attributeCalls });
 })()
 "#,
         )
@@ -799,7 +790,7 @@ fn global_touch_event_handlers_live_on_mixin_owners() {
 
     assert_eq!(
         result,
-        r#"{"ownAccessors":true,"absentFromElement":true,"calls":["window:touchstart","document:touchstart","html:touchstart","svg:touchstart"]}"#
+        r#"{"exposed":[],"createEvent":"NotSupportedError","touchEvent":"function","maxTouchPoints":0,"attributeCalls":1}"#
     );
 }
 

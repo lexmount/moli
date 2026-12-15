@@ -350,6 +350,36 @@ async fn native_environment_updates_survive_main_world_activation() {
     page.close_async().await.unwrap();
 }
 
+/// One rule decides the touch surface: touch points present when the realm is
+/// created expose the handler attributes on every GlobalEventHandlers owner
+/// and let `createEvent('TouchEvent')` succeed (Chromium with touch emulation).
+#[tokio::test(flavor = "multi_thread")]
+async fn touch_surface_follows_max_touch_points_at_realm_creation() {
+    let (_runtime, mut page) =
+        lazy_test_page("<!doctype html><p>Touch device</p>", Default::default()).await;
+    let (reply, _) = page
+        .run_async_command(RendererPageCommand::SetNavigatorOverrides(
+            moli_page_types::NavigatorOverrides {
+                max_touch_points: 5,
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(reply, RendererPageReply::Unit));
+    let expression = "(() => { const names = ['ontouchstart','ontouchend','ontouchmove','ontouchcancel']; \
+        const owners = [window, HTMLElement.prototype, SVGElement.prototype, Document.prototype]; \
+        let created; try { created = document.createEvent('TouchEvent').constructor.name; } \
+        catch (error) { created = error.name; } \
+        return JSON.stringify({all: names.every(n => owners.every(o => \
+        Object.getOwnPropertyDescriptor(o, n)?.set)), created, touch: navigator.maxTouchPoints}); })()";
+    assert_eq!(
+        evaluate_lazy_test(&page, expression).await,
+        r#"{"all":true,"created":"TouchEvent","touch":5}"#
+    );
+    page.close_async().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unobserved_inline_attributes_and_native_toggle_tasks_keep_main_world_lazy() {
     for html in [

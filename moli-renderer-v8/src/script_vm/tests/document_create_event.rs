@@ -114,8 +114,10 @@ fn document_create_event_uses_intrinsics_and_registered_native_receivers() {
         Ok(())
     })
     .unwrap();
+    // TouchEvent creation is gated on touch points (desktop: NotSupportedError,
+    // see `global_touch_event_handlers_are_absent_without_touch_points`).
     assert_eq!(vm.eval(r#"(() => {
-        const names=['DragEvent','HashChangeEvent','TouchEvent'];
+        const names=['DragEvent','HashChangeEvent'];
         const originals=names.map(name=>window[name]);
         let constructorCalls=0;
         try {
