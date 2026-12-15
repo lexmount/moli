@@ -2459,6 +2459,7 @@ mod video_codecs_shell;
 
 mod idb_database_native_receivers;
 
+mod internal_state_visibility;
 mod video_color_space;
 mod wave_shaper_interfaces;
 mod web_lock_interface_exposure_interfaces;

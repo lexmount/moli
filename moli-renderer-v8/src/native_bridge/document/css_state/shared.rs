@@ -2,7 +2,8 @@ use crate::util::v8_string;
 
 pub(super) const ADOPTED_STYLE_SHEETS_SLOT: &str = "__moliAdoptedStyleSheets";
 pub(super) const STYLE_SHEETS_SLOT: &str = "__moliStyleSheets";
-pub(super) const FONTS_SLOT: &str = "__moliFonts";
+/// Private-symbol slot caching `document.fonts` on the Document wrapper.
+pub(crate) const FONTS_SLOT: &str = "__moliFonts";
 pub(super) const FONT_FACE_SET_CONNECTED_FACES_SLOT: &str = "__moliFontFaceSetConnectedFaces";
 pub(super) const FONT_FACE_SET_CONNECTED_OWNER_FACES_SLOT: &str =
     "__moliFontFaceSetConnectedOwnerFaces";

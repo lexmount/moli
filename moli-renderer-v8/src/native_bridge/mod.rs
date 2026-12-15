@@ -44,6 +44,7 @@ use super::{
 };
 
 use bindings::NativeBridgeBindings;
+pub(crate) use document::DOCUMENT_FONTS_SLOT;
 pub(crate) use history_queue::{
     NavigationAttemptId, PendingHistoryTraversal, PendingHistoryTraversalAction,
     PendingNavigationApiTaskAction, PendingNavigationFinishedResult, PendingNavigationResult,

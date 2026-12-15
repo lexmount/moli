@@ -31,6 +31,7 @@ mod attributes;
 mod construction;
 mod cookies;
 mod css_state;
+pub(crate) use css_state::DOCUMENT_FONTS_SLOT;
 mod custom_element_options;
 mod detached_install;
 mod detached_objects;
