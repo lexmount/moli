@@ -1394,6 +1394,39 @@ const deleted = document.execCommand('delete');
 }
 
 #[test]
+fn text_control_edits_obey_only_the_html_readonly_attribute() {
+    let mut vm = new_storage_html_test_vm(
+        "https://text-control-edits-obey-only-the-html-readonly-attribute.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const tag of ["input", "textarea"]) {
+            const field = document.createElement(tag);
+            document.body.append(field);
+            field.setAttributeNS("urn:other", "readonly", "");
+            field.focus();
+            let edits = 0;
+            field.addEventListener("input", () => edits++);
+            if (field.readOnly || !document.execCommand("insertText", false, "A") ||
+                field.value !== "A" || edits !== 1) return false;
+            field.setAttributeNS(null, "readonly", "");
+            if (!field.readOnly || document.execCommand("insertText", false, "B") ||
+                field.value !== "A" || edits !== 1) return false;
+            field.removeAttributeNS(null, "readonly");
+            if (!document.execCommand("insertText", false, "C") ||
+                field.value !== "AC" || edits !== 2) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_insert_text_enforces_maxlength_in_utf16_units() {
     let mut vm = new_storage_test_vm("https://exec-command-insert-text-maxlength.test/");
 
