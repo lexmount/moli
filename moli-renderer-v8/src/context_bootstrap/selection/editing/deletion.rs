@@ -1219,6 +1219,25 @@ fn adjacent_deletion(
                     continue;
                 }
                 if is_editing_block_display(style.display) {
+                    // A plain empty paragraph supplies no line of its own.
+                    // Keep walking to the next paragraph so the range also
+                    // removes the intervening blocks. A BR stops the walk.
+                    if point.container != block
+                        && element.attributes().is_empty()
+                        && (element.is_html_element("div") || element.is_html_element("p"))
+                        && dom
+                            .child_handles(child)
+                            .all(|node| ignorable_list_spacing(runtime, child, node))
+                        && let Some(next) = adjacent_child(dom, exit, forward)
+                        && (dom.is_html_element_named(next, "div")
+                            || dom.node(next).is_some_and(super::is_paragraph_or_heading))
+                        && is_editable(runtime, next)
+                        && inert_ancestor(dom, next).is_none()
+                        && is_rendered_block(runtime, next)
+                    {
+                        point = exit;
+                        continue;
+                    }
                     // Only legacy delete preserves a line break between items.
                     // Keyboard Backspace joins the same block edges as Delete.
                     if !forward
