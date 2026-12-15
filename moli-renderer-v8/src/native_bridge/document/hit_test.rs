@@ -200,6 +200,14 @@ fn caret_candidate_from_layout(
 ) -> (DomHandle, u32, ClientRect) {
     let caret_rect = ClientRect::from(position.rect);
     if let Some(offset) = position.utf16_offset {
+        let offset = runtime
+            .dom_host()
+            .node(position.source)
+            .and_then(|node| node.as_text())
+            .and_then(|text| {
+                moli_layout::text_caret_offset(text.data(), offset, position.at_source_start)
+            })
+            .unwrap_or(offset);
         return (
             position.source,
             offset.min(u32::MAX as usize) as u32,

@@ -163,6 +163,40 @@ fn realtime_mouse_selectstart_scrolling_keeps_the_original_text_boundary() {
 }
 
 #[test]
+fn realtime_mouse_grapheme_edges_follow_the_hit_side() {
+    for (fraction, offset, typed) in [(0.2, "0", "!e\u{301}X"), (0.8, "2", "e\u{301}!X")] {
+        let mut vm = focused_mouse_editor();
+        let x = vm
+            .eval(&format!(
+                r#"
+            editor.firstChild.data = 'e\u0301X';
+            const range = document.createRange();
+            range.setStart(editor.firstChild, 0);
+            range.setEnd(editor.firstChild, 2);
+            const rect = range.getBoundingClientRect();
+            rect.left + rect.width * {fraction}
+        "#
+            ))
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        let hit = vm
+            .eval(&format!("document.caretPositionFromPoint({x},60).offset"))
+            .unwrap();
+        click_at(&mut vm, x);
+        let caret = vm.eval("getSelection().anchorOffset").unwrap();
+        assert!(vm.insert_text_into_active_control("!").unwrap());
+        assert_eq!(
+            vm.eval("editor.textContent").unwrap(),
+            typed,
+            "click at {fraction}"
+        );
+        assert_eq!(caret, offset);
+        assert_eq!(hit, offset);
+    }
+}
+
+#[test]
 fn realtime_mouse_selectstart_does_not_split_replacement_graphemes() {
     for replacement in ["😀", "e\u{301}", "👩‍👩‍👧‍👦", "🇨🇳"] {
         let mut vm = focused_mouse_editor();
