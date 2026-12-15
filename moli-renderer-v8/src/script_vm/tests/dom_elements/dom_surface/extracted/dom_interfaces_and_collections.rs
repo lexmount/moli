@@ -3150,3 +3150,46 @@ fn svg_href_animated_string_prefers_href_and_falls_back_to_xlink_href() {
 
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn reflected_writes_leave_foreign_attributes_and_report_local_mutations() {
+    let mut vm = new_storage_html_test_vm(
+        "https://reflected-writes-leave-foreign-attributes-and-report-local-mutations.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const foreign = "urn:foreign";
+          const element = document.createElement("div");
+          element.setAttributeNS(foreign, "title", "foreign");
+          const observer = new MutationObserver(() => {});
+          observer.observe(element, {attributes:true, attributeOldValue:true});
+          element.title = "one";
+          element.title = "two";
+          const records = observer.takeRecords();
+          if (element.title !== "two" || element.getAttribute("title") !== "foreign" ||
+              records.length !== 2 || records.some(r => r.attributeNamespace !== null ||
+              r.attributeName !== "title") || records[0].oldValue !== null ||
+              records[1].oldValue !== "one") return false;
+          element.setAttribute("title", "qualified");
+          if (element.getAttributeNS(foreign, "title") !== "qualified" || element.title !== "two") return false;
+          element.setAttributeNS(foreign, "class", "untouched");
+          element.setAttributeNS(foreign, "id", "other");
+          if (element.id !== "" || element.className !== "") return false;
+          element.id = "mine";
+          if (element.id !== "mine" || element.getAttributeNS(foreign, "id") !== "other") return false;
+          element.classList.add("local");
+          if (element.getAttributeNS(foreign, "class") !== "untouched" ||
+              element.getAttributeNS(null, "class") !== "local" || element.className !== "local") return false;
+          element.setAttributeNS(foreign, "popover", "manual");
+          element.popover = "auto";
+          element.popover = null;
+          const canvas = document.createElement("canvas");
+          canvas.setAttributeNS(foreign, "width", "19");
+          canvas.width = 37;
+          return !element.hasAttributeNS(null, "popover") &&
+                 element.getAttributeNS(foreign, "popover") === "manual" &&
+                 canvas.width === 37 && canvas.getAttributeNS(foreign, "width") === "19";
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
