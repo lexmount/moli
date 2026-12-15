@@ -3182,6 +3182,80 @@ fn native_checkbox_remains_visible_with_white_text_and_uses_the_checked_accent()
 }
 
 #[test]
+fn native_controls_composite_translucent_accents_over_canvas_before_choosing_contrast() {
+    use style::{
+        color::AbsoluteColor,
+        properties::{ComputedValues, style_structs::Font},
+        values::{
+            computed::{Appearance, Color, Display},
+            generics::color::ColorOrAuto,
+            specified::color::{ColorScheme, ColorSchemeFlags},
+        },
+    };
+
+    let initial = ComputedValues::initial_values_with_font_override(Font::initial_values());
+    let gray = |v| PaintColor::new(v, v, v, 1.0);
+    let dark = 30.0 / 255.0;
+    for (scheme, accent, face, mark) in [
+        (
+            ColorSchemeFlags::LIGHT,
+            AbsoluteColor::TRANSPARENT_BLACK,
+            PaintColor::WHITE,
+            PaintColor::BLACK,
+        ),
+        (
+            ColorSchemeFlags::LIGHT,
+            AbsoluteColor::srgb_legacy(0, 0, 255, 0.5),
+            PaintColor::new(0.5, 0.5, 1.0, 1.0),
+            PaintColor::BLACK,
+        ),
+        (
+            ColorSchemeFlags::DARK,
+            AbsoluteColor::TRANSPARENT_BLACK,
+            gray(dark),
+            PaintColor::WHITE,
+        ),
+        (
+            ColorSchemeFlags::DARK,
+            AbsoluteColor::WHITE.with_alpha(0.5),
+            gray(0.5 + dark * 0.5),
+            PaintColor::BLACK,
+        ),
+    ] {
+        let mut computed = (*initial).clone();
+        computed.mutate_box().set_display(Display::Block);
+        computed.mutate_box().set_appearance(Appearance::Auto);
+        let mut color_scheme = ColorScheme::normal();
+        color_scheme.bits = scheme;
+        computed
+            .mutate_inherited_ui()
+            .set_color_scheme(color_scheme);
+        computed
+            .mutate_inherited_ui()
+            .set_accent_color(ColorOrAuto::Color(Color::Absolute(accent)));
+        for control in [
+            LayoutInputControlKind::Checkbox,
+            LayoutInputControlKind::Radio,
+        ] {
+            let snapshot = paint_checkable_input(control, true, computed.clone());
+            let colors: Vec<_> = snapshot
+                .fragments
+                .iter()
+                .filter_map(|fragment| match fragment {
+                    PaintFragment::Stroke(stroke) => Some(stroke.color),
+                    _ => fragment.solid_fill().map(|(_, color, _)| color),
+                })
+                .collect();
+            if control == LayoutInputControlKind::Checkbox {
+                assert_eq!(colors, [face, mark], "checkbox {scheme:?} {accent:?}");
+            } else {
+                assert_eq!(colors, [face, mark, face], "radio {scheme:?} {accent:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn form_controls_have_deterministic_intrinsic_geometry_content_and_basic_appearance() {
     let form_data = LayoutFormControlData {
         placeholder: "Search".into(),

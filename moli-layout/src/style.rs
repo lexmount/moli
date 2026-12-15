@@ -1327,13 +1327,27 @@ impl ResolvedLayoutStyle {
     }
 
     /// The native control's accent and the contrasting color drawn over it.
-    pub(crate) fn accent_colors(&self) -> (PaintColor, PaintColor) {
+    pub(crate) fn accent_colors(
+        &self,
+        scheme: crate::LayoutColorScheme,
+    ) -> (PaintColor, PaintColor) {
+        use style::color::AbsoluteColor;
         use style::values::{computed::Color, generics::color::ColorOrAuto};
 
         if let Some(computed) = self.stylo_computed_values()
             && let ColorOrAuto::Color(color) = &computed.get_inherited_ui().accent_color
         {
             let accent = color.resolve_to_absolute(&computed.clone_color());
+            // CSS UI 4 requires an opaque accent over the system Canvas before
+            // contrast selection, regardless of the authored page background.
+            let accent = if accent.alpha < 1.0 {
+                let canvas = scheme.canvas(computed.get_inherited_ui().color_scheme_bits());
+                let [r, g, b, alpha] = *accent.to_color_space(ColorSpace::Srgb).raw_components();
+                let over = |c: f32| c.clamp(0.0, 1.0) * alpha + canvas * (1.0 - alpha);
+                AbsoluteColor::new(ColorSpace::Srgb, over(r), over(g), over(b), 1.0)
+            } else {
+                accent
+            };
             return (
                 absolute_paint_color(accent),
                 absolute_paint_color(Color::resolve_contrast_color(&accent)),

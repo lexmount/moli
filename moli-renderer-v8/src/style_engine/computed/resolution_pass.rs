@@ -24,7 +24,7 @@ use style::{
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
     traversal::restyle_element,
-    values::specified::{Margin, NoCalcLength},
+    values::specified::{Margin, NoCalcLength, color::ColorSchemeFlags},
 };
 
 #[cfg(test)]
@@ -42,6 +42,7 @@ pub(in crate::style_engine) struct ResolutionContext<'a, 'dom> {
     world: &'a DocumentStyleWorld,
     adapter: &'dom StyloDomHostBinding<'dom>,
     shared: &'a SharedStyleContext<'a>,
+    page_color_schemes: ColorSchemeFlags,
     local: Option<ThreadLocalStyleContext<StyloElement<'dom>>>,
     shadow_cascade_installed: bool,
 }
@@ -127,6 +128,7 @@ pub(in crate::style_engine) fn with_resolution_context_and_snapshots<'dom, R>(
             world,
             adapter,
             shared: &shared,
+            page_color_schemes: retained.key.environment.stylo_page_color_schemes(),
             local: None,
             shadow_cascade_installed: false,
         })
@@ -187,6 +189,15 @@ pub(super) fn with_style_resolution_pass_in_world<R>(
 impl<'dom> StyleResolutionPass<'_, 'dom> {
     pub(crate) const fn document(&self) -> DomHandle {
         self.context.world.document
+    }
+
+    pub(crate) fn color_scheme_inputs(
+        &self,
+    ) -> (ColorSchemeFlags, style::queries::values::PrefersColorScheme) {
+        (
+            self.context.page_color_schemes,
+            self.context.shared.stylist.device().color_scheme(),
+        )
     }
 
     pub(crate) fn print_page_style(

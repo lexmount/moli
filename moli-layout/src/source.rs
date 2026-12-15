@@ -1054,6 +1054,10 @@ pub trait LayoutStyleResolver<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
+    fn color_scheme(&self) -> crate::LayoutColorScheme {
+        crate::LayoutColorScheme::default()
+    }
+
     fn element_styles(
         &mut self,
         node: N,
