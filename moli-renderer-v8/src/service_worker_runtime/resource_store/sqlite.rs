@@ -938,10 +938,17 @@ fn read_registration(
             imports.insert(name.to_owned(), resource);
         }
     }
+    // Unregister and later writes use the serialized URL as the database key.
+    // Normalizing a stored key here could redirect them to another registration.
+    let parsed_scope = Url::parse(scope_url)?;
+    ensure!(
+        parsed_scope.as_str() == scope_url,
+        "noncanonical stored Service Worker scope: {scope_url}"
+    );
     Ok(ServiceWorkerStoredRegistration {
         version_id: ServiceWorkerVersionId(u64::try_from(version_id)?),
         storage_key: row.get(0)?,
-        scope_url: Url::parse(scope_url)?,
+        scope_url: parsed_scope,
         script_url: version.script_url,
         script_kind: version.script_kind.parse()?,
         update_via_cache: ServiceWorkerUpdateViaCache::parse_webidl_token(

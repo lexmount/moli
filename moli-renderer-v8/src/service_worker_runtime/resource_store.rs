@@ -735,49 +735,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn url_lookup_groups_versions_by_scope_before_url_normalization() -> anyhow::Result<()> {
-        let scope = stored_registration().scope_url.join("/")?;
-        let registration = |id| ServiceWorkerStoredRegistration {
-            version_id: ServiceWorkerVersionId(id),
-            scope_url: scope.clone(),
-            ..stored_registration()
-        };
+    async fn url_lookup_skips_both_slots_if_either_is_malformed() -> anyhow::Result<()> {
         for bad_slot in ["active", "waiting"] {
-            let temp = TempStorePath::new("noncanonical-scope");
+            let temp = TempStorePath::new("malformed-slot");
             let store = temp.open()?;
-            let mut waiting = registration(2);
+            let healthy = stored_registration();
+            let mut active = stored_registration();
+            active.scope_url = healthy.scope_url.join("/")?;
+            active.version_id = ServiceWorkerVersionId(2);
+            let mut waiting = stored_registration();
+            waiting.scope_url = active.scope_url.clone();
+            waiting.version_id = ServiceWorkerVersionId(3);
             waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
-            store.store_installed_version(registration(1))?;
+            store.store_installed_version(healthy.clone())?;
+            store.store_installed_version(active)?;
             store.store_installed_version(waiting)?;
             store.close()?;
-
-            // Move both slots to a raw key without the trailing slash. Url::parse
-            // normalizes that key to the same URL as the healthy registration.
-            let raw_scope = scope.origin().ascii_serialization();
-            let db = rusqlite::Connection::open(&temp.path)?;
-            db.execute(
-                "INSERT INTO registrations (storage_key, scope_url, options)
-                 SELECT storage_key, ?1, options FROM registrations",
-                [&raw_scope],
-            )?;
-            db.execute("UPDATE versions SET scope_url=?1", [&raw_scope])?;
-            db.execute(
-                "UPDATE versions SET properties='{' WHERE slot=?1",
+            rusqlite::Connection::open(&temp.path)?.execute(
+                "UPDATE versions SET properties='{' WHERE version_id != 1 AND slot=?1",
                 [bad_slot],
             )?;
-            drop(db);
-
-            let store = temp.open()?;
-            let healthy = registration(3);
-            store.store_installed_version(healthy.clone())?;
             assert_eq!(
-                store
-                    .registrations_for_url(&healthy.storage_key, &scope)
+                temp.open()?
+                    .registrations_for_url(&healthy.storage_key, &healthy.scope_url)
                     .await?,
                 vec![healthy],
                 "malformed {bad_slot} slot",
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn noncanonical_scope_cannot_alias_a_canonical_registration() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("noncanonical-scope");
+        let store = temp.open()?;
+        let mut root = stored_registration();
+        root.scope_url = root.scope_url.join("/")?;
+        let raw_scope = root.scope_url.origin().ascii_serialization();
+        store.store_installed_version(root.clone())?;
+        store.close()?;
+
+        // Move the original version to a key which Url::parse would add a slash to.
+        let db = rusqlite::Connection::open(&temp.path)?;
+        db.execute(
+            "INSERT INTO registrations (storage_key, scope_url, options)
+             SELECT storage_key, ?1, options FROM registrations",
+            [&raw_scope],
+        )?;
+        db.execute("UPDATE versions SET scope_url=?1", [&raw_scope])?;
+        drop(db);
+
+        let store = temp.open()?;
+        let canonical = ServiceWorkerStoredRegistration {
+            version_id: ServiceWorkerVersionId(2),
+            scope_url: root.scope_url.clone(),
+            ..stored_registration()
+        };
+        store.store_installed_version(canonical.clone())?;
+        assert_eq!(
+            store
+                .registrations_for_url(&root.storage_key, &root.scope_url)
+                .await?,
+            vec![canonical],
+        );
+        assert!(
+            store
+                .query_registrations(StoredRegistrationLookup::All)
+                .is_err()
+        );
+        store.close()?;
+
+        // A bad canonical row must not let the other version take its identity.
+        rusqlite::Connection::open(&temp.path)?
+            .execute("UPDATE versions SET properties='{' WHERE version_id=2", [])?;
+        let store = temp.open()?;
+        assert!(
+            store
+                .registrations_for_url(&root.storage_key, &root.scope_url)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(store.registration_count(), 2);
         Ok(())
     }
 
