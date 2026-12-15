@@ -26,6 +26,8 @@ from wptrunner.executors.executorwebdriver import (
 )
 from wptrunner.products import Product
 
+from wptrunner_resume import resume_arguments, resume_function
+
 
 class MoliServerOutput(OutputHandler):
     listen_address = re.compile(rb"\bprotocol server listening addr=127\.0\.0\.1:(\d+)\b")
@@ -115,7 +117,12 @@ class MoliTestDriverProtocolPart(WebDriverTestDriverProtocolPart):
     async def _process_bidi_event(self, method, params):
         if method == "script.message" and params["channel"].startswith(self.channel_prefix):
             if params["channel"] == self.channel and not self.result.done():
-                self.result.set_result(bidi_deserialize(params["data"]))
+                try:
+                    message = bidi_deserialize(params["data"])
+                except (KeyError, TypeError, ValueError) as error:
+                    self.result.set_exception(error)
+                else:
+                    self.result.set_result(message)
             return
         await super()._process_bidi_event(method, params)
         if self._unexpected_exceptions and self.result is not None and not self.result.done():
@@ -146,15 +153,8 @@ class MoliTestDriverProtocolPart(WebDriverTestDriverProtocolPart):
         channel = self.channel_prefix + str(next(self.channel_ids))
         self.channel = channel
         self.result = result = asyncio.get_running_loop().create_future()
-        arguments = [
-            {"type": "string", "value": strip_server(url)},
-            {"type": "channel", "value": {"channel": channel, "serializationOptions": {"maxObjectDepth": 8}}},
-        ]
-        ready_check = (
-            "if (typeof window.__wptrunner_process_next_event !== 'function') return;"
-            if is_testharness else ""
-        )
-        function = f"function(url, send) {{ {ready_check} (function() {{ {script_resume}\n }})(url, send); }}"
+        arguments = resume_arguments(strip_server(url), channel)
+        function = resume_function(script_resume, is_testharness)
         try:
             while not result.done():
                 loaded = document_ready.is_set()
