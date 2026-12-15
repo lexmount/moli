@@ -82,11 +82,25 @@ jobs:
           export PATH="$(dirname "${managers[0]}"):$ANDROID_HOME/platform-tools:$PATH"
           image="system-images;android-35;google_apis;x86_64"
           sdkmanager "emulator" "platform-tools" "$image"
-          echo no | avdmanager create avd --name smoke --package "$image"
-          "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -no-metrics &
+          # The command-line tools and emulator can choose different default AVD homes.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --name smoke --package "$image" --device pixel \
+            --path "$ANDROID_AVD_HOME/smoke.avd" --force <<< no
+          test -s "$ANDROID_AVD_HOME/smoke.avd/config.ini"
+          printf 'path=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/smoke.avd" > "$ANDROID_AVD_HOME/smoke.ini"
+          emulator="$ANDROID_HOME/emulator/emulator"
+          "$emulator" -list-avds | grep -Fx smoke
+          adb start-server
+          "$emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -no-metrics &
+          pid=$!
           trap 'adb emu kill || true' EXIT
-          adb wait-for-device
-          until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done
+          until timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
+            kill -0 "$pid" || { echo "Android emulator exited during boot"; exit 1; }
+            if (( SECONDS > 600 )); then adb devices -l; exit 1; fi
+            sleep 2
+          done
           adb shell mkdir -p /data/local/tmp/moli
           adb push headless-smoke jniLibs/x86_64/*.so /data/local/tmp/moli/
           adb shell 'cd /data/local/tmp/moli && chmod +x headless-smoke && LD_LIBRARY_PATH=$PWD ./headless-smoke "$PWD"'
