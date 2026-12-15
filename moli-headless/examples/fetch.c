@@ -33,12 +33,7 @@ int main(int argc, char **argv) {
     }
 
     MoliHeadless *job = moli_headless_create();
-#ifdef MOLI_HEADLESS_HAS_RENDER_SIZED
-    int code = moli_headless_render_sized(job, &request, sizeof request);
-#else
-    /* Earlier ABI 1 packages support all fields used in this example. */
-    int code = moli_headless_render(job, &request);
-#endif
+    int32_t code = moli_headless_render(job, &request, sizeof request);
     MoliHeadlessResponse page = moli_headless_response(job);
     if (code == MOLI_HEADLESS_OK) {
         fprintf(stderr, "HTTP %u ", (unsigned)page.http_status);

@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
         .temporary_root = argc > 1 ? argv[1] : NULL, .timeout_ms = 15000,
     };
     MoliHeadless *job = moli_headless_create();
-    int32_t code = moli_headless_render_sized(job, &request, sizeof request);
+    int32_t code = moli_headless_render(job, &request, sizeof request);
     MoliHeadlessResponse page = moli_headless_response(job);
     if (page.error.len) fwrite(page.error.data, 1, page.error.len, stderr);
     CHECK(code == MOLI_HEADLESS_OK);
@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
 
     job = moli_headless_create();
     moli_headless_cancel(job);
-    CHECK(moli_headless_render(job, &request) == MOLI_HEADLESS_CANCELLED);
+    CHECK(moli_headless_render(job, &request, sizeof request) == MOLI_HEADLESS_CANCELLED);
     moli_headless_destroy(job);
     puts("Moli headless ABI smoke passed");
     return 0;

@@ -39,6 +39,8 @@ fn serve(listener: &TcpListener, path: &str) -> TcpStream {
     }
 }
 
+const REQUEST_SIZE: usize = size_of::<MoliHeadlessRequest>();
+
 fn request(url: &CStr) -> MoliHeadlessRequest {
     MoliHeadlessRequest {
         url: url.as_ptr(),
@@ -72,7 +74,7 @@ fn renders_after_redirect_and_selector_with_repeated_error_response_headers() {
         ..request(&url)
     };
     let job = &MoliHeadless::default();
-    let code = unsafe { moli_headless_render_sized(Some(job), &req, size_of_val(&req)) };
+    let code = unsafe { moli_headless_render(Some(job), &req, REQUEST_SIZE) };
     server.join().unwrap();
     let response = moli_headless_response(Some(job));
     assert_eq!(
@@ -122,13 +124,14 @@ fn cancel_wakes_in_flight_navigation_without_waiting_for_server() {
     let url = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
     let job = &MoliHeadless::default();
     thread::scope(|scope| {
-        let worker = scope.spawn(|| unsafe { moli_headless_render(Some(job), &request(&url)) });
+        let worker = scope
+            .spawn(|| unsafe { moli_headless_render(Some(job), &request(&url), REQUEST_SIZE) });
         let _held_open = serve(&listener, "/");
         moli_headless_cancel(Some(job));
         assert_eq!(worker.join().unwrap(), CANCELLED);
     });
     assert_eq!(
-        unsafe { moli_headless_render(Some(job), &request(&url)) },
+        unsafe { moli_headless_render(Some(job), &request(&url), REQUEST_SIZE) },
         ALREADY_STARTED
     );
     assert_eq!(
@@ -139,24 +142,30 @@ fn cancel_wakes_in_flight_navigation_without_waiting_for_server() {
 
 #[test]
 fn cancellation_before_start_and_bad_inputs_have_distinct_codes() {
-    assert_eq!(moli_headless_abi_version(), 1);
+    assert_eq!(moli_headless_abi_version(), 2);
     let job = &MoliHeadless::default();
     moli_headless_cancel(Some(job));
     moli_headless_cancel(Some(job));
     assert_eq!(
-        unsafe { moli_headless_render(Some(job), &request(c"https://unused.invalid/")) },
+        unsafe {
+            moli_headless_render(
+                Some(job),
+                &request(c"https://unused.invalid/"),
+                REQUEST_SIZE,
+            )
+        },
         CANCELLED
     );
     for url in [c"file:///tmp/test", c"invalid", c"\xff"] {
         let job = &MoliHeadless::default();
         assert_eq!(
-            unsafe { moli_headless_render(Some(job), &request(url)) },
+            unsafe { moli_headless_render(Some(job), &request(url), REQUEST_SIZE) },
             INVALID_ARGUMENT
         );
         assert!(moli_headless_response(Some(job)).error.len > 0);
     }
     assert_eq!(
-        unsafe { moli_headless_render(None, ptr::null()) },
+        unsafe { moli_headless_render(None, ptr::null(), REQUEST_SIZE) },
         INVALID_ARGUMENT
     );
 }
@@ -174,7 +183,10 @@ fn absent_selector_consumes_the_render_budget() {
         ..request(&url)
     };
     let job = &MoliHeadless::default();
-    assert_eq!(unsafe { moli_headless_render(Some(job), &req) }, TIMEOUT);
+    assert_eq!(
+        unsafe { moli_headless_render(Some(job), &req, REQUEST_SIZE) },
+        TIMEOUT
+    );
     server.join().unwrap();
 }
 
@@ -199,7 +211,7 @@ fn short_request_reads_only_the_supplied_fields_and_defaults_the_rest() {
     moli_headless_cancel(Some(job));
     let size = offset_of!(MoliHeadlessRequest, wait_selector);
     assert_eq!(
-        unsafe { moli_headless_render_sized(Some(job), &req, size) },
+        unsafe { moli_headless_render(Some(job), &req, size) },
         CANCELLED
     );
 }
@@ -215,17 +227,19 @@ fn rejects_truncated_and_newer_requests_without_starting_navigation() {
         current: request(c"https://unused.invalid/"),
         extra: 1,
     };
-    let size = size_of::<MoliHeadlessRequest>();
-    assert_eq!(size, MoliHeadlessRequest::V1_SIZE);
     for (input, len, expected) in [
-        (ptr::null(), size, INVALID_ARGUMENT),
+        (ptr::null(), REQUEST_SIZE, INVALID_ARGUMENT),
         (ptr::from_ref(&req.current), 0, INVALID_ARGUMENT),
         (
             ptr::from_ref(&req.current),
             offset_of!(MoliHeadlessRequest, wait_selector) + 1,
             INVALID_ARGUMENT,
         ),
-        (ptr::from_ref(&req.current), size - 1, INVALID_ARGUMENT),
+        (
+            ptr::from_ref(&req.current),
+            REQUEST_SIZE - 1,
+            INVALID_ARGUMENT,
+        ),
         (
             ptr::from_ref(&req).cast(),
             size_of_val(&req),
@@ -234,12 +248,12 @@ fn rejects_truncated_and_newer_requests_without_starting_navigation() {
     ] {
         let job = &MoliHeadless::default();
         assert_eq!(
-            unsafe { moli_headless_render_sized(Some(job), input, len) },
+            unsafe { moli_headless_render(Some(job), input, len) },
             expected
         );
         assert!(moli_headless_response(Some(job)).error.len > 0);
         assert_eq!(
-            unsafe { moli_headless_render(Some(job), &req.current) },
+            unsafe { moli_headless_render(Some(job), &req.current, REQUEST_SIZE) },
             ALREADY_STARTED
         );
     }
