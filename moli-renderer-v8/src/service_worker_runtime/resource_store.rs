@@ -735,6 +735,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn url_lookup_groups_versions_by_scope_before_url_normalization() -> anyhow::Result<()> {
+        let scope = stored_registration().scope_url.join("/")?;
+        let registration = |id| ServiceWorkerStoredRegistration {
+            version_id: ServiceWorkerVersionId(id),
+            scope_url: scope.clone(),
+            ..stored_registration()
+        };
+        for bad_slot in ["active", "waiting"] {
+            let temp = TempStorePath::new("noncanonical-scope");
+            let store = temp.open()?;
+            let mut waiting = registration(2);
+            waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+            store.store_installed_version(registration(1))?;
+            store.store_installed_version(waiting)?;
+            store.close()?;
+
+            // Move both slots to a raw key without the trailing slash. Url::parse
+            // normalizes that key to the same URL as the healthy registration.
+            let raw_scope = scope.origin().ascii_serialization();
+            let db = rusqlite::Connection::open(&temp.path)?;
+            db.execute(
+                "INSERT INTO registrations (storage_key, scope_url, options)
+                 SELECT storage_key, ?1, options FROM registrations",
+                [&raw_scope],
+            )?;
+            db.execute("UPDATE versions SET scope_url=?1", [&raw_scope])?;
+            db.execute(
+                "UPDATE versions SET properties='{' WHERE slot=?1",
+                [bad_slot],
+            )?;
+            drop(db);
+
+            let store = temp.open()?;
+            let healthy = registration(3);
+            store.store_installed_version(healthy.clone())?;
+            assert_eq!(
+                store
+                    .registrations_for_url(&healthy.storage_key, &scope)
+                    .await?,
+                vec![healthy],
+                "malformed {bad_slot} slot",
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn navigation_restores_a_healthy_scope_despite_malformed_overlapping_metadata()
     -> anyhow::Result<()> {
         use crate::runtime::{RendererBrowserContextRuntime, RendererWorkerContextRuntime};
