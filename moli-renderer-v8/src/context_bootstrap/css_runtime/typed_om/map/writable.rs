@@ -342,9 +342,6 @@ fn coerce_values<'s>(
         return Err(CoercionError::Invalid);
     }
     let multiple = inputs.len() > 1;
-    // The computed-style compatibility table covers only some shorthands.
-    // Use the parser's property identity so typed numeric objects cannot slip
-    // through an omitted shorthand by serializing into valid CSS text.
     let property_id = PropertyId::parse_enabled_for_all_content(property).ok();
     let shorthand = property_id.as_ref().is_some_and(PropertyId::is_shorthand);
     let svg_stroke_length = property_id
@@ -406,11 +403,7 @@ fn coerce_values<'s>(
                 {
                     return Err(CoercionError::UnparsedStorage);
                 }
-            } else if property.starts_with("--")
-                || (shorthand
-                    && web_api_interfaces::CSSMathValue::is_instance(scope, object)
-                    && !parsed.as_ref().is_some_and(is_numeric))
-            {
+            } else if property.starts_with("--") {
                 return Err(CoercionError::Invalid);
             } else if let Some(unit) = values::css_unit_value_unit(scope, object) {
                 let suffix = match unit.as_str() {
@@ -452,9 +445,12 @@ fn coerce_values<'s>(
                     }));
                     preserve_unit_text = true;
                 }
-            } else if web_api_interfaces::CSSMathValue::is_instance(scope, object)
-                && parsed.as_ref().is_some_and(is_numeric)
-            {
+            } else if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
+                // A calc() can be valid CSS inside an opaque value, such as a
+                // grid line, without the property accepting a CSSNumericValue.
+                if !parsed.as_ref().is_some_and(is_numeric) {
+                    return Err(CoercionError::Invalid);
+                }
                 retained = Some(
                     math::snapshot_declared_math(scope, object).ok_or(CoercionError::Invalid)?,
                 );

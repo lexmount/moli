@@ -536,6 +536,51 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
 }
 
 #[test]
+fn css_style_property_maps_reject_math_for_opaque_values() {
+    let mut vm = new_parsed_test_vm("https://typed-math-writes.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".test {}");
+  const rule = sheet.cssRules[0];
+  const number = new CSSMathSum(2, 3);
+  const length = new CSSMathSum(CSS.px(2), CSS.em(1));
+  for (const [map, style] of [[el.attributeStyleMap, el.style], [rule.styleMap, rule.style]]) {
+    style.cssText = "color: red";
+    for (const [property, input] of [
+      ["grid-row-start", number], ["grid-row-end", number],
+      ["grid-column-start", number], ["grid-column-end", number],
+      ["aspect-ratio", number], ["object-position", length],
+    ]) {
+      map.set(property, String(input));
+      const opaque = map.get(property);
+      if (opaque.constructor !== CSSStyleValue)
+        return "expected opaque " + property;
+      map.set(property, opaque);
+      style.setProperty(property, "inherit", "important");
+      const before = style.cssText;
+      let error;
+      try { map.set(property, input); } catch (e) { error = e; }
+      if (!(error instanceof TypeError) || style.cssText !== before)
+        return JSON.stringify([property, "invalid write", before, style.cssText]);
+    }
+    map.set("width", length);
+    map.set("column-count", number);
+    if (!map.get("width").equals(length) || !map.get("column-count").equals(number))
+      return "numeric expression changed";
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("typed writes should require a numeric value for the whole property");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_declarations_commit_before_custom_element_reactions() {
     let mut vm = new_parsed_test_vm("https://css-style-reactions.test/", "<!doctype html><body>");
     assert_eq!(
