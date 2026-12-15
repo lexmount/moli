@@ -428,6 +428,42 @@ globalThis.__claimsSlot = () => {
 }
 
 #[test]
+fn realtime_hidden_frame_inserted_after_layout_starts_with_an_empty_viewport() {
+    let mut vm = new_parsed_test_vm("https://realtime-frame.test/", "<!doctype html><body>");
+    vm.set_layout_policy(LayoutPolicy::Realtime);
+    vm.eval("document.body.getBoundingClientRect()").unwrap();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const frame = document.createElement('iframe');
+            frame.style.cssText = 'display:none;width:320px;height:110px;border:0';
+            document.body.appendChild(frame);
+            const child = frame.contentWindow;
+            const visible = child.matchMedia('(min-width: 1px)');
+            const read = () => [child.innerWidth, child.innerHeight, visible.matches];
+            const sizes = [read()];
+            frame.style.display = 'block';
+            sizes.push(read());
+            frame.style.display = 'none';
+            sizes.push(read());
+            frame.remove();
+            document.body.getBoundingClientRect();
+            document.body.appendChild(frame);
+            sizes.push([frame.contentWindow.innerWidth, frame.contentWindow.innerHeight,
+                        frame.contentWindow.matchMedia('(min-width: 1px)').matches]);
+            return JSON.stringify(sizes);
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "[[0,0,false],[320,110,true],[320,110,true],[0,0,false]]"
+    );
+}
+
+#[test]
 fn realtime_child_window_reads_refresh_then_preserve_hidden_viewports() {
     let mut vm = frame_fixture(LayoutPolicy::Realtime, 320, 100);
     vm.eval("frame.style.display='none'").unwrap();
