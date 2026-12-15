@@ -133,6 +133,12 @@ fn queue_image_load_event(
     let invalid_empty_source =
         selected_source.is_empty() && connected_empty_src_without_srcset(runtime, handle);
     if selected_source.is_empty() && !invalid_empty_source {
+        if let Some(node) = runtime.dom_host_mut().node_mut(handle)
+            && node.is_connected()
+            && let Some(element) = node.data_mut().as_element_mut()
+        {
+            element.note_initial_image_presentation();
+        }
         runtime.cancel_image_load(handle);
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;

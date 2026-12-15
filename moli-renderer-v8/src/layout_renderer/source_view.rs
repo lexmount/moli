@@ -330,20 +330,15 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
 
     fn image_fallback(&self, node: Self::NodeId) -> Option<LayoutImageFallback> {
         let element = self.host().node(node)?.as_element()?;
-        let alt = element.attribute_ns("", "alt");
-        let alt_text = alt.or_else(|| element.attribute_ns("", "title"));
-        let src = element.attribute_ns("", "src");
-        // Only a placeholder still awaiting its first source keeps the primary
-        // box. Reselecting without a candidate also enters fallback.
-        if alt_text.is_none_or(str::is_empty) && !self.runtime.image_source_selection_started(node)
-        {
+        if !self.runtime.image_source_selection_started(node) && !element.initial_image_fallback() {
             return None;
         }
+        let alt = element.attribute("alt");
         Some(LayoutImageFallback {
             // An explicitly empty alt suppresses the title fallback as well.
-            alt_text: alt_text.map(Into::into),
+            alt_text: alt.or_else(|| element.attribute("title")).map(Into::into),
             has_nonempty_alt_attribute: alt.is_some_and(|alt| !alt.is_empty()),
-            has_source: src.is_some_and(|src| !src.is_empty()),
+            has_source: element.attribute("src").is_some_and(|src| !src.is_empty()),
             quirks_mode: self
                 .document
                 .and_then(|document| self.host().document_quirks_mode_for_handle(document))

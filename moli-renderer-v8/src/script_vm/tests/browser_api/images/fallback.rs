@@ -406,6 +406,47 @@ async fn image_selection_without_a_candidate_enters_fallback_without_a_fetch() {
 }
 
 #[tokio::test]
+async fn unsourced_image_keeps_its_presentation_when_fallback_text_changes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut page = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-fallback.test/",
+            &loader,
+        );
+        page.set_layout_policy(policy);
+        for (attr, mutation) in [
+            ("alt", "image.alt = ''"),
+            ("alt", "image.removeAttribute('alt')"),
+            ("title", "image.removeAttribute('title')"),
+        ] {
+            page.eval(&format!("globalThis.image = new Image(88, 53); image.{attr} = 'caption'; document.body.replaceChildren(image)")).unwrap();
+            assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+            page.eval(mutation).unwrap();
+            let paint = fallback_snapshot(&mut page);
+            assert!(broken_image_icon(&paint).is_some(), "{policy:?} {mutation}");
+            assert!(
+                !paint
+                    .fragments
+                    .iter()
+                    .any(|fragment| matches!(fragment, moli_layout::PaintFragment::GlyphRun(_)))
+            );
+        }
+        page.eval("globalThis.image = new Image(88, 53); document.body.replaceChildren(image)")
+            .unwrap();
+        assert!(fallback_snapshot(&mut page).images.is_empty());
+        page.eval("image.alt = 'late'").unwrap();
+        assert!(fallback_snapshot(&mut page).images.is_empty());
+        page.eval("image.removeAttribute('alt'); image.toggleAttribute('src', true)")
+            .unwrap();
+        run_next_image_event_task(&mut page, &loader, "toggled empty src").await;
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+        page.eval("image.toggleAttribute('src', false)").unwrap();
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+    }
+}
+
+#[tokio::test]
 async fn srcset_only_failure_does_not_add_intrinsic_icon_dimensions() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

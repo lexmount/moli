@@ -1290,32 +1290,11 @@ impl DocumentRuntime {
         name: &str,
         enabled: bool,
     ) -> bool {
-        self.set_boolean_attribute_with_reaction_policy(
-            scope,
-            host_ptr,
-            handle,
-            name,
-            enabled,
-            AttributeChangedReactionPolicy::DispatchNow,
-        )
-    }
-
-    pub(crate) fn set_boolean_attribute_appending_to_current_reaction_queue(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        handle: DomHandle,
-        name: &str,
-        enabled: bool,
-    ) -> bool {
-        self.set_boolean_attribute_with_reaction_policy(
-            scope,
-            host_ptr,
-            handle,
-            name,
-            enabled,
-            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
-        )
+        if enabled {
+            self.set_attribute(scope, host_ptr, handle, name, "")
+        } else {
+            self.remove_attribute(scope, host_ptr, handle, name)
+        }
     }
 
     pub(crate) fn set_reflected_boolean_attribute_appending_to_current_reaction_queue(
@@ -1350,35 +1329,6 @@ impl DocumentRuntime {
     ) {
         self.dispatch_custom_element_form_state_attribute_change(scope, host_ptr, handle, name);
         Self::apply_frame_owner_attribute_mutation_followup(scope, host_ptr, handle, name, removed);
-    }
-
-    fn set_boolean_attribute_with_reaction_policy(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        handle: DomHandle,
-        name: &str,
-        enabled: bool,
-        reaction_policy: AttributeChangedReactionPolicy,
-    ) -> bool {
-        if enabled {
-            self.set_attribute_with_reaction_policy(
-                scope,
-                host_ptr,
-                handle,
-                name,
-                "",
-                reaction_policy,
-            )
-        } else {
-            self.remove_attribute_with_reaction_policy(
-                scope,
-                host_ptr,
-                handle,
-                name,
-                reaction_policy,
-            )
-        }
     }
 
     fn note_attribute_state_style_activity_if_needed(

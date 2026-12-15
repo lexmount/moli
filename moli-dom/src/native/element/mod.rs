@@ -1201,6 +1201,28 @@ impl Element {
         }
     }
 
+    /// An unsourced image chooses its initial presentation on insertion.
+    /// Later alt/title changes update text without switching presentation.
+    pub fn note_initial_image_presentation(&mut self) {
+        if self.is_html_element("img")
+            && !self.image_source_selection_started()
+            && self.control_state().initial_image_fallback.is_none()
+        {
+            let fallback = self.initial_image_fallback();
+            self.control_state_mut().initial_image_fallback = Some(fallback);
+        }
+    }
+
+    pub fn initial_image_fallback(&self) -> bool {
+        self.control_state()
+            .initial_image_fallback
+            .unwrap_or_else(|| {
+                self.attribute_ns("", "alt")
+                    .or_else(|| self.attribute_ns("", "title"))
+                    .is_some_and(|text| !text.is_empty())
+            })
+    }
+
     pub fn cryptographic_nonce(&self) -> Option<&str> {
         self.control_state().cryptographic_nonce()
     }
