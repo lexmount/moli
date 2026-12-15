@@ -331,13 +331,6 @@ pub(crate) fn from_payload<'s>(
     if !exposed_interfaces::is_realm_interface_exposed(scope, "RTCCertificate") {
         return None;
     }
-    let object =
-        exposed_interfaces::build_intrinsic_interface_instance(scope, "RTCCertificate").ok()?;
-    let prototype =
-        exposed_interfaces::ensure_intrinsic_interface_prototype(scope, "RTCCertificate").ok()?;
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
     let store = scope.get_slot::<Store>().cloned().unwrap_or_else(|| {
         let store = Store::default();
         scope.set_slot(store.clone());
@@ -351,8 +344,8 @@ pub(crate) fn from_payload<'s>(
             .expect("RTCCertificate identity exhausted");
         store.next_id
     };
-    CertificateSlots::new(v8::BigInt::new_from_u64(scope, id))
-        .initialize(scope, object)
+    let object = CertificateSlots::new(v8::BigInt::new_from_u64(scope, id))
+        .bind(scope)
         .ok()?;
     let weak_store = Rc::downgrade(&store);
     let weak = v8::Weak::with_finalizer(

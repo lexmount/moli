@@ -428,9 +428,9 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
             let object = ::moli_webapi_declare::v8::Object::new(scope);
             self.bind_into(scope, object)?;
         },
-        ObjectRole::Fragment => quote!(),
+        ObjectRole::Fragment(_) => quote!(),
     };
-    let allocates = !matches!(role, ObjectRole::Fragment);
+    let allocates = !matches!(role, ObjectRole::Fragment(_));
     let trait_impl = allocates.then(|| quote! {
         impl #trait_impl_generics ::moli_webapi_declare::WebApiObjectDeclaration<#method_scope_lifetime> for #struct_name #ty_generics #trait_where_clause {
             fn initialize(

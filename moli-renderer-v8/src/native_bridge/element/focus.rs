@@ -12,7 +12,8 @@ use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
 use super::rendered_state::{ElementBoxState, ElementRenderedState};
 use super::styles::{StyleMode, style_property_value};
 use super::{
-    ClickEventSource, InputEventCoordinates, construct_element_focus_event, construct_interest_event, dispatch_popover_show_events, dispatch_public_event,
+    ClickEventSource, InputEventCoordinates, construct_element_focus_event,
+    construct_interest_event, dispatch_popover_show_events, dispatch_public_event,
     resolved_reflected_element_attribute_handle,
 };
 use super::{
@@ -529,16 +530,16 @@ pub(crate) fn clear_focused_element_if_unavailable(
     {
         return false;
     }
+    // The automatic blur does not count as an author focus change during
+    // navigation. A blur handler can still establish a new focus target.
+    unsafe { &mut *runtime_ptr }.clear_document_focused_area_for_fixup(document, active);
     update_focus(scope, runtime_ptr, None);
     true
 }
 
 /// Focus set explicitly is kept until its target is detached, disabled or no
 /// longer rendered. A removed `tabindex` alone does not drop it.
-pub(crate) fn focused_target_remains_focusable(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> bool {
+fn focused_target_remains_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host().dom();
     dom.node(handle).is_some_and(Node::is_connected)
         && dom.focus_support(handle) != FocusSupport::Blocked
@@ -549,15 +550,6 @@ pub(crate) fn schedule_focus_blur_if_needed(runtime: &mut PageScriptHost, active
     if !focused_target_remains_focusable(runtime, active) {
         runtime.queue_focused_element_check(active);
     }
-}
-
-/// Queues the fixup whenever something is focused. The check itself runs in
-/// the task, so a mutation that is undone in the same task never blurs.
-pub(crate) fn schedule_focused_element_check(runtime: &mut PageScriptHost) {
-    let Some(active) = runtime.active_element_handle() else {
-        return;
-    };
-    runtime.queue_focused_element_check(active);
 }
 
 pub(crate) fn apply_document_focus_fixup(
@@ -735,7 +727,8 @@ pub(crate) fn dispatch_system_focus_change(
         if !runtime.document_is_fully_active(document) {
             return false;
         }
-        let Some(event) = super::construct_simple_event(scope, event_type, false, false, false) else {
+        let Some(event) = super::construct_simple_event(scope, event_type, false, false, false)
+        else {
             return false;
         };
         runtime
@@ -769,7 +762,14 @@ pub(crate) fn dispatch_system_focus_change(
             {
                 break;
             }
-            if let Some(event) = construct_element_focus_event(scope, runtime_ptr, element, event_type, None, bubbles) {
+            if let Some(event) = construct_element_focus_event(
+                scope,
+                runtime_ptr,
+                element,
+                event_type,
+                None,
+                bubbles,
+            ) {
                 let _ = dispatch_public_event(scope, runtime_ptr, element, event);
                 dispatched = true;
             }

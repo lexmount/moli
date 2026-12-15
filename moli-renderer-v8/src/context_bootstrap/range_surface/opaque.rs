@@ -1,5 +1,5 @@
 use super::throw_named_dom_exception;
-use crate::context_bootstrap::{exposed_interfaces, range::range_backing_object};
+use crate::context_bootstrap::range::range_backing_object;
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
     PageScriptHost, node_relevant_context, node_runtime_and_handle_from_object_or_detached,
@@ -69,8 +69,7 @@ pub(crate) fn create_value_range_callback<'s>(
     let context =
         node_relevant_context(scope, object).unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Ok(range) = exposed_interfaces::build_intrinsic_interface_instance(scope, "OpaqueRange")
-    else {
+    let Ok(range) = web_api_interfaces::OpaqueRange::DESCRIPTOR.new_instance(scope) else {
         return;
     };
     let offsets = parsed.start..parsed.end.max(parsed.start);

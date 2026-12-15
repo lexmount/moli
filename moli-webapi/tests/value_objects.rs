@@ -115,7 +115,6 @@ fn install_values(
         scope,
         RealmCallbacks {
             refresh_performance_entry: None,
-            new_interface_instance: None,
             call_function: None,
             is_window_named_properties_object: None,
             point_accessed: |_, _| {},

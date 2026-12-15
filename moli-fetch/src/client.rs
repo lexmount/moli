@@ -234,6 +234,10 @@ impl FetchClientHandle {
             .await
     }
 
+    pub fn has_http_cache(&self) -> bool {
+        self.config.http_cache_store().is_some()
+    }
+
     pub fn user_agent(&self) -> &str {
         self.config.user_agent()
     }

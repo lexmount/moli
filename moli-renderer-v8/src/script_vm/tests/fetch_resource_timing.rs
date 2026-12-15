@@ -931,7 +931,7 @@ fn xhr_resource_timing_reads_internal_headers_before_cors_exposure() {
                 from_cache: false,
                 cache_state: Default::default(),
                 preload_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             if streaming {
                 let body_source_id = crate::network_host::new_network_body_source_id();

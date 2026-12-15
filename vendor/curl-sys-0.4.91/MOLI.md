@@ -1,7 +1,7 @@
 # Moli libcurl transport
 
 Based on curl-sys 0.4.91 and libcurl 8.23 from
-[lexmount/curl-rust 0392e12](https://github.com/lexmount/curl-rust/tree/0392e12475d8d1160d4cae07c172cac02797cc25/curl-sys).
+[lexmount/curl-rust 9001bf8](https://github.com/lexmount/curl-rust/tree/9001bf8ca19e78e7169af36d15a67d6321b40c57/curl-sys).
 The Rust curl wrapper remains at that same revision.
 
 This copy preserves Moli's browser TLS EOF behavior across the upgrade:

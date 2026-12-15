@@ -4,10 +4,7 @@ use super::ScriptVm;
 use crate::{
     native_bridge::{
         PageScriptHost, WindowDocumentTaskTarget,
-        element::{
-            focused_target_remains_focusable, queue_revealed_lazy_image_load,
-            revealed_lazy_image_load_candidates,
-        },
+        element::{queue_revealed_lazy_image_load, revealed_lazy_image_load_candidates},
     },
     page_task_queue::RendererPageRenderingUpdateTaskId,
     v8_execution_watchdog::V8ExecutionWatchdog,
@@ -280,7 +277,6 @@ impl ScriptVm {
         }
         invoked |= Self::run_realtime_focus_fixup(scope, host_ptr, id, root)?;
         invoked |= resize_invoked;
-        Self::queue_focus_fixup_after_layout(host_ptr);
         if unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
             crate::observer_runtime::sample_realtime_intersections(scope, host_ptr)?;
         }
@@ -313,20 +309,6 @@ impl ScriptVm {
             invoked |= Self::refresh_stationary_pointer(scope, host_ptr)?;
         }
         Ok(invoked)
-    }
-
-    /// Blink probes the focused element at the end of layout. Rendering-driven
-    /// focusability changes (media queries, loaded stylesheets, transitions)
-    /// have no mutation of their own; DOM mutations queue this check directly.
-    fn queue_focus_fixup_after_layout(host_ptr: *mut PageScriptHost) {
-        let host = unsafe { &*host_ptr };
-        let Some(active) = host.active_element_handle() else {
-            return;
-        };
-        if focused_target_remains_focusable(host, active) {
-            return;
-        }
-        unsafe { &mut *host_ptr }.queue_focused_element_check(active);
     }
 
     fn run_video_frame_callbacks(

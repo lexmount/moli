@@ -321,7 +321,7 @@ xhr.open('GET', '/stream'); xhr.send();
                     from_cache: false,
                     cache_state: Default::default(),
                     preload_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 network_request_headers: None,
             },

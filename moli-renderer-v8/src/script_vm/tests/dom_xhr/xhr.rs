@@ -1380,7 +1380,7 @@ request_include_credentials: false,
                         from_cache: false,
                         cache_state: Default::default(),
                         preload_state: Default::default(),
-                        negotiated_http_version: None,
+                        network_metadata: Default::default(),
                     },
                     moli_fetch::ResponseBody::materialized_bytes(br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="../assets/" /></head><body><a id="link" href="child">link</a></body></html>"#.to_vec()),
                 );
@@ -1504,7 +1504,7 @@ fn xhr_streamed_response_documents_keep_distinct_source_modification_times() {
                         from_cache: false,
                         cache_state: Default::default(),
                         preload_state: Default::default(),
-                        negotiated_http_version: None,
+                        network_metadata: Default::default(),
                     },
                     network_request_headers: None,
                 },
@@ -1626,7 +1626,7 @@ fn xhr_response_decoding_uses_headers_received_overrides_for_buffered_and_stream
                 from_cache: false,
                 cache_state: Default::default(),
                 preload_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             if streaming {
                 let body_source_id = crate::network_host::new_network_body_source_id();

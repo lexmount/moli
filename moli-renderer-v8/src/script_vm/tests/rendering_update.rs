@@ -757,7 +757,11 @@ async fn system_focus_events_reach_the_selected_child_once_and_preserve_its_sele
         const events = [];
         const record = event => {
             const target = event.target === childWindow ? 'child' : event.target.localName;
-            events.push([target, event.type, event.isTrusted, event.relatedTarget === null,
+            const prototype = Object.getPrototypeOf(event);
+            const expectedEvent = event.target === childWindow
+                ? prototype === childWindow.Event.prototype && !('relatedTarget' in event) && !('view' in event)
+                : prototype === childWindow.FocusEvent.prototype && event.relatedTarget === null && event.view === childWindow;
+            events.push([target, event.type, event.isTrusted, expectedEvent,
                          document.hasFocus(), child.hasFocus(), child.activeElement === input].join(':'));
         };
         for (const type of ['focus', 'blur']) {

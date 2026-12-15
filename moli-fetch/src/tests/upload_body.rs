@@ -230,7 +230,7 @@ async fn upload_body_sends_h2_chunks_before_eof_on_all_transports() -> Result<()
         server.received_end().await?;
         assert_eq!(head.status, 200, "{transport}");
         assert_eq!(
-            head.negotiated_http_version,
+            head.network_metadata.negotiated_http_version,
             Some(NegotiatedHttpVersion::Http2)
         );
         assert_eq!(bytes, b"uploaded");
@@ -310,7 +310,7 @@ async fn upload_body_refuses_http1_including_a_warm_connection() -> Result<()> {
         let client = upload_client();
         let warm = client.fetch(Request::get(&server.url())?).await?;
         assert_eq!(
-            warm.negotiated_http_version,
+            warm.network_metadata.negotiated_http_version,
             Some(NegotiatedHttpVersion::Http11)
         );
         let (sender, body) = UploadBody::channel();

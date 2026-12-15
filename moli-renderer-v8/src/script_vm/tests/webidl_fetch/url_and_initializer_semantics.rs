@@ -1835,7 +1835,7 @@ fn opaque_window_fetch_keeps_blocked_bytes_out_of_internal_clone_consumers() {
                     from_cache: false,
                     cache_state: Default::default(),
                     preload_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
             },
         )
@@ -1970,7 +1970,7 @@ request_include_credentials: false,
                         from_cache: false,
                         cache_state: Default::default(),
                         preload_state: Default::default(),
-                        negotiated_http_version: None,
+                        network_metadata: Default::default(),
                     };
                 let mut metadata = head.fetch_metadata(&moli_url::WebOrigin::from_url(&document_url), moli_fetch::RequestMode::Cors);
                 metadata.response_type = filter;

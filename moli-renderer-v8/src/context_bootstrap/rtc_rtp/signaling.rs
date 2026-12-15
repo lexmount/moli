@@ -2,7 +2,7 @@
 //! connection's realm; operation promises keep their own calling realm.
 
 use crate::{
-    context_bootstrap::{events, exposed_interfaces, media_queries},
+    context_bootstrap::{events, media_queries},
     util::{callback_data_index_value, callback_data_item, get_private_value},
     web_api_interfaces,
 };
@@ -116,15 +116,9 @@ pub(super) fn dispatch_event<'s>(
     events::initialize_event_object(scope, state, event_type, false, false);
     web_api_interfaces::initialize(scope, state, "Event").expect("native WebRTC event");
     events::mark_event_trusted(scope, state);
-    let wrapper = exposed_interfaces::build_intrinsic_interface_instance(scope, "Event")
-        .expect("Event instance");
-    let prototype = exposed_interfaces::ensure_intrinsic_interface_prototype(scope, "Event")
-        .expect("Event prototype");
-    if wrapper.set_prototype(scope, prototype.into()) != Some(true)
-        || events::initialize_event_wrapper(scope, wrapper, state).is_none()
-    {
+    let Some(wrapper) = events::new_event_wrapper(scope, state) else {
         return false;
-    }
+    };
     media_queries::dispatch_simple_event_target_event(scope, target, event_type, wrapper);
     true
 }

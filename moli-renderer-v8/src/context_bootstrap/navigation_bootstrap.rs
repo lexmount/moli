@@ -1,8 +1,9 @@
 use super::history_runtime::state::{history_window_owner, window_has_shared_history};
 use super::location_history_storage::WINDOW_RUNTIME_OWNER_SLOT;
 use super::location_runtime::{
-    install_location_runtime_state, location_belongs_to_current_local_window, location_owner_has_current_realm,
-    sync_window_location_history_navigation_runtime_surface, wrap_location_object,
+    install_location_runtime_state, location_belongs_to_current_local_window,
+    location_owner_has_current_realm, sync_window_location_history_navigation_runtime_surface,
+    wrap_location_object,
 };
 use super::navigation_activation::{
     install_navigation_activation_runtime_state, set_navigation_current_entry,

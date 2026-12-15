@@ -4,9 +4,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
-    context_bootstrap::{
-        events, exposed_interfaces, media_queries, shared, stream_adapter, worker_host,
-    },
+    context_bootstrap::{events, media_queries, shared, stream_adapter, worker_host},
     native_bridge::{abort::dom_exception_value, throw_dom_exception},
     util::{get_private_object, get_private_value, set_private_value, throw_type_error, v8str},
     web_api_interfaces, webidl,
@@ -542,18 +540,7 @@ pub(crate) fn run_worker_task<'s>(
             .initialize(scope, event_state)
             .ok()?;
             events::mark_event_trusted(scope, event_state);
-            let event =
-                exposed_interfaces::build_intrinsic_interface_instance(scope, "RTCTransformEvent")
-                    .ok()?;
-            let prototype = exposed_interfaces::ensure_intrinsic_interface_prototype(
-                scope,
-                "RTCTransformEvent",
-            )
-            .ok()?;
-            if event.set_prototype(scope, prototype.into()) != Some(true) {
-                return None;
-            }
-            events::initialize_event_wrapper(scope, event, event_state)?;
+            let event = events::new_event_wrapper(scope, event_state)?;
             // A constructor's task still fires once if its Window wrapper was
             // collected before delivery; Retire runs behind this selected task.
             if !state.borrow().rtp_transformers.get(&id)?.lease.is_alive() {
@@ -641,7 +628,8 @@ pub(in crate::context_bootstrap) fn keyframe_event_constructor<'s>(
     })
     .initialize(scope, state)
     .is_ok()
-        && events::initialize_event_wrapper(scope, args.this(), state).is_some()
+        && events::initialize_event_wrapper(scope, args.this(), state, "KeyFrameRequestEvent")
+            .is_some()
     {
         rv.set(args.this().into());
     }

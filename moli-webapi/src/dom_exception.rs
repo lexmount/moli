@@ -1,5 +1,7 @@
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_value, throw_type_error, v8_string, v8str};
+use moli_v8_util::{
+    get_private_value, global_constructor_prototype, throw_type_error, v8_string, v8str,
+};
 use moli_web_errors::{DOM_EXCEPTION_CONSTANTS, dom_exception_legacy_code};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiTemplateValue};
 use moli_webidl as webidl;
@@ -49,15 +51,16 @@ fn build_dom_exception_instance<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     // Use the cached interface template without invoking its public constructor.
     // A plain Object with a DOMException prototype cannot reach V8's native hook.
-    let prototype = global_constructor_prototype(scope, interface)?;
-    let callback = scope
-        .get_current_context()
-        .get_slot::<crate::RealmCallbacks>()
-        .and_then(|callbacks| callbacks.new_interface_instance);
-    let object = callback
-        .and_then(|callback| callback(scope, interface))
-        .unwrap_or_else(|| fallback_dom_exception_instance(scope));
-    (object.set_prototype(scope, prototype.into()) == Some(true)).then_some(object)
+    use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup, lookup_web_api_intrinsic};
+
+    match lookup_web_api_intrinsic(scope, interface, WebApiIntrinsicKind::Instance) {
+        WebApiIntrinsicLookup::Managed(Some(instance)) => Some(instance),
+        _ => {
+            let prototype = global_constructor_prototype(scope, interface)?;
+            let object = fallback_dom_exception_instance(scope);
+            (object.set_prototype(scope, prototype.into()) == Some(true)).then_some(object)
+        }
+    }
 }
 
 struct DomExceptionFallbackTemplate(v8::Global<v8::ObjectTemplate>);
