@@ -35,6 +35,8 @@ pub struct NavigatorQueryOverrides {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NavigatorEmulationSessions {
     sessions: Vec<(crate::DevToolsSessionKey, NavigatorEmulationSession)>,
+    /// A creator page's override, below every session of this target.
+    inherited_hardware_concurrency: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -137,8 +139,15 @@ impl NavigatorEmulationSessions {
         self.sessions.is_empty()
     }
 
+    pub fn set_inherited_hardware_concurrency(&mut self, value: Option<std::num::NonZeroU32>) {
+        self.inherited_hardware_concurrency = value;
+    }
+
     pub fn effective(&self) -> NavigatorQueryOverrides {
-        let mut effective = NavigatorQueryOverrides::default();
+        let mut effective = NavigatorQueryOverrides {
+            hardware_concurrency: self.inherited_hardware_concurrency,
+            ..Default::default()
+        };
         for (_, session) in &self.sessions {
             let settings = &session.queries;
             effective.automation |= settings.automation;
