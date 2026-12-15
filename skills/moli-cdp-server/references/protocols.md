@@ -15,7 +15,6 @@ Defaults:
 
 - Host: `127.0.0.1`
 - Port: `9222`
-- Server timeout: 10 seconds
 
 ## Endpoint map
 
@@ -48,6 +47,22 @@ hard-coding a `/devtools/...` path.
 - Configure proxy and connection controls on `moli serve`.
 - Add `--block-private-networks` or `--block-cidrs` for untrusted navigation.
 - Keep loopback binding unless remote clients genuinely require exposure.
+
+## Capture deadlines
+
+Set a deadline in the automation client for each screenshot, MHTML archive,
+or DOM snapshot. The page load deadline only bounds the wait for navigation.
+`moli serve --timeout` does not set a deadline for CDP commands.
+
+If a load handler blocks the renderer, `Page.captureScreenshot`,
+`Page.captureSnapshot`, and `DOMSnapshot.captureSnapshot` can stay pending.
+Report a capture timeout when the client deadline expires. Keep command IDs
+unique so a late reply cannot satisfy a retry.
+
+If you control the page, choose how to recover. `Runtime.terminateExecution`
+interrupts the running script and can allow pending captures to finish.
+`Target.closeTarget` discards the page. On detach, retire the session's
+outstanding requests without waiting for individual replies.
 
 ## Full-document screenshots
 
