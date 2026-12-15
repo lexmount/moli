@@ -5326,6 +5326,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-headless"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "moli-core",
+ "moli-fetch",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "moli-history"
 version = "0.1.0"
 dependencies = [

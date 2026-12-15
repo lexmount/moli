@@ -102,6 +102,7 @@ members = [
     "moli-file-api",
     "moli-geometry",
     "moli-header-field",
+    "moli-headless",
     "moli-history",
     "moli-html-input-type",
     "moli-html2md",
