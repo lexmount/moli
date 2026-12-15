@@ -975,8 +975,7 @@ fn element_methods_and_dataset_live_on_owner_prototypes() {
                 ["removeAttributeNode", 1],
                 ["insertAdjacentElement", 2],
                 ["insertAdjacentText", 2],
-                ["insertAdjacentHTML", 2],
-                ["__moliInsertAdjacentNode", 0]
+                ["insertAdjacentHTML", 2]
               ]);
               for (const [name, length] of extendedMethods) {
                 method(Element.prototype, name, length, true);

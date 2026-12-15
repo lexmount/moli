@@ -211,9 +211,11 @@ fn cached_document_font_face_set<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document_wrapper: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    document_wrapper
-        .get(scope, crate::util::v8str(scope, "__moliFonts").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    crate::util::get_private_object(
+        scope,
+        document_wrapper,
+        crate::native_bridge::DOCUMENT_FONTS_SLOT,
+    )
 }
 
 fn resolve_realtime_document_font_face_sets(

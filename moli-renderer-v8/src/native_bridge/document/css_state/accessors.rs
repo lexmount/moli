@@ -400,10 +400,7 @@ fn document_fonts_for_receiver<'s>(
     unsafe { &mut *runtime_ptr }
         .apply_pending_stylesheet_source_css_projections(scope, runtime_ptr);
     let runtime = unsafe { &*runtime_ptr };
-    let slot = v8str(scope, FONTS_SLOT);
-    if let Some(existing) = holder.get(scope, slot.into())
-        && !existing.is_undefined()
-    {
+    if let Some(existing) = get_private_value(scope, holder, FONTS_SLOT) {
         rv.set(existing);
         return;
     }
@@ -423,10 +420,7 @@ pub(in crate::native_bridge::document) fn detached_document_fonts_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let holder = args.this();
-    let slot = v8str(scope, FONTS_SLOT);
-    if let Some(existing) = holder.get(scope, slot.into())
-        && !existing.is_undefined()
-    {
+    if let Some(existing) = get_private_value(scope, holder, FONTS_SLOT) {
         rv.set(existing);
         return;
     }
@@ -452,7 +446,9 @@ fn create_document_font_face_set<'s>(
         FONT_FACE_SET_OWNER_DOCUMENT_SLOT,
         holder.into(),
     );
-    let _ = holder.set(scope, v8str(scope, FONTS_SLOT).into(), fonts.into());
+    // A private slot: page script must not see the cached set as an own
+    // property of Document (`Object.keys(document)`, `for…in`).
+    set_private_value(scope, holder, FONTS_SLOT, fonts.into());
     if let Ok((host_ptr, document)) =
         crate::native_bridge::node_runtime_and_handle_from_object(scope, holder)
     {

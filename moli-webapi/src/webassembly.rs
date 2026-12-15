@@ -2,8 +2,7 @@
 
 use anyhow::{Result, anyhow};
 use moli_v8_util::{
-    array_buffer_from_bytes, buffer_source_bytes_from_value,
-    define_non_enumerable_static_bool_property, get_private_object, get_private_value,
+    array_buffer_from_bytes, buffer_source_bytes_from_value, get_private_object, get_private_value,
     new_null_prototype_object, private_key, set_private_value, throw_range_error, throw_type_error,
     v8_string, v8str,
 };
@@ -108,11 +107,14 @@ pub fn install_webassembly_runtime_extensions<Response: StreamingResponse>(
     install_global_constructor(scope, webassembly)?;
     install_tag_constructor(scope, webassembly)?;
     install_exception_shape(scope, webassembly)?;
-    define_non_enumerable_static_bool_property(
+    // Private symbol: a string-keyed marker would be visible to page script
+    // through Reflect.ownKeys(WebAssembly).
+    let installed = v8::Boolean::new(scope, true);
+    set_private_value(
         scope,
         webassembly,
         WASM_RUNTIME_INSTALLED_SLOT,
-        true,
+        installed.into(),
     );
     Ok(())
 }
@@ -192,12 +194,11 @@ fn webassembly_namespace<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
-fn runtime_already_installed(
-    scope: &mut v8::PinScope<'_, '_>,
-    webassembly: v8::Local<'_, v8::Object>,
+fn runtime_already_installed<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    webassembly: v8::Local<'s, v8::Object>,
 ) -> bool {
-    webassembly
-        .get(scope, v8str(scope, WASM_RUNTIME_INSTALLED_SLOT).into())
+    get_private_value(scope, webassembly, WASM_RUNTIME_INSTALLED_SLOT)
         .is_some_and(|value| value.boolean_value(scope))
 }
 

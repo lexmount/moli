@@ -304,12 +304,6 @@ pub(super) struct ExtendedElementPrototypeMethodsDeclaration {
         callback = node_insert_adjacent_html_callback
     )]
     insert_adjacent_html: (),
-    #[webapi(
-        method = "__moliInsertAdjacentNode",
-        length = 0,
-        callback = node_insert_adjacent_node_callback
-    )]
-    moli_insert_adjacent_node: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
