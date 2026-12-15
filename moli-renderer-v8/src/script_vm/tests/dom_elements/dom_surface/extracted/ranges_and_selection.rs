@@ -6217,6 +6217,65 @@ fn exec_command_unlink_preserves_ranges_and_link_metadata() {
 }
 
 #[test]
+fn exec_command_unlink_separates_inline_formatting_from_link_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-unlink-format.test/",
+        "<!doctype html><style>.bold {font-weight:bold}</style><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const css of [true, false]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    for (const [attrs, expected] of [
+      ['class="bold"', 'bar'],
+      ['style="font-weight:bold"', css ? '<span style="font-weight: bold;">bar</span>' : '<b>bar</b>'],
+      ['class="note" style="font-style:italic"', css ? '<span style="font-style: italic;">bar</span>' : '<i>bar</i>'],
+      ['style="font-weight:bold !important"', '<span style="font-weight: bold !important;">bar</span>'],
+      ['style="font-weight:bold; font-style:italic"', '<span style="font-weight: bold; font-style: italic;">bar</span>']
+    ]) {
+      for (const across of [false, true]) {
+        box.innerHTML = 'foo<a href="test" ' + attrs + '>bar</a>baz';
+        const before = box.innerHTML, anchor = box.querySelector("a"), text = anchor.firstChild;
+        const live = document.createRange();
+        live.setStart(text, 1);
+        live.setEnd(text, 3);
+        if (across)
+          selection.selectAllChildren(box);
+        else
+          selection.setBaseAndExtent(text, 3, text, 0);
+        const range = selection.getRangeAt(0);
+        if (!document.execCommand("unlink") || box.innerHTML !== 'foo' + expected + 'baz' ||
+            anchor.isConnected || !text.isConnected || live.toString() !== "ar" ||
+            selection.getRangeAt(0) !== range || selection.toString() !== (across ? "foobarbaz" : "bar") ||
+            !across && selection.direction !== "backward" ||
+            !document.execCommand("undo") || box.innerHTML !== before ||
+            !document.execCommand("redo") || box.innerHTML !== 'foo' + expected + 'baz')
+          failures.push([css, attrs, across, box.innerHTML, selection.toString(), live.toString()]);
+      }
+    }
+  }
+  for (const [attrs, body] of [
+    ['name="bookmark"', 'bar'],
+    ['data-info="preserve" style="font-weight:bold"', 'bar'],
+    ['style="font-style:italic"', '<p>bar</p>']
+  ]) {
+    box.innerHTML = '<a href="test" ' + attrs + '>' + body + '</a>';
+    const link = box.firstChild;
+    selection.selectAllChildren(link);
+    if (!document.execCommand("unlink") || box.firstChild !== link ||
+        link.hasAttribute("href") || box.innerHTML !== '<a ' + attrs + '>' + body + '</a>')
+      failures.push([attrs, box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#).expect("unlink formatted anchors");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_remove_format_keeps_unselected_formatting_and_selection_direction() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-format.test/",
