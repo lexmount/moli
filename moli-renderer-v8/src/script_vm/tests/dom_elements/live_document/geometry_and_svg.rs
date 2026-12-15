@@ -2082,6 +2082,36 @@ fn svg_view_box_rects_preserve_native_float_and_reentrant_setter_semantics() {
 }
 
 #[test]
+fn retained_svg_animated_value_lists_track_edits_and_reject_item_writes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://retained-svg-animated-value-lists-track-edits-and-reject-item-writes.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+          for (const name of ["x", "rotate"]) {
+            text.setAttribute(name, "10 20");
+            const { baseVal, animVal } = text[name];
+            const item = animVal[0];
+            if (item === baseVal[0] || item.value !== 10) return false;
+            for (const [value, expected] of [[5, "NoModificationAllowedError"], [1e40, "TypeError"]]) {
+              try { item.value = value; return false; }
+              catch (error) { if (error.name !== expected) return false; }
+            }
+            baseVal.removeItem(0);
+            if (animVal.length !== 1 || animVal.getItem(0).value !== 20) return false;
+            text.setAttribute(name, "11 22 33");
+            if (animVal[2].value !== 33 || animVal !== text[name].animVal) return false;
+            text.removeAttribute(name);
+            if (animVal.numberOfItems !== 0 || animVal[0] !== undefined) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-number.test/",
