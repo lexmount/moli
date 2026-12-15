@@ -882,14 +882,33 @@ fn configure_proxy_headers<H: Handler>(
         .proxy_bearer_token()
         .map(|token| format!("Bearer {token}"))
         .or(explicit_proxy_header_auth);
+    let chrome = config.net_profile() == NetProfile::Chrome;
+    if authorization.is_none() && !chrome {
+        return Ok(());
+    }
+    let mut headers = List::new();
+    if chrome {
+        // Chrome's CONNECT: Host, Proxy-Connection, User-Agent, then proxy
+        // credentials. Supplying the first two stops libcurl from adding its
+        // own `Proxy-Connection: Keep-Alive`; the profile sets no
+        // CURLOPT_USERAGENT, so the CONNECT would otherwise lack User-Agent.
+        headers
+            .append(&format!("Proxy-Connection: {}", chrome::CONNECTION))
+            .context("failed to build proxy connection header")?;
+        headers
+            .append(&format!(
+                "User-Agent: {}",
+                request.browser_identity(config).user_agent()
+            ))
+            .context("failed to build proxy user-agent header")?;
+    }
     if let Some(authorization) = authorization {
-        let mut headers = List::new();
         headers
             .append(&format!("Proxy-Authorization: {authorization}"))
             .context("failed to build proxy authorization header")?;
-        easy.proxy_headers(headers)
-            .context("failed to configure HTTP proxy headers")?;
     }
+    easy.proxy_headers(headers)
+        .context("failed to configure HTTP proxy headers")?;
     Ok(())
 }
 

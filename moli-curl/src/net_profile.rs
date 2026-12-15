@@ -9,7 +9,7 @@ mod headers;
 mod tls;
 mod websocket;
 
-pub(crate) use websocket::apply_chrome_handshake_headers;
+pub(crate) use websocket::{apply_chrome_handshake_headers, chrome_connect_headers};
 
 use std::{fmt, str::FromStr};
 

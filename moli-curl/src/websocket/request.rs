@@ -106,9 +106,11 @@ pub(super) fn configure(request: &CurlWebSocketRequest) -> Result<Easy2<Handshak
         easy.http_headers(headers(&request.headers)?)
             .context("failed to attach WebSocket request headers")?;
     }
-    let proxy_headers = headers(&moli_header_field::HeaderFields::from_utf8(
-        request.proxy_headers.clone(),
-    ))?;
+    let mut proxy_fields = request.proxy_headers.clone();
+    if request.tls.net_profile == crate::NetProfile::Chrome {
+        crate::net_profile::chrome_connect_headers(&request.headers, &mut proxy_fields);
+    }
+    let proxy_headers = headers(&moli_header_field::HeaderFields::from_utf8(proxy_fields))?;
     easy.proxy_headers(proxy_headers)
         .context("failed to attach WebSocket proxy headers")?;
     // Capture HeaderOut through our handler; never print debug or credentials.

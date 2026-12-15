@@ -36,6 +36,33 @@ pub(crate) fn apply_chrome_handshake_headers(fields: &mut HeaderFields) -> Resul
     Ok(())
 }
 
+/// Chrome's CONNECT through an HTTP proxy: Host, Proxy-Connection,
+/// User-Agent, then credentials. Supplying the first two as proxy headers
+/// stops libcurl from adding `Proxy-Connection: Keep-Alive`, and carries the
+/// handshake's User-Agent, which libcurl only sends from CURLOPT_USERAGENT.
+pub(crate) fn chrome_connect_headers(fields: &HeaderFields, proxy: &mut Vec<(String, String)>) {
+    let present = |proxy: &[(String, String)], name: &str| {
+        proxy
+            .iter()
+            .any(|(field, _)| field.eq_ignore_ascii_case(name))
+    };
+    let mut leading = Vec::new();
+    if !present(proxy, "Proxy-Connection") {
+        leading.push(("Proxy-Connection".to_owned(), chrome::CONNECTION.to_owned()));
+    }
+    if !present(proxy, "User-Agent")
+        && let Some((_, agent)) = fields
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("User-Agent"))
+    {
+        leading.push((
+            "User-Agent".to_owned(),
+            String::from_utf8_lossy(agent).into_owned(),
+        ));
+    }
+    proxy.splice(0..0, leading);
+}
+
 /// RFC 6455 nonce: 16 random bytes, base64.
 fn websocket_key() -> Result<String> {
     let mut nonce = [0u8; 16];
@@ -94,4 +121,18 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn connect_headers_follow_chrome_and_keep_credentials_last() {
+        let fields = HeaderFields::from_utf8(vec![("User-Agent".to_owned(), "UA".to_owned())]);
+        let mut proxy = vec![("Proxy-Authorization".to_owned(), "Basic x".to_owned())];
+        chrome_connect_headers(&fields, &mut proxy);
+        assert_eq!(
+            proxy,
+            [
+                ("Proxy-Connection".to_owned(), "keep-alive".to_owned()),
+                ("User-Agent".to_owned(), "UA".to_owned()),
+                ("Proxy-Authorization".to_owned(), "Basic x".to_owned()),
+            ]
+        );
+    }
 }
