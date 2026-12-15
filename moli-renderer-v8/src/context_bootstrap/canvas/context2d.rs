@@ -2122,13 +2122,16 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let font = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, args.this());
-    let (actual_bounding_box_ascent, actual_bounding_box_descent) =
-        measure_text_vertical_bounds(&parsed.text, &font, baseline);
-    let declaration = CanvasTextMetricsDeclaration {
-        width: measure_text_width(&parsed.text, &font),
-        actual_bounding_box_ascent,
-        actual_bounding_box_descent,
-    };
+    let declaration = layout_font_text_metrics(scope, &parsed.text, &font, baseline)
+        .unwrap_or_else(|| {
+            let (actual_bounding_box_ascent, actual_bounding_box_descent) =
+                measure_text_vertical_bounds(&parsed.text, &font, baseline);
+            CanvasTextMetricsDeclaration {
+                width: measure_text_width(&parsed.text, &font),
+                actual_bounding_box_ascent,
+                actual_bounding_box_descent,
+            }
+        });
     let relevant_context = canvas_context_relevant_context(scope, args.this())
         .unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
@@ -2136,6 +2139,40 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
         return;
     };
     rv.set(metrics.into());
+}
+
+/// With real layout, measure against the Document's font collection so the
+/// result depends on the resolved family, size, weight and style the same way
+/// element text does. Mock geometry and worker realms keep the deterministic
+/// bitmap metrics (`None`), as does a font size that needs element context.
+fn layout_font_text_metrics(
+    scope: &mut v8::PinScope<'_, '_>,
+    text: &str,
+    font: &str,
+    baseline: TextBaseline,
+) -> Option<CanvasTextMetricsDeclaration> {
+    let host_ptr = crate::util::context_host_ptr_from_global_bridge(scope)?;
+    // SAFETY: the bridge belongs to this live ScriptVm; only a policy read.
+    if !unsafe { &*host_ptr }.layout_policy().uses_real_layout() {
+        return None;
+    }
+    let font = moli_css_parse::parse_font_shorthand(font)?;
+    let baseline = match baseline {
+        TextBaseline::Top => moli_layout::CanvasTextBaseline::Top,
+        TextBaseline::Hanging => moli_layout::CanvasTextBaseline::Hanging,
+        TextBaseline::Middle => moli_layout::CanvasTextBaseline::Middle,
+        TextBaseline::Alphabetic => moli_layout::CanvasTextBaseline::Alphabetic,
+        TextBaseline::Ideographic => moli_layout::CanvasTextBaseline::Ideographic,
+        TextBaseline::Bottom => moli_layout::CanvasTextBaseline::Bottom,
+    };
+    let metrics = crate::context_bootstrap::shared::with_font_services(scope, |services| {
+        services.measure_canvas_text(text, &font, baseline)
+    })?;
+    Some(CanvasTextMetricsDeclaration {
+        width: f64::from(metrics.width),
+        actual_bounding_box_ascent: f64::from(metrics.actual_bounding_box_ascent),
+        actual_bounding_box_descent: f64::from(metrics.actual_bounding_box_descent),
+    })
 }
 
 fn canvas_context_relevant_context<'s>(

@@ -26,7 +26,9 @@ use thiserror::Error;
 
 use crate::stylo_to_parley::TextBrush;
 
+mod canvas_measure;
 mod font_source;
+pub use canvas_measure::{CanvasTextBaseline, CanvasTextMetrics};
 pub use font_source::FontFaceData;
 
 pub(crate) struct ParleyDocumentServices {
