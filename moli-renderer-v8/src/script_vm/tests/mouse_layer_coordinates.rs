@@ -90,6 +90,39 @@ const RELATIVE_POSITION_PAGE: &str = r#"<!doctype html>
 </body>"#;
 
 #[test]
+fn undispatched_mouse_offsets_preserve_page_coordinates_until_dispatch() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-relative.test/",
+        r#"<!doctype html><div id="target" style="position:absolute;left:2px;top:3px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const options = {clientX: 1 / 3, clientY: -2 / 3, view: window};
+            const target = document.getElementById("target");
+            return JSON.stringify([
+                new MouseEvent("mousemove", options),
+                new PointerEvent("click", options),
+                new DragEvent("dragstart", options),
+                new WheelEvent("wheel", options),
+            ].map(event => {
+                const initial = [event.layerX, event.layerY,
+                    event.offsetX === options.clientX, event.offsetY === options.clientY];
+                target.dispatchEvent(event);
+                return [...initial, event.offsetX, event.offsetY];
+            }));
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "[[0,-1,true,true,-2,-4],[0,-1,true,true,-2,-4],[0,-1,true,true,-2,-4],[0,-1,true,true,-2,-4]]"
+    );
+}
+
+#[test]
 fn mouse_layer_cache_preserves_fractional_pointer_offsets() {
     let mut vm = new_rendered_test_vm(
         "https://mouse-relative.test/",
