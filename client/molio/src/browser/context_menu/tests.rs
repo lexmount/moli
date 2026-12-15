@@ -299,6 +299,48 @@ fn menu_select_all_includes_non_text_children_of_contenteditable() -> Result<()>
 }
 
 #[test]
+fn menu_copy_dispatches_in_the_frame_that_owns_the_selection() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<style>body{margin:0}iframe{display:block;border:0}</style>
+        <iframe srcdoc="<body style='margin:0;font:24px sans-serif'><span>Child text</span></body>"
+            onload="const child = this.contentWindow;
+              child.getSelection().selectAllChildren(child.document.querySelector('span'));
+              child.oncontextmenu = () => document.querySelector('button').focus();
+              child.oncopy = () => document.title = 'child copy';
+              document.title = 'Ready'"></iframe>
+        <span id="parentText">Parent text</span><button>Other focus</button>
+        <script>
+        getSelection().selectAllChildren(document.getElementById('parentText'));
+        oncopy = () => document.title = 'parent copy';
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    open_menu(&browser, &mut cx, origin + point(px(9.), px(12.)))?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        assert!(
+            matches!(&menu.items[1].command, Some(Command::Search(text)) if text == "Child text")
+        );
+    })?;
+    cx.simulate_keystrokes("down enter");
+    wait_for_browser(&browser, &mut cx, "copy was not dispatched", |view| {
+        view.current().unwrap().title() != "Ready"
+    })?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), "child copy")
+    })?;
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("Child text")
+    );
+    Ok(())
+}
+
+#[test]
 fn page_menu_saves_the_live_document_as_markdown_and_pdf() -> Result<()> {
     use crate::downloads::DownloadState;
 

@@ -20,7 +20,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum EditTarget {
-    Page(Option<(u32, u64)>),
+    Page(u32, u64),
     Address,
 }
 
@@ -31,6 +31,7 @@ enum Command {
     Download(Box<RendererPendingDownloadActivation>),
     SavePage(RendererDocumentLifecycleIdentity, PageFormat),
     CopyAddress(String),
+    CopySelection(moli_core::RendererViewportCopyTarget),
     Search(String),
     Edit(EditTarget, EditCommand),
     Inspect(u32),
@@ -233,17 +234,14 @@ impl BrowserWindow {
             };
             menu.separate();
             menu.edit_items(
-                EditTarget::Page(Some((id, editor.revision))),
+                EditTarget::Page(id, editor.revision),
                 !editor.password && !editor.selection.is_empty(),
                 cx,
             );
         } else if let Some(text) = &target.selected_text {
             menu.separate();
-            menu.item(
-                "Copy",
-                Command::Edit(EditTarget::Page(None), EditCommand::Copy),
-            )
-            .shortcut = Some(shortcut("C"));
+            menu.item("Copy", Command::CopySelection(target.copy_target))
+                .shortcut = Some(shortcut("C"));
             let query = text.trim();
             if !query.is_empty() && query.len() <= 2048 {
                 let mut chars = query.chars();
@@ -359,17 +357,20 @@ impl BrowserWindow {
                 Err(error) => eprintln!("Could not open tab: {error}"),
             },
             Command::CopyAddress(url) => cx.write_to_clipboard(ClipboardItem::new_string(url)),
+            Command::CopySelection(target) => self
+                .surface
+                .update(cx, |surface, cx| surface.copy_selection(target, window, cx)),
             Command::Download(activation) => self.send(TabCommand::Download(activation)),
             Command::SavePage(document, format) => {
                 self.send(TabCommand::SavePage { document, format })
             }
             Command::Search(text) => self.add_tab(Some(search_url(&text).into()), window, cx),
-            Command::Edit(EditTarget::Page(expected), edit) => {
+            Command::Edit(EditTarget::Page(id, revision), edit) => {
                 let editor = self
                     .current()
                     .and_then(|t| t.state.editor.as_ref())
                     .map(|e| (e.target, e.revision));
-                if editor == expected {
+                if editor == Some((id, revision)) {
                     self.surface
                         .update(cx, |surface, cx| surface.edit_command(edit, window, cx));
                 }
