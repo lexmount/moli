@@ -182,7 +182,19 @@ pub(crate) fn unlink_editable_selection(
         };
         // Keep the original DOM boundaries so a caret inside a link can unlink it.
         if boundary_order(dom, start, after)?.is_lt() && boundary_order(dom, before, end)?.is_lt() {
-            anchors.push((anchor, element.attributes().len() == 1));
+            // Named anchors and links carrying other metadata keep their
+            // identity. A class belongs to the link, whereas explicit
+            // formatting can follow its contents into an inline wrapper.
+            let presentation_only = element.attributes().iter().all(|attr| {
+                attr.namespace().is_empty()
+                    && matches!(attr.local_name(), "href" | "class" | "style")
+            });
+            let has_block = element.has_attribute("style")
+                && dom.child_handles(anchor).any(|child| {
+                    dom.node(child)
+                        .is_some_and(super::is_prohibited_paragraph_child)
+                });
+            anchors.push((anchor, presentation_only && !has_block));
         }
     }
     if anchors.is_empty() {
@@ -197,12 +209,27 @@ pub(crate) fn unlink_editable_selection(
         SelectionBookmark::new(dom, end, true),
     ];
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let mut unwrapped = false;
-        for (anchor, unwrap) in anchors {
-            unlink_element(scope, runtime_ptr, anchor, unwrap, &mut bookmarks)?;
-            unwrapped |= unwrap;
+        let mut replaced = false;
+        for (anchor, replace) in anchors {
+            if replace {
+                let wrapper = super::inline_style::unlinked_style_wrapper(
+                    unsafe { &mut *runtime_ptr },
+                    document,
+                    anchor,
+                );
+                super::replace_editing_element(
+                    scope,
+                    runtime_ptr,
+                    anchor,
+                    wrapper,
+                    &mut bookmarks,
+                )?;
+                replaced = true;
+            } else {
+                remove_link_href(scope, runtime_ptr, anchor)?;
+            }
         }
-        if unwrapped {
+        if replaced {
             restore_editing_selection(
                 scope,
                 unsafe { &*runtime_ptr }.dom_host(),
@@ -395,36 +422,31 @@ pub(super) fn caret_after_link_replacement<'s>(
     let unwrap = element.attributes().len() == 1;
     let mut bookmarks = [SelectionBookmark::new(dom, point, false); 2];
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        unlink_element(scope, runtime_ptr, anchor, unwrap, &mut bookmarks)?;
         if unwrap {
+            unwrap_editing_element(scope, runtime_ptr, anchor, &mut bookmarks)?;
             let point = bookmarks[0].resolve(unsafe { &*runtime_ptr }.dom_host())?;
             new_editing_range(scope, document, point, point)
         } else {
+            remove_link_href(scope, runtime_ptr, anchor)?;
             Some(caret)
         }
     })
 }
 
-fn unlink_element(
+fn remove_link_href(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     anchor: DomHandle,
-    unwrap: bool,
-    bookmarks: &mut [SelectionBookmark; 2],
 ) -> Option<()> {
-    if unwrap {
-        unwrap_editing_element(scope, runtime_ptr, anchor, bookmarks)
-    } else {
-        unsafe { &mut *runtime_ptr }
-            .remove_attribute_ns_appending_to_current_reaction_queue(
-                scope,
-                runtime_ptr,
-                anchor,
-                None,
-                "href",
-            )
-            .then_some(())
-    }
+    unsafe { &mut *runtime_ptr }
+        .remove_attribute_ns_appending_to_current_reaction_queue(
+            scope,
+            runtime_ptr,
+            anchor,
+            None,
+            "href",
+        )
+        .then_some(())
 }
 
 fn plan_link_changes(

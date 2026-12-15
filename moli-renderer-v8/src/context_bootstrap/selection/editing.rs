@@ -966,16 +966,41 @@ fn unwrap_editing_element(
     element: DomHandle,
     bookmarks: &mut [bookmarks::SelectionBookmark; 2],
 ) -> Option<()> {
+    replace_editing_element(scope, runtime_ptr, element, None, bookmarks)
+}
+
+// Move the children into a new formatting wrapper, or directly into the
+// parent when the old wrapper has no formatting left to preserve.
+fn replace_editing_element(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    element: DomHandle,
+    replacement: Option<DomHandle>,
+    bookmarks: &mut [bookmarks::SelectionBookmark; 2],
+) -> Option<()> {
     let dom = unsafe { &*runtime_ptr }.dom_host();
     let (destination, _) = block_selection::node_edges(dom, element)?;
     let parent = destination.container;
     let children = dom.child_handles(element).collect::<Vec<_>>();
-    let count = children.len() as u32;
+    let target = if let Some(wrapper) = replacement {
+        unsafe { &mut *runtime_ptr }
+            .insert_before_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                parent,
+                wrapper,
+                Some(element),
+            )
+            .then_some(())?;
+        (wrapper, None)
+    } else {
+        (parent, Some(element))
+    };
     bookmarks::move_children_preserving_ranges(
         scope,
         runtime_ptr,
         element,
-        (parent, Some(element)),
+        target,
         &children,
         true,
     )?;
@@ -984,7 +1009,17 @@ fn unwrap_editing_element(
         .then_some(())?;
     let dom = unsafe { &*runtime_ptr }.dom_host();
     for (bookmark, after) in bookmarks.iter_mut().zip([false, true]) {
-        bookmark.follow_removed_container(dom, element, destination, count, after);
+        if let Some(wrapper) = replacement {
+            bookmark.follow_replaced_node(element, wrapper);
+        } else {
+            bookmark.follow_removed_container(
+                dom,
+                element,
+                destination,
+                children.len() as u32,
+                after,
+            );
+        }
     }
     Some(())
 }
