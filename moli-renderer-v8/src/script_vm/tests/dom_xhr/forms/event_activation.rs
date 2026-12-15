@@ -174,6 +174,35 @@ origin.focus();"#
 }
 
 #[test]
+fn button_command_reflects_keywords_and_custom_values() {
+    let mut vm = new_storage_test_vm("https://button-command.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const button = document.createElement('button');
+          const descriptor = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'command');
+          if (!descriptor || !descriptor.enumerable || !descriptor.configurable ||
+              descriptor.get.length !== 0 || descriptor.set.length !== 1) return 'descriptor';
+          if (button.command !== '') return 'initial';
+          for (const keyword of ['toggle-popover', 'show-popover', 'hide-popover',
+                                 'show-modal', 'close', 'request-close']) {
+            button.setAttribute('command', keyword.toUpperCase());
+            if (button.command !== keyword) return keyword;
+          }
+          button.command = '--Preserve-Me';
+          if (button.command !== '--Preserve-Me' ||
+              button.getAttribute('command') !== '--Preserve-Me') return 'custom';
+          button.command = [1, 2, 3];
+          if (button.getAttribute('command') !== '1,2,3' || button.command !== '') return 'invalid';
+          button.command = ' close ';
+          if (button.command !== '' || button.getAttribute('command') !== ' close ') return 'spaces';
+          button.removeAttribute('command');
+          return button.command === '' && !Object.hasOwn(button, 'command') ? 'ok' : 'removed';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn button_auto_type_state_tracks_commands_form_owner_and_select_parent() {
     let mut vm = new_parsed_test_vm(
         "https://button-auto-type-state.test/",
