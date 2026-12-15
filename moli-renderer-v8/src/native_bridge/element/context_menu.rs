@@ -48,12 +48,12 @@ pub(crate) fn viewport_context_menu(
             if is_text_control_user_editable(runtime, node) {
                 menu.editor_target = Some(node.index_u32());
             } else if is_text_control(runtime, node) {
-                // Read-only controls have a selection but no writable editor.
-                menu.selected_text =
-                    crate::context_bootstrap::viewport_edit::selected_viewport_text(
-                        scope,
-                        runtime_ptr,
-                    );
+                if let Some((target, text)) =
+                    crate::context_bootstrap::viewport_edit::control_menu_selection(runtime, node)
+                {
+                    menu.copy_target = target;
+                    menu.selected_text = Some(text);
+                }
             } else if let Some(editor) = contenteditable_editing_host(runtime, node) {
                 menu.editor_target = Some(editor.index_u32());
             }
