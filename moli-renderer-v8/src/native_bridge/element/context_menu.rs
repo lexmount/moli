@@ -58,15 +58,19 @@ pub(crate) fn viewport_context_menu(
         current = dom.flat_tree_parent(node);
     }
     // A selection elsewhere in the document does not belong to this click.
-    if menu.editor_target.is_none() && menu.selected_text.is_none() {
-        menu.selected_text = crate::context_bootstrap::document_selection_drag_snapshot_at_point(
+    if menu.editor_target.is_none()
+        && menu.selected_text.is_none()
+        && let Some(selection) = crate::context_bootstrap::document_selection_drag_snapshot_at_point(
             scope,
             runtime_ptr,
             target,
             point.client_x,
             point.client_y,
         )
-        .map(|selection| selection.text);
+        && let Some(owner) = runtime.input_owner_for_document(selection.document)
+    {
+        menu.copy_target = crate::runtime::RendererViewportCopyTarget::document(owner);
+        menu.selected_text = Some(selection.text);
     }
     Some(Box::new(menu))
 }
