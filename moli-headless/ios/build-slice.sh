@@ -12,7 +12,8 @@ export CARGO_TARGET_DIR="$work/engine/headless"
 cd "$repo"
 slice="$work/slices/$platform"
 mkdir -p "$slice/Headers"
-cargo rustc --color never --locked --release --target "$target" -p moli-headless \
+# Let the Headless job report a render thread panic to the embedding app.
+CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc --color never --locked --release --target "$target" -p moli-headless \
     --lib --crate-type staticlib -- --print native-static-libs 2>&1 | tee "$work/headless-$platform.log"
 sed -n 's/^note: native-static-libs: //p' "$work/headless-$platform.log" > "$slice/native-static-libs.txt"
 [[ -s "$slice/native-static-libs.txt" ]]
