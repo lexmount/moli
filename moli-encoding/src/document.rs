@@ -172,25 +172,29 @@ impl DocumentStreamingDecoder {
     }
 
     pub fn push(&mut self, data: &[u8]) -> Vec<String> {
+        let chunk = self
+            .push_decoded(data)
+            .unwrap_or_else(|| self.take_safe_ascii_sniff_prefix());
+        non_empty_chunk(chunk)
+    }
+
+    /// Keep the entire prefix buffered while the encoding is undecided.
+    /// Only the incremental document parser needs early ASCII output.
+    pub(crate) fn push_decoded(&mut self, data: &[u8]) -> Option<String> {
         if data.is_empty() {
-            return Vec::new();
+            return Some(String::new());
         }
         if self.decoder.is_some() {
-            let decoded = self.decode(data, false);
-            return non_empty_chunk(decoded);
+            return Some(self.decode(data, false));
         }
 
         self.sniff_buffer.extend_from_slice(data);
-        if let Some(encoding) = self.encoding_ready(false) {
-            self.start_decoder(encoding, self.emitted_sniff_len > 0);
-            let buffered = std::mem::take(&mut self.sniff_buffer);
-            let decode_start = self.emitted_sniff_len.min(buffered.len());
-            self.emitted_sniff_len = 0;
-            let decoded = self.decode(&buffered[decode_start..], false);
-            return non_empty_chunk(decoded);
-        }
-
-        non_empty_chunk(self.take_safe_ascii_sniff_prefix())
+        let encoding = self.encoding_ready(false)?;
+        self.start_decoder(encoding, self.emitted_sniff_len > 0);
+        let buffered = std::mem::take(&mut self.sniff_buffer);
+        let decode_start = self.emitted_sniff_len.min(buffered.len());
+        self.emitted_sniff_len = 0;
+        Some(self.decode(&buffered[decode_start..], false))
     }
 
     pub fn finish(&mut self) -> Option<String> {

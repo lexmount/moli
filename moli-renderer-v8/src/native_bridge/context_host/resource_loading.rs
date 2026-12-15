@@ -1681,7 +1681,7 @@ impl PageScriptHost {
         &mut self,
         internal_id: u64,
         bytes: &[u8],
-        create_decoder: impl FnOnce(&[(String, Vec<u8>)]) -> Option<moli_encoding::XhrResponseDecoder>,
+        create_decoder: impl FnOnce(&[(String, Vec<u8>)]) -> crate::types::XhrStreamingDecoder,
     ) -> Option<(String, usize, Option<usize>)> {
         let state = self.streaming_subresource_fetches.get_mut(&internal_id)?;
         let xhr = state.xhr_response.as_mut()?;

@@ -2,6 +2,7 @@ use super::super::events::{
     xhr_dispatch_progress_event_with_length_computable, xhr_is_aborted, xhr_is_async,
 };
 use super::super::*;
+use crate::types::XhrStreamingDecoder;
 use moli_encoding::{XhrResponseDecoder, XhrResponseTextKind, encoding_for_label};
 use moli_web_mime::{
     effective_response_mime_essence, extract_response_mime_type, is_html_document_mime,
@@ -49,6 +50,10 @@ pub(crate) enum XhrStreamingBody {
         character_set: &'static str,
         loaded: usize,
     },
+    Document {
+        source: Option<(String, &'static str)>,
+        loaded: usize,
+    },
     Blob(moli_file_api::BlobData),
     Materialized(moli_fetch::ResponseBody),
 }
@@ -94,6 +99,24 @@ pub(crate) fn apply_xhr_streaming_response_body_source(
                 XhrText::Streamed(text),
                 character_set,
             );
+            let progress = xhr_response_progress(&head, loaded as f64);
+            finish_xhr_response(scope, xhr, response_type, value, progress, mode);
+        }
+        XhrStreamingBody::Document { source, loaded } => {
+            let Some(response_type) = prepare_xhr_response(scope, xhr, &head, None, mode) else {
+                return;
+            };
+            let value = match source {
+                Some((source, character_set)) => parse_xhr_response_document(
+                    scope,
+                    xhr,
+                    &XhrText::Buffered(source),
+                    &head.headers,
+                    response_type,
+                    character_set,
+                ),
+                None => v8::null(scope).into(),
+            };
             let progress = xhr_response_progress(&head, loaded as f64);
             finish_xhr_response(scope, xhr, response_type, value, progress, mode);
         }
@@ -174,17 +197,20 @@ fn apply_xhr_response_body(
         XmlHttpRequestResponseType::Default
         | XmlHttpRequestResponseType::Text
         | XmlHttpRequestResponseType::Document => {
-            let mut decoder = xhr_text_decoder(scope, xhr, &head.headers, response_type);
-            let mut text = decoder.push(&body_bytes);
-            text.push_str(&decoder.finish());
-            xhr_decoded_text_value(
-                scope,
-                xhr,
-                &head.headers,
-                response_type,
-                XhrText::Buffered(text),
-                decoder.encoding_name(),
-            )
+            if let Some(mut decoder) = xhr_text_decoder(scope, xhr, &head.headers, response_type) {
+                let mut text = decoder.push(&body_bytes);
+                text.push_str(&decoder.finish());
+                xhr_decoded_text_value(
+                    scope,
+                    xhr,
+                    &head.headers,
+                    response_type,
+                    XhrText::Buffered(text),
+                    decoder.encoding_name(),
+                )
+            } else {
+                v8::null(scope).into()
+            }
         }
     };
     finish_xhr_response(scope, xhr, response_type, response_val, progress, mode);
@@ -209,10 +235,10 @@ fn xhr_decoded_text_value<'s>(
     ) {
         let document =
             parse_xhr_response_document(scope, xhr, &text, headers, response_type, character_set);
-        set_xhr_state_value(scope, xhr, XHR_RESPONSE_XML_SLOT, document);
         if response_type == XmlHttpRequestResponseType::Document {
             return document;
         }
+        set_xhr_state_value(scope, xhr, XHR_RESPONSE_XML_SLOT, document);
     }
     match text {
         XhrText::Buffered(text) => v8_string(scope, &text)
@@ -298,14 +324,8 @@ pub(crate) fn apply_xhr_streaming_response_chunk(
             super::apply_xhr_streaming_failure(scope, xhr, internal_id);
             return false;
         };
-        // Document source stays private until the parser runs at EOF.
         set_xhr_state_value(scope, xhr, XHR_RESPONSE_TEXT_SLOT, text.into());
-        if matches!(
-            xhr_response_type(scope, xhr),
-            XmlHttpRequestResponseType::Default | XmlHttpRequestResponseType::Text
-        ) {
-            set_xhr_state_value(scope, xhr, XHR_RESPONSE_SLOT, text.into());
-        }
+        set_xhr_state_value(scope, xhr, XHR_RESPONSE_SLOT, text.into());
     }
 
     super::progress::dispatch_or_defer_xhr_streaming_progress(
@@ -391,11 +411,12 @@ fn finish_xhr_response(
     progress: XhrResponseProgress,
     mode: XhrResponseDeliveryMode,
 ) {
-    if !matches!(
-        response_type,
-        XmlHttpRequestResponseType::Default | XmlHttpRequestResponseType::Document
-    ) {
-        set_xhr_state_value(scope, xhr, XHR_RESPONSE_XML_SLOT, v8::null(scope).into());
+    match response_type {
+        XmlHttpRequestResponseType::Default => {}
+        XmlHttpRequestResponseType::Document => {
+            set_xhr_state_value(scope, xhr, XHR_RESPONSE_XML_SLOT, response_val);
+        }
+        _ => set_xhr_state_value(scope, xhr, XHR_RESPONSE_XML_SLOT, v8::null(scope).into()),
     }
 
     let dispatch_intermediate_events =
@@ -516,7 +537,7 @@ pub(crate) fn xhr_streaming_text_decoder(
     scope: &mut v8::PinScope<'_, '_>,
     xhr: v8::Local<'_, v8::Object>,
     headers: &[(String, Vec<u8>)],
-) -> Option<XhrResponseDecoder> {
+) -> XhrStreamingDecoder {
     let response_type = xhr_response_type(scope, xhr);
     if matches!(
         response_type,
@@ -524,9 +545,18 @@ pub(crate) fn xhr_streaming_text_decoder(
             | XmlHttpRequestResponseType::ArrayBuffer
             | XmlHttpRequestResponseType::Blob
     ) {
-        return None;
+        return XhrStreamingDecoder::Bytes;
     }
-    Some(xhr_text_decoder(scope, xhr, headers, response_type))
+    match xhr_text_decoder(scope, xhr, headers, response_type) {
+        Some(decoder) if response_type == XmlHttpRequestResponseType::Document => {
+            XhrStreamingDecoder::Document {
+                decoder,
+                source: String::new(),
+            }
+        }
+        Some(decoder) => XhrStreamingDecoder::Text(decoder),
+        None => XhrStreamingDecoder::NullDocument,
+    }
 }
 
 fn xhr_text_decoder(
@@ -534,7 +564,7 @@ fn xhr_text_decoder(
     xhr: v8::Local<'_, v8::Object>,
     headers: &[(String, Vec<u8>)],
     response_type: XmlHttpRequestResponseType,
-) -> XhrResponseDecoder {
+) -> Option<XhrResponseDecoder> {
     let override_mime = xhr_state_string_property(scope, xhr, XHR_OVERRIDE_MIME_TYPE_SLOT);
     let response_mime = extract_response_mime_type(headers);
     let override_charset = override_mime
@@ -550,19 +580,33 @@ fn xhr_text_decoder(
         .and_then(moli_web_mime::mime_essence)
         .or_else(|| response_mime.as_ref().map(|mime| mime.essence()))
         .unwrap_or_else(|| "text/xml".to_owned());
-    let kind = match response_type {
-        XmlHttpRequestResponseType::Document if is_html_document_mime(&mime) => {
-            XhrResponseTextKind::Html
+    let kind = xhr_text_kind(response_type, &mime)?;
+    Some(XhrResponseDecoder::new(
+        kind,
+        charset.and_then(encoding_for_label),
+    ))
+}
+
+fn xhr_text_kind(
+    response_type: XmlHttpRequestResponseType,
+    mime: &str,
+) -> Option<XhrResponseTextKind> {
+    match response_type {
+        XmlHttpRequestResponseType::Document if is_html_document_mime(mime) => {
+            Some(XhrResponseTextKind::Html)
         }
         XmlHttpRequestResponseType::Default | XmlHttpRequestResponseType::Document
-            if matches!(mime.as_str(), "text/xml" | "application/xml")
-                || mime.ends_with("+xml") =>
+            if matches!(mime, "text/xml" | "application/xml") || mime.ends_with("+xml") =>
         {
-            XhrResponseTextKind::Xml
+            Some(XhrResponseTextKind::Xml)
         }
-        _ => XhrResponseTextKind::Text,
-    };
-    XhrResponseDecoder::new(kind, charset.and_then(encoding_for_label))
+        XmlHttpRequestResponseType::Default | XmlHttpRequestResponseType::Text => {
+            Some(XhrResponseTextKind::Text)
+        }
+        // Other MIME types have no document to parse. Keep progress and the
+        // network capture without decoding or materializing a response string.
+        _ => None,
+    }
 }
 
 fn xhr_response_mime_essence(
@@ -584,11 +628,11 @@ fn parse_xhr_response_document<'s>(
 ) -> v8::Local<'s, v8::Value> {
     let mime =
         xhr_response_mime_essence(scope, xhr, headers).unwrap_or_else(|| "text/xml".to_owned());
-    let is_xml = matches!(mime.as_str(), "text/xml" | "application/xml") || mime.ends_with("+xml");
-    let is_html = is_html_document_mime(&mime);
-    if (!is_xml && !is_html) || (is_html && response_type != XmlHttpRequestResponseType::Document) {
-        return v8::null(scope).into();
-    }
+    let is_html = match xhr_text_kind(response_type, &mime) {
+        Some(XhrResponseTextKind::Html) => true,
+        Some(XhrResponseTextKind::Xml) => false,
+        _ => return v8::null(scope).into(),
+    };
     // Only the document parser needs a contiguous Rust string.
     let source;
     let body_text = match text {
@@ -647,7 +691,16 @@ fn xhr_response_blob_mime_type(
 
 #[cfg(test)]
 mod tests {
+    use super::{XmlHttpRequestResponseType, xhr_text_kind};
     use moli_web_mime::effective_response_mime_essence;
+
+    #[test]
+    fn xhr_unsupported_document_mime_needs_no_decoder() {
+        for mime in ["text/plain", "application/octet-stream"] {
+            assert!(xhr_text_kind(XmlHttpRequestResponseType::Document, mime).is_none());
+            assert!(xhr_text_kind(XmlHttpRequestResponseType::Default, mime).is_some());
+        }
+    }
 
     #[test]
     fn xhr_document_response_mime_uses_shared_effective_essence() {
