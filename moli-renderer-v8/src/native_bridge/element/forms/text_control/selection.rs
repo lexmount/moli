@@ -720,8 +720,14 @@ pub(in crate::native_bridge) fn text_control_set_range_text_callback<'s>(
             preserve_selection_position(current_end, start, end, replacement_end, replacement_len),
         ),
     };
-    let _ =
+    // A replacement can change the focused control's content without moving the caret.
+    let focused_value_changed = runtime.active_element_handle() == Some(handle)
+        && text_control_value(runtime, handle) != value;
+    let range_changed =
         text_control_set_selection_range_internal(scope, runtime_ptr, handle, next_start, next_end);
+    if focused_value_changed && !range_changed {
+        queue_text_control_selection_change_event(scope, runtime_ptr, handle);
+    }
     rv.set_undefined();
 }
 
