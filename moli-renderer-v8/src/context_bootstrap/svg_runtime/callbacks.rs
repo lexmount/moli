@@ -2853,10 +2853,13 @@ pub(super) fn svg_value_list_append_item_callback<'s>(
 fn svg_value_list_intercepted_items<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
-) -> Option<(SvgListKind, v8::Local<'s, v8::Array>)> {
+) -> Option<v8::Local<'s, v8::Array>> {
+    if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
+        return Some(svg_transform_list_items(scope, list));
+    }
     let kind = svg_value_list_kind(scope, list)?;
     sync_svg_value_list_from_owner_attribute(scope, list, kind);
-    Some((kind, svg_value_list_items(scope, list, kind)))
+    Some(svg_value_list_items(scope, list, kind))
 }
 
 fn svg_value_list_indexed_getter<'s>(
@@ -2866,7 +2869,6 @@ fn svg_value_list_indexed_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
     let Some(value) = svg_value_list_intercepted_items(scope, args.holder())
-        .map(|(_, items)| items)
         .filter(|items| index < items.length())
         .and_then(|items| items.get_index(scope, index))
     else {
@@ -2884,6 +2886,27 @@ fn svg_value_list_indexed_setter<'s>(
     _rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
     let list = args.holder();
+    if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
+        let Some(item) = svg_transform_value_or_throw(scope, value) else {
+            return v8::Intercepted::kYes;
+        };
+        if svg_value_list_is_read_only(scope, list) {
+            throw_dom_exception(
+                scope,
+                "NoModificationAllowedError",
+                7,
+                "The SVG transform list is read-only.",
+            );
+            return v8::Intercepted::kYes;
+        }
+        let items = svg_transform_list_items(scope, list);
+        if index >= items.length() {
+            webidl::throw_index_size_error(scope);
+            return v8::Intercepted::kYes;
+        }
+        replace_svg_transform_item(scope, list, items, index, item);
+        return v8::Intercepted::kYes;
+    }
     let Some(kind) = svg_value_list_kind(scope, list) else {
         return v8::Intercepted::kNo;
     };
@@ -2915,7 +2938,7 @@ fn svg_value_list_indexed_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Some((_, items)) = svg_value_list_intercepted_items(scope, args.holder()) else {
+    let Some(items) = svg_value_list_intercepted_items(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
     if index >= items.length() {
@@ -2931,7 +2954,7 @@ fn svg_value_list_indexed_deleter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let Some((_, items)) = svg_value_list_intercepted_items(scope, args.holder()) else {
+    let Some(items) = svg_value_list_intercepted_items(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
     if index >= items.length() {
@@ -2966,7 +2989,7 @@ fn svg_value_list_indexed_enumerator<'s>(
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
     let length = svg_value_list_intercepted_items(scope, args.holder())
-        .map(|(_, items)| items.length())
+        .map(|items| items.length())
         .unwrap_or(0);
     let keys = (0..length)
         .map(|index| v8::Integer::new_from_unsigned(scope, index).into())
@@ -2981,7 +3004,6 @@ fn svg_value_list_indexed_descriptor<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
     let Some(value) = svg_value_list_intercepted_items(scope, args.holder())
-        .map(|(_, items)| items)
         .filter(|items| index < items.length())
         .and_then(|items| items.get_index(scope, index))
     else {
@@ -3095,18 +3117,26 @@ pub(super) fn svg_transform_list_replace_item_callback<'s>(
     let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
         return;
     };
+    replace_svg_transform_item(scope, args.this(), items, parsed.index, item);
+    rv.set(item.into());
+}
+
+fn replace_svg_transform_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+    items: v8::Local<'s, v8::Array>,
+    index: u32,
+    item: v8::Local<'s, v8::Object>,
+) {
     if let Some(replaced) = items
-        .get_index(scope, parsed.index)
+        .get_index(scope, index)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
         clear_svg_transform_item_owner_list(scope, replaced);
     }
-    if parsed.index < items.length() {
-        let _ = items.set_index(scope, parsed.index, item.into());
-        set_svg_transform_item_owner_list(scope, item, args.this());
-    }
-    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
-    rv.set(item.into());
+    let _ = items.set_index(scope, index, item.into());
+    set_svg_transform_item_owner_list(scope, item, list);
+    reflect_svg_transform_list_to_owner_attribute(scope, list);
 }
 
 pub(super) fn svg_transform_list_remove_item_callback<'s>(
