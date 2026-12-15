@@ -15,6 +15,7 @@ const EVENT_TRUSTED_PRIVATE_SLOT: &str = "__moliEventTrusted";
 const EVENT_TIMESTAMP_PRIVATE_SLOT: &str = "__moliEventTimeStamp";
 const EVENT_IS_TRUSTED_GETTER_FUNCTION_SLOT: &str = "__moliEventIsTrustedGetterFunction";
 pub const EVENT_BACKING_SLOT: &str = "__moliEventBacking";
+pub const EVENT_MOUSE_POSITIONLESS_SLOT: &str = "__moliMouseEventPositionless";
 pub const MOUSE_EVENT_RELATIVE_POSITION_SLOT: &str = "__moliMouseEventRelativePosition";
 
 pub fn event_backing<'s>(

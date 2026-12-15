@@ -1380,6 +1380,19 @@ fn mouse_event_relative_getter<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     }
+    // Keyboard and script activation have no hit-test point. Treating the
+    // missing position as the viewport origin leaks the target's displacement.
+    if matches!(
+        coordinate,
+        MouseRelativeCoordinate::OffsetX | MouseRelativeCoordinate::OffsetY
+    ) && moli_webapi::events::state::event_internal_bool_flag(
+        scope,
+        receiver,
+        moli_webapi::events::state::EVENT_MOUSE_POSITIONLESS_SLOT,
+    ) {
+        rv.set_double(0.0);
+        return;
+    }
     if let Some(value) = mouse_event_relative_coordinates(scope, receiver)
         .and_then(|coordinates| coordinates.get_index(scope, coordinate as u32))
         .and_then(|value| value.number_value(scope))

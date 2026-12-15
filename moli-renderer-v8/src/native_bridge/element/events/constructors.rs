@@ -562,12 +562,21 @@ pub(in crate::native_bridge::element) fn construct_click_event<'s>(
         view,
     )?;
     // Only the pointer identity carries over to click, auxclick and contextmenu.
-    let (pointer_id, pointer_type) = match source {
+    let (pointer_id, pointer_type, positionless) = match source {
         ClickEventSource::Pointer {
             pointer_id,
             pointer_type,
-        } => (pointer_id, pointer_type),
-        ClickEventSource::UserAgent | ClickEventSource::Script => (-1, ""),
+        } => (pointer_id, pointer_type, false),
+        ClickEventSource::UserAgent | ClickEventSource::Script => (-1, "", true),
     };
-    construct_native_pointer_click(scope, event_type, init, pointer_id, pointer_type)
+    let event = construct_native_pointer_click(scope, event_type, init, pointer_id, pointer_type)?;
+    if positionless {
+        moli_webapi::events::state::set_event_internal_flag(
+            scope,
+            event,
+            moli_webapi::events::state::EVENT_MOUSE_POSITIONLESS_SLOT,
+            true,
+        );
+    }
+    Some(event)
 }
