@@ -1714,7 +1714,9 @@ pub(super) fn svg_number_getter<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGNumber", "value getter") {
         return;
     }
-    let value = svg_number_slot(scope, args.this(), SVG_NUMBER_VALUE_SLOT).unwrap_or(0.0);
+    let number = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGNumber receiver");
+    let value = svg_number_slot(scope, number, SVG_NUMBER_VALUE_SLOT).unwrap_or(0.0);
     rv.set(v8::Number::new(scope, value).into());
 }
 
@@ -1726,7 +1728,7 @@ pub(super) fn svg_number_setter<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGNumber", "value setter") {
         return;
     }
-    let value = match webidl::convert::<webidl::Double>(
+    let value = match webidl::convert::<webidl::Float>(
         scope,
         args.get(0),
         webidl::Context::member("SVGNumber", "value"),
@@ -1737,13 +1739,24 @@ pub(super) fn svg_number_setter<'s>(
             return;
         }
     };
+    let number = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGNumber receiver");
+    if get_private_value(scope, number, SVG_NUMBER_READ_ONLY_SLOT).is_some_and(|v| v.is_true()) {
+        throw_dom_exception(
+            scope,
+            "NoModificationAllowedError",
+            7,
+            "The SVG number is read-only.",
+        );
+        return;
+    }
     set_private_value(
         scope,
-        args.this(),
+        number,
         SVG_NUMBER_VALUE_SLOT,
-        v8::Number::new(scope, value).into(),
+        v8::Number::new(scope, f64::from(value)).into(),
     );
-    reflect_svg_value_list_item_to_owner_list(scope, args.this(), SvgListKind::Number);
+    reflect_svg_value_list_item_to_owner_list(scope, number, SvgListKind::Number);
 }
 
 pub(super) fn svg_animated_number_getter<'s>(

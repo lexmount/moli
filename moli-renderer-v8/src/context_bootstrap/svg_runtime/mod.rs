@@ -77,6 +77,7 @@ const SVG_LENGTH_LIST_ITEMS_SLOT: &str = "__moliSvgLengthListItems";
 const SVG_LENGTH_OWNER_ELEMENT_SLOT: &str = "__moliSvgLengthOwnerElement";
 const SVG_LENGTH_OWNER_ATTRIBUTE_SLOT: &str = "__moliSvgLengthOwnerAttribute";
 const SVG_LENGTH_INITIAL_VALUE_SLOT: &str = "__moliSvgLengthInitialValue";
+const SVG_NUMBER_READ_ONLY_SLOT: &str = "__moliSvgNumberReadOnly";
 const SVG_LENGTH_READ_ONLY_SLOT: &str = "__moliSvgLengthReadOnly";
 const SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT: &str = "__moliSvgAnimatedNumberOwnerElement";
 const SVG_ANIMATED_NUMBER_OWNER_ATTRIBUTE_SLOT: &str = "__moliSvgAnimatedNumberOwnerAttribute";

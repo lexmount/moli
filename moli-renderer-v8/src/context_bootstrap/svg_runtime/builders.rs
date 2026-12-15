@@ -322,9 +322,6 @@ pub(super) fn build_svg_animated_value_list_for_attribute<'s>(
         SvgListKind::Point => unreachable!("SVGPointList is not an animated wrapper"),
     };
     sync_svg_animated_value_list_from_owner_attribute(scope, object, owner, attribute, kind);
-    if let Some(base_val) = svg_animated_value_list_member(scope, object, "baseVal", kind) {
-        set_svg_value_list_owner_attribute(scope, base_val, owner, attribute);
-    }
     object.into()
 }
 
@@ -1327,13 +1324,21 @@ pub(super) fn set_svg_value_list_items<'s>(
     {
         detach_svg_value_list_items(scope, current);
     }
-    if matches!(kind, SvgListKind::Point) && svg_value_list_is_read_only(scope, object) {
+    if svg_value_list_is_read_only(scope, object) {
         for index in 0..items.length() {
-            if let Some(point) = items
+            if let Some(item) = items
                 .get_index(scope, index)
                 .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
             {
-                set_svg_point_read_only(scope, point, true);
+                let slot = match kind {
+                    SvgListKind::Length => SVG_LENGTH_READ_ONLY_SLOT,
+                    SvgListKind::Number => SVG_NUMBER_READ_ONLY_SLOT,
+                    SvgListKind::Point => {
+                        set_svg_point_read_only(scope, item, true);
+                        continue;
+                    }
+                };
+                set_private_value(scope, item, slot, v8::Boolean::new(scope, true).into());
             }
         }
     }
@@ -1436,19 +1441,11 @@ pub(super) fn sync_svg_animated_value_list_from_owner_attribute<'s>(
     attribute: &str,
     kind: SvgListKind,
 ) {
-    let raw = svg_owner_attribute_value(scope, owner, attribute);
-    let raw_value = raw.clone().unwrap_or_default();
-    if let Some(base_val) = svg_animated_value_list_member(scope, animated, "baseVal", kind) {
-        set_svg_value_list_owner_attribute(scope, base_val, owner, attribute);
-        sync_svg_value_list_from_owner_attribute(scope, base_val, kind);
-    }
-    if let Some(anim_val) = svg_animated_value_list_member(scope, animated, "animVal", kind)
-        && svg_value_list_synced_attribute_value(scope, anim_val).as_deref()
-            != Some(raw_value.as_str())
-    {
-        let anim_items = build_svg_value_list_items_from_attribute(scope, raw.as_deref(), kind);
-        set_svg_value_list_items(scope, anim_val, anim_items, kind);
-        set_svg_value_list_synced_attribute_value(scope, anim_val, &raw_value);
+    for name in ["baseVal", "animVal"] {
+        if let Some(list) = svg_animated_value_list_member(scope, animated, name, kind) {
+            set_svg_value_list_owner_attribute(scope, list, owner, attribute);
+            sync_svg_value_list_from_owner_attribute(scope, list, kind);
+        }
     }
 }
 
