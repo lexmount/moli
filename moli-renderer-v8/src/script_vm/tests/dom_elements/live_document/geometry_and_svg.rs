@@ -883,6 +883,46 @@ fn svg_animated_enumerations_reflect_typed_content_attributes() {
 }
 
 #[test]
+fn svg_value_lists_convert_arguments_before_consulting_the_list() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-value-lists-convert-arguments-before-consulting-the-list.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const ns = "http://www.w3.org/2000/svg";
+          const text = document.createElementNS(ns, "text");
+          const polygon = document.createElementNS(ns, "polygon");
+          function errorName(call) {
+            try { call(); } catch (error) { return error.name; }
+          }
+          for (const name of ["x", "rotate", "points"]) {
+            const shape = name === "points" ? polygon : text;
+            const raw = name === "points" ? "10,0 20,0" : "10 20";
+            const single = name === "points" ? "42,0" : "42";
+            shape.setAttribute(name, raw);
+            const base = shape === polygon ? polygon.points : text[name].baseVal;
+            const anim = shape === polygon ? polygon.animatedPoints : text[name].animVal;
+            const index = {valueOf() { throw new RangeError("conversion"); }};
+            if (errorName(() => anim.initialize({})) !== "TypeError" ||
+                errorName(() => anim.appendItem({})) !== "TypeError" ||
+                errorName(() => anim.replaceItem({}, index)) !== "TypeError" ||
+                errorName(() => anim.insertItemBefore(base[0], index)) !== "RangeError" ||
+                errorName(() => anim.removeItem(index)) !== "RangeError" ||
+                errorName(() => anim.removeItem(9)) !== "NoModificationAllowedError") return false;
+            const item = base.getItem({valueOf() { shape.setAttribute(name, single); return 0; }});
+            if ((shape === polygon ? item.x : item.value) !== 42) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_animated_boolean_reflects_preserve_alpha() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-boolean.test/",

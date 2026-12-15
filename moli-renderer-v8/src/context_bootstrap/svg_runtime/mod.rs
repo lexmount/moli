@@ -229,6 +229,15 @@ struct SvgListItemIndexArgs<'s> {
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "SVG list item/index")]
+struct SvgValueListItemIndexArgs<'s> {
+    #[webidl(required)]
+    item: v8::Local<'s, v8::Value>,
+    #[webidl(required)]
+    index: v8::Local<'s, v8::Value>,
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "SVG transform translate")]
 struct SvgTransformTranslateArgs {
     #[webidl(required, converter = "float")]

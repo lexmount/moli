@@ -2397,17 +2397,46 @@ fn svg_value_list_kind<'s>(
     }
 }
 
+fn svg_value_list_receiver_or_throw<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    kind: SvgListKind,
+    member: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (_, interface) = svg_value_list_metadata(kind);
+    if !require_svg_receiver(scope, receiver, interface, member) {
+        return None;
+    }
+    moli_webapi_declare::web_api_object_target(scope, receiver)
+}
+
+fn svg_value_list_item_index_args<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    kind: SvgListKind,
+) -> Option<(v8::Local<'s, v8::Object>, u32)> {
+    let parsed = webidl::parse_args::<SvgValueListItemIndexArgs>(scope, args)?;
+    let item = svg_value_list_item_or_throw(scope, parsed.item, kind)?;
+    let index = match webidl::convert::<webidl::UnsignedLong>(
+        scope,
+        parsed.index,
+        webidl::Context::member("SVG list item/index", "index"),
+    ) {
+        Ok(value) => value.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return None;
+        }
+    };
+    Some((item, index))
+}
+
 fn require_svg_value_list_items<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
     kind: SvgListKind,
-    member: &str,
     writable: bool,
 ) -> Option<v8::Local<'s, v8::Array>> {
-    let (_, interface) = svg_value_list_metadata(kind);
-    if !require_svg_receiver(scope, list, interface, member) {
-        return None;
-    }
     if writable && svg_value_list_is_read_only(scope, list) {
         throw_dom_exception(
             scope,
@@ -2510,11 +2539,14 @@ pub(super) fn svg_value_list_clear_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    if require_svg_value_list_items(scope, args.this(), kind, "clear", true).is_none() {
+    let Some(list) = svg_value_list_receiver_or_throw(scope, args.this(), kind, "clear") else {
+        return;
+    };
+    if require_svg_value_list_items(scope, list, kind, true).is_none() {
         return;
     }
-    set_svg_value_list_items(scope, args.this(), v8::Array::new(scope, 0), kind);
-    reflect_svg_value_list_to_owner_attribute(scope, args.this(), kind);
+    set_svg_value_list_items(scope, list, v8::Array::new(scope, 0), kind);
+    reflect_svg_value_list_to_owner_attribute(scope, list, kind);
     rv.set_undefined();
 }
 
@@ -2540,20 +2572,24 @@ pub(super) fn svg_value_list_initialize_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    if require_svg_value_list_items(scope, args.this(), kind, "initialize", true).is_none() {
+    let Some(list) = svg_value_list_receiver_or_throw(scope, args.this(), kind, "initialize")
+    else {
         return;
-    }
+    };
     let Some(parsed) = webidl::parse_args::<SvgListItemArgs>(scope, &args) else {
         return;
     };
     let Some(item) = svg_value_list_item_or_throw(scope, parsed.item, kind) else {
         return;
     };
+    if require_svg_value_list_items(scope, list, kind, true).is_none() {
+        return;
+    }
     let Some(items) = serialize_v8_array(scope, [item]) else {
         return;
     };
-    set_svg_value_list_items(scope, args.this(), items, kind);
-    reflect_svg_value_list_to_owner_attribute(scope, args.this(), kind);
+    set_svg_value_list_items(scope, list, items, kind);
+    reflect_svg_value_list_to_owner_attribute(scope, list, kind);
     rv.set(item.into());
 }
 
@@ -2579,11 +2615,13 @@ pub(super) fn svg_value_list_get_item_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    let Some(items) = require_svg_value_list_items(scope, args.this(), kind, "getItem", false)
-    else {
+    let Some(list) = svg_value_list_receiver_or_throw(scope, args.this(), kind, "getItem") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<SvgListIndexArgs>(scope, &args) else {
+        return;
+    };
+    let Some(items) = require_svg_value_list_items(scope, list, kind, false) else {
         return;
     };
     let Some(item) = svg_list_item_or_throw(scope, items, parsed.index) else {
@@ -2614,19 +2652,18 @@ pub(super) fn svg_value_list_insert_item_before_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    let Some(items) =
-        require_svg_value_list_items(scope, args.this(), kind, "insertItemBefore", true)
+    let Some(list) = svg_value_list_receiver_or_throw(scope, args.this(), kind, "insertItemBefore")
     else {
         return;
     };
-    let Some(parsed) = webidl::parse_args::<SvgListItemIndexArgs>(scope, &args) else {
+    let Some((item, index)) = svg_value_list_item_index_args(scope, &args, kind) else {
         return;
     };
-    let Some(item) = svg_value_list_item_or_throw(scope, parsed.item, kind) else {
+    let Some(items) = require_svg_value_list_items(scope, list, kind, true) else {
         return;
     };
     let length = items.length();
-    let index = parsed.index.min(length);
+    let index = index.min(length);
     let next = v8::Array::new(scope, (length + 1) as i32);
     for old_index in 0..length {
         let new_index = if old_index < index {
@@ -2639,8 +2676,8 @@ pub(super) fn svg_value_list_insert_item_before_callback<'s>(
         }
     }
     let _ = next.set_index(scope, index, item.into());
-    set_svg_value_list_items(scope, args.this(), next, kind);
-    reflect_svg_value_list_to_owner_attribute(scope, args.this(), kind);
+    set_svg_value_list_items(scope, list, next, kind);
+    reflect_svg_value_list_to_owner_attribute(scope, list, kind);
     rv.set(item.into());
 }
 
@@ -2666,31 +2703,31 @@ pub(super) fn svg_value_list_replace_item_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    let Some(items) = require_svg_value_list_items(scope, args.this(), kind, "replaceItem", true)
+    let Some(list) = svg_value_list_receiver_or_throw(scope, args.this(), kind, "replaceItem")
     else {
         return;
     };
-    let Some(parsed) = webidl::parse_args::<SvgListItemIndexArgs>(scope, &args) else {
+    let Some((item, index)) = svg_value_list_item_index_args(scope, &args, kind) else {
         return;
     };
-    let Some(item) = svg_value_list_item_or_throw(scope, parsed.item, kind) else {
+    let Some(items) = require_svg_value_list_items(scope, list, kind, true) else {
         return;
     };
-    if parsed.index >= items.length() {
+    if index >= items.length() {
         webidl::throw_index_size_error(scope);
         return;
     }
     if let Some(replaced) = items
-        .get_index(scope, parsed.index)
+        .get_index(scope, index)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
         clear_svg_value_list_item_owner_list(scope, replaced);
     }
-    if parsed.index < items.length() {
-        let _ = items.set_index(scope, parsed.index, item.into());
-        set_svg_value_list_item_owner_list(scope, item, args.this());
+    if index < items.length() {
+        let _ = items.set_index(scope, index, item.into());
+        set_svg_value_list_item_owner_list(scope, item, list);
     }
-    reflect_svg_value_list_to_owner_attribute(scope, args.this(), kind);
+    reflect_svg_value_list_to_owner_attribute(scope, list, kind);
     rv.set(item.into());
 }
 
@@ -2716,19 +2753,22 @@ pub(super) fn svg_value_list_remove_item_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    let Some(items) = require_svg_value_list_items(scope, args.this(), kind, "removeItem", true)
+    let Some(list) = svg_value_list_receiver_or_throw(scope, args.this(), kind, "removeItem")
     else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<SvgListIndexArgs>(scope, &args) else {
         return;
     };
+    let Some(items) = require_svg_value_list_items(scope, list, kind, true) else {
+        return;
+    };
     let index = parsed.index;
     let Some((removed, next)) = svg_list_remove_item(scope, items, index) else {
         return;
     };
-    set_svg_value_list_items(scope, args.this(), next, kind);
-    reflect_svg_value_list_to_owner_attribute(scope, args.this(), kind);
+    set_svg_value_list_items(scope, list, next, kind);
+    reflect_svg_value_list_to_owner_attribute(scope, list, kind);
     rv.set(removed);
 }
 
@@ -2778,7 +2818,7 @@ pub(super) fn svg_value_list_append_item_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    let Some(items) = require_svg_value_list_items(scope, args.this(), kind, "appendItem", true)
+    let Some(list) = svg_value_list_receiver_or_throw(scope, args.this(), kind, "appendItem")
     else {
         return;
     };
@@ -2788,9 +2828,12 @@ pub(super) fn svg_value_list_append_item_callback<'s>(
     let Some(item) = svg_value_list_item_or_throw(scope, parsed.item, kind) else {
         return;
     };
-    set_svg_value_list_item_owner_list(scope, item, args.this());
+    let Some(items) = require_svg_value_list_items(scope, list, kind, true) else {
+        return;
+    };
+    set_svg_value_list_item_owner_list(scope, item, list);
     let _ = items.set_index(scope, items.length(), item.into());
-    reflect_svg_value_list_to_owner_attribute(scope, args.this(), kind);
+    reflect_svg_value_list_to_owner_attribute(scope, list, kind);
     rv.set(item.into());
 }
 
@@ -2831,11 +2874,10 @@ fn svg_value_list_indexed_setter<'s>(
     let Some(kind) = svg_value_list_kind(scope, list) else {
         return v8::Intercepted::kNo;
     };
-    let Some(items) = require_svg_value_list_items(scope, list, kind, "indexed setter", true)
-    else {
+    let Some(item) = svg_value_list_item_or_throw(scope, value, kind) else {
         return v8::Intercepted::kYes;
     };
-    let Some(item) = svg_value_list_item_or_throw(scope, value, kind) else {
+    let Some(items) = require_svg_value_list_items(scope, list, kind, true) else {
         return v8::Intercepted::kYes;
     };
     if index >= items.length() {
