@@ -187,7 +187,7 @@ impl BrowserWindow {
                         if let Ok(url) = url::Url::parse(url)
                             && matches!(url.scheme(), "http" | "https")
                         {
-                            browser.add_tab(Some(url.into()), window, cx);
+                            browser.add_tab(Some(url), window, cx);
                         }
                     }
                 }

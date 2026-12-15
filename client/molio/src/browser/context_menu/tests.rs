@@ -588,6 +588,40 @@ fn text_menu_only_applies_inside_the_selection_and_dispatches_copy() -> Result<(
 }
 
 #[test]
+fn duplicate_navigates_directly_to_a_live_blob_url() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <button style="width:160px;height:80px">Open</button>
+        <script>
+        const blob = new Blob(['<title>Blob tab</title>'], {type: 'text/html'});
+        document.querySelector('button').onclick = () => window.open(URL.createObjectURL(blob));
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    cx.simulate_click(origin + point(px(34.), px(32.)), Default::default());
+    wait_for_browser(&browser, &mut cx, "blob tab did not open", |view| {
+        view.tabs
+            .get(1)
+            .is_some_and(|tab| tab.title() == "Blob tab")
+    })?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let tab = cx.debug_bounds("tab-2").unwrap().center();
+    open_menu(&browser, &mut cx, tab)?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else { panic!() };
+        assert!(matches!(&menu.items[2].command, Some(Command::Duplicate(url)) if url.scheme() == "blob"));
+    })?;
+    let duplicate = cx.debug_bounds("context-item-2").unwrap().center();
+    cx.simulate_click(duplicate, Default::default());
+    wait_for_browser(&browser, &mut cx, "blob was not duplicated", |view| {
+        view.tabs
+            .get(2)
+            .is_some_and(|tab| tab.title() == "Blob tab" && tab.url() == view.tabs[1].url())
+    })?;
+    Ok(())
+}
+
+#[test]
 fn address_and_background_tab_menus_act_on_their_own_targets() -> Result<()> {
     let (browser, mut cx) = page("<title>Ready</title>")?;
     let field = cx.debug_bounds("address-field").unwrap().center();

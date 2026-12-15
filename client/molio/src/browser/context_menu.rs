@@ -53,7 +53,7 @@ enum Command {
     Edit(EditTarget, EditCommand),
     Inspect(u32),
     NewTab,
-    Duplicate(TabId),
+    Duplicate(url::Url),
     Close(TabId),
     Reopen,
 }
@@ -301,7 +301,17 @@ impl BrowserWindow {
         menu.separate();
         if tab.connection.is_some() {
             menu.item("Reload", Command::Reload(id));
-            menu.item("Duplicate", Command::Duplicate(id));
+            let duplicate = if tab.show_new_tab_page {
+                Some(Command::NewTab)
+            } else {
+                tab.state.navigation.as_ref().and_then(|nav| {
+                    let url = &nav.url;
+                    (matches!(url.scheme(), "http" | "https" | "file" | "data" | "blob")
+                        || url.as_str() == "about:blank")
+                        .then(|| Command::Duplicate(url.clone()))
+                })
+            };
+            menu.item("Duplicate", duplicate);
             menu.separate();
         }
         menu.item("Close tab", Command::Close(id));
@@ -384,7 +394,7 @@ impl BrowserWindow {
             Command::SavePage(document, format) => {
                 self.send(TabCommand::SavePage { document, format })
             }
-            Command::Search(text) => self.add_tab(Some(search_url(&text).into()), window, cx),
+            Command::Search(text) => self.add_tab(Some(search_url(&text)), window, cx),
             Command::Edit(expected @ EditTarget::Page { .. }, edit) => {
                 let Some(connection) = self.current().and_then(|tab| tab.connection.as_ref())
                 else {
@@ -410,15 +420,7 @@ impl BrowserWindow {
             }
             Command::Inspect(id) => self.devtools(Action::InspectNode(id), window, cx),
             Command::NewTab => self.add_tab(None, window, cx),
-            Command::Duplicate(id) => {
-                if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
-                    self.add_tab(
-                        (!tab.show_new_tab_page).then(|| tab.url().to_owned()),
-                        window,
-                        cx,
-                    );
-                }
-            }
+            Command::Duplicate(url) => self.add_tab(Some(url), window, cx),
             Command::Close(id) => self.close_tab(id, window, cx),
             Command::Reopen => self.reopen(window, cx),
         }
