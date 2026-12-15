@@ -361,3 +361,125 @@ async fn shared_worker_user_agent_override_updates_requests_and_restores_on_deta
 async fn service_worker_user_agent_override_updates_requests_and_restores_on_detach() {
     worker_user_agent_override("service_worker", "navigator.serviceWorker.register('/worker.js').then(() => navigator.serviceWorker.ready).then(() => 'ready')").await;
 }
+
+/// Page-target emulation overrides reach the page's dedicated workers, as in
+/// Chromium: a worker created after the override and one that already ran
+/// must agree with the window (hardwareConcurrency, time zone, locale; the UA
+/// for new workers). All mismatches are reported together. Before K15 both
+/// workers kept the launch hardwareConcurrency.
+#[tokio::test(flavor = "multi_thread")]
+async fn page_emulation_overrides_reach_dedicated_workers() {
+    use crate::conn::{CdpConnection, CdpInitialStoragePartition};
+    use moli_core::{LayoutPolicy, OptionalResourceFetchMask, runtime::NavigationRuntimeConfig};
+    use moli_fetch::FetchConfig;
+
+    const PROBE: &str = "({hc: navigator.hardwareConcurrency, ua: navigator.userAgent, \
+        lang: navigator.language, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, \
+        offset: new Date(0).getTimezoneOffset(), \
+        locale: Intl.DateTimeFormat().resolvedOptions().locale})";
+    let worker_source = format!("onmessage = () => postMessage({PROBE});");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/page",
+                    get(|| async {
+                        (
+                            [(CONTENT_TYPE.as_str(), "text/html")],
+                            "<!doctype html><body>Worker emulation</body>",
+                        )
+                    }),
+                )
+                .route(
+                    "/probe.js",
+                    get(move || {
+                        let source = worker_source.clone();
+                        async move { ([(CONTENT_TYPE.as_str(), "text/javascript")], source) }
+                    }),
+                ),
+        )
+        .await
+        .unwrap();
+    });
+    let mut fetch = FetchConfig::default();
+    fetch.set_languages(vec!["en-US".to_owned()]).unwrap();
+    let runtime_config = NavigationRuntimeConfig::new(
+        fetch,
+        OptionalResourceFetchMask::NONE,
+        true,
+        LayoutPolicy::Lazy,
+    );
+    let mut ctx = TestContext::from_conn(
+        CdpConnection::new_with_initial_storage_partition_and_runtime_config(
+            CdpInitialStoragePartition::temporary()
+                .expect("temporary browser storage should initialize"),
+            runtime_config,
+        ),
+    );
+    with_loaded_http_document_async(
+        &mut ctx,
+        &format!("http://{addr}/page"),
+        "SID-page",
+        "TID-page",
+    )
+    .await;
+    let ask = |name: &str| {
+        format!(
+            "(() => {{ globalThis.{name} ??= new Worker('/probe.js'); \
+             return new Promise(resolve => {{ {name}.onmessage = e => resolve(e.data); \
+             {name}.postMessage(0); }}); }})()"
+        )
+    };
+    let early_before = evaluate(&mut ctx, "SID-page", &ask("early")).await;
+    for (method, params) in [
+        (
+            "Emulation.setHardwareConcurrencyOverride",
+            json!({"hardwareConcurrency": 13}),
+        ),
+        (
+            "Emulation.setUserAgentOverride",
+            json!({"userAgent": "K15Agent/1.0", "acceptLanguage": "fr-FR"}),
+        ),
+        (
+            "Emulation.setTimezoneOverride",
+            json!({"timezoneId": "Asia/Kathmandu"}),
+        ),
+        ("Emulation.setLocaleOverride", json!({"locale": "de-DE"})),
+    ] {
+        set_ua(&mut ctx, "SID-page", method, params).await;
+    }
+    let window = evaluate(&mut ctx, "SID-page", PROBE).await;
+    assert_eq!(window["hc"], 13, "{window}");
+    assert_ne!(window, early_before, "the overrides changed the window");
+    let late = evaluate(&mut ctx, "SID-page", &ask("late")).await;
+    let early = evaluate(&mut ctx, "SID-page", &ask("early")).await;
+    let mut mismatches = Vec::new();
+    // A running worker's userAgent/language are fixed at creation (Chromium's
+    // worker creation params carry them), so only a new worker must agree.
+    for (worker, snapshot, fields) in [
+        (
+            "new worker",
+            &late,
+            &["hc", "ua", "lang", "tz", "offset", "locale"][..],
+        ),
+        (
+            "existing worker",
+            &early,
+            &["hc", "tz", "offset", "locale"][..],
+        ),
+    ] {
+        for field in fields.iter().copied() {
+            if snapshot[field] != window[field] {
+                mismatches.push(format!(
+                    "{worker}.{field}: worker {} vs window {}",
+                    snapshot[field], window[field]
+                ));
+            }
+        }
+    }
+    server.abort();
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}

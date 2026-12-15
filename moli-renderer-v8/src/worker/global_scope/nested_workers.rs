@@ -72,6 +72,8 @@ pub(crate) fn reserve_nested_worker_context(
             network_offline: state.network_offline,
             blocked_url_patterns: state.blocked_url_patterns.clone(),
             network_partition_key: state.network_partition_key.clone(),
+            // Not tracked for nested workers yet (see K15 notes).
+            hardware_concurrency_override: None,
 
         },
         policy_context: state.policy_context,

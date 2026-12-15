@@ -1076,6 +1076,9 @@ async fn run_worker_pre_bootstrap_debugger_pause(
                     .request_client()
                     .set_cache_disabled(disabled);
             }
+            Some(WorkerMessage::SetHardwareConcurrencyOverride(value)) => {
+                set_inherited_hardware_concurrency(worker_isolate.worker_isolate_mut(), value);
+            }
             Some(WorkerMessage::SetBlockedUrlPatterns(patterns)) => {
                 let (loader, patterns_for_loader) = {
                     let mut state = state.borrow_mut();
@@ -1608,6 +1611,21 @@ fn resource_loader_for_worker_context(
 }
 
 /// Worker main loop.
+/// Seeds or updates the creator page's hardwareConcurrency override below the
+/// worker's own Inspector sessions (the registry lives in an isolate slot).
+fn set_inherited_hardware_concurrency(
+    isolate: &mut v8::OwnedIsolate,
+    value: Option<std::num::NonZeroU32>,
+) {
+    if let Some(sessions) = isolate
+        .get_slot::<std::rc::Rc<std::cell::RefCell<moli_page_types::NavigatorEmulationSessions>>>()
+    {
+        sessions
+            .borrow_mut()
+            .set_inherited_hardware_concurrency(value);
+    }
+}
+
 async fn worker_main(
     script_source: WorkerScriptSource,
     script_url: String,
@@ -1676,6 +1694,10 @@ async fn worker_main(
     worker_isolate
         .worker_runtime_inspector()
         .bind_request_client(loader.request_client().clone());
+    set_inherited_hardware_concurrency(
+        worker_isolate.worker_isolate_mut(),
+        network_policy.hardware_concurrency_override,
+    );
     install_worker_promise_rejection_dispatch(
         worker_isolate.worker_isolate_mut(),
         worker_wake_tx.clone(),
@@ -2877,6 +2899,9 @@ async fn worker_main(
                     .loader
                     .request_client()
                     .set_cache_disabled(disabled);
+            }
+            WorkerLoopWake::Message(Some(WorkerMessage::SetHardwareConcurrencyOverride(value))) => {
+                set_inherited_hardware_concurrency(worker_isolate.worker_isolate_mut(), value);
             }
             WorkerLoopWake::Message(Some(WorkerMessage::SetBlockedUrlPatterns(patterns))) => {
                 let (loader, patterns_for_loader) = {

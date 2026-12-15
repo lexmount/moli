@@ -425,6 +425,8 @@ fn shared_worker_constructor_context(
                 network_offline: host.network_offline(),
                 blocked_url_patterns: host.blocked_url_patterns().to_vec(),
                 network_partition_key,
+                // A shared worker is not owned by one page's emulation.
+                hardware_concurrency_override: None,
             },
             policy_context,
             storage_key,

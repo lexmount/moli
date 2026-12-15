@@ -210,6 +210,9 @@ pub(crate) enum WorkerMessage {
     SetCacheDisabled(bool),
     /// Update the Network.setBlockedURLs state visible to worker-owned fetch/XHR.
     SetBlockedUrlPatterns(Vec<String>),
+    /// Update the creator page's hardwareConcurrency override (see
+    /// `WorkerNetworkPolicy::hardware_concurrency_override`).
+    SetHardwareConcurrencyOverride(Option<std::num::NonZeroU32>),
     /// Request the worker to terminate.
     Terminate,
 }
@@ -643,6 +646,10 @@ pub(crate) struct WorkerNetworkPolicy {
     pub(crate) network_offline: bool,
     pub(crate) blocked_url_patterns: Vec<String>,
     pub(crate) network_partition_key: Option<String>,
+    /// The creator page's `Emulation.setHardwareConcurrencyOverride` value
+    /// when the worker starts. Chromium's override reaches the page's
+    /// dedicated workers; the worker's own Inspector sessions still win.
+    pub(crate) hardware_concurrency_override: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug)]
@@ -826,6 +833,12 @@ impl WorkerHandle {
 
     pub(crate) fn set_cache_disabled(&self, disabled: bool) {
         let _ = self.tx.send(WorkerMessage::SetCacheDisabled(disabled));
+    }
+
+    pub(crate) fn set_hardware_concurrency_override(&self, value: Option<std::num::NonZeroU32>) {
+        let _ = self
+            .tx
+            .send(WorkerMessage::SetHardwareConcurrencyOverride(value));
     }
 
     pub(crate) fn set_blocked_url_patterns(&self, patterns: &[String]) {
