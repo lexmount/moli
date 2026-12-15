@@ -3937,6 +3937,7 @@ css/css-typed-om/the-stylepropertymap/properties/font.html
 css/css-typed-om/the-stylepropertymap/properties/gap.html
 css/css-typed-om/the-stylepropertymap/properties/grid-auto-columns-rows.html
 css/css-typed-om/the-stylepropertymap/properties/grid-auto-flow.html
+css/css-typed-om/the-stylepropertymap/properties/grid-start-end.html
 css/css-typed-om/the-stylepropertymap/properties/grid-template-areas.html
 css/css-typed-om/the-stylepropertymap/properties/grid-template-columns-rows.html
 css/css-typed-om/the-stylepropertymap/properties/height.html
