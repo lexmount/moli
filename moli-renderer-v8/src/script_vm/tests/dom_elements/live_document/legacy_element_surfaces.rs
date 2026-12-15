@@ -30,6 +30,34 @@ fn html_reflected_legacy_unsigned_attributes() {
 }
 
 #[test]
+fn meta_reflection_preserves_namespaced_metadata() {
+    let mut vm =
+        new_storage_html_test_vm("https://meta-reflection-preserves-namespaced-metadata.test/");
+    let result = vm.eval(r#"
+        (() => {
+          for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            for (const [prop, attr] of [['content', 'content'], ['httpEquiv', 'http-equiv']]) {
+              const meta = doc.createElement('meta');
+              meta.setAttributeNS('urn:other', attr, 'foreign');
+              if (meta[prop] !== '') return false;
+              meta[prop] = 'local';
+              if (meta[prop] !== 'local' || meta.getAttributeNS(null, attr) !== 'local') return false;
+              meta.removeAttributeNS(null, attr);
+              if (meta[prop] !== '' || meta.getAttributeNS('urn:other', attr) !== 'foreign') return false;
+              const second = doc.createElement('meta');
+              second[prop] = 'first';
+              second.setAttributeNS('urn:other', attr, 'second');
+              second.removeAttributeNS(null, attr);
+              if (second[prop] !== '') return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_media_quote_mod_time_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/base/page.html",
