@@ -2820,54 +2820,87 @@ async fn viewport_clipboard_preserves_the_native_contenteditable_range() -> Resu
     let document = frame(&mut frames, |frame| frame.snapshot.is_some())
         .await?
         .document;
+    page.evaluate_runtime_expression_async(
+        "box.focus(); window.events = [];
+         box.oncut = () => events.push('cut');
+         box.onbeforeinput = e => events.push(e.inputType); void 0",
+    )
+    .await?;
+    let target = page
+        .viewport_editor()
+        .await?
+        .context("editing host")?
+        .target;
     let mut sequence = 0;
-    for (html, cut) in [
-        ("<img>abc<img>", false),
-        ("<img>abc<img>", true),
-        ("<img>", false),
-        ("<img>", true),
+    let mut edit = |revision, action| {
+        sequence += 1;
+        RendererViewportEdit {
+            document,
+            target,
+            revision,
+            sequence,
+            previous: None,
+            action,
+        }
+    };
+    for html in [
+        "<img>",
+        "<img>abc<img>",
+        "a<span><img></span>b",
+        "a<canvas></canvas>b",
     ] {
-        page.evaluate_runtime_expression_async(&format!("box.innerHTML = '{html}'; box.focus()"))
-            .await?;
+        page.evaluate_runtime_expression_async(&format!(
+            "box.innerHTML = '{html}'; events.length = 0"
+        ))
+        .await?;
         let editor = page.viewport_editor().await?.context("editing host")?;
-        let mut edit = |revision, action| {
-            sequence += 1;
-            RendererViewportEdit {
-                document,
-                target: editor.target,
-                revision,
-                sequence,
-                previous: None,
-                action,
-            }
-        };
         let selected = page
             .edit_viewport(edit(editor.revision, Action::SelectAll))
             .await?;
         let revision = selected.editor.context("selection")?.revision;
         let (reply, text) = tokio::sync::oneshot::channel();
-        let action = if cut {
-            Action::Cut { reply }
-        } else {
-            Action::Paste { text: "X".into() }
-        };
-        assert!(
-            page.edit_viewport(edit(revision, action)).await?.applied,
-            "{html}, cut={cut}"
-        );
-        if cut {
-            assert_eq!(
-                text.await?.as_deref(),
-                Some(if html.contains("abc") { "abc" } else { "" })
-            );
-        }
-        let contents = page
-            .evaluate_runtime_expression_async("box.innerHTML")
+        let result = page
+            .edit_viewport(edit(revision, Action::Cut { reply }))
             .await?;
+        assert!(!result.applied, "{html}");
+        assert_eq!(text.await?, None, "{html}");
         assert_eq!(
-            contents["value"],
-            if cut { "" } else { "X" },
-            "{html}, cut={cut}"
+            page.evaluate_runtime_expression_async("events.join(',') + ':' + box.innerHTML")
+                .await?["value"],
+            format!("cut:{html}")
+        );
+
+        // Paste still targets the entire original range, including its images.
+        let result = page
+            .edit_viewport(edit(revision, Action::Paste { text: "X".into() }))
+            .await?;
+        assert!(result.applied, "{html}");
+        assert_eq!(
+            page.evaluate_runtime_expression_async("box.innerHTML")
+                .await?["value"],
+            "X"
+        );
+    }
+
+    // A listener can add a non-text node without changing either range endpoint.
+    for event in ["cut", "beforeinput"] {
+        page.evaluate_runtime_expression_async(&format!(
+            "box.innerHTML = 'abc<span></span>';
+             getSelection().selectAllChildren(box);
+             box.addEventListener('{event}', () => box.lastChild.append(document.createElement('img')), {{once:true}})"
+        ))
+        .await?;
+        let editor = page.viewport_editor().await?.context("selected host")?;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(edit(editor.revision, Action::Cut { reply }))
+            .await?;
+        assert!(!result.applied, "{event}");
+        assert_eq!(text.await?, None);
+        assert_eq!(
+            page.evaluate_runtime_expression_async("box.innerHTML")
+                .await?["value"],
+            "abc<span><img></span>"
         );
     }
 
@@ -2876,22 +2909,93 @@ async fn viewport_clipboard_preserves_the_native_contenteditable_range() -> Resu
         r#"
         box.innerHTML = '<img>abc<img>';
         getSelection().selectAllChildren(box);
-        box.onbeforeinput = () => getSelection().selectAllChildren(box.childNodes[1]);
+        box.onbeforeinput = () => getSelection().setBaseAndExtent(box.childNodes[1], 0, box.childNodes[1], 3);
     "#,
     )
     .await?;
     let editor = page.viewport_editor().await?.context("selected host")?;
     let result = page
-        .edit_viewport(RendererViewportEdit {
-            document,
-            target: editor.target,
-            revision: editor.revision,
-            sequence: sequence + 1,
-            previous: None,
-            action: Action::Paste { text: "X".into() },
-        })
+        .edit_viewport(edit(editor.revision, Action::Paste { text: "X".into() }))
         .await?;
     assert!(!result.applied);
+    assert_eq!(
+        page.evaluate_runtime_expression_async("box.innerHTML")
+            .await?["value"],
+        "<img>abc<img>"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_cut_round_trips_text_between_images_and_respects_custom_writes() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<div id=box contenteditable><img>abc<img></div>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        r#"
+        box.focus();
+        getSelection().selectAllChildren(box);
+        box.addEventListener('cut', e => {
+            e.clipboardData.setData('text/plain', 'custom');
+            e.preventDefault();
+        }, {once: true});
+        "#,
+    )
+    .await?;
+    let editor = page.viewport_editor().await?.context("editing host")?;
+    let edit = |sequence, revision, action| RendererViewportEdit {
+        document,
+        target: editor.target,
+        revision,
+        sequence,
+        previous: None,
+        action,
+    };
+    let (reply, text) = tokio::sync::oneshot::channel();
+    page.edit_viewport(edit(1, editor.revision, Action::Cut { reply }))
+        .await?;
+    assert_eq!(text.await?.as_deref(), Some("custom"));
+    assert_eq!(
+        page.evaluate_runtime_expression_async("box.innerHTML")
+            .await?["value"],
+        "<img>abc<img>"
+    );
+
+    // This selection has the same UTF-16 offsets but excludes both images.
+    page.evaluate_runtime_expression_async(
+        "getSelection().setBaseAndExtent(box.childNodes[1], 0, box.childNodes[1], 3)",
+    )
+    .await?;
+    let editor = page.viewport_editor().await?.context("text selection")?;
+    assert_eq!(editor.selection, 0..3);
+    let (reply, text) = tokio::sync::oneshot::channel();
+    let result = page
+        .edit_viewport(edit(2, editor.revision, Action::Cut { reply }))
+        .await?;
+    assert!(result.applied);
+    let text = text.await?.context("clipboard text")?;
+    assert_eq!(text, "abc");
+    assert_eq!(
+        page.evaluate_runtime_expression_async("box.innerHTML")
+            .await?["value"],
+        "<img><img>"
+    );
+    let caret = result.editor.context("caret after cut")?;
+    assert!(
+        page.edit_viewport(edit(3, caret.revision, Action::Paste { text }))
+            .await?
+            .applied
+    );
     assert_eq!(
         page.evaluate_runtime_expression_async("box.innerHTML")
             .await?["value"],

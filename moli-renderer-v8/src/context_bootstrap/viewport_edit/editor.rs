@@ -79,8 +79,37 @@ impl Editor {
 
     // A text-only clipboard cannot restore an image or another embedded object.
     // The page can still handle cut itself, even for an image-only selection.
-    pub(super) fn can_cut_as_text(&self, _dom: &DomHost) -> bool {
-        !self.password && !self.selection.is_empty()
+    pub(super) fn can_cut_as_text(&self, dom: &DomHost) -> bool {
+        if self.password || self.selection.is_empty() {
+            return false;
+        }
+        let Some(map) = &self.map else {
+            return true;
+        };
+        let Some([anchor, focus]) = map.selection else {
+            return false;
+        };
+        let [(start, from), (end, to)] = if self.reversed {
+            [focus, anchor]
+        } else {
+            [anchor, focus]
+        };
+        map.nodes.iter().all(|(&node, range)| {
+            if range.end < self.selection.start || range.start > self.selection.end {
+                return true;
+            }
+            let Some(element) = dom.element(node) else {
+                return true;
+            };
+            if !is_embedded_content(element) {
+                return true;
+            }
+            // Range.deleteContents removes the object only if both its boundaries
+            // are strictly inside the range. An endpoint inside it leaves it in place.
+            point_order_in_dom(dom, start, from, node, 0).is_some_and(|order| order.is_ge())
+                || point_order_in_dom(dom, end, to, node, dom.child_handles(node).count() as u32)
+                    .is_some_and(|order| order.is_le())
+        })
     }
 
     pub(super) fn into_snapshot(

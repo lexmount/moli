@@ -468,6 +468,54 @@ fn menu_select_all_includes_non_text_children_of_contenteditable() -> Result<()>
 }
 
 #[test]
+fn unsavable_cut_keeps_the_image_and_clipboard_for_menu_and_shortcut() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <div id="box" contenteditable style="height:100px"><img></div>
+        <script>
+        let cuts = 0;
+        box.oncontextmenu = () => getSelection().selectAllChildren(box);
+        box.oncut = () => ++cuts;
+        onkeydown = e => {
+            if (e.key === 'F2') document.title = cuts + '|' + box.innerHTML;
+        };
+        </script>"#,
+    )?;
+    cx.write_to_clipboard(ClipboardItem::new_string("keep me".into()));
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(150.), px(25.));
+    open_menu(&browser, &mut cx, position)?;
+    let cut = cx.debug_bounds("context-item-0").unwrap().center();
+    cx.simulate_click(cut, Default::default());
+    for count in 1..=2 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if count == 2 {
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-x"
+            } else {
+                "ctrl-x"
+            });
+        }
+        cx.simulate_keystrokes("f2");
+        wait_for_browser(&browser, &mut cx, "cut did not reach the page", |view| {
+            view.current()
+                .unwrap()
+                .title()
+                .starts_with(&format!("{count}|"))
+        })?;
+        browser.update(&mut cx, |view, _, _| {
+            assert_eq!(view.current().unwrap().title(), format!("{count}|<img>"));
+        })?;
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("keep me")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn readonly_menu_copy_stays_with_the_original_input() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>
