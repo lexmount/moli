@@ -18,6 +18,8 @@ pub(in crate::native_bridge) use dimensions::{
 };
 pub(in crate::native_bridge) use geometry::{image_x_getter_function, image_y_getter_function};
 pub(in crate::native_bridge) use src::image_current_src_getter_function;
+#[cfg(feature = "molio")]
+pub(super) use src::image_selected_source_url;
 pub(crate) use src::{
     apply_authorized_image_load_event_in_context, apply_image_attribute_mutation_plan,
     image_selected_request_key, image_selected_source, plan_image_attribute_mutation,
