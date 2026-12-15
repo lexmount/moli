@@ -56,6 +56,7 @@ uint32_t moli_headless_abi_version(void);
 MoliHeadless *moli_headless_create(void);
 
 /* Call once on a background thread. HTTP error pages also return OK.
+ * HTTP 204 and 205 return NAVIGATION_ERROR before any selector wait.
  * A second call returns ALREADY_STARTED and preserves the result.
  *
  * Pass sizeof(*request). A shorter prefix ending before an optional field

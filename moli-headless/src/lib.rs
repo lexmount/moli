@@ -220,6 +220,9 @@ impl Options {
         let FetchedDocument::Page(mut page) = document else {
             return Err(Failure(NAVIGATION_ERROR, "response is not a page".into()));
         };
+        if matches!(page.status(), 204 | 205) {
+            return Err(Failure(NAVIGATION_ERROR, "response has no document".into()));
+        }
         if let Some(selector) = self.selector {
             browser
                 .wait_for_selector_with_deadline(&mut page, &selector, deadline)

@@ -119,6 +119,45 @@ fn renders_after_redirect_and_selector_with_repeated_error_response_headers() {
 }
 
 #[test]
+fn no_document_statuses_fail_before_waiting_but_empty_and_error_pages_render() {
+    for (status, selector, expected) in [
+        (204, None, NAVIGATION_ERROR),
+        (204, Some(c"#never"), NAVIGATION_ERROR),
+        (205, None, NAVIGATION_ERROR),
+        (205, Some(c"#never"), NAVIGATION_ERROR),
+        (200, None, OK),
+        (500, Some(c"#ready"), OK),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = thread::spawn(move || {
+            let body = if status == 500 {
+                "<body><script>document.body.id='ready'</script>"
+            } else {
+                ""
+            };
+            write!(serve(&listener, "/"), "HTTP/1.1 {status} Test\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let req = MoliHeadlessRequest {
+            wait_selector: selector.map_or(ptr::null(), CStr::as_ptr),
+            ..request(&url)
+        };
+        let job = &MoliHeadless::default();
+        let code = unsafe { moli_headless_render(Some(job), &req, REQUEST_SIZE) };
+        server.join().unwrap();
+        let response = moli_headless_response(Some(job));
+        assert_eq!(code, expected, "HTTP {status}, selector {selector:?}");
+        if expected == OK {
+            assert_eq!(response.http_status, status);
+            assert_ne!(response.html.len, 0);
+        } else {
+            assert_eq!(response.html.len, 0);
+            assert_ne!(response.error.len, 0);
+        }
+    }
+}
+
+#[test]
 fn cancel_wakes_in_flight_navigation_without_waiting_for_server() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
