@@ -16,7 +16,7 @@ use crate::native_bridge::context_host::visual_resource_generation::VisualResour
 use crate::types::ImageRequestKey;
 use crate::{
     document_runtime::DomHandle,
-    resource::{DecodedImage, DecodedImageContent},
+    resource::{DecodedImage, DecodedImageContent, PreviousImagePixels},
 };
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
@@ -45,29 +45,16 @@ enum ImageResourceState {
 // Keep the decode and its byte permit together while the old image is painted.
 // Retaining ReadyImageResource would also keep the old request reusable.
 pub(super) struct PreviousImage {
-    decoded: Mutex<Option<Arc<DecodedImage>>>,
+    pub(super) decoded: Arc<PreviousImagePixels>,
     intrinsic_size: (f32, f32),
     visual_generation: VisualResourceGeneration,
 }
 
 impl PreviousImage {
-    pub(super) fn release_if_exclusive(&self) -> bool {
-        let mut decoded = self.decoded.lock();
-        let Some(image) = decoded.take() else {
-            return false;
-        };
-        match Arc::try_unwrap(image) {
-            Ok(image) => {
-                drop(decoded);
-                drop(image);
-            }
-            Err(shared) => {
-                *decoded = Some(shared);
-                return false;
-            }
+    pub(super) fn release_if_unused(&self) {
+        if self.decoded.release_if_unused() {
+            self.visual_generation.bump();
         }
-        self.visual_generation.bump();
-        true
     }
 }
 
@@ -88,18 +75,18 @@ impl ImageResourceSlot {
     ) -> Option<Arc<PreviousImage>> {
         let (decoded, intrinsic_size) = match &self.state {
             ImageResourceState::Ready(resource) => (
-                resource.decoded.clone()?,
+                resource.decoded.as_ref()?.retain_for_display(),
                 intrinsic_dimensions(resource, self.identity.request_key.density()),
             ),
             // Only a queued decode has a weak handle to reclaim the pixels.
             // Give its successor a separate holder so a stale job cannot evict them.
             ImageResourceState::DecodeQueued(_, Some(previous)) => {
-                (previous.decoded.lock().clone()?, previous.intrinsic_size)
+                (previous.decoded.clone(), previous.intrinsic_size)
             }
             _ => return self.previous_image().cloned(),
         };
         Some(Arc::new(PreviousImage {
-            decoded: Mutex::new(Some(decoded)),
+            decoded,
             intrinsic_size,
             visual_generation: visual_generation.clone(),
         }))
@@ -434,10 +421,9 @@ impl ImageResourceStore {
             return resource.for_layout(slot.identity.request_key.density());
         }
         let image = slot.previous_image()?;
-        Some(layout_image(
-            image.decoded.lock().as_deref()?,
-            image.intrinsic_size,
-        ))
+        image
+            .decoded
+            .with_image(|decoded| layout_image(decoded, image.intrinsic_size))
     }
 
     pub(super) fn canvas_image_pixels(
@@ -729,10 +715,10 @@ mod tests {
             .unwrap();
         assert!(store.complete_decode(
             &first,
-            Arc::new(DecodedImage {
-                content: DecodedImageContent::Raster(pixels),
-                permit: budget.reserve_decoded(4).unwrap(),
-            })
+            Arc::new(DecodedImage::new(
+                DecodedImageContent::Raster(pixels),
+                budget.reserve_decoded(4).unwrap(),
+            ))
         ));
         let check_display = |store: &ImageResourceStore| {
             assert!(weak.upgrade().is_some());
@@ -740,6 +726,13 @@ mod tests {
             assert_eq!(budget.counters().2, 4);
         };
         check_display(&store);
+        let shared = store
+            .ready_by_request
+            .get(first.document_handle, &first.request_key)
+            .unwrap()
+            .decoded
+            .clone()
+            .unwrap();
         store.prepare_replacement(first.element, first.document_handle);
         assert!(!store.has_ready_request(first.document_handle, &first.request_key));
         check_display(&store);
@@ -749,10 +742,8 @@ mod tests {
             .mark_decode_queued(&next, one_pixel_descriptor())
             .unwrap();
         check_display(&store);
-        let shared = store.slots[&next.element]
-            .retain_for_replacement(&store.visual_generation)
-            .unwrap();
-        assert!(!release.upgrade().unwrap().release_if_exclusive());
+        release.upgrade().unwrap().release_if_unused();
+        assert!(store.ready_for_layout(next.element).is_some());
         drop(shared);
         check_display(&store);
         store.prepare_replacement(next.element, next.document_handle);
