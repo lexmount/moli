@@ -148,6 +148,40 @@ fn svg_animated_string_attributes_preserve_lone_surrogates() {
 }
 
 #[test]
+fn retained_svg_lengths_do_not_undo_list_attribute_replacement() {
+    let mut vm = new_storage_html_test_vm(
+        "https://retained-svg-lengths-do-not-undo-list-attribute-replacement.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          for (const write of [
+            item => item.value = 10,
+            item => item.valueAsString = '9px',
+            item => item.newValueSpecifiedUnits(5, 3),
+            item => item.convertToSpecifiedUnits(6)
+          ]) {
+            text.setAttribute('x', '1px 2px');
+            const list = text.x.baseVal;
+            const old = list.getItem(0);
+            text.setAttribute('x', '7px 8px');
+            write(old);
+            if (text.getAttribute('x') !== '7px 8px' || list.getItem(0) === old ||
+                list.getItem(0).value !== 7) return false;
+          }
+          const item = text.x.baseVal.getItem(0);
+          item.valueInSpecifiedUnits = { valueOf() { text.setAttribute('x', '12'); return 3; } };
+          return text.getAttribute('x') === '12' && item.value === 3;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_animated_lengths_reflect_initial_and_content_attribute_values() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-length-reflection.test/",
@@ -2563,6 +2597,59 @@ fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
         .expect("SVG animated number probe should evaluate");
 
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn svg_length_wrappers_share_the_native_value_and_units() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-length-wrappers-share-the-native-value-and-units.test/",
+    );
+    vm.eval(
+        r#"
+globalThis.rectForLength = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+rectForLength.setAttribute('width', '12px');
+globalThis.nativeItem = rectForLength.width.baseVal;
+"#,
+    )
+    .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let target = global
+            .get(scope, crate::util::v8str(scope, "nativeItem").into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .unwrap();
+        let handler = v8::Object::new(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        assert_eq!(
+            global.create_data_property(
+                scope,
+                crate::util::v8str(scope, "wrapped").into(),
+                proxy.into()
+            ),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    let result = vm.eval(r#"
+        (() => {
+          if (wrapped.value !== 12 || wrapped.valueAsString !== '12px') return false;
+          wrapped.newValueSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_IN, 1);
+          if (nativeItem.value !== 96 || wrapped.unitType !== SVGLength.SVG_LENGTHTYPE_IN) return false;
+          wrapped.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX);
+          wrapped.valueInSpecifiedUnits = 25;
+          if (rectForLength.getAttribute('width') !== '25px') return false;
+          rectForLength.setAttribute('width', '42px');
+          if (wrapped.value !== 42) return false;
+          try { rectForLength.width.animVal.value = 2; } catch (e) {
+            return e.name === 'NoModificationAllowedError';
+          }
+          return false;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]

@@ -2523,8 +2523,13 @@ pub(super) fn sync_svg_length_from_owner_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: v8::Local<'s, v8::Object>,
 ) {
-    // Only an individual animated attribute has a default. List items retain
-    // their separate list ownership and synchronization rules.
+    if let Some(list) = get_private_value(scope, length, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    {
+        sync_svg_value_list_from_owner_attribute(scope, list, SvgListKind::Length);
+        return;
+    }
+    // Only an individual animated attribute has a default.
     let Some(initial) = get_private_value(scope, length, SVG_LENGTH_INITIAL_VALUE_SLOT)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
