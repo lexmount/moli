@@ -1299,11 +1299,42 @@ pub(super) struct EventSourceStreamingChunkDelivery<'s> {
     pub(super) messages: Vec<crate::network_host::EventSourceMessage>,
 }
 
+pub(super) struct XhrTextDecoder {
+    pub(super) inner: moli_encoding::XhrResponseDecoder,
+    // Only HTML and XML responses eligible for document parsing need a MIME.
+    pub(super) document_mime: Option<String>,
+}
+
+pub(super) struct XhrDocumentMetadata {
+    pub(super) mime: String,
+    pub(super) character_set: &'static str,
+}
+
+fn append_xhr_text_chunk(text: &mut String, chunk: String) {
+    // HTML sniffing can defer the entire response until finish().
+    if text.is_empty() {
+        *text = chunk;
+    } else {
+        text.push_str(&chunk);
+    }
+}
+
+impl XhrTextDecoder {
+    pub(super) fn finish(mut self, mut text: String) -> (String, Option<XhrDocumentMetadata>) {
+        append_xhr_text_chunk(&mut text, self.inner.finish());
+        let document = self.document_mime.map(|mime| XhrDocumentMetadata {
+            mime,
+            character_set: self.inner.encoding_name(),
+        });
+        (text, document)
+    }
+}
+
 pub(super) enum XhrStreamingDecoder {
     Bytes,
-    Text(moli_encoding::XhrResponseDecoder),
+    Text(XhrTextDecoder),
     Document {
-        decoder: moli_encoding::XhrResponseDecoder,
+        decoder: XhrTextDecoder,
         source: String,
     },
     NullDocument,
@@ -1345,15 +1376,10 @@ impl XhrStreamingResponseState {
         }
         self.loaded = self.loaded.saturating_add(bytes.len());
         let decoded = match &mut self.decoder {
-            XhrStreamingDecoder::Text(decoder) => decoder.push(bytes),
+            XhrStreamingDecoder::Text(decoder) => decoder.inner.push(bytes),
             XhrStreamingDecoder::Document { decoder, source } => {
                 // Only the parser consumes a document response, at EOF.
-                let chunk = decoder.push(bytes);
-                if source.is_empty() {
-                    *source = chunk;
-                } else {
-                    source.push_str(&chunk);
-                }
+                append_xhr_text_chunk(source, decoder.inner.push(bytes));
                 String::new()
             }
             XhrStreamingDecoder::Bytes | XhrStreamingDecoder::NullDocument => String::new(),
@@ -1375,18 +1401,18 @@ impl XhrStreamingResponseState {
         let loaded = self.loaded;
         Some(match self.decoder {
             XhrStreamingDecoder::Bytes => return None,
-            XhrStreamingDecoder::Text(mut decoder) => XhrStreamingBody::DecodedText {
-                tail: decoder.finish(),
-                character_set: decoder.encoding_name(),
-                loaded,
-            },
-            XhrStreamingDecoder::Document {
-                mut decoder,
-                mut source,
-            } => {
-                source.push_str(&decoder.finish());
+            XhrStreamingDecoder::Text(decoder) => {
+                let (tail, document) = decoder.finish(String::new());
+                XhrStreamingBody::DecodedText {
+                    tail,
+                    document,
+                    loaded,
+                }
+            }
+            XhrStreamingDecoder::Document { decoder, source } => {
+                let (source, document) = decoder.finish(source);
                 XhrStreamingBody::Document {
-                    source: Some((source, decoder.encoding_name())),
+                    source: document.map(|metadata| (source, metadata)),
                     loaded,
                 }
             }
@@ -1993,7 +2019,27 @@ pub(super) enum ModuleGraphFetchOrdering {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageRequestCorsMode, ImageRequestKey, PendingSubresourceContinuation};
+    use super::{
+        ImageRequestCorsMode, ImageRequestKey, PendingSubresourceContinuation,
+        append_xhr_text_chunk,
+    };
+
+    #[test]
+    fn xhr_document_adopts_the_first_nonempty_decoder_buffer() {
+        use moli_encoding::{XhrResponseDecoder, XhrResponseTextKind};
+
+        let mut decoder = XhrResponseDecoder::new(XhrResponseTextKind::Html, None);
+        let html = vec![b' '; 1024 * 1024];
+        let mut source = decoder.push(&html);
+        assert!(source.is_empty());
+        let output = decoder.finish();
+        assert_eq!(output.len(), html.len());
+        let buffer = output.as_ptr();
+        append_xhr_text_chunk(&mut source, output);
+        assert_eq!(source.as_ptr(), buffer);
+        append_xhr_text_chunk(&mut source, "</html>".to_owned());
+        assert!(source.ends_with(" </html>"));
+    }
 
     #[test]
     fn image_request_identity_canonicalizes_cross_origin_state() {

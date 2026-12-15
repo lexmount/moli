@@ -2295,13 +2295,13 @@ fn deliver_streaming_text_headers(
     vm: &mut StandaloneScriptVmHarness,
     length: usize,
 ) -> (u64, crate::types::NetworkBodySourceId) {
-    deliver_streaming_xhr_headers(vm, length, "text/plain; charset=utf-8")
+    deliver_streaming_xhr_headers(vm, length, &["text/plain; charset=utf-8"])
 }
 
 fn deliver_streaming_xhr_headers(
     vm: &mut StandaloneScriptVmHarness,
     length: usize,
-    content_type: &str,
+    content_types: &[&str],
 ) -> (u64, crate::types::NetworkBodySourceId) {
     let pending = vm.take_pending_subresource_fetch_infos();
     assert_eq!(pending.len(), 1);
@@ -2313,10 +2313,11 @@ fn deliver_streaming_xhr_headers(
         final_url: request_url.clone(),
         status: 200,
         status_text: None,
-        headers: vec![
-            ("Content-Type".to_owned(), content_type.as_bytes().to_vec()),
-            ("Content-Length".to_owned(), length.to_string().into_bytes()),
-        ],
+        headers: content_types
+            .iter()
+            .map(|value| ("Content-Type".to_owned(), value.as_bytes().to_vec()))
+            .chain([("Content-Length".to_owned(), length.to_string().into_bytes())])
+            .collect(),
         request_cookie_report: None,
         cookie_set_reports: Vec::new(),
         redirected: false,
@@ -2427,7 +2428,7 @@ fn streaming_xhr_document_uses_the_effective_mime_without_rereading_the_capture(
             "#,
         )
         .unwrap();
-        let (internal_id, source) = deliver_streaming_xhr_headers(&mut vm, length, mime);
+        let (internal_id, source) = deliver_streaming_xhr_headers(&mut vm, length, &[mime]);
         if let Some(value) = override_mime {
             vm.eval(&format!("xhr.overrideMimeType('{value}')"))
                 .unwrap();
@@ -2458,6 +2459,52 @@ fn streaming_xhr_document_uses_the_effective_mime_without_rereading_the_capture(
             );
         } else {
             assert_eq!(vm.eval("xhr.response === null").unwrap(), "true");
+        }
+    }
+}
+
+#[test]
+fn streaming_xhr_uses_the_final_content_type_for_response_xml() {
+    let mut vm = new_storage_test_vm("https://xhr-content-types.test/");
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Xhr,
+        ),
+    );
+    for response_type in ["", "document"] {
+        for (types, override_mime, expected) in [
+            (["application/xml", "text/plain"], None, "null"),
+            (["text/plain", "application/xml"], None, "x"),
+            (["application/xml", "text/plain"], Some("text/xml"), "x"),
+        ] {
+            vm.eval(&format!(
+                r#"
+                globalThis.xhr = new XMLHttpRequest();
+                xhr.open("GET", "/data");
+                xhr.responseType = "{response_type}";
+                xhr.send();
+                "#
+            ))
+            .unwrap();
+            let (id, source) = deliver_streaming_xhr_headers(&mut vm, 4, &types);
+            if let Some(value) = override_mime {
+                vm.eval(&format!("xhr.overrideMimeType('{value}')"))
+                    .unwrap();
+            }
+            vm.append_streaming_async_subresource_fetch_chunk(source, b"<x/>".to_vec());
+            vm.finish_streaming_async_subresource_fetch(id, source, Ok(()))
+                .unwrap();
+            assert_eq!(
+                vm.eval("xhr.responseXML && xhr.responseXML.documentElement.localName")
+                    .unwrap(),
+                expected,
+                "type={response_type:?}, headers={types:?}, override={override_mime:?}",
+            );
+            if response_type.is_empty() {
+                assert_eq!(vm.eval("xhr.responseText").unwrap(), "<x/>");
+            } else {
+                assert_eq!(vm.eval("xhr.response === xhr.responseXML").unwrap(), "true");
+            }
         }
     }
 }
