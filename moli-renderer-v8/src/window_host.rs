@@ -1341,13 +1341,23 @@ fn mouse_event_relative_coordinates<'s>(
                 return None;
             }
         };
+        let fractional = event_subclass_kind(scope, event) == Some(EventSubclassKind::PointerEvent)
+            && !matches!(
+                event_type_string(scope, event).as_deref(),
+                Some("click" | "auxclick" | "contextmenu")
+            );
+        let offset = |value: f32| {
+            let value = f64::from(value);
+            if fractional { value } else { value.round() }
+        };
         [
-            f64::from(position.offset.x),
-            f64::from(position.offset.y),
+            offset(position.offset.x),
+            offset(position.offset.y),
             f64::from(position.layer.x),
             f64::from(position.layer.y),
         ]
     } else {
+        // Without a layout target, offsetX/Y return the original page coordinates.
         [page_x, page_y, page_x, page_y]
     };
     let values = coordinates.map(|coordinate| v8::Number::new(scope, coordinate).into());
@@ -1379,15 +1389,9 @@ fn mouse_event_relative_getter<'s>(
             MouseRelativeCoordinate::LayerX | MouseRelativeCoordinate::LayerY => {
                 rv.set_int32(value.floor() as i32);
             }
-            _ if event_subclass_kind(scope, receiver) == Some(EventSubclassKind::PointerEvent)
-                && !matches!(
-                    event_type_string(scope, receiver).as_deref(),
-                    Some("click" | "auxclick" | "contextmenu")
-                ) =>
-            {
+            MouseRelativeCoordinate::OffsetX | MouseRelativeCoordinate::OffsetY => {
                 rv.set_double(value);
             }
-            _ => rv.set_double(value.round()),
         }
     }
 }
