@@ -115,6 +115,21 @@ pub(crate) fn svg_text_style(computed: &ComputedValues) -> TextStyle<'static, 's
     text_style_in_units(computed, computed.effective_zoom)
 }
 
+/// Canvas text never collapses whitespace and ignores zoom and minimum font
+/// sizes: Chromium resets the canvas font's computed size to its specified one.
+pub(crate) fn canvas_text_style(
+    computed: &ComputedValues,
+) -> TextStyle<'static, 'static, TextBrush> {
+    let mut style = text_style_in_units(computed, computed.effective_zoom);
+    // Chromium applies the element's letter and word spacing twice: once
+    // through the font description and once through the text run.
+    style.letter_spacing *= 2.0;
+    style.word_spacing *= 2.0;
+    style.font_size = computed.get_font().font_size.computed_size.px();
+    style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+    style
+}
+
 fn text_style_in_units(
     computed: &ComputedValues,
     zoom: Zoom,
@@ -276,10 +291,6 @@ fn font_family_name(family: &SingleFontFamily) -> FontFamilyName<'static> {
     match family {
         SingleFontFamily::FamilyName(name) => {
             let name: &str = name.name.as_ref();
-            #[cfg(target_vendor = "apple")]
-            if name == "-apple-system" {
-                return FontFamilyName::Generic(GenericFamily::SystemUi);
-            }
             #[cfg(target_os = "macos")]
             if name == "BlinkMacSystemFont" {
                 return FontFamilyName::Generic(GenericFamily::SystemUi);
