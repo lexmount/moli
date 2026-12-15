@@ -23,7 +23,8 @@ pub(crate) use navigator::{
 pub(super) use navigator::{
     build_legacy_storage_info_object, build_legacy_storage_quota_object,
     global_caches_getter_callback, install_cache_template_bindings, navigator_get_battery_callback,
-    navigator_java_enabled_callback, navigator_media_devices_get_user_media_callback,
+    navigator_java_enabled_callback, navigator_legacy_get_user_media_callback,
+    navigator_media_devices_get_user_media_callback,
     navigator_permissions_query_callback, navigator_send_beacon_callback,
     navigator_storage_estimate_callback, navigator_storage_get_directory_callback,
     navigator_storage_persist_callback, navigator_storage_persisted_callback,
