@@ -164,35 +164,94 @@ fn text_control_pointer_places_caret_and_extends_a_selection() {
 fn text_control_mouse_preserves_focus_ranges_until_the_next_click() {
     run_page_vm_large_stack_async_test("text-control-focus-selection", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
-        for (control, event, inside) in [
-            ("field", "focus", false),
-            ("area", "focusin", false),
-            ("field", "focus", true),
+        for (control, event, inside, preselected) in [
+            ("field", "focus", false, false),
+            ("area", "focusin", false, false),
+            ("field", "focus", true, false),
+            ("field", "focus", false, true),
+            ("area", "focusin", true, true),
         ] {
             let mut page = editor_page(&loader);
             page.vm_mut().eval(&format!(
                 "{control}.value='abcdef'; {control}.addEventListener('{event}', () => {control}.setSelectionRange(0,1))"
             )).unwrap();
+            if preselected {
+                page.vm_mut()
+                    .eval(&format!("{control}.setSelectionRange(0,1)"))
+                    .unwrap();
+            }
             let end = editor_point(&mut page, control, EditorPoint::Character(5, 0.8));
             let first = if inside {
                 character_point(&mut page, control, 0)
             } else {
                 end
             };
-            click(&mut page, first, 1, 0);
-            let selected = selected_value(&mut page, control);
+            let case = format!("{control} {event}, inside={inside}, preselected={preselected}");
+            for action in ["mousedown", "mouseup"] {
+                mouse(&mut page, action, first, 1, 0);
+                assert_eq!(selected_value(&mut page, control), "a", "{case} {action}");
+            }
             assert!(page.vm_mut().insert_text_into_active_control("X").unwrap());
             assert_eq!(
                 page.vm_mut().eval(&format!("{control}.value")).unwrap(),
-                "Xbcdef"
+                "Xbcdef",
+                "{case}"
             );
-            assert_eq!(selected, "a");
 
             page.vm_mut()
                 .eval(&format!("{control}.setSelectionRange(0,1)"))
                 .unwrap();
             click(&mut page, end, 1, 0);
             assert_eq!(selection(&mut page, control), "6:6:none");
+        }
+    });
+}
+
+#[test]
+fn text_control_mouse_distinguishes_focus_range_writes_from_cached_selection() {
+    run_page_vm_large_stack_async_test("text-control-focus-scope", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let append = ("6:6:none", "abcdefX");
+        let replace = ("0:1:none", "Xbcdef");
+        for (setup, (range, expected)) in [
+            ("", append),
+            (
+                "field.onmousedown = () => field.setSelectionRange(0, 1)",
+                append,
+            ),
+            ("field.onfocus = () => area.setSelectionRange(0, 1)", append),
+            (
+                "field.onfocus = () => field.setSelectionRange(0, 0)",
+                append,
+            ),
+            ("field.onfocus = () => field.selectionStart = 0", append),
+            ("field.onfocus = () => field.selectionEnd = 1", replace),
+            (
+                "field.onfocus = () => { field.selectionStart = 0; field.selectionEnd = 1 }",
+                replace,
+            ),
+            (
+                "field.onfocus = () => { field.setSelectionRange(0, 1); area.setSelectionRange(0, 1) }",
+                replace,
+            ),
+        ] {
+            let mut page = editor_page(&loader);
+            page.vm_mut()
+                .eval(&format!(
+                    "field.value = 'abcdef'; field.setSelectionRange(0, 1); {setup}"
+                ))
+                .unwrap();
+            let end = editor_point(&mut page, "field", EditorPoint::Character(5, 0.8));
+            for action in ["mousedown", "mouseup"] {
+                mouse(&mut page, action, end, 1, 0);
+                assert_eq!(selection(&mut page, "field"), range, "{setup} {action}");
+            }
+            assert!(page.vm_mut().insert_text_into_active_control("X").unwrap());
+            assert_eq!(
+                page.vm_mut().eval("field.value").unwrap(),
+                expected,
+                "{setup}"
+            );
         }
     });
 }
