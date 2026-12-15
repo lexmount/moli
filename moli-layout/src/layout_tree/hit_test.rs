@@ -381,6 +381,7 @@ where
         let fragment = self.fragment(entry.fragment)?;
         let LayoutFragmentKind::Text {
             box_id,
+            output_range,
             source_utf16_range,
             rtl,
             ..
@@ -390,12 +391,16 @@ where
         };
         let local_to_viewport = self.local_to_viewport(entry.coordinate_space)?;
         let local_point = local_to_viewport.inverse()?.map_point(viewport_point);
-        let source_len = source_utf16_range
-            .end
-            .saturating_sub(source_utf16_range.start);
         let on_left_half = local_point.x <= fragment.rect.x + fragment.rect.width * 0.5;
         let at_source_start = if *rtl { !on_left_half } else { on_left_half };
-        let fragment_offset = if at_source_start { 0 } else { source_len };
+        let source_offset = if at_source_start {
+            source_utf16_range.start
+        } else {
+            let end = source_utf16_range.end;
+            self.text_offsets.get(box_id).map_or(end, |offsets| {
+                offsets.source_at_fragment_end(output_range.end, end)
+            })
+        };
         let caret_x = if at_source_start == *rtl {
             fragment.rect.right()
         } else {
@@ -403,7 +408,7 @@ where
         };
         Some(LayoutCaretPosition {
             source: entry.source,
-            utf16_offset: Some(source_utf16_range.start + fragment_offset),
+            utf16_offset: Some(source_offset),
             rect: local_to_viewport.map_rect(LayoutRect::new(
                 caret_x,
                 fragment.rect.y,

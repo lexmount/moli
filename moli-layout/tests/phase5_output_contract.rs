@@ -2877,6 +2877,112 @@ fn caret_query_uses_parley_cluster_sides_and_inline_direction() {
 }
 
 #[test]
+fn collapsed_whitespace_run_shares_the_geometry_of_its_single_space() {
+    fn layout(text: &'static str) -> LayoutPassResult<usize> {
+        let source = Source(vec![
+            Node::element("root", vec![1]),
+            Node::text("text", text),
+        ]);
+        let mut styles = Styles::default();
+        styles
+            .0
+            .insert(0, fixed_size(LayoutDisplay::Block, 200.0, 80.0));
+        styles
+            .0
+            .insert(1, resolved(LayoutDisplay::Inline, Style::default()));
+        build(&source, &mut styles)
+    }
+    fn rects(
+        output: &LayoutPassResult<usize>,
+        utf16_range: std::ops::Range<usize>,
+    ) -> Vec<LayoutRect> {
+        let mut rects = output
+            .text_range_rects(1, utf16_range)
+            .into_iter()
+            .map(|quad| quad.bounding_rect())
+            .collect::<Vec<_>>();
+        rects.sort_by(|left, right| left.x.total_cmp(&right.x));
+        rects
+    }
+    fn assert_rects(actual: &[LayoutRect], expected: &[LayoutRect]) {
+        assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert_rect(*actual, *expected);
+        }
+    }
+
+    let single_render = layout("ab cd");
+    let output = layout("ab     cd");
+    let space = rects(&single_render, 2..3);
+    assert_eq!(space.len(), 1);
+    let single_rect = space[0];
+    let fragments = output
+        .source_output(1)
+        .unwrap()
+        .fragments
+        .into_iter()
+        .filter_map(|id| match &output.fragment(id)?.kind {
+            LayoutFragmentKind::Text {
+                source_utf16_range, ..
+            } => Some(source_utf16_range.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(fragments.contains(&(2..3)));
+    assert!(
+        fragments
+            .iter()
+            .all(|range| range.end <= 3 || range.start >= 7)
+    );
+    // Like Blink, the run's first character is the rendered space and the
+    // rest of the run is a zero-width region after it: a selection covering
+    // the first character includes the whole space, and a selection entirely
+    // past it is zero-width at the space's end edge.
+    assert_rects(&rects(&output, 2..7), &space);
+    assert_rects(&rects(&output, 3..5), &rects(&single_render, 3..3));
+    assert_rects(&rects(&output, 3..7), &rects(&single_render, 3..3));
+    // The tail's zero-width rect merges with the c rect, so a selection
+    // crossing both renders as c alone.
+    assert_rects(&rects(&output, 4..8), &rects(&single_render, 3..4));
+    // A caret sits before the first character of the run and after its last.
+    assert_rects(&rects(&output, 2..2), &rects(&single_render, 2..2));
+    for offset in [3, 4, 5, 6, 7] {
+        assert_rects(
+            &rects(&output, offset..offset),
+            &rects(&single_render, 3..3),
+        );
+    }
+
+    let caret = |ratio: f32| {
+        let point = LayoutPoint::new(
+            single_rect.x + single_rect.width * ratio,
+            single_rect.y + single_rect.height * 0.5,
+        );
+        output
+            .caret_position(point)
+            .expect("the space should resolve a caret")
+    };
+    let left = caret(0.25);
+    let right = caret(0.75);
+    assert_eq!((left.source, left.utf16_offset), (1, Some(2)));
+    assert_eq!((right.source, right.utf16_offset), (1, Some(7)));
+    assert_close(left.rect.bounding_rect().x, single_rect.x);
+    assert_close(right.rect.bounding_rect().x, single_rect.right());
+
+    let trailing = layout("ab     ");
+    let last_glyph = rects(&trailing, 1..2)[0];
+    let point = LayoutPoint::new(
+        last_glyph.x + last_glyph.width * 0.75,
+        last_glyph.y + last_glyph.height * 0.5,
+    );
+    assert_eq!(
+        trailing.caret_position(point).unwrap().utf16_offset,
+        Some(2)
+    );
+    assert_rects(&rects(&trailing, 2..7), &rects(&trailing, 2..2));
+}
+
+#[test]
 fn split_inline_continuations_remain_mapped_to_the_originating_element() {
     let source = Source(vec![
         Node::element("root", vec![1]),

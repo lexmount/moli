@@ -457,7 +457,7 @@ impl TextCollector<'_> {
             };
             for character in self.context.transform.transform(source, transform) {
                 match classify_text_character(character, whitespace) {
-                    TextCharacter::Collapsible { .. } => {
+                    TextCharacter::Collapsible => {
                         self.context.pending_space.get_or_insert(query);
                     }
                     TextCharacter::ForcedBreak { preserve_pending } => {

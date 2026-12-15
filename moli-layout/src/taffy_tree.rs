@@ -3090,7 +3090,7 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
         line_clamp: None,
         content_widths: InlineContentWidthsMemo::default(),
         text_spans: Vec::new(),
-        source_map: Vec::new(),
+        offset_mapping: Default::default(),
         selection: None,
         objects: Vec::new(),
         font_metrics: Vec::new(),
