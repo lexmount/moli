@@ -6649,6 +6649,64 @@ fn exec_command_create_link_preserves_native_ranges_and_dispatches_input() {
 }
 
 #[test]
+fn exec_command_link_events_follow_the_selected_content_without_mutations() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-selection-input.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const sel = getSelection(), events = [], failures = [];
+  box.onbeforeinput = () => events.push("beforeinput");
+  box.oninput = e => events.push([e.inputType, e.data, e.dataTransfer === null,
+    e.target === box && e.isTrusted && e.bubbles && !e.cancelable]);
+  box.innerHTML = '<a href="x">link</a>foo<b>bar</b>baz';
+  const original = box.innerHTML, link = box.firstChild, bold = box.querySelector("b");
+
+  function check(command, value, type, data) {
+    const range = sel.getRangeAt(0), text = sel.toString();
+    const {anchorNode, anchorOffset, focusNode, focusOffset} = sel;
+    const ok = document.execCommand(command, false, value);
+    const delivered = events.splice(0);
+    if (!ok || JSON.stringify(delivered) !== JSON.stringify([[type, data, true, true]]) ||
+        box.innerHTML !== original || box.firstChild !== link || sel.getRangeAt(0) !== range ||
+        sel.toString() !== text || sel.anchorNode !== anchorNode || sel.anchorOffset !== anchorOffset ||
+        sel.focusNode !== focusNode || sel.focusOffset !== focusOffset)
+      failures.push([command, value, ok, delivered, box.innerHTML]);
+  }
+  sel.setBaseAndExtent(bold, 1, bold.firstChild, 0);
+  check("unlink", "", "", null);
+  check("unlink", "ignored", "", null);
+  sel.setBaseAndExtent(link.nextSibling, 0, link.nextSibling, 2);
+  check("unlink", "", "", null);
+  sel.setBaseAndExtent(link.firstChild, 1, link.firstChild, 3);
+  check("createLink", "x", "insertLink", "x");
+  if (document.execCommand("undo") || events.length)
+    failures.push(["history", events.splice(0)]);
+
+  sel.collapse(bold.firstChild, 1);
+  if (!document.execCommand("unlink") || events.length)
+    failures.push(["caret", events.splice(0)]);
+  for (const html of ["<span></span>", "<br>", '<span hidden="">hidden</span>',
+                      '<span contenteditable="false">protected</span>']) {
+    box.innerHTML = html;
+    sel.selectAllChildren(box);
+    document.execCommand("unlink");
+    if (box.innerHTML !== html || events.length) failures.push([html, box.innerHTML, events.splice(0)]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("link command input on an unchanged selection");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_unlink_preserves_ranges_and_link_metadata() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-link.test/",
