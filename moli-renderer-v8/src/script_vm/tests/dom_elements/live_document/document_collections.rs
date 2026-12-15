@@ -524,6 +524,34 @@ fn live_document_enumerates_supported_property_names_in_document_order() {
 }
 
 #[test]
+fn native_id_indexes_and_selector_matching_ignore_foreign_ids() {
+    let mut vm = new_storage_html_test_vm(
+        "https://native-id-indexes-and-selector-matching-ignore-foreign-ids.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const root of [document, document.createDocumentFragment()]) {
+            const element = document.createElement("div");
+            element.setAttributeNS("urn:other", "id", "foreign");
+            (root.body || root).append(element);
+            if (root.getElementById("foreign") !== null || element.matches('#foreign')) return false;
+            element.setAttributeNS(null, "id", "real");
+            if (element.id !== "real" || root.getElementById("real") !== element ||
+                !element.matches('#real') || root.querySelector('#foreign')) return false;
+            element.id = "updated";
+            if (root.getElementById("real") || root.getElementById("updated") !== element) return false;
+            element.removeAttributeNS(null, "id");
+            if (root.getElementById("updated") || root.getElementById("foreign") ||
+                element.getAttributeNS("urn:other", "id") !== "foreign") return false;
+            element.remove();
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn legacy_named_access_filters_name_candidates_by_consumer() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
