@@ -1440,12 +1440,15 @@ fn build_form_reset_plan(runtime: &PageScriptHost, handle: DomHandle) -> Option<
             if input_type.is_checkable() {
                 Some(FormResetPlan::Checked {
                     handle,
-                    checked: element.attribute("checked").is_some(),
+                    checked: element.attribute_ns("", "checked").is_some(),
                 })
             } else {
                 Some(FormResetPlan::InputValue {
                     handle,
-                    value: element.attribute("value").unwrap_or_default().to_owned(),
+                    value: element
+                        .attribute_ns("", "value")
+                        .unwrap_or_default()
+                        .to_owned(),
                 })
             }
         }
@@ -1464,7 +1467,7 @@ fn build_form_reset_plan(runtime: &PageScriptHost, handle: DomHandle) -> Option<
                         .dom_host()
                         .node(option)
                         .and_then(Node::as_element)
-                        .is_some_and(|element| element.attribute("selected").is_some());
+                        .is_some_and(|element| element.attribute_ns("", "selected").is_some());
                     (option, selected)
                 })
                 .collect(),
