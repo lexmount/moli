@@ -770,7 +770,7 @@ impl MainDocumentBodyProgressSource {
                 DocumentNetworkResponse {
                     final_url: &response.final_url,
                     mime_type: self.response_mime_type.as_deref(),
-                status: response.status,
+                    status: response.status,
                     headers: &response.headers,
                     cookie_set_reports: &[],
                     from_cache: response.from_cache,

@@ -39,7 +39,13 @@ use crate::{
         CachedStreamingResponseLookup, RawStreamingResponseCollector, RequestHttpVersion,
         RequestTransferMetrics, ResponseCollector, StreamingCachePlan, StreamingHtmlResponseStart,
         StreamingResponseCollector, cached_streaming_response_body_exceeds_response_limit,
-        cached_streaming_response_needs_validation, configure_http_easy, cookie_access_report_for_request, cookie_header_from_report, finalized_request_headers, finish_streaming_cached_response, load_cached_streaming_response_lookup, log_request_completion, merge_cached_not_modified_streaming_response_lookup, next_followed_redirect_url_from_parts, outgoing_request_headers_for_url, remove_cached_response, request_cache_policy_for_url, request_sends_body, response_headers_forbid_cache_storage, transfer_metrics_from_easy,
+        cached_streaming_response_needs_validation, configure_http_easy,
+        cookie_access_report_for_request, cookie_header_from_report, finalized_request_headers,
+        finish_streaming_cached_response, load_cached_streaming_response_lookup,
+        log_request_completion, merge_cached_not_modified_streaming_response_lookup,
+        next_followed_redirect_url_from_parts, outgoing_request_headers_for_url,
+        remove_cached_response, request_cache_policy_for_url, request_sends_body,
+        response_headers_forbid_cache_storage, transfer_metrics_from_easy,
         validation_headers_for_cached_streaming_response_lookup,
     },
     cancellation::ResponseProgress,
@@ -4233,7 +4239,7 @@ fn cache_only_miss_start(request: &Request, current_url: &Url) -> StreamingHtmlR
         // response. Consumers must not invent transfer bytes or protocol data.
         cache_state: crate::ResponseCacheState::Local,
         preload_state: Default::default(),
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
         network_request_extra_info: None,
     }
 }

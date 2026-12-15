@@ -72,7 +72,7 @@ async fn window_service_worker_response_filter_survives_streaming_clone_and_cach
                     from_cache: false,
                     cache_state: Default::default(),
                     preload_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 };
                 let mut metadata = head.fetch_metadata(
                     &moli_url::WebOrigin::from_url(&request.url),
@@ -268,7 +268,7 @@ async fn window_filtered_fetch_preserves_internal_head_through_clone_and_cache()
                 from_cache: false,
                 cache_state: Default::default(),
                 preload_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             if streaming {
                 let body_source_id = crate::network_host::new_network_body_source_id();

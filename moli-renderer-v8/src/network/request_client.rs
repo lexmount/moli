@@ -1644,10 +1644,19 @@ impl ResourceRequestClient {
             .cache_request_headers(&request);
         let cache_only =
             HttpCacheRequestPolicy::from_headers(&cache_request_headers).only_if_cached;
-        let cache_key =
+        // A partition's HTTP cache must see updates from every page. Standalone
+        // clients without that store still need the in-memory Fetch/XHR cache.
+        let use_http_cache = matches!(
+            request.browser_request_metadata(),
+            Some(BrowserRequestMetadata::Fetch | BrowserRequestMetadata::Xhr)
+        ) && self.resource_runtime.client().has_http_cache();
+        let cache_key = if use_http_cache {
+            None
+        } else {
             raw_subresource_memory_cache_key(&request, &cache_request_headers).map(|key| {
                 key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
-            });
+            })
+        };
         let (lookup, cache_write) = if let Some(cache_key) = &cache_key {
             let mut cache = self.resource_runtime.memory_cache().lock();
             let lookup = cache.lookup_raw_subresource(
@@ -1743,7 +1752,7 @@ impl ResourceRequestClient {
             head.cache_state = moli_fetch::ResponseCacheState::Validated;
             head.request_cookie_report = response.request_cookie_report.clone();
             head.cookie_set_reports = response.cookie_set_reports.clone();
-            head.negotiated_http_version = response.negotiated_http_version;
+            head.network_metadata = response.network_metadata.clone();
             if let Some(sizes) = cached.payload.body_sizes() {
                 cancel_handle.set_response_body_sizes(sizes);
             }
@@ -1817,7 +1826,7 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<StreamingRawResponse>> {
-        let request = self.apply_network_policy(request)?;
+        let request = self.apply_observed_network_policy(request)?;
         let (observed, _) = self
             .fetch_raw_stream_after_policy(request, cancel_handle, true, None)
             .await?;

@@ -309,6 +309,7 @@ pub(super) fn emit_main_document_response_received(
         timestamp,
         final_url,
         status,
+        None,
         response_mime_type,
         response_headers,
         encoded_data_length,

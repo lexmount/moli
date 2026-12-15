@@ -45,9 +45,9 @@ use http_auth::parser::ChallengeParser;
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
 use moli_dom::NodeId;
 use moli_fetch::{
-    MaterializedResponseBody, NetworkRequestExtraInfo, NetworkResponseExtraInfo,
-    NetworkResponseMetadata, RedirectInfo, RequestAuth, RequestAuthScheme, RequestAuthTarget,
-    Response, ResponseBody, ResponseHead,
+    MaterializedResponseBody, NegotiatedHttpVersion, NetworkRequestExtraInfo,
+    NetworkResponseExtraInfo, NetworkResponseMetadata, RedirectInfo, RequestAuth,
+    RequestAuthScheme, RequestAuthTarget, Response, ResponseBody, ResponseHead,
 };
 use moli_web_mime::{extract_response_mime_essence, is_json_mime};
 

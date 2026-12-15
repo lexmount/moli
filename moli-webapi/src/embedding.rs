@@ -4,8 +4,6 @@ use std::rc::Rc;
 
 type ObjectCallback = for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>);
 type ObjectPredicate = for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>) -> bool;
-type InterfaceFactory =
-    for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, &str) -> Option<v8::Local<'s, v8::Object>>;
 type ScriptCall = for<'s, 'i> fn(
     &mut v8::PinScope<'s, 'i>,
     v8::Local<'s, v8::Function>,
@@ -27,7 +25,6 @@ pub type WebIdlCallbackInvocation<'s> = for<'i> fn(
 /// Callbacks execute in the current (callee) realm, including for borrowed methods.
 pub struct RealmCallbacks {
     pub refresh_performance_entry: Option<ObjectCallback>,
-    pub new_interface_instance: Option<InterfaceFactory>,
     pub call_function: Option<ScriptCall>,
     pub is_window_named_properties_object: Option<ObjectPredicate>,
     /// Synchronizes a live SVG point from its owner before reading or writing it.

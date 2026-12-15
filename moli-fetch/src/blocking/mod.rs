@@ -571,7 +571,7 @@ pub(crate) fn configure_http_easy(
     cookie_header: Option<&str>,
     http_version: RequestHttpVersion,
     validation_headers: Option<Vec<(String, Vec<u8>)>>,
-) -> Result<Vec<(String, String)>> {
+) -> Result<crate::RequestHeaders> {
     let outgoing_headers = configure_easy(
         easy,
         config,

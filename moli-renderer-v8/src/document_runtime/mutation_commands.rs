@@ -724,6 +724,13 @@ impl DocumentRuntime {
             self.note_derived_element_state_style_activity(host_ptr, &derived_old_style_states);
         }
         if should_dispatch_attribute_changed_for_set(changed, old_value_text, value) {
+            // Only qualified-name operations fold ASCII case, and only for
+            // HTML elements in HTML documents. setAttributeNS keeps its name.
+            let normalized = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                self.dom_host.normalized_attribute_name(handle, name)
+            } else {
+                None
+            };
             self.apply_attribute_changed_reaction_policy(
                 scope,
                 host_ptr,
@@ -1054,8 +1061,8 @@ impl DocumentRuntime {
                 scope,
                 host_ptr,
                 handle,
-                name,
-                None,
+                local_name,
+                namespace,
                 old_value.clone(),
                 new_value,
                 reaction_policy,
@@ -2391,9 +2398,6 @@ pub(super) fn finish_runtime_mutation_effects(
     unsafe { &mut *host_ptr }.queue_slotchange_events(scope, &changed_slots);
 
     runtime.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
-    if changed {
-        crate::native_bridge::element::schedule_focused_element_check(unsafe { &mut *host_ptr });
-    }
     changed
 }
 
@@ -2839,7 +2843,12 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);
-    let mut result = prepare_runtime_mutation_effects(dom_host, events, &effects, options);
+    let mut result = prepare_runtime_mutation_effects(
+        dom_host,
+        &unsafe { &*host_ptr }.events,
+        &effects,
+        options,
+    );
     result.media_selection_resumes =
         unsafe { &mut *host_ptr }.reconcile_media_source_mutations(&effects);
     // Collection only copies weak registrations and captured attribute values.

@@ -66,7 +66,7 @@ async fn redirect_filter_completion_keeps_status_text_and_explicit_filters() {
                                     from_cache: false,
                                     cache_state: Default::default(),
                                     preload_state: Default::default(),
-                                    negotiated_http_version: None,
+                                    network_metadata: Default::default(),
                                 },
                                 "body".to_owned(),
                                 b"body".to_vec(),

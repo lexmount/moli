@@ -2452,9 +2452,7 @@ impl ScriptVm {
                                     streaming.head.cookie_set_reports.clone(),
                                 )
                                 .with_from_cache(streaming.head.from_cache)
-                                .with_network_metadata(
-                                    streaming.head.network_metadata.clone(),
-                                )
+                                .with_network_metadata(streaming.head.network_metadata.clone())
                                 .with_network_request_headers(
                                     streaming.network_request_headers.clone(),
                                 )

@@ -1084,7 +1084,8 @@ impl ScriptVm {
             .borrow()
             .window_redirect_owner(internal_id);
         let preflight_headers = request.request_headers.to_byte_strings();
-        let request = completion_tx.observe_subresource_request(&request_client, request, internal_id);
+        let request =
+            completion_tx.observe_subresource_request(&request_client, request, internal_id);
         let request =
             crate::network_host::observe_async_xhr_upload(request, &completion_tx, internal_id);
         task_runner.spawn(async move {

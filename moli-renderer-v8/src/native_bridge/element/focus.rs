@@ -513,16 +513,16 @@ pub(crate) fn clear_focused_element_if_unavailable(
     {
         return false;
     }
+    // The automatic blur does not count as an author focus change during
+    // navigation. A blur handler can still establish a new focus target.
+    unsafe { &mut *runtime_ptr }.clear_document_focused_area_for_fixup(document, active);
     update_focus(scope, runtime_ptr, None);
     true
 }
 
 /// Focus set explicitly is kept until its target is detached, disabled or no
 /// longer rendered. A removed `tabindex` alone does not drop it.
-pub(crate) fn focused_target_remains_focusable(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> bool {
+fn focused_target_remains_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host().dom();
     dom.node(handle).is_some_and(Node::is_connected)
         && dom.focus_support(handle) != FocusSupport::Blocked
@@ -533,15 +533,6 @@ pub(crate) fn schedule_focus_blur_if_needed(runtime: &mut PageScriptHost, active
     if !focused_target_remains_focusable(runtime, active) {
         runtime.queue_focused_element_check(active);
     }
-}
-
-/// Queues the fixup whenever something is focused. The check itself runs in
-/// the task, so a mutation that is undone in the same task never blurs.
-pub(crate) fn schedule_focused_element_check(runtime: &mut PageScriptHost) {
-    let Some(active) = runtime.active_element_handle() else {
-        return;
-    };
-    runtime.queue_focused_element_check(active);
 }
 
 pub(crate) fn apply_document_focus_fixup(

@@ -132,7 +132,7 @@ fn native_event_producers_bypass_author_constructors_dictionaries_and_indexed_se
                 element::construct_keyboard_event(
                     scope, "keydown", "k", "KeyK", false, false, false, false, false, 0,
                 ),
-                element::construct_focus_event(scope, "focusin", Some(peer.into()), true),
+                element::construct_focus_event(scope, "focusin", Some(peer.into()), true, None),
                 element::construct_simple_event(scope, "change", true, false, false),
                 element::construct_submit_event(
                     scope,
