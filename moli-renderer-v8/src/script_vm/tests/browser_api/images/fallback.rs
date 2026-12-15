@@ -363,6 +363,40 @@ async fn image_without_a_source_loses_its_outline_while_loading_and_shows_failur
 }
 
 #[tokio::test]
+async fn srcset_only_failure_does_not_add_intrinsic_icon_dimensions() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut page = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-fallback.test/",
+            &loader,
+        );
+        page.set_layout_policy(policy);
+        page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        page.eval(
+            "globalThis.image = new Image(); image.srcset = 'missing.png 1x'; document.body.append(image)",
+        ).unwrap();
+        let pending = page.take_pending_subresource_fetch_infos();
+        assert_eq!(pending.len(), 1);
+        let dimensions = "[image.width, image.height].join('|')";
+        let _ = fallback_snapshot(&mut page);
+        assert_eq!(page.eval(dimensions).unwrap(), "0|0");
+        page.fulfill_pending_subresource_fetch(
+            pending[0].internal_id,
+            404,
+            vec![],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(vec![]),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut page, &loader, "srcset image error").await;
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_none());
+        assert_eq!(page.eval(dimensions).unwrap(), "0|0", "{policy:?}");
+        page.eval("image.width = 88; image.height = 53").unwrap();
+        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+    }
+}
+
+#[tokio::test]
 async fn pending_image_replacements_keep_the_last_painted_pixels_until_ready_or_failed() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

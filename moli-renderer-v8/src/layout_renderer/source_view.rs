@@ -346,7 +346,7 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
             // An explicitly empty alt suppresses the title fallback as well.
             alt_text: alt_text.map(Into::into),
             has_nonempty_alt_attribute: alt.is_some_and(|alt| !alt.is_empty()),
-            has_source: src.is_some_and(|src| !src.is_empty()) || failed,
+            has_source: src.is_some_and(|src| !src.is_empty()),
             quirks_mode: self
                 .document
                 .and_then(|document| self.host().document_quirks_mode_for_handle(document))
