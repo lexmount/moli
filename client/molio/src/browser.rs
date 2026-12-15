@@ -1531,6 +1531,12 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("new-tab-page").is_some());
 
+        wait_for_browser(&browser, &mut cx, "initial tab was not ready", |browser| {
+            browser
+                .current()
+                .is_some_and(|tab| tab.state.document.is_some())
+        })?;
+
         let html = r#"<script>
             const report = window.open("", "report");
             report.document.title = "Invoice";
@@ -1543,10 +1549,21 @@ mod tests {
 
         wait_for_browser(&browser, &mut cx, "invoice popup did not open", |browser| {
             browser.tabs.len() == 2
-                && browser
-                    .current()
-                    .is_some_and(|tab| tab.url() == "about:blank" && tab.title() == "Invoice")
         })?;
+        // The adopted popup publishes its document state after the tab exists.
+        wait_for_browser(
+            &browser,
+            &mut cx,
+            "invoice content did not arrive",
+            |browser| {
+                browser.tabs.len() == 2
+                    && browser.current().is_some_and(|tab| {
+                        tab.id == browser.tabs[1].id
+                            && tab.url() == "about:blank"
+                            && tab.title() == "Invoice"
+                    })
+            },
+        )?;
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("new-tab-page").is_none());
