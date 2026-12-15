@@ -449,14 +449,36 @@ async def _capture_after_client_timeout(
             close = await client.send(action, {"targetId": page.target_id})
             closed, seen = await client.recv_until_id(close, timeout=5)
             assert_equal(closed["result"]["success"], True, action)
-            if not any(
-                m.get("method") == "Inspector.detached" and m.get("sessionId") == session
-                for m in seen
-            ):
-                await _recv_until_session_event(client, session, "Inspector.detached", timeout=5)
-            # A detached session need not deliver its outstanding replies.
+            await _recv_until_session_event(
+                client, session, "Inspector.detached", seen=seen, timeout=5
+            )
             version = await client.send("Browser.getVersion")
-            await client.recv_until_id(version, timeout=5)
+            _, version_seen = await client.recv_until_id(version, timeout=5)
+            seen.extend(version_seen)
+            seen.extend(await _recv_for(client, 0.2))
+            # Detach may drop pending commands. Any replies must close the
+            # original requests exactly once, even across the browser probe.
+            for request_id, (method, _) in captures.items():
+                replies = [m for m in seen if m.get("id") == request_id]
+                if not replies:
+                    continue
+                label = f"{method} id={request_id}"
+                assert_equal(len(replies), 1, f"{label} response count")
+                reply = replies[0]
+                assert_equal(reply.get("sessionId"), session, f"{label} session")
+                error = reply.get("error")
+                if (
+                    "result" in reply
+                    or not isinstance(error, dict)
+                    or error.get("code") != -32000
+                    or error.get("message") not in (
+                        "Target closed",
+                        "Inspected target navigated or closed",
+                        "Inspector target closed with its Page handle",
+                        "Inspector target closed with its renderer owner",
+                    )
+                ):
+                    raise SmokeError(f"{label} expected a target closure error, got {error!r}")
         else:
             action = "Runtime.terminateExecution"
             interrupt = await client.send(action, session_id=session)
@@ -994,22 +1016,10 @@ inspectorRoutingHotLoop();"""
             "resuming an infinite script must not complete it: "
             f"{resume_seen}"
         )
-    resumed_sessions = {
-        message.get("sessionId")
-        for message in resume_seen
-        if message.get("method") == "Debugger.resumed"
-    }
     for session_id in (page.primary_session_id, page.attached_session_id):
-        if session_id not in resumed_sessions:
-            resume_seen.append(
-                await _recv_until_session_event(
-                    client,
-                    session_id,
-                    "Debugger.resumed",
-                    timeout=2,
-                )
-            )
-            resumed_sessions.add(session_id)
+        await _recv_until_session_event(
+            client, session_id, "Debugger.resumed", seen=resume_seen, timeout=2
+        )
 
     follower_id = await client.send(
         "Runtime.evaluate",
@@ -1399,20 +1409,14 @@ async def _nested_v8_main_receiver_matrix(
         42,
         "nested Main original evaluation after attached resume",
     )
+    await _recv_until_session_event(
+        client, page.primary_session_id, "Debugger.resumed", seen=resume_seen, timeout=2
+    )
     resumed_sessions = {
         message.get("sessionId")
         for message in resume_seen
         if message.get("method") == "Debugger.resumed"
     }
-    if page.primary_session_id not in resumed_sessions:
-        extra = await _recv_until_session_event(
-            client,
-            page.primary_session_id,
-            "Debugger.resumed",
-            timeout=2,
-        )
-        resume_seen.append(extra)
-        resumed_sessions.add(page.primary_session_id)
 
     record_contract(
         results,
@@ -2813,9 +2817,11 @@ async def _recv_until_session_event(
     session_id: str,
     method: str,
     *,
+    seen: list[dict[str, Any]],
     timeout: float,
-) -> dict[str, Any]:
-    seen: list[dict[str, Any]] = []
+) -> None:
+    if any(m.get("sessionId") == session_id and m.get("method") == method for m in seen):
+        return
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
         remaining = deadline - asyncio.get_running_loop().time()
@@ -2826,7 +2832,7 @@ async def _recv_until_session_event(
         message = await asyncio.wait_for(client.recv(), timeout=remaining)
         seen.append(message)
         if message.get("sessionId") == session_id and message.get("method") == method:
-            return message
+            return
 
 
 async def _close_raw_cdp_client(client: RawCdpClient) -> None:
