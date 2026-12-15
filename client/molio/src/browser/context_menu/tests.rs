@@ -106,6 +106,7 @@ fn page_context_menu_obeys_cancellation_and_uses_the_linked_image_target() -> Re
                 "Open link in new tab",
                 "Copy link address",
                 "Save link",
+                "Open image in new tab",
                 "Copy image address",
                 "Inspect"
             ]
@@ -1325,7 +1326,7 @@ fn opening_a_relative_file_link_leaves_the_original_tab_selected() -> Result<()>
 }
 
 #[test]
-fn opening_a_linked_image_uses_the_link_referrer_policy() -> Result<()> {
+fn opening_a_linked_bitmap_paints_the_response_and_keeps_each_referrer_policy() -> Result<()> {
     use axum::{Router, http::HeaderMap, response::Html, routing::get};
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1335,14 +1336,20 @@ fn opening_a_linked_image_uses_the_link_referrer_policy() -> Result<()> {
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
     let origin = format!("http://{}/", listener.local_addr()?);
     let source = format!("{origin}source?part=1");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(16, 12, image::Rgba([225, 40, 19, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)?;
+    let png = png.into_inner();
+    let (requests, responses) = std::sync::mpsc::channel();
     let app = Router::new()
         .route("/source", get(async || Html(r#"<title>Ready</title>
             <a href="/landing" referrerpolicy="origin">
             <img src="/picture" width="160" height="80" referrerpolicy="unsafe-url"></a>"#)))
-        .route("/picture", get(async || (
-            [("Content-Type", "image/svg+xml")],
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"/>"#,
-        )))
+        .route("/picture", get(move |headers: HeaderMap| {
+            let _ = requests.send(headers);
+            let bytes = png.clone();
+            async move { ([("Content-Type", "image/png"), ("Cache-Control", "no-store")], bytes) }
+        }))
         .route("/landing", get(async |headers: HeaderMap| {
             let referer = headers.get("referer").and_then(|value| value.to_str().ok()).unwrap_or_default();
             Html(format!("<title>Loaded|{referer}|</title><script>document.title += document.referrer</script>"))
@@ -1355,8 +1362,9 @@ fn opening_a_linked_image_uses_the_link_referrer_policy() -> Result<()> {
         let Some(Popup::Context(menu)) = &view.popup else {
             panic!()
         };
-        assert_eq!(menu.items[3].label.as_ref(), "Copy image address");
-        assert_eq!(menu.items[4].label.as_ref(), "Save image");
+        assert_eq!(menu.items[3].label.as_ref(), "Open image in new tab");
+        assert_eq!(menu.items[4].label.as_ref(), "Copy image address");
+        assert_eq!(menu.items[5].label.as_ref(), "Save image");
     })?;
     cx.simulate_keystrokes("down enter");
     wait_for_browser(&browser, &mut cx, "link did not open", |view| {
@@ -1370,6 +1378,79 @@ fn opening_a_linked_image_uses_the_link_referrer_policy() -> Result<()> {
         assert_eq!(tab.url(), format!("{origin}landing"));
         assert_eq!(tab.title(), format!("Loaded|{origin}|{origin}"));
     })?;
+
+    open_menu(&browser, &mut cx, position)?;
+    let open = cx.debug_bounds("context-item-3").unwrap().center();
+    cx.simulate_click(open, Default::default());
+    let picture = format!("{origin}picture");
+    verify_background_image(&browser, &mut cx, &source, &picture, [19, 40, 225, 255])?;
+    let requests: Vec<_> = responses.try_iter().collect();
+    assert_eq!(requests.len(), 2, "one embedded image and one navigation");
+    assert_eq!(requests[1]["referer"], source);
     server.abort();
+    Ok(())
+}
+
+#[test]
+fn opening_a_local_jpeg_paints_the_original_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("start.html");
+    let photo = dir.path().join("photo.jpg");
+    image::RgbImage::from_pixel(32, 24, image::Rgb([128, 128, 128])).save(&photo)?;
+    std::fs::write(&path, r#"<title>Ready</title><img src="photo.jpg">"#)?;
+    let source = url::Url::from_file_path(path).unwrap();
+    let (browser, mut cx) = open_url(source.to_string(), None)?;
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(16.), px(16.));
+    open_menu(&browser, &mut cx, position)?;
+    cx.simulate_keystrokes("down enter");
+    verify_background_image(
+        &browser,
+        &mut cx,
+        source.as_str(),
+        url::Url::from_file_path(photo).unwrap().as_str(),
+        [128, 128, 128, 255],
+    )
+}
+
+fn verify_background_image(
+    browser: &WindowHandle<BrowserWindow>,
+    cx: &mut VisualTestContext,
+    source: &str,
+    picture: &str,
+    expected: [u8; 4],
+) -> Result<()> {
+    wait_for_browser(browser, cx, "image did not open", |view| {
+        view.tabs
+            .iter()
+            .any(|tab| tab.url() == picture && tab.state.document.is_some())
+    })?;
+    browser.update(cx, |view, window, cx| {
+        assert_eq!(view.current().unwrap().url(), source);
+        let id = view
+            .tabs
+            .iter()
+            .find(|tab| tab.url() == picture)
+            .unwrap()
+            .id;
+        view.select_tab(id, window, cx);
+    })?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    wait_for_browser(
+        browser,
+        cx,
+        "image document did not paint the bitmap",
+        |view| {
+            let tab = view.current().unwrap();
+            tab.connection.as_ref().unwrap().viewport.read(|frame| {
+                let width = frame.layout.width as usize;
+                let height = frame.layout.height as usize;
+                let center = 4 * (width * (height / 2) + width / 2);
+                Some(frame.document) == tab.state.document
+                    && frame.pixels.is_some_and(|pixels| {
+                        pixels.get(center..center + 4) == Some(expected.as_slice())
+                    })
+            }) == Some(true)
+        },
+    )?;
     Ok(())
 }
