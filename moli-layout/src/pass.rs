@@ -828,7 +828,6 @@ where
         ),
     };
     world.environment = request.environment;
-    world.color_scheme = styles.color_scheme();
     let box_tree_elapsed = phase_started.elapsed();
     debug_assert!(
         world

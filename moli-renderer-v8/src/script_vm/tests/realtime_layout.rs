@@ -14,33 +14,39 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
-fn auto_checkbox_accent_tracks_stylo_accent_color_across_preference_changes() {
+fn native_and_css_accents_follow_the_used_scheme_across_preference_changes() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><meta name=color-scheme content='light dark'>",
-        "<style>input{width:16px;height:16px}</style>",
+        "<style>body{display:flex;margin:0}input,div{width:24px;height:24px;margin:0}</style>",
         "<input type=checkbox checked style='accent-color:auto'>",
         "<input type=checkbox checked style='accent-color:AccentColor'>",
         "<input type=checkbox checked style='color-scheme:light'>",
+        "<div style='background:AccentColor'></div>",
     ));
-    let viewport = moli_layout::PaintViewport::new(200, 80, 1.0);
+    let viewport = moli_layout::PaintViewport::new(96, 24, 1.0);
     for preference in ["light", "dark", "light"] {
         vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
             color_scheme: Some(preference.into()),
             ..Default::default()
         });
         let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
-        let faces: Vec<_> = snapshot
-            .fragments
-            .iter()
-            .filter_map(|fragment| fragment.solid_fill())
-            .filter(|(rect, _, _)| rect.width == 16.0 && rect.height == 16.0)
-            .map(|(_, color, _)| color)
-            .collect();
-        let [auto, system, light] = faces.as_slice() else {
-            panic!("expected three checkbox faces, got {faces:?}");
+        let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+        // Sample above the ticks. The swatch can paint before the inputs.
+        let [auto, system, light, swatch] = [12, 36, 60, 84].map(|x| {
+            let start = ((4 * image.width + x) * 4) as usize;
+            <[u8; 4]>::try_from(&image.rgba[start..start + 4]).unwrap()
+        });
+        // In Chromium, the dark native auto accent differs from the CSS
+        // AccentColor keyword. Only an explicit keyword follows the swatch.
+        assert_eq!(system, swatch, "{preference}");
+        let blue = [0, 117, 255, 255];
+        let expected = if preference == "dark" {
+            [153, 200, 255, 255]
+        } else {
+            blue
         };
-        assert_eq!(auto, system, "{preference}");
-        assert_eq!(auto == light, preference == "light", "{preference}");
+        assert_eq!(auto, expected, "{preference}");
+        assert_eq!(light, blue, "{preference}");
     }
 }
 
@@ -49,6 +55,9 @@ fn auto_checkbox_accent_tracks_stylo_accent_color_across_preference_changes() {
 async fn transparent_checkbox_accents_follow_the_used_color_scheme() {
     use moli_layout::{LayoutFlushReason, PaintCaptureRequest, PaintColor, PaintFragment};
 
+    // Chromium uses the dark control surface for a check on a white face.
+    let gray = 59.0 / 255.0;
+    let dark_mark = PaintColor::new(gray, gray, gray, 1.0);
     tokio::task::LocalSet::new()
         .run_until(async {
             let mut vm = realtime_vm(concat!(
@@ -79,31 +88,28 @@ async fn transparent_checkbox_accents_follow_the_used_color_scheme() {
                 })
                 .collect::<Vec<_>>()
             };
-            assert_eq!(
-                ticks(&mut vm),
-                [PaintColor::WHITE, PaintColor::BLACK, PaintColor::BLACK]
-            );
+            assert_eq!(ticks(&mut vm), [PaintColor::WHITE, dark_mark, dark_mark]);
             vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
                 color_scheme: Some("dark".into()),
                 ..Default::default()
             });
             assert_eq!(
                 ticks(&mut vm),
-                [PaintColor::WHITE, PaintColor::WHITE, PaintColor::BLACK]
+                [PaintColor::WHITE, PaintColor::WHITE, dark_mark]
             );
             // Repaint the same retained document without an intervening style read.
             for (edit, expected) in [
-                ("content = 'light'", PaintColor::BLACK),
+                ("content = 'light'", dark_mark),
                 ("content = 'dark'", PaintColor::WHITE),
-                ("name = 'description'", PaintColor::BLACK),
+                ("name = 'description'", dark_mark),
                 ("name = 'color-scheme'", PaintColor::WHITE),
-                ("removeAttribute('content')", PaintColor::BLACK),
+                ("removeAttribute('content')", dark_mark),
             ] {
                 vm.eval(&format!("document.querySelector('meta').{edit}"))
                     .unwrap();
                 assert_eq!(
                     ticks(&mut vm),
-                    [expected, PaintColor::WHITE, PaintColor::BLACK],
+                    [expected, PaintColor::WHITE, dark_mark],
                     "{edit}"
                 );
             }

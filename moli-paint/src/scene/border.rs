@@ -693,28 +693,6 @@ fn lighten(color: PaintColor) -> PaintColor {
     )
 }
 
-fn relative_luminance(color: PaintColor) -> f32 {
-    let linear = |channel: f32| {
-        let channel = channel.clamp(0.0, 1.0);
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
-}
-
-fn contrast_ratio(first: PaintColor, second: PaintColor) -> f32 {
-    let first = relative_luminance(first) + 0.05;
-    let second = relative_luminance(second) + 0.05;
-    if first > second {
-        first / second
-    } else {
-        second / first
-    }
-}
-
 fn beveled_color(color: PaintColor, edge: BorderEdge, inset: bool) -> PaintColor {
     let top_or_left = matches!(edge, BorderEdge::Top | BorderEdge::Left);
     let should_darken = top_or_left == inset;
@@ -726,7 +704,7 @@ fn beveled_color(color: PaintColor, edge: BorderEdge, inset: bool) -> PaintColor
         return color;
     }
     const MIN_CONTRAST_RATIO: f32 = 1.75;
-    if contrast_ratio(color, dark) < MIN_CONTRAST_RATIO {
+    if color.contrast_ratio(dark) < MIN_CONTRAST_RATIO {
         lighten(color)
     } else {
         color
