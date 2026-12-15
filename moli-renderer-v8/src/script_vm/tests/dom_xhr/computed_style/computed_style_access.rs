@@ -1837,3 +1837,38 @@ fn computed_style_property_names_follow_cssom_order() {
     assert_eq!(result["values"]["pointer-events"], "none");
     assert_eq!(result["values"]["white-space-collapse"], "preserve");
 }
+
+#[test]
+fn computed_style_for_unstyled_pseudos_tracks_inherited_attribute_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-pseudo-inheritance.test/",
+        r#"<!doctype html>
+        <style>
+          section { font-size: 10px; }
+          section > div { font-size: attr(data-size type(<percentage>)); }
+        </style>
+        <section><div id="target" data-size="150%"></div></section>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+  const target = document.getElementById('target');
+  const styles = ['::first-letter', '::first-line', '::selection', '::before']
+      .map(pseudo => getComputedStyle(target, pseudo));
+  const read = () => styles.map(style => style.fontSize).join(' ');
+  const before = read();
+  target.setAttribute('data-size', '300%');
+  const changed = read();
+  target.parentElement.style.fontSize = '20px';
+  const inherited = read();
+  target.parentElement.style.removeProperty('font-size');
+  target.setAttribute('data-size', '150%');
+  return [before, changed, inherited, read()].join('|');
+})()"#,
+        )
+        .expect("computed pseudo styles should follow their originating element");
+    assert_eq!(
+        result,
+        "15px 15px 15px 15px|30px 30px 30px 30px|60px 60px 60px 60px|15px 15px 15px 15px"
+    );
+}
