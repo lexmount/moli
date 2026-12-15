@@ -1510,13 +1510,16 @@ async fn collect_streaming_raw_response_as_text(
 }
 
 fn streaming_raw_response_from_cached_subresource(response: RawResponse) -> StreamingRawResponse {
-    let mut head = response.head();
+    let (mut head, body) = response.into_parts();
     head.from_cache = true;
     head.network_metadata.connection = None;
     head.cache_state = moli_fetch::ResponseCacheState::Local;
     head.cookie_set_reports.clear();
     mark_redirects_as_cached(&mut head.redirect_chain);
-    StreamingRawResponse::from_materialized(head, response.clone_body_bytes())
+    let bytes = body
+        .try_into_materialized_bytes()
+        .expect("cached RawResponse body should remain materialized");
+    StreamingRawResponse::from_materialized(head, bytes)
 }
 
 fn streaming_raw_response_from_local_response(response: Response) -> StreamingRawResponse {

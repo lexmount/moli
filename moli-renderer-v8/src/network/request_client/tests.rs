@@ -2338,9 +2338,11 @@ async fn cached_subresource_clears_transport_observations_but_preserves_redirect
     assert!(redirect.cookie_set_reports.is_empty());
     assert_eq!(cached_text.body_text(), "cached-final-body");
 
+    let body_ptr = response.body_bytes().as_ptr();
     let mut response = streaming_raw_response_from_cached_subresource(response);
 
     assert!(response.from_cache);
+    assert_eq!(response.cache_state, moli_fetch::ResponseCacheState::Local);
     assert!(response.network_metadata.connection.is_none());
     assert!(
         response.redirect_chain[0]
@@ -2357,10 +2359,13 @@ async fn cached_subresource_clears_transport_observations_but_preserves_redirect
     assert!(response.network_request_extra_info().is_none());
     assert!(response.cookie_set_reports.is_empty());
     assert!(response.redirect_chain[0].cookie_set_reports.is_empty());
-    let mut body = Vec::new();
-    while let Some(chunk) = response.next_chunk().await {
-        body.extend_from_slice(&chunk);
-    }
+    let body = response.next_chunk().await.expect("cached body");
+    assert_eq!(
+        body.as_ptr(),
+        body_ptr,
+        "the stream should reuse the owned body buffer"
+    );
+    assert!(response.next_chunk().await.is_none());
     response.finish().await?;
     assert_eq!(body, b"cached-final-body");
     Ok(())
