@@ -211,7 +211,7 @@ impl ImageDecodeCoordinator {
         let budget = self.inner.budget.clone();
         let metadata = descriptor.decode_metadata;
         let base_url = descriptor.svg_base_url.clone();
-        tokio::task::spawn_blocking(move || {
+        moli_blocking::spawn_blocking_boxed(Box::new(move || {
             let _concurrency = concurrency;
             let _encoded_permit = encoded_permit;
             let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
@@ -246,7 +246,7 @@ impl ImageDecodeCoordinator {
                 }
             };
             Ok(Arc::new(DecodedImage { content, permit }))
-        })
+        }))
         .await
         .map_err(|error| format!("image decode worker failed: {error}"))?
     }

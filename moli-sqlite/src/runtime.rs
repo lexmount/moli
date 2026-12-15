@@ -180,8 +180,7 @@ impl RuntimeHandle {
         &self,
         task: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, RuntimeError> {
-        self.handle
-            .spawn_blocking(task)
+        moli_blocking::spawn_blocking_handle(&self.handle, Box::new(task))
             .await
             .map_err(RuntimeError::Task)
     }

@@ -357,14 +357,14 @@ impl ResourceInterceptionBody {
                 };
                 if append {
                     let capture = self.captured.clone();
-                    let bytes = tokio::task::spawn_blocking(move || {
+                    let bytes = moli_blocking::spawn_blocking_boxed(Box::new(move || {
                         if let BodyCapture::Receiving(writer) = &mut *capture.lock() {
                             writer.append(&bytes);
                             Some(bytes)
                         } else {
                             None
                         }
-                    })
+                    }))
                     .await?;
                     if let Some(bytes) = bytes {
                         return Ok(Some(bytes));

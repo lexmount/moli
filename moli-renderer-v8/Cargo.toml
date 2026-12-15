@@ -24,6 +24,7 @@ wpt-extensions = []
 moli-video = { path = "../moli-video", optional = true }
 
 [dependencies]
+moli-blocking = { workspace = true }
 moli-command-types = { path = "../moli-types/moli-command-types", default-features = false }
 moli-inspector-json = { path = "../moli-inspector-json" }
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }

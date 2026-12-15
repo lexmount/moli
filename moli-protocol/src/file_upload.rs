@@ -24,7 +24,6 @@ struct FileSource {
     read_policy: FileReadPolicy,
     size: u64,
     modified: Option<SystemTime>,
-    runtime: tokio::runtime::Handle,
 }
 
 impl FileSource {
@@ -97,10 +96,9 @@ impl BlobSource for FileSource {
     fn read(&self, range: Range<usize>, complete: BlobReadCompletion) {
         let source = self.clone();
         let reply = ReadReply(Some(complete));
-        drop(
-            self.runtime
-                .spawn_blocking(move || reply.complete(source.read_range(range))),
-        );
+        drop(moli_blocking::spawn_blocking_boxed(Box::new(move || {
+            reply.complete(source.read_range(range))
+        })));
     }
 }
 
@@ -127,7 +125,7 @@ pub async fn selected_files_from_paths_async(paths: Vec<String>) -> io::Result<V
     }
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _cancel = SelectionCancellation(cancelled.clone());
-    tokio::task::spawn_blocking(move || select_files(&paths, Some(&cancelled)))
+    moli_blocking::spawn_blocking_boxed(Box::new(move || select_files(&paths, Some(&cancelled))))
         .await
         .map_err(io::Error::other)?
 }
@@ -151,7 +149,7 @@ fn select_files(
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
+    tokio::runtime::Handle::try_current().map_err(|error| {
         io::Error::other(format!(
             "File selection requires its Browser executor: {error}"
         ))
@@ -183,7 +181,6 @@ fn select_files(
                 check_selection_cancelled(cancelled)?;
                 let mut file = selected_file_from_file_path(
                     &path,
-                    &runtime,
                     FileReadPolicy::DirectoryMember { root: root.clone() },
                 )?;
                 let relative = path
@@ -198,14 +195,13 @@ fn select_files(
         .iter()
         .map(|path| {
             check_selection_cancelled(cancelled)?;
-            selected_file_from_file_path(Path::new(path), &runtime, FileReadPolicy::ExplicitFile)
+            selected_file_from_file_path(Path::new(path), FileReadPolicy::ExplicitFile)
         })
         .collect()
 }
 
 fn selected_file_from_file_path(
     file_path: &Path,
-    runtime: &tokio::runtime::Handle,
     read_policy: FileReadPolicy,
 ) -> io::Result<SelectedFile> {
     let path = file_path.to_string_lossy();
@@ -229,7 +225,6 @@ fn selected_file_from_file_path(
         read_policy,
         size: metadata.len(),
         modified,
-        runtime: runtime.clone(),
     };
     let name = selected_file_name(file_path)?;
     let last_modified = modified

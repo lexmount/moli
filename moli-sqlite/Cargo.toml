@@ -8,6 +8,7 @@ edition = "2024"
 test-support = []
 
 [dependencies]
+moli-blocking = { workspace = true }
 parking_lot = "0.12.5"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 

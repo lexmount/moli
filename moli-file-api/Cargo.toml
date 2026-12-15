@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+moli-blocking = { workspace = true }
 base64 = "0.22"
 bytes = "1"
 encoding_rs = "0.8"

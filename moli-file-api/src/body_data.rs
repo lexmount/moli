@@ -177,7 +177,7 @@ impl BlobSource for BodyData {
 
 /// Storage-backed readers also run on Worker threads without a Tokio context.
 pub fn read_body_on_worker(work: impl FnOnce() + Send + 'static) {
-    drop(body_read_runtime().spawn_blocking(work));
+    moli_blocking::spawn_blocking_boxed(Box::new(work));
 }
 
 /// Run a storage-backed body producer without occupying a disk worker while

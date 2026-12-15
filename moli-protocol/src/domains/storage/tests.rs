@@ -4128,10 +4128,10 @@ fn usage_query_does_not_need_a_protocol_blocking_thread() {
         // Occupy the host's only blocking thread before the cold query runs.
         let (entered, waiting) = tokio::sync::oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel::<()>();
-        let blocked = tokio::task::spawn_blocking(move || {
+        let blocked = moli_blocking::spawn_blocking_boxed(Box::new(move || {
             let _ = entered.send(());
             let _ = gate.recv();
-        });
+        }));
         waiting.await.unwrap();
         let query = tokio::time::timeout(
             std::time::Duration::from_secs(10),

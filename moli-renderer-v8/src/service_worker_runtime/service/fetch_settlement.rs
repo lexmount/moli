@@ -487,10 +487,12 @@ impl ServiceWorkerRuntimeService {
                 return;
             }
             let result = match result {
-                Ok(Some(body)) => tokio::task::spawn_blocking(move || body.materialize_bytes())
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|result| result.map_err(|error| error.to_string())),
+                Ok(Some(body)) => {
+                    moli_blocking::spawn_blocking_boxed(Box::new(move || body.materialize_bytes()))
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result.map_err(|error| error.to_string()))
+                }
                 Ok(None) => Err("Service Worker response body was not captured".to_owned()),
                 Err(error) => Err(error),
             };

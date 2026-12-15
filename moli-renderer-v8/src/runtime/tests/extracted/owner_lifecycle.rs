@@ -1625,10 +1625,12 @@ async fn owner_scheduler_starts_shared_worker_during_service_worker_wakes() {
             await_promise: true,
         })
         .unwrap();
-    tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(5)))
-        .await
-        .unwrap()
-        .expect("the SharedWorker setup command must reach the owner");
+    moli_blocking::spawn_blocking_boxed(Box::new(move || {
+        entered.recv_timeout(Duration::from_secs(5))
+    }))
+    .await
+    .unwrap()
+    .expect("the SharedWorker setup command must reach the owner");
 
     // The setup command queues the already-loaded data script and parks for
     // its first message. The page has no recurring work in this test.

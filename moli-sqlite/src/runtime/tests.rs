@@ -182,7 +182,7 @@ fn shutdown_from_the_hosts_only_blocking_worker_does_not_wait_for_another_worker
             .build()
             .unwrap();
         host.block_on(async {
-            tokio::task::spawn_blocking(|| {
+            moli_blocking::spawn_blocking_boxed(Box::new(|| {
                 let mut runtime = Runtime::new().unwrap();
                 let handle = runtime.handle();
                 let worker = handle.clone();
@@ -201,7 +201,7 @@ fn shutdown_from_the_hosts_only_blocking_worker_does_not_wait_for_another_worker
                     .unwrap();
                 runtime.shutdown().unwrap();
                 assert!(matches!(handle.spawn(async {}), Err(RuntimeError::Closed)));
-            })
+            }))
             .await
             .unwrap();
         });
