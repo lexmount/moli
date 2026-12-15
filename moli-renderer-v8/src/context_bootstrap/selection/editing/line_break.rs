@@ -219,7 +219,7 @@ pub(super) fn insert_line_break_at_range<'s>(
 
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
-    let (container, mut offset) = fragment_insertion_point(runtime, start.container, start.offset);
+    let (container, offset) = fragment_insertion_point(runtime, start.container, start.offset);
     if !insertion_point_is_editable(runtime, container) {
         return None;
     }
@@ -267,6 +267,25 @@ pub(super) fn insert_line_break_at_range<'s>(
     if !allows_inline_editing_content(element) {
         return Some(deleted_selection);
     }
+    let (container, mut offset) = if !force_element_break
+        && super::whitespace::trim_for_line_break(
+            scope,
+            runtime_ptr,
+            host,
+            SelectionBoundarySnapshot {
+                container: start.container,
+                offset: start.offset,
+            },
+            insertion_point_is_editable,
+        ) {
+        // Trimming can move the live insertion point to a text node's edge.
+        let point = range::native_range_boundary_handles(scope, insertion_range)?.start;
+        fragment_insertion_point(unsafe { &*runtime_ptr }, point.container, point.offset)
+    } else {
+        (container, offset)
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
     if parent == container
         && let Some(previous) = offset
             .checked_sub(1)
