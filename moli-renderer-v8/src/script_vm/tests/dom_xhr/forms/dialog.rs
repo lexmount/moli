@@ -16,6 +16,39 @@ fn press_dialog_escape(vm: &mut ScriptVm) {
 }
 
 #[test]
+fn dialog_submission_uses_the_html_submitter_value_and_preserves_a_missing_result() {
+    let mut vm = new_storage_html_test_vm(
+        "https://dialog-submission-uses-the-html-submitter-value-and-preserves-a-missing-result.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          return ["button", "input"].every(tag => {
+            const dialog = document.createElement("dialog");
+            dialog.innerHTML = '<form method="dialog"></form>';
+            document.body.append(dialog);
+            const submitter = document.createElement(tag);
+            submitter.type = "submit";
+            dialog.firstChild.append(submitter);
+            submitter.setAttributeNS("urn:other", "value", "foreign");
+            dialog.returnValue = "previous";
+            dialog.show();
+            submitter.click();
+            if (dialog.open || dialog.returnValue !== "previous") return false;
+            submitter.setAttributeNS(null, "value", "accepted");
+            dialog.show();
+            dialog.firstChild.requestSubmit(submitter);
+            return !dialog.open && dialog.returnValue === "accepted";
+          });
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn dialog_show_methods_enforce_requested_state_and_active_document() {
     let mut vm = new_storage_test_vm("https://dialog-requested-state.test/");
 
