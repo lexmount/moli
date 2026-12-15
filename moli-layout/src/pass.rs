@@ -604,6 +604,16 @@ where
         )))
     }
 
+    /// Source roots omitted by CSS display during this construction.
+    pub fn display_suppressed_sources(&self) -> impl Iterator<Item = N> + '_ {
+        self.prepared
+            .world
+            .display_suppression
+            .values()
+            .flatten()
+            .copied()
+    }
+
     /// Rebuild after style feedback, keeping the cost of the discarded layout.
     pub fn remeasure(
         self,
