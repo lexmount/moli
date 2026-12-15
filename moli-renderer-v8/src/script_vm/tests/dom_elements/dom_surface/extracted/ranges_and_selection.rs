@@ -2869,6 +2869,57 @@ fn exec_command_delete_consumes_the_separator_when_joining_an_empty_paragraph() 
 }
 
 #[test]
+fn exec_command_forward_delete_joins_across_a_wrapped_or_whitespace_padded_break() {
+    let mut vm = new_parsed_test_vm(
+        "https://forward-delete-separator.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  function check(html, expected, boundary) {
+    box.innerHTML = html;
+    const before = box.innerHTML;
+    const text = box.firstChild.nodeType === 3 ? box.firstChild : box.firstChild.firstChild;
+    const kept = document.createRange();
+    kept.setStart(text, 1);
+    kept.setEnd(text, 3);
+    if (boundary === "text") selection.collapse(text, 3);
+    else selection.collapse(text.parentNode, 1);
+    if (!document.execCommand("forwardDelete") || box.innerHTML !== expected ||
+        kept.startContainer !== text || kept.toString() !== "bc" ||
+        !selection.isCollapsed || selection.anchorNode !== text || selection.anchorOffset !== 3 ||
+        !document.execCommand("undo") || box.innerHTML !== before ||
+        !document.execCommand("redo") || box.innerHTML !== expected ||
+        !document.execCommand("insertText", false, "X") || box.innerHTML !== expected.replace("abc", "abcX"))
+      failures.push([html, boundary, box.innerHTML, selection.anchorOffset]);
+  }
+  for (const boundary of ["text", "element"]) {
+    check("abc<span><br></span><p><br></p>", "abc", boundary);
+    check("abc<span><b><br></b></span><p>def</p>", "abcdef", boundary);
+    check("abc<span><br></span> <p><span><br></span></p>", "abc", boundary);
+    check("<p>abc<br> </p> <p><br></p>", "<p>abc</p>", boundary);
+    check("<p>abc<span><b><br> </b></span></p><p>def</p>", "<p>abcdef</p>", boundary);
+    check("<p>abc<br>\t\n</p><p>def</p>", "<p>abcdef</p>", boundary);
+    check("abc<span><br></span>def<p>ghi</p>", "abcdef<p>ghi</p>", boundary);
+    check("<p>abc<br>&nbsp;</p><p>def</p>", "<p>abc&nbsp;</p><p>def</p>", boundary);
+    check("<pre>abc<br> </pre><p>def</p>", "<pre>abc </pre><p>def</p>", boundary);
+  }
+  box.innerHTML = "<p>abc<br><!--keep--></p><p>def</p>";
+  const comment = box.firstChild.lastChild;
+  selection.collapse(box.firstChild, 1);
+  if (!document.execCommand("forwardDelete") || box.innerHTML !== "<p>abc<!--keep-->def</p>" ||
+      box.firstChild.childNodes[1] !== comment)
+    failures.push(["terminal break", box.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"#).expect("joining across a line break");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_keeps_live_ranges_and_styles_when_merging_blocks() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-block-style.test/");
     let result = vm
