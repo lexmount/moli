@@ -217,6 +217,58 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
 }
 
 #[test]
+fn css_style_property_maps_reify_single_grid_line_identifiers() {
+    let mut vm = new_parsed_test_vm("https://typed-grid-lines.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const keyword = (value, name) => value instanceof CSSKeywordValue && value.value === name;
+  const el = document.createElement("div");
+  document.body.append(el);
+  const inline = el.attributeStyleMap;
+  const computed = el.computedStyleMap();
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".test {}");
+  const rule = sheet.cssRules[0].styleMap;
+  for (const property of ["grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end"]) {
+    if (!keyword(computed.get(property), "auto")) return property + " initial";
+    for (const [source, name] of [["AUTO", "auto"], ["a\\75 to", "auto"],
+                                   ["TrackName", "TrackName"], ["My\\ line", "My line"]]) {
+      const parsed = CSSStyleValue.parseAll(property, source);
+      if (parsed.length !== 1 || !keyword(parsed[0], name))
+        return property + " parse " + source;
+      rule.set(property, new CSSKeywordValue(name));
+      if (!keyword(rule.get(property), name)) return property + " rule " + source;
+      inline.set(property, rule.get(property));
+      if (!keyword(inline.get(property), name) || !keyword(computed.get(property), name))
+        return property + " read " + source;
+    }
+    for (const css of ["2", "span 2", "3 TrackName", "span TrackName"]) {
+      const value = CSSStyleValue.parse(property, css);
+      inline.set(property, value);
+      if (value.constructor !== CSSStyleValue || inline.get(property).constructor !== CSSStyleValue ||
+          computed.get(property).constructor !== CSSStyleValue)
+        return property + " compound " + css;
+    }
+    const before = el.style.cssText;
+    let error;
+    try { inline.set(property, new CSSKeywordValue("span")); } catch (e) { error = e; }
+    if (!(error instanceof TypeError) || el.style.cssText !== before) return property + " invalid";
+    inline.set(property, "var(--line, auto)");
+    if (!(inline.get(property) instanceof CSSUnparsedValue) ||
+        !keyword(computed.get(property), "auto"))
+      return property + " var";
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("grid lines should expose auto and standalone names as identifiers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_property_maps_reject_math_for_opaque_values() {
     let mut vm = new_parsed_test_vm("https://typed-math-writes.test/", "<!doctype html><body>");
     let result = vm
