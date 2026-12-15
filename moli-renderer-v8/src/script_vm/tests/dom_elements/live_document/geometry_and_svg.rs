@@ -58,6 +58,66 @@ fn svg_embedded_elements_have_empty_bounds_until_both_dimensions_are_positive() 
 }
 
 #[test]
+fn wrapped_transform_lists_keep_a_single_native_item_array() {
+    let mut vm = new_storage_html_test_vm(
+        "https://wrapped-transform-lists-keep-a-single-native-item-array.test/",
+    );
+    vm.eval(
+        r#"
+globalThis.svgRoot = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+globalThis.transformOwner = document.createElementNS(svgRoot.namespaceURI, 'g');
+transformOwner.setAttribute('transform', 'translate(1 2)');
+globalThis.nativeItem = transformOwner.transform.baseVal;
+"#,
+    )
+    .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let target = global
+            .get(scope, crate::util::v8str(scope, "nativeItem").into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .unwrap();
+        let handler = v8::Object::new(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        assert_eq!(
+            global.create_data_property(
+                scope,
+                crate::util::v8str(scope, "wrapped").into(),
+                proxy.into()
+            ),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          if (wrapped.length !== 1 || wrapped.getItem(0) !== nativeItem.getItem(0)) return false;
+          const next = svgRoot.createSVGTransform();
+          next.setScale(2, 3);
+          if (wrapped.appendItem(next) !== next || nativeItem.length !== 2 ||
+              nativeItem.getItem(1) !== next) return false;
+          const before = transformOwner.getAttribute('transform');
+          next.setTranslate(7, 9);
+          if (transformOwner.getAttribute('transform') === before) return false;
+          if (wrapped.removeItem(1) !== next || nativeItem.length !== 1) return false;
+          const after = transformOwner.getAttribute('transform');
+          next.setTranslate(4, 5);
+          if (transformOwner.getAttribute('transform') !== after) return false;
+          wrapped.clear();
+          return nativeItem.numberOfItems === 0;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_transform_insertion_copies_owned_items_but_adopts_detached_items() {
     let mut vm = new_storage_html_test_vm(
         "https://svg-transform-insertion-copies-owned-items-but-adopts-detached-items.test/",
@@ -711,6 +771,56 @@ fn svg_transform_operations_update_the_same_matrix_object() {
           return true;
         })()
     "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn wrapped_transform_mutations_reflect_on_the_original_owner() {
+    let mut vm = new_storage_html_test_vm(
+        "https://wrapped-transform-mutations-reflect-on-the-original-owner.test/",
+    );
+    vm.eval(
+        r#"
+globalThis.transformOwner = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+transformOwner.setAttribute('transform', 'translate(1 2)');
+globalThis.nativeItem = transformOwner.transform.baseVal.getItem(0);
+"#,
+    )
+    .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let target = global
+            .get(scope, crate::util::v8str(scope, "nativeItem").into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .unwrap();
+        let handler = v8::Object::new(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        assert_eq!(
+            global.create_data_property(
+                scope,
+                crate::util::v8str(scope, "wrapped").into(),
+                proxy.into()
+            ),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          wrapped.setTranslate(12, 14);
+          const copy = transformOwner.cloneNode(false);
+          const result = copy.transform.baseVal.getItem(0);
+          return wrapped.matrix === nativeItem.matrix && result.matrix.e === 12 &&
+            result.matrix.f === 14;
+        })()
+    "#,
+        )
+        .unwrap();
     assert_eq!(result, "true");
 }
 
