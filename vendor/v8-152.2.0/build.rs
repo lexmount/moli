@@ -118,8 +118,8 @@ fn main() {
     return;
   }
 
-  if env::var("TARGET").as_deref() == Ok("aarch64-apple-ios") {
-    require_ios_device_artifacts();
+  if is_arm64_ios() {
+    require_ios_artifacts();
   }
 
   print_link_flags();
@@ -174,24 +174,31 @@ fn main() {
   build_moli_v8_ext(&moli_v8_ext_sources);
 }
 
-fn require_ios_device_artifacts() {
+fn is_arm64_ios() -> bool {
+  matches!(
+    env::var("TARGET").as_deref(),
+    Ok("aarch64-apple-ios" | "aarch64-apple-ios-sim")
+  )
+}
+
+fn require_ios_artifacts() {
   assert!(
     env::var_os("CARGO_FEATURE_V8_ENABLE_POINTER_COMPRESSION").is_some(),
-    "iPhoneOS requires the v8_enable_pointer_compression Cargo feature"
+    "arm64 iOS requires the v8_enable_pointer_compression Cargo feature"
   );
   assert!(
     !env_bool("V8_FROM_SOURCE") && !env_bool("RUSTY_V8_SKIP_DOWNLOAD"),
-    "Build the pinned iPhoneOS V8 with client/molio-ios/build-v8.sh first"
+    "Build the pinned arm64 iOS V8 with client/molio-ios/build-v8.sh first"
   );
   for feature in ["V8_ENABLE_SANDBOX", "V8_ENABLE_V8_CHECKS"] {
     assert!(
       env::var_os(format!("CARGO_FEATURE_{feature}")).is_none(),
-      "iPhoneOS V8 artifacts require {feature} disabled"
+      "arm64 iOS V8 artifacts require {feature} disabled"
     );
   }
   let required_file = |key: &str| {
     let path = PathBuf::from(env::var_os(key).unwrap_or_else(|| {
-      panic!("{key} must point to a self-built iPhoneOS V8 artifact")
+      panic!("{key} must point to a self-built arm64 iOS V8 artifact")
     }));
     assert!(
       path.is_absolute() && path.is_file(),
@@ -202,8 +209,8 @@ fn require_ios_device_artifacts() {
   };
   let archive = required_file("RUSTY_V8_ARCHIVE");
   required_file("RUSTY_V8_SRC_BINDING_PATH");
-  let sha = pinned_archive_sha256().expect("iPhoneOS requires RUSTY_V8_ARCHIVE_SHA256");
-  verify_pinned_source(&archive, Some(&sha)).expect("iPhoneOS archive SHA-256 verification failed");
+  let sha = pinned_archive_sha256().expect("arm64 iOS requires RUSTY_V8_ARCHIVE_SHA256");
+  verify_pinned_source(&archive, Some(&sha)).expect("arm64 iOS archive SHA-256 verification failed");
 }
 
 fn moli_v8_ext_sources() -> Vec<PathBuf> {
@@ -480,7 +487,7 @@ fn build_moli_v8_ext(sources: &[PathBuf]) {
   if env::var("CARGO_FEATURE_V8_ENABLE_V8_CHECKS").is_ok() {
     build.define("V8_ENABLE_CHECKS", None);
   }
-  if env::var("TARGET").as_deref() == Ok("aarch64-apple-ios") {
+  if is_arm64_ios() {
     // The GN archive uses Chromium's libc++ ABI. Compile our extension TUs
     // with the same headers and defines, including APIs that return STL types.
     let source = PathBuf::from(
