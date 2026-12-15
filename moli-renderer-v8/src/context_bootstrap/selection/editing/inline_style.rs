@@ -2274,37 +2274,13 @@ impl InlineStyleEdit<'_, '_, '_> {
     }
 
     fn replace_inline_element(&mut self, node: DomHandle, replacement: DomHandle) -> Option<()> {
-        let (before, _) = node_edges(self.dom(), node)?;
-        let children = self.dom().child_handles(node).collect::<Vec<_>>();
-        unsafe { &mut *self.runtime_ptr }
-            .insert_before_appending_to_current_reaction_queue(
-                self.scope,
-                self.runtime_ptr,
-                before.container,
-                replacement,
-                Some(node),
-            )
-            .then_some(())?;
-        move_children_preserving_ranges(
+        super::replace_editing_element(
             self.scope,
             self.runtime_ptr,
             node,
-            (replacement, None),
-            &children,
-            true,
-        )?;
-        unsafe { &mut *self.runtime_ptr }
-            .remove_child_appending_to_current_reaction_queue(
-                self.scope,
-                self.runtime_ptr,
-                before.container,
-                node,
-            )
-            .then_some(())?;
-        for bookmark in &mut *self.bookmarks {
-            bookmark.follow_replaced_node(node, replacement);
-        }
-        Some(())
+            Some(replacement),
+            self.bookmarks,
+        )
     }
 
     fn wrapping_targets(&self, selection: &InlineStyleSelection) -> Vec<(DomHandle, bool)> {
@@ -2786,6 +2762,48 @@ pub(super) fn write_editing_style(
     Some(())
 }
 
+pub(super) fn unlinked_style_wrapper(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    anchor: DomHandle,
+) -> Option<DomHandle> {
+    // Only the link's own declarations survive unlinking. In particular,
+    // don't turn the link's default color or underline into inline styles.
+    let style = runtime.element_inline_style_declaration_state(anchor)?;
+    let block = &style.block;
+    if block.is_empty() {
+        return None;
+    }
+    if !css_styling_enabled(runtime, document)
+        && block.len() == 1
+        && let Some(name) = block.item(0)
+        && matches!(
+            name.as_str(),
+            "font-weight" | "font-style" | "font-family" | "color" | TEXT_DECORATION
+        )
+        && !block.property_priority(&name)
+        && let Some(value) = block.property_value(&name)
+    {
+        drop(style);
+        return Some(create_formatting_wrapper(runtime, document, &name, &value));
+    }
+    let declaration = block.css_text();
+    drop(style);
+    Some(create_style_span(runtime, document, &declaration))
+}
+
+fn create_style_span(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    declaration: &str,
+) -> DomHandle {
+    let wrapper = create_editing_element(runtime, document, "span");
+    runtime
+        .dom_host_mut()
+        .set_attribute(wrapper, "style", declaration);
+    wrapper
+}
+
 pub(super) fn create_block_style_wrapper(
     runtime: &mut PageScriptHost,
     document: DomHandle,
@@ -2794,12 +2812,17 @@ pub(super) fn create_block_style_wrapper(
     declaration: Option<&str>,
 ) -> DomHandle {
     if let Some(declaration) = declaration {
-        let wrapper = create_editing_element(runtime, document, "span");
-        runtime
-            .dom_host_mut()
-            .set_attribute(wrapper, "style", declaration);
-        return wrapper;
+        return create_style_span(runtime, document, declaration);
     }
+    create_formatting_wrapper(runtime, document, property, value)
+}
+
+fn create_formatting_wrapper(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    property: &str,
+    value: &str,
+) -> DomHandle {
     let css = css_styling_enabled(runtime, document);
     let command = match property {
         "color" => Some(EditingInlineProperty::Color),
@@ -2829,11 +2852,7 @@ pub(super) fn create_block_style_wrapper(
             return create_editing_element(runtime, document, tag);
         }
     }
-    let wrapper = create_editing_element(runtime, document, "span");
-    runtime
-        .dom_host_mut()
-        .set_attribute(wrapper, "style", &format!("{property}: {value};"));
-    wrapper
+    create_style_span(runtime, document, &format!("{property}: {value};"))
 }
 
 pub(super) fn block_decoration_for_join(
