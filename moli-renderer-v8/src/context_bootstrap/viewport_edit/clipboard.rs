@@ -166,6 +166,7 @@ pub(super) fn dispatch_clipboard_event(
 pub(crate) fn copy_or_cut_viewport_selection(
     scope: &mut v8::PinScope<'_, '_>,
     host: *mut PageScriptHost,
+    editing: &ViewportEditing,
     cut: bool,
 ) -> Option<String> {
     let runtime = unsafe { &*host };
@@ -181,6 +182,16 @@ pub(crate) fn copy_or_cut_viewport_selection(
     }
     let realm = node_owner_document_relevant_context(scope, host, clipboard.event_target)?;
     let scope = &mut v8::ContextScope::new(scope, realm);
+    // Match versioned cut: neither dispatch cut nor delete a live preedit.
+    // A stale composition from another editor or revision must not block cut.
+    if cut
+        && let Some(state) = &editing.composition
+        && active_target(runtime) == Some(state.target)
+        && read_editor(scope, runtime, state.target)
+            .is_some_and(|editor| editor.revision(runtime) == state.revision)
+    {
+        return None;
+    }
     let event = if cut {
         ClipboardEvent::Cut
     } else {

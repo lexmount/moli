@@ -1176,6 +1176,59 @@ mod tests {
     }
 
     #[test]
+    fn cut_during_preedit_keeps_escape_routed_to_composition_cancel() -> anyhow::Result<()> {
+        let mut app = TestAppContext::single();
+        let handle = app.open_window(size(px(160.), px(120.)), MoliSurface::new);
+        let mut cx = VisualTestContext::from_window(handle.into(), &app);
+        let (commands, mut received) = mpsc::unbounded_channel();
+        let editor = RendererViewportEditor {
+            target: 1,
+            revision: 1,
+            text: "ni".into(),
+            password: false,
+            text_start: 0,
+            selection: 0..2,
+            reversed: false,
+            marked: Some(0..2),
+            caret_rect: None,
+            mark_rects: Vec::new(),
+        };
+        handle.update(&mut cx, |surface, window, cx| {
+            surface.commands = Some(commands);
+            surface.focus_page(window, cx);
+            surface.document = Some(test_document());
+            surface
+                .text_input
+                .refresh(surface.document, Some(editor.clone()), None);
+        })?;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-x"
+        } else {
+            "ctrl-x"
+        });
+        handle.update(&mut cx, |surface, _, _| {
+            assert_eq!(surface.text_input.editor(), Some(&editor));
+        })?;
+        // Escape can arrive before the renderer acknowledges the cut.
+        cx.simulate_keystrokes("escape");
+        let mut commands = std::iter::from_fn(|| received.try_recv().ok());
+        let sequence = commands.find_map(|command| match command {
+            TabCommand::Clipboard {
+                action: ClipboardAction::Cut { sequence, .. },
+                ..
+            } => sequence,
+            _ => None,
+        });
+        assert!(sequence.is_some());
+        assert!(commands.any(|command| matches!(command, TabCommand::Edit(edit)
+            if edit.previous == sequence && matches!(edit.action, RendererViewportEditAction::Cancel)
+        )));
+        Ok(())
+    }
+
+    #[test]
     fn printable_text_is_forwarded_with_keydown() -> anyhow::Result<()> {
         let mut app = TestAppContext::single();
         let handle = app.open_window(size(px(160.), px(120.)), MoliSurface::new);

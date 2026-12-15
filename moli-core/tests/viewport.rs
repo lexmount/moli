@@ -2793,6 +2793,88 @@ async fn viewport_file_drop_and_link_activation_use_the_current_document() -> Re
 }
 
 #[tokio::test]
+async fn viewport_cut_preserves_active_composition() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<input id=field value=AB>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        "field.focus(); window.events=[]; for (const name of ['cut','compositionend']) field.addEventListener(name, () => events.push(name))"
+    ).await?;
+    let initial = page.viewport_editor().await?.context("focused input")?;
+    let edit = |sequence, previous, revision, action| RendererViewportEdit {
+        document,
+        target: initial.target,
+        revision,
+        sequence,
+        previous,
+        action,
+    };
+    let preedit = || Action::Compose {
+        range: Some(0..2),
+        text: "ni".into(),
+        selection: Some(0..2),
+    };
+    let compose = page
+        .edit_viewport(edit(1, None, initial.revision, preedit()))
+        .await?;
+    assert!(compose.applied);
+    assert_eq!(compose.editor.context("preedit")?.marked, Some(0..2));
+    assert_eq!(
+        page.copy_viewport_selection(document).await?.as_deref(),
+        Some("ni")
+    );
+    let cut = page
+        .cut_viewport_selection_with_sequence(document, Some(2))
+        .await?;
+    let after = page.viewport_editor().await?.context("after cut")?;
+    let cancel = page
+        .edit_viewport(edit(3, Some(2), after.revision, Action::Cancel))
+        .await?;
+    assert!(cancel.applied);
+    let restored = cancel.editor.context("after cancel")?;
+    assert_eq!(restored.text, "AB");
+    assert_eq!(restored.marked, None);
+    assert_eq!(cut, None);
+    assert_eq!(after.text, "ni");
+    assert_eq!(after.marked, Some(0..2));
+    assert_eq!(
+        page.evaluate_runtime_expression_async("events.join(',')")
+            .await?["value"],
+        "compositionend"
+    );
+
+    // A script replacing the value invalidates the old preedit.
+    let compose = page
+        .edit_viewport(edit(4, None, restored.revision, preedit()))
+        .await?;
+    assert!(compose.applied);
+    page.evaluate_runtime_expression_async("field.value='xyz'; field.setSelectionRange(1,3)")
+        .await?;
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("yz")
+    );
+    assert_eq!(
+        page.viewport_editor()
+            .await?
+            .context("after live cut")?
+            .text,
+        "x"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> Result<()> {
     use moli_core::{RendererViewportEdit, RendererViewportEditAction};
     let browser =

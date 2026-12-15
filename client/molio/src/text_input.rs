@@ -55,10 +55,7 @@ impl MoliTextInputBridge {
         self.document?;
         let editor = self.editor.as_mut()?;
         let (sequence, _) = self.edits.reserve();
-        if !editor.password && !editor.selection.is_empty() {
-            let selection = editor.selection.clone();
-            commit_text(editor, &selection, "");
-        }
+        predict_cut(editor);
         Some(sequence)
     }
 
@@ -86,12 +83,7 @@ impl MoliTextInputBridge {
                 let replacement = replacement_range(editor, range);
                 commit_text(editor, &replacement, text);
             }
-            RendererViewportEditAction::Cut { .. } => {
-                let range = editor.selection.clone();
-                update_text(editor, &range, "");
-                editor.selection = range.start..range.start;
-                editor.reversed = false;
-            }
+            RendererViewportEditAction::Cut { .. } => predict_cut(editor),
             RendererViewportEditAction::Paste { text } => {
                 let replacement = replacement_range(editor, &None);
                 commit_text(editor, &replacement, text);
@@ -142,6 +134,14 @@ fn update_text(editor: &mut RendererViewportEditor, range: &Range<usize>, text: 
         editor.text.replace_range(bytes, text);
     }
     editor.mark_rects.clear();
+}
+
+fn predict_cut(editor: &mut RendererViewportEditor) {
+    // Keep the preedit available to Escape until the renderer replies.
+    if editor.marked.is_none() && !editor.password && !editor.selection.is_empty() {
+        let selection = editor.selection.clone();
+        commit_text(editor, &selection, "");
+    }
 }
 
 fn commit_text(editor: &mut RendererViewportEditor, range: &Range<usize>, text: &str) {
