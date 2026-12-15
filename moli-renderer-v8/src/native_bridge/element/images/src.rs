@@ -222,10 +222,16 @@ fn queue_image_load_event(
             return;
         }
     }
-    let selected_source = image_source_for_load(runtime, handle);
-    let invalid_empty_source =
-        selected_source.is_empty() && connected_empty_src_without_srcset(runtime, handle);
-    if selected_source.is_empty() && !invalid_empty_source {
+    let target = runtime.window_document_task_target_for_node(scope, handle);
+    // A picture's only source may start matching once the parent has sized
+    // the frame. Let the image update decide whether it has a candidate.
+    let defer_selection = target
+        .and_then(|target| runtime.realtime_responsive_image_frame(handle, target))
+        .is_some();
+    if !defer_selection
+        && image_source_for_load(runtime, handle).is_empty()
+        && !connected_empty_src_without_srcset(runtime, handle)
+    {
         let _ = runtime.cancel_pending_image_load_event(handle);
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
@@ -241,7 +247,7 @@ fn queue_image_load_event(
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
     }
-    let Some(target) = runtime.window_document_task_target_for_node(scope, handle) else {
+    let Some(target) = target else {
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
     };
@@ -466,6 +472,14 @@ fn run_image_update(
     }
     let selecting_source = pending.awaits_source_selection();
     let request_key = if selecting_source {
+        // Read the frame size at selection time, after synchronous mutations.
+        // A hidden frame keeps its zero viewport. If the parent cannot be
+        // refreshed, use the last published size for this update.
+        if let Some(frame) = runtime.realtime_responsive_image_frame(handle, pending.target())
+            && let Some(parent) = runtime.layout_document_for_source(frame)
+        {
+            let _ = runtime.ensure_observable_document_layout(parent);
+        }
         select_image_request_key(runtime, handle)
     } else if pending.is_deferred() && trigger == ImageLoadQueueTrigger::LazyReveal {
         runtime.resume_deferred_image_load(handle, sequence)
