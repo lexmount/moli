@@ -54,6 +54,15 @@ impl PrecedingLines {
         is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
     ) -> Option<Self> {
         if start != end {
+            // A range from just before a child block to its first caret
+            // selects only the boundary. Both directions remove the empty
+            // line before the block, as Backspace does from inside it.
+            if end.offset == 0
+                && let Some(child) = adjacent_child(runtime.dom_host(), start, true)
+                && child == editing_block(runtime, host, end.container)
+            {
+                return Self::at_caret(runtime, host, end, false, is_editable);
+            }
             return Self::selected(runtime, host, [start, end]);
         }
         Self::at_caret(runtime, host, start, forward, is_editable)
