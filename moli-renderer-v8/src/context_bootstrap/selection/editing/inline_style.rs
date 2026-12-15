@@ -1497,6 +1497,8 @@ impl InlineStyleEdit<'_, '_, '_> {
         changed |= self.split_endpoint(false)?;
         if let Some((font, false)) = self.change.font_toggle() {
             changed |= self.push_down_font(font)?;
+        } else if let InlineStyleChange::Value(EditingInlineProperty::FontSize, _) = self.change {
+            changed |= self.push_down_font_size()?;
         }
         let added_decoration = match self.change {
             InlineStyleChange::Toggle(style, true) => {
@@ -1720,6 +1722,88 @@ impl InlineStyleEdit<'_, '_, '_> {
             for child in outside {
                 if self.matches(child) {
                     self.wrap(child, InlineStyleChange::Toggle(font, true), self.css, None)?;
+                }
+            }
+        }
+        Some(changed)
+    }
+
+    fn inherited_font_size_source(
+        &self,
+        point: Boundary,
+    ) -> Option<(DomHandle, EditingPropertyValue)> {
+        let node = std::iter::successors(Some(point.container), |&n| self.dom().parent_node(n))
+            .take_while(|&n| n != self.host && self.is_editable(n))
+            .find(|&n| self.change.specified(self.runtime(), n))?;
+        let element = self.dom().node(node)?.as_element()?;
+        // Only move the size off a paragraph when its parent already supplies
+        // the requested size. A different size needs a wrapper inside the run.
+        if !(element.is_html_element("p") || element.is_html_element("div"))
+            || self.matches(node)
+            || !self.matches(self.dom().parent_node(node)?)
+            || self.dom().child_handles(node).any(|child| {
+                self.dom()
+                    .node(child)
+                    .is_some_and(is_prohibited_paragraph_child)
+            })
+        {
+            return None;
+        }
+        let style = self
+            .runtime()
+            .element_inline_style_declaration_state(node)?;
+        if style.block.property_priority("font-size") {
+            return None;
+        }
+        let size = style.block.property_value("font-size")?;
+        // Only exact keyword matches have a legacy representation. Keep
+        // lengths and percentages as specified, even when their computed
+        // pixel size happens to equal a keyword.
+        let original = EditingPropertyValue {
+            attribute_value: (1..=7)
+                .find(|&n| FontSize::from_html_size(n).to_css_string() == size)
+                .map(|n| Arc::from(n.to_string())),
+            css_value: size.into(),
+            compare_specified: false,
+            clears_background: false,
+        };
+        Some((node, original))
+    }
+
+    fn push_down_font_size(&mut self) -> Option<bool> {
+        let mut changed = false;
+        let property = EditingInlineProperty::FontSize;
+        for point in self.bounds()? {
+            let Some((node, original)) = self.inherited_font_size_source(point) else {
+                continue;
+            };
+            let outside = self.unselected_children(node)?;
+            if outside.is_empty() {
+                continue;
+            }
+            // An unselected child may have a size of its own. Relative sizes
+            // still depend on this paragraph, absolute ones need no extra tag.
+            let sizes = {
+                let mut observation = StyleObservation::new(self.runtime());
+                outside
+                    .iter()
+                    .map(|&child| property.effective_value(&mut observation, child))
+                    .collect::<Vec<_>>()
+            };
+            if !self.clear_conflicting_style(node)? {
+                continue;
+            }
+            changed = true;
+            for (child, before) in outside.into_iter().zip(sizes) {
+                if property.effective_value(&mut StyleObservation::new(self.runtime()), child)
+                    != before
+                {
+                    self.wrap(
+                        child,
+                        InlineStyleChange::Value(property, &original),
+                        self.css,
+                        None,
+                    )?;
                 }
             }
         }
