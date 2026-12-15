@@ -186,7 +186,7 @@ impl JsRuntime {
     ) -> Result<Self> {
         let runtime = Self::initialize_with_browser_context_runtime_inner(
             browser_context_owner_access.runtime(),
-        );
+        )?;
         browser_context_owner_access
             .register_renderer_producer(&runtime)
             .map_err(|error| anyhow!("browser context producer owner unavailable: {error}"))?;
@@ -195,7 +195,7 @@ impl JsRuntime {
 
     fn initialize_with_browser_context_runtime_inner(
         browser_context_runtime: RendererBrowserContextRuntime,
-    ) -> Self {
+    ) -> Result<Self> {
         moli_v8_init::ensure_v8_initialized_with_flags(
             Some(crate::v8_platform::initialization_flags()),
             crate::v8_platform::create_platform,
@@ -207,7 +207,7 @@ impl JsRuntime {
             local_executor.clone(),
             next_page_id.clone(),
             browser_context_runtime.clone(),
-        );
+        )?;
 
         let runtime = Self {
             inner: Arc::new(JsRuntimeInner {
@@ -225,7 +225,7 @@ impl JsRuntime {
                 .set(runtime.producer_shutdown_handle())
                 .is_ok()
         );
-        runtime
+        Ok(runtime)
     }
 
     pub fn browser_context_runtime(&self) -> RendererBrowserContextRuntime {

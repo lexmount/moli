@@ -14,9 +14,13 @@ Start with [the C11 example](examples/fetch.c) or [run it on a local page](#rend
    function if the versions differ.
 2. Create one job per render. Zero-initialize a request. Supply NUL-terminated
    UTF-8 input strings, keeping them alive through the call. Use an app-private
-   writable cache directory for `temporary_root` on Android. A private
-   subdirectory is removed on teardown. Set `ca_bundle` to a PEM file when the
-   platform has no default CA bundle.
+   writable directory for `temporary_root`, such as Android's `cacheDir`.
+   Each job creates its own temporary profile under that parent. Concurrent
+   jobs can use the same parent without sharing cookies, web storage, locks
+   or response files. The job drops the browser before removing its profile,
+   including on cancellation and timeout. Leave the field null to use the
+   browser's default temporary storage.
+   Set `ca_bundle` to a PEM file when the platform has no default CA bundle.
 3. Call `moli_headless_render(job, &request, sizeof request)` on a
    worker thread. The total timeout covers navigation, selector wait and
    serialization. A zero timeout selects 30 s.
@@ -37,6 +41,13 @@ Start with [the C11 example](examples/fetch.c) or [run it on a local page](#rend
    the explicit length for each span. A header value can contain non-UTF-8
    bytes. Join the render and all possible cancellation calls before destroy.
    Keep the library loaded for the process lifetime, as V8 is process-global.
+
+Recoverable initialization failures, including an unusable `temporary_root`,
+return `MOLI_HEADLESS_ENGINE_ERROR`. Build the embedded library with
+`CARGO_PROFILE_RELEASE_PANIC=unwind` so the job can also report a Rust panic
+on its render thread through that code. The workspace default of
+`panic = "abort"` would terminate the host process. A native crash or an
+explicit abort still terminates the process.
 
 ## Request size
 
@@ -62,7 +73,8 @@ Run from the repository root with the usual Moli build prerequisites.
 
 ```sh
 cargo nextest run -p moli-headless
-cargo rustc --locked -p moli-headless --release --lib --crate-type staticlib -- --print native-static-libs
+CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc --locked -p moli-headless \
+  --release --lib --crate-type staticlib -- --print native-static-libs
 ```
 
 Link [the fetch example](examples/fetch.c) and [the smoke test](examples/smoke.c)

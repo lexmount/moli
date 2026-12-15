@@ -315,27 +315,31 @@ impl FetchClientHandle {
 
 impl FetchClient {
     pub fn new(config: &FetchConfig, cookie_store: SharedBrowserCookieStore) -> Self {
+        Self::try_new(config, cookie_store).expect("initialize fetch client")
+    }
+
+    pub fn try_new(config: &FetchConfig, cookie_store: SharedBrowserCookieStore) -> Result<Self> {
         if let Err(error) = crate::blocking::trim_http_cache(config) {
             tracing::debug!("failed to trim HTTP cache during fetch client startup: {error}");
         }
         let client_hint_preferences =
             Arc::new(parking_lot::Mutex::new(ClientHintPreferences::default()));
-        let runtime_owner = FetchRuntimeOwner::new_with_client_hint_preferences(
+        let runtime_owner = FetchRuntimeOwner::try_new_with_client_hint_preferences(
             config,
             Arc::clone(&cookie_store),
             Arc::clone(&client_hint_preferences),
-        );
+        )?;
         let handle = FetchClientHandle {
             config: config.clone(),
             runtime: runtime_owner.handle(),
             cookie_store,
             client_hint_preferences,
         };
-        Self {
+        Ok(Self {
             handle,
             runtime_owner,
             _thread_affine: PhantomData,
-        }
+        })
     }
 
     pub fn handle(&self) -> FetchClientHandle {

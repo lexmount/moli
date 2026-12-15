@@ -123,7 +123,7 @@ impl ResourceRequestClient {
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
     ) -> Result<ResourceRequestClientOwner> {
-        let registration = BrowserResourceRuntimeOwner::new(config, cookie_store);
+        let registration = BrowserResourceRuntimeOwner::try_new(config, cookie_store)?;
         let (resource_runtime_owner, binding) = BrowserResourceRuntimeOwnerRoot::new(registration);
         let client = Self::from_browser_resource_runtime(binding.current());
         Ok(ResourceRequestClientOwner {

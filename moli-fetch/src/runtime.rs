@@ -258,28 +258,29 @@ impl PendingStreamingRawResponse {
 impl FetchRuntimeOwner {
     #[cfg(test)]
     pub(crate) fn new(config: &FetchConfig, cookie_store: SharedBrowserCookieStore) -> Self {
-        Self::new_with_client_hint_preferences(
+        Self::try_new_with_client_hint_preferences(
             config,
             cookie_store,
             Arc::new(Mutex::new(
                 crate::client_hints::ClientHintPreferences::default(),
             )),
         )
+        .expect("initialize test fetch runtime")
     }
 
-    pub(crate) fn new_with_client_hint_preferences(
+    pub(crate) fn try_new_with_client_hint_preferences(
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
         client_hint_preferences: SharedClientHintPreferences,
-    ) -> Self {
+    ) -> Result<Self> {
         let runtime_id = NEXT_FETCH_RUNTIME_ID
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
-        let (owner, handle) = Self::prepare_runtime(config, cookie_store, client_hint_preferences);
+        let (owner, handle) = Self::prepare_runtime(config, cookie_store, client_hint_preferences)?;
         let owner_thread = thread::Builder::new()
             .name("lm-fetch-semantics".to_owned())
             .spawn(move || owner.run())
-            .expect("failed to spawn fetch runtime semantic owner thread");
+            .context("failed to spawn fetch runtime semantic owner thread")?;
         let thread = owner_thread.thread();
         let identity = FetchRuntimeIdentity {
             runtime_id,
@@ -287,20 +288,20 @@ impl FetchRuntimeOwner {
             thread_id: format!("{:?}", thread.id()),
         };
 
-        Self {
+        Ok(Self {
             handle,
             owner_thread: Some(owner_thread),
             identity,
             join_report: None,
             _thread_affine: PhantomData,
-        }
+        })
     }
 
     fn prepare_runtime(
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
         client_hint_preferences: SharedClientHintPreferences,
-    ) -> (RuntimeOwner, FetchRuntimeHandle) {
+    ) -> Result<(RuntimeOwner, FetchRuntimeHandle)> {
         let (request_tx, request_rx) = crossbeam_channel::unbounded();
         let (curl_runtime, curl_completion_rx) = CurlMultiRuntime::new_with_write_resume(
             curl_runtime_config(config),
@@ -310,7 +311,7 @@ impl FetchRuntimeOwner {
                     .is_some_and(RawStreamingResponseCollector::resume_write_if_ready)
             }),
         )
-        .expect("failed to start fetch curl multi runtime");
+        .context("failed to start fetch curl multi runtime")?;
         let websocket_connector = curl_runtime
             .websocket_connector()
             .with_network_address_policy(config.network_address_policy())
@@ -335,7 +336,7 @@ impl FetchRuntimeOwner {
             curl_completion_rx,
             handle: handle.clone(),
         };
-        (owner, handle)
+        Ok((owner, handle))
     }
 
     pub(crate) fn handle(&self) -> FetchRuntimeHandle {
@@ -3722,7 +3723,8 @@ mod tests {
             &FetchConfig::default(),
             new_shared_browser_cookie_store(),
             Default::default(),
-        );
+        )
+        .unwrap();
         let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
         owner.curl_completion_rx = completion_rx;
         let commands = owner.request_rx.clone();
@@ -3761,7 +3763,8 @@ mod tests {
             &FetchConfig::default(),
             new_shared_browser_cookie_store(),
             Default::default(),
-        );
+        )
+        .unwrap();
         let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
         owner.curl_completion_rx = completion_rx;
         let completions = owner.curl_completion_rx.clone();
@@ -3848,7 +3851,8 @@ mod tests {
             &FetchConfig::default(),
             new_shared_browser_cookie_store(),
             Default::default(),
-        );
+        )
+        .unwrap();
         let request = Request::get("http://queued.test/").unwrap();
         let pending: Vec<_> = (0..200)
             .map(|_| handle.submit(request.clone()).unwrap())

@@ -158,6 +158,67 @@ fn no_document_statuses_fail_before_waiting_but_empty_and_error_pages_render() {
 }
 
 #[test]
+fn invalid_temporary_root_reports_engine_error_before_navigation() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let root = CString::new(file.path().to_str().unwrap()).unwrap();
+    let req = MoliHeadlessRequest {
+        temporary_root: root.as_ptr(),
+        ..request(c"https://example.invalid/")
+    };
+    let job = &MoliHeadless::default();
+    assert_eq!(
+        unsafe { moli_headless_render(Some(job), &req, REQUEST_SIZE) },
+        ENGINE_ERROR
+    );
+    assert_ne!(moli_headless_response(Some(job)).error.len, 0);
+}
+
+#[test]
+fn jobs_sharing_an_app_cache_own_distinct_profiles() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = directory.path();
+    let sentinel = cache.join("unrelated");
+    std::fs::write(&sentinel, b"keep").unwrap();
+    let root = CString::new(cache.to_str().unwrap()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let render = |job: &MoliHeadless| {
+        let req = MoliHeadlessRequest {
+            temporary_root: root.as_ptr(),
+            ..request(&url)
+        };
+        unsafe { moli_headless_render(Some(job), &req, REQUEST_SIZE) }
+    };
+    let profiles = || {
+        cache
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.join("moli-profile.lock").is_file())
+            .collect::<Vec<_>>()
+    };
+    let first = MoliHeadless::default();
+    let second = MoliHeadless::default();
+    thread::scope(|scope| {
+        let pending = scope.spawn(|| render(&first));
+        let _held = serve(&listener, "/");
+        let first_profile = profiles();
+        assert_eq!(first_profile.len(), 1);
+        let another = scope.spawn(|| render(&second));
+        let mut response = serve(&listener, "/");
+        assert_eq!(profiles().len(), 2);
+        response.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<body>done").unwrap();
+        drop(response);
+        assert_eq!(another.join().unwrap(), OK);
+        assert_eq!(profiles(), first_profile);
+        moli_headless_cancel(Some(&first));
+        assert_eq!(pending.join().unwrap(), CANCELLED);
+    });
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    assert_eq!(cache.read_dir().unwrap().count(), 1);
+}
+
+#[test]
 fn cancel_wakes_in_flight_navigation_without_waiting_for_server() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -239,7 +300,7 @@ fn short_request_reads_only_the_supplied_fields_and_defaults_the_rest() {
     let options = unsafe { Options::parse(&raw) }.unwrap();
     assert_eq!(options.selector.as_deref(), Some("#ready"));
     assert_eq!(options.timeout, Duration::from_secs(30));
-    assert!(options.ca_bundle.is_none() && options.temporary_root.is_none());
+    assert!(options.ca_bundle.is_none() && options.profile_parent.is_none());
 
     // A caller can also deliberately omit populated trailing fields.
     let req = MoliHeadlessRequest {
