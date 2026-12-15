@@ -305,7 +305,7 @@ fn finish_drag_session<'s>(
         );
         crate::context_bootstrap::finish_drag_data_transfer_view(scope, data_transfer);
     }
-    unsafe { &mut *runtime_ptr }.clear_mouse_press();
+    unsafe { &mut *runtime_ptr }.clear_mouse_presses();
 }
 
 fn author_drag_operation<'s>(
@@ -1183,6 +1183,12 @@ impl ScriptVm {
                 .borrow_mut()
                 .set_compat_mouse_press_owner(prepared.button, None);
         }
+        if event_name == "mousemove" {
+            // A move may be the first event after a button was released outside the page.
+            self._context_host
+                .borrow_mut()
+                .retain_mouse_presses(|button| prepared.buttons & mouse_button_mask(button) != 0);
+        }
         if idle_move {
             self.suppress_compat_mouse_events = false;
         }
@@ -1210,7 +1216,11 @@ impl ScriptVm {
         }
         if full_release {
             self.mouse_routed_frame = None;
-            self._context_host.borrow_mut().clear_mouse_press();
+            self._context_host.borrow_mut().clear_mouse_presses();
+        } else if is_release {
+            self._context_host
+                .borrow_mut()
+                .clear_mouse_button_press(prepared.button);
         }
         // Capture the actual ACK before a checkpoint error can replace the
         // command result. Keep the input scope through the entire checkpoint.
@@ -1331,7 +1341,7 @@ impl ScriptVm {
                 }
                 unsafe { &mut *runtime_ptr }.clear_mouse_input_state();
             } else {
-                unsafe { &mut *runtime_ptr }.clear_mouse_press();
+                unsafe { &mut *runtime_ptr }.clear_mouse_presses();
             }
             Ok(())
         });
@@ -1481,11 +1491,11 @@ impl ScriptVm {
         let buttons = buttons.unwrap_or(self.pressed_mouse_buttons);
         if event_name == "mousedown" {
             let mut runtime = self._context_host.borrow_mut();
-            runtime.clear_mouse_press();
+            runtime.clear_mouse_button_press(button);
             #[cfg(feature = "molio")]
             runtime.set_compat_mouse_press_owner(button, None);
-            self.pending_drag_gesture = None;
-        } else if event_name == "mouseup" || self.pressed_mouse_buttons & 1 == 0 {
+        }
+        if (event_name == "mousedown" && button == 0) || self.pressed_mouse_buttons & 1 == 0 {
             self.pending_drag_gesture = None;
         }
         PreparedMouseInputDispatch {
@@ -2089,7 +2099,7 @@ impl ScriptVm {
                         position,
                         modifiers,
                     });
-                    unsafe { &mut *runtime_ptr }.clear_mouse_press();
+                    unsafe { &mut *runtime_ptr }.clear_mouse_presses();
                     let cancel_target = runtime()
                         .active_pointer_capture_target(pointer_id)
                         .unwrap_or(pointer_dispatch_handle);
@@ -2264,7 +2274,7 @@ impl ScriptVm {
             sampled: sampled.as_deref(),
             modifiers,
         };
-        self._context_host.borrow_mut().clear_mouse_press();
+        self._context_host.borrow_mut().clear_mouse_presses();
         let active = &mut self.active_drag_session as *mut Option<ActiveDragSession>;
         self.with_default_context_scope(|scope, runtime_ptr| {
             // SAFETY: with_default_context_scope runs synchronously under
