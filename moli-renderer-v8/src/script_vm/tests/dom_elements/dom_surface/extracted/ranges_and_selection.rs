@@ -3032,6 +3032,63 @@ fn keyboard_deletion_joins_the_blank_line_after_a_list() {
 }
 
 #[test]
+fn exec_command_delete_clears_the_only_empty_div_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-empty-div.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const nested of [false, true]) {
+      box.innerHTML = nested
+        ? '<div contenteditable="false"><div contenteditable><div><br></div></div></div>'
+        : '<div><div><br></div></div>';
+      const host = nested ? box.querySelector('[contenteditable=""]') : box;
+      const before = box.innerHTML;
+      const line = host.querySelector("br").parentNode;
+      host.focus();
+      selection.collapse(line, 0);
+      if (!document.execCommand(command) || host.innerHTML !== "<br>" ||
+          !selection.isCollapsed || selection.anchorNode !== host || selection.anchorOffset !== 0 ||
+          (nested && !box.contains(host))) {
+        failures.push([command, nested, "delete", box.innerHTML, selection.anchorNode?.nodeName, selection.anchorOffset]);
+        continue;
+      }
+      if (!document.execCommand("undo") || box.innerHTML !== before ||
+          selection.anchorNode !== host.querySelector("br").parentNode || selection.anchorOffset !== 0) {
+        failures.push([command, nested, "undo", box.innerHTML, selection.anchorNode?.nodeName, selection.anchorOffset]);
+        continue;
+      }
+      if (!document.execCommand("redo") || host.innerHTML !== "<br>" ||
+          selection.anchorNode !== host || selection.anchorOffset !== 0 ||
+          !document.execCommand("insertText", false, "x") || host.innerHTML !== "x")
+        failures.push([command, nested, "redo", box.innerHTML, selection.anchorNode?.nodeName, selection.anchorOffset]);
+    }
+    for (const html of ['<div id="keep"><div><br></div></div>', '<p><br></p>',
+                        '<div><br id="keep"></div>', '<div><br contenteditable="false"></div>',
+                        '<div><div><br></div><!--keep--></div>', '<br>']) {
+      box.innerHTML = html;
+      box.focus();
+      selection.collapse(box.querySelector("br").parentNode, 0);
+      document.execCommand(command);
+      if (box.innerHTML !== html) failures.push([command, "retained", html, box.innerHTML]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("deleting an empty line should preserve the editing host and history");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_joins_paragraphs_across_empty_blocks() {
     let mut vm = new_parsed_test_vm(
         "https://join-empty-blocks.test/",
