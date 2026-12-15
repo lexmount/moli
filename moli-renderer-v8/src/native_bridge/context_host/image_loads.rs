@@ -8,7 +8,7 @@ use crate::{
         FrameDocumentImageLoadEventBinding, FrameDocumentTaskOwner,
         MainDocumentImageLoadDelayBinding,
     },
-    native_bridge::WindowDocumentTaskTarget,
+    native_bridge::{OwnerDispatchScope, WindowDocumentTaskTarget},
     page_task_queue::{RendererPageImageLoadEventKind, RendererPageImageLoadEventTaskId},
 };
 
@@ -28,6 +28,18 @@ impl PageScriptHost {
         } else {
             self.responsive_images.shift_remove(&element);
         }
+    }
+
+    pub(crate) fn realtime_responsive_image_frame(
+        &self,
+        element: DomHandle,
+        target: WindowDocumentTaskTarget,
+    ) -> Option<DomHandle> {
+        let OwnerDispatchScope::Child(frame) = target.dispatch_scope() else {
+            return None;
+        };
+        (self.layout_policy().is_realtime() && self.responsive_images.contains_key(&element))
+            .then_some(frame)
     }
 
     pub(crate) fn responsive_images_for_document(

@@ -1,5 +1,39 @@
 use super::*;
 
+#[test]
+fn responsive_images_use_the_frame_viewport_at_source_selection() {
+    for (hidden, expected) in [
+        (false, "data:,wide|data:,only|350|350"),
+        (true, "data:,fallback||0|0"),
+    ] {
+        let mut vm =
+            new_parsed_test_vm("https://image-source-sizes.test/", "<!doctype html><body>");
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval(&format!(
+            r#"
+            const frame = document.createElement('iframe');
+            frame.width = 200;
+            frame.hidden = {hidden};
+            document.body.append(frame);
+            const doc = frame.contentDocument;
+            const picture = doc.createElement('picture');
+            picture.innerHTML = '<source media="(min-width:300px)" srcset="data:,wide"><img src="data:,fallback">';
+            const only = doc.createElement('picture');
+            only.innerHTML = '<source media="(min-width:300px)" srcset="data:,only"><img>';
+            const image = doc.createElement('img');
+            image.srcset = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7 1w";
+            doc.body.append(image);
+            frame.width = 350;
+            queueMicrotask(() => globalThis.selected = [
+                picture.lastChild.currentSrc, only.lastChild.currentSrc,
+                image.naturalWidth, image.naturalHeight
+            ].join('|'));
+            "#,
+        )).unwrap();
+        assert_eq!(vm.eval("selected").unwrap(), expected, "hidden={hidden}");
+    }
+}
+
 #[tokio::test]
 async fn responsive_image_sizes_preserve_decoding_and_canonical_zero_requests() {
     const BASE: &str = "https://image-source-sizes.test/";
