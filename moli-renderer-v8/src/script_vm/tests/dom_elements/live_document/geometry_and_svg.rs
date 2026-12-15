@@ -1097,6 +1097,41 @@ fn svg_value_lists_convert_arguments_before_consulting_the_list() {
 }
 
 #[test]
+fn retained_svg_points_do_not_overwrite_replaced_or_removed_coordinates() {
+    let mut vm = new_storage_html_test_vm(
+        "https://retained-svg-points-do-not-overwrite-replaced-or-removed-coordinates.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const polygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+          polygon.setAttribute("points", "1,2 3,4");
+          const points = polygon.points;
+          const old = points.getItem(0);
+          polygon.setAttribute("points", "5,6 7,8");
+          old.x = 22;
+          const current = points.getItem(0);
+          if (old.x !== 22 || old === current || current.x !== 5 || current.y !== 6) return false;
+          current.y = { valueOf() {
+            polygon.setAttribute("points", "9,10");
+            return 20;
+          }};
+          const next = points.getItem(0);
+          if (current.y !== 20 || points.length !== 1 || next.y !== 10) return false;
+          next.x = 14;
+          if (polygon.getAttribute("points").split(/[ ,]+/).join(",") !== "14,10") return false;
+          polygon.removeAttribute("points");
+          next.y = 42;
+          return next.y === 42 && points.length === 0 && !polygon.hasAttribute("points");
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_animated_boolean_reflects_preserve_alpha() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-boolean.test/",

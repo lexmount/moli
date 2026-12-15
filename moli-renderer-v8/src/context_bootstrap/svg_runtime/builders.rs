@@ -1615,6 +1615,15 @@ pub(super) fn reflect_svg_value_list_item_to_owner_list<'s>(
     else {
         return;
     };
+    // A coordinate conversion may have replaced the points since this item was read.
+    if matches!(kind, SvgListKind::Point) {
+        sync_svg_value_list_from_owner_attribute(scope, list, kind);
+        if !get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
+            .is_some_and(|owner| owner.strict_equals(list.into()))
+        {
+            return;
+        }
+    }
     reflect_svg_value_list_to_owner_attribute(scope, list, kind);
 }
 
