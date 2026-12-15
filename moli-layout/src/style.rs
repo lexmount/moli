@@ -1326,8 +1326,21 @@ impl ResolvedLayoutStyle {
         self.text_color
     }
 
-    pub(crate) const fn text_color(&self) -> PaintColor {
-        self.current_color()
+    /// The native control's accent and the contrasting color drawn over it.
+    pub(crate) fn accent_colors(&self) -> (PaintColor, PaintColor) {
+        use style::values::{computed::Color, generics::color::ColorOrAuto};
+
+        if let Some(computed) = self.stylo_computed_values()
+            && let ColorOrAuto::Color(color) = &computed.get_inherited_ui().accent_color
+        {
+            let accent = color.resolve_to_absolute(&computed.clone_color());
+            return (
+                absolute_paint_color(accent),
+                absolute_paint_color(Color::resolve_contrast_color(&accent)),
+            );
+        }
+        // Stylo's default light-scheme AccentColor and AccentColorText.
+        (PaintColor::new(0.0, 0.4, 0.8, 1.0), PaintColor::WHITE)
     }
 
     pub(crate) fn caret_color(&self) -> PaintColor {
