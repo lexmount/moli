@@ -107,6 +107,10 @@ pub(super) fn document_create_event_callback<'s>(
     let exposed = {
         let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
         super::exposed_interfaces::is_realm_interface_exposed(target_scope, kind.constructor_name())
+            // The TouchEvent interface stays exposed on desktop; only the
+            // factory follows the realm's touch rule, as in Chromium.
+            && (!matches!(kind, DocumentCreateEventKind::TouchEvent)
+                || super::window_events::realm_touch_events_enabled(target_scope))
     };
     if !exposed {
         throw_not_supported_dom_exception(
