@@ -2722,6 +2722,101 @@ async fn viewport_select_all_honors_selectstart_in_the_focused_editor() -> Resul
 }
 
 #[tokio::test]
+async fn viewport_clipboard_preserves_the_native_contenteditable_range() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<div id=box contenteditable></div>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    let mut sequence = 0;
+    for (html, cut) in [
+        ("<img>abc<img>", false),
+        ("<img>abc<img>", true),
+        ("<img>", false),
+        ("<img>", true),
+    ] {
+        page.evaluate_runtime_expression_async(&format!("box.innerHTML = '{html}'; box.focus()"))
+            .await?;
+        let editor = page.viewport_editor().await?.context("editing host")?;
+        let mut edit = |revision, action| {
+            sequence += 1;
+            RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision,
+                sequence,
+                previous: None,
+                action,
+            }
+        };
+        let selected = page
+            .edit_viewport(edit(editor.revision, Action::SelectAll))
+            .await?;
+        let revision = selected.editor.context("selection")?.revision;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let action = if cut {
+            Action::Cut { reply }
+        } else {
+            Action::Paste { text: "X".into() }
+        };
+        assert!(
+            page.edit_viewport(edit(revision, action)).await?.applied,
+            "{html}, cut={cut}"
+        );
+        if cut {
+            assert_eq!(
+                text.await?.as_deref(),
+                Some(if html.contains("abc") { "abc" } else { "" })
+            );
+        }
+        let contents = page
+            .evaluate_runtime_expression_async("box.innerHTML")
+            .await?;
+        assert_eq!(
+            contents["value"],
+            if cut { "" } else { "X" },
+            "{html}, cut={cut}"
+        );
+    }
+
+    // Both selections span 0..3 in UTF-16. Only the original includes the images.
+    page.evaluate_runtime_expression_async(
+        r#"
+        box.innerHTML = '<img>abc<img>';
+        getSelection().selectAllChildren(box);
+        box.onbeforeinput = () => getSelection().selectAllChildren(box.childNodes[1]);
+    "#,
+    )
+    .await?;
+    let editor = page.viewport_editor().await?.context("selected host")?;
+    let result = page
+        .edit_viewport(RendererViewportEdit {
+            document,
+            target: editor.target,
+            revision: editor.revision,
+            sequence: sequence + 1,
+            previous: None,
+            action: Action::Paste { text: "X".into() },
+        })
+        .await?;
+    assert!(!result.applied);
+    assert_eq!(
+        page.evaluate_runtime_expression_async("box.innerHTML")
+            .await?["value"],
+        "<img>abc<img>"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_ime_replaces_a_selection_across_contenteditable_nodes() -> Result<()> {
     use moli_core::{RendererViewportEdit, RendererViewportEditAction};
 
