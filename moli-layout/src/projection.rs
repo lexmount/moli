@@ -25,6 +25,7 @@ use scroll::clamp_scroll_offset;
 pub(crate) use scroll::{ScrollProjection, ScrollTranslation};
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     fmt::Debug,
     hash::Hash,
@@ -246,11 +247,16 @@ where
     let reusable_layout = retain_layout_world && crate::builder::can_retain_root(&world);
     let reuse_published_paint = retain_published_paint && reusable_layout;
     let paint = (retain_screen_paint || reuse_published_paint).then(|| {
-        Box::new(RetainedPaintData {
+        let data = Box::new(RetainedPaintData {
             paint_metadata: std::mem::take(&mut projection.paint_metadata),
             diagnostics: projection.diagnostics.clone(),
             retains_resources: retain_screen_paint,
-        })
+            svg_images: RefCell::default(),
+        });
+        if let (Some(request), Some(snapshot)) = (paint_capture, &paint_snapshot) {
+            data.retain_svg_layouts(request, snapshot);
+        }
+        data
     });
     let mut tree = projection.into_frozen_tree(
         source.root(),
@@ -293,9 +299,27 @@ pub(crate) struct RetainedPaintData {
     diagnostics: Vec<PaintDiagnostic>,
     paint_metadata: PaintMetadata,
     retains_resources: bool,
+    svg_images: RefCell<Vec<crate::PaintSvgImageResource>>,
 }
 
 impl RetainedPaintData {
+    // An SVG resource indexes layouts weakly by viewport. Keep the latest
+    // screen's scenes alive between non-overlapping captures. The source
+    // still resolves every image, including a replacement or a new size.
+    fn retain_svg_layouts(&self, request: PaintCaptureRequest, snapshot: &PaintSnapshot) {
+        if self.retains_resources
+            && matches!(
+                request.region,
+                crate::PaintCaptureRegion::Viewport
+                    | crate::PaintCaptureRegion::TransformedViewport { .. }
+            )
+        {
+            self.svg_images
+                .borrow_mut()
+                .clone_from(&snapshot.svg_images);
+        }
+    }
+
     pub(crate) fn retains_resources(&self) -> bool {
         self.retains_resources
     }
@@ -642,15 +666,16 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         };
 
         let capture = request.resolve(tree.viewport, tree.viewport_scroll, tree.content_size)?;
-        crate::paint::project_paint_snapshot(
+        let output = crate::paint::project_paint_snapshot(
             &projection,
             capture,
             tree.content_size,
             None,
             cull_rect,
             &mut paint_frame,
-        )
-        .map(|output| output.snapshot)
+        )?;
+        paint.retain_svg_layouts(request, &output.snapshot);
+        Ok(output.snapshot)
     }
 }
 

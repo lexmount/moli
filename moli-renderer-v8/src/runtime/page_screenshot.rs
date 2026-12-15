@@ -8,6 +8,7 @@ use moli_layout::{
     PaintCaptureSurface, PaintViewport,
 };
 use moli_page_types::{LayoutPolicy, ViewportSurface};
+use moli_paint::RasterCache;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -284,6 +285,7 @@ impl PageVm {
         )?;
         match capture {
             Some(capture) => Ok(RendererCaptureScreenshotReply::Captured(capture.encode(
+                &mut RasterCache::default(),
                 request.format,
                 request.quality,
                 request.optimize_for_speed,
@@ -319,7 +321,9 @@ impl PageVm {
     ) -> anyhow::Result<RendererCaptureScreencastFrameReply> {
         match self.prepare_screencast_frame(request, before_layout)? {
             RendererDevToolsPageReply::CaptureScreencastFrame(reply) => Ok(reply),
-            RendererDevToolsPageReply::ScreencastFrameRasterJob(job) => job.finish(),
+            RendererDevToolsPageReply::ScreencastFrameRasterJob(job) => {
+                job.finish(&mut RasterCache::default())
+            }
             _ => unreachable!("screencast preparation only produces a screencast reply"),
         }
     }
@@ -418,7 +422,8 @@ impl PageVm {
                 Box::new(job),
             ))
         } else {
-            job.finish().map(CaptureScreencastFrame)
+            job.finish(&mut RasterCache::default())
+                .map(CaptureScreencastFrame)
         }
     }
 
@@ -540,6 +545,7 @@ struct PreparedImageCapture {
 impl PreparedImageCapture {
     fn encode(
         self,
+        cache: &mut RasterCache,
         format: RendererScreenshotFormat,
         quality: u8,
         optimize_for_speed: bool,
@@ -570,7 +576,7 @@ impl PreparedImageCapture {
                 vision::BLURRED_VISION_SIGMA_CSS_PX * raster_scale,
             )?;
         }
-        let mut raster = moli_paint::raster_snapshot(&snapshot)?;
+        let mut raster = cache.raster_snapshot(&snapshot)?;
         vision::apply(&mut raster, deficiency, raster_scale)?;
         if let Some(crop) = snapshot.raster_crop {
             crop_capture(&mut raster, crop)?;
@@ -651,19 +657,22 @@ impl RendererScreencastFrameRasterJob {
             let pending = stream
                 .upgrade()
                 .ok_or_else(|| anyhow::anyhow!("screencast subscription has closed"))?
-                .submit(move || self.finish())?;
+                .submit(move |cache| self.finish(cache))?;
             pending.await?
         } else {
             // Native callers can capture one frame without a CDP subscription.
             let stream = RendererRasterStream::default();
-            stream.submit(move || self.finish())?.await?
+            stream.submit(move |cache| self.finish(cache))?.await?
         }
     }
 
-    pub(super) fn finish(self) -> anyhow::Result<RendererCaptureScreencastFrameReply> {
-        let image = self
-            .capture
-            .encode(self.format, self.quality, self.optimize_for_speed)?;
+    fn finish(
+        self,
+        cache: &mut RasterCache,
+    ) -> anyhow::Result<RendererCaptureScreencastFrameReply> {
+        let image =
+            self.capture
+                .encode(cache, self.format, self.quality, self.optimize_for_speed)?;
         Ok(RendererCaptureScreencastFrameReply::Captured(
             RendererCapturedScreencastFrame {
                 viewport_size: self.viewport_size,

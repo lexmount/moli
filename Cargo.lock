@@ -5563,6 +5563,7 @@ dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
  "glifo",
+ "hashlink",
  "krilla",
  "lopdf",
  "moli-image",

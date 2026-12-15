@@ -3,8 +3,7 @@ use std::{ops::Range, sync::Arc};
 use anyhow::{Context as _, Result};
 use moli_page_types::ViewportSurface;
 use moli_paint::{
-    RasterBufferLayout, RasterPixelFormat, ViewportRasterCache, raster_buffer_layout,
-    raster_damage_rows,
+    RasterBufferLayout, RasterCache, RasterPixelFormat, raster_buffer_layout, raster_damage_rows,
 };
 use moli_renderer_v8::{
     RendererDocumentLifecycleIdentity, RendererRasterStream, RendererViewportCursor,
@@ -34,7 +33,6 @@ pub struct ViewportBuffers {
     layout: RasterBufferLayout,
     storage: [ViewportSlot; 3],
     last_frame: Option<RendererViewportFrame>,
-    raster_cache: ViewportRasterCache,
     version: u64,
     band_versions: Arc<[u64]>,
 }
@@ -66,16 +64,18 @@ impl ViewportBuffers {
                 versions: None,
             }),
             last_frame: None,
-            raster_cache: ViewportRasterCache::default(),
             version: 0,
             band_versions: vec![0; layout.height.div_ceil(VIEWPORT_BAND_HEIGHT) as usize].into(),
         })
     }
 
-    fn paint(&mut self, frame: &RendererViewportFrame) -> Result<Option<ViewportPixels>> {
+    fn paint(
+        &mut self,
+        frame: &RendererViewportFrame,
+        cache: &mut RasterCache,
+    ) -> Result<Option<ViewportPixels>> {
         let Some(snapshot) = &frame.snapshot else {
             self.last_frame = None;
-            self.raster_cache = ViewportRasterCache::default();
             return Ok(None);
         };
         let previous = self
@@ -108,12 +108,8 @@ impl ViewportBuffers {
                     &versions,
                     self.layout.height,
                 );
-                let layout = self.raster_cache.raster_rows_into(
-                    snapshot,
-                    bytes,
-                    RasterPixelFormat::Bgra8,
-                    rows,
-                )?;
+                let layout =
+                    cache.raster_rows_into(snapshot, bytes, RasterPixelFormat::Bgra8, rows)?;
                 anyhow::ensure!(
                     layout == self.layout,
                     "snapshot and viewport buffer sizes differ"
@@ -449,13 +445,13 @@ async fn rasterize_frames(
             let output = Arc::clone(&output);
             let job = async {
                 raster
-                    .submit(move || {
+                    .submit(move |cache| {
                         // The producer keeps replacing its watch value while
                         // another output has the worker. Sample at execution.
                         if output.state.lock().binding == binding {
                             let frame = snapshots.borrow_and_update().clone();
                             if let Some(frame) = frame {
-                                match buffers.paint(&frame) {
+                                match buffers.paint(&frame, cache) {
                                     Ok(pixels) => {
                                         let current = snapshots.borrow();
                                         if current.as_ref().is_some_and(|current| {
