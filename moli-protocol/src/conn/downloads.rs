@@ -630,14 +630,14 @@ impl CdpConnection {
             }
         };
 
-        Ok(tokio::task::spawn_blocking(move || {
+        Ok(moli_blocking::spawn_blocking_boxed(Box::new(move || {
             let bytes =
                 fs::read(&artifact_path).map_err(|source| DownloadCommandError::ReadArtifact {
                     path: artifact_path,
                     source,
                 })?;
             Ok(CapturedBody::from_bytes_spooled(bytes))
-        }))
+        })))
     }
 
     pub(crate) fn finish_open_download_as_stream(&mut self, body: CapturedBody) -> String {

@@ -387,7 +387,7 @@ async fn run_parkable_image_scheduler(
         };
         let manager = runtime.parkable_images.clone();
         drop(runtime);
-        if tokio::task::spawn_blocking(move || manager.park_images())
+        if moli_blocking::spawn_blocking_boxed(Box::new(move || manager.park_images()))
             .await
             .is_err()
         {

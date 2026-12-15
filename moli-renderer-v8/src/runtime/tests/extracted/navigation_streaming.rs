@@ -2905,10 +2905,12 @@ async fn live_page_replacement_is_enqueued_before_the_owned_wait_is_polled() {
         .unwrap();
     // No task has polled pending.wait(). A renderer-side signal proves the
     // commit was already enqueued by synchronous protocol admission.
-    tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(5)))
-        .await
-        .unwrap()
-        .expect("renderer must receive the commit before its reply wait is polled");
+    moli_blocking::spawn_blocking_boxed(Box::new(move || {
+        entered.recv_timeout(Duration::from_secs(5))
+    }))
+    .await
+    .unwrap()
+    .expect("renderer must receive the commit before its reply wait is polled");
     release.send(()).unwrap();
     page.adopt_document_replacement(pending.wait().await.unwrap())
         .unwrap();

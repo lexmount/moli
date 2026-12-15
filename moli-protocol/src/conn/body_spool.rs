@@ -182,7 +182,7 @@ struct BodyWorkerTask<T>(tokio::task::JoinHandle<T>);
 pub(crate) async fn run_body_storage_work<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let mut task = BodyWorkerTask(tokio::task::spawn_blocking(operation));
+    let mut task = BodyWorkerTask(moli_blocking::spawn_blocking_boxed(Box::new(operation)));
     (&mut task.0).await?
 }
 

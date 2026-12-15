@@ -254,7 +254,8 @@ impl ScriptVm {
             (owner, store, key)
         };
         let area = key.clone();
-        let result = tokio::task::spawn_blocking(move || store.preload_area(&area)).await;
+        let result =
+            moli_blocking::spawn_blocking_boxed(Box::new(move || store.preload_area(&area))).await;
         if let Ok(Ok(lease)) = result {
             let mut host = self._context_host.borrow_mut();
             if host.current_window_execution_context_owner(OwnerDispatchScope::Top) == Some(owner) {

@@ -68,12 +68,15 @@ pub(crate) fn spawn_webcrypto_bytes_task<F>(
 {
     // Callers must finish all JS-observable normalization before this point;
     // the blocking closure may only touch snapshotted bytes and enum params.
-    handle.spawn_blocking(move || {
-        let result = operation()
-            .map(WebCryptoTaskResult::Bytes)
-            .map_err(WebCryptoRejection::from);
-        completion_tx.send(result);
-    });
+    moli_blocking::spawn_blocking_handle(
+        &handle,
+        Box::new(move || {
+            let result = operation()
+                .map(WebCryptoTaskResult::Bytes)
+                .map_err(WebCryptoRejection::from);
+            completion_tx.send(result);
+        }),
+    );
 }
 
 pub(crate) fn spawn_webcrypto_key_task<F>(
@@ -85,10 +88,14 @@ pub(crate) fn spawn_webcrypto_key_task<F>(
 {
     // The task receives a clone payload rather than a V8 handle so all
     // primitive work and key-material import stay off the renderer callback.
-    handle.spawn_blocking(move || {
-        let result = operation().map(|payload| WebCryptoTaskResult::CryptoKey(Box::new(payload)));
-        completion_tx.send(result);
-    });
+    moli_blocking::spawn_blocking_handle(
+        &handle,
+        Box::new(move || {
+            let result =
+                operation().map(|payload| WebCryptoTaskResult::CryptoKey(Box::new(payload)));
+            completion_tx.send(result);
+        }),
+    );
 }
 
 pub(crate) fn spawn_webcrypto_key_pair_task<F>(
@@ -100,17 +107,20 @@ pub(crate) fn spawn_webcrypto_key_pair_task<F>(
         + Send
         + 'static,
 {
-    handle.spawn_blocking(move || {
-        let result = operation()
-            .map(
-                |(private_key, public_key)| WebCryptoTaskResult::CryptoKeyPair {
-                    private_key: Box::new(private_key),
-                    public_key: Box::new(public_key),
-                },
-            )
-            .map_err(WebCryptoRejection::from);
-        completion_tx.send(result);
-    });
+    moli_blocking::spawn_blocking_handle(
+        &handle,
+        Box::new(move || {
+            let result = operation()
+                .map(
+                    |(private_key, public_key)| WebCryptoTaskResult::CryptoKeyPair {
+                        private_key: Box::new(private_key),
+                        public_key: Box::new(public_key),
+                    },
+                )
+                .map_err(WebCryptoRejection::from);
+            completion_tx.send(result);
+        }),
+    );
 }
 
 pub(crate) fn spawn_webcrypto_bool_task<F>(
@@ -120,12 +130,15 @@ pub(crate) fn spawn_webcrypto_bool_task<F>(
 ) where
     F: FnOnce() -> Result<bool, WebCryptoError> + Send + 'static,
 {
-    handle.spawn_blocking(move || {
-        let result = operation()
-            .map(WebCryptoTaskResult::Bool)
-            .map_err(WebCryptoRejection::from);
-        completion_tx.send(result);
-    });
+    moli_blocking::spawn_blocking_handle(
+        &handle,
+        Box::new(move || {
+            let result = operation()
+                .map(WebCryptoTaskResult::Bool)
+                .map_err(WebCryptoRejection::from);
+            completion_tx.send(result);
+        }),
+    );
 }
 
 pub(crate) fn spawn_webcrypto_result_task<F>(
@@ -135,10 +148,13 @@ pub(crate) fn spawn_webcrypto_result_task<F>(
 ) where
     F: FnOnce() -> Result<WebCryptoTaskResult, WebCryptoRejection> + Send + 'static,
 {
-    handle.spawn_blocking(move || {
-        let result = operation();
-        completion_tx.send(result);
-    });
+    moli_blocking::spawn_blocking_handle(
+        &handle,
+        Box::new(move || {
+            let result = operation();
+            completion_tx.send(result);
+        }),
+    );
 }
 
 #[cfg(test)]

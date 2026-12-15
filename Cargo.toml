@@ -5,6 +5,7 @@ members = [
     "moli-action-window",
     "moli-audio",
     "moli-bounded-buffer",
+    "moli-blocking",
     "moli-bounded-json",
     "moli-broadcast-channel",
     "client/molio",
@@ -117,6 +118,7 @@ members = [
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+moli-blocking = { path = "moli-blocking" }
 anyrender = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005" }
 anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005", default-features = false, features = ["bitmap-glyphs", "filters"] }
 

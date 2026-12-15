@@ -424,17 +424,10 @@ mod backing_tests {
         fs::remove_file(&file).unwrap();
         symlink(&outside, &file).unwrap();
         let root: Arc<Path> = root.into();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
         assert_eq!(
-            selected_file_from_file_path(
-                &entry.path(),
-                runtime.handle(),
-                FileReadPolicy::DirectoryMember { root },
-            )
-            .unwrap_err()
-            .kind(),
+            selected_file_from_file_path(&entry.path(), FileReadPolicy::DirectoryMember { root },)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::PermissionDenied
         );
     }

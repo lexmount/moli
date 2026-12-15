@@ -4927,6 +4927,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-blocking"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "moli-bounded-buffer"
 version = "0.1.0"
 
@@ -5297,6 +5304,7 @@ dependencies = [
  "bytes",
  "encoding_rs",
  "getrandom 0.3.4",
+ "moli-blocking",
  "moli-disk-pool",
  "moli-web-mime",
  "parking_lot",
@@ -5620,6 +5628,7 @@ dependencies = [
  "http",
  "indexmap",
  "lopdf",
+ "moli-blocking",
  "moli-bounded-buffer",
  "moli-browser-profile",
  "moli-cookie-jar",
@@ -5778,6 +5787,7 @@ dependencies = [
  "lopdf",
  "markup5ever",
  "moli-action-window",
+ "moli-blocking",
  "moli-broadcast-channel",
  "moli-browser-profile",
  "moli-canvas",
@@ -5944,6 +5954,7 @@ dependencies = [
 name = "moli-sqlite"
 version = "0.1.0"
 dependencies = [
+ "moli-blocking",
  "parking_lot",
  "rusqlite",
  "tempfile",
@@ -5965,6 +5976,7 @@ name = "moli-storage-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "moli-blocking",
  "moli-browser-profile",
  "moli-crypto",
  "moli-fetch-types",
@@ -6220,6 +6232,7 @@ dependencies = [
  "flate2",
  "http",
  "moli-audio",
+ "moli-blocking",
  "moli-browser-profile",
  "moli-canvas",
  "moli-fetch-types",
