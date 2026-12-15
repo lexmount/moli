@@ -71,9 +71,7 @@ pub(crate) enum TextEditInputType {
     HistoryUndo,
     #[cfg(feature = "molio")]
     DeleteByCut,
-    #[cfg(feature = "devtools")]
     DeleteContentBackward,
-    #[cfg(feature = "devtools")]
     DeleteContentForward,
 }
 
@@ -98,9 +96,7 @@ impl TextEditInputType {
             Self::HistoryUndo => "historyUndo",
             #[cfg(feature = "molio")]
             Self::DeleteByCut => "deleteByCut",
-            #[cfg(feature = "devtools")]
             Self::DeleteContentBackward => "deleteContentBackward",
-            #[cfg(feature = "devtools")]
             Self::DeleteContentForward => "deleteContentForward",
         }
     }
@@ -114,12 +110,9 @@ impl TextEditInputType {
             Self::InsertFromDrop => Some(text),
             #[cfg(feature = "molio")]
             Self::DeleteByCut | Self::HistoryUndo | Self::HistoryRedo => None,
-            Self::None => None,
+            Self::None | Self::DeleteContentBackward | Self::DeleteContentForward => None,
             #[cfg(feature = "devtools")]
-            Self::InsertLineBreak
-            | Self::InsertParagraph
-            | Self::DeleteContentBackward
-            | Self::DeleteContentForward => None,
+            Self::InsertLineBreak | Self::InsertParagraph => None,
         }
     }
 }
