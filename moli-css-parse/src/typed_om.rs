@@ -255,7 +255,15 @@ pub fn typed_paint_order_value(declaration: &PropertyDeclaration) -> Option<Pars
 // These declarations' serialized forms preserve the distinction between a
 // single identifier and an opaque value such as symbols() or two overflow sides.
 fn reifies_single_identifier(id: LonghandId) -> bool {
-    matches!(id, LonghandId::ListStyleType | LonghandId::TextOverflow)
+    matches!(
+        id,
+        LonghandId::ListStyleType
+            | LonghandId::TextOverflow
+            | LonghandId::GridRowStart
+            | LonghandId::GridRowEnd
+            | LonghandId::GridColumnStart
+            | LonghandId::GridColumnEnd
+    )
 }
 
 fn identifier_value_list(css: &str) -> Option<TypedValueList> {
