@@ -154,11 +154,12 @@ impl RuntimeWorkflow {
         let ownership = devtools_runtime_result_ownership(&command);
         let options = devtools_runtime_serialization_options(&command);
         let target = devtools_runtime_target_using(self, &command).await?;
-        let realm = if result_kind == DevToolsRuntimeCommandResultKind::Script {
-            devtools_realm_id_for_runtime_target_using(self, &target).await
+        let execution = if result_kind == DevToolsRuntimeCommandResultKind::Script {
+            devtools_runtime_realm_for_target_using(self, &target).await
         } else {
             None
         };
+        let realm = execution.as_ref().and_then(|event| event.realm_id.as_ref());
         let owner = CommandOwnerScope::for_route(target.route.clone());
         if matches!(references, RuntimeReferenceInput::Frontend) {
             self.state(|state| state.validate_runtime_node_references(&owner, &command))??;
@@ -176,23 +177,23 @@ impl RuntimeWorkflow {
             let remapped_nodes = if let AutomationCommand::CallFunction(call) = &mut command
                 && call.context.protocol == FrontendProtocol::WebDriverBidi
             {
-                remap_bidi_node_shared_references_for_target_using(
-                    self,
-                    &target,
-                    call,
-                    realm.as_ref(),
-                )
-                .await?
+                remap_bidi_node_shared_references_for_target_using(self, &target, call, realm)
+                    .await?
             } else {
                 None
             };
             if matches!(references, RuntimeReferenceInput::Frontend) {
                 self.state(|state| {
-                    state.resolve_runtime_automation_handles(&owner, &mut command, realm.as_ref())
+                    state.resolve_runtime_automation_handles(&owner, &mut command, realm)
                 })??;
             }
             let response = self
-                .native_with_script_bindings(target.clone(), command, script_bindings)
+                .native_with_script_bindings(
+                    target.clone(),
+                    command,
+                    script_bindings,
+                    execution.as_ref(),
+                )
                 .await;
             if let Some(lease) = remapped_nodes {
                 // Cleanup follows the original Page even if the script navigated;
@@ -208,7 +209,7 @@ impl RuntimeWorkflow {
                 return devtools_empty_result_from_response(response);
             }
             let mut result =
-                devtools_script_result_from_response(response, ownership, realm.clone())?;
+                devtools_script_result_from_response(response, ownership, realm.cloned())?;
             // An accepted public-script result still belongs to its original
             // command after navigation. Do not materialize or register its handles
             // against a replacement Document.
@@ -241,13 +242,13 @@ impl RuntimeWorkflow {
                     &mut result,
                     options.as_ref(),
                     &target,
-                    realm.as_ref(),
+                    realm,
                 )
                 .await;
             }
             materialize_devtools_script_window_remote_value(&mut result, &target);
             if is_bidi && matches!(references, RuntimeReferenceInput::Frontend) {
-                self.register_result(&owner, &mut result, realm.as_ref())?;
+                self.register_result(&owner, &mut result, realm)?;
             }
             Ok(result)
         }
@@ -268,7 +269,7 @@ impl RuntimeWorkflow {
         target: DevToolsRuntimeTarget,
         command: AutomationCommand,
     ) -> Result<Value, DevToolsError> {
-        self.native_with_script_bindings(target, command, None)
+        self.native_with_script_bindings(target, command, None, None)
             .await
     }
 
@@ -277,6 +278,7 @@ impl RuntimeWorkflow {
         target: DevToolsRuntimeTarget,
         command: AutomationCommand,
         mut script_bindings: Option<RendererWebDriverScriptBindings>,
+        execution: Option<&RuntimeExecutionContextEvent>,
     ) -> Result<Value, DevToolsError> {
         let owner = CommandOwnerScope::for_route(target.route.clone());
         let mut listeners = Vec::new();
@@ -290,6 +292,7 @@ impl RuntimeWorkflow {
                     listeners = Box::pin(materialize_bidi_channel_argument_proxies_using(
                         self,
                         &target,
+                        execution,
                         &mut command,
                     ))
                     .await?;
@@ -649,16 +652,41 @@ impl RuntimeWorkflow {
             // A realm search may inspect several independent Pages. One
             // unavailable Document must not prevent resolving another Page's
             // exact realm; the selected inventory scope is still pinned.
-            Err(error)
-                if allow_unavailable_document
-                    && (error.is::<crate::conn::NoDocumentLoaded>()
-                        || error.is::<crate::conn::DocumentNavigationInProgress>()) =>
-            {
+            Err(error) if allow_unavailable_document && unavailable_realm_inventory(&error) => {
                 Ok(Vec::new())
             }
             Err(error) => Err(workflow_error(error)),
         }
     }
+}
+
+fn unavailable_realm_inventory(error: &anyhow::Error) -> bool {
+    use moli_core::RendererPageAccessError::{DocumentReplaced, Missing, Retiring};
+    error.is::<crate::conn::NoDocumentLoaded>()
+        || error.is::<crate::conn::DocumentNavigationInProgress>()
+        || matches!(
+            error.downcast_ref::<moli_core::RendererPageAccessError>(),
+            Some(Missing { .. } | Retiring { .. } | DocumentReplaced)
+        )
+}
+
+#[test]
+fn realm_search_skips_retired_pages_but_preserves_live_page_errors() {
+    use moli_core::{PageId, RendererPageAccessError};
+    let page_id = PageId::new_for_testing(42);
+    for failure in [
+        RendererPageAccessError::Missing { page_id },
+        RendererPageAccessError::Retiring { page_id },
+        RendererPageAccessError::DocumentReplaced,
+    ] {
+        let error = anyhow::Error::new(failure).context("runtime realm inventory failed");
+        assert!(unavailable_realm_inventory(&error));
+    }
+    let busy = anyhow::Error::new(RendererPageAccessError::Busy { page_id });
+    assert!(!unavailable_realm_inventory(&busy));
+    assert!(!unavailable_realm_inventory(&anyhow::anyhow!(
+        "unknown renderer failure"
+    )));
 }
 
 #[derive(Debug, thiserror::Error)]
