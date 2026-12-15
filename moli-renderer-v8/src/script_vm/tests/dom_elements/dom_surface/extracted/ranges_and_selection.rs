@@ -7283,6 +7283,66 @@ fn exec_command_toggles_and_converts_lists_without_losing_selection() {
 }
 
 #[test]
+fn exec_command_lists_exclude_a_paragraph_touched_only_at_its_start() {
+    let mut vm = new_parsed_test_vm(
+        "https://list-selection-end.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  for (const [command, tag] of [["insertUnorderedList", "ul"], ["insertOrderedList", "ol"]]) {
+    const list = "<" + tag + "><li>abc</li><li>def</li></" + tag + ">";
+    for (const tail of ["<div>ghi</div>", "<div><br></div>", "\n<p><b>ghi</b></p>"]) {
+      const before = "<div>abc</div><div>def</div>" + tail;
+      host.innerHTML = before;
+      const first = host.firstChild.firstChild;
+      const last = host.children[1].firstChild;
+      const next = host.lastChild;
+      const end = next.textContent ? next.querySelector("b")?.firstChild || next.firstChild : next;
+      const backward = next.localName === "p";
+      if (backward) selection.setBaseAndExtent(end, 0, first, 1);
+      else selection.setBaseAndExtent(first, 1, end, 0);
+      const range = selection.getRangeAt(0);
+      if (!document.execCommand(command) || host.innerHTML !== list + tail || host.lastChild !== next ||
+          selection.getRangeAt(0) !== range || range.endContainer !== last || range.endOffset !== 3 ||
+          selection.anchorNode !== (backward ? last : first) || selection.toString() !== "bcdef")
+        return [command, tail, "list", host.innerHTML].join(" ");
+      if (!document.execCommand("undo") || host.innerHTML !== before ||
+          selection.getRangeAt(0).endOffset !== 0 || !host.lastChild.contains(selection.getRangeAt(0).endContainer))
+        return [command, tail, "undo", host.innerHTML].join(" ");
+      if (!document.execCommand("redo") || host.innerHTML !== list + tail || selection.toString() !== "bcdef")
+        return [command, tail, "redo", host.innerHTML].join(" ");
+    }
+    host.innerHTML = list + "<div>ghi</div>";
+    const next = host.lastChild;
+    selection.setBaseAndExtent(host.querySelector("li").firstChild, 0, next.firstChild, 0);
+    if (!document.queryCommandState(command) || document.queryCommandIndeterm(command) ||
+        !document.execCommand(command) || host.querySelector("li") || host.lastChild !== next)
+      return [command, "toggle", host.innerHTML].join(" ");
+    host.innerHTML = "<div>abc</div><div>def</div>";
+    selection.setBaseAndExtent(host.firstChild.firstChild, 0, host.lastChild.firstChild, 1);
+    if (!document.execCommand(command) || host.innerHTML !== list || selection.toString() !== "abcd")
+      return [command, "partial", host.innerHTML].join(" ");
+    host.innerHTML = "<div>abc</div><div>d<b>ef</b></div>";
+    selection.setBaseAndExtent(host.firstChild.firstChild, 0, host.querySelector("b").firstChild, 0);
+    if (!document.execCommand(command) || !host.querySelector(tag + " > li + li > b") ||
+        selection.toString() !== "abcd")
+      return [command, "inline", host.innerHTML].join(" ");
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("list command at a paragraph boundary");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_lists_keep_an_empty_div_and_its_placeholder() {
     let mut vm = new_parsed_test_vm(
         "https://empty-list-container.test/",
