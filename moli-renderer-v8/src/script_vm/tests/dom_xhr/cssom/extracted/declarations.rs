@@ -381,6 +381,35 @@ fn inline_style_base_side_table_moves_with_adopted_element_owner_document() {
     );
 }
 #[test]
+fn borrowed_inline_styles_use_the_element_realm_on_first_access() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-inline-styles-use-the-element-realm-on-first-access.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          document.body.innerHTML = '<iframe></iframe>';
+          const frame = document.querySelector('iframe').contentWindow;
+          for (const [caller, owner] of [[window, frame], [frame, window]]) {
+            const get = Object.getOwnPropertyDescriptor(caller.HTMLElement.prototype, 'style').get;
+            for (const doc of [owner.document, owner.document.implementation.createHTMLDocument('')]) {
+              const element = doc.createElement('div');
+              element.setAttribute('style', 'color: red');
+              const style = get.call(element);
+              if (!(style instanceof owner.CSSStyleDeclaration) || style !== element.style ||
+                  style.color !== 'red') return false;
+              style.setProperty('color', 'green');
+              if (element.getAttribute('style') !== 'color: green;') return false;
+              element.setAttribute('style', 'color: blue');
+              if (style.color !== 'blue' || style !== get.call(element)) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn live_inline_style_round_trips_escaped_custom_property_names() {
     let mut vm = new_storage_test_vm("https://css-custom-property-names.test/");
 
