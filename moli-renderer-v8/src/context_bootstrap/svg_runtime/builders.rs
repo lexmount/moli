@@ -1236,7 +1236,23 @@ pub(super) fn svg_transform_value_or_throw<'s>(
     if let Some(object) = object
         && web_api_interfaces::SVGTransform::is_instance(scope, object)
     {
-        return Some(object);
+        let transform = moli_webapi_declare::web_api_object_target(scope, object)?;
+        if !get_private_value(scope, transform, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
+            .is_some_and(|value| value.is_object())
+        {
+            return Some(transform);
+        }
+        // A transform can have only one owner. Copy the native data without
+        // reparsing the matrix, which would discard the type and angle.
+        let kind = svg_number_slot(scope, transform, SVG_TRANSFORM_TYPE_SLOT)
+            .unwrap_or(f64::from(SVG_TRANSFORM_TYPE_MATRIX)) as u32;
+        let angle = svg_number_slot(scope, transform, SVG_TRANSFORM_ANGLE_SLOT).unwrap_or_default();
+        let components = svg_transform_matrix_components(scope, transform);
+        let matrix = build_svg_matrix(scope, components);
+        let copy = SvgTransformObjectDeclaration::new(kind, angle, matrix)
+            .bind(scope)
+            .expect("SVGTransform declaration should bind");
+        return Some(copy);
     }
     webidl::throw_type_error(scope, "Argument 1 can not be converted to SVGTransform");
     None

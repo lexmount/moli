@@ -58,6 +58,41 @@ fn svg_embedded_elements_have_empty_bounds_until_both_dimensions_are_positive() 
 }
 
 #[test]
+fn svg_transform_insertion_copies_owned_items_but_adopts_detached_items() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-transform-insertion-copies-owned-items-but-adopts-detached-items.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const ns = "http://www.w3.org/2000/svg";
+          const root = document.createElementNS(ns, "svg");
+          const group = () => document.createElementNS(ns, "g");
+          for (const insert of [(list, t) => list.appendItem(t), (list, t) => list.initialize(t),
+                                (list, t) => list.insertItemBefore(t, 0), (list, t) => list.replaceItem(t, 0)]) {
+            const a = group(), b = group();
+            b.setAttribute("transform", "scale(2)");
+            const left = a.transform.baseVal, right = b.transform.baseVal;
+            const item = root.createSVGTransform();
+            item.setRotate(47, 2, 3);
+            if (left.appendItem(item) !== item) return false;
+            const copy = insert(right, item);
+            if (copy === item || copy.matrix === item.matrix || copy.angle !== item.angle ||
+                copy.type !== item.type || copy.matrix.e !== item.matrix.e || left.getItem(0) !== item) return false;
+            const before = b.getAttribute("transform");
+            item.setTranslate(12, 14);
+            if (b.getAttribute("transform") !== before || copy.angle !== 47) return false;
+            copy.setScale(4, 5);
+            if (item.matrix.e !== 12 || b.getAttribute("transform") === before) return false;
+            const removed = left.removeItem(0);
+            if (right.appendItem(removed) !== removed) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_shape_geometry_reads_css_used_lengths_without_writing_base_values() {
     let mut vm = new_parsed_test_vm(
         "https://svg-used-lengths.test/",
