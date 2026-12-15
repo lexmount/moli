@@ -4929,6 +4929,9 @@ dependencies = [
 [[package]]
 name = "moli-bounded-buffer"
 version = "0.1.0"
+dependencies = [
+ "hashlink",
+]
 
 [[package]]
 name = "moli-bounded-json"

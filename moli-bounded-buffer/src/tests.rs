@@ -47,6 +47,25 @@ fn updating_a_charge_keeps_fifo_order_and_never_recreates_an_eviction() {
 }
 
 #[test]
+fn retaining_entries_preserves_fifo_charges_across_removal_and_reuse() {
+    let mut buffer = BoundedByteBuffer::new(ByteLimits::new(12, 4));
+    for (key, size) in [("a", 3), ("b", 1), ("c", 2), ("d", 3), ("e", 3)] {
+        buffer.insert(key.to_owned(), size, size);
+    }
+    assert_eq!(buffer.grow("c", 3), [("c".to_owned(), 2)]);
+    assert_eq!(buffer.remove("e"), Some(3));
+    buffer.retain(|_, &value| value == 3);
+    assert_eq!(buffer.used_bytes(), 6);
+    buffer.insert("c".to_owned(), 4, 4);
+    assert_eq!(
+        buffer.set_limits(ByteLimits::new(4, 4)),
+        [("a".to_owned(), 3), ("d".to_owned(), 3)]
+    );
+    assert_eq!(buffer.used_bytes(), 4);
+    assert_eq!(buffer.get("c"), Some(&4));
+}
+
+#[test]
 fn growing_an_entry_preserves_order_and_drops_oversized_entries() {
     let mut buffer = BoundedByteBuffer::new(ByteLimits::new(6, 5));
     buffer.insert("first", (), 2);

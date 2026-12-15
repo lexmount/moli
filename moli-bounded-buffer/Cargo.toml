@@ -4,5 +4,8 @@ name = "moli-bounded-buffer"
 version = "0.1.0"
 edition = "2024"
 
+[dependencies]
+hashlink = "0.12.2"
+
 [lints]
 workspace = true

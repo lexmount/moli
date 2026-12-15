@@ -1,8 +1,6 @@
-use std::{
-    borrow::Borrow,
-    collections::{HashMap, VecDeque},
-    hash::Hash,
-};
+use std::{borrow::Borrow, hash::Hash};
+
+use hashlink::LinkedHashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Total and per-entry byte limits for a [`BoundedByteBuffer`].
@@ -34,8 +32,7 @@ struct BufferedValue<V> {
 pub struct BoundedByteBuffer<K: Eq + Hash, V> {
     limits: ByteLimits,
     used_bytes: usize,
-    insertion_order: VecDeque<K>,
-    entries: HashMap<K, BufferedValue<V>>,
+    entries: LinkedHashMap<K, BufferedValue<V>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +53,7 @@ where
         Self {
             limits,
             used_bytes: 0,
-            insertion_order: VecDeque::new(),
-            entries: HashMap::new(),
+            entries: LinkedHashMap::new(),
         }
     }
 
@@ -70,15 +66,16 @@ where
     pub fn set_limits(&mut self, limits: ByteLimits) -> Vec<(K, V)> {
         let mut evicted = Vec::new();
         if limits.max_entry_bytes < self.limits.max_entry_bytes {
-            self.insertion_order.retain(|key| {
-                if self.entries[key].byte_len <= limits.max_entry_bytes {
-                    return true;
-                }
-                let entry = self.entries.remove(key).expect("ordered entry exists");
-                self.used_bytes -= entry.byte_len;
-                evicted.push((key.clone(), entry.value));
-                false
-            });
+            let oversized = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.byte_len > limits.max_entry_bytes)
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            for key in oversized {
+                let value = self.remove(&key).expect("oversized entry exists");
+                evicted.push((key, value));
+            }
         }
         self.limits = limits;
         while self.used_bytes > limits.max_total_bytes {
@@ -119,13 +116,12 @@ where
         K: Borrow<Q>,
         Q: Eq + Hash + ?Sized,
     {
-        let Some((stored_key, entry)) = self.entries.get_key_value(key) else {
+        let Some(entry) = self.entries.get(key) else {
             return Vec::new();
         };
         let max = self.limits.max_entry_bytes.min(self.limits.max_total_bytes);
         if bytes > max - entry.byte_len {
-            let stored_key = stored_key.clone();
-            return vec![(stored_key, self.remove(key).expect("entry exists"))];
+            return vec![self.remove_entry(key).expect("entry exists")];
         }
         let mut evicted = Vec::new();
         while self.used_bytes > self.limits.max_total_bytes - bytes {
@@ -178,7 +174,7 @@ where
         self.entries.get_mut(key).map(|entry| &mut entry.value)
     }
 
-    /// Iterates over retained entries in unspecified order.
+    /// Iterates over retained entries in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.entries.iter().map(|(key, entry)| (key, &entry.value))
     }
@@ -202,7 +198,6 @@ where
         }
 
         self.used_bytes += byte_len;
-        self.insertion_order.push_back(key.clone());
         self.entries.insert(key, BufferedValue { value, byte_len });
         InsertOutcome::Stored { evicted }
     }
@@ -213,28 +208,39 @@ where
         K: Borrow<Q>,
         Q: Eq + Hash + ?Sized,
     {
-        let entry = self.entries.remove(key)?;
+        self.remove_entry(key).map(|(_, value)| value)
+    }
+
+    fn remove_entry<Q>(&mut self, key: &Q) -> Option<(K, V)>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        let (key, entry) = self.entries.remove_entry(key)?;
         self.used_bytes -= entry.byte_len;
-        self.insertion_order
-            .retain(|candidate| <K as Borrow<Q>>::borrow(candidate) != key);
-        Some(entry.value)
+        Some((key, entry.value))
+    }
+
+    /// Keep matching entries in FIFO order and release the other byte charges.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
+        self.entries.retain(|key, entry| {
+            let retained = keep(key, &entry.value);
+            if !retained {
+                self.used_bytes -= entry.byte_len;
+            }
+            retained
+        });
     }
 
     /// Removes all entries and releases all byte charges.
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.insertion_order.clear();
         self.used_bytes = 0;
     }
 
     fn pop_oldest(&mut self) -> Option<(K, V)> {
-        while let Some(key) = self.insertion_order.pop_front() {
-            let Some(entry) = self.entries.remove(&key) else {
-                continue;
-            };
-            self.used_bytes -= entry.byte_len;
-            return Some((key, entry.value));
-        }
-        None
+        let (key, entry) = self.entries.pop_front()?;
+        self.used_bytes -= entry.byte_len;
+        Some((key, entry.value))
     }
 }

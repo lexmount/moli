@@ -35,6 +35,7 @@ async fn body_gated_server() -> (
                     "/page",
                     get(|| async { axum::response::Html("<!doctype html>ready") }),
                 )
+                .route("/empty", get(|| async { StatusCode::NO_CONTENT }))
                 .route(
                     "/body",
                     get(move || {
@@ -89,20 +90,17 @@ async fn body_gated_server() -> (
     (format!("http://{addr}"), release, server)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn xhr_budget_increase_keeps_an_intact_prefix_but_reenable_cannot_recover_it() {
-    async fn enable(ctx: &mut TestContext, id: u64, session: &str, limit: usize) {
-        ctx.process_async(json!({
-            "id": id, "method": "Network.enable", "sessionId": session,
-            "params": {"maxResourceBufferSize": limit}
-        }))
-        .await;
-        ctx.expect_result(id, json!({}), Some(session));
-    }
+async fn enable_network(ctx: &mut TestContext, id: u64, session: &str, limit: usize) {
+    ctx.process_async(json!({
+        "id": id, "method": "Network.enable", "sessionId": session,
+        "params": {"maxResourceBufferSize": limit}
+    }))
+    .await;
+    ctx.expect_result(id, json!({}), Some(session));
+}
 
-    let (base, release, server) = body_gated_server().await;
-    let mut ctx = TestContext::new();
-    with_loaded_http_document(&mut ctx, &format!("{base}/page"), "SID-1", "TID-1").await;
+async fn start_two_session_xhr(ctx: &mut TestContext, base: &str, limits: [usize; 2]) -> String {
+    with_loaded_http_document(ctx, &format!("{base}/page"), "SID-1", "TID-1").await;
     ctx.with_fixture(|conn| {
         assert!(
             conn.browser_context
@@ -111,8 +109,8 @@ async fn xhr_budget_increase_keeps_an_intact_prefix_but_reenable_cannot_recover_
                 .assign_attached_session_to_target("TID-1", "SID-2".into())
         );
     });
-    enable(&mut ctx, 1, "SID-1", 8).await;
-    enable(&mut ctx, 2, "SID-2", 4).await;
+    enable_network(ctx, 1, "SID-1", limits[0]).await;
+    enable_network(ctx, 2, "SID-2", limits[1]).await;
     ctx.process_async(json!({
         "id": 3, "method": "Runtime.evaluate", "sessionId": "SID-1",
         "params": {"expression": "const xhr=new XMLHttpRequest(); xhr.open('GET','/body'); xhr.send()"}
@@ -124,7 +122,85 @@ async fn xhr_budget_increase_keeps_an_intact_prefix_but_reenable_cannot_recover_
                 && message["params"]["dataLength"] == 5
         })
         .await;
-    let request_id = &first["params"]["requestId"];
+    first["params"]["requestId"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_content_navigation_preserves_pending_xhr_body_and_session_charges() {
+    let (base, release, server) = body_gated_server().await;
+    let mut ctx = TestContext::new();
+    let request_id = start_two_session_xhr(&mut ctx, &base, [32, 32]).await;
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 4, "method": "Page.navigate", "sessionId": "SID-1",
+        "params": {"url": format!("{base}/empty")}
+    }))
+    .await;
+    let reply = take_response_by_id(&mut ctx, 4);
+    assert_eq!(reply["result"]["errorText"], "net::ERR_ABORTED");
+
+    // The five bytes received before navigation still count against SID-2.
+    enable_network(&mut ctx, 5, "SID-2", 4).await;
+    ctx.process_async(json!({
+        "id": 6, "method": "Network.getResponseBody", "sessionId": "SID-2",
+        "params": {"requestId": request_id}
+    }))
+    .await;
+    ctx.expect_error(
+        6,
+        -32000,
+        "Request content was evicted from inspector cache",
+    );
+
+    release.notify_one();
+    ctx.wait_for_scheduler_message("retained XHR completion", |message| {
+        message["method"] == "Network.loadingFinished"
+            && message["params"]["requestId"] == request_id
+    })
+    .await;
+    ctx.process_async(json!({
+        "id": 7, "method": "Network.getResponseBody", "sessionId": "SID-1",
+        "params": {"requestId": request_id}
+    }))
+    .await;
+    ctx.expect_result(
+        7,
+        json!({"body": "firstlast", "base64Encoded": false}),
+        Some("SID-1"),
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn committed_navigation_releases_xhr_capture_before_late_cancellation() {
+    let (base, _release, server) = body_gated_server().await;
+    let mut ctx = TestContext::new();
+    let request_id = start_two_session_xhr(&mut ctx, &base, [32, 32]).await;
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 4, "method": "Page.navigate", "sessionId": "SID-1",
+        "params": {"url": format!("{base}/page?replacement")}
+    }))
+    .await;
+    let reply = take_response_by_id(&mut ctx, 4);
+    assert!(reply["result"]["loaderId"].is_string(), "{reply}");
+    assert!(reply["result"]["errorText"].is_null(), "{reply}");
+    ctx.wait_for_scheduler_message("old XHR cancellation", |message| {
+        message["method"] == "Network.loadingFailed" && message["params"]["requestId"] == request_id
+    })
+    .await;
+    ctx.process_async(json!({
+        "id": 5, "method": "Network.getResponseBody", "sessionId": "SID-2",
+        "params": {"requestId": request_id}
+    }))
+    .await;
+    ctx.expect_error(5, -32000, "No resource with given identifier found");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn xhr_budget_increase_keeps_an_intact_prefix_but_reenable_cannot_recover_it() {
+    let (base, release, server) = body_gated_server().await;
+    let mut ctx = TestContext::new();
+    let request_id = start_two_session_xhr(&mut ctx, &base, [8, 4]).await;
     let read = |id: u64, session: &str| {
         json!({
             "id": id, "method": "Network.getResponseBody", "sessionId": session,
@@ -138,15 +214,15 @@ async fn xhr_budget_increase_keeps_an_intact_prefix_but_reenable_cannot_recover_
         "Request content was evicted from inspector cache",
     );
 
-    enable(&mut ctx, 5, "SID-1", 32).await;
+    enable_network(&mut ctx, 5, "SID-1", 32).await;
     ctx.process_async(json!({"id": 6, "method": "Network.disable", "sessionId": "SID-2"}))
         .await;
     ctx.expect_result(6, json!({}), Some("SID-2"));
-    enable(&mut ctx, 7, "SID-2", 32).await;
+    enable_network(&mut ctx, 7, "SID-2", 32).await;
     release.notify_one();
     ctx.wait_for_scheduler_message("XHR completion", |message| {
         message["method"] == "Network.loadingFinished"
-            && &message["params"]["requestId"] == request_id
+            && message["params"]["requestId"] == request_id
     })
     .await;
     ctx.process_async(read(8, "SID-1")).await;
