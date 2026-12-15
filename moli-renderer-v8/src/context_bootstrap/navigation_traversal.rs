@@ -605,7 +605,16 @@ pub(crate) fn queue_viewport_history_traversal_by_delta(
         let Some(host) = context_host_ptr_from_global_bridge(scope) else {
             return false;
         };
-        unsafe { &mut *host }.record_pending_location_navigation(url, Some(seed));
+        // The user selected a previously committed file in the browser's history.
+        // The current document need not have local file access itself.
+        let source = (url.scheme() == "file")
+            .then_some(crate::native_bridge::LocationNavigationSource::BrowserUi);
+        unsafe { &mut *host }.record_pending_location_navigation_with_kind(
+            url,
+            Some(seed),
+            moli_fetch::BrowserNavigationRequestKind::Navigate,
+            source,
+        );
     } else {
         super::navigation_traversal_coordinator::queue_plan(scope, plan);
     }

@@ -88,8 +88,13 @@ async fn wait_for_color(tab: &TabConnection, expected: [u8; 4]) -> Result<()> {
 #[tokio::test]
 async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay() -> Result<()> {
     let profile = tempfile::tempdir()?;
-    let (host, _events) =
-        BrowserHost::start_with_debugging(Some(profile.path().to_owned()), None, None, Some(0))?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
     let (port, _) = endpoint(&profile)?;
     let mut tab = host.open_tab()?;
     let url = "data:text/html,<title>Inspect</title><style>html{background:red}body{margin:0}div{width:24px;height:20px}</style><div id=probe></div><script>window.clicks=0;probe.onclick=()=>clicks++</script>";
@@ -223,8 +228,13 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
 #[tokio::test]
 async fn native_navigation_preserves_the_page_session_and_rebinds_its_inspector() -> Result<()> {
     let profile = tempfile::tempdir()?;
-    let (host, _events) =
-        BrowserHost::start_with_debugging(Some(profile.path().to_owned()), None, None, Some(0))?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
     let (port, _) = endpoint(&profile)?;
     let mut tab = host.open_tab()?;
     navigate(
@@ -287,8 +297,13 @@ async fn native_navigation_preserves_the_page_session_and_rebinds_its_inspector(
 #[tokio::test]
 async fn browser_discovery_and_target_control_share_the_native_tab_list() -> Result<()> {
     let profile = tempfile::tempdir()?;
-    let (host, mut events) =
-        BrowserHost::start_with_debugging(Some(profile.path().to_owned()), None, None, Some(0))?;
+    let (host, mut events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
     let (port, ws) = endpoint(&profile)?;
     let mut tab = host.open_tab()?;
     navigate(

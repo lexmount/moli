@@ -440,9 +440,9 @@ fn navigate_location_object_with_options<'s>(
     // Freeze the incumbent Document before navigation events can run script.
     let navigation_source = match kind {
         LocationNavigationKind::Assign
-            if from_address_bar && matches!(resolved.scheme(), "http" | "https") =>
+            if from_address_bar && matches!(resolved.scheme(), "http" | "https" | "file") =>
         {
-            Some(LocationNavigationSource::AddressBar)
+            Some(LocationNavigationSource::BrowserUi)
         }
         LocationNavigationKind::Reload if resolved.scheme() != "file" => None,
         _ => capture_location_navigation_source(scope, owner, &resolved),

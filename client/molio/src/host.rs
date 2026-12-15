@@ -23,6 +23,7 @@ use moli_core::{
     protocol_types::{DocumentActivity, ViewportSurface},
     runtime::{Browser, BrowserConfig},
 };
+use moli_fetch::LocalFilePolicy;
 use moli_protocol_server::protocol_server::desktop::{
     DesktopDevTools, DesktopEvent, DesktopTargets,
 };
@@ -171,7 +172,13 @@ impl BrowserHost {
         max_fps: Option<u32>,
         quit_on_signal: Option<oneshot::Sender<()>>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
-        Self::start_with_debugging(profile, max_fps, quit_on_signal, None)
+        Self::start_with_debugging(
+            profile,
+            max_fps,
+            quit_on_signal,
+            None,
+            LocalFilePolicy::default(),
+        )
     }
 
     pub fn start_with_debugging(
@@ -179,11 +186,19 @@ impl BrowserHost {
         max_fps: Option<u32>,
         quit_on_signal: Option<oneshot::Sender<()>>,
         debugging_port: Option<u16>,
+        local_file_policy: LocalFilePolicy,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let directory = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
             .unwrap_or_else(|| std::env::temp_dir().join("molio-downloads"));
-        Self::start_host(profile, directory, max_fps, quit_on_signal, debugging_port)
+        Self::start_host(
+            profile,
+            directory,
+            max_fps,
+            quit_on_signal,
+            debugging_port,
+            local_file_policy,
+        )
     }
 
     #[cfg(test)]
@@ -193,7 +208,14 @@ impl BrowserHost {
         max_fps: Option<u32>,
         quit_on_signal: Option<oneshot::Sender<()>>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
-        Self::start_host(profile, directory, max_fps, quit_on_signal, None)
+        Self::start_host(
+            profile,
+            directory,
+            max_fps,
+            quit_on_signal,
+            None,
+            LocalFilePolicy::default(),
+        )
     }
 
     fn start_host(
@@ -202,6 +224,7 @@ impl BrowserHost {
         max_fps: Option<u32>,
         quit_on_signal: Option<oneshot::Sender<()>>,
         debugging_port: Option<u16>,
+        local_file_policy: LocalFilePolicy,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let (sender, mut requests) = mpsc::unbounded_channel::<OpenTab>();
         let (startup, started) = std::sync::mpsc::channel::<Result<()>>();
@@ -235,6 +258,7 @@ impl BrowserHost {
                         .with_layout_policy(LayoutPolicy::Realtime)
                         .with_debugger_enabled(true)
                         .with_optional_resource_fetch_mask(resources);
+                    config.fetch_mut().set_local_file_policy(local_file_policy);
                     config.fetch_mut().enable_tls_certificate_exceptions();
                     if let Some(max_fps) = max_fps {
                         config.set_realtime_max_fps(max_fps);
@@ -1035,6 +1059,65 @@ mod tests {
         tab.commands
             .send(TabCommand::Navigate(Some(url.into())))
             .map_err(|_| anyhow::anyhow!("navigate to download fixture"))
+    }
+
+    #[tokio::test]
+    async fn address_bar_opens_local_pages_with_relative_resources_reload_and_history() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("本地 page.html");
+        fs::write(&path, "<!doctype html><script src='title.js'></script>")?;
+        fs::write(
+            directory.path().join("title.js"),
+            "document.title = 'Local'",
+        )?;
+        let url = url::Url::from_file_path(&path).unwrap();
+        let address = crate::address_target::address_target(url.as_str()).unwrap();
+
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        let tab = host.open_tab()?;
+        navigate(&tab, address.as_str())?;
+        wait_for_navigation(&tab, url.as_str(), "Local").await?;
+
+        fs::write(&path, "<!doctype html><title>Updated</title>")?;
+        tab.commands.send(TabCommand::Navigate(None))?;
+        wait_for_navigation(&tab, url.as_str(), "Updated").await?;
+
+        let other = "data:text/html,<title>Other</title>";
+        navigate(&tab, other)?;
+        wait_for_navigation(&tab, other, "Other").await?;
+        tab.commands.send(TabCommand::History(-1))?;
+        wait_for_navigation(&tab, url.as_str(), "Updated").await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn block_host_file_access_applies_to_address_bar_navigation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("page.html");
+        fs::write(&path, "<title>Local</title>")?;
+        let url = url::Url::from_file_path(path).unwrap();
+        let (host, _events) = BrowserHost::start_with_debugging(
+            None,
+            None,
+            None,
+            None,
+            LocalFilePolicy::BlockHostFileAccess,
+        )?;
+        let mut tab = host.open_tab()?;
+        navigate(&tab, url.as_str())?;
+        let state = tokio::time::timeout(
+            Duration::from_secs(8),
+            tab.state.wait_for(|state| state.error.is_some()),
+        )
+        .await??;
+        assert!(
+            matches!(&state.error, Some(TabError::Failed(reason)) if reason.contains("local file URL")),
+            "{:?}",
+            state.error
+        );
+        assert!(state.navigation.as_ref().is_none_or(|nav| nav.url != url));
+        Ok(())
     }
 
     #[tokio::test]

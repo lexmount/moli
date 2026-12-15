@@ -25,12 +25,14 @@ use crate::{browser::BrowserWindow, cli::Cli, host::BrowserHost};
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let local_file_policy = cli.local_file_policy()?;
     let (quit_on_signal, quit_requested) = oneshot::channel();
     let (host, host_events) = BrowserHost::start_with_debugging(
         cli.profile_dir,
         cli.max_fps,
         Some(quit_on_signal),
         cli.remote_debugging_port,
+        local_file_policy,
     )?;
     let host = Rc::new(host);
     gpui_platform::application().run(move |cx: &mut App| {
