@@ -1353,6 +1353,45 @@ fn exec_command_insert_text_enforces_maxlength_in_utf16_units() {
 }
 
 #[test]
+fn exec_command_delete_reports_direction_in_text_controls() {
+    let mut vm = new_parsed_test_vm(
+        "https://control-delete-events.test/",
+        "<!doctype html><input><input type=password><textarea></textarea>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        [...document.querySelectorAll("input, textarea")].map(control => {
+          const events = [];
+          control.onbeforeinput = () => events.push("beforeinput");
+          control.oninput = event => {
+            if (!(event instanceof InputEvent) || event.target !== control ||
+                !event.bubbles || !event.composed || event.cancelable ||
+                event.data !== null || event.getTargetRanges().length)
+              throw new Error("Unexpected input event");
+            events.push([event.inputType, control.value, control.selectionStart,
+                         control.selectionEnd].join("/"));
+          };
+          control.focus();
+          control.value = "a😀bc";
+          control.setSelectionRange(3, 3);
+          document.execCommand("delete");
+          control.setSelectionRange(1, 2, "backward");
+          document.execCommand("forwardDelete");
+          control.setSelectionRange(0, 0);
+          document.execCommand("delete");
+          control.setSelectionRange(2, 2);
+          document.execCommand("forwardDelete");
+          return events.join("|");
+        }).join(",")
+    "#,
+        )
+        .unwrap();
+    let expected = "deleteContentBackward/abc/1/1|deleteContentForward/ac/1/1";
+    assert_eq!(result, [expected; 3].join(","));
+}
+
+#[test]
 fn exec_command_text_control_deletion_preserves_surrogate_pairs() {
     let mut vm = new_storage_test_vm("https://exec-command-surrogate-pairs.test/");
 

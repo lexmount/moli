@@ -7,7 +7,7 @@ use super::{
     PageScriptHost, detached_native_handle_for_runtime, is_html_document, throw_dom_exception,
 };
 use crate::native_bridge::element::{
-    TextEditInputType, contenteditable_editing_host, dispatch_text_control_event,
+    TextEditInputType, construct_input_event, contenteditable_editing_host, dispatch_public_event,
     form_control_is_effectively_disabled, is_text_control,
     queue_text_control_selection_change_event, replace_contenteditable_selection,
     replace_text_control_selection, replace_text_control_selection_for_insert_html,
@@ -854,8 +854,15 @@ fn exec_command_delete_text_control(
     }
     let selection_changed =
         runtime.set_selection_range_with_direction(handle, caret, caret, "none");
-    if changed || selection_changed {
-        dispatch_text_control_event(scope, runtime_ptr, handle, "input");
+    if changed {
+        let input_type = if command == "forwarddelete" {
+            TextEditInputType::DeleteContentForward
+        } else {
+            TextEditInputType::DeleteContentBackward
+        };
+        if let Some(event) = construct_input_event(scope, "input", input_type, None) {
+            let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
+        }
     }
     if selection_changed {
         queue_text_control_selection_change_event(scope, runtime_ptr, handle);
