@@ -1,30 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy)]
-pub(super) enum BoundaryOrigin {
-    Hit(Option<DomHandle>),
-    // The parent anchors the leave path, but was never itself the hit target
-    // for the bubbling out event.
-    RemovedChildOf(DomHandle),
-}
-
-impl BoundaryOrigin {
-    pub(super) fn target(self) -> Option<DomHandle> {
-        match self {
-            Self::Hit(target) => target,
-            Self::RemovedChildOf(parent) => Some(parent),
-        }
-    }
-
-    pub(super) fn with_target(self, target: Option<DomHandle>) -> Self {
-        if self.target() == target {
-            self
-        } else {
-            Self::Hit(target)
-        }
-    }
-}
-
 /// Out/over bubble from the hit targets. Leave/enter are delivered separately
 /// to the two branches below their common flat-tree ancestor.
 fn dispatch_boundaries(
@@ -36,10 +11,10 @@ fn dispatch_boundaries(
     [out, leave, over, enter]: [&str; 4],
     mut dispatch: impl FnMut(&str, DomHandle, Option<DomHandle>, InputEventCoordinates),
 ) {
-    let previous = origin.target();
-    if previous == current {
+    if origin == BoundaryOrigin::Hit(current) {
         return;
     }
+    let previous = origin.target();
     let connected = |target| unsafe { &*runtime_ptr }.dom_host().is_connected(target);
     if let BoundaryOrigin::Hit(Some(previous)) = origin
         && connected(previous)

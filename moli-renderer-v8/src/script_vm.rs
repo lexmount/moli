@@ -1005,7 +1005,6 @@ pub(super) struct ScriptVm {
     #[cfg(feature = "devtools")]
     pub(crate) wheel_input: Rc<RefCell<crate::wheel_input::WheelInputController>>,
     pressed_mouse_buttons: i32,
-    hovered_mouse_handle: Option<DomHandle>,
     #[cfg(feature = "devtools")]
     mouse_routed_frame: Option<crate::native_bridge::WindowDocumentTaskTarget>,
     active_touch_pointer_handles: BTreeMap<i32, DomHandle>,
@@ -2571,7 +2570,6 @@ impl ScriptVmDefaultWorldBootstrap {
             #[cfg(feature = "devtools")]
             wheel_input: Default::default(),
             pressed_mouse_buttons: 0,
-            hovered_mouse_handle: None,
             #[cfg(feature = "devtools")]
             mouse_routed_frame: None,
             active_touch_pointer_handles: BTreeMap::new(),
