@@ -910,7 +910,7 @@ fn dialog_submission_result(
             .unwrap_or((0, 0));
         return Some(format!("{x},{y}"));
     }
-    element.attribute("value").map(str::to_owned)
+    element.attribute_ns("", "value").map(str::to_owned)
 }
 
 enum FormSubmissionMethod {
