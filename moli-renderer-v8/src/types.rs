@@ -1341,6 +1341,24 @@ impl XhrStreamingResponseState {
             .unwrap_or_default();
         (decoded, self.loaded, self.total)
     }
+
+    pub(super) fn finish_text(
+        mut self,
+        body_len: usize,
+    ) -> Option<crate::network_host::XhrStreamingBody> {
+        // Only reuse a decoder that saw the complete capture. Empty responses
+        // and byte-oriented response types have no streaming decoder.
+        if self.loaded != body_len {
+            return None;
+        }
+        let decoder = self.decoder.as_mut()?;
+        let tail = decoder.finish();
+        Some(crate::network_host::XhrStreamingBody::DecodedText {
+            tail,
+            character_set: decoder.encoding_name(),
+            loaded: self.loaded,
+        })
+    }
 }
 
 pub(super) struct XhrStreamingChunkTarget<'s> {

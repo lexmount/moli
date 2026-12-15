@@ -206,7 +206,7 @@ fn xhr_response_text_getter(
         );
         return;
     }
-    xhr_string_getter(scope, args, rv);
+    xhr_value_getter(scope, args, rv);
 }
 
 fn xhr_response_getter(

@@ -1718,7 +1718,11 @@ impl ScriptVm {
                             &streaming.pending.continuation
                         {
                             let xhr_object = v8::Local::new(scope, xhr);
-                            if crate::network_host::xhr_response_accepts_lazy_blob(scope, xhr_object)
+                            if let Some(text) = streaming.xhr_response.take()
+                                .and_then(|state| state.finish_text(response_body_size))
+                            {
+                                Some(text)
+                            } else if crate::network_host::xhr_response_accepts_lazy_blob(scope, xhr_object)
                                 && let Some(data) = response_body.blob_data()
                             {
                                 Some(crate::network_host::XhrStreamingBody::Blob(data))
