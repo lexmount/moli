@@ -139,7 +139,7 @@ pub struct BrowserWindow {
     devtools_side: crate::devtools::DockSide,
     active: TabId,
     next_id: TabId,
-    closed: Vec<Option<String>>,
+    closed: Vec<Option<url::Url>>,
     popup: Option<Popup>,
     menu_keys: HashSet<String>,
     displayed_address: String,
@@ -223,7 +223,14 @@ impl BrowserWindow {
             _address_events: address_events,
             _address_updates: address_updates,
         };
-        view.add_tab(initial_url, window, cx);
+        if initial_url
+            .as_deref()
+            .is_some_and(download_page::is_downloads_url)
+        {
+            view.show_downloads(window, cx);
+        } else {
+            view.add_tab(initial_url.as_deref().and_then(address_target), window, cx);
+        }
         view
     }
 
@@ -237,8 +244,11 @@ impl BrowserWindow {
         }
     }
 
-    fn add_tab(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if url.as_deref().is_some_and(download_page::is_downloads_url) {
+    fn add_tab(&mut self, url: Option<url::Url>, window: &mut Window, cx: &mut Context<Self>) {
+        if url
+            .as_ref()
+            .is_some_and(|url| download_page::is_downloads_url(url.as_str()))
+        {
             self.show_downloads(window, cx);
             return;
         }
@@ -257,7 +267,7 @@ impl BrowserWindow {
             cx,
         );
         if let Some(url) = url {
-            self.open_address(&url, window, cx);
+            self.navigate_to(url, window, cx);
         }
     }
 
@@ -518,9 +528,9 @@ impl BrowserWindow {
                         .borrow()
                         .navigation
                         .as_ref()
-                        .map(|navigation| navigation.url.to_string())
+                        .map(|navigation| navigation.url.clone())
                 })
-                .unwrap_or_else(|| tab.url().to_owned())
+                .unwrap_or_else(|| url::Url::parse(tab.url()).expect("resolved tab URL"))
         });
         self.closed.push(url);
         if self.closed.len() > 20 {
@@ -619,14 +629,18 @@ impl BrowserWindow {
             self.show_downloads(window, cx);
             return;
         }
-        if let Some(url) = address_target(text)
-            && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == self.active)
-        {
-            let url = url.to_string();
+        if let Some(url) = address_target(text) {
+            self.navigate_to(url, window, cx);
+        }
+    }
+
+    fn navigate_to(&mut self, url: url::Url, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == self.active) {
             if tab.connection.is_none() {
                 self.add_tab(Some(url), window, cx);
                 return;
             }
+            let url = url.to_string();
             tab.show_new_tab_page = false;
             self.displayed_address.clone_from(&url);
             self.address
