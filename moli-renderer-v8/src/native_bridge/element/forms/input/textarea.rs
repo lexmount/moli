@@ -1,5 +1,4 @@
 use super::super::*;
-use crate::native_bridge::document::detached_native_handle_for_runtime;
 use crate::util::utf16_len;
 
 fn textarea_string_attribute_getter<'s>(
@@ -86,10 +85,7 @@ pub(in crate::native_bridge) fn textarea_default_value_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = detached_textarea_value_attribute(scope, runtime_ptr, args.this(), handle)
-        .unwrap_or_else(|| {
-            node_direct_text_content(unsafe { &*runtime_ptr }, handle).unwrap_or_default()
-        });
+    let value = node_direct_text_content(unsafe { &*runtime_ptr }, handle).unwrap_or_default();
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -116,9 +112,6 @@ pub(in crate::native_bridge) fn textarea_default_value_setter_function<'s>(
     ) else {
         return;
     };
-    if detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some() {
-        set_reflected_attribute(scope, runtime_ptr, handle, "value", &next);
-    }
     let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, &next);
     // Child removal reactions can set .value and make the control dirty.
     let runtime = unsafe { &mut *runtime_ptr };
@@ -132,16 +125,6 @@ pub(in crate::native_bridge) fn textarea_default_value_setter_function<'s>(
         let _ = runtime.set_input_value_with_dirty(handle, &value, false);
     }
     rv.set_undefined();
-}
-
-fn detached_textarea_value_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    receiver: v8::Local<'s, v8::Object>,
-    handle: DomHandle,
-) -> Option<String> {
-    detached_native_handle_for_runtime(scope, runtime_ptr, receiver)?;
-    element_attribute(unsafe { &*runtime_ptr }, handle, "value")
 }
 
 pub(in crate::native_bridge) fn textarea_text_length_getter_function<'s>(
