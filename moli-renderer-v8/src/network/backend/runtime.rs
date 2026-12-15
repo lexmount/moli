@@ -9,6 +9,7 @@ use std::{
     },
 };
 
+use anyhow::Context;
 use moli_cookie_jar::SharedBrowserCookieStore;
 use moli_disk_pool::DiskPool;
 use moli_fetch::{FetchClient, FetchClientHandle, FetchConfig, FetchRuntimeJoinReport};
@@ -164,7 +165,14 @@ impl BrowserResourceRuntimeOwner {
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
     ) -> BrowserResourceRuntimeOwnerRegistration {
-        Self::with_disk_pool(config, cookie_store, DiskPool::new(None).ok())
+        Self::try_new(config, cookie_store).expect("initialize browser resource runtime")
+    }
+
+    pub fn try_new(
+        config: &FetchConfig,
+        cookie_store: SharedBrowserCookieStore,
+    ) -> anyhow::Result<BrowserResourceRuntimeOwnerRegistration> {
+        Self::try_with_disk_pool(config, cookie_store, DiskPool::new(None).ok())
     }
 
     pub fn with_disk_pool(
@@ -172,6 +180,18 @@ impl BrowserResourceRuntimeOwner {
         cookie_store: SharedBrowserCookieStore,
         disk_pool: Option<DiskPool>,
     ) -> BrowserResourceRuntimeOwnerRegistration {
+        Self::try_with_disk_pool(config, cookie_store, disk_pool)
+            .expect("initialize browser resource runtime")
+    }
+
+    pub fn try_with_disk_pool(
+        config: &FetchConfig,
+        cookie_store: SharedBrowserCookieStore,
+        disk_pool: Option<DiskPool>,
+    ) -> anyhow::Result<BrowserResourceRuntimeOwnerRegistration> {
+        // Initialize the executor last. Dropping a Tokio runtime on an async
+        // caller's thread during a failed startup can panic.
+        let fetch_owner = FetchClient::try_new(config, cookie_store)?;
         // A browser-scoped resource executor keeps Send loading futures moving
         // when a renderer or Worker synchronously waits. Its sole lifetime owner
         // stays here, outside all cloneable request/Document handles.
@@ -181,11 +201,10 @@ impl BrowserResourceRuntimeOwner {
             .thread_name("moli-resources")
             .enable_all()
             .build()
-            .expect("browser resource executor should initialize");
+            .context("failed to initialize browser resource executor")?;
         let task_runner = crate::network::RendererResourceTaskRunner::from_tokio_handle(
             resource_executor.handle().clone(),
         );
-        let fetch_owner = FetchClient::new(config, cookie_store);
         let runtime_id = NEXT_BROWSER_RESOURCE_RUNTIME_ID
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
@@ -217,11 +236,11 @@ impl BrowserResourceRuntimeOwner {
             resource_executor: Some(resource_executor),
             _thread_affine: PhantomData,
         };
-        BrowserResourceRuntimeOwnerRegistration {
+        Ok(BrowserResourceRuntimeOwnerRegistration {
             runtime,
             owner,
             _thread_affine: PhantomData,
-        }
+        })
     }
 }
 

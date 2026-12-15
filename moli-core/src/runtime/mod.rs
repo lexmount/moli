@@ -307,11 +307,11 @@ impl Browser {
     pub fn new(mut config: BrowserConfig) -> Result<Self> {
         let partition = Arc::new(StoragePartitionState::open(config.profile_dir())?);
         partition.configure_http_cache(config.fetch_mut());
-        let resource_runtime = BrowserResourceRuntimeOwner::with_disk_pool(
+        let resource_runtime = BrowserResourceRuntimeOwner::try_with_disk_pool(
             config.fetch(),
             partition.cookie_store(),
             partition.disk_pool(),
-        );
+        )?;
         let page_network_policy = PageNetworkPolicy::new(
             config.optional_resource_fetch_mask(),
             config.subframe_loading_enabled(),

@@ -27,7 +27,7 @@ typedef struct MoliHeadless MoliHeadless;
 typedef struct {
     const char *url;                 /* HTTP or HTTPS */
     const char *wait_selector;       /* CSS selector to wait for after load */
-    const char *temporary_root;      /* writable directory, e.g. Android cacheDir */
+    const char *temporary_root;      /* parent for a private per-job profile, e.g. Android cacheDir */
     const char *ca_bundle;           /* optional path to a PEM CA file */
     uint32_t timeout_ms;             /* total render budget, zero selects 30 s */
 } MoliHeadlessRequest;

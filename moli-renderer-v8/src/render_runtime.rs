@@ -2,7 +2,7 @@
 use crate::runtime::RendererDevToolsPageCommand;
 #[cfg(feature = "molio")]
 use crate::runtime::{RendererPageToken, RendererViewportWheelInput};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use parking_lot::Mutex;
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
@@ -138,8 +138,11 @@ impl RenderRuntimeOwner {
         inspector_io_wake_rx: mpsc::UnboundedReceiver<RendererInspectorIoOwnerWake>,
         shared_worker_wake_rx: mpsc::UnboundedReceiver<SharedWorkerRuntimeOwnerWake>,
         service_worker_wake_rx: mpsc::UnboundedReceiver<ServiceWorkerRuntimeOwnerWake>,
-    ) -> Self {
+    ) -> Result<Self> {
         let (tx, rx) = mpsc::unbounded_channel::<RenderRuntimeEnvelope>();
+        // The local runtime must be built on its own thread. Report startup
+        // errors before the caller can submit a command to that thread.
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let render_join = std::thread::Builder::new()
             .name("render_runtime".to_owned())
             .stack_size(RENDER_RUNTIME_STACK_SIZE_BYTES)
@@ -150,9 +153,16 @@ impl RenderRuntimeOwner {
                         crate::tokio_blocking_budget::tokio_blocking_thread_budget(),
                     )
                     .enable_all();
-                let runtime = runtime_builder
-                    .build_local(LocalOptions::default())
-                    .expect("failed to build render runtime");
+                let runtime = match runtime_builder.build_local(LocalOptions::default()) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                        return;
+                    }
+                };
+                if ready_tx.send(Ok(())).is_err() {
+                    return;
+                }
                 runtime.block_on(render_runtime_main_loop(
                     owner,
                     rx,
@@ -162,13 +172,18 @@ impl RenderRuntimeOwner {
                     service_worker_wake_rx,
                 ));
             })
-            .expect("failed to spawn render runtime thread");
-        Self {
+            .context("failed to spawn render runtime thread")?;
+        let runtime = Self {
             state: Some(Arc::new(RenderRuntimeState {
                 admission: Mutex::new(RenderRuntimeAdmission::new(tx)),
             })),
             render_join: Some(render_join),
-        }
+        };
+        ready_rx
+            .recv()
+            .context("render runtime thread exited during startup")?
+            .context("failed to build render runtime")?;
+        Ok(runtime)
     }
 
     pub(crate) fn handle(&self) -> RenderRuntimeHandle {
