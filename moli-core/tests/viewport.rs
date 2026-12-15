@@ -2662,6 +2662,66 @@ async fn viewport_cut_targets_the_start_of_a_contenteditable_selection() -> Resu
 }
 
 #[tokio::test]
+async fn viewport_select_all_honors_selectstart_in_the_focused_editor() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            "<input id=field value=abc><textarea id=area>def</textarea><div id=box contenteditable>ghi<img></div>",
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        r#"
+        window.starts = [];
+        document.addEventListener('selectstart', e => {
+            starts.push(e.target.id);
+            if (e.target === field) e.preventDefault();
+            if (e.target === area) area.value += 'xy';
+            if (e.target === box) field.focus();
+        });
+        "#,
+    )
+    .await?;
+    for (index, setup) in [
+        "field.focus(); field.setSelectionRange(1, 1)",
+        "area.focus(); area.setSelectionRange(1, 1)",
+        "box.focus(); getSelection().collapse(box, 0)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        page.evaluate_runtime_expression_async(setup).await?;
+        let editor = page.viewport_editor().await?.context("focused editor")?;
+        let result = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence: index as u64 + 1,
+                previous: None,
+                action: RendererViewportEditAction::SelectAll,
+            })
+            .await?;
+        assert!(result.applied, "{setup}");
+    }
+    assert_eq!(
+        page.evaluate_runtime_expression_async(
+            "[starts, field.selectionStart, field.selectionEnd, area.selectionStart, area.selectionEnd, document.activeElement.id, getSelection().isCollapsed].join()",
+        ).await?["value"],
+        "field,area,box,1,1,0,5,field,true"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_ime_replaces_a_selection_across_contenteditable_nodes() -> Result<()> {
     use moli_core::{RendererViewportEdit, RendererViewportEditAction};
 

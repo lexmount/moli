@@ -256,6 +256,49 @@ fn editor_menu_preserves_focus_for_paste_and_protects_passwords() -> Result<()> 
 }
 
 #[test]
+fn menu_select_all_includes_non_text_children_of_contenteditable() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <style>body{margin:0}div{height:80px}</style>
+        <div contenteditable><img>abc<img></div>
+        <div contenteditable><img></div>
+        <script>
+        oninput = e => document.title = e.target.querySelector('img') ? 'image left' : 'removed';
+        onkeydown = e => {
+            if (e.key !== 'F2') return;
+            const el = document.activeElement;
+            const range = getSelection().getRangeAt(0);
+            document.title = [range.startContainer === el, range.startOffset,
+                range.endContainer === el, range.endOffset].join('/');
+        };
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    for (y, expected) in [(25., "true/0/true/3"), (105., "true/0/true/1")] {
+        open_menu(&browser, &mut cx, origin + point(px(150.), px(y)))?;
+        let select = cx.debug_bounds("context-item-3").unwrap().center();
+        cx.simulate_click(select, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let before = browser.update(&mut cx, |view, _, _| view.current().unwrap().title())?;
+        cx.simulate_keystrokes("f2");
+        wait_for_browser(&browser, &mut cx, "selection did not change", |view| {
+            view.current().unwrap().title() != before
+        })?;
+        browser.update(&mut cx, |view, _, _| {
+            assert_eq!(view.current().unwrap().title(), expected)
+        })?;
+        cx.simulate_keystrokes("backspace");
+        wait_for_browser(
+            &browser,
+            &mut cx,
+            "non-text children were not deleted",
+            |view| view.current().unwrap().title() == "removed",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn page_menu_saves_the_live_document_as_markdown_and_pdf() -> Result<()> {
     use crate::downloads::DownloadState;
 
