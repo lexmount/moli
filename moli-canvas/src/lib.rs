@@ -15,7 +15,9 @@ pub use pixel::{
     composite_rgba8_over, copy_rgba8_rect, flip_y_rgba8_in_place, multiply_u8_color,
     premultiply_rgba8_in_place, scale_rgba8, scale_rgba8_bilinear, scale_rgba8_nearest,
 };
-pub use rect::{css_named_color_rgb, normalize_rect, paint_rect, serialize_srgb_color};
+pub use rect::{
+    clear_transformed_rect, css_named_color_rgb, normalize_rect, paint_rect, serialize_srgb_color,
+};
 pub use text::{
     TextBaseline, draw_text, draw_text_with_baseline, measure_text_vertical_bounds,
     measure_text_width,

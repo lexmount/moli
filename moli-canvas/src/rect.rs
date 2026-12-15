@@ -180,6 +180,49 @@ pub fn normalize_rect(x: f64, y: f64, width: f64, height: f64) -> Option<CanvasR
     ))
 }
 
+/// Clear a rectangle whose four corners are in winding order in bitmap space.
+pub fn clear_transformed_rect(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    corners: [(f64, f64); 4],
+) {
+    if width == 0
+        || !surface_matches_len(pixels, width, height)
+        || corners
+            .iter()
+            .any(|(x, y)| !x.is_finite() || !y.is_finite())
+    {
+        return;
+    }
+
+    // A transformed rectangle covers one contiguous span per scanline. Intersect
+    // at pixel centers so a rotated or sheared clear leaves the corners intact.
+    let rows = corners.map(|(_, y)| (y.round() as u32).min(height));
+    let top = *rows.iter().min().unwrap();
+    let bottom = *rows.iter().max().unwrap();
+    for row in top..bottom {
+        let center = f64::from(row) + 0.5;
+        let (mut left, mut right) = (width, 0);
+        let mut previous = corners[3];
+        for (x, y) in corners {
+            let (x0, y0) = previous;
+            previous = (x, y);
+            if (y0 < center) == (y < center) {
+                continue;
+            }
+            let crossing = x0 + (x - x0) * ((center - y0) / (y - y0));
+            let edge = (crossing.round() as u32).min(width);
+            left = left.min(edge);
+            right = right.max(edge);
+        }
+        if left < right {
+            let start = row as usize * width as usize;
+            pixels[(start + left as usize) * 4..(start + right as usize) * 4].fill(0);
+        }
+    }
+}
+
 pub fn paint_rect(
     pixels: &mut [u8],
     canvas_width: u32,
