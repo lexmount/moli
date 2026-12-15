@@ -5891,6 +5891,68 @@ fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
 }
 
 #[test]
+fn exec_command_inline_decorations_join_selected_runs() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-decoration.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  box.focus();
+  for (const css of [true, false]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    for (const tag of ["u", "strike", "s"]) {
+      const underline = tag === "u";
+      const command = underline ? "underline" : "strikeThrough";
+      const line = underline ? "underline" : "line-through";
+      for (const content of ["bar", "<b>bar</b>"]) {
+        box.innerHTML = `foo<${tag}>${content}</${tag}>baz`;
+        const original = box.innerHTML;
+        const bold = box.querySelector("b");
+        selection.setBaseAndExtent(box.lastChild, 1, box.firstChild, 2);
+        const range = selection.getRangeAt(0);
+        if (!document.execCommand(command) || !document.queryCommandState(command) ||
+            selection.getRangeAt(0) !== range || selection.direction !== "backward" ||
+            selection.toString() !== "obarb")
+          failures.push([css, tag, content, "selection", box.innerHTML]);
+        const run = box.firstElementChild;
+        if (box.childNodes.length !== 3 || box.firstChild.data !== "fo" || box.lastChild.data !== "az" ||
+            !run || run.innerHTML !== "o" + content + "b" || box.querySelector("b") !== bold ||
+            (css ? run.localName !== "span" || run.style.textDecorationLine !== line
+                 : run.localName !== (underline ? "u" : "strike")))
+          failures.push([css, tag, content, "wrapping", box.innerHTML]);
+        const changed = box.innerHTML;
+        if (!document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== changed)
+          failures.push([css, tag, content, "history", box.innerHTML]);
+      }
+    }
+  }
+  document.execCommand("styleWithCSS", false, "true");
+  for (const html of ['<u id="kept">bar</u>', '<u>b<i contenteditable="false">a</i>r</u>', '<u>bar</u>']) {
+    box.innerHTML = "foo" + html + "baz";
+    const original = box.firstElementChild;
+    const partial = html === "<u>bar</u>";
+    const end = partial ? original.firstChild : box.lastChild;
+    selection.setBaseAndExtent(box.firstChild, 2, end, 1);
+    if (!document.execCommand("underline") || original.parentNode !== box ||
+        original.outerHTML !== html || selection.toString() !== (partial ? "ob" : "obarb"))
+      failures.push(["preserved", html, box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("editing a mixed selection should join the matching decoration runs");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_inline_decorations_replace_only_the_selected_strike_alias() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-strike-alias.test/",
