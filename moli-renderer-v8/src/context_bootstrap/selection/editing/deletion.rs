@@ -1095,19 +1095,6 @@ fn adjacent_deletion(
                 let follows_block = forward
                     && adjacent_child(dom, point, false)
                         .is_some_and(|node| is_rendered_block(runtime, node));
-                if forward
-                    && line_break
-                    && !follows_block
-                    && let Some(next) = std::iter::successors(dom.next_sibling(child), |&node| {
-                        dom.next_sibling(node)
-                    })
-                    .find(|&node| !is_empty_or_comment(dom, node))
-                    && is_rendered_block(runtime, next)
-                    && let Some(end) = block_edge_boundary(runtime, next, true, is_editable)
-                    && let Some(deletion) = block_boundary_deletion(runtime, host, [caret, end])
-                {
-                    return Some(deletion);
-                }
                 if !forward
                     && line_break
                     && editing_block(runtime, host, point.container) != block
@@ -1139,6 +1126,15 @@ fn adjacent_deletion(
                     if joins_next_item || terminal_break(runtime, host, child) {
                         point = exit;
                         continue;
+                    }
+                    // A padding break and the paragraph after it form one
+                    // separator, even when the break is inside inline markup.
+                    if forward
+                        && let Some(next) = block_after_break(runtime, host, block, child)
+                        && let Some(end) = block_edge_boundary(runtime, next, true, is_editable)
+                        && blocks_to_join(runtime, host, [caret, end]).is_some()
+                    {
+                        return Some(AdjacentDeletion::Contents([caret, end]));
                     }
                 }
                 let atom = || {
@@ -1519,6 +1515,44 @@ fn list_line_separator(
     children
         .any(|node| !ignorable_line_edge(dom, node, collapse))
         .then_some(separator)
+}
+
+fn block_after_break(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    block: DomHandle,
+    mut tail: DomHandle,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let following = |node| {
+        let next = dom.next_sibling(node)?;
+        let collapse = white_space(runtime, dom.parent_node(node)?);
+        std::iter::successors(Some(next), |&sibling| dom.next_sibling(sibling))
+            .find(|&sibling| !ignorable_line_edge(dom, sibling, collapse))
+    };
+    loop {
+        if let Some(next) = following(tail) {
+            return is_rendered_block(runtime, next).then_some(next);
+        }
+        let parent = dom.parent_node(tail)?;
+        if parent == host {
+            return None;
+        }
+        if parent == block {
+            // Terminal breaks have already been skipped. Reaching this
+            // edge means the range must include collapsed text after the
+            // break, possibly inside one of the inline wrappers.
+            return following(block).filter(|&next| is_rendered_block(runtime, next));
+        }
+        let style = ComputedStyleRead::new(runtime, parent);
+        let display = style.rendered_style_facts()?.display;
+        if !is_inline_formatting(dom.node(parent)?)
+            || !super::line_break::inline_has_no_box_content(style, display)
+        {
+            return None;
+        }
+        tail = parent;
+    }
 }
 
 fn block_boundary_deletion(
