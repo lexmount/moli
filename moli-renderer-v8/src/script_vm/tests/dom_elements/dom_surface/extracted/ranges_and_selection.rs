@@ -2517,7 +2517,12 @@ fn keyboard_deletion_joins_the_only_empty_paragraph_into_its_host() {
 #[cfg(feature = "devtools")]
 #[test]
 fn keyboard_deletion_preserves_the_child_after_an_empty_line() {
-    for key in ["Backspace", "Delete"] {
+    for (key, select) in [
+        ("Backspace", "selection.collapse(text, 0)"),
+        ("Delete", "selection.collapse(host, 2)"),
+        ("Backspace", "selection.setBaseAndExtent(host, 3, text, 0)"),
+        ("Delete", "selection.setBaseAndExtent(text, 0, host, 3)"),
+    ] {
         let mut vm = new_parsed_test_vm(
             "https://empty-line.test/",
             "<!doctype html><div contenteditable>one<br><br><p>two<br>three</p></div>",
@@ -2539,12 +2544,7 @@ fn keyboard_deletion_preserves_the_child_after_an_empty_line() {
             "#,
         )
         .unwrap();
-        vm.eval(if key == "Backspace" {
-            "selection.collapse(text, 0)"
-        } else {
-            "selection.collapse(host, 2)"
-        })
-        .unwrap();
+        vm.eval(select).unwrap();
         vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
             .unwrap();
         assert_eq!(
@@ -2563,9 +2563,61 @@ fn keyboard_deletion_preserves_the_child_after_an_empty_line() {
             )
             .unwrap(),
             "true,true|true|true|true|one<br><p>Xtwo<br>three</p>",
-            "{key}"
+            "{key} after {select}"
         );
     }
+}
+
+#[test]
+fn exec_command_delete_preserves_the_child_across_an_empty_line_boundary() {
+    let mut vm = new_parsed_test_vm(
+        "https://selected-line-boundary.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const sel = getSelection(), failures = [];
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const [prefix, remaining] of [
+      ["one<br><br>", "one<br>"],
+      ["one<br><br><br>", "one<br><br>"],
+      ["one<br><b><br></b>", "one<br>"],
+      ["<br>", ""]
+    ]) {
+      box.innerHTML = prefix + "<p>two<br>three</p>";
+      const initial = box.innerHTML;
+      const block = box.lastChild, text = block.firstChild, offset = box.childNodes.length - 1;
+      if (command === "delete") sel.setBaseAndExtent(box, offset, text, 0);
+      else sel.setBaseAndExtent(text, 0, box, offset);
+      const expected = remaining + "<p>two<br>three</p>";
+      if (!document.execCommand(command) || box.innerHTML !== expected || box.lastChild !== block ||
+          block.firstChild !== text || !sel.isCollapsed || !block.contains(sel.anchorNode) ||
+          sel.anchorOffset !== 0) {
+        failures.push([command, prefix, box.innerHTML, sel.anchorNode.nodeName, sel.anchorOffset]);
+        continue;
+      }
+      if (!document.execCommand("insertText", false, "X") ||
+          box.innerHTML !== remaining + "<p>Xtwo<br>three</p>" ||
+          !document.execCommand("undo") || box.innerHTML !== expected ||
+          !document.execCommand("undo") || box.innerHTML !== initial ||
+          !document.execCommand("redo") || box.innerHTML !== expected)
+        failures.push(["typing or history", command, prefix, box.innerHTML]);
+    }
+    box.innerHTML = "one<br><p>two</p>";
+    sel.setBaseAndExtent(box, 2, box.lastChild.firstChild, 0);
+    if (!document.execCommand(command) || box.innerHTML !== "onetwo")
+      failures.push(["join", command, box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("deleting an empty line at a selected paragraph boundary");
+    assert_eq!(result, "[]");
 }
 
 #[cfg(feature = "devtools")]
