@@ -304,7 +304,10 @@ impl BrowserWindow {
         menu.separate();
         if tab.connection.is_some() {
             menu.item("Reload", Command::Reload(id));
-            let duplicate = if tab.show_new_tab_page {
+            let duplicate = if tab.state.error.is_some() {
+                // The committed navigation still belongs to the previous page.
+                None
+            } else if tab.show_new_tab_page {
                 Some(Command::NewTab)
             } else {
                 tab.state.navigation.as_ref().and_then(|nav| {
