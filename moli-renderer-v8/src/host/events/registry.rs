@@ -104,6 +104,7 @@ impl TargetListeners {
 pub(crate) struct HostEventTargetRegistry {
     targets: HashMap<ListenerTarget, TargetListeners>,
     next_id: u64,
+    pub(super) node_exports: u64,
 }
 
 impl HostEventTargetRegistry {
@@ -133,15 +134,22 @@ impl HostEventTargetRegistry {
             .any(|entry| include_bubbling || entry.capture)
     }
 
-    pub(crate) fn take_node(&mut self, node: DomHandle) -> Option<TargetListeners> {
-        self.targets.remove(&ListenerTarget::Node(node))
+    pub(crate) fn take_node_from(
+        &mut self,
+        source: &mut Self,
+        node: DomHandle,
+    ) -> Option<TargetListeners> {
+        // IDs are compared only within one target. Carry the high-water mark
+        // even if JS just removed every registration in an active snapshot.
+        self.next_id = self.next_id.max(source.next_id);
+        source.node_exports += 1;
+        source.targets.remove(&ListenerTarget::Node(node))
     }
 
     // Only the native handle changed. Preserve ordering, including a cleared
     // handler whose content attribute was copied onto the fresh handle.
     pub(crate) fn install_adopted_node(&mut self, node: DomHandle, mut listeners: TargetListeners) {
         for entry in listeners.types.values_mut().flatten() {
-            entry.id = self.allocate_id();
             if let ListenerKind::Handler(HandlerValue::Uncompiled(_) | HandlerValue::Compiling) =
                 entry.kind
             {

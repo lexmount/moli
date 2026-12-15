@@ -544,6 +544,10 @@ pub(crate) fn inline_handler_event_type<'a>(
     window: bool,
 ) -> Option<&'a str> {
     let event_type = event_handler_event_type(name)?;
+    // Only the HTML, SVG and MathML element interfaces mix in GlobalEventHandlers.
+    if element.wrapper_prototype_name() == "Element" {
+        return None;
+    }
     // These IDL properties forward to Window, but have no HTML source form.
     if matches!(name, "onrejectionhandled" | "onunhandledrejection") {
         return None;

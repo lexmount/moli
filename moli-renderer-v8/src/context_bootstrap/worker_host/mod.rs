@@ -36,7 +36,6 @@ pub(crate) use dispatch::{
 };
 pub(crate) use methods::terminate_worker_handle;
 pub(super) use methods::{worker_post_message_callback, worker_terminate_callback};
-pub(super) use moli_webapi::events::fallback::new_worker_host_error_event;
 
 #[cfg(test)]
 mod tests;

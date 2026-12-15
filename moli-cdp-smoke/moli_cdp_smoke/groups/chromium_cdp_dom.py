@@ -619,6 +619,59 @@ async def _verify_rejection_listeners(session: Any, evaluate: Any, isolated: dic
         )
 
 
+async def _verify_listener_error_worlds(evaluate: Any, isolated: dict[str, int]) -> None:
+    await evaluate("document.body.appendChild(document.createElement('button')).id = 'error-source'")
+    for params, name in (({}, "main"), (isolated, "isolated")):
+        await evaluate(
+            """
+            window.reports = [];
+            window.observeError = e => { reports.push('listener'); e.preventDefault(); };
+            addEventListener('error', observeError);
+            window.onerror = () => { reports.push('handler'); return true; };
+            document.querySelector('#error-source').addEventListener(
+                '%s', () => { throw new Error('listener failure'); }
+            );
+            """ % name,
+            **params,
+        )
+
+    calls = ["listener", "handler"]
+    for sender, name, expected in ((isolated, "main", [calls, []]), ({}, "isolated", [[], calls])):
+        await evaluate(
+            f"document.querySelector('#error-source').dispatchEvent(new Event('{name}'))",
+            **sender,
+        )
+        assert_equal(
+            [await evaluate("reports.splice(0)", **world) for world in ({}, isolated)],
+            expected,
+            f"Listener exception belongs to the {name} world",
+        )
+
+    await evaluate("""
+        window.workerURL = URL.createObjectURL(new Blob(
+            ['throw new Error("worker failure")'], {type: 'text/javascript'}
+        ));
+        window.errorWorker = new Worker(workerURL);
+        true
+    """)
+    await wait_until(lambda: evaluate("reports.length > 0"), "Worker error reached its Window")
+    for params in ({}, isolated):
+        assert_equal(
+            await evaluate("""
+                removeEventListener('error', observeError);
+                window.onerror = null;
+                reports
+            """, **params),
+            calls,
+            "Worker runtime error reaches each Window world once",
+        )
+    await evaluate("""
+        errorWorker.terminate();
+        URL.revokeObjectURL(workerURL);
+        document.querySelector('#error-source').remove();
+    """)
+
+
 async def _verify_command_line_event_listeners(session: Any, isolated_context_id: int) -> None:
     async def evaluate(expression: str, **params: Any) -> Any:
         response = await session.send(
@@ -773,7 +826,23 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
     await evaluate("window.onerror = null")
     assert_equal(await evaluate(report, **isolated), 2, "Clearing main preserves isolated onerror")
     await evaluate("window.onerror = null", **isolated)
+    await _verify_listener_error_worlds(evaluate, isolated)
     await _verify_rejection_listeners(session, evaluate, isolated)
+    assert_equal(
+        await evaluate("""
+            (() => {
+                const xml = document.createElementNS('urn:example', 'item');
+                document.body.append(xml);
+                xml.setAttribute('onclick', 'window.xmlClicked = true');
+                const listeners = Object.keys(getEventListeners(xml));
+                xml.dispatchEvent(new Event('click'));
+                xml.remove();
+                return [listeners, typeof xml.onclick, !!window.xmlClicked];
+            })()
+        """, includeCommandLineAPI=True),
+        [[], "undefined", False],
+        "An XML element without GlobalEventHandlers has no inline listener",
+    )
     borrowed = await evaluate(
         """
         (() => {

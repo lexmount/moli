@@ -1,9 +1,7 @@
-use crate::context_bootstrap::worker_host::new_worker_host_error_event as new_error_event;
 use std::pin::pin;
 
 use crate::context_bootstrap::{
-    dispatch_simple_event_target_event, events::construct_original_event,
-    simple_object_event_listeners_snapshot,
+    dispatch_simple_event_target_event, simple_object_event_listeners_snapshot,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::worker::{WorkerParentErrorEventKind, WorkerToParentMessage};
@@ -18,20 +16,16 @@ pub(crate) fn dispatch_worker_event<'s>(
             dispatch_onmessage(scope, worker, payload);
             true
         }
-        WorkerToParentMessage::Error(error) => {
-            let omitted_error = v8::null(scope).into();
-            dispatch_worker_error_event_with_kind(
-                scope,
-                worker,
-                &error.message,
-                &error.filename,
-                error.lineno,
-                error.colno,
-                omitted_error,
-                error.event_kind,
-            )
-            .unwrap_or(false)
-        }
+        WorkerToParentMessage::Error(error) => dispatch_worker_error_event_with_kind(
+            scope,
+            worker,
+            &error.message,
+            &error.filename,
+            error.lineno,
+            error.colno,
+            error.event_kind,
+        )
+        .unwrap_or(false),
         #[cfg(test)]
         WorkerToParentMessage::PendingSubresourceFetch(_)
         | WorkerToParentMessage::SubresourceContinue(_) => false,
@@ -160,17 +154,11 @@ pub(crate) fn dispatch_worker_error_event_with_kind<'s>(
     filename: &str,
     lineno: u32,
     colno: u32,
-    error: v8::Local<'s, v8::Value>,
     event_kind: WorkerParentErrorEventKind,
 ) -> Option<bool> {
-    let event = match event_kind {
-        // Fetch/parse failures fire a plain Event with the default flags.
-        WorkerParentErrorEventKind::Event => construct_original_event(scope, "error"),
-        WorkerParentErrorEventKind::ErrorEvent => Some(new_error_event(
-            scope, message, filename, lineno, colno, error,
-        )),
-    };
-    let event = event?;
+    let event = crate::context_bootstrap::construct_worker_error_event(
+        scope, message, filename, lineno, colno, event_kind,
+    )?;
     crate::context_bootstrap::mark_event_trusted(scope, event);
     Some(
         crate::context_bootstrap::dispatch_simple_event_target_event_with_checkpoint(

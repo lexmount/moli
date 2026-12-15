@@ -151,7 +151,6 @@ pub(in crate::worker) fn dispatch_nested_worker_event(
         }
         (worker, WorkerToParentMessage::Error(mut error)) => {
             let unhandled = if let Some(worker) = worker {
-                let omitted_error = v8::null(scope).into();
                 crate::context_bootstrap::dispatch_worker_error_event_with_kind(
                     scope,
                     worker,
@@ -159,7 +158,6 @@ pub(in crate::worker) fn dispatch_nested_worker_event(
                     &error.filename,
                     error.lineno,
                     error.colno,
-                    omitted_error,
                     error.event_kind,
                 )
             } else if error.phase == WorkerErrorPhase::Runtime {

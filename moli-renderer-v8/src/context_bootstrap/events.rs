@@ -121,6 +121,33 @@ pub(crate) fn event_is_error_event<'s>(
     event_subclass_kind(scope, event) == Some(EventSubclassKind::ErrorEvent)
 }
 
+const WORLDLESS_ERROR_SLOT: &str = "moli.event.worldlessError";
+
+pub(crate) fn construct_worker_error_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    message: &str,
+    filename: &str,
+    lineno: u32,
+    colno: u32,
+    kind: crate::worker::WorkerParentErrorEventKind,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if matches!(kind, crate::worker::WorkerParentErrorEventKind::Event) {
+        return construct_original_event(scope, "error");
+    }
+    // A runtime error crossing the worker boundary has no originating
+    // Window world or JS exception. Preserve that on rewrap and redispatch.
+    let event = construct_original_error_event(
+        scope,
+        message,
+        filename,
+        lineno,
+        colno,
+        v8::null(scope).into(),
+    )?;
+    set_event_internal_flag(scope, event, WORLDLESS_ERROR_SLOT, true);
+    Some(event)
+}
+
 /// A plain Event is shared, even when its type is "error" or
 /// "unhandledrejection". The native subclass owns the payload restriction.
 #[derive(Clone, Copy)]
@@ -135,8 +162,13 @@ impl EventWorldPolicy {
         event: v8::Local<'s, v8::Object>,
     ) -> Self {
         match event_subclass_kind(scope, event) {
+            Some(EventSubclassKind::ErrorEvent)
+                if event_internal_bool_flag(scope, event, WORLDLESS_ERROR_SLOT) =>
+            {
+                Self::All
+            }
             Some(EventSubclassKind::ErrorEvent | EventSubclassKind::PromiseRejectionEvent) => {
-                let origin = event
+                let origin = event_backing(scope, event)
                     .get_creation_context(scope)
                     .unwrap_or_else(|| scope.get_current_context());
                 Self::Originating(crate::native_bridge::isolated_window_world_for_context(

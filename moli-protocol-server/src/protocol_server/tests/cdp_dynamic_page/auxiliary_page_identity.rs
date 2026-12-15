@@ -1543,13 +1543,17 @@ async fn initial_isolated_popup_commit_keeps_its_performance_clock() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn auxiliary_adopted_iframe_loads_once_after_native_connection() {
-    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+async fn open_adoption_pages() -> (
+    DedicatedFixtureServer,
+    tokio::task::JoinHandle<()>,
+    TestCdpSocket,
+    TestCdpSocket,
+) {
+    let (fixture_addr, fixture) = spawn_dedicated_fixture_server(
         Router::new().fallback(get(|| async {
             axum::response::Html("<!doctype html><p>loaded</p>")
         })),
-        "auxiliary-adopted-iframe-load",
+        "auxiliary-adoption",
     );
     let (addr, server) = spawn_test_protocol_server().await;
     let (mut browser, _) = connect_async(
@@ -1571,6 +1575,119 @@ async fn auxiliary_adopted_iframe_loads_once_after_native_connection() {
     let (_, mut child) = open_auxiliary(addr, &mut opener, "").await;
     navigate_dynamic_page_and_wait_for_load(&mut child, 2, &format!("http://{fixture_addr}/popup"))
         .await;
+    (fixture, server, opener, child)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auxiliary_adoption_during_dispatch_preserves_only_live_registrations() {
+    let (_fixture, server, mut opener, _child) = open_adoption_pages().await;
+    let order = evaluate_window_name_probe(
+        &mut opener,
+        3,
+        r#"(() => {
+            const log = [];
+            const fire = button => {
+                button.dispatchEvent(new Event('click'));
+                return log.splice(0);
+            };
+            const button = document.body.appendChild(document.createElement('button'));
+            const controller = new AbortController();
+            const removed = () => log.push('removed');
+            button.addEventListener('click', () => {
+                log.push('move');
+                p.document.body.append(button);
+                controller.abort();
+                button.removeEventListener('click', removed);
+                button.addEventListener('click', () => log.push('added'));
+                button.onclick = () => log.push('replacement');
+            }, {once: true});
+            button.addEventListener('click', function (e) {
+                log.push(this === button && e.currentTarget === button ? 'second' : 'wrong target');
+            });
+            button.onclick = () => log.push('old');
+            button.addEventListener('click', removed);
+            button.addEventListener('click', () => log.push('aborted'), {signal: controller.signal});
+
+            const capture = document.body.appendChild(document.createElement('button'));
+            capture.addEventListener('click', () => {
+                p.document.body.append(capture);
+                capture.addEventListener('click', () => log.push('new bubble'));
+            }, true);
+            capture.addEventListener('click', () => log.push('capture'), true);
+            capture.setAttribute('onclick', "window.opener.bubbled = true");
+            return [fire(button), fire(button), fire(capture), window.bubbled];
+        })()"#,
+    )
+    .await;
+    abort_test_cdp_server(server).await;
+    assert_eq!(
+        order,
+        json!([
+            ["move", "second", "replacement"],
+            ["second", "replacement", "added"],
+            ["capture", "new bubble"],
+            true
+        ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auxiliary_adopted_listeners_keep_their_source_frame_lifetime() {
+    let (_fixture, server, mut opener, mut child) = open_adoption_pages().await;
+    // The popup has navigated. Allocate several live realms on each side so
+    // overlapping host-local tokens are exercised regardless of their offset.
+    let frames = r#"window.localFrames = Array.from({length: 4}, () => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.contentWindow.calls = 0;
+        return f;
+    }); true"#;
+    evaluate_window_name_probe(&mut opener, 3, frames).await;
+    evaluate_window_name_probe(&mut child, 3, frames).await;
+    evaluate_window_name_probe(
+        &mut opener,
+        4,
+        r#"window.buttons = localFrames.map(frame => {
+            const b = document.createElement('button');
+            const fn = frame.contentWindow.Function('++calls');
+            b.onclick = fn;
+            b.addEventListener('click', fn);
+            p.document.body.append(b);
+            return b;
+        }); true"#,
+    )
+    .await;
+    let fire = "buttons.forEach(b => b.dispatchEvent(new Event('click'))); localFrames.map(f => f.contentWindow.calls)";
+    assert_eq!(
+        evaluate_window_name_probe(&mut opener, 5, fire).await,
+        json!([2, 2, 2, 2])
+    );
+    evaluate_window_name_probe(&mut child, 4, "localFrames.forEach(f => f.remove()); true").await;
+    assert_eq!(
+        evaluate_window_name_probe(&mut opener, 6, fire).await,
+        json!([4, 4, 4, 4])
+    );
+    let inspection = send_cdp_command(
+        &mut child,
+        5,
+        "Runtime.evaluate",
+        None,
+        json!({
+            "expression": "Array.from(document.querySelectorAll('button'), b => getEventListeners(b).click?.length ?? 0)",
+            "includeCommandLineAPI": true,
+            "returnByValue": true
+        }),
+    )
+    .await;
+    abort_test_cdp_server(server).await;
+    assert_eq!(
+        response_by_id(&inspection, 5)["result"]["result"]["value"],
+        json!([2, 2, 2, 2])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auxiliary_adopted_iframe_loads_once_after_native_connection() {
+    let (_fixture, server, mut opener, mut child) = open_adoption_pages().await;
     evaluate_window_name_probe(&mut opener, 3, r#"window.adoptedIframeLoaded=false;window.adoptedLoadCount=0;
         window.adoptedLoadEvents=[];
         window.adoptedFrame=document.createElement('iframe');

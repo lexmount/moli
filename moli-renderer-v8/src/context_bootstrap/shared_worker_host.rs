@@ -1,12 +1,10 @@
 use crate::content_security_policy::ContentSecurityPolicy;
-use crate::context_bootstrap::worker_host::new_worker_host_error_event as new_error_event;
 use crate::webidl;
 use moli_webapi::worker_options::{SameSiteCookies, SharedWorkerOptionsMembers};
 
 use super::{
     CHILD_BROWSING_CONTEXT_HANDLE_SLOT, MessagePortRealmBinding,
     ensure_message_port_wrapper_for_id_in_realm,
-    events::construct_original_event,
     navigation_serialize::{
         current_document_content_security_policies, current_document_referrer_policy,
         document_referrer_policy_for_native_document,
@@ -615,39 +613,16 @@ pub(crate) fn dispatch_shared_worker_client_error<'s>(
     worker: v8::Local<'s, v8::Object>,
     error_event: &SharedWorkerClientError,
 ) -> bool {
-    let error = v8::null(scope).into();
-    dispatch_shared_worker_error_event(
+    let Some(event) = crate::context_bootstrap::construct_worker_error_event(
         scope,
-        worker,
         error_event.message(),
         error_event.filename(),
         error_event.lineno(),
         error_event.colno(),
-        error,
         error_event.event_kind(),
-    )
-}
-
-fn dispatch_shared_worker_error_event<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    worker: v8::Local<'s, v8::Object>,
-    message: &str,
-    filename: &str,
-    lineno: u32,
-    colno: u32,
-    error: v8::Local<'s, v8::Value>,
-    event_kind: crate::worker::WorkerParentErrorEventKind,
-) -> bool {
-    let event = match event_kind {
-        // Fetch/parse failures fire a plain Event with the default flags.
-        crate::worker::WorkerParentErrorEventKind::Event => {
-            construct_original_event(scope, "error")
-        }
-        crate::worker::WorkerParentErrorEventKind::ErrorEvent => Some(new_error_event(
-            scope, message, filename, lineno, colno, error,
-        )),
+    ) else {
+        return false;
     };
-    let Some(event) = event else { return false };
     crate::context_bootstrap::mark_event_trusted(scope, event);
     crate::context_bootstrap::dispatch_simple_event_target_event_collecting_errors(
         scope, worker, "error", event, None,
