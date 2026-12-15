@@ -1699,6 +1699,10 @@ impl InlineStyleEdit<'_, '_, '_> {
                     (self.change.specified(self.runtime(), node) || self.is_strike_alias(node))
                         && boundary_at_ancestor_edge(self.dom(), point, node).is_none()
                         && (self.change.script_position().is_some() || !self.matches(node))
+                        // When the parent supplies the requested size, restore
+                        // the old size on the unselected runs after both cuts.
+                        && !(matches!(self.change, InlineStyleChange::Value(EditingInlineProperty::FontSize, _))
+                            && self.font_size_to_push_down(node).is_some())
                         && (!self.change.paints_background()
                             || (self.parent_supplies_background(node)
                                 && self.subtree_is_editable(node)))
@@ -1814,19 +1818,12 @@ impl InlineStyleEdit<'_, '_, '_> {
         Some(changed)
     }
 
-    fn inherited_font_size_source(
-        &self,
-        point: Boundary,
-    ) -> Option<(DomHandle, EditingPropertyValue)> {
-        let node = std::iter::successors(Some(point.container), |&n| self.dom().parent_node(n))
-            .take_while(|&n| n != self.host && self.is_editable(n))
-            .find(|&n| self.change.specified(self.runtime(), n))?;
+    fn font_size_to_push_down(&self, node: DomHandle) -> Option<EditingPropertyValue> {
         let element = self.dom().node(node)?.as_element()?;
-        // Only move the size off a paragraph when its parent already supplies
-        // the requested size. A different size needs a wrapper inside the run.
-        if !(element.is_html_element("p") || element.is_html_element("div"))
+        let legacy = element.is_html_element("font");
+        if !(legacy || element.is_html_element("p") || element.is_html_element("div"))
             || self.matches(node)
-            || !self.matches(self.dom().parent_node(node)?)
+            || !self.parent_supplies_font_value(node)
             || self.dom().child_handles(node).any(|child| {
                 self.dom()
                     .node(child)
@@ -1834,6 +1831,19 @@ impl InlineStyleEdit<'_, '_, '_> {
             })
         {
             return None;
+        }
+        if legacy {
+            // Only a plain size wrapper can be redistributed. Preserve other
+            // attributes and let author CSS take precedence over the hint.
+            if element.attributes().len() != 1 || !self.subtree_is_editable(node) {
+                return None;
+            }
+            let size = self.dom().get_attribute_ns(node, None, "size")?;
+            let property = EditingInlineProperty::FontSize;
+            let original = property.parse(&size)?;
+            return InlineStyleChange::Value(property, &original)
+                .matches(&mut StyleObservation::new(self.runtime()), node)
+                .then_some(original);
         }
         let style = self
             .runtime()
@@ -1845,22 +1855,28 @@ impl InlineStyleEdit<'_, '_, '_> {
         // Only exact keyword matches have a legacy representation. Keep
         // lengths and percentages as specified, even when their computed
         // pixel size happens to equal a keyword.
-        let original = EditingPropertyValue {
+        Some(EditingPropertyValue {
             attribute_value: (1..=7)
                 .find(|&n| FontSize::from_html_size(n).to_css_string() == size)
                 .map(|n| Arc::from(n.to_string())),
             css_value: size.into(),
             compare_specified: false,
             clears_background: false,
-        };
-        Some((node, original))
+        })
     }
 
     fn push_down_font_size(&mut self) -> Option<bool> {
         let mut changed = false;
         let property = EditingInlineProperty::FontSize;
         for point in self.bounds()? {
-            let Some((node, original)) = self.inherited_font_size_source(point) else {
+            let Some(node) =
+                std::iter::successors(Some(point.container), |&n| self.dom().parent_node(n))
+                    .take_while(|&n| n != self.host && self.is_editable(n))
+                    .find(|&n| self.change.specified(self.runtime(), n))
+            else {
+                continue;
+            };
+            let Some(original) = self.font_size_to_push_down(node) else {
                 continue;
             };
             let outside = self.unselected_children(node)?;
@@ -1868,7 +1884,7 @@ impl InlineStyleEdit<'_, '_, '_> {
                 continue;
             }
             // An unselected child may have a size of its own. Relative sizes
-            // still depend on this paragraph, absolute ones need no extra tag.
+            // still depend on this parent, absolute ones need no extra tag.
             let sizes = {
                 let mut observation = StyleObservation::new(self.runtime());
                 outside
@@ -2258,7 +2274,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         if self.change.legacy_tag(self.css) == Some("font")
             && element.is_html_element("font")
             && let Some((name @ ("color" | "size"), value)) = self.change.font_attribute()
-            && (name != "color" || !self.parent_supplies_foreground(node))
+            && !self.parent_supplies_font_value(node)
             && self.subtree_is_editable(node)
         {
             let replace_attribute =
@@ -2327,8 +2343,8 @@ impl InlineStyleEdit<'_, '_, '_> {
         Some(has_property || remove_tag || remove_font_attribute.is_some())
     }
 
-    fn parent_supplies_foreground(&self, node: DomHandle) -> bool {
-        matches!(self.change, InlineStyleChange::Value(EditingInlineProperty::Color, value) if !value.compare_specified)
+    fn parent_supplies_font_value(&self, node: DomHandle) -> bool {
+        matches!(self.change, InlineStyleChange::Value(_, value) if !value.compare_specified)
             && self
                 .dom()
                 .parent_node(node)
