@@ -744,6 +744,8 @@ pub(super) fn svg_marker_set_orient_to_angle_callback<'s>(
     if !require_svg_receiver(scope, angle, "SVGAngle", "setOrientToAngle argument") {
         return;
     }
+    let angle = moli_webapi_declare::web_api_object_target(scope, angle)
+        .expect("validated SVGAngle receiver");
     sync_svg_angle_from_owner_attribute(scope, angle);
     let value = svg_angle_string_slot(scope, angle, SVG_ANGLE_VALUE_AS_STRING_SLOT)
         .unwrap_or_else(|| "0".to_owned());
@@ -1257,6 +1259,8 @@ pub(super) fn svg_animated_angle_getter<'s>(
     ) {
         return;
     }
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAnimatedAngle receiver");
     let slot = match name {
         "baseVal" => SVG_ANIMATED_ANGLE_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_ANGLE_ANIM_VAL_SLOT,
@@ -1265,9 +1269,7 @@ pub(super) fn svg_animated_angle_getter<'s>(
             return;
         }
     };
-    rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
-    );
+    rv.set(get_private_value(scope, angle, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 pub(super) fn svg_animated_rect_getter<'s>(
@@ -1532,26 +1534,27 @@ pub(super) fn svg_angle_getter<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGAngle", &format!("{name} getter")) {
         return;
     }
-    sync_svg_angle_from_owner_attribute(scope, args.this());
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAngle receiver");
+    sync_svg_angle_from_owner_attribute(scope, angle);
     match name {
         "unitType" => {
-            let value = svg_angle_number_slot(scope, args.this(), SVG_ANGLE_UNIT_TYPE_SLOT)
+            let value = svg_angle_number_slot(scope, angle, SVG_ANGLE_UNIT_TYPE_SLOT)
                 .unwrap_or(SVG_ANGLE_TYPE_UNSPECIFIED as f64);
             rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
         }
         "value" => {
-            let value =
-                svg_angle_number_slot(scope, args.this(), SVG_ANGLE_VALUE_SLOT).unwrap_or(0.0);
+            let value = svg_angle_number_slot(scope, angle, SVG_ANGLE_VALUE_SLOT).unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
         "valueInSpecifiedUnits" => {
             let value =
-                svg_angle_number_slot(scope, args.this(), SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)
+                svg_angle_number_slot(scope, angle, SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)
                     .unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
         "valueAsString" => rv.set(
-            get_private_value(scope, args.this(), SVG_ANGLE_VALUE_AS_STRING_SLOT)
+            get_private_value(scope, angle, SVG_ANGLE_VALUE_AS_STRING_SLOT)
                 .unwrap_or_else(|| v8str(scope, "0").into()),
         ),
         _ => rv.set_undefined(),
@@ -1574,7 +1577,9 @@ pub(super) fn svg_angle_setter<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGAngle", &format!("{name} setter")) {
         return;
     }
-    if svg_angle_is_read_only(scope, args.this()) {
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAngle receiver");
+    if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -1583,7 +1588,7 @@ pub(super) fn svg_angle_setter<'s>(
         );
         return;
     }
-    sync_svg_angle_from_owner_attribute(scope, args.this());
+    sync_svg_angle_from_owner_attribute(scope, angle);
     match name {
         "value" | "valueInSpecifiedUnits" => {
             let value = match webidl::convert::<webidl::Double>(
@@ -1598,9 +1603,9 @@ pub(super) fn svg_angle_setter<'s>(
                 }
             };
             if name == "value" {
-                set_svg_angle_value_degrees(scope, args.this(), value);
+                set_svg_angle_value_degrees(scope, angle, value);
             } else {
-                set_svg_angle_value_in_specified_units(scope, args.this(), value);
+                set_svg_angle_value_in_specified_units(scope, angle, value);
             }
         }
         "valueAsString" => {
@@ -1619,11 +1624,11 @@ pub(super) fn svg_angle_setter<'s>(
                 throw_dom_exception(scope, "SyntaxError", 12, "Invalid SVG angle value.");
                 return;
             };
-            set_svg_angle_parsed_value(scope, args.this(), &parsed);
+            set_svg_angle_parsed_value(scope, angle, &parsed);
         }
         _ => return,
     }
-    reflect_svg_angle_to_owner_attribute(scope, args.this());
+    reflect_svg_angle_to_owner_attribute(scope, angle);
 }
 
 pub(super) fn svg_length_setter<'s>(
@@ -3614,7 +3619,9 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGAngle", "newValueSpecifiedUnits") {
         return;
     }
-    if svg_angle_is_read_only(scope, args.this()) {
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAngle receiver");
+    if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -3627,7 +3634,7 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
     else {
         return;
     };
-    if !set_svg_angle_new_value(scope, args.this(), parsed.unit_type as u32, parsed.value) {
+    if !set_svg_angle_new_value(scope, angle, parsed.unit_type as u32, parsed.value) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3636,7 +3643,7 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
         );
         return;
     }
-    reflect_svg_angle_to_owner_attribute(scope, args.this());
+    reflect_svg_angle_to_owner_attribute(scope, angle);
     rv.set_undefined();
 }
 
@@ -3690,7 +3697,9 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGAngle", "convertToSpecifiedUnits") {
         return;
     }
-    if svg_angle_is_read_only(scope, args.this()) {
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAngle receiver");
+    if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -3699,12 +3708,12 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
         );
         return;
     }
-    sync_svg_angle_from_owner_attribute(scope, args.this());
+    sync_svg_angle_from_owner_attribute(scope, angle);
     let Some(parsed) = webidl::parse_args::<SvgAngleConvertToSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
     };
-    if !convert_svg_angle_to_unit(scope, args.this(), parsed.unit_type as u32) {
+    if !convert_svg_angle_to_unit(scope, angle, parsed.unit_type as u32) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3713,7 +3722,7 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
         );
         return;
     }
-    reflect_svg_angle_to_owner_attribute(scope, args.this());
+    reflect_svg_angle_to_owner_attribute(scope, angle);
     rv.set_undefined();
 }
 
