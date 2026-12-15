@@ -787,6 +787,7 @@ pub fn dom_point_clone_data<'s>(
     if !web_api_interfaces::DOMPointReadOnly::is_instance(scope, object) {
         return None;
     }
+    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
     let mutable = web_api_interfaces::DOMPoint::is_instance(scope, object);
     Some((
         mutable,
@@ -934,9 +935,9 @@ fn dom_point_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
-    );
+    let point = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated DOMPointReadOnly receiver");
+    rv.set(get_private_value(scope, point, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 fn dom_point_setter_callback<'s>(
@@ -949,18 +950,11 @@ fn dom_point_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if get_private_value(scope, args.this(), DOM_POINT_READ_ONLY_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
-        embedding::throw_dom_exception_value(
-            scope,
-            "The SVG point is read-only.",
-            "NoModificationAllowedError",
-        );
-        return;
-    }
+    let point = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated DOMPoint receiver");
+
     let context = webidl::Context::member("DOMPoint", slot);
-    let value = if get_private_value(scope, args.this(), DOM_POINT_RESTRICTED_NUMBER_SLOT)
+    let value = if get_private_value(scope, point, DOM_POINT_RESTRICTED_NUMBER_SLOT)
         .is_some_and(|value| value.boolean_value(scope))
     {
         match webidl::convert::<webidl::Double>(scope, args.get(0), context) {
@@ -976,13 +970,18 @@ fn dom_point_setter_callback<'s>(
         };
         value
     };
-    set_private_value(
-        scope,
-        args.this(),
-        slot,
-        v8::Number::new(scope, value).into(),
-    );
-    embedding::reflect_point_mutation(scope, args.this());
+    if get_private_value(scope, point, DOM_POINT_READ_ONLY_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+    {
+        embedding::throw_dom_exception_value(
+            scope,
+            "The SVG point is read-only.",
+            "NoModificationAllowedError",
+        );
+        return;
+    }
+    set_private_value(scope, point, slot, v8::Number::new(scope, value).into());
+    embedding::reflect_point_mutation(scope, point);
     rv.set_undefined();
 }
 
@@ -1073,7 +1072,10 @@ fn dom_point_matrix_transform_callback<'s>(
     else {
         return;
     };
-    let point = dom_point_init_from_object(scope, args.this());
+    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
+        return;
+    };
+    let point = dom_point_init_from_object(scope, receiver);
     rv.set(build_transformed_dom_point(scope, matrix, point).into());
 }
 
@@ -1304,7 +1306,8 @@ fn dom_point_to_json_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated DOMPointReadOnly receiver");
     let point = dom_point_init_from_object(scope, this);
     let Some(object) = point.to_js_snapshot(scope, SnapshotPrototype::Ordinary) else {
         return;

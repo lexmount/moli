@@ -241,6 +241,58 @@ fn geometry_clone_helpers_use_the_destination_realm() {
 }
 
 #[test]
+fn registered_point_wrappers_share_coordinates_and_svg_restrictions() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let state = install_values(scope, geometry::GeometryRealm::Window);
+    let point = geometry::build_svg_point_object_with_values(scope, 3.0, 4.0);
+    let handler = v8::Object::new(scope);
+    let proxy = v8::Proxy::new(scope, point, handler).unwrap();
+    moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+    publish(scope, "point", point);
+    publish(scope, "wrapper", proxy.into());
+    assert!(
+        eval(
+            scope,
+            r#"(() => {
+        if (wrapper.x !== 3 || wrapper.y !== 4) return false;
+        wrapper.x = 7;
+        if (point.x !== 7 || wrapper.toJSON().x !== 7 ||
+            wrapper.matrixTransform({e: 2}).x !== 9) return false;
+        try { wrapper.x = Infinity; return false; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        try { new Proxy(point, {}).x; return false; }
+        catch (e) { return e instanceof TypeError; }
+    })()"#
+        )
+        .is_true()
+    );
+    assert_eq!(
+        geometry::dom_point_clone_data(scope, proxy.into()),
+        Some((true, [7., 4., 0., 1.]))
+    );
+    geometry::set_svg_point_read_only(scope, point, true);
+    assert!(
+        eval(
+            scope,
+            r#"(() => {
+        const sentinel = {};
+        try { wrapper.y = {valueOf() { throw sentinel; }}; return false; }
+        catch (e) { if (e !== sentinel) throw e; }
+        try { wrapper.y = 5; return false; }
+        catch (e) { return e.name === 'NoModificationAllowedError' && point.y === 4; }
+    })()"#
+        )
+        .is_true()
+    );
+    assert_eq!(state.point_mutations.get(), 1);
+}
+
+#[test]
 fn renderer_callbacks_keep_svg_writes_and_native_exceptions_in_the_callee_realm() {
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
