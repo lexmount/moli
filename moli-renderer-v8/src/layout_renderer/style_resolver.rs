@@ -243,14 +243,6 @@ impl NativeLayoutStyleResolver<'_, '_, '_> {
 }
 
 impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
-    fn color_scheme(&self) -> moli_layout::LayoutColorScheme {
-        let (page_schemes, preferred) = self.pass.color_scheme_inputs();
-        moli_layout::LayoutColorScheme {
-            page_schemes,
-            prefers_dark: matches!(preferred, style::queries::values::PrefersColorScheme::Dark),
-        }
-    }
-
     fn element_styles(
         &mut self,
         node: DomHandle,

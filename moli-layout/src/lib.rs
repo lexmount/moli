@@ -51,7 +51,7 @@ pub use capture::{
     FULL_DOCUMENT_CAPTURE_CSS_DIMENSION_LIMIT, PaintCaptureCrop, PaintCaptureRegion,
     PaintCaptureRequest, PaintCaptureSurface,
 };
-pub use environment::{LayoutColorScheme, LayoutEnvironment};
+pub use environment::LayoutEnvironment;
 pub use error::LayoutError;
 pub use form::form_control_text;
 pub use layout_tree::{
