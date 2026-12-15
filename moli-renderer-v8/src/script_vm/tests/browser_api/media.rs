@@ -4423,3 +4423,56 @@ fn media_loading_and_dimensions_only_reflect_local_attributes() {
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+/// Chrome without capture devices: the promise method rejects with a
+/// "NotFoundError" DOMException when audio or video is requested and with a
+/// TypeError when neither is; the legacy callback methods exist, require
+/// both callbacks and hand the same error to the error callback.
+#[test]
+fn get_user_media_rejects_like_chrome_without_capture_devices() {
+    let mut vm = new_storage_test_vm("https://example.com/");
+    vm.exec(
+        r#"
+        (() => {
+          const outcome = (promise) => promise.then(
+            () => "resolved",
+            (error) => `${error instanceof DOMException ? "DOMException" : error.constructor.name}:${error.name}`
+          );
+          const legacy = (method) => new Promise((resolve) => {
+            navigator[method]({ video: true }, () => resolve("success"),
+              (error) => resolve(`${error instanceof DOMException}:${error.name}`));
+          });
+          let missingCallbacks;
+          try {
+            navigator.getUserMedia({ audio: true });
+          } catch (error) {
+            missingCallbacks = error.name;
+          }
+          return Promise.all([
+            outcome(navigator.mediaDevices.getUserMedia({ audio: true })),
+            outcome(navigator.mediaDevices.getUserMedia({ video: {} })),
+            outcome(navigator.mediaDevices.getUserMedia({})),
+            outcome(navigator.mediaDevices.getUserMedia()),
+            legacy("getUserMedia"),
+            legacy("webkitGetUserMedia"),
+          ]).then((outcomes) => {
+            globalThis.__gumProbe = JSON.stringify({
+              outcomes,
+              missingCallbacks,
+              lengths: [navigator.getUserMedia.length, navigator.webkitGetUserMedia.length],
+              own: Object.prototype.hasOwnProperty.call(navigator, "getUserMedia"),
+            });
+          });
+        })()
+        "#,
+        None,
+    )
+    .expect("getUserMedia probe should schedule");
+    let result = vm
+        .eval("String(globalThis.__gumProbe)")
+        .expect("getUserMedia probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"outcomes":["DOMException:NotFoundError","DOMException:NotFoundError","TypeError:TypeError","TypeError:TypeError","true:NotFoundError","true:NotFoundError"],"missingCallbacks":"TypeError","lengths":[3,3],"own":false}"#
+    );
+}
