@@ -567,7 +567,8 @@ pub(crate) fn plan_image_attribute_mutation(
             || (name.eq_ignore_ascii_case("crossorigin")
                 && ImageRequestCorsMode::from_cross_origin_attribute(
                     element.attribute("crossorigin"),
-                ) != ImageRequestCorsMode::from_cross_origin_attribute(next_value));
+                ) != ImageRequestCorsMode::from_cross_origin_attribute(next_value)
+                && runtime.image_source_selection_started(handle));
         return ImageAttributeMutationPlan::Reload(
             reloads_image.then_some(handle).into_iter().collect(),
         );
@@ -651,6 +652,7 @@ pub(crate) fn reset_image_load_dispatch(runtime: &mut PageScriptHost, handle: Do
         .node_mut(handle)
         .and_then(|node| node.data_mut().as_element_mut())
     {
+        element.note_image_source_selection();
         let _ = element.set_image_load_dispatched(false);
     }
 }

@@ -177,7 +177,7 @@ pub struct ElementControlState {
     media_network_state: Option<u32>,
     media_error_code: Option<u32>,
     image_load_dispatched: bool,
-    pub(super) image_source_removed: bool,
+    pub(super) image_source_selection_started: bool,
     cryptographic_nonce: Option<String>,
     scroll_top: Option<f64>,
     scroll_left: Option<f64>,
