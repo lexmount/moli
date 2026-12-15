@@ -1799,7 +1799,11 @@ pub(super) fn prune_empty_boundary(
                 data.character_data_value()
                     .is_some_and(|data| data.utf16_units().is_empty())
             } else {
-                is_inline_formatting(data) && dom.first_child(node).is_none()
+                // A formatting element can be the paragraph that owns the
+                // caret, for example a span that is a flex or grid item.
+                is_inline_formatting(data)
+                    && dom.first_child(node).is_none()
+                    && is_inline(runtime, node)
             }
         });
         if !empty
@@ -1879,8 +1883,14 @@ fn canonical_caret(runtime: &PageScriptHost, host: DomHandle, caret: Boundary) -
     let text = if is_text(runtime, caret.container) {
         Some((caret.container, caret.offset))
     } else {
-        text_boundary(dom, caret.container, caret.offset, RangeBoundarySide::End)
-            .or_else(|| text_boundary(dom, caret.container, caret.offset, RangeBoundarySide::Start))
+        // Deleting a text node leaves a live boundary in its parent. A
+        // neighboring run outside that parent can belong to another line
+        // or carry a different typing style.
+        let inside = |side| {
+            text_boundary(dom, caret.container, caret.offset, side)
+                .filter(|&(text, _)| dom.dom().contains(caret.container, text))
+        };
+        inside(RangeBoundarySide::End).or_else(|| inside(RangeBoundarySide::Start))
     };
     text.map_or(caret, |(container, offset)| Boundary { container, offset })
 }
