@@ -5,6 +5,54 @@ use std::sync::{
 };
 
 #[tokio::test]
+async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
+    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://image-budget.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    let budget = vm._context_host.borrow().image_decode_budget_for_test();
+    let occupied = budget
+        .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+        .unwrap();
+    vm.eval(
+        "globalThis.image = new Image(); document.body.append(image);
+        globalThis.events = []; image.onload = image.onerror = e => events.push(e.type)",
+    )
+    .unwrap();
+    for (name, color) in [("red", [255, 0, 0, 255]), ("green", [0, 255, 0, 255])] {
+        vm.eval(&format!("image.src = '{name}.png'")).unwrap();
+        let pending = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(pending.len(), 1);
+        let pixels = moli_image::RgbaImage::try_new(1, 1, color.to_vec()).unwrap();
+        vm.fulfill_pending_subresource_fetch(
+            pending[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/png".to_vec())],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(
+                moli_image::encode_png(&pixels).unwrap().bytes,
+            ),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, name).await;
+        assert_eq!(vm.eval("events.join()").unwrap(), "load", "{name}");
+        vm.eval("events.length = 0").unwrap();
+        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        let snapshot = vm
+            .screenshot_layout_snapshot(moli_layout::LayoutViewport::new(200, 200, 1.0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.images[0].image.rgba, color);
+    }
+    drop(occupied);
+    vm.eval("image.removeAttribute('src')").unwrap();
+    assert_eq!(budget.counters().2, 0);
+}
+
+#[tokio::test]
 async fn frame_reuses_only_the_decoded_content_of_a_fresh_image_response() {
     check_frame_image("max-age=600", true).await;
 }

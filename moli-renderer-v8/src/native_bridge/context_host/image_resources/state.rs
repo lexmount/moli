@@ -35,23 +35,44 @@ struct ImageResourceSlot {
 }
 
 enum ImageResourceState {
-    AwaitingReplacement(PreviousImage),
-    Pending(Option<PreviousImage>),
-    DecodeQueued(ImageResponseDescriptor, Option<PreviousImage>),
+    AwaitingReplacement(Arc<PreviousImage>),
+    Pending(Option<Arc<PreviousImage>>),
+    DecodeQueued(ImageResponseDescriptor, Option<Arc<PreviousImage>>),
     Ready(Arc<ReadyImageResource>),
     Failed,
 }
 
 // Keep the decode and its byte permit together while the old image is painted.
 // Retaining ReadyImageResource would also keep the old request reusable.
-#[derive(Clone)]
-struct PreviousImage {
-    decoded: Arc<DecodedImage>,
+pub(super) struct PreviousImage {
+    decoded: Mutex<Option<Arc<DecodedImage>>>,
     intrinsic_size: (f32, f32),
+    visual_generation: VisualResourceGeneration,
+}
+
+impl PreviousImage {
+    pub(super) fn release_if_exclusive(&self) -> bool {
+        let mut decoded = self.decoded.lock();
+        let Some(image) = decoded.take() else {
+            return false;
+        };
+        match Arc::try_unwrap(image) {
+            Ok(image) => {
+                drop(decoded);
+                drop(image);
+            }
+            Err(shared) => {
+                *decoded = Some(shared);
+                return false;
+            }
+        }
+        self.visual_generation.bump();
+        true
+    }
 }
 
 impl ImageResourceSlot {
-    fn previous_image(&self) -> Option<&PreviousImage> {
+    fn previous_image(&self) -> Option<&Arc<PreviousImage>> {
         match &self.state {
             ImageResourceState::AwaitingReplacement(image) => Some(image),
             ImageResourceState::Pending(image) | ImageResourceState::DecodeQueued(_, image) => {
@@ -61,14 +82,27 @@ impl ImageResourceSlot {
         }
     }
 
-    fn retain_for_replacement(&self) -> Option<PreviousImage> {
-        let ImageResourceState::Ready(resource) = &self.state else {
-            return self.previous_image().cloned();
+    fn retain_for_replacement(
+        &self,
+        visual_generation: &VisualResourceGeneration,
+    ) -> Option<Arc<PreviousImage>> {
+        let (decoded, intrinsic_size) = match &self.state {
+            ImageResourceState::Ready(resource) => (
+                resource.decoded.clone()?,
+                intrinsic_dimensions(resource, self.identity.request_key.density()),
+            ),
+            // Only a queued decode has a weak handle to reclaim the pixels.
+            // Give its successor a separate holder so a stale job cannot evict them.
+            ImageResourceState::DecodeQueued(_, Some(previous)) => {
+                (previous.decoded.lock().clone()?, previous.intrinsic_size)
+            }
+            _ => return self.previous_image().cloned(),
         };
-        Some(PreviousImage {
-            decoded: resource.decoded.clone()?,
-            intrinsic_size: intrinsic_dimensions(resource, self.identity.request_key.density()),
-        })
+        Some(Arc::new(PreviousImage {
+            decoded: Mutex::new(Some(decoded)),
+            intrinsic_size,
+            visual_generation: visual_generation.clone(),
+        }))
     }
 }
 
@@ -245,7 +279,7 @@ impl ImageResourceStore {
                     .slots
                     .get(&identity.element)
                     .filter(|slot| slot.identity.document_handle == identity.document_handle)
-                    .and_then(ImageResourceSlot::retain_for_replacement);
+                    .and_then(|slot| slot.retain_for_replacement(&self.visual_generation));
                 ImageResourceState::Pending(displayed)
             });
         self.slots.insert(
@@ -283,19 +317,18 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
-    ) -> bool {
-        let Some(slot) = self.slots.get_mut(&identity.element) else {
-            return false;
-        };
+    ) -> Option<Weak<PreviousImage>> {
+        let slot = self.slots.get_mut(&identity.element)?;
         let ImageResourceState::Pending(previous) = &mut slot.state else {
-            return false;
+            return None;
         };
         if slot.identity != *identity {
-            return false;
+            return None;
         }
         slot.scanned_preload = None;
+        let release = previous.as_ref().map(Arc::downgrade).unwrap_or_default();
         slot.state = ImageResourceState::DecodeQueued(descriptor, previous.take());
-        true
+        Some(release)
     }
 
     pub(super) fn complete_metadata(
@@ -401,7 +434,10 @@ impl ImageResourceStore {
             return resource.for_layout(slot.identity.request_key.density());
         }
         let image = slot.previous_image()?;
-        Some(layout_image(&image.decoded, image.intrinsic_size))
+        Some(layout_image(
+            image.decoded.lock().as_deref()?,
+            image.intrinsic_size,
+        ))
     }
 
     pub(super) fn canvas_image_pixels(
@@ -510,7 +546,7 @@ impl ImageResourceStore {
     pub(super) fn prepare_replacement(&mut self, element: DomHandle, document: DomHandle) {
         if let Some(slot) = self.slots.get_mut(&element)
             && slot.identity.document_handle == document
-            && let Some(image) = slot.retain_for_replacement()
+            && let Some(image) = slot.retain_for_replacement(&self.visual_generation)
         {
             slot.state = ImageResourceState::AwaitingReplacement(image);
             slot.scanned_preload = None;
@@ -688,7 +724,9 @@ mod tests {
         let pixels = Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap());
         let weak = Arc::downgrade(&pixels);
         store.begin(first.clone());
-        assert!(store.mark_decode_queued(&first, one_pixel_descriptor()));
+        store
+            .mark_decode_queued(&first, one_pixel_descriptor())
+            .unwrap();
         assert!(store.complete_decode(
             &first,
             Arc::new(DecodedImage {
@@ -707,9 +745,25 @@ mod tests {
         check_display(&store);
         store.begin(next.clone());
         check_display(&store);
-        assert!(store.mark_decode_queued(&next, one_pixel_descriptor()));
+        let release = store
+            .mark_decode_queued(&next, one_pixel_descriptor())
+            .unwrap();
         check_display(&store);
-        assert!(store.fail(&next));
+        let shared = store.slots[&next.element]
+            .retain_for_replacement(&store.visual_generation)
+            .unwrap();
+        assert!(!release.upgrade().unwrap().release_if_exclusive());
+        drop(shared);
+        check_display(&store);
+        store.prepare_replacement(next.element, next.document_handle);
+        assert!(
+            release.upgrade().is_none(),
+            "a superseded decode cannot release the old pixels"
+        );
+        check_display(&store);
+        let last = identity(11, 3, 10, 0, "https://example.test/last.png");
+        store.begin(last.clone());
+        assert!(store.fail(&last));
         assert!(weak.upgrade().is_none());
         assert_eq!(budget.counters().2, 0);
     }
