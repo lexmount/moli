@@ -280,6 +280,8 @@ pub(super) use hit_test::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use lifecycle::exec_command_select_all;
+#[cfg(feature = "ace-protocol")]
+pub(crate) use lifecycle::select_node_contents_in_current_window;
 pub(in crate::native_bridge) use lifecycle::{
     append_detached_html_document_body_html, set_detached_html_document_body_html,
 };

@@ -412,41 +412,6 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     true
 }
 
-#[cfg(feature = "ace-protocol")]
-pub(crate) fn select_contenteditable_contents(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-) -> bool {
-    if let Some(context) =
-        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, handle)
-        && context != scope.get_current_context()
-    {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        return select_contenteditable_contents(scope, runtime_ptr, handle);
-    }
-    let Some(target) = node_wrapper_from_handle(scope, handle) else {
-        return false;
-    };
-    let global = scope.get_current_context().global(scope);
-    let Some(document) = object_property_as_object(scope, global, "document") else {
-        return false;
-    };
-    let Some(range) = call_object_method(scope, document, "createRange", &[])
-        .and_then(|range| v8::Local::<v8::Object>::try_from(range).ok())
-    else {
-        return false;
-    };
-    if call_object_method(scope, range, "selectNodeContents", &[target.into()]).is_none() {
-        return false;
-    }
-    let Some(selection) = window_selection(scope) else {
-        return false;
-    };
-    let _ = call_object_method(scope, selection, "removeAllRanges", &[]);
-    call_object_method(scope, selection, "addRange", &[range.into()]).is_some()
-}
-
 fn is_radio_input(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     runtime
         .dom_host()

@@ -152,6 +152,68 @@ fn explicit_submit_reuses_validation_and_submitter_overrides() {
 }
 
 #[test]
+fn replace_control_text_selects_the_editing_host_natively_without_selectstart() {
+    let mut vm = new_parsed_test_vm(
+        "https://replace-control-text.test/",
+        "<div id=editor contenteditable>old <b>text</b></div>",
+    );
+    let editor = handle(&vm, "editor");
+    vm.eval(
+        r#"
+        const host = document.getElementById('editor'), sel = getSelection(), events = [];
+        host.focus();
+        sel.collapse(host.firstChild, 1);
+        document.createRange = Range.prototype.selectNodeContents =
+          sel.selectAllChildren = sel.removeAllRanges = sel.addRange =
+          () => events.push('public selection API');
+        host.addEventListener('selectstart', e => { events.push(e.type); e.preventDefault(); });
+        host.addEventListener('beforeinput', e => {
+          events.push([e.type, sel.anchorNode === host, sel.anchorOffset,
+                       sel.focusNode === host, sel.focusOffset, sel.toString()]);
+          if (e.data === 'cancel') e.preventDefault();
+        });
+        host.addEventListener('input', e => events.push([e.type, e.inputType, e.data]));
+        "#,
+    )
+    .unwrap();
+    assert!(!vm.replace_control_text(editor, "cancel").unwrap());
+    assert_eq!(
+        vm.eval("JSON.stringify([host.innerHTML, ...events.splice(0)])")
+            .unwrap(),
+        r#"["old <b>text</b>",["beforeinput",true,0,true,2,"old text"]]"#
+    );
+    assert!(vm.replace_control_text(editor, "done").unwrap());
+    assert_eq!(
+        vm.eval("JSON.stringify([host.innerHTML, ...events])")
+            .unwrap(),
+        r#"["done",["beforeinput",true,0,true,2,"old text"],["input","insertText","done"]]"#
+    );
+}
+
+#[test]
+fn replace_control_text_stops_if_focus_detaches_the_editor() {
+    let mut vm = new_parsed_test_vm(
+        "https://replace-control-text.test/",
+        "<div id=editor contenteditable>old</div>",
+    );
+    let editor = handle(&vm, "editor");
+    vm.eval(
+        r#"
+        const host = document.getElementById('editor'), events = [];
+        host.addEventListener('focus', () => host.remove());
+        host.addEventListener('beforeinput', e => events.push(e.type));
+        "#,
+    )
+    .unwrap();
+    assert!(!vm.replace_control_text(editor, "new").unwrap());
+    assert_eq!(
+        vm.eval("JSON.stringify([host.isConnected, host.textContent, events])")
+            .unwrap(),
+        r#"[false,"old",[]]"#
+    );
+}
+
+#[test]
 fn replace_control_text_replaces_entire_value_with_surrogate_pairs() {
     let mut vm = new_parsed_test_vm(
         "https://replace-control-text.test/",

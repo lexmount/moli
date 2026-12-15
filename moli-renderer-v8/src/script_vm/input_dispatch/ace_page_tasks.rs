@@ -1,7 +1,7 @@
 use super::*;
 use crate::native_bridge::element::{
     activate_handle_via_click_with_detail_and_modifiers, form_associated_form_owner,
-    is_valid_submit_button, select_contenteditable_contents, submit_form_with_submit_event,
+    is_valid_submit_button, submit_form_with_submit_event,
 };
 use crate::util::utf16_len;
 use std::collections::HashSet;
@@ -53,10 +53,37 @@ impl ScriptVm {
                 }
                 return Ok(true);
             }
-            if contenteditable_editing_host(runtime, handle) != Some(handle) {
+            if contenteditable_editing_host(runtime, handle) != Some(handle)
+                || !runtime.dom_host().is_connected(handle)
+            {
                 return Ok(false);
             }
-            let _ = select_contenteditable_contents(scope, runtime_ptr, handle);
+            let Some(document_handle) = runtime
+                .dom_host()
+                .owner_document_handle(handle)
+                .filter(|&document| runtime.document_is_fully_active(document))
+            else {
+                return Ok(false);
+            };
+            let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
+                scope,
+                runtime_ptr,
+                handle,
+            ) else {
+                return Ok(false);
+            };
+            let scope = &mut v8::ContextScope::new(scope, context);
+            let Some(document) = node_wrapper_from_handle(scope, document_handle) else {
+                return Ok(false);
+            };
+            if !crate::native_bridge::document::select_node_contents_in_current_window(
+                scope,
+                runtime_ptr,
+                document,
+                handle,
+            ) {
+                return Ok(false);
+            }
             Ok(replace_contenteditable_selection(
                 scope,
                 runtime_ptr,
