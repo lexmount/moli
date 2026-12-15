@@ -16,6 +16,10 @@ use crate::{
 use moli_webapi::events::subclasses::error::construct_original_error_event;
 use moli_webapi::events::{construct_native_event, init::EventInit, state::set_event_target};
 use smallvec::SmallVec;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 mod registry;
 use registry::ListenerKind;
@@ -176,46 +180,97 @@ fn invoke_prepared_event_callback_with_receiver<'s>(
     })
 }
 
-// The event path stays fixed during dispatch. A listener can nevertheless
-// adopt a node into another Page. Only resolve the wrapper's live delegate
-// if an adoption happened since this dispatch began.
-#[derive(Clone, Copy)]
+// All worlds and related Pages on this isolate see the same native moves.
+// Keep only moves made during an active dispatch or inspection. A nested
+// invocation starts at its own position in the log.
+struct NodeMove {
+    source: *const PageScriptHost,
+    old_node: DomHandle,
+    destination: Rc<RefCell<PageScriptHost>>,
+    new_node: DomHandle,
+}
+
+#[derive(Default)]
+struct ListenerMoves {
+    depth: Cell<usize>,
+    entries: RefCell<Vec<NodeMove>>,
+}
+
 pub(crate) struct ListenerDispatch {
     host: *mut PageScriptHost,
-    node_exports: u64,
+    moves: Rc<ListenerMoves>,
+    start: usize,
+}
+
+impl Drop for ListenerDispatch {
+    fn drop(&mut self) {
+        let depth = self.moves.depth.get() - 1;
+        self.moves.depth.set(depth);
+        if depth == 0 && !self.moves.entries.borrow().is_empty() {
+            self.moves.entries.take();
+        }
+    }
 }
 
 impl ListenerDispatch {
-    pub(crate) fn new(host: *mut PageScriptHost) -> Self {
-        Self {
-            host,
-            node_exports: unsafe { &*host }.events.node_exports,
+    pub(crate) fn new(scope: &mut v8::PinScope<'_, '_>, host: *mut PageScriptHost) -> Self {
+        let moves = scope
+            .get_slot::<Rc<ListenerMoves>>()
+            .cloned()
+            .unwrap_or_else(|| {
+                let moves = Rc::new(ListenerMoves::default());
+                scope.set_slot(moves.clone());
+                moves
+            });
+        let start = moves.entries.borrow().len();
+        moves.depth.set(moves.depth.get() + 1);
+        Self { host, moves, start }
+    }
+
+    pub(crate) fn node_adopted(
+        scope: &mut v8::PinScope<'_, '_>,
+        source: &PageScriptHost,
+        old_node: DomHandle,
+        destination: &PageScriptHost,
+        new_node: DomHandle,
+    ) {
+        if let Some(active) = scope.get_slot::<Rc<ListenerMoves>>()
+            && active.depth.get() != 0
+            && let Some(host) = destination
+                .page_script_environment()
+                .and_then(|env| env.document_host())
+            && std::ptr::eq(host.as_ptr(), destination)
+        {
+            active.entries.borrow_mut().push(NodeMove {
+                source,
+                old_node,
+                destination: host,
+                new_node,
+            });
         }
     }
 
-    fn location<'s>(
-        self,
-        scope: &mut v8::PinScope<'s, '_>,
+    pub(crate) fn location(
+        &self,
         target: EventTargetHandle,
-        event: v8::Local<'s, v8::Object>,
     ) -> (*mut PageScriptHost, EventTargetHandle) {
-        if matches!(target, EventTargetHandle::Node(_))
-            && unsafe { &*self.host }.events.node_exports != self.node_exports
-            && let Ok(wrapper) = v8::Local::<v8::Object>::try_from(event_target_receiver(
-                scope, self.host, target, event,
-            ))
-            && let Ok((host, node)) =
-                crate::native_bridge::node_runtime_and_handle_from_object(scope, wrapper)
-        {
-            return (host, EventTargetHandle::Node(node));
+        let EventTargetHandle::Node(mut node) = target else {
+            return (self.host, target);
+        };
+        let mut host = self.host;
+        for movement in &self.moves.entries.borrow()[self.start..] {
+            if movement.source == host && movement.old_node == node {
+                host = movement.destination.as_ptr();
+                node = movement.new_node;
+            }
         }
-        (self.host, target)
+        (host, EventTargetHandle::Node(node))
     }
 
     // A Node has a capture invocation and a bubble invocation, each taking
     // its own snapshot. Direct Window dispatch takes one snapshot in list order.
     pub(crate) fn invoke_at_target<'s>(
-        self,
+        &self,
         scope: &mut v8::PinScope<'s, '_>,
         target: EventTargetHandle,
         in_shadow_tree: bool,
@@ -250,7 +305,7 @@ impl ListenerDispatch {
 // replace a handler in place. Never keep a registry borrow across a call to JS.
 fn invoke_listener_phase<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    dispatch: ListenerDispatch,
+    dispatch: &ListenerDispatch,
     path_target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
     event_type: &str,
@@ -258,7 +313,7 @@ fn invoke_listener_phase<'s>(
     filter: ListenerFilter,
     at_target: bool,
 ) -> DispatchStatus {
-    let (host_ptr, target) = dispatch.location(scope, path_target, event);
+    let (host_ptr, target) = dispatch.location(path_target);
     if !event_target_is_current(host_ptr, target) {
         return DispatchStatus::StopPropagation;
     }
@@ -298,12 +353,14 @@ fn invoke_listener_phase<'s>(
             if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
                 return DispatchStatus::StopImmediate;
             }
-            let (host_ptr, target) = dispatch.location(scope, path_target, event);
-            let entries = unsafe { &*host_ptr }.events.entries(target, event_type);
-            let Ok(index) = entries.binary_search_by_key(&listener_id, |entry| entry.id) else {
+            let (mut host_ptr, mut target) = dispatch.location(path_target);
+            let Some(entry) =
+                unsafe { &*host_ptr }
+                    .events
+                    .registration(target, event_type, listener_id)
+            else {
                 continue;
             };
-            let entry = entries[index];
             let is_handler = matches!(entry.kind, ListenerKind::Handler(_));
             let callback_id = match entry.kind {
                 ListenerKind::Handler(HandlerValue::Uncompiled(source)) => {
@@ -314,11 +371,10 @@ fn invoke_listener_phase<'s>(
                     {
                         continue;
                     }
+                    (host_ptr, target) = dispatch.location(path_target);
                     let Some(registered) = unsafe { &*host_ptr }
                         .events
-                        .entries(target, event_type)
-                        .iter()
-                        .find(|registration| registration.id == listener_id)
+                        .registration(target, event_type, listener_id)
                         .and_then(|registration| registration.callback_id())
                     else {
                         continue;
@@ -330,17 +386,19 @@ fn invoke_listener_phase<'s>(
                     id
                 }
             };
-            let prepared = unsafe { &*host_ptr }.prepare_event_callback(scope, callback_id);
-            if entry.once || prepared.is_none() {
+            // Retirement prevents execution, but does not unregister a
+            // listener owned by another Page or hide its JS value.
+            let Some(prepared) = unsafe { &*host_ptr }.prepare_event_callback(scope, callback_id)
+            else {
+                continue;
+            };
+            if entry.once {
                 let host = unsafe { &mut *host_ptr };
                 host.events
                     .remove_registration(target, event_type, listener_id);
                 host.unregister_abort_target_listener(callback_id);
                 host.release_event_callback(callback_id);
             }
-            let Some(prepared) = prepared else {
-                continue;
-            };
 
             let error_arguments = (is_handler && target.is_window() && event_type == "error")
                 .then(|| error_event_handler_arguments(scope, event))
@@ -661,7 +719,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
             default_prevented: event_default_prevented(scope, event),
         });
     }
-    let dispatch = ListenerDispatch::new(host_ptr);
+    let dispatch = ListenerDispatch::new(scope, host_ptr);
     let target_object = event_target_object(scope, host_ptr, dispatch_target)?;
     let event_type = normalize_public_event_record(scope, event, target_object.into())?;
     // Keyboard input belongs to its dispatch document even if a listener adopts
@@ -762,7 +820,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
 
             let status = invoke_listener_phase(
                 scope,
-                dispatch,
+                &dispatch,
                 *ancestor,
                 invocation_targets_in_shadow_tree.contains(ancestor),
                 &event_type,
@@ -875,7 +933,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
 
             let status = invoke_listener_phase(
                 scope,
-                dispatch,
+                &dispatch,
                 *ancestor,
                 invocation_targets_in_shadow_tree.contains(ancestor),
                 &event_type,
@@ -971,7 +1029,7 @@ pub(crate) fn dispatch_host_event(
 
     let invocation_target_in_shadow_tree =
         invocation_target_is_in_shadow_tree(host_ptr, dispatch_target);
-    ListenerDispatch::new(host_ptr).invoke_at_target(
+    ListenerDispatch::new(scope, host_ptr).invoke_at_target(
         scope,
         dispatch_target,
         invocation_target_in_shadow_tree,

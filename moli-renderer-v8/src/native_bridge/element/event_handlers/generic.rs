@@ -9,7 +9,7 @@ use super::super::super::node::{
     node_is_document, node_is_element, node_runtime_and_handle_from_object_or_detached,
 };
 use super::super::forms::form_associated_form_owner;
-use super::super::{element_attribute, element_has_attribute, queue_text_track_load_if_needed};
+use super::super::{element_attribute, queue_text_track_load_if_needed};
 use super::shared::compile_event_attribute_handler;
 
 const BODY_WINDOW_PROPERTIES: &[&str] = &[
@@ -511,8 +511,7 @@ impl PageScriptHost {
         if !name.starts_with("on") {
             return;
         }
-        let name = name.to_ascii_lowercase();
-        let Some(target) = self.event_handler_attribute_target(handle, &name) else {
+        let Some(target) = self.event_handler_attribute_target(handle, name) else {
             return;
         };
         let Some(element) = self
@@ -522,10 +521,10 @@ impl PageScriptHost {
         else {
             return;
         };
-        let Some(event_type) = inline_handler_event_type(element, &name, target.is_window()) else {
+        let Some(event_type) = inline_handler_event_type(element, name, target.is_window()) else {
             return;
         };
-        let present = element_has_attribute(self, handle, &name);
+        let present = element.has_attribute_ns("", name);
         self.ensure_inline_handlers(target);
         if let Some(previous) = self.events.set_handler(
             target,

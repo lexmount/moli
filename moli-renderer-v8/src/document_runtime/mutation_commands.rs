@@ -742,11 +742,18 @@ impl DocumentRuntime {
             self.note_derived_element_state_style_activity(host_ptr, &derived_old_style_states);
         }
         if should_dispatch_attribute_changed_for_set(changed, old_value.as_deref(), value) {
+            // Only qualified-name operations fold ASCII case, and only for
+            // HTML elements in HTML documents. setAttributeNS keeps its name.
+            let normalized = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                self.dom_host.normalized_attribute_name(handle, name)
+            } else {
+                None
+            };
             self.apply_attribute_changed_reaction_policy(
                 scope,
                 host_ptr,
                 handle,
-                name,
+                normalized.as_deref().unwrap_or(name),
                 None,
                 old_value.as_deref(),
                 Some(value),
@@ -900,13 +907,13 @@ impl DocumentRuntime {
                         )
                     })
             });
-        if let Some((namespace, local_name)) = attr_target {
+        if let Some((namespace, local_name)) = &attr_target {
             crate::native_bridge::document::detach_cached_attr_for_removal(
                 scope,
                 host_ptr,
                 handle,
                 namespace.as_deref(),
-                &local_name,
+                local_name,
             );
         }
         let (effects, old_value) = self
@@ -946,12 +953,15 @@ impl DocumentRuntime {
             }
         }
         if changed {
+            let (namespace, local_name) = attr_target
+                .as_ref()
+                .map_or((None, name), |(ns, local)| (ns.as_deref(), local.as_str()));
             self.apply_attribute_changed_reaction_policy(
                 scope,
                 host_ptr,
                 handle,
-                name,
-                None,
+                local_name,
+                namespace,
                 old_value.as_deref(),
                 None,
                 reaction_policy,

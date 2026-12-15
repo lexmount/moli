@@ -926,6 +926,8 @@ Covered well:
   order, lazy Window handlers and cleanup after evaluation. After
   reactivating an inline handler, it compares the actual click order with
   both the command line helper and `DOMDebugger.getEventListeners`.
+  Both APIs skip a later capture listener removed by a `handleEvent`
+  getter during inspection of a button or a plain `EventTarget`.
   An ordinary XML element with an `onclick` attribute has no inline listener.
   Assigning or clearing one world's `window.onerror` leaves the other
   world's getter and `reportError()` dispatch intact. An exception thrown

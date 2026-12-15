@@ -126,7 +126,7 @@ impl PageScriptHost {
             window
         };
         if begin_at_target_dispatch(scope, target, window, event) {
-            ListenerDispatch::new(self).invoke_at_target(
+            ListenerDispatch::new(scope, self).invoke_at_target(
                 scope,
                 dispatch_target,
                 false,

@@ -27,7 +27,8 @@ use super::{
             queue_animation_start_for_listener_target, queue_scroll_observable_effects,
         },
         enter_active_child_window_scope, enter_top_level_lightweight_popup_scope,
-        node_runtime_and_handle_from_object, throw_dom_exception,
+        node_runtime_and_handle_from_object, node_runtime_and_handle_from_object_or_detached,
+        throw_dom_exception,
     },
     script_provenance::CompiledStringProvenance,
     util::{
@@ -1115,10 +1116,7 @@ pub(crate) fn window_get_computed_style_callback<'s>(
         return;
     };
     let Ok((target_host_ptr, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(
-            scope,
-            parsed.element,
-        )
+        node_runtime_and_handle_from_object_or_detached(scope, parsed.element)
     else {
         rv.set_null();
         return;
@@ -2014,7 +2012,7 @@ fn event_target_host<'s>(
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<*mut PageScriptHost> {
     if crate::web_api_interfaces::Node::is_instance(scope, receiver)
-        && let Ok((host, _)) = node_runtime_and_handle_from_object(scope, receiver)
+        && let Ok((host, _)) = node_runtime_and_handle_from_object_or_detached(scope, receiver)
     {
         return Some(host);
     }
@@ -2035,12 +2033,10 @@ fn event_target_handle_from_receiver<'s>(
         return Some(EventTargetHandle::Window);
     }
 
-    if let Some(handle) =
-        crate::native_bridge::document::detached_native_handle_for_runtime(scope, host_ptr, this)
-    {
-        return Some(EventTargetHandle::Node(handle));
-    }
-    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, this)
+    // World projection can cache a detached handle on a live wrapper. After
+    // adoption that index belongs to the old Page. Resolve the live delegate
+    // first and keep its host and handle together.
+    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, this)
         && runtime_ptr == host_ptr
         && host.dom_host().node(handle).is_some()
     {

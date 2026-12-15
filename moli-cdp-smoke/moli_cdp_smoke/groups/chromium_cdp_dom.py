@@ -672,6 +672,40 @@ async def _verify_listener_error_worlds(evaluate: Any, isolated: dict[str, int])
     """)
 
 
+async def _verify_reentrant_listener_inspection(session: Any, evaluate: Any) -> None:
+    # The getter runs in registration order, before DOMDebugger puts capture first.
+    for target in ("document.createElement('button')", "new EventTarget()"):
+        create = """
+            (target => {
+                function second() {}
+                target.addEventListener('click', {
+                    get handleEvent() {
+                        target.removeEventListener('click', second, true);
+                        return function first() {};
+                    }
+                });
+                target.addEventListener('click', second, true);
+                return target;
+            })
+        """ + f"({target})"
+        assert_equal(
+            await evaluate(
+                f"getEventListeners({create}).click.map(e => e.useCapture)",
+                includeCommandLineAPI=True,
+            ),
+            [False],
+            f"Command line omits a listener removed during inspection of {target}",
+        )
+        fresh = await session.send(
+            "Runtime.evaluate", {"expression": create, "objectGroup": "dom-debugger-smoke"}
+        )
+        assert_equal(
+            await _debugger_handler_names(session, fresh["result"]["objectId"], "click"),
+            ["first"],
+            f"DOMDebugger omits a listener removed during inspection of {target}",
+        )
+
+
 async def _verify_command_line_event_listeners(session: Any, isolated_context_id: int) -> None:
     async def evaluate(expression: str, **params: Any) -> Any:
         response = await session.send(
@@ -828,6 +862,7 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
     await evaluate("window.onerror = null", **isolated)
     await _verify_listener_error_worlds(evaluate, isolated)
     await _verify_rejection_listeners(session, evaluate, isolated)
+    await _verify_reentrant_listener_inspection(session, evaluate)
     assert_equal(
         await evaluate("""
             (() => {

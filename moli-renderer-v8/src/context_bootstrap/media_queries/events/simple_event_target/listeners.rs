@@ -85,11 +85,11 @@ struct SimpleObjectEventHandlerEntryDeclaration<'scope> {
 pub(crate) struct SimpleObjectEventListenerSnapshot<'s> {
     entry: v8::Local<'s, v8::Object>,
     pub(crate) original: v8::Local<'s, v8::Value>,
-    callback: v8::Local<'s, v8::Object>,
+    pub(crate) callback: v8::Local<'s, v8::Object>,
     relevant_context: v8::Local<'s, v8::Context>,
-    pub(super) incumbent_context: v8::Local<'s, v8::Context>,
+    pub(crate) incumbent_context: v8::Local<'s, v8::Context>,
     resource_initiator: crate::resource_initiator::CallbackInitiator,
-    is_callable: bool,
+    pub(crate) is_callable: bool,
     pub(crate) capture: bool,
     pub(crate) once: bool,
     pub(crate) passive: bool,
@@ -99,13 +99,25 @@ pub(crate) struct SimpleObjectEventListenerSnapshot<'s> {
 #[cfg(feature = "devtools")]
 pub(crate) struct SimpleObjectEventListenerInspectorSnapshot<'s> {
     pub(crate) event_type: String,
-    pub(crate) original: v8::Local<'s, v8::Value>,
-    pub(crate) callback: v8::Local<'s, v8::Object>,
-    pub(crate) incumbent_context: v8::Local<'s, v8::Context>,
-    pub(crate) is_callable: bool,
-    pub(crate) capture: bool,
-    pub(crate) once: bool,
-    pub(crate) passive: bool,
+    registry: SimpleEventListenerRegistry<'s>,
+    listener: SimpleObjectEventListenerSnapshot<'s>,
+}
+
+#[cfg(feature = "devtools")]
+impl<'s> SimpleObjectEventListenerInspectorSnapshot<'s> {
+    pub(crate) fn resolve(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        recheck: bool,
+    ) -> Option<(String, SimpleObjectEventListenerSnapshot<'s>)> {
+        let listener = if recheck {
+            self.listener
+                .current_in_registry(scope, self.registry, &self.event_type)?
+        } else {
+            self.listener
+        };
+        Some((self.event_type, listener))
+    }
 }
 
 struct SimpleObjectResolvedEventListener<'s> {
@@ -117,7 +129,7 @@ struct SimpleObjectResolvedEventListener<'s> {
 }
 
 impl<'s> SimpleObjectEventListenerSnapshot<'s> {
-    pub(super) fn prepare_in_registry(
+    fn current_in_registry(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         registry: SimpleEventListenerRegistry<'s>,
@@ -128,13 +140,22 @@ impl<'s> SimpleObjectEventListenerSnapshot<'s> {
         if !simple_object_event_listener_entry_registered(scope, registry, event_type, self.entry) {
             return None;
         }
-        let listener = if self.handler_slot.is_some() {
+        if self.handler_slot.is_some() {
             // An active handler keeps its registration position, but its value
             // and callback contexts can change before dispatch reaches it.
-            simple_object_event_listener_snapshot_entry(scope, self.entry.into())?
+            simple_object_event_listener_snapshot_entry(scope, self.entry.into())
         } else {
-            self.clone()
-        };
+            Some(self.clone())
+        }
+    }
+
+    pub(super) fn prepare_in_registry(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        registry: SimpleEventListenerRegistry<'s>,
+        event_type: &str,
+    ) -> Option<Self> {
+        let listener = self.current_in_registry(scope, registry, event_type)?;
         if listener.once {
             simple_object_event_remove_listener_from_registry(
                 scope,
@@ -524,20 +545,10 @@ pub(crate) fn simple_event_target_inspector_listener_snapshots<'s>(
         for listener in
             simple_object_event_listeners_snapshot_in_registry(scope, registry, &event_type)
         {
-            let original = if listener.handler_slot.is_some() {
-                listener.callback.into()
-            } else {
-                listener.original
-            };
             snapshots.push(SimpleObjectEventListenerInspectorSnapshot {
                 event_type: event_type.clone(),
-                original,
-                callback: listener.callback,
-                incumbent_context: listener.incumbent_context,
-                is_callable: listener.is_callable,
-                capture: listener.capture,
-                once: listener.once,
-                passive: listener.passive,
+                registry,
+                listener,
             });
         }
     }

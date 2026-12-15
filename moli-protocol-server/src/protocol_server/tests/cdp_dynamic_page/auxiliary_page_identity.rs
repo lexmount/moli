@@ -1632,6 +1632,63 @@ async fn auxiliary_adoption_during_dispatch_preserves_only_live_registrations() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auxiliary_adoption_during_isolated_dispatch_follows_the_native_target() {
+    let (_fixture, server, mut opener, _child) = open_adoption_pages().await;
+    evaluate_window_name_probe(
+        &mut opener,
+        3,
+        r#"window.log = [];
+        // Make the opener's cached node index refer to a different popup node.
+        p.document.body.append(p.document.createElement('span'));
+        const button = document.body.appendChild(document.createElement('button'));
+        button.id = 'move';
+        const removed = () => log.push('removed');
+        button.addEventListener('nested', () => {
+            log.push('nested');
+            button.removeEventListener('x', removed);
+        });
+        button.addEventListener('x', () => {
+            log.push('first');
+            p.document.body.append(button);
+            button.dispatchEvent(new Event('nested'));
+        }, {once: true});
+        button.addEventListener('x', function (event) {
+            log.push(this === button && event.currentTarget === button ? 'second' : 'wrong target');
+        });
+        button.addEventListener('x', removed);
+        true"#,
+    )
+    .await;
+    let tree = send_cdp_command(&mut opener, 4, "Page.getFrameTree", None, json!({})).await;
+    let world = send_cdp_command(
+        &mut opener,
+        5,
+        "Page.createIsolatedWorld",
+        None,
+        json!({
+            "frameId": response_by_id(&tree, 4)["result"]["frameTree"]["frame"]["id"],
+            "worldName": "dispatch"
+        }),
+    )
+    .await;
+    let fired = send_cdp_command(
+        &mut opener,
+        6,
+        "Runtime.evaluate",
+        None,
+        json!({
+            "contextId": response_by_id(&world, 5)["result"]["executionContextId"],
+            "expression": "document.getElementById('move').dispatchEvent(new Event('x'))"
+        }),
+    )
+    .await;
+    assert_eq!(response_by_id(&fired, 6)["result"]["result"]["value"], true);
+    let log = evaluate_window_name_probe(&mut opener, 7, "log").await;
+    abort_test_cdp_server(server).await;
+    assert_eq!(log, json!(["first", "nested", "second"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auxiliary_adopted_listeners_keep_their_source_frame_lifetime() {
     let (_fixture, server, mut opener, mut child) = open_adoption_pages().await;
     // The popup has navigated. Allocate several live realms on each side so
@@ -1648,7 +1705,8 @@ async fn auxiliary_adopted_listeners_keep_their_source_frame_lifetime() {
         4,
         r#"window.buttons = localFrames.map(frame => {
             const b = document.createElement('button');
-            const fn = frame.contentWindow.Function('++calls');
+            const fn = frame.contentWindow.Function('this.ran = true; ++calls');
+            b.original = fn;
             b.onclick = fn;
             b.addEventListener('click', fn);
             p.document.body.append(b);
@@ -1666,6 +1724,21 @@ async fn auxiliary_adopted_listeners_keep_their_source_frame_lifetime() {
         evaluate_window_name_probe(&mut opener, 6, fire).await,
         json!([4, 4, 4, 4])
     );
+    // Removing the actual source frame prevents invocation without changing
+    // either the IDL getter or the registrations visible in the destination.
+    evaluate_window_name_probe(&mut opener, 7, "localFrames.forEach(f => f.remove()); true").await;
+    let getters = evaluate_window_name_probe(
+        &mut opener,
+        8,
+        r#"buttons.map(b => {
+            b.ran = false;
+            const before = b.onclick === b.original;
+            b.dispatchEvent(new Event('click'));
+            return before && !b.ran && b.onclick === b.original;
+        })"#,
+    )
+    .await;
+    assert_eq!(getters, json!([true, true, true, true]));
     let inspection = send_cdp_command(
         &mut child,
         5,
