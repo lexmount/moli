@@ -115,7 +115,7 @@ pub(crate) fn construct_pointer_event<'s>(
                     event_type,
                     "pointercancel" | "gotpointercapture" | "lostpointercapture"
                 ),
-            composed: true,
+            composed: !is_enter_or_leave,
         },
         coordinates,
         0,

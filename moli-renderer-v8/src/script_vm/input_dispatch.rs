@@ -17,7 +17,9 @@ mod touch_tap;
 mod wheel;
 use crate::native_bridge::element::InputSurfaceHit;
 use drag_source::dispatch_drag_source_event;
-use mouse_boundary::dispatch_mouse_boundary_events;
+use mouse_boundary::{
+    BoundaryOrigin, dispatch_mouse_boundary_events, dispatch_pointer_boundary_events,
+};
 use touch_tap::dispatch_touch_tap_activation;
 
 use super::input_dispatch_outcome;
@@ -829,108 +831,6 @@ fn dispatch_cancel_mouseup(
     }
 }
 
-fn dispatch_pointer_exit_events(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut crate::native_bridge::PageScriptHost,
-    target: DomHandle,
-    data: PreparedPointerEvent<'_>,
-) {
-    if !unsafe { &*runtime_ptr }.dom_host().is_connected(target) {
-        return;
-    }
-    if let Some(event) = data.construct(scope, "pointerout") {
-        let _ = dispatch_public_event(scope, runtime_ptr, target, event);
-    }
-    // Like Blink's boundary dispatcher, freeze the flat ancestor chain after
-    // pointerout, then send the non-bubbling leaves from child to parent.
-    let ancestors = {
-        let dom = unsafe { &*runtime_ptr }.dom_host();
-        if dom.is_connected(target) {
-            std::iter::successors(Some(target), |node| dom.flat_tree_parent(*node))
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        }
-    };
-    for ancestor in ancestors {
-        if let Some(event) = data.construct(scope, "pointerleave") {
-            let _ = dispatch_public_event(scope, runtime_ptr, ancestor, event);
-        }
-    }
-}
-
-fn dispatch_mouse_pointer_boundaries(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    previous: Option<DomHandle>,
-    current: DomHandle,
-    restarting: bool,
-    data: PreparedPointerEvent<'_>,
-    previous_coordinates: Option<InputEventCoordinates>,
-) {
-    let dispatch = move |scope: &mut v8::PinScope<'_, '_>, name, target, related, coordinates| {
-        let related = related_target_value(scope, related);
-        let boundary = PreparedPointerEvent {
-            coordinates,
-            ..data
-        };
-        if let Some(event) = boundary.construct_with_related_target(scope, name, related) {
-            let _ = dispatch_public_event(scope, runtime_ptr, target, event);
-        }
-    };
-    if let Some(previous) = previous {
-        let coordinates = previous_coordinates.unwrap_or(data.coordinates);
-        dispatch(scope, "pointerout", previous, Some(current), coordinates);
-        dispatch(scope, "pointerleave", previous, Some(current), coordinates);
-    }
-    dispatch(scope, "pointerover", current, previous, data.coordinates);
-    let entering_targets = if restarting {
-        let dom = unsafe { &*runtime_ptr }.dom_host();
-        let mut ancestors =
-            std::iter::successors(Some(current), |node| dom.flat_tree_parent(*node))
-                .collect::<Vec<_>>();
-        ancestors.reverse();
-        ancestors
-    } else {
-        vec![current]
-    };
-    for target in entering_targets {
-        dispatch(scope, "pointerenter", target, previous, data.coordinates);
-    }
-}
-
-fn dispatch_touch_pointer_boundary_events(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    previous: Option<DomHandle>,
-    current: Option<DomHandle>,
-    position: InputPosition,
-    data: PreparedPointerEvent<'_>,
-    sampled: Option<&PublishedFrameGeometry>,
-) {
-    if previous == current {
-        return;
-    }
-    for (target, related, names) in [
-        (previous, current, ["pointerout", "pointerleave"]),
-        (current, previous, ["pointerover", "pointerenter"]),
-    ] {
-        if let Some(target) = target {
-            for name in names {
-                let coordinates = position.for_target(unsafe { &*runtime_ptr }, target, sampled);
-                let related = related_target_value(scope, related);
-                let boundary = PreparedPointerEvent {
-                    coordinates,
-                    ..data
-                };
-                if let Some(event) = boundary.construct_with_related_target(scope, name, related) {
-                    let _ = dispatch_public_event(scope, runtime_ptr, target, event);
-                }
-            }
-        }
-    }
-}
-
 fn prepare_touch_point<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -1337,7 +1237,14 @@ impl ScriptVm {
                 }
                 cancel.release_capture(scope, runtime_ptr, event);
                 if let Some(target) = target {
-                    dispatch_pointer_exit_events(scope, runtime_ptr, target, cancel);
+                    dispatch_pointer_boundary_events(
+                        scope,
+                        runtime_ptr,
+                        BoundaryOrigin::Hit(Some(target)),
+                        None,
+                        cancel,
+                        None,
+                    );
                 }
                 unsafe { &mut *runtime_ptr }.clear_mouse_input_state();
             } else {
@@ -1404,6 +1311,23 @@ impl ScriptVm {
             InputHitTestPolicy::INTERACTIVE,
             mode,
         )?)
+    }
+
+    fn previous_mouse_hover(&self) -> BoundaryOrigin {
+        let host = self._context_host.borrow();
+        let pointer = host.mouse_event_target();
+        // Touch compatibility events and drag suppression can leave the mouse
+        // and pointer on different targets. Keep a live mouse target, but use
+        // the surviving parent tracked by the host after a DOM removal.
+        if let Some(parent) = pointer
+            && self.hovered_mouse_handle != pointer
+            && self
+                .hovered_mouse_handle
+                .is_none_or(|mouse| !host.dom_host().is_connected(mouse))
+        {
+            return BoundaryOrigin::RemovedChildOf(parent);
+        }
+        BoundaryOrigin::Hit(self.hovered_mouse_handle)
     }
 
     fn mouse_routed_target(
@@ -1636,17 +1560,19 @@ impl ScriptVm {
                 })?;
             }
             if tracks_hover {
-                let had_pointer_target = {
+                let previous = self.previous_mouse_hover();
+                self.hovered_mouse_handle = None;
+                let previous_pointer = {
                     let mut runtime = self._context_host.borrow_mut();
-                    let had_target = runtime.mouse_event_target().is_some();
+                    let target = runtime.mouse_event_target();
                     runtime.set_mouse_event_target(None);
-                    had_target
+                    target
                 };
-                let previous = self.hovered_mouse_handle.take();
-                if previous.is_some() || releases_capture {
+                if previous_pointer.is_some() || previous.target().is_some() || releases_capture {
                     self.with_default_context_scope(|scope, runtime_ptr| {
                         let runtime = unsafe { &*runtime_ptr };
-                        let coordinates = previous
+                        let coordinates = previous_pointer
+                            .or(previous.target())
                             .or_else(|| runtime.active_pointer_capture_target(pointer_id))
                             .map_or_else(
                                 || position.coordinates(None),
@@ -1662,14 +1588,19 @@ impl ScriptVm {
                         if releases_capture {
                             data.release_capture(scope, runtime_ptr, None);
                         }
-                        if let Some(previous) = previous {
-                            if had_pointer_target {
-                                dispatch_pointer_exit_events(scope, runtime_ptr, previous, data);
-                            }
+                        dispatch_pointer_boundary_events(
+                            scope,
+                            runtime_ptr,
+                            previous.with_target(previous_pointer),
+                            None,
+                            data,
+                            None,
+                        );
+                        if previous.target().is_some() {
                             dispatch_mouse_boundary_events(
                                 scope,
                                 runtime_ptr,
-                                Some(previous),
+                                previous,
                                 None,
                                 coordinates,
                                 coordinates,
@@ -1684,11 +1615,8 @@ impl ScriptVm {
             }
             return Ok(input_dispatch_outcome(false));
         };
-        let previous_hover = self.hovered_mouse_handle;
-        let restarting_pointer_stream = pointer_event_name.is_some()
-            && previous_hover.is_some()
-            && self._context_host.borrow().mouse_event_target().is_none();
-        let mut next_hover = previous_hover;
+        let previous_hover = self.previous_mouse_hover();
+        let mut next_hover = previous_hover.target();
         let drag_start = if event_name == "mousemove"
             && buttons & 1 != 0
             && self.active_drag_session.is_none()
@@ -1783,23 +1711,21 @@ impl ScriptVm {
                 if !is_move {
                     host.set_pointer_active_document(pointer_id, input_document.owner);
                 }
+                // DOM removal retargets the pointer to the surviving parent. Drag
+                // suppression clears it independently of the legacy mouse target.
+                let previous_pointer = host.mouse_event_target();
                 host.set_mouse_event_target(Some(pointer_dispatch_handle));
                 if event_name == "mousedown" && button >= 0 {
                     unsafe { &mut *runtime_ptr }.begin_mouse_press(pointer_dispatch_handle, button);
                 }
-                if previous_hover != Some(pointer_dispatch_handle) || restarting_pointer_stream {
-                    dispatch_mouse_pointer_boundaries(
+                if previous_pointer != Some(pointer_dispatch_handle) {
+                    dispatch_pointer_boundary_events(
                         scope,
                         runtime_ptr,
-                        if restarting_pointer_stream {
-                            None
-                        } else {
-                            previous_hover
-                        },
-                        pointer_dispatch_handle,
-                        restarting_pointer_stream,
+                        previous_hover.with_target(previous_pointer),
+                        Some(pointer_dispatch_handle),
                         pointer_data,
-                        previous_hover.map(coordinates_for),
+                        previous_pointer.map(coordinates_for),
                     );
                 }
                 let event = if is_move {
@@ -1854,12 +1780,11 @@ impl ScriptVm {
                     host.set_pointer_active_document(pointer_id, input_document.owner);
                     host.set_mouse_event_target(Some(pointer_dispatch_handle));
                     if previous != target {
-                        dispatch_mouse_pointer_boundaries(
+                        dispatch_pointer_boundary_events(
                             scope,
                             runtime_ptr,
-                            Some(previous),
-                            target,
-                            false,
+                            BoundaryOrigin::Hit(Some(previous)),
+                            Some(target),
                             pointer_data,
                             Some(coordinates_for(previous)),
                         );
@@ -1870,13 +1795,16 @@ impl ScriptVm {
                 };
                 pointer_event = Some((event, input_document));
                 next_hover = Some(pointer_dispatch_handle);
-                if previous_hover != next_hover {
+                if previous_hover.target() != next_hover {
                     dispatch_mouse_boundary_events(
                         scope,
                         runtime_ptr,
                         previous_hover,
                         next_hover,
-                        previous_hover.map(coordinates_for).unwrap_or_default(),
+                        previous_hover
+                            .target()
+                            .map(coordinates_for)
+                            .unwrap_or_default(),
                         coordinates_for(pointer_dispatch_handle),
                         button,
                         buttons,
@@ -2115,7 +2043,14 @@ impl ScriptVm {
                         let _ = dispatch_public_event(scope, runtime_ptr, cancel_target, event);
                         cancel.release_capture(scope, runtime_ptr, Some(event));
                     }
-                    dispatch_pointer_exit_events(scope, runtime_ptr, cancel_target, cancel);
+                    dispatch_pointer_boundary_events(
+                        scope,
+                        runtime_ptr,
+                        BoundaryOrigin::Hit(Some(cancel_target)),
+                        None,
+                        cancel,
+                        None,
+                    );
                     // Preserve ScriptVm's legacy mouse hover cache while
                     // marking this suppressed pointer stream as outside.
                     unsafe { &mut *runtime_ptr }.clear_mouse_input_state();
@@ -2571,7 +2506,7 @@ impl ScriptVm {
             .iter()
             .map(|(id, point)| (*id, *point))
             .collect::<Vec<_>>();
-        let previous_mouse_hover = self.hovered_mouse_handle;
+        let previous_mouse_hover = self.previous_mouse_hover();
         let mut compatibility_hover = None;
         let mut completed_tap = None;
         let document = self.document_runtime.document_handle();
@@ -2635,15 +2570,21 @@ impl ScriptVm {
                         host.set_pending_pointer_capture_target(pointer_id, pointer_handle);
                     }
                     let previous_pointer = pointer_handles.insert(point.id, pointer_handle);
-                    dispatch_touch_pointer_boundary_events(
-                        scope,
-                        runtime_ptr,
-                        previous_pointer,
-                        Some(pointer_handle),
-                        position,
-                        data,
-                        sampled.as_deref(),
-                    );
+                    if previous_pointer != Some(pointer_handle) {
+                        let coordinates =
+                            |target| position.for_target(runtime(), target, sampled.as_deref());
+                        dispatch_pointer_boundary_events(
+                            scope,
+                            runtime_ptr,
+                            BoundaryOrigin::Hit(previous_pointer),
+                            Some(pointer_handle),
+                            PreparedPointerEvent {
+                                coordinates: coordinates(pointer_handle),
+                                ..data
+                            },
+                            previous_pointer.map(coordinates),
+                        );
+                    }
                     if input_document.contains(runtime(), pointer_handle) {
                         if event_name_for_pointer == "pointerup" {
                             unsafe { &mut *runtime_ptr }
@@ -2661,14 +2602,17 @@ impl ScriptVm {
                     }
                     if is_end {
                         data.release_capture(scope, runtime_ptr, Some(event));
-                        dispatch_touch_pointer_boundary_events(
+                        dispatch_pointer_boundary_events(
                             scope,
                             runtime_ptr,
-                            Some(pointer_handle),
+                            BoundaryOrigin::Hit(Some(pointer_handle)),
                             None,
-                            position,
                             data,
-                            sampled.as_deref(),
+                            Some(position.for_target(
+                                runtime(),
+                                pointer_handle,
+                                sampled.as_deref(),
+                            )),
                         );
                     }
                 }

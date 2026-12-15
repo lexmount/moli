@@ -1001,6 +1001,86 @@ fn mouse_hover_dispatches_pointer_boundary_before_mouse_boundary() {
 }
 
 #[test]
+fn pointer_crossing_sibling_svg_charts_leaves_only_the_exited_branch() {
+    let mut vm = new_rendered_test_vm(
+        "https://pointer-chart.test/",
+        r#"<!doctype html><style>
+        body { margin: 0 } main { display: flex } svg { display: block }
+        </style><main id="row">
+          <div id="first"><svg id="left" width="100" height="60">
+            <rect id="a" width="50" height="60"/><rect id="b" x="50" width="50" height="60"/>
+          </svg></div>
+          <div id="second"><svg id="right" width="100" height="60">
+            <rect id="c" width="100" height="60"/>
+          </svg></div>
+        </main>"#,
+    );
+    vm.eval(
+        r#"
+        window.boundaries = [];
+        for (const type of ['pointerenter', 'pointerleave']) {
+          document.addEventListener(type, e => {
+            if (e.bubbles || e.cancelable || e.composed) boundaries.push('unexpected flags');
+            if (e.target.id) boundaries.push([type, e.target.id, e.relatedTarget?.id].join(':'));
+          }, true);
+        }
+        window.mouseLeaves = [];
+        window.outTargets = [];
+        for (const type of ['pointerout', 'mouseout']) {
+          document.addEventListener(type, e => outTargets.push(type + ':' + e.target.id));
+        }
+        for (const chart of document.querySelectorAll('main > div')) {
+          chart.onpointermove = () => chart.guide = true;
+          chart.onpointerleave = () => chart.guide = false;
+          chart.onmouseleave = e => mouseLeaves.push(chart.id + ':' + e.relatedTarget?.id);
+        }
+        "#,
+    )
+    .unwrap();
+    let move_to = |vm: &mut StandaloneScriptVmHarness, x| {
+        vm.dispatch_mouse_event_at_point(x, 20.0, "mousemove", -1, Some(0), 0.0, 0.0)
+            .unwrap();
+        vm.eval("boundaries.splice(0).join('|')").unwrap()
+    };
+    assert_eq!(
+        move_to(&mut vm, 20.0),
+        "pointerenter:row:|pointerenter:first:|pointerenter:left:|pointerenter:a:"
+    );
+    assert_eq!(move_to(&mut vm, 75.0), "pointerleave:a:b|pointerenter:b:a");
+    assert_eq!(
+        move_to(&mut vm, 120.0),
+        concat!(
+            "pointerleave:b:c|pointerleave:left:c|pointerleave:first:c|",
+            "pointerenter:second:b|pointerenter:right:b|pointerenter:c:b"
+        )
+    );
+    assert_eq!(
+        vm.eval("[first.guide, second.guide].join()").unwrap(),
+        "false,true"
+    );
+
+    // A data refresh can replace the hovered SVG between pointer samples.
+    vm.eval("second.innerHTML = second.innerHTML").unwrap();
+    assert_eq!(
+        move_to(&mut vm, 75.0),
+        concat!(
+            "pointerleave:second:b|pointerenter:first:second|",
+            "pointerenter:left:second|pointerenter:b:second"
+        )
+    );
+    assert_eq!(
+        vm.eval("[first.guide, second.guide].join()").unwrap(),
+        "true,false"
+    );
+    assert_eq!(vm.eval("mouseLeaves.join()").unwrap(), "first:c,second:b");
+    // The removed leaf no longer dispatches out. Its parent only gets leave.
+    assert_eq!(
+        vm.eval("outTargets.join()").unwrap(),
+        "pointerout:a,mouseout:a,pointerout:b,mouseout:b"
+    );
+}
+
+#[test]
 fn mouse_hover_follows_the_slot_of_a_text_hit() {
     let mut vm = new_rendered_test_vm(
         "https://hover-slot.test/",
