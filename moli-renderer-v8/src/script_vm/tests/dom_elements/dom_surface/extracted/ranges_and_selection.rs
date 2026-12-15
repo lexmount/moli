@@ -1520,6 +1520,66 @@ fn exec_command_insert_paragraph_promotes_empty_nested_list_items() {
 }
 
 #[test]
+fn exec_command_insert_paragraph_replaces_whole_blocks_before_a_paragraph() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-replacement.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  host.focus();
+  for (const tag of ["div", "p"]) {
+    document.execCommand("defaultParagraphSeparator", false, tag);
+    for (const [prefix, selected, backwards] of [
+      ["<p>foo</p>", "<h1>bar</h1>", false],
+      ["<p>foo</p>", "<p>one</p><div>two</div>", true],
+      ["", "<p>one</p>", true],
+    ]) {
+      host.innerHTML = prefix + selected + "<p>baz</p>";
+      const start = prefix ? 1 : 0;
+      const end = host.childNodes.length - 1;
+      const before = host.firstChild, after = host.lastChild;
+      selection.setBaseAndExtent(host, backwards ? end : start, host, backwards ? start : end);
+      const original = host.innerHTML;
+      const expected = prefix + "<" + tag + "><br></" + tag + "><p>baz</p>";
+      const ok = document.execCommand("insertParagraph");
+      const line = host.childNodes[start];
+      if (!ok || host.innerHTML !== expected ||
+          (prefix && host.firstChild !== before) || host.lastChild !== after ||
+          !selection.isCollapsed || selection.anchorNode !== line || selection.anchorOffset !== 0 ||
+          !document.execCommand("undo") || host.innerHTML !== original ||
+          selection.anchorOffset !== (backwards ? end : start) ||
+          selection.focusOffset !== (backwards ? start : end) ||
+          !document.execCommand("redo") || host.innerHTML !== expected ||
+          !document.execCommand("insertText", false, "x") ||
+          host.childNodes[start].innerHTML !== "x" || host.lastChild.textContent !== "baz") {
+        failures.push([tag, selected, host.innerHTML, selection.anchorOffset]);
+      }
+    }
+    const empty = "<" + tag + "><br></" + tag + ">";
+    for (const [selected, suffix] of [["<h1>bar</h1>", ""], ["bar", "<p>baz</p>"]]) {
+      host.innerHTML = "<p>foo</p>" + selected + suffix;
+      selection.setBaseAndExtent(host, 1, host, 2);
+      if (!document.execCommand("insertParagraph") ||
+          host.innerHTML !== "<p>foo</p>" + empty + empty + suffix) {
+        failures.push([tag, selected, suffix, host.innerHTML]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_insert_paragraph_preserves_explicit_and_adjacent_empty_blocks() {
     let mut vm = new_parsed_test_vm(
         "https://explicit-paragraphs.test/",
