@@ -5,10 +5,7 @@ use crate::dom::native::{DomHost, DomMutationEffects, NativeNodeId, ScriptPrepar
 mod notifications;
 pub(crate) use notifications::{notify_dom_mutation, notify_native_dom_mutation};
 
-use super::{
-    host::{HostEventTargetRegistry, HostScriptScheduler},
-    native_bridge::PageScriptHost,
-};
+use super::{host::HostScriptScheduler, native_bridge::PageScriptHost};
 
 #[derive(Debug, Default)]
 pub(super) struct MutationCoordinator;
@@ -160,7 +157,6 @@ impl MutationCoordinator {
         host_ptr: *mut PageScriptHost,
         dom_host: &mut DomHost,
         _scripts: &mut HostScriptScheduler,
-        _events: &mut HostEventTargetRegistry,
         effects: DomMutationEffects,
         options: RuntimeMutationOptions,
     ) -> MutationCoordinatorApplyResult {

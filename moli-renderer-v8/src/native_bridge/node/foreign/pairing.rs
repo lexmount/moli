@@ -43,7 +43,21 @@ fn pair_foreign_node_with_live_handle_inner(
     };
     let foreign_children = js_child_node_objects(scope, foreign);
     if attach_live_delegate {
+        // Resolve the previous host before the wrapper starts forwarding to
+        // the new node. Identity-only lookups and importNode leave it alone.
+        let previous = node_runtime_and_handle_from_object(scope, foreign).ok();
         set_detached_live_delegate(scope, foreign, live_wrapper)?;
+        if let Some((source, node)) = previous
+            && source != runtime_ptr
+        {
+            unsafe { &mut *runtime_ptr }.adopt_node_listeners(
+                scope,
+                unsafe { &mut *source },
+                node,
+                live_handle,
+                live_wrapper,
+            );
+        }
     }
     if foreign_node_type_matches_live_node(scope, runtime_ptr, foreign, live_handle) {
         set_live_wrapper_foreign_wrapper(scope, live_wrapper, foreign)?;

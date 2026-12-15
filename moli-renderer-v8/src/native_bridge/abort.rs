@@ -1,5 +1,9 @@
 use crate::abort_signal_route::AbortAlgorithm;
-use std::collections::HashMap;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
 
 use super::super::document_runtime::EventTargetHandle;
 use super::super::util::{get_private_value, set_private_value};
@@ -75,6 +79,9 @@ pub(super) struct AbortStore {
     next_signal_id: u32,
     next_controller_id: u32,
     signals: HashMap<u32, AbortSignalState>,
+    // The target owns the subscription. Signal delivery follows it across
+    // Page adoption without keeping the destination wrapper or host alive.
+    target_listeners: HashMap<super::EventCallbackId, Rc<RefCell<AbortLinkedTargetListener>>>,
     controllers: HashMap<u32, u32>,
     detached: bool,
 }
@@ -85,13 +92,14 @@ struct AbortSignalState {
     aborted: bool,
     detached: bool,
     abort_algorithms: Vec<AbortAlgorithm>,
-    linked_target_listeners: Vec<AbortLinkedTargetListener>,
+    linked_target_listeners: Vec<Weak<RefCell<AbortLinkedTargetListener>>>,
     // None for a source; Some (including empty) for a dependent signal's ordered roots.
     source_signals: Option<Vec<u32>>,
     dependent_signals: Vec<u32>,
 }
 
 struct AbortLinkedTargetListener {
+    adopted_node: Option<crate::util::RealmObjectHandle>,
     target: EventTargetHandle,
     event_type: String,
     callback_id: super::EventCallbackId,
@@ -100,13 +108,14 @@ struct AbortLinkedTargetListener {
 
 struct AbortSignalDispatch {
     algorithms: Vec<AbortAlgorithm>,
-    linked_target_listeners: Vec<AbortLinkedTargetListener>,
+    linked_target_listeners: Vec<Weak<RefCell<AbortLinkedTargetListener>>>,
     dispatch_event: bool,
 }
 
 impl AbortStore {
     pub(super) fn clear_for_context_teardown(&mut self) {
         self.detached = true;
+        self.target_listeners.clear();
         for state in self.signals.values_mut() {
             state.detached = true;
             state.abort_algorithms.clear();
@@ -371,29 +380,58 @@ impl AbortStore {
         event_type: &str,
         callback_id: super::EventCallbackId,
         capture: bool,
+        foreign_signal: Option<(&mut Self, v8::Local<'s, v8::Object>)>,
     ) {
         let Some(signal_id) = Self::signal_id_from_object(scope, signal) else {
             return;
         };
-        let Some(state) = self.signal_state_mut(signal_id) else {
+        let (owner, adopted_node) = match foreign_signal {
+            Some((owner, wrapper)) => (
+                owner,
+                Some(crate::util::RealmObjectHandle::weak(scope, wrapper)),
+            ),
+            None => (&mut *self, None),
+        };
+        let Some(state) = owner.signal_state_mut(signal_id) else {
             return;
         };
-        state
-            .linked_target_listeners
-            .push(AbortLinkedTargetListener {
-                target,
-                event_type: event_type.to_owned(),
-                callback_id,
-                capture,
-            });
+        let link = Rc::new(RefCell::new(AbortLinkedTargetListener {
+            target,
+            event_type: event_type.to_owned(),
+            callback_id,
+            capture,
+            adopted_node,
+        }));
+        let links = &mut state.linked_target_listeners;
+        if links.len() == links.capacity() {
+            links.retain(|entry| entry.strong_count() > 0);
+        }
+        links.push(Rc::downgrade(&link));
+        self.target_listeners.insert(callback_id, link);
+    }
+
+    pub(super) fn adopt_target_listener(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        source: &mut Self,
+        old_id: super::EventCallbackId,
+        new_id: super::EventCallbackId,
+        node: crate::document_runtime::DomHandle,
+        wrapper: v8::Local<'_, v8::Object>,
+    ) {
+        if let Some(link) = source.target_listeners.remove(&old_id) {
+            {
+                let mut listener = link.borrow_mut();
+                listener.callback_id = new_id;
+                listener.target = EventTargetHandle::Node(node);
+                listener.adopted_node = Some(crate::util::RealmObjectHandle::weak(scope, wrapper));
+            }
+            self.target_listeners.insert(new_id, link);
+        }
     }
 
     pub(super) fn unregister_target_listener(&mut self, callback_id: super::EventCallbackId) {
-        for state in self.signals.values_mut() {
-            state
-                .linked_target_listeners
-                .retain(|linked| linked.callback_id != callback_id);
-        }
+        self.target_listeners.remove(&callback_id);
     }
 
     fn prepare_signal_abort<'s>(
@@ -498,8 +536,26 @@ pub(crate) fn abort_signal<'s>(
             continue;
         };
         event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms);
-        for linked in dispatch.linked_target_listeners {
-            unsafe { &mut *host_ptr }.remove_registered_event_listener_by_id(
+        for link in dispatch
+            .linked_target_listeners
+            .into_iter()
+            .filter_map(|link| link.upgrade())
+        {
+            let linked = link.borrow();
+            let owner = if let Some(wrapper) = &linked.adopted_node {
+                let Some((owner, node)) = wrapper.to_local(scope).and_then(|object| {
+                    super::node::node_runtime_and_handle_from_object(scope, object).ok()
+                }) else {
+                    continue;
+                };
+                if linked.target != EventTargetHandle::Node(node) {
+                    continue;
+                }
+                owner
+            } else {
+                host_ptr
+            };
+            unsafe { &mut *owner }.remove_registered_event_listener_by_id(
                 linked.target,
                 &linked.event_type,
                 linked.callback_id,

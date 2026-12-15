@@ -369,11 +369,11 @@ pub(crate) fn build_encoded_chunk_from_clone_payload<'s>(
 
 pub(crate) use self::events::{
     EVENT_DISPATCHING_SLOT, EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT,
-    EVENT_STOP_PROPAGATION_SLOT, clear_event_composed_path, construct_original_error_event,
-    construct_original_message_event, error_event_handler_arguments, error_event_source_context,
-    event_attribute, event_backing, event_bool_attribute, event_callback_values, event_initialized,
-    event_internal_bool_flag, event_is_dispatching, event_is_error_event, event_is_mouse_event,
-    event_private_value, initialize_event_object,
+    EVENT_STOP_PROPAGATION_SLOT, EventWorldPolicy, clear_event_composed_path,
+    construct_original_error_event, construct_original_message_event,
+    error_event_handler_arguments, event_attribute, event_backing, event_bool_attribute,
+    event_callback_values, event_initialized, event_internal_bool_flag, event_is_dispatching,
+    event_is_mouse_event, event_private_value, initialize_event_object,
     initialize_native_security_policy_violation_event, mark_agent_submit_event, mark_event_trusted,
     new_event_state, new_event_wrapper, node_event_callback_values, set_event_composed_path,
     set_event_internal_flag, set_event_private_value, set_event_trusted,
@@ -600,9 +600,7 @@ pub(crate) use self::window_events::{
     dispatch_window_error_event, dispatch_window_error_event_with_details,
     dispatch_window_promise_rejection_event, dispatch_window_report_error_message,
     event_handler_property_is_exposed, install_simple_window_event_handlers,
-    is_window_event_handler_property, set_window_body_onerror_handler_compiled,
-    set_window_onerror_handler_slot, set_window_onerror_handler_value,
-    window_body_onerror_handler_is_compiled,
+    is_window_event_handler_property,
 };
 #[cfg(test)]
 pub(crate) use self::window_lazy_surface::window_lazy_surface_diagnostics;

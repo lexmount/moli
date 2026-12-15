@@ -194,6 +194,50 @@ Promise.reject("isolated-owned");
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn window_rejection_properties_follow_the_promise_world() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://rejection-worlds.test/");
+    let isolated = vm
+        .create_isolated_world("rejection-properties", false)
+        .unwrap();
+    let setup = r#"
+window.notifications = [];
+window.onunhandledrejection = window.onrejectionhandled = event => {
+  notifications.push([event.type, event.reason, event.promise === window.rejected]);
+  event.preventDefault();
+};
+true
+"#;
+    vm.eval(setup).unwrap();
+    vm.eval_in_isolated_context(isolated, setup).unwrap();
+
+    for in_isolated_world in [true, false] {
+        let run = |vm: &mut PageVmTaskExecutorTestHarness, script: &str| {
+            if in_isolated_world {
+                vm.eval_in_isolated_context(isolated, script)
+            } else {
+                vm.eval(script)
+            }
+            .unwrap()
+        };
+        run(&mut vm, "window.rejected = Promise.reject('probe'); true");
+        assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+        run(&mut vm, "window.rejected.catch(() => {}); true");
+        assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+
+        let drain = "JSON.stringify(notifications.splice(0))";
+        let expected = r#"[["unhandledrejection","probe",true],["rejectionhandled","probe",true]]"#;
+        assert_eq!(
+            vm.eval(drain).unwrap(),
+            if in_isolated_world { "[]" } else { expected }
+        );
+        assert_eq!(
+            vm.eval_in_isolated_context(isolated, drain).unwrap(),
+            if in_isolated_world { expected } else { "[]" }
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn live_child_unhandled_rejection_dispatches_only_to_child_window() {
     let (mut vm, loader) = new_promise_rejection_test_page("https://child-promise-rejection.test/");
 

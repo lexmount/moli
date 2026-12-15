@@ -1,9 +1,5 @@
 use super::accessors::{
     window_event_handler_getter_function, window_event_handler_setter_function,
-    window_onerror_getter_function, window_onerror_setter_function,
-    window_onmessageerror_getter_function, window_onmessageerror_setter_function,
-    window_onrejectionhandled_getter_function, window_onrejectionhandled_setter_function,
-    window_onunhandledrejection_getter_function, window_onunhandledrejection_setter_function,
 };
 use super::{
     SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES, SECURE_WINDOW_EVENT_HANDLER_PROPERTIES,
@@ -11,7 +7,6 @@ use super::{
 };
 use crate::definitions::define_function_accessor_property;
 use crate::util::{get_private_value, set_private_value, v8str};
-use moli_webapi_declare::WebApiObject;
 
 pub(crate) fn install_simple_window_event_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -42,56 +37,11 @@ pub(crate) fn clear_simple_window_event_handler_values<'s>(
     }
 }
 
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Window", receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
-struct WindowGlobalEventHandlerAccessorsDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = window_onmessageerror_getter_function,
-        setter = window_onmessageerror_setter_function,
-        enumerable
-    )]
-    onmessageerror: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onerror_getter_function,
-        setter = window_onerror_setter_function,
-        enumerable
-    )]
-    onerror: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onunhandledrejection_getter_function,
-        setter = window_onunhandledrejection_setter_function,
-        enumerable
-    )]
-    onunhandledrejection: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onrejectionhandled_getter_function,
-        setter = window_onrejectionhandled_setter_function,
-        enumerable
-    )]
-    onrejectionhandled: (),
-}
-
 pub(in crate::context_bootstrap) fn install_window_global_accessors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) {
-    WindowGlobalEventHandlerAccessorsDeclaration::default()
-        .initialize(scope, global)
-        .expect("Window global event handler accessors declaration should initialize");
     for name in WINDOW_EVENT_HANDLER_PROPERTIES {
-        if matches!(
-            *name,
-            "onerror" | "onmessageerror" | "onunhandledrejection" | "onrejectionhandled"
-        ) {
-            continue;
-        }
         let data = v8str(scope, name).into();
         define_function_accessor_property(
             scope,

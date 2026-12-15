@@ -9,7 +9,7 @@ use crate::{
     dom::native::{DomHost, NativeNodeId},
     frame_owner_model::MainDocumentScriptLoadDelayKind,
     {
-        host::{EventTargetHandle, HostEventTargetRegistry, dispatch_host_event},
+        host::{EventTargetHandle, dispatch_host_event},
         native_bridge::PageScriptHost,
     },
 };
@@ -617,7 +617,6 @@ pub(crate) fn plan_script_start(
 pub(crate) fn dispatch_script_event(
     dom_host: &DomHost,
     scripts: &HostScriptScheduler,
-    events: &mut HostEventTargetRegistry,
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
     task: &ScriptEventTask,
@@ -667,7 +666,6 @@ pub(crate) fn dispatch_script_event(
     );
 
     dispatch_host_event(
-        events,
         scope,
         host_ptr,
         EventTargetHandle::Node(script_handle),
@@ -679,7 +677,6 @@ pub(crate) fn dispatch_script_event(
 
     if let Some(document_element) = dom_host.document_element_handle() {
         dispatch_host_event(
-            events,
             scope,
             host_ptr,
             EventTargetHandle::Node(document_element),

@@ -193,11 +193,16 @@ fn invoke_simple_event_listeners<'s>(
     // Snapshot each invocation. Filter capture before preparing a once
     // listener, so another phase cannot consume it prematurely.
     let listeners = simple_object_event_listeners_snapshot_in_registry(scope, registry, event_type);
+    let policy = crate::context_bootstrap::EventWorldPolicy::for_event(scope, event);
     for listener in &listeners {
         if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
             break;
         }
-        if capture.is_some_and(|capture| listener.capture != capture) {
+        if capture.is_some_and(|capture| listener.capture != capture)
+            || !policy.allows(crate::native_bridge::isolated_window_world_for_context(
+                listener.incumbent_context,
+            ))
+        {
             continue;
         }
         let Some(listener) = listener.prepare_in_registry(scope, registry, event_type) else {

@@ -556,6 +556,69 @@ async def _debugger_handler_names(session: Any, object_id: str, event_type: str)
     return names
 
 
+async def _verify_rejection_listeners(session: Any, evaluate: Any, isolated: dict[str, int]) -> None:
+    rejection_types = ["unhandledrejection", "rejectionhandled"]
+    for params in ({}, isolated):
+        window = await session.send(
+            "Runtime.evaluate",
+            {"expression": "window", "objectGroup": "dom-debugger-smoke", **params},
+        )
+        assert_equal(
+            await evaluate(
+                """
+                window.rejections = [];
+                window.observe = function observe(event) { rejections.push('listener:' + event.type); };
+                addEventListener('unhandledrejection', observe);
+                addEventListener('rejectionhandled', observe);
+                window.onunhandledrejection = window.onrejectionhandled = function stale() {};
+                window.onunhandledrejection = window.onrejectionhandled = window.onclick =
+                    function record(event) { rejections.push(event.type); };
+                ['unhandledrejection', 'rejectionhandled'].map(type =>
+                    (getEventListeners(window)[type] ?? []).map(e => e.listener.name))
+                """,
+                includeCommandLineAPI=True,
+                **params,
+            ),
+            [["observe", "record"], ["observe", "record"]],
+            "Command line sees only the current rejection handlers",
+        )
+        for event_type in rejection_types:
+            assert_equal(
+                await _debugger_handler_names(session, window["result"]["objectId"], event_type),
+                ["observe", "record"],
+                f"DOMDebugger sees the replacement {event_type} handler",
+            )
+    await evaluate("""
+        for (const type of ['unhandledrejection', 'rejectionhandled']) {
+            dispatchEvent(new Event(type));
+        }
+        for (const type of ['unhandledrejection', 'rejectionhandled', 'click']) {
+            dispatchEvent(new PromiseRejectionEvent(type, {promise: Promise.resolve()}));
+        }
+    """, **isolated)
+    calls = [name for event_type in rejection_types for name in ("listener:" + event_type, event_type)]
+    for params, expected in ((isolated, calls * 2 + ["click"]), ({}, calls)):
+        assert_equal(
+            await evaluate("rejections", **params), expected,
+            "Only PromiseRejectionEvent is restricted to its source world",
+        )
+        assert_equal(
+            await evaluate(
+                """
+                removeEventListener('unhandledrejection', observe);
+                removeEventListener('rejectionhandled', observe);
+                window.onunhandledrejection = window.onrejectionhandled = window.onclick = null;
+                ['unhandledrejection', 'rejectionhandled'].map(type =>
+                    [window['on' + type], Object.hasOwn(getEventListeners(window), type)])
+                """,
+                includeCommandLineAPI=True,
+                **params,
+            ),
+            [[None, False], [None, False]],
+            "Cleared rejection handlers disappear from the command line",
+        )
+
+
 async def _verify_command_line_event_listeners(session: Any, isolated_context_id: int) -> None:
     async def evaluate(expression: str, **params: Any) -> Any:
         response = await session.send(
@@ -631,10 +694,11 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
                     button.id = 'reactivated';
                     button.setAttribute('onclick', 'return false');
                     void button.onclick;
-                    button.addEventListener('click', function first() {});
+                    button.calls = [];
+                    button.addEventListener('click', function first() { this.calls.push('first'); });
                     button.onclick = null;
-                    button.setAttribute('onclick', 'return true');
-                    void button.onclick;
+                    button.setAttribute('onclick', "this.calls.push('onclick')");
+                    button.dispatchEvent(new Event('click'));
                     return button;
                 })()
             """,
@@ -652,13 +716,13 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
                 document.body.setAttribute('onresize', 'return false');
                 const windowHandlers = getEventListeners(window).resize;
                 const onBody = Object.hasOwn(getEventListeners(document.body), 'resize');
-                return [names, windowHandlers.map(entry => entry.listener.name),
+                return [names, button.calls, windowHandlers.map(entry => entry.listener.name),
                         windowHandlers[0].listener === window.onresize, onBody];
             })()
             """,
             includeCommandLineAPI=True,
         ),
-        [["first", "onclick"], ["onresize"], True, False],
+        [names, names, ["onresize"], True, False],
         "Command line handler reactivation and lazy Window listener ownership",
     )
     assert_equal(
@@ -709,6 +773,7 @@ async def _verify_command_line_event_listeners(session: Any, isolated_context_id
     await evaluate("window.onerror = null")
     assert_equal(await evaluate(report, **isolated), 2, "Clearing main preserves isolated onerror")
     await evaluate("window.onerror = null", **isolated)
+    await _verify_rejection_listeners(session, evaluate, isolated)
     borrowed = await evaluate(
         """
         (() => {

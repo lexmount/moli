@@ -1594,6 +1594,64 @@ async fn auxiliary_adopted_iframe_loads_once_after_native_connection() {
         evaluate_window_name_probe(&mut opener, 4, "[adoptedLoadCount,adoptedLoadEvents]").await,
         json!([1, ["load", "after-insert", "checkpoint"]])
     );
+    // Both Pages must see the same registrations after the native handle changes.
+    let order = evaluate_window_name_probe(
+        &mut opener,
+        5,
+        r#"(() => {
+            const button = document.createElement('button');
+            const controller = new AbortController();
+            const log = [];
+            button.id = 'moved';
+            button.addEventListener('click', function first() {
+                log.push(this === button ? 'first' : 'wrong receiver');
+            }, {once: true});
+            button.onclick = function handler() { log.push('handler'); };
+            button.addEventListener('click', () => log.push('abortable'), {signal: controller.signal});
+            button.addEventListener('click', function last() { log.push('last'); });
+            p.document.body.append(button);
+            button.dispatchEvent(new Event('click'));
+            controller.abort();
+            button.onclick = function replacement() { log.push('replacement'); };
+            const late = new AbortController();
+            button.addEventListener('click', () => log.push('late'), {signal: late.signal});
+            button.dispatchEvent(new Event('click'));
+            late.abort();
+            button.dispatchEvent(new Event('click'));
+            return log;
+        })()"#,
+    )
+    .await;
+    assert_eq!(
+        order,
+        json!([
+            "first",
+            "handler",
+            "abortable",
+            "last",
+            "replacement",
+            "last",
+            "late",
+            "replacement",
+            "last"
+        ])
+    );
+    let inspection = send_cdp_command(
+        &mut child,
+        4,
+        "Runtime.evaluate",
+        None,
+        json!({
+            "expression": "getEventListeners(document.getElementById('moved')).click.map(e => e.listener.name)",
+            "includeCommandLineAPI": true,
+            "returnByValue": true
+        }),
+    )
+    .await;
+    assert_eq!(
+        response_by_id(&inspection, 4)["result"]["result"]["value"],
+        json!(["replacement", "last"])
+    );
     abort_test_cdp_server(server).await;
 }
 

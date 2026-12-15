@@ -129,7 +129,6 @@ impl DocumentRuntime {
             apply_runtime_mutation_effects_to_dom_host(
                 &mut self.mutations,
                 self.script_lifecycle.scripts_mut(),
-                &mut self.events,
                 scope,
                 host_ptr,
                 dom_host,
@@ -166,9 +165,7 @@ impl DocumentRuntime {
             insertion_plan,
         );
         for &root in insertion_plan.insertion_roots {
-            crate::native_bridge::element::initialize_parser_inserted_body_window_event_handlers(
-                scope, host_ptr, root,
-            );
+            unsafe { &mut *host_ptr }.register_parser_event_handlers(root);
         }
         self.sync_shadow_root_adopted_style_sheets_after_insertion_adoption(
             scope,
@@ -309,7 +306,6 @@ impl DocumentRuntime {
             apply_runtime_mutation_effects_to_dom_host(
                 &mut self.mutations,
                 self.script_lifecycle.scripts_mut(),
-                &mut self.events,
                 scope,
                 host_ptr,
                 dom_host,
