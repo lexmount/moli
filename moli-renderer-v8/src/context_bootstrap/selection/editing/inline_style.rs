@@ -411,10 +411,26 @@ impl EditingInlineProperty {
         self,
         observation: &mut StyleObservation<'_>,
         node: DomHandle,
+        parent: DomHandle,
         value: String,
     ) -> Option<EditingPropertyValue> {
         if self != Self::FontSize {
             return self.parse(&value);
+        }
+        // Switching to monospace can change the pixel size of an inherited
+        // keyword. Restoring the family already restores that size.
+        let keyword = observation
+            .read(node)
+            .computed_values()?
+            .clone_font_size()
+            .keyword_info;
+        if keyword.kw != FontSizeKeyword::None
+            && observation
+                .read(parent)
+                .computed_values()
+                .is_some_and(|style| style.clone_font_size().keyword_info == keyword)
+        {
+            return None;
         }
         let size = self.parse(&self.query_value(observation, node, value.clone()))?;
         if InlineStyleChange::Value(self, &size).matches(observation, node) {
@@ -931,7 +947,12 @@ impl EditingInlineStyleOverrides {
         while node != self.host && !dom.dom().contains(node, limit) {
             let element = dom.node(node)?;
             let link = super::link::is_editing_link(element);
-            if !link && !super::is_inline_formatting(element) {
+            // Deletion also removes plain inline containers. Capture their
+            // typing style before removing them, including UA styles on kbd.
+            if !link
+                && !super::is_inline_formatting(element)
+                && !super::deletion::is_plain_inline_container(observation.runtime(), node)
+            {
                 break;
             }
             let parent = dom.parent_node(node)?;
@@ -962,7 +983,7 @@ impl EditingInlineStyleOverrides {
                     };
                     if property.effective_value(observation, parent).as_ref() != Some(&value) {
                         *slot = property
-                            .typing_value(observation, node, value)
+                            .typing_value(observation, node, parent, value)
                             .map(Arc::new);
                     }
                 }

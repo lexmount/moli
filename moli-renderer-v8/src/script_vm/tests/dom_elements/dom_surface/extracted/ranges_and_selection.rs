@@ -1088,6 +1088,69 @@ fn exec_command_delete_prunes_empty_formatting_and_restores_typing_styles() {
 }
 
 #[test]
+fn exec_command_delete_prunes_plain_inline_containers_that_lose_their_only_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-inline-container.test/",
+        "<!doctype html><style>samp { font-size: 19px }</style><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const markup of ["<quasit>foo</quasit>", "<abbr>foo</abbr>", "<abbr><quasit>foo</quasit></abbr>"]) {
+      host.innerHTML = "<p>" + markup + "</p>";
+      host.focus();
+      const p = host.firstChild;
+      const text = (p.querySelector("quasit") || p.firstChild).firstChild;
+      if (command === "delete") selection.setBaseAndExtent(text, 3, text, 0);
+      else selection.setBaseAndExtent(text, 0, text, 3);
+      if (!document.execCommand(command) || p.innerHTML !== "<br>" ||
+          !selection.isCollapsed || selection.anchorNode !== p || selection.anchorOffset !== 0 ||
+          !document.execCommand("insertText", false, "x") || host.innerHTML !== "<p>x</p>")
+        return [command, markup, host.innerHTML].join(" ");
+    }
+    for (const [tag, typed] of [
+      ["kbd", '<font face="monospace">x</font>'], ["var", "<i>x</i>"], ["ins", "<u>x</u>"]
+    ]) {
+      host.innerHTML = "<p><" + tag + ">foo</" + tag + "></p>";
+      const p = host.firstChild;
+      const text = p.firstChild.firstChild;
+      selection.setBaseAndExtent(text, 0, text, 3);
+      if (!document.execCommand(command) || p.innerHTML !== "<br>" ||
+          !document.execCommand("insertText", false, "x") || p.innerHTML !== typed)
+        return [command, tag, host.innerHTML].join(" ");
+    }
+    host.innerHTML = "<p><samp>foo</samp></p>";
+    const sample = host.querySelector("samp");
+    selection.setBaseAndExtent(sample.firstChild, 0, sample.firstChild, 3);
+    if (!document.execCommand(command) || sample.isConnected ||
+        !document.execCommand("insertText", false, "x"))
+      return [command, "samp", host.innerHTML].join(" ");
+    const typedText = document.createTreeWalker(host, NodeFilter.SHOW_TEXT).nextNode();
+    const typedStyle = getComputedStyle(typedText.parentElement);
+    if (typedStyle.fontFamily !== "monospace" || typedStyle.fontSize !== "19px")
+      return [command, "sized text", host.innerHTML].join(" ");
+    host.innerHTML = "<p><quasit>foo</quasit></p>";
+    const partial = host.querySelector("quasit");
+    selection.setBaseAndExtent(partial.firstChild, 0, partial.firstChild, 2);
+    if (!document.execCommand(command) || !partial.isConnected || partial.textContent !== "o")
+      return [command, "partial text", host.innerHTML].join(" ");
+    host.innerHTML = "<p><quasit>foo<i>bar</i></quasit></p>";
+    const wrapper = host.querySelector("quasit");
+    selection.setBaseAndExtent(wrapper.firstChild, 0, wrapper.firstChild, 3);
+    if (!document.execCommand(command) || !wrapper.isConnected ||
+        wrapper.innerHTML !== "<i>bar</i>" || !document.execCommand("insertText", false, "x") ||
+        wrapper.innerHTML !== "x<i>bar</i>")
+      return [command, "partial", host.innerHTML].join(" ");
+  }
+  return "ok";
+})()
+"#).expect("deleting text inside ordinary inline containers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_delete_keeps_the_start_block_when_a_formatting_element_owns_the_line() {
     let mut vm = new_parsed_test_vm(
         "https://delete-editing-block.test/",
