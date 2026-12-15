@@ -1160,7 +1160,7 @@ fn storage_bucket_indexeddb_put_enforces_bucket_quota() {
               kind: "abort",
               name: tx.error.name,
               quota: tx.error.quota,
-              requestedGreater: tx.error.requested > tx.error.quota,
+              requested: tx.error.requested,
               dom: tx.error instanceof DOMException,
               quotaError: tx.error instanceof QuotaExceededError
             });
@@ -1212,7 +1212,7 @@ fn storage_bucket_indexeddb_put_enforces_bucket_quota() {
 
     assert_eq!(
         result,
-        r#"{"quota":131072,"small":"complete","usagePositive":true,"rejected":{"kind":"abort","name":"QuotaExceededError","quota":131072,"requestedGreater":true,"dom":true,"quotaError":true},"usageUnchanged":true,"indexedDbUsageUnchanged":true,"smallValue":"ok","largeValue":null}"#
+        r#"{"quota":131072,"small":"complete","usagePositive":true,"rejected":{"kind":"abort","name":"QuotaExceededError","quota":null,"requested":null,"dom":true,"quotaError":true},"usageUnchanged":true,"indexedDbUsageUnchanged":true,"smallValue":"ok","largeValue":null}"#
     );
 }
 #[test]

@@ -84,7 +84,18 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_transaction_commit_task<'s
                         finish_committed_transaction(scope, transaction)
                     }
                     Err(error) => {
-                        let error = request_error_object(scope, &error);
+                        // The commit checks the projected usage of the entire bucket.
+                        let error = match &error {
+                            IndexedDbError::QuotaExceeded { .. } => {
+                                crate::context_bootstrap::new_quota_exceeded_error_value(
+                                    scope,
+                                    "The transaction would exceed the storage quota.",
+                                    None,
+                                    None,
+                                )
+                            }
+                            _ => request_error_object(scope, &error),
+                        };
                         crate::context_bootstrap::indexed_db::finish_transaction_abort_after_rollback(scope, transaction, error);
                     }
                     _ => {

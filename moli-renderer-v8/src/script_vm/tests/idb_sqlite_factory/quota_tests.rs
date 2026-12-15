@@ -62,11 +62,14 @@ async fn idb_sqlite_quota_abort_rolls_back_successful_requests_and_restores_gene
                 tx.oncomplete = () => reject(Error('oversized transaction committed'));
                 tx.onabort = () => resolve(tx.error);
             });
-            const payload = new Uint8Array(524288);
-            const generated = await result(tx.objectStore('records').put(inline ? {tag:'bad',payload} : payload));
-            if (generated !== 1) throw Error('request did not complete before commit');
+            // Each write fits on its own. Both requests succeed before the commit fails.
+            const payload = new Uint8Array(150000);
+            const store = tx.objectStore('records');
+            const writes = [1, 2].map(tag => result(store.put(inline ? {tag, payload} : payload)));
+            const [first, second] = await Promise.all(writes);
+            if (first !== 1 || second !== 2) throw Error('requests did not complete before commit');
             const error = await aborted;
-            errors.push([error.name,error.quota === 262144,error.requested > 262144]);
+            errors.push([error.name,error.quota === null,error.requested === null]);
             const retry = db.transaction('records','readwrite');
             const done = complete(retry);
             keys.push(await result(retry.objectStore('records').put(inline ? {tag:'kept',payload:'small'} : 'small')));
