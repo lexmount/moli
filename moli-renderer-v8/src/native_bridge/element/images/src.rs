@@ -645,7 +645,7 @@ pub(crate) fn apply_image_attribute_mutation_plan(
 
 pub(crate) fn reset_image_load_dispatch(runtime: &mut PageScriptHost, handle: DomHandle) {
     runtime.cancel_image_load(handle);
-    let _ = runtime.retire_image_resource_for_element(handle);
+    runtime.reset_image_resource(handle);
     if let Some(element) = runtime
         .dom_host_mut()
         .node_mut(handle)

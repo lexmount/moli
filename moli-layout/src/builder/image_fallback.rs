@@ -26,6 +26,7 @@ where
         style: &mut ResolvedLayoutStyle,
     ) -> Result<Option<ImageFallbackStyles>, LayoutError> {
         if !semantics.is_html_element("img")
+            || semantics.metadata.image_has_request
             || matches!(
                 style.display(),
                 LayoutDisplay::None | LayoutDisplay::Contents
