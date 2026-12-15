@@ -330,6 +330,12 @@ pub(super) fn build_svg_animated_transform_list<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let base_val = build_svg_transform_list(scope);
     let anim_val = build_svg_transform_list(scope);
+    set_private_value(
+        scope,
+        anim_val,
+        SVG_VALUE_LIST_READ_ONLY_SLOT,
+        v8::Boolean::new(scope, true).into(),
+    );
     SvgAnimatedTransformListObjectDeclaration::new(base_val, anim_val)
         .bind(scope)
         .expect("SVGAnimatedTransformList declaration should bind")

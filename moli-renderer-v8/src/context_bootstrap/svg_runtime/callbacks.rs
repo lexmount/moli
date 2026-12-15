@@ -3209,12 +3209,71 @@ pub(super) fn svg_transform_getter<'s>(
             let value = svg_number_slot(scope, transform, SVG_TRANSFORM_ANGLE_SLOT).unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
-        "matrix" => rv.set(
-            get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT)
-                .unwrap_or_else(|| build_svg_matrix(scope, SvgMatrixComponents::identity()).into()),
-        ),
+        "matrix" => {
+            let Some(matrix) = get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT)
+                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            else {
+                return;
+            };
+            moli_webapi::svg_values::matrix::bind_svg_matrix_owner(
+                scope,
+                matrix,
+                transform,
+                moli_webapi::svg_values::matrix::SvgMatrixOwnerHooks {
+                    can_write: prepare_transform_matrix_write,
+                    commit_write: commit_transform_matrix_write,
+                },
+            );
+            rv.set(matrix.into());
+        }
         _ => rv.set_undefined(),
     }
+}
+
+fn prepare_transform_matrix_write<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    transform: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(list) = get_private_value(scope, transform, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return true;
+    };
+    if svg_value_list_is_read_only(scope, list) {
+        throw_dom_exception(
+            scope,
+            "NoModificationAllowedError",
+            7,
+            "The SVG transform is read-only.",
+        );
+        return false;
+    }
+    // A conversion hook may have replaced the attribute before the write.
+    if let Some(owner) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        && let Some(attribute) =
+            get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT)
+                .and_then(|value| value.to_string(scope))
+                .map(|value| value.to_rust_string_lossy(scope))
+    {
+        let raw = svg_owner_attribute_value(scope, owner, &attribute);
+        let value = raw.as_deref().unwrap_or_default();
+        if svg_transform_list_synced_attribute_value(scope, list).as_deref() != Some(value) {
+            let items = build_svg_transform_list_items_from_attribute(scope, raw.as_deref());
+            set_svg_transform_list_items(scope, list, items);
+            set_svg_transform_list_synced_attribute_value(scope, list, value);
+        }
+    }
+    true
+}
+
+fn commit_transform_matrix_write<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    transform: v8::Local<'s, v8::Object>,
+    components: SvgMatrixComponents,
+) {
+    set_svg_transform_state(scope, transform, SvgTransform::matrix(components));
+    reflect_svg_transform_item_to_owner_list(scope, transform);
 }
 
 pub(super) fn svg_transform_set_matrix_callback<'s>(
