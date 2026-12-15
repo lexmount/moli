@@ -58,6 +58,25 @@ fn replacing_a_mime_parameter_preserves_order_and_quoted_value_serialization() {
 }
 
 #[test]
+fn whatwg_parser_keeps_the_first_valid_parameter_across_case_variants() {
+    let mut mime = parse_mime_type(
+        r#"text/html;charset=gbk;title="A; B";CHARSET=windows-1255;X=;x=Value;Title=other"#,
+    )
+    .unwrap();
+    assert_eq!(mime.parameters().len(), 3);
+    assert_eq!(mime.parameter("Charset"), Some("gbk"));
+    assert_eq!(
+        mime.to_string(),
+        r#"text/html;charset=gbk;title="A; B";x=Value"#
+    );
+    mime.set_parameter("CHARSET", "UTF-8");
+    assert_eq!(
+        mime.to_string(),
+        r#"text/html;charset=UTF-8;title="A; B";x=Value"#
+    );
+}
+
+#[test]
 fn whatwg_parser_recovers_valid_parameters() {
     assert_eq!(
         mime_parameter("text/plain; title=\"alpha;beta\"", "title").as_deref(),

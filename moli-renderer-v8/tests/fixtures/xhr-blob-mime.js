@@ -7,7 +7,7 @@ async function xhrBlobMimeProbe(extraCases = []) {
     ['quoted parameter', 'data:text/plain,%00%FF%80', 'text/plain;TITLE="AbC ; dEf"', 'text/plain;title="AbC ; dEf"', 'text/plain'],
     ['escaped parameter', 'data:text/plain,%00%FF%80', 'text/plain;title="AbC\\\"DeF"', 'text/plain;title="AbC\\\"DeF"', 'text/plain'],
     ['empty parameter', 'data:text/plain,%00%FF%80', 'text/plain;charset=""', 'text/plain;charset=""', 'text/plain'],
-    ['duplicate parameter', 'data:text/plain,%00%FF%80', 'text/plain;CHARSET=GBK;charset=utf-8', 'text/plain;charset=GBK', 'text/plain'],
+    ['duplicate parameter', 'data:text/plain,%00%FF%80', 'text/plain;CHARSET=GBK;charset=utf-8;Charset=windows-1255', 'text/plain;charset=GBK', 'text/plain'],
     ['non-ASCII parameter', 'data:text/plain,%00%FF%80', 'text/plain;title=ÿ', 'text/plain;title="ÿ"', 'text/plain'],
     ['tab parameter', 'data:text/plain,%00%FF%80', 'text/plain;title="A\tB"', 'text/plain;title="A\tB"', 'text/plain'],
     ['invalid override', 'data:text/plain,%00%FF%80', 'not-a-mime-type', 'application/octet-stream', 'text/plain'],
