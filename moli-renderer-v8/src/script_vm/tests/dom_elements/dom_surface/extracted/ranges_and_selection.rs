@@ -3292,6 +3292,101 @@ fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_delete_joins_lines_before_removing_inline_objects() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-break-before-inline.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const sel = getSelection(), failures = [];
+  for (const forward of [false, true]) {
+    const command = forward ? "forwardDelete" : "delete";
+    for (const inline of ["<img>", "<b><img></b>", "<img><img>", "<input>", '<img contenteditable="false">']) {
+      const html = "<p>foo</p>" + inline + "<p>bar</p>";
+      box.innerHTML = html;
+      const left = box.firstChild, right = box.lastChild;
+      const object = box.querySelector("img, input");
+      const expected = forward ? "<p>foo" + inline + "</p><p>bar</p>" : "<p>foo</p>" + inline + "bar";
+      sel.collapse(forward ? left.firstChild : right.firstChild, forward ? 3 : 0);
+      if (!document.execCommand(command) || box.innerHTML !== expected ||
+          box.querySelector("img, input") !== object || !sel.isCollapsed ||
+          (forward && (sel.anchorNode !== left.firstChild || sel.anchorOffset !== 3)) ||
+          !document.execCommand("undo") || box.innerHTML !== html ||
+          !document.execCommand("redo") || box.innerHTML !== expected)
+        failures.push([command, inline, box.innerHTML]);
+    }
+
+    box.innerHTML = "<p>foo<img>bar</p>";
+    const p = box.firstChild, image = p.querySelector("img");
+    sel.collapse(forward ? p.firstChild : p.lastChild, forward ? 3 : 0);
+    if (!document.execCommand(command) || image.isConnected || box.innerHTML !== "<p>foobar</p>")
+      failures.push([command, "same line", box.innerHTML]);
+  }
+  box.innerHTML = "<p>foo</p><img>more<br>tail";
+  sel.collapse(box.firstChild.firstChild, 3);
+  if (!document.execCommand("forwardDelete") || box.innerHTML !== "<p>foo<img>more</p>tail")
+    failures.push(["next line", box.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("deleting paragraph breaks next to inline objects");
+    assert_eq!(result, "[]");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_deletion_excludes_the_adjacent_image_from_the_paragraph_break() {
+    for (key, expected) in [
+        ("Delete", "<p>foo<img></p><p>bar</p>"),
+        ("Backspace", "<p>foo</p><img>bar"),
+    ] {
+        let mut vm = new_parsed_test_vm(
+            "https://delete-break-next-to-image.test/",
+            "<!doctype html><div contenteditable><p>foo</p><img><p>bar</p></div>",
+        );
+        vm.eval(
+            r#"
+          const editor = document.querySelector("div");
+          const left = editor.firstChild.firstChild, right = editor.lastChild.firstChild;
+          const image = editor.querySelector("img");
+          editor.focus();
+          let correctRange = false;
+          editor.onbeforeinput = event => {
+            const [r] = event.getTargetRanges();
+            correctRange = event.inputType === "deleteContentForward"
+              ? r.startContainer === left && r.startOffset === 3 &&
+                r.endContainer === editor && r.endOffset === 1
+              : event.inputType === "deleteContentBackward" &&
+                r.startContainer === editor && r.startOffset === 2 &&
+                r.endContainer === right && r.endOffset === 0;
+          };
+        "#,
+        )
+        .unwrap();
+        vm.eval(if key == "Delete" {
+            "getSelection().collapse(left, 3)"
+        } else {
+            "getSelection().collapse(right, 0)"
+        })
+        .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("correctRange && image.isConnected && editor.innerHTML")
+                .unwrap(),
+            expected,
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn exec_command_delete_removes_meter_and_progress_as_whole_controls() {
     let mut vm = new_storage_html_test_vm("https://delete-indicators.test/");
     vm.eval(
