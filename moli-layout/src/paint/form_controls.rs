@@ -20,6 +20,7 @@ pub(super) fn project_form_control_appearance<N>(
     layout_box: &LayoutBox<N>,
     rect: LayoutRect,
     transform: LayoutTransform2D,
+    color_scheme: crate::LayoutColorScheme,
     snapshot: &mut PaintSnapshot,
 ) where
     N: Copy + Debug + Eq + Hash,
@@ -59,7 +60,7 @@ pub(super) fn project_form_control_appearance<N>(
     } else if !data.checked {
         (PaintColor::new(0.5, 0.5, 0.5, 1.0), PaintColor::WHITE)
     } else {
-        layout_box.style.accent_colors()
+        layout_box.style.accent_colors(color_scheme)
     };
     let center = crate::LayoutPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
     let minimum = rect.width.min(rect.height);

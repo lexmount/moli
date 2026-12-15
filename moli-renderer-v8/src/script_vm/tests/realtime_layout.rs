@@ -13,6 +13,57 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
     vm
 }
 
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn transparent_checkbox_accents_follow_the_used_color_scheme() {
+    use moli_layout::{LayoutFlushReason, PaintCaptureRequest, PaintColor, PaintFragment};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(concat!(
+                "<!doctype html><meta name=color-scheme content=dark>",
+                "<style>input{accent-color:transparent}</style>",
+                "<input type=checkbox checked>",
+                "<input type=checkbox checked style='color-scheme:light dark'>",
+                "<input type=checkbox checked style='color-scheme:light'>",
+            ));
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let document = host.borrow().document_handle();
+            let viewport = host.borrow().layout_viewport_for_document(document);
+            let session = crate::runtime::RendererScreencastPaintSession::default();
+            let ticks = |vm: &mut StandaloneScriptVmHarness| {
+                vm.paint_current_screen_layout(
+                    Some(&session),
+                    viewport,
+                    PaintCaptureRequest::viewport(),
+                    LayoutFlushReason::Screenshot,
+                )
+                .unwrap()
+                .unwrap()
+                .fragments
+                .into_iter()
+                .filter_map(|fragment| match fragment {
+                    PaintFragment::Stroke(stroke) => Some(stroke.color),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                ticks(&mut vm),
+                [PaintColor::WHITE, PaintColor::BLACK, PaintColor::BLACK]
+            );
+            vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
+                color_scheme: Some("dark".into()),
+                ..Default::default()
+            });
+            assert_eq!(
+                ticks(&mut vm),
+                [PaintColor::WHITE, PaintColor::WHITE, PaintColor::BLACK]
+            );
+        })
+        .await;
+}
+
 #[test]
 fn realtime_positioned_size_reads_publish_the_same_solve_on_demand() {
     use moli_layout::LayoutQueryAnswer;
