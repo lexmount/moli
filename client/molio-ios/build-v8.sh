@@ -5,11 +5,11 @@ ios=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$ios/../.." && pwd)
 rusty_commit=2768994f664e8a6e3aba27503606c58339136e2a
 v8_commit=c4ca1eccb90c5464d826b7713dc27178a53b0cfe
-target=aarch64-apple-ios
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || { echo 'Apple Silicon and Xcode required' >&2; exit 1; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
+source "$ios/target.sh" "${1:-device}"
 source="$work/rusty_v8"
 if [[ ! -d "$source/.git" ]]; then
     git clone --depth 1 --branch v152.2.0 https://github.com/denoland/rusty_v8.git "$source"
@@ -111,10 +111,9 @@ for name in binding.cc binding.hpp; do
 done
 
 export CARGO_TARGET_DIR="$work/v8-target"
-export IPHONEOS_DEPLOYMENT_TARGET=14.0
 export V8_FROM_SOURCE=1
 export PRINT_GN_ARGS=1
-export GN_ARGS='target_os="ios" target_environment="device" ios_deployment_target="14.0" ios_enable_code_signing=false use_lld=false cppgc_enable_caged_heap=false v8_jitless=true v8_enable_pointer_compression_shared_cage=true v8_enable_31bit_smis_on_64bit_arch=true v8_use_external_startup_data=false v8_enable_webassembly=true v8_enable_drumbrake=true v8_enable_drumbrake_tracing=true v8_drumbrake_bounds_checks=true v8_enable_sparkplug=false v8_enable_maglev=false v8_enable_turbofan=false'
+export GN_ARGS='target_os="ios" target_environment="'"$platform"'" ios_deployment_target="14.0" ios_enable_code_signing=false symbol_level=0 use_lld=false cppgc_enable_caged_heap=false v8_jitless=true v8_enable_pointer_compression_shared_cage=true v8_enable_31bit_smis_on_64bit_arch=true v8_use_external_startup_data=false v8_enable_webassembly=true v8_enable_drumbrake=true v8_enable_drumbrake_tracing=true v8_drumbrake_bounds_checks=true v8_enable_sparkplug=false v8_enable_maglev=false v8_enable_turbofan=false'
 unset EXTRA_GN_ARGS DOCS_RS DENO_TRYBUILD V8_FORCE_DEBUG
 # Setting target_os explicitly bypasses upstream's iOS defaults, including
 # v8_enable_webassembly=false. Cargo supplies v8_enable_pointer_compression.
@@ -125,14 +124,14 @@ gn="$CARGO_TARGET_DIR/$target/release/gn_out"
 # Cargo 1.100's default build-dir uses an extra package directory.
 [[ -f "$gn/args.gn" ]] || gn="$CARGO_TARGET_DIR/$target/release/build/gn_out"
 "$GN" --script-executable="$PYTHON" args "$gn" --list --short > "$work/effective-gn-args.txt"
-python3 - "$gn/args.gn" "$work/effective-gn-args.txt" <<'PY'
+python3 - "$gn/args.gn" "$work/effective-gn-args.txt" "$platform" <<'PY'
 import pathlib
 import re
 import sys
 
 required = {
     'target_os': '"ios"',
-    'target_environment': '"device"',
+    'target_environment': f'"{sys.argv[3]}"',
     'target_cpu': '"arm64"',
     'use_custom_libcxx': 'true',
     'cppgc_enable_caged_heap': 'false',
@@ -152,14 +151,13 @@ required = {
     'v8_enable_maglev': 'false',
     'v8_enable_turbofan': 'false',
 }
-for filename in sys.argv[1:]:
+for filename in sys.argv[1:3]:
     actual = dict(re.findall(r'(?m)^\s*(\w+)\s*=\s*(\S+)', pathlib.Path(filename).read_text()))
     for key, value in required.items():
         if actual.get(key) != value:
             sys.exit(f'{filename}: {key}: expected {value}, found {actual.get(key)}')
 PY
 
-artifacts="$work/v8-device"
 mkdir -p "$artifacts"
 cp "$gn/obj/librusty_v8.a" "$gn/src_binding.rs" "$gn/args.gn" "$work/effective-gn-args.txt" "$artifacts/"
 python3 - "$gn/project.json" "$artifacts/cxx-defines.txt" <<'PYCODE'
@@ -184,9 +182,13 @@ cd "$artifacts"
 # Inspect every object because the simulator can also report arm64.
 [[ $(xcrun lipo -archs librusty_v8.a) == arm64 ]]
 xcrun otool -l librusty_v8.a > "$work/v8-load-commands.log"
-awk '
-    $2 ~ /^LC_VERSION_MIN_/ && $2 != "LC_VERSION_MIN_IPHONEOS" { invalid++ }
-    $1 == "platform" { seen++; if ($2 != "IOS" && $2 != "2") invalid++ }
+awk -v target="$platform" '
+    $2 ~ /^LC_VERSION_MIN_/ && (target != "device" || $2 != "LC_VERSION_MIN_IPHONEOS") { invalid++ }
+    $1 == "platform" {
+        seen++
+        if (target == "device" && $2 != "IOS" && $2 != "2") invalid++
+        if (target == "simulator" && $2 != "IOSSIMULATOR" && $2 != "7") invalid++
+    }
     END { exit (!seen || invalid) }
 ' "$work/v8-load-commands.log"
 xcrun llvm-nm --defined-only --demangle librusty_v8.a > "$work/v8-symbols.log"
@@ -200,7 +202,7 @@ shasum -a 256 binding-source.sha256 librusty_v8.a src_binding.rs args.gn cxx-def
 {
     printf 'Moli %s\nrusty_v8 152.2.0 %s\nV8 15.2.124.1 %s\n' "$(git -C "$repo" rev-parse HEAD)" "$rusty_commit" "$v8_commit"
     xcodebuild -version
-    xcrun --sdk iphoneos --show-sdk-version
+    xcrun --sdk "$sdk" --show-sdk-version
     cargo -V
     "$CLANG_BASE_PATH/bin/clang" --version
 } > versions.txt

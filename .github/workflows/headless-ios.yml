@@ -1,0 +1,89 @@
+name: Headless iOS
+on:
+  pull_request:
+    paths:
+      - moli-headless/**
+      - client/molio-ios/**
+      - moli-v8-init/**
+      - vendor/v8-152.2.0/build.rs
+      - .github/workflows/headless-ios.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: headless-ios-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  MOLI_IOS_BUILD_DIR: ${{ github.workspace }}/target/headless-ios
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: device
+            target: aarch64-apple-ios
+          - platform: simulator
+            target: aarch64-apple-ios-sim
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Build pinned jitless V8
+        run: |
+          rustup target add ${{ matrix.target }}
+          client/molio-ios/build-v8.sh ${{ matrix.platform }}
+      - name: Build Moli static library and C module
+        run: moli-headless/ios/build-slice.sh ${{ matrix.platform }}
+      - uses: ./.github/actions/upload-artifact-with-retry
+        with:
+          name: ios-${{ matrix.platform }}
+          path: target/headless-ios/slices/${{ matrix.platform }}/
+          if-no-files-found: error
+          retention-days: "3"
+
+  package:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-device
+          path: target/headless-ios/slices/device
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-simulator
+          path: target/headless-ios/slices/simulator
+      - name: Create XCFramework and link both C clients
+        run: moli-headless/ios/package.sh
+      - name: Render a loopback page on the iOS Simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for r in sorted(devices, reverse=True) if ".iOS-" in r
+                     for d in devices[r] if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$device" -b
+          client="$MOLI_IOS_BUILD_DIR/headless-smoke-simulator"
+          codesign --force --sign - "$client"
+          xcrun simctl spawn "$device" "$client"
+      - uses: ./.github/actions/upload-artifact-with-retry
+        with:
+          name: moli-headless-ios
+          path: target/headless-ios/dist/
+          if-no-files-found: error
+          compression-level: "0"

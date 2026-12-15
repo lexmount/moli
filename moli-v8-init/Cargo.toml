@@ -7,7 +7,7 @@ edition = "2024"
 [dependencies]
 v8 = "152.2.0"
 
-[target.aarch64-apple-ios.dependencies]
+[target.'cfg(all(target_os = "ios", target_arch = "aarch64", any(target_abi = "", target_abi = "sim")))'.dependencies]
 v8 = { version = "152.2.0", features = ["v8_enable_pointer_compression"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
