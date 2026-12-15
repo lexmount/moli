@@ -9,6 +9,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::palette::Palette;
+use crate::text_input::EditCommand;
 
 const LINE_HEIGHT: Pixels = px(19.);
 
@@ -110,7 +111,7 @@ impl Address {
         cx.notify();
     }
 
-    fn selection(&self) -> Range<usize> {
+    pub fn selection(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
 
@@ -164,6 +165,35 @@ impl Address {
         }
     }
 
+    pub fn edit_command(
+        &mut self,
+        command: EditCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.selection();
+        match command {
+            EditCommand::SelectAll => self.select_all(window, cx),
+            EditCommand::Copy | EditCommand::Cut => {
+                if selection.is_empty() {
+                    return;
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    self.value[selection.clone()].to_owned(),
+                ));
+                if command == EditCommand::Cut {
+                    self.replace(selection, "");
+                }
+            }
+            EditCommand::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.replace(self.replacement(None), &single_line(&text));
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
@@ -199,20 +229,14 @@ impl Address {
                 };
                 self.selected_suggestion = Some(index);
             }
-            "a" if shortcut => self.select_all(window, cx),
-            "c" | "x" if shortcut && !selection.is_empty() => {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    self.value[selection.clone()].to_owned(),
-                ));
-                if key == "x" {
-                    self.replace(selection, "");
-                }
+            "a" if shortcut => self.edit_command(EditCommand::SelectAll, window, cx),
+            "c" if shortcut && !selection.is_empty() => {
+                self.edit_command(EditCommand::Copy, window, cx)
             }
-            "v" if shortcut => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.replace(self.replacement(None), &single_line(&text));
-                }
+            "x" if shortcut && !selection.is_empty() => {
+                self.edit_command(EditCommand::Cut, window, cx)
             }
+            "v" if shortcut => self.edit_command(EditCommand::Paste, window, cx),
             "left" | "right" | "home" | "end" => {
                 let end = self.value.len();
                 self.head = match key {
@@ -312,6 +336,14 @@ impl Render for Address {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|address, _, window, cx| {
+                    if !address.focus.is_focused(window) {
+                        address.select_all(window, cx);
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(Self::mouse_move))
             .child(
                 canvas(

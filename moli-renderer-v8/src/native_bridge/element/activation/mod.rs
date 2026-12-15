@@ -3,6 +3,8 @@ mod default_action;
 #[cfg(feature = "molio")]
 pub(crate) use default_action::replace_contenteditable_selection_after_beforeinput;
 mod targets;
+#[cfg(feature = "molio")]
+pub(super) use targets::hyperlink_download_initiator;
 #[cfg(feature = "devtools")]
 mod text_input;
 

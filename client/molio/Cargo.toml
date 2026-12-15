@@ -36,6 +36,7 @@ uuid = { version = "1.23.1", default-features = false, features = ["v4"] }
 
 [dev-dependencies]
 futures-util = "0.3.31"
+lopdf = { version = "0.45.0", default-features = false }
 tokio-tungstenite = "0.28.0"
 gpui = { package = "gpui-ce", git = "https://github.com/lexmount/gpui-ce", rev = "1d433ddc675f9946ca91e0c705e4bc9b0360a78c", features = ["test-support"] }
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }

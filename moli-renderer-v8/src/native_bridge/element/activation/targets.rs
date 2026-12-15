@@ -226,7 +226,7 @@ fn hyperlink_navigation_initiator(
     )
 }
 
-pub(super) fn hyperlink_download_initiator(
+pub(in crate::native_bridge::element) fn hyperlink_download_initiator(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     source_handle: DomHandle,

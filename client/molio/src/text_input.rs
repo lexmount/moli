@@ -8,6 +8,14 @@ use moli_core::{
 use crate::address::{utf8_range, utf16_range};
 use crate::viewport_edit_sequence::ViewportEditSequence;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditCommand {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
 /// Synchronous state for the platform input client. Versions refer to the
 /// renderer's edit position, not the most recent raster frame.
 #[derive(Default)]
@@ -58,7 +66,8 @@ impl MoliTextInputBridge {
         let editor = self.editor.as_mut()?;
         let (sequence, _) = self.edits.reserve();
         match action {
-            ClipboardAction::Copy | ClipboardAction::Paste(None) => {}
+            ClipboardAction::Copy | ClipboardAction::CopyFrom(_) | ClipboardAction::Paste(None) => {
+            }
             ClipboardAction::Cut => predict_cut(editor),
             ClipboardAction::Paste(Some(text)) => predict_paste(editor, text),
         }
@@ -91,6 +100,7 @@ impl MoliTextInputBridge {
             }
             RendererViewportEditAction::Cut { .. } => predict_cut(editor),
             RendererViewportEditAction::Paste { text } => predict_paste(editor, text),
+            RendererViewportEditAction::Copy { .. } | RendererViewportEditAction::SelectAll => {}
             RendererViewportEditAction::Finish | RendererViewportEditAction::Cancel => {
                 editor.marked = None
             }

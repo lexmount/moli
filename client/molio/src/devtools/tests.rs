@@ -199,7 +199,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     // ShadowRoot selection from the selection used for keyboard input.
     for (i, undocked) in [true, false, true, false].into_iter().enumerate() {
         if i > 0 {
-            frontend.actions.send("main.toggle-dock").await?;
+            frontend.actions.send("main.toggle-dock".into()).await?;
         }
         let side = tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(update) = frontend.updates.recv().await {
@@ -251,7 +251,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         if command.starts_with("main.") {
             // Invoke the same registered actions as the Command Menu,
             // independently of keyboard bindings and its async search UI.
-            frontend.actions.send(command).await?;
+            frontend.actions.send(command.into()).await?;
         } else {
             press(&format!("{modifier}-{command}"))?;
         }
@@ -345,7 +345,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         let editor = send(
             TabCommand::Clipboard {
                 document,
-                key: viewport_key_input("keydown", &stroke, false, None),
+                key: Some(viewport_key_input("keydown", &stroke, false, None)),
                 action,
                 sequence: Some(sequence),
                 reply: Some(reply),

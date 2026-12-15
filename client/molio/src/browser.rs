@@ -1,3 +1,4 @@
+mod context_menu;
 mod devtools;
 
 use std::{rc::Rc, sync::Arc};
@@ -123,10 +124,10 @@ impl Render for DraggedTab {
     }
 }
 
-#[derive(PartialEq, Eq)]
 enum Popup {
     Menu,
     Site,
+    Context(context_menu::ContextMenu),
 }
 
 pub struct BrowserWindow {
@@ -166,6 +167,16 @@ impl BrowserWindow {
         let address = cx.new(Address::new);
         let address_updates = cx.observe(&address, |_, _, cx| cx.notify());
         let surface = cx.new(|cx| MoliSurface::new(window, cx));
+        cx.subscribe_in(&surface, window, |browser, _, request, _, cx| {
+            browser.show_page_menu(request, cx);
+        })
+        .detach();
+        cx.observe_window_activation(window, |browser, window, cx| {
+            if !window.is_window_active() {
+                browser.dismiss_context_menu(cx);
+            }
+        })
+        .detach();
         let downloads = cx.new(|cx| DownloadsPage::new(host.downloads.clone(), cx));
         cx.spawn_in(window, async move |view, cx| {
             while let Some(event) = host_events.recv().await {
@@ -575,6 +586,7 @@ impl BrowserWindow {
                 surface.update_editor(document, editor, ack, window, cx)
             });
             if document_changed {
+                self.dismiss_context_menu(cx);
                 self.surface
                     .update(cx, |surface, cx| surface.clear_frame(window, cx));
             }
@@ -670,11 +682,14 @@ impl BrowserWindow {
     }
 
     fn toggle_popup(&mut self, popup: Popup, cx: &mut Context<Self>) {
-        self.popup = if self.popup.as_ref() == Some(&popup) {
-            None
-        } else {
-            Some(popup)
-        };
+        self.popup =
+            if self.popup.as_ref().is_some_and(|active| {
+                std::mem::discriminant(active) == std::mem::discriminant(&popup)
+            }) {
+                None
+            } else {
+                Some(popup)
+            };
         cx.notify();
     }
 
@@ -687,6 +702,7 @@ impl BrowserWindow {
             let busy = tab.state.loading;
             div()
                 .id(("tab", id as usize))
+                .debug_selector(|| format!("tab-{id}"))
                 .h(px(34.))
                 .max_w(px(208.))
                 .min_w(px(108.))
@@ -704,6 +720,12 @@ impl BrowserWindow {
                     style.bg(if active { colors.toolbar } else { colors.hover })
                 })
                 .on_click(cx.listener(move |view, _, window, cx| view.select_tab(id, window, cx)))
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(move |view, event: &gpui::MouseUpEvent, _, cx| {
+                        view.show_tab_menu(id, event.position, cx);
+                    }),
+                )
                 .on_mouse_up(
                     MouseButton::Middle,
                     cx.listener(move |view, _, window, cx| view.close_tab(id, window, cx)),
@@ -861,6 +883,7 @@ impl BrowserWindow {
             .child(
                 div()
                     .id("address-field")
+                    .debug_selector(|| "address-field".into())
                     .ml_1()
                     .flex_1()
                     .flex()
@@ -877,6 +900,12 @@ impl BrowserWindow {
                     })
                     .bg(colors.field)
                     .pr_2()
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|view, event: &gpui::MouseUpEvent, window, cx| {
+                            view.show_address_menu(event.position, window, cx);
+                        }),
+                    )
                     .child(
                         site_info.on_click(
                             cx.listener(|view, _, _, cx| view.toggle_popup(Popup::Site, cx)),
@@ -898,6 +927,9 @@ impl BrowserWindow {
 
     fn popup(&self, colors: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let active = self.popup.as_ref()?;
+        if matches!(active, Popup::Context(_)) {
+            return None;
+        }
         let panel = div()
             .id("browser-popup")
             .absolute()
@@ -913,7 +945,7 @@ impl BrowserWindow {
                 view.popup = None;
                 cx.notify();
             }));
-        if *active == Popup::Site {
+        if matches!(active, Popup::Site) {
             let url = self.current().map_or("about:blank", Tab::address_url);
             let origin = url::Url::parse(url)
                 .ok()
@@ -1183,6 +1215,14 @@ impl Render for BrowserWindow {
             .flex_col()
             .text_color(colors.text)
             .bg(colors.toolbar)
+            .when(matches!(self.popup, Some(Popup::Context(_))), |browser| {
+                browser
+                    .capture_key_down(cx.listener(Self::context_menu_key))
+                    .capture_key_up(|_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+            })
             .on_action(cx.listener(|view, _: &NewTab, window, cx| view.add_tab(None, window, cx)))
             .on_action(
                 cx.listener(|view, _: &CloseTab, window, cx| {
@@ -1220,6 +1260,7 @@ impl Render for BrowserWindow {
             .child(surface)
             .children(self.address_suggestions(colors, window, cx))
             .children(self.popup(colors, cx))
+            .children(self.context_menu(colors, window, cx))
     }
 }
 
@@ -1346,12 +1387,12 @@ mod tests {
 
     use super::*;
 
-    fn html_url(html: &str) -> String {
+    pub(super) fn html_url(html: &str) -> String {
         let html: String = url::form_urlencoded::byte_serialize(html.as_bytes()).collect();
         format!("data:text/html,{}", html.replace('+', "%20"))
     }
 
-    fn wait_for_browser(
+    pub(super) fn wait_for_browser(
         browser: &WindowHandle<BrowserWindow>,
         cx: &mut VisualTestContext,
         message: &str,

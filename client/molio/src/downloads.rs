@@ -140,11 +140,6 @@ impl Downloads {
     }
 
     pub fn start(self: &Rc<Self>, activation: RendererPendingDownloadActivation) {
-        if self.stopping.get() {
-            return;
-        }
-        let id = self.next_id.get();
-        self.next_id.set(id + 1);
         let url = Url::parse(&activation.url).ok();
         let name = activation
             .suggested_filename
@@ -153,7 +148,23 @@ impl Downloads {
             .map(sanitize_filename)
             .or_else(|| url.as_ref().and_then(filename_from_url))
             .unwrap_or_else(|| "download".to_owned());
-        let source = url.as_ref().map(download_source).unwrap_or_default();
+        self.enqueue(name, url.as_ref(), async move |downloads, id, cancel| {
+            downloads.prepare_resource(id, activation, cancel).await
+        });
+    }
+
+    pub(crate) fn enqueue(
+        self: &Rc<Self>,
+        name: String,
+        url: Option<&Url>,
+        prepare: impl AsyncFnOnce(&Self, u64, &FetchCancelHandle) -> Result<(String, DownloadBody)>
+        + 'static,
+    ) {
+        if self.stopping.get() {
+            return;
+        }
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
         let cancel = FetchCancelHandle::new();
         self.active.borrow_mut().insert(id, cancel.clone());
         self.entries.send_modify(|entries| {
@@ -162,7 +173,7 @@ impl Downloads {
                 Download {
                     id,
                     name,
-                    source,
+                    source: url.map(download_source).unwrap_or_default(),
                     received: 0,
                     total: None,
                     state: DownloadState::Downloading,
@@ -171,7 +182,10 @@ impl Downloads {
         });
         let downloads = Rc::clone(self);
         tokio::task::spawn_local(async move {
-            let result = downloads.transfer(id, activation, &cancel).await;
+            let result = match prepare(&downloads, id, &cancel).await {
+                Ok((name, body)) => downloads.write_body(id, name, body, &cancel).await,
+                Err(error) => Err(error),
+            };
             let canceled = cancel.is_cancelled();
             downloads.active.borrow_mut().remove(&id);
             downloads.update(id, |entry| {
@@ -232,12 +246,12 @@ impl Downloads {
         self.persist();
     }
 
-    async fn transfer(
+    async fn prepare_resource(
         &self,
         id: u64,
         activation: RendererPendingDownloadActivation,
         cancel: &FetchCancelHandle,
-    ) -> Result<(PathBuf, u64)> {
+    ) -> Result<(String, DownloadBody)> {
         if let Some(error) = activation.desktop_failure {
             anyhow::bail!("{error}");
         }
@@ -303,6 +317,16 @@ impl Downloads {
             entry.source = download_source(&url);
             entry.total = total;
         });
+        Ok((name, body))
+    }
+
+    async fn write_body(
+        &self,
+        id: u64,
+        name: String,
+        body: DownloadBody,
+        cancel: &FetchCancelHandle,
+    ) -> Result<(PathBuf, u64)> {
         let directory = self.directory.clone();
         let temporary = tokio::task::spawn_blocking(move || {
             fs::create_dir_all(&directory).context("Create the download folder")?;

@@ -32,6 +32,10 @@ mod attributes;
 mod canvas;
 mod class_list;
 mod content;
+#[cfg(feature = "molio")]
+mod context_menu;
+#[cfg(feature = "molio")]
+pub(crate) use context_menu::viewport_context_menu;
 mod dataset;
 mod details_dialog;
 mod event_handlers;

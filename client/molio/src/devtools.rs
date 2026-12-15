@@ -82,6 +82,7 @@ impl Drop for ActivePort {
 pub enum Action {
     Toggle,
     InspectElement,
+    InspectNode(u32),
     ToggleDock,
 }
 

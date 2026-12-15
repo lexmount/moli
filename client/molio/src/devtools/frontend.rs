@@ -61,14 +61,14 @@ impl FrontendPage {
 pub struct Frontends(Arc<Mutex<HashMap<String, Bridge>>>);
 
 struct Bridge {
-    commands: mpsc::Receiver<&'static str>,
+    commands: mpsc::Receiver<String>,
     updates: mpsc::Sender<Update>,
 }
 
 pub struct Frontend {
     key: String,
     pending: Frontends,
-    pub(super) actions: mpsc::Sender<&'static str>,
+    pub(super) actions: mpsc::Sender<String>,
     pub(super) updates: mpsc::Receiver<Update>,
 }
 
