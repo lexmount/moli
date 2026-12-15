@@ -403,7 +403,7 @@ pub(crate) fn event_handler_value<'s>(
     let host = unsafe { &*host_ptr };
     match host.events.handler(target, event_type, world)? {
         HandlerValue::Compiled(id) => host.event_callback_value(scope, id),
-        HandlerValue::Compiling => None,
+        HandlerValue::Null => None,
         HandlerValue::Uncompiled(handle) => {
             // A syntax error may re-enter script and assign a replacement.
             // This read still returns the result of the original compilation.
@@ -701,7 +701,7 @@ pub(super) fn compile_registered_attribute_handler<'s>(
         target,
         event_type,
         None,
-        Some(HandlerValue::Compiling),
+        Some(HandlerValue::Null),
     );
     let handler = compile_event_attribute_handler(
         scope,
@@ -715,13 +715,12 @@ pub(super) fn compile_registered_attribute_handler<'s>(
         unsafe { &*host_ptr }
             .events
             .handler(target, event_type, None),
-        Some(HandlerValue::Compiling)
+        Some(HandlerValue::Null)
     ) {
         return None;
     }
-    if let Some(handler) = handler
-        && let Some(name) = v8_string(scope, name)
-    {
+    let handler = handler?;
+    if let Some(name) = v8_string(scope, name) {
         handler.set_name(name);
     }
     let target_context = scope.get_current_context();
@@ -729,10 +728,10 @@ pub(super) fn compile_registered_attribute_handler<'s>(
         scope,
         target,
         event_type,
-        handler,
+        Some(handler),
         target_context,
     );
-    handler
+    Some(handler)
 }
 
 pub(crate) fn node_event_handler_setter_function<'s>(
