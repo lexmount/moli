@@ -6609,3 +6609,39 @@ fn output_values_and_form_reset_preserve_utf16_and_mutation_records() {
         "true"
     );
 }
+
+#[test]
+fn constraint_validation_uses_only_unqualified_attributes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://constraint-validation-uses-only-unqualified-attributes.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const [tag, type, attr, rule, value, flag, initial] of [
+            ['input', 'number', 'min', '20', '4', 'rangeUnderflow', false],
+            ['input', 'number', 'max', '3', '4', 'rangeOverflow', false],
+            ['input', 'number', 'step', '3', '4', 'stepMismatch', false],
+            ['input', 'text', 'pattern', '[a-z]+', '4', 'patternMismatch', false],
+            ['input', 'text', 'required', '', '', 'valueMissing', false],
+            ['textarea', '', 'required', '', '', 'valueMissing', false],
+            ['input', 'email', 'multiple', '', 'a@b,c@d', 'typeMismatch', true],
+            ['input', 'text', 'readonly', '', '', 'willValidate', true],
+            ['textarea', '', 'readonly', '', '', 'willValidate', true]
+          ]) {
+            const control = document.createElement(tag);
+            if (type) control.type = type;
+            control.value = value;
+            const read = () => flag === 'willValidate' ? control.willValidate : control.validity[flag];
+            if (read() !== initial) return false;
+            control.setAttributeNS('urn:other', attr, rule);
+            if (read() !== initial) return false;
+            control.setAttributeNS(null, attr, rule);
+            if (read() === initial) return false;
+            control.removeAttributeNS(null, attr);
+            if (read() !== initial || control.getAttributeNS('urn:other', attr) !== rule) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

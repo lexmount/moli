@@ -410,7 +410,7 @@ fn control_suffers_required_value_missing(
         return radio_group_suffers_required_value_missing(runtime, handle);
     }
 
-    if !element.has_attribute("required")
+    if !element.has_attribute_ns("", "required")
         || required_value_missing_is_suppressed_for_immutable_control(runtime, handle, element)
     {
         return false;
@@ -474,7 +474,7 @@ fn element_type_supports_intrinsic_validation_with_tree(
 }
 
 fn control_is_readonly_barred_from_constraint_validation(element: &Element) -> bool {
-    if !element.has_attribute("readonly") {
+    if !element.has_attribute_ns("", "readonly") {
         return false;
     }
     element.is_html_textarea() || element.is_html_input()
@@ -485,8 +485,8 @@ fn required_value_missing_is_suppressed_for_immutable_control(
     handle: DomHandle,
     element: &Element,
 ) -> bool {
-    let immutable =
-        element.has_attribute("readonly") || form_control_is_effectively_disabled(runtime, handle);
+    let immutable = element.has_attribute_ns("", "readonly")
+        || form_control_is_effectively_disabled(runtime, handle);
     immutable
         && (element.is_html_textarea()
             || (element.is_html_input() && element.input_type().supports_readonly()))
@@ -516,7 +516,10 @@ fn input_suffers_required_value_missing(
     match element.input_type() {
         InputType::Checkbox => !element.checked(),
         InputType::Radio => {
-            !element.attribute("name").unwrap_or_default().is_empty()
+            !element
+                .attribute_ns("", "name")
+                .unwrap_or_default()
+                .is_empty()
                 && !radio_group_has_checked_control(runtime, handle)
         }
         _ => element.input_value().is_empty(),
@@ -538,7 +541,7 @@ fn control_suffers_type_mismatch(
     input_type_value_mismatch(
         element.input_type(),
         &value,
-        element.has_attribute("multiple"),
+        element.has_attribute_ns("", "multiple"),
     )
 }
 
@@ -549,7 +552,7 @@ fn control_suffers_pattern_mismatch(scope: &mut v8::PinScope<'_, '_>, element: &
     {
         return false;
     }
-    let Some(pattern) = element.attribute("pattern") else {
+    let Some(pattern) = element.attribute_ns("", "pattern") else {
         return false;
     };
     let value = element.input_value();
@@ -559,7 +562,7 @@ fn control_suffers_pattern_mismatch(scope: &mut v8::PinScope<'_, '_>, element: &
     let Some(pattern) = compile_html_pattern(scope, pattern) else {
         return false;
     };
-    if element.input_type() == InputType::Email && element.has_attribute("multiple") {
+    if element.input_type() == InputType::Email && element.has_attribute_ns("", "multiple") {
         // Value sanitization already stripped ASCII whitespace from each address.
         return value
             .split(',')
@@ -605,7 +608,7 @@ fn control_suffers_too_long(
     }
     form_text_control_suffers_too_long(
         &text_control_value(runtime, handle),
-        element.attribute("maxlength"),
+        element.attribute_ns("", "maxlength"),
     )
 }
 
@@ -621,7 +624,7 @@ fn control_suffers_too_short(
     }
     form_text_control_suffers_too_short(
         &text_control_value(runtime, handle),
-        element.attribute("minlength"),
+        element.attribute_ns("", "minlength"),
     )
 }
 
@@ -646,8 +649,8 @@ fn control_suffers_range_underflow(
     input_range_underflow(
         element.input_type(),
         value,
-        element.attribute("min"),
-        element.attribute("max"),
+        element.attribute_ns("", "min"),
+        element.attribute_ns("", "max"),
     )
 }
 
@@ -662,8 +665,8 @@ fn control_suffers_range_overflow(
     input_range_overflow(
         element.input_type(),
         value,
-        element.attribute("min"),
-        element.attribute("max"),
+        element.attribute_ns("", "min"),
+        element.attribute_ns("", "max"),
     )
 }
 
@@ -691,9 +694,9 @@ fn control_suffers_number_step_mismatch(element: &Element) -> Option<bool> {
     }
     number_step_mismatch(
         &element.input_value(),
-        element.attribute("step"),
-        element.attribute("min"),
-        element.attribute("value"),
+        element.attribute_ns("", "step"),
+        element.attribute_ns("", "min"),
+        element.attribute_ns("", "value"),
     )
 }
 
@@ -716,14 +719,14 @@ pub(in crate::native_bridge::element::forms) fn parse_input_numeric_value(
 }
 
 pub(in crate::native_bridge::element::forms) fn input_step(element: &Element) -> Option<f64> {
-    form_input_step(element.input_type(), element.attribute("step"))
+    form_input_step(element.input_type(), element.attribute_ns("", "step"))
 }
 
 pub(in crate::native_bridge::element::forms) fn input_step_base(element: &Element) -> f64 {
     form_input_step_base(
         element.input_type(),
-        element.attribute("min"),
-        element.attribute("value"),
+        element.attribute_ns("", "min"),
+        element.attribute_ns("", "value"),
     )
 }
 
@@ -748,7 +751,7 @@ fn radio_group_suffers_required_value_missing(runtime: &PageScriptHost, handle: 
             .dom_host()
             .node(*candidate)
             .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute("required"))
+            .is_some_and(|element| element.has_attribute_ns("", "required"))
     });
     has_required
         && !members.into_iter().any(|candidate| {
