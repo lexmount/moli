@@ -664,7 +664,7 @@ fn spaced_image_tiles_share_the_fractional_device_grid() {
     }
 }
 
-fn native_svg_scene(
+pub(super) fn native_svg_scene(
     source: &[u8],
     width: f32,
     height: f32,
@@ -725,7 +725,7 @@ fn repeated_device_aligned_svg_images_keep_the_same_pixels() {
 }
 
 #[test]
-fn svg_background_reuses_one_image_only_for_aligned_full_tiles() {
+fn svg_pattern_repeats_a_single_clipped_period_with_transparent_spacing() {
     use anyrender::{Paint, recording::RenderCommand};
     use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
 
@@ -743,15 +743,18 @@ fn svg_background_reuses_one_image_only_for_aligned_full_tiles() {
     let gaps = PaintTileAxis::new(-1.0, 4.0, 5.0, 4);
     let partial_gap = PaintTileAxis::new(-1.0, 4.0, 20.0, 2);
     let uneven = PaintTileAxis::new(-1.0, 3.5, 3.5, 5);
+    let varying_gap = PaintTileAxis::new(-1.0, 4.0, 5.5, 4);
     let slice = PaintRect::new(1.0, 0.0, 2.0, 4.0);
     for (dpr, x, source_rect, transform, repeat) in [
         (1.0, aligned, full, identity, true),
         (2.0, aligned, full, shift, true),
         (1.0, aligned, full, shift, false),
         (1.0, uneven, full, identity, false),
-        (1.0, gaps, full, identity, false),
-        (1.0, partial_gap, full, identity, false),
-        (1.0, aligned, slice, identity, false),
+        (1.0, varying_gap, full, identity, false),
+        (1.0, gaps, full, identity, true),
+        (1.0, partial_gap, full, identity, true),
+        (1.0, aligned, slice, identity, true),
+        (2.0, gaps, slice, shift, true),
     ] {
         let mut snapshot = snapshot(18, 12, dpr);
         let id = snapshot.add_svg_image(svg.clone());
@@ -774,7 +777,7 @@ fn svg_background_reuses_one_image_only_for_aligned_full_tiles() {
             &snapshot.fragments,
             dpr.into(),
             layout.bounds(),
-            &mut RasterPaintResources::for_raster(layout.byte_len),
+            &mut RasterCache::default().resources(layout.byte_len),
         )
         .unwrap();
         let one_image = matches!(scene.commands.as_slice(),
@@ -794,7 +797,7 @@ fn svg_background_reuses_one_image_only_for_aligned_full_tiles() {
 
 #[cfg(feature = "molio")]
 #[test]
-fn viewport_reuses_only_the_last_live_svg_tile_at_its_device_size() {
+fn raster_cache_shares_multiple_patterns_across_frames_but_keys_crops_and_sizes() {
     use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
 
     let make_scene = || {
@@ -806,48 +809,57 @@ fn viewport_reuses_only_the_last_live_svg_tile_at_its_device_size() {
             4.0,
         )
     };
-    let mut cache = ViewportRasterCache::default();
+    let mut cache = RasterCache::default();
     let mut pixels = vec![0; 16 * 8 * 4];
-    let mut paint = |svg, size| {
+    let mut paint = |svg, size, phase, crop| {
         let mut frame = snapshot(16, 8, 1.0);
         let id = frame.add_svg_image(svg);
         frame.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
             source: PaintTileSource::Svg(id, LayoutSize::new(4.0, 4.0)),
-            source_rect: PaintRect::new(0.0, 0.0, 4.0, 4.0),
+            source_rect: PaintRect::new(crop, 0.0, 2.0, 4.0),
             grid: PaintTileGrid {
-                x: PaintTileAxis::new(0.0, size, size, 4),
+                x: PaintTileAxis::new(phase, size, size, 5),
                 y: PaintTileAxis::new(0.0, 4.0, 4.0, 2),
                 coverage: PaintRect::new(0.0, 0.0, 16.0, 8.0),
                 snap_tiles: true,
             },
             transform: PaintTransform2D::IDENTITY,
         })));
+        let full = cache.raster_snapshot(&frame).unwrap();
+        let image = cache.last_image();
         cache
-            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Bgra8, 0..8)
+            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 0..8)
             .unwrap();
-        Arc::downgrade(&cache.tile.as_ref().unwrap().1)
+        assert_eq!(pixels, full.rgba);
+        assert!(image.ptr_eq(&cache.last_image()));
+        assert_eq!(
+            pixel(&full, 0, 0),
+            if crop == 0.0 {
+                [255, 0, 0, 255]
+            } else {
+                [255; 4]
+            }
+        );
+        image
     };
 
-    let svg = make_scene();
-    let first = paint(svg.clone(), 4.0);
-    assert!(first.ptr_eq(&paint(svg.clone(), 4.0)));
-    let resized = paint(svg, 8.0);
-    assert!(first.upgrade().is_none());
+    let a = make_scene();
+    let b = make_scene();
+    let first = paint(a.clone(), 4.0, 0.0, 0.0);
+    let other = paint(b.clone(), 4.0, 0.0, 0.0);
+    assert!(!first.ptr_eq(&other));
+    assert!(first.ptr_eq(&paint(a.clone(), 4.0, -1.0, 0.0)));
+    let crop = paint(a.clone(), 4.0, 0.0, 2.0);
+    assert!(!first.ptr_eq(&crop));
+    let resized = paint(a.clone(), 8.0, 0.0, 0.0);
     assert_eq!(resized.upgrade().unwrap().width, 8);
-    let replacement = make_scene();
-    let weak_scene = Arc::downgrade(&replacement);
-    let last = paint(replacement, 8.0);
-    assert!(resized.upgrade().is_none());
+    let weak_scene = Arc::downgrade(&a);
+    drop(a);
     assert!(weak_scene.upgrade().is_none());
-    cache
-        .raster_rows_into(
-            &snapshot(16, 8, 1.0),
-            &mut pixels,
-            RasterPixelFormat::Bgra8,
-            0..8,
-        )
-        .unwrap();
-    assert!(last.upgrade().is_none());
+    assert!(other.ptr_eq(&paint(b, 4.0, -2.0, 0.0)));
+    for stale in [first, resized, crop] {
+        assert!(stale.upgrade().is_none());
+    }
 }
 
 #[test]

@@ -41,9 +41,7 @@ pub(crate) use shadows::paint_box_shadow;
 use std::ops::Range;
 use std::sync::Arc;
 use svg_filter::{FilterArea, FilterImage, FilterPlan};
-use svg_image::SvgImageRasterCache;
-#[cfg(feature = "molio")]
-pub use svg_image::ViewportRasterCache;
+pub use svg_image::RasterCache;
 
 /// Maximum estimated bytes simultaneously owned by the output, filters, and
 /// shadow masks in one raster call.
@@ -93,15 +91,23 @@ pub fn raster_svg_scene(
 
 /// Rasterizes an owned snapshot to row-major, straight-alpha RGBA8 pixels with Vello CPU.
 pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
-    let (dimensions, _) = validated_snapshot_layout(snapshot)?;
-    let mut rgba = vec![0; dimensions.byte_len];
-    render_snapshot(snapshot, dimensions, &mut rgba)?;
-    unpremultiply::<false>(&mut rgba);
-    Ok(RasterImage {
-        width: dimensions.width,
-        height: dimensions.height,
-        rgba,
-    })
+    RasterCache::default().raster_snapshot(snapshot)
+}
+
+impl RasterCache {
+    /// Rasterize a frame, reusing pixels from immutable resources at the same scale.
+    pub fn raster_snapshot(&mut self, snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
+        let (dimensions, _) = validated_snapshot_layout(snapshot)?;
+        let mut rgba = vec![0; dimensions.byte_len];
+        let mut resources = self.resources(dimensions.byte_len);
+        render_snapshot_with_resources(snapshot, dimensions, &mut rgba, &mut resources)?;
+        unpremultiply::<false>(&mut rgba);
+        Ok(RasterImage {
+            width: dimensions.width,
+            height: dimensions.height,
+            rgba,
+        })
+    }
 }
 
 /// Append a snapshot to an existing AnyRender scene in device pixels.
@@ -246,13 +252,12 @@ pub fn raster_snapshot_rows_into(
     format: RasterPixelFormat,
     rows: Range<u32>,
 ) -> Result<RasterBufferLayout, PaintError> {
-    ViewportRasterCache::default().raster_rows_into(snapshot, pixels, format, rows)
+    RasterCache::default().raster_rows_into(snapshot, pixels, format, rows)
 }
 
 #[cfg(feature = "molio")]
-impl ViewportRasterCache {
-    /// Paint successive frames of the same viewport, retaining at most one
-    /// repeated SVG tile that was actually used in the latest paint.
+impl RasterCache {
+    /// Paint full-width damage rows using the same cache as whole frames.
     pub fn raster_rows_into(
         &mut self,
         snapshot: &PaintSnapshot,
@@ -277,11 +282,7 @@ impl ViewportRasterCache {
         const TILE_HEIGHT: u32 = 4;
         let start = start / TILE_HEIGHT * TILE_HEIGHT;
         let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
-        let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-        if let Some(images) = &mut resources.svg_images {
-            images.previous = std::mem::take(self);
-        }
-        resources.viewport = Some(ViewportRasterCache::default());
+        let mut resources = self.resources(layout.byte_len);
         let target = if (start == 0 && end == layout.height) || filter_depth > 0 {
             render_snapshot_with_resources(snapshot, layout, pixels, &mut resources)?;
             pixels
@@ -289,7 +290,6 @@ impl ViewportRasterCache {
             render_snapshot_band(snapshot, layout, pixels, start..end, &mut resources)?
         };
         convert_raster_output(target, format);
-        *self = resources.viewport.unwrap_or_default();
         Ok(layout)
     }
 }
@@ -356,7 +356,8 @@ fn render_snapshot(
     dimensions: RasterBufferLayout,
     pixels: &mut [u8],
 ) -> Result<(), PaintError> {
-    let mut resources = RasterPaintResources::for_raster(dimensions.byte_len);
+    let mut cache = RasterCache::default();
+    let mut resources = cache.resources(dimensions.byte_len);
     render_snapshot_with_resources(snapshot, dimensions, pixels, &mut resources)
 }
 
@@ -497,30 +498,18 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
     );
 }
 
-pub(crate) struct RasterPaintResources {
-    svg_images: Option<SvgImageRasterCache>,
-    #[cfg(feature = "molio")]
-    viewport: Option<ViewportRasterCache>,
+pub(crate) struct RasterPaintResources<'a> {
+    pub(crate) svg_images: Option<&'a mut RasterCache>,
     pub(crate) fill_rounded_borders: bool,
     remaining_bytes: usize,
 }
 
-impl RasterPaintResources {
+impl RasterPaintResources<'_> {
     fn new(surface_bytes: usize) -> Self {
         Self {
             svg_images: None,
-            #[cfg(feature = "molio")]
-            viewport: None,
             fill_rounded_borders: false,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
-        }
-    }
-
-    fn for_raster(surface_bytes: usize) -> Self {
-        Self {
-            svg_images: Some(SvgImageRasterCache::default()),
-            fill_rounded_borders: true,
-            ..Self::new(surface_bytes)
         }
     }
 

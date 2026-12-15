@@ -1575,12 +1575,10 @@ fn degenerate_css_ratio_falls_back_to_the_replaced_intrinsic_ratio() {
     );
 }
 
-/// Regression for
-/// <https://wpt.live/css/css-sizing/image-fractional-height-with-wide-aspect-ratio.html>.
-#[test]
-fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
-    #[derive(Debug)]
-    struct FixtureSvg;
+fn svg_image_rows() -> (Source, Styles) {
+    // These rows use one size. Like a decoded SVG resource, keep a weak reference to the first layout.
+    #[derive(Debug, Default)]
+    struct FixtureSvg(std::sync::OnceLock<std::sync::Weak<moli_layout::svg::SvgPaintScene>>);
 
     impl moli_layout::svg::SvgImageSource for FixtureSvg {
         fn metadata(&self) -> moli_image::SvgImageMetadata {
@@ -1591,20 +1589,30 @@ fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
             &self,
             viewport: moli_layout::LayoutSize,
         ) -> Option<Arc<moli_layout::svg::SvgPaintScene>> {
+            if let Some(scene) = self
+                .0
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .filter(|scene| scene.size() == viewport)
+            {
+                return Some(scene);
+            }
             let input = moli_layout::svg::SvgSceneInput {
                 transform: moli_layout::LayoutTransform2D::IDENTITY,
                 clips_overflow: true,
                 root_mask: None,
                 children: Vec::new(),
             };
-            input.project(Some(viewport), false).0.map(Arc::new)
+            let scene = Arc::new(input.project(Some(viewport), false).0?);
+            let _ = self.0.set(Arc::downgrade(&scene));
+            Some(scene)
         }
     }
 
     let image = LayoutImageResource {
         intrinsic_width: 96.0,
         intrinsic_height: 12.0,
-        content: LayoutImageContent::SvgSource(Arc::new(FixtureSvg)),
+        content: LayoutImageContent::SvgSource(Arc::new(FixtureSvg::default())),
     };
     let labels = [
         "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8",
@@ -1644,6 +1652,60 @@ fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
         );
     }
 
+    (source, styles)
+}
+
+#[test]
+fn active_screen_paint_keeps_svg_layout_between_nonoverlapping_snapshots() {
+    use moli_layout::{
+        LayoutFlushReason, LayoutPassRequest, LayoutViewport, PaintCaptureRequest,
+        build_layout_pass,
+    };
+
+    let (source, mut styles) = svg_image_rows();
+    let mut pass = build_layout_pass(
+        &source,
+        &mut styles,
+        &mut DocumentLayoutServices::new(),
+        LayoutPassRequest::with_paint(
+            LayoutViewport::new(100, 101, 1.0),
+            LayoutFlushReason::Screencast,
+        )
+        .with_screen_paint(true),
+    )
+    .unwrap();
+    let mut retained = pass.take_retained_layout().unwrap();
+    let frame = pass.take_paint_snapshot().unwrap();
+    let scene = Arc::downgrade(&frame.svg_images[0].image);
+    drop(frame);
+    assert!(
+        scene.upgrade().is_some(),
+        "the previous snapshot has finished encoding"
+    );
+    let repaint = retained
+        .paint(
+            &pass.tree,
+            PaintCaptureRequest::viewport(),
+            None,
+            &|_, _| unreachable!(),
+            &|node, _| source.replaced_image(node),
+            &|_, _, _, _, _, _| unreachable!(),
+            &|_, _, _| unreachable!(),
+            &mut |_, _, _| unreachable!(),
+        )
+        .unwrap();
+    assert!(scene.ptr_eq(&Arc::downgrade(&repaint.svg_images[0].image)));
+    drop(repaint);
+    assert!(scene.upgrade().is_some());
+    retained.discard_paint();
+    assert!(scene.upgrade().is_none());
+}
+
+/// Regression for
+/// <https://wpt.live/css/css-sizing/image-fractional-height-with-wide-aspect-ratio.html>.
+#[test]
+fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
+    let (source, mut styles) = svg_image_rows();
     let snapshot = render(&source, &mut styles, 100, 101);
     let images = snapshot
         .fragments

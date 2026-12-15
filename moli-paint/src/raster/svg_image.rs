@@ -1,69 +1,78 @@
-//! Reuse device-aligned SVG pixels during paint and across viewport frames.
+//! Rasterize SVG images and repeating patterns at their device-pixel size.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::{Arc, Weak};
 
 use anyrender::PaintScene;
+use hashlink::LinkedHashMap;
 use moli_image::RgbaImage;
-use moli_layout::{PaintImageSampling, PaintSnapshot, PaintSvgImage, svg::SvgPaintScene};
+use moli_layout::{
+    LayoutTransform2D, PaintColor, PaintFragment, PaintImageSampling, PaintRect, PaintSnapshot,
+    PaintSvgImage, PaintViewport, svg::SvgPaintScene,
+};
 use peniko::{
     Extend,
     kurbo::{Affine, Rect},
 };
 
+use super::RasterPaintResources;
 use crate::{
     geometry::device_transform,
     scene::{positioned_svg_image, raster_brush},
 };
 
-type SvgRasterKey = (*const SvgPaintScene, u32, u32);
+// One budget for all streams on the raster worker. Bound the number of
+// entries too, since an image can be as small as a single pixel.
+const MAX_BYTES: usize = crate::MAX_TRANSIENT_RASTER_BYTES / 16;
+const MAX_ENTRIES: usize = 512;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SvgRasterKey {
+    scene: usize,
+    size: [u32; 2],
+    content: [u32; 2],
+    // Only the mapping into the tile belongs here. The destination and
+    // scroll phase are applied by the brush when the image is consumed.
+    placement: [u64; 6],
+}
 
 struct RasterizedSvg {
-    // Keep the address used in the map key owned until this paint ends.
-    _scene: Arc<SvgPaintScene>,
+    // Prevent address reuse without keeping the layout or its geometry alive.
+    scene: Weak<SvgPaintScene>,
     pixels: Option<Arc<RgbaImage>>,
+    paint: u64,
 }
 
-/// One repeated tile from the previous viewport paint. The weak reference
-/// identifies the immutable scene without keeping its geometry alive.
-#[derive(Default)]
-pub struct ViewportRasterCache {
-    pub(super) tile: Option<(std::sync::Weak<SvgPaintScene>, Arc<RgbaImage>)>,
-}
-
-impl ViewportRasterCache {
-    fn take_matching(
-        &mut self,
-        scene: &Arc<SvgPaintScene>,
-        width: u32,
-        height: u32,
-    ) -> Option<Arc<RgbaImage>> {
-        self.tile
-            .take_if(|(previous, image)| {
-                previous.as_ptr() == Arc::as_ptr(scene)
-                    && image.width == width
-                    && image.height == height
-            })
-            .map(|(_, image)| image)
+impl RasterizedSvg {
+    fn bytes(&self) -> usize {
+        self.pixels.as_ref().map_or(0, |image| image.rgba.len())
     }
 }
 
-pub(super) struct SvgImageRasterCache {
-    pixels: HashMap<SvgRasterKey, RasterizedSvg>,
-    remaining: usize,
-    pub(super) previous: ViewportRasterCache,
+/// Bounded, least-recently-used pixels for a sequence of raster jobs.
+#[derive(Default)]
+pub struct RasterCache {
+    images: LinkedHashMap<SvgRasterKey, RasterizedSvg>,
+    bytes: usize,
+    paint: u64,
 }
 
-impl Default for SvgImageRasterCache {
-    fn default() -> Self {
-        Self {
-            pixels: HashMap::new(),
-            remaining: crate::MAX_TRANSIENT_RASTER_BYTES / 16,
-            previous: ViewportRasterCache::default(),
+impl RasterCache {
+    pub(super) fn resources(&mut self, surface_bytes: usize) -> RasterPaintResources<'_> {
+        self.paint = self.paint.wrapping_add(1);
+        self.images.retain(|_, entry| {
+            let alive = entry.scene.strong_count() != 0 && entry.pixels.is_some();
+            if !alive {
+                self.bytes -= entry.bytes();
+            }
+            alive
+        });
+        RasterPaintResources {
+            svg_images: Some(self),
+            fill_rounded_borders: true,
+            ..RasterPaintResources::new(surface_bytes)
         }
     }
-}
 
-impl SvgImageRasterCache {
     pub(super) fn paint(
         &mut self,
         scene: &mut impl PaintScene,
@@ -98,11 +107,22 @@ impl SvgImageRasterCache {
         }
         let [x, y, right, bottom] = snapped;
         let (width, height) = ((right - x) as u32, (bottom - y) as u32);
-        let Some(raster) = self.rasterize(svg, width, height) else {
+        let dimensions = [width, height];
+        let placement = LayoutTransform2D::scale(
+            f64::from(width) / viewport.width(),
+            f64::from(height) / viewport.height(),
+        );
+        let Some(raster) = self.rasterize(
+            svg,
+            dimensions,
+            dimensions,
+            placement,
+            Rect::new(x, y, right, bottom),
+        ) else {
             return false;
         };
         let brush = raster_brush(
-            raster,
+            &raster,
             PaintImageSampling::Nearest,
             Extend::Pad,
             Extend::Pad,
@@ -111,56 +131,125 @@ impl SvgImageRasterCache {
         true
     }
 
-    fn rasterize(
+    pub(crate) fn rasterize(
         &mut self,
         svg: &Arc<SvgPaintScene>,
-        width: u32,
-        height: u32,
-    ) -> Option<&Arc<RgbaImage>> {
-        if width == 0 || height == 0 {
+        size: [u32; 2],
+        content: [u32; 2],
+        placement: LayoutTransform2D,
+        visible: Rect,
+    ) -> Option<Arc<RgbaImage>> {
+        let key = SvgRasterKey {
+            scene: Arc::as_ptr(svg).addr(),
+            size,
+            content,
+            placement: placement.coefficients.map(f64::to_bits),
+        };
+        if let Some(hit) = self.images.to_back(&key) {
+            hit.paint = self.paint;
+            return hit.pixels.clone();
+        }
+        // Reuse a warm tile for a damage band, but don't rasterize an
+        // entire background for a sliver of an otherwise offscreen image.
+        if f64::from(size[0]) * f64::from(size[1]) > visible.area() {
             return None;
         }
-        let bytes = (width as usize)
-            .checked_mul(height as usize)?
+        let bytes = (size[0] as usize)
+            .checked_mul(size[1] as usize)?
             .checked_mul(4)?;
-        let key = Arc::as_ptr(svg);
-        let raster = match self.pixels.entry((key, width, height)) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                if bytes > self.remaining {
-                    return None;
-                }
-                let raster = self.previous.take_matching(svg, width, height).or_else(|| {
-                    let raster = super::raster_svg_scene(svg, width, height).ok()?;
-                    RgbaImage::try_new(width, height, raster.rgba)
-                        .ok()
-                        .map(Arc::new)
-                });
-                if raster.is_some() {
-                    self.remaining -= bytes;
-                }
-                entry.insert(RasterizedSvg {
-                    _scene: svg.clone(),
-                    pixels: raster,
-                })
-            }
+        if !self.make_room(bytes) {
+            return None;
+        }
+        let mut tile = PaintSnapshot::new(
+            PaintViewport::new(size[0], size[1], 1.0),
+            PaintColor::TRANSPARENT,
+        );
+        if content != size {
+            tile.push_fragment(PaintFragment::push_clip(PaintRect::new(
+                0.0,
+                0.0,
+                content[0] as f32,
+                content[1] as f32,
+            )));
+        }
+        svg.paint_image(&mut tile, placement);
+        if content != size {
+            tile.push_fragment(PaintFragment::PopLayer);
+        }
+        let pixels = super::raster_snapshot(&tile).ok().map(Arc::new);
+        let entry = RasterizedSvg {
+            scene: Arc::downgrade(svg),
+            pixels: pixels.clone(),
+            paint: self.paint,
         };
-        raster.pixels.as_ref()
+        self.bytes += entry.bytes();
+        self.images.insert(key, entry);
+        pixels
+    }
+
+    fn make_room(&mut self, bytes: usize) -> bool {
+        if bytes == 0 || bytes > MAX_BYTES {
+            return false;
+        }
+        while self.bytes + bytes > MAX_BYTES || self.images.len() >= MAX_ENTRIES {
+            // The current scene may still hold the pixels of any image it
+            // used. Evicting those entries would not reclaim their memory.
+            let Some(oldest) = self.images.front_entry() else {
+                return false;
+            };
+            if oldest.get().paint == self.paint {
+                return false;
+            }
+            self.bytes -= oldest.remove().bytes();
+        }
+        true
+    }
+
+    #[cfg(all(test, feature = "molio"))]
+    pub(super) fn last_image(&self) -> Weak<RgbaImage> {
+        Arc::downgrade(self.images.back().unwrap().1.pixels.as_ref().unwrap())
     }
 }
 
-impl super::RasterPaintResources {
-    pub(crate) fn svg_tile(
-        &mut self,
-        svg: &Arc<SvgPaintScene>,
-        width: u32,
-        height: u32,
-    ) -> Option<&Arc<RgbaImage>> {
-        let image = self.svg_images.as_mut()?.rasterize(svg, width, height)?;
-        #[cfg(feature = "molio")]
-        if let Some(cache) = &mut self.viewport {
-            cache.tile = Some((Arc::downgrade(svg), image.clone()));
-        }
-        Some(image)
+#[cfg(test)]
+mod tests {
+    use super::super::tests::native_svg_scene;
+    use super::*;
+
+    #[test]
+    fn raster_budget_evicts_oldest_unused_pixels_and_protects_the_current_paint() {
+        let svg = native_svg_scene(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2"/></svg>"#,
+            2.0, 2.0,
+        );
+        let mut cache = RasterCache::default();
+        let tile = |cache: &mut RasterCache, size: u32| {
+            let placement = LayoutTransform2D::scale(f64::from(size) / 2.0, 1.0);
+            let image = cache
+                .rasterize(
+                    &svg,
+                    [size, 2],
+                    [size, 2],
+                    placement,
+                    Rect::new(0.0, 0.0, 4.0, 2.0),
+                )
+                .unwrap();
+            Arc::downgrade(&image)
+        };
+        let first = tile(&mut cache, 2);
+        let second = tile(&mut cache, 3);
+        assert_eq!(cache.bytes, 40);
+        assert!(!cache.make_room(MAX_BYTES));
+        cache.resources(0);
+        assert!(first.ptr_eq(&tile(&mut cache, 2)));
+        assert!(cache.make_room(MAX_BYTES - 16));
+        assert!(second.upgrade().is_none());
+        assert_eq!(cache.bytes, 16);
+        assert!(!cache.make_room(MAX_BYTES + 1));
+        assert!(first.upgrade().is_some());
+        drop(svg);
+        cache.resources(0);
+        assert_eq!(cache.bytes, 0);
+        assert!(first.upgrade().is_none());
     }
 }
