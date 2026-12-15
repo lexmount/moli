@@ -778,7 +778,9 @@ pub(in crate::native_bridge) fn button_form_action_getter_function<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let value = element_attribute(runtime, handle, "formaction")
+    let value = runtime
+        .dom_host()
+        .get_attribute_ns(handle, None, "formaction")
         .filter(|value| !value.is_empty())
         .map(|_| resolve_url_like_attribute(runtime, handle, "formaction"))
         .unwrap_or_else(|| runtime.document_url().to_string());

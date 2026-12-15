@@ -951,6 +951,36 @@ fn legacy_platform_objects_use_webidl_property_descriptors_and_key_order() {
     );
 }
 #[test]
+fn reflected_url_properties_resolve_only_html_attributes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://reflected-url-properties-resolve-only-html-attributes.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const foreign = "urn:foreign";
+          for (const [tag, key] of [["a","href"], ["area","href"], ["base","href"], ["link","href"],
+                                   ["q","cite"], ["blockquote","cite"], ["source","src"], ["input","src"],
+                                   ["form","action"], ["input","formAction"], ["button","formAction"]]) {
+            const element = document.createElement(tag), name = key.toLowerCase();
+            const fallback = element[key];
+            element.setAttributeNS(foreign, name, "https://foreign.test/ignored");
+            if (element[key] !== fallback) throw Error(tag + "." + key + " fallback");
+            element.setAttributeNS(null, name, "/local?q=ok");
+            if (element[key] !== new URL("/local?q=ok", document.URL).href)
+              throw Error(tag + "." + key + " URL " + element[key]);
+            if ((tag === "a" || tag === "area") &&
+                (element.pathname !== "/local" || element.search !== "?q=ok")) return false;
+            element.removeAttributeNS(null, name);
+            if (element[key] !== fallback || element.getAttributeNS(foreign, name) !== "https://foreign.test/ignored")
+              return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn access_key_label_matches_chromium_single_key_surface() {
     let mut vm = new_storage_test_vm("https://access-key-label.test/");
 

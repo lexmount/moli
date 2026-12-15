@@ -109,7 +109,7 @@ fn input_src_getter_from_receiver<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let value = match element_attribute(runtime, handle, "src") {
+    let value = match runtime.dom_host().get_attribute_ns(handle, None, "src") {
         None => String::new(),
         // `HTMLInputElement.src` is a reflected URL attribute, so present-but-empty resolves
         // against the document URL while a missing attribute stays the empty string.
@@ -245,7 +245,9 @@ fn input_form_action_getter_from_handle<'s>(
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    let value = element_attribute(runtime, handle, "formaction")
+    let value = runtime
+        .dom_host()
+        .get_attribute_ns(handle, None, "formaction")
         .filter(|value| !value.is_empty())
         .map(|_| resolve_url_like_attribute(runtime, handle, "formaction"))
         .unwrap_or_else(|| runtime.document_url().to_string());
