@@ -1669,10 +1669,10 @@ impl SubresourceResponseBodyWriter {
         }
     }
 
-    /// Once the whole response cannot be retained, release its prefix too.
-    /// A partial capture must never be exposed as the complete response.
+    /// A higher limit can extend an intact capture. Once the prefix is
+    /// discarded the writer stays absent, even if the limit rises again.
     pub fn limit_capture(&mut self, limit: usize) {
-        self.capture_limit = self.capture_limit.min(limit);
+        self.capture_limit = limit;
         if self.len > self.capture_limit {
             self.writer = None;
         }
@@ -4619,6 +4619,19 @@ mod tests {
     }
 
     #[test]
+    fn response_body_limit_can_increase_while_the_prefix_is_intact() {
+        let mut writer = SubresourceResponseBodyWriter::default();
+        writer.limit_capture(8);
+        writer.append(b"abcdef");
+        writer.limit_capture(32);
+        writer.append(b"ghijkl");
+        assert_eq!(
+            writer.finish().materialize_bytes().unwrap(),
+            b"abcdefghijkl"
+        );
+    }
+
+    #[test]
     fn response_body_over_budget_drops_spilled_bytes_but_keeps_counting() {
         let pool = DiskPool::new(None).unwrap();
         let mut writer = pooled_body_writer(2, &pool);
@@ -4627,6 +4640,7 @@ mod tests {
         let before = pool.diagnostics();
         assert!(before.disk_footprint_bytes > 0);
         writer.append(b"e");
+        writer.limit_capture(32);
         writer.append(b"fghijkl");
         let after = pool.diagnostics();
         assert_eq!(after.disk_footprint_bytes, before.disk_footprint_bytes);

@@ -5,6 +5,7 @@ use moli_fetch::{FetchCancelHandle, StreamingRawResponse};
 use moli_file_api::{BlobData, BlobReadCompletion, BlobSource, body_data::read_body_on_worker};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use crate::network::NetworkEventSubscription;
 use crate::types::{SubresourceResponseBody, SubresourceResponseBodyWriter};
 
 /// A pending response body, independent of any Page, V8 context or decision
@@ -69,7 +70,10 @@ impl BodyTransport {
 /// Cancelling a Page consumer can seal its delivered prefix immediately.
 #[derive(Debug)]
 enum BodyCapture {
-    Receiving(SubresourceResponseBodyWriter),
+    Receiving {
+        writer: SubresourceResponseBodyWriter,
+        xhr: Option<NetworkEventSubscription>,
+    },
     Cached {
         body: SubresourceResponseBody,
         delivered: usize,
@@ -78,9 +82,16 @@ enum BodyCapture {
 }
 
 impl BodyCapture {
+    fn receiving(disk_pool: Option<moli_disk_pool::DiskPool>) -> Self {
+        Self::Receiving {
+            writer: SubresourceResponseBodyWriter::with_disk_pool(disk_pool),
+            xhr: None,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
-            Self::Receiving(writer) => writer.len(),
+            Self::Receiving { writer, .. } => writer.len(),
             Self::Cached { delivered, .. } => *delivered,
             Self::Complete(body) => body.len(),
         }
@@ -88,7 +99,7 @@ impl BodyCapture {
 
     fn read_chunk(&self, offset: usize, size: usize) -> std::io::Result<Vec<u8>> {
         match self {
-            Self::Receiving(writer) => writer.read_chunk(offset, size),
+            Self::Receiving { writer, .. } => writer.read_chunk(offset, size),
             Self::Cached { body, delivered } => {
                 body.read_chunk(offset, size.min(delivered.saturating_sub(offset)))
             }
@@ -97,7 +108,7 @@ impl BodyCapture {
     }
 
     fn finish(&mut self) -> SubresourceResponseBody {
-        if let Self::Receiving(writer) = self {
+        if let Self::Receiving { writer, .. } = self {
             *self = Self::Complete(std::mem::take(writer).finish_with_buffered_tail());
         } else if let Self::Cached { body, delivered } = self {
             *self = Self::Complete(body.prefix(*delivered));
@@ -124,7 +135,9 @@ impl BlobSource for CapturedBodySource {
                         drop(capture);
                         body.read_chunk(range.start, range.len())
                     }
-                    BodyCapture::Receiving(writer) => writer.read_chunk(range.start, range.len()),
+                    BodyCapture::Receiving { writer, .. } => {
+                        writer.read_chunk(range.start, range.len())
+                    }
                 }
             };
             complete(result.and_then(|bytes| {
@@ -151,9 +164,7 @@ impl ResourceInterceptionBody {
                 body: SubresourceResponseBody::from_body_data(data.clone()),
                 delivered: 0,
             },
-            None => {
-                BodyCapture::Receiving(SubresourceResponseBodyWriter::with_disk_pool(disk_pool))
-            }
+            None => BodyCapture::receiving(disk_pool),
         };
         let cancel = response.cancellation_handle();
         Self::receiving(BodyTransport::Network(Box::new(response)), cancel, capture)
@@ -168,7 +179,7 @@ impl ResourceInterceptionBody {
         Self::receiving(
             BodyTransport::Pipe { chunks, completion },
             cancel,
-            BodyCapture::Receiving(SubresourceResponseBodyWriter::with_disk_pool(disk_pool)),
+            BodyCapture::receiving(disk_pool),
         )
     }
 
@@ -189,16 +200,21 @@ impl ResourceInterceptionBody {
     pub(crate) fn prepare_xhr_delivery(&mut self) {
         self.sequential_xhr = Arc::get_mut(&mut self.state).is_some()
             && Arc::get_mut(&mut self.captured).is_some_and(|capture| {
-                matches!(capture.get_mut(), BodyCapture::Receiving(writer) if writer.is_empty())
+                matches!(capture.get_mut(), BodyCapture::Receiving { writer, .. } if writer.is_empty())
             });
     }
 
-    pub(crate) fn limit_xhr_capture(&self, limit: usize) {
+    pub(crate) fn bind_xhr_capture(&self, observers: &NetworkEventSubscription) {
         if !self.sequential_xhr {
             return;
         }
-        match &mut *self.captured.lock() {
-            BodyCapture::Receiving(writer) => writer.limit_capture(limit),
+        let mut capture = self.captured.lock();
+        let limit = observers.response_body_limit();
+        match &mut *capture {
+            BodyCapture::Receiving { writer, xhr } => {
+                writer.limit_capture(limit);
+                *xhr = Some(observers.clone());
+            }
             BodyCapture::Complete(body) if body.len() > limit => {
                 *body = SubresourceResponseBody::uncaptured(body.len());
             }
@@ -397,12 +413,17 @@ impl ResourceInterceptionBody {
                 let append = {
                     let mut capture = self.captured.lock();
                     match &mut *capture {
-                        BodyCapture::Receiving(writer) if writer.may_write_to_disk(bytes.len()) => {
+                        BodyCapture::Receiving { writer, xhr } => {
+                            // Transport capture precedes the Page chunk callback.
+                            // Sample live demand here before discarding any bytes.
+                            if let Some(observers) = xhr {
+                                writer.limit_capture(observers.response_body_limit());
+                            }
+                            if !writer.may_write_to_disk(bytes.len()) {
+                                writer.append(&bytes);
+                                return Ok(Some(bytes));
+                            }
                             true
-                        }
-                        BodyCapture::Receiving(writer) => {
-                            writer.append(&bytes);
-                            return Ok(Some(bytes));
                         }
                         BodyCapture::Cached { delivered, .. } => {
                             *delivered += bytes.len();
@@ -414,7 +435,7 @@ impl ResourceInterceptionBody {
                 if append {
                     let capture = self.captured.clone();
                     let bytes = tokio::task::spawn_blocking(move || {
-                        if let BodyCapture::Receiving(writer) = &mut *capture.lock() {
+                        if let BodyCapture::Receiving { writer, .. } = &mut *capture.lock() {
                             writer.append(&bytes);
                             Some(bytes)
                         } else {
@@ -474,7 +495,7 @@ mod tests {
             offset += chunk.len();
             if offset == 8 * 64 * 1024 {
                 // The Page consumes its first task after the queue fills.
-                body.limit_xhr_capture(0);
+                body.bind_xhr_capture(&NetworkEventSubscription::default());
             }
             if eof {
                 break;
@@ -499,7 +520,7 @@ mod tests {
         drop(tx);
         done.send(Ok(())).unwrap();
         assert_eq!(body.read_chunk(0, 3).await.unwrap().0, b"sha");
-        body.limit_xhr_capture(0);
+        body.bind_xhr_capture(&NetworkEventSubscription::default());
         assert_eq!(body.read_chunk(3, 3).await.unwrap().0, b"red");
         assert_eq!(
             reader

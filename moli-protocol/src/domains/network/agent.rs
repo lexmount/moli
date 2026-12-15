@@ -1232,6 +1232,10 @@ pub(crate) enum CapturedResponseBodyState {
 }
 
 impl CapturedResponseBody {
+    pub(crate) fn is_pending(&self) -> bool {
+        matches!(self.state, CapturedResponseBodyState::Pending)
+    }
+
     #[cfg(test)]
     pub(crate) fn body(&self) -> String {
         match &self.state {
@@ -1453,7 +1457,7 @@ impl CapturedResponseBodyStore {
         if self
             .bodies
             .get(request_id)
-            .is_some_and(|body| matches!(body.state, CapturedResponseBodyState::Pending))
+            .is_some_and(CapturedResponseBody::is_pending)
         {
             let (id, body) = self.bodies.remove_entry(request_id).unwrap();
             self.buffer(id, body, len);
@@ -1481,8 +1485,16 @@ impl CapturedResponseBodyStore {
                 }
                 if source.is_captured() {
                     let bytes = source.retained_size_bytes();
-                    self.bodies.remove(&request_id);
-                    self.buffer(request_id, body, bytes);
+                    // The first chunk established the FIFO position. EOF only
+                    // reconciles the final backing size with the bytes charged.
+                    match self.buffered_bodies.update(&request_id, body, bytes) {
+                        Ok(evicted) => self.mark_evicted(evicted),
+                        Err(body) => {
+                            // Empty and non-streamed responses have no charge yet.
+                            self.bodies.remove(&request_id);
+                            self.buffer(request_id, body, bytes);
+                        }
+                    }
                     return;
                 }
                 body.mark_evicted();
@@ -2446,6 +2458,41 @@ mod tests {
                 .is_none()
         );
         assert_eq!(agent.response_body_limit(), 3);
+    }
+
+    #[test]
+    fn response_body_completion_preserves_first_chunk_order_and_charges_the_backing() {
+        use moli_bounded_buffer::ByteLimits;
+        use moli_page_types::SubresourceResponseBody;
+
+        let mut store = CapturedResponseBodyStore::with_limits(ByteLimits::new(9, 6));
+        for id in ["first", "second"] {
+            store.record(
+                id.to_owned(),
+                CapturedResponseBody {
+                    state: CapturedResponseBodyState::Pending,
+                    collector_ids: Default::default(),
+                    collection_was_gated: false,
+                },
+            );
+            store.charge_chunk(id, 4);
+        }
+        store.finish("second", CapturedBody::from_string("bbbb".to_owned()));
+        // The visible prefix retains a five-byte allocation at EOF.
+        let first = SubresourceResponseBody::from_bytes(b"aaaa!".to_vec()).prefix(4);
+        store.finish(
+            "first",
+            CapturedBody::from_subresource_response_body(&first),
+        );
+        assert_eq!(store.buffered_body_bytes(), 9);
+        assert_eq!(store.get("first").unwrap().body(), "aaaa");
+        store.finish("third", CapturedBody::from_string("cc".to_owned()));
+        assert!(matches!(
+            store.get("first").unwrap().state,
+            CapturedResponseBodyState::Evicted
+        ));
+        assert_eq!(store.get("second").unwrap().body(), "bbbb");
+        assert_eq!(store.buffered_body_bytes(), 6);
     }
 
     #[test]

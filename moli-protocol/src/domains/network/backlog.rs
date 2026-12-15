@@ -415,7 +415,7 @@ fn emit_complete_subresource_network_delivery_record(
                     owner,
                     response_body,
                     request_id,
-                    event_session_ids,
+                    event_session_ids.to_vec(),
                 );
             }
             for event_session_id in event_session_ids {
@@ -437,7 +437,7 @@ fn emit_complete_subresource_network_delivery_record(
                 owner,
                 error_text.clone(),
                 request_id,
-                event_session_ids,
+                event_session_ids.to_vec(),
             );
             for event_session_id in event_session_ids {
                 emit_loading_failed(
@@ -750,6 +750,17 @@ fn emit_staged_subresource_body_finished(
     {
         return false;
     }
+    // Network may have been disabled and re-enabled since request start.
+    // Only the original pending entries can take ownership of a terminal body.
+    let pending_sessions = event_session_ids
+        .iter()
+        .filter(|id| {
+            runtime_slot
+                .response_body_for_session(request_id, id.as_deref())
+                .is_some_and(|body| body.is_pending())
+        })
+        .cloned()
+        .collect();
     let output = delivery_output.output();
     let request = output.request();
     let snapshot = request.snapshot();
@@ -765,7 +776,7 @@ fn emit_staged_subresource_body_finished(
                 owner,
                 response_body,
                 request_id,
-                event_session_ids,
+                pending_sessions,
             );
             for event_session_id in event_session_ids {
                 if output.data_was_streamed() {
@@ -799,7 +810,7 @@ fn emit_staged_subresource_body_finished(
                 owner,
                 error_text.clone(),
                 request_id,
-                event_session_ids,
+                pending_sessions,
             );
             for event_session_id in event_session_ids {
                 emit_loading_failed(
@@ -823,7 +834,7 @@ fn emit_staged_subresource_body_finished(
                 owner,
                 partial_body,
                 request_id,
-                event_session_ids,
+                pending_sessions,
             );
             for event_session_id in event_session_ids {
                 emit_loading_failed(
@@ -980,7 +991,7 @@ fn record_subresource_response_body_source(
     owner: &CommandOwnerScope,
     response_body: &SubresourceResponseBody,
     request_id: &str,
-    session_ids: &[Option<String>],
+    session_ids: Vec<Option<String>>,
 ) {
     let captured_body = crate::conn::CapturedBody::from_subresource_response_body(response_body);
     let data_type = crate::automation::DevToolsNetworkDataType::Response;
@@ -1002,7 +1013,7 @@ fn record_subresource_response_body_source(
     runtime_slot.record_captured_response_body_source_with_collector_scope(
         request_id.to_owned(),
         captured_body,
-        session_ids.to_vec(),
+        session_ids,
         collector_ids,
         collection_was_gated,
     );
@@ -1071,7 +1082,7 @@ fn record_subresource_failed_response_body(
     owner: &CommandOwnerScope,
     error_text: String,
     request_id: &str,
-    session_ids: &[Option<String>],
+    session_ids: Vec<Option<String>>,
 ) {
     let collector_ids = conn.network_data_collector_ids_for_owner_body(
         owner,
@@ -1087,7 +1098,7 @@ fn record_subresource_failed_response_body(
     runtime_slot.record_failed_response_body_with_collector_scope(
         request_id.to_owned(),
         error_text,
-        session_ids.to_vec(),
+        session_ids,
         collector_ids,
         collection_was_gated,
     );
