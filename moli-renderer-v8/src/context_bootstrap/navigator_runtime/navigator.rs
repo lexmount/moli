@@ -287,12 +287,8 @@ struct PermissionStatusPrototypeDeclaration {
 #[webapi(
     interface = web_api_interfaces::NetworkInformation)]
 struct NavigatorConnectionDeclaration {
-    #[webapi(data_property, name = "type", enumerable, value = DEFAULT_CONNECTION_TYPE)]
-    connection_type: (),
-
-    #[webapi(data_property, enumerable, value = DEFAULT_CONNECTION_DOWNLINK_MAX)]
-    downlink_max: (),
-
+    // `type` and `downlinkMax` are installed per platform by
+    // `build_navigator_connection`.
     #[webapi(data_property, enumerable, value = DEFAULT_CONNECTION_EFFECTIVE_TYPE)]
     effective_type: (),
 
@@ -977,12 +973,39 @@ fn build_languages_array<'s>(
     Ok(array)
 }
 
+/// Chrome exposes `NetworkInformation.type` and `.downlinkMax` only where its
+/// `NetInfoDownlinkMax` feature is on: Android and ChromeOS. Desktop Chrome on
+/// Windows, macOS and Linux has neither member.
+fn network_information_exposes_type_and_downlink_max(ua_platform: &str) -> bool {
+    matches!(ua_platform, "Android" | "Chrome OS")
+}
+
 fn build_navigator_connection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    backing: v8::Local<'s, v8::Object>,
 ) -> Result<v8::Local<'s, v8::Object>> {
-    NavigatorConnectionDeclaration::default()
+    let connection = NavigatorConnectionDeclaration::default()
         .bind(scope)
-        .map_err(|error| anyhow!("failed to bind navigator.connection object: {error}"))
+        .map_err(|error| anyhow!("failed to bind navigator.connection object: {error}"))?;
+    let identity = navigator_identity_from_backing(scope, backing);
+    if network_information_exposes_type_and_downlink_max(identity.platform()) {
+        moli_webapi_declare::define_declared_enumerable_data_property(
+            scope,
+            connection,
+            "type",
+            DEFAULT_CONNECTION_TYPE,
+        )
+        .and_then(|()| {
+            moli_webapi_declare::define_declared_enumerable_data_property(
+                scope,
+                connection,
+                "downlinkMax",
+                &DEFAULT_CONNECTION_DOWNLINK_MAX,
+            )
+        })
+        .map_err(|error| anyhow!("failed to define navigator.connection members: {error}"))?;
+    }
+    Ok(connection)
 }
 
 fn build_service_worker_container<'s>(
@@ -1065,7 +1088,7 @@ pub(super) fn build_lazy_navigator_subobject_in_current_realm<'s>(
         NavigatorSubobject::MimeTypes | NavigatorSubobject::Plugins => {
             build_navigator_plugin_collection_subobject(scope, backing, subobject)?
         }
-        NavigatorSubobject::Connection => build_navigator_connection(scope)?.into(),
+        NavigatorSubobject::Connection => build_navigator_connection(scope, backing)?.into(),
         NavigatorSubobject::UserAgentData => {
             let identity = navigator_identity_from_backing(scope, backing);
             build_navigator_ua_data_object(scope, &identity).into()
@@ -1705,4 +1728,25 @@ pub(in crate::context_bootstrap) fn service_worker_container_for_client<'s>(
     ensure_navigator_subobject(scope, backing, NavigatorSubobject::ServiceWorker)
         .ok()
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+}
+
+#[cfg(test)]
+mod network_information_platform_tests {
+    use super::network_information_exposes_type_and_downlink_max;
+
+    #[test]
+    fn type_and_downlink_max_are_exposed_only_on_android_and_chrome_os() {
+        for platform in ["Windows", "macOS", "Linux", ""] {
+            assert!(
+                !network_information_exposes_type_and_downlink_max(platform),
+                "{platform:?}"
+            );
+        }
+        for platform in ["Android", "Chrome OS"] {
+            assert!(
+                network_information_exposes_type_and_downlink_max(platform),
+                "{platform:?}"
+            );
+        }
+    }
 }
