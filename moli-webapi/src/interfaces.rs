@@ -354,6 +354,7 @@ interfaces! {
     HTMLMarqueeElement: HTMLElement;
     HTMLMediaElement: HTMLElement;
     HTMLMenuElement: HTMLElement;
+    HTMLMenuListElement: HTMLElement;
     HTMLMetaElement: HTMLElement;
     HTMLMeterElement: HTMLElement;
     HTMLModElement: HTMLElement;

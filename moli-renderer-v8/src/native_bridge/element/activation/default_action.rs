@@ -1444,7 +1444,9 @@ fn dispatch_button_command_event_if_needed(
         "toggle-popover" => Some("toggle"),
         _ => None,
     };
-    if popover_action.is_some() && !element_has_attribute(runtime, target, "popover") {
+    if popover_action.is_some()
+        && super::super::popover::effective_popover_state(runtime, target).is_none()
+    {
         return true;
     }
     let Some(source) = node_wrapper_from_handle(scope, handle) else {
@@ -1463,7 +1465,7 @@ fn dispatch_button_command_event_if_needed(
     {
         let runtime = unsafe { &*runtime_ptr };
         if runtime.dom_host().is_connected(target)
-            && element_has_attribute(runtime, target, "popover")
+            && super::super::popover::effective_popover_state(runtime, target).is_some()
         {
             super::super::popover::apply_popover_invoker_action(
                 scope,

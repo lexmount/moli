@@ -731,6 +731,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLMenuElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
     ),
+    descriptor(
+        web_api_interfaces::HTMLMenuListElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
     specialized_descriptor(
         web_api_interfaces::HTMLMetaElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,

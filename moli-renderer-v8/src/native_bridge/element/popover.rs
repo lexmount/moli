@@ -1,5 +1,5 @@
 use crate::document_runtime::DomHandle;
-use crate::dom::native::Node;
+use crate::dom::native::{Element, Node};
 use crate::native_bridge::callback_value_dom_handle;
 use crate::page_task_queue::{
     RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
@@ -15,24 +15,20 @@ use super::super::throw_dom_exception;
 use super::focus::{focus_element, is_focusable, update_focus};
 use super::toggle_event::queue_element_toggle_event;
 use super::{
-    PageScriptHost, dispatch_public_event, element_attribute, element_has_attribute,
-    remove_reflected_attribute, set_reflected_attribute,
+    PageScriptHost, dispatch_public_event, element_attribute, remove_reflected_attribute,
+    set_reflected_attribute,
 };
 
-fn canonical_popover_state(raw: &str) -> &'static str {
-    if raw.is_empty() || raw.eq_ignore_ascii_case("auto") {
-        "auto"
-    } else if raw.eq_ignore_ascii_case("hint") {
-        "hint"
-    } else {
-        "manual"
-    }
+pub(super) fn effective_popover_state(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<&'static str> {
+    let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
+    element.popover_state_for_attribute(element.attribute_ns("", "popover"))
 }
 
 fn is_manual_popover(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    element_attribute(runtime, handle, "popover")
-        .as_deref()
-        .is_some_and(|value| canonical_popover_state(value) == "manual")
+    effective_popover_state(runtime, handle) == Some("manual")
 }
 
 fn popover_is_open(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -48,7 +44,7 @@ fn ensure_popover_supported(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    if element_has_attribute(runtime, handle, "popover") {
+    if effective_popover_state(runtime, handle).is_some() {
         return true;
     }
     throw_dom_exception(
@@ -381,7 +377,7 @@ pub(in crate::native_bridge) fn node_popover_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let Some(value) = v8_string(scope, canonical_popover_state(&value)) else {
+    let Some(value) = v8_string(scope, Element::canonical_popover_state(&value)) else {
         rv.set_null();
         return;
     };
@@ -509,7 +505,7 @@ pub(crate) fn perform_popover_invoker_default_action(
     let Some(target) = popover_invoker_target_for_id(runtime, invoker, &target_id) else {
         return false;
     };
-    if !element_has_attribute(runtime, target, "popover") {
+    if effective_popover_state(runtime, target).is_none() {
         return false;
     }
     apply_popover_invoker_action(scope, runtime_ptr, invoker, target, &action);
