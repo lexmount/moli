@@ -438,9 +438,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         // A command can close the menu or switch tabs before the key is released.
-        if self.menu_keys.remove(&event.keystroke.key)
-            || matches!(self.popup, Some(Popup::Context(_)))
-        {
+        if self.menu_keys.remove(&event.keystroke.key) {
             window.prevent_default();
             cx.stop_propagation();
         }
@@ -463,9 +461,14 @@ impl BrowserWindow {
             }
             return;
         };
-        self.menu_keys.insert(key.clone());
         window.prevent_default();
         cx.stop_propagation();
+        // Ignore repeats of keys already held by the page. It still owns the release.
+        if !event.is_held {
+            self.menu_keys.insert(key.clone());
+        } else if !self.menu_keys.contains(key) {
+            return;
+        }
         let modifiers = event.keystroke.modifiers;
         let primary = if cfg!(target_os = "macos") {
             modifiers.platform
