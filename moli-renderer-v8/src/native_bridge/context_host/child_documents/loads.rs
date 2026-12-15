@@ -1870,6 +1870,7 @@ fn child_document_load_outcome_from_response(
             .iter()
             .any(|hop| !hop.source.is_internal()),
         resource_timing_protocol: head
+            .network_metadata
             .negotiated_http_version
             .filter(|_| head.cache_state != moli_fetch::ResponseCacheState::Local),
     };
@@ -2047,7 +2048,7 @@ mod tests {
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             from_cache: false,
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
 
             dispatched_request: None,
         }
@@ -2100,7 +2101,7 @@ mod tests {
                         from_cache: false,
                         cache_state: Default::default(),
                         preload_state: Default::default(),
-                        negotiated_http_version: None,
+                        network_metadata: Default::default(),
                     },
                     moli_fetch::ResponseBody::materialized_bytes(
                         b"<!doctype html><body>child".to_vec(),
@@ -2167,7 +2168,7 @@ mod tests {
                         request_cookie_report: None,
                         cookie_set_reports: Vec::new(),
                         from_cache: false,
-                        negotiated_http_version: None,
+                        network_metadata: Default::default(),
 
                         dispatched_request: None,
                     })
@@ -2175,7 +2176,7 @@ mod tests {
                 from_cache: false,
                 cache_state: Default::default(),
                 preload_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             for timing_origin in [Some(&origin), None] {
                 let outcome = child_document_load_outcome_from_response(

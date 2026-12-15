@@ -101,6 +101,14 @@ observer.observe(focusDocument.body);
 "#,
                 )
                 .unwrap();
+            // The scheduler may offer user interaction work before the frame.
+            page.run_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::UserInteraction,
+                &loader,
+            )
+            .await
+            .unwrap();
+            assert_eq!(page.vm_mut().eval("active()").unwrap(), "target");
             run_opportunity(&mut page, &loader).await.unwrap();
             assert_eq!(
                 page.vm_mut().eval("trace.join('|')").unwrap(),

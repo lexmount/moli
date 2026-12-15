@@ -50,6 +50,24 @@ pub(crate) fn notify_dom_mutation(
         }
     }
     host.queue_focused_document_fixup(scope);
+    // Rendering rechecks focus for every mutation. Outside realtime rendering,
+    // a direct change to focusability must also make progress without a frame.
+    // Unrelated attribute writes must not insert empty interaction turns ahead
+    // of queued close events or drag callbacks.
+    if !host.layout_policy().is_realtime()
+        && let Some(active) = host.active_element_handle()
+        && effects.style().attribute_mutations().iter().any(|change| {
+            change.namespace().is_none()
+                && match change.local_name() {
+                    "disabled" | "hidden" | "inert" | "tabindex" | "type" | "contenteditable"
+                    | "controls" => true,
+                    "href" => change.old_value().is_some() != change.new_value().is_some(),
+                    _ => false,
+                }
+        })
+    {
+        host.queue_focused_element_check(active);
+    }
     if !effects.tool_form_changes().is_empty() {
         crate::context_bootstrap::web_mcp::note_form_changes(
             scope,

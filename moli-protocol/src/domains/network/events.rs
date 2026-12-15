@@ -569,6 +569,7 @@ pub(crate) fn emit_response_received(
         final_url,
         status,
         status_text,
+        None,
         response_headers,
         encoded_data_length,
         from_cache,
@@ -621,6 +622,7 @@ pub(crate) fn emit_response_received_without_extra_info_event(
         final_url,
         status,
         status_text,
+        None,
         response_headers,
         encoded_data_length,
         from_cache,
@@ -643,6 +645,7 @@ pub(super) fn emit_response_started(
     final_url: &Url,
     status: u16,
     status_text: Option<&str>,
+    response_mime_type: Option<&str>,
     response_headers: &[(String, Vec<u8>)],
     encoded_data_length: usize,
     from_cache: bool,
@@ -676,7 +679,7 @@ pub(super) fn emit_response_started(
             status: Some(status),
             status_text: status_text.map(str::to_owned),
             response_headers: response_headers.to_vec(),
-            response_mime_type: None,
+            response_mime_type: response_mime_type.map(str::to_owned),
             response_connection: network_metadata.connection.clone(),
             response_protocol: network_metadata
                 .negotiated_http_version

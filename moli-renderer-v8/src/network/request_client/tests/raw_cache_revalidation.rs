@@ -54,7 +54,10 @@ async fn fetch(
     let cancel = FetchCancelHandle::new();
     let result = if observe {
         client
-            .fetch_raw_stream_with_cancel_and_network_metadata(request, cancel.clone())
+            .fetch_raw_stream_with_cancel_and_network_metadata(
+                request.with_network_observation(moli_fetch::NetworkObservationMode::Headers),
+                cancel.clone(),
+            )
             .await?
     } else {
         moli_fetch::NetworkFetchResult::without_request_observation(
@@ -494,6 +497,7 @@ async fn raw_memory_cache_revalidates_cors_redirect_hops_without_reusing_tainted
     let client = ResourceRequestClient::new(&FetchConfig::default())?;
     let request = |url: Url, mode| {
         Request::new_browser("GET", url, None, Vec::new(), (&origin).into())
+            .with_network_observation(moli_fetch::NetworkObservationMode::Headers)
             .with_credentials_mode(RequestCredentialsMode::SameOrigin)
             .with_browser_request_metadata(BrowserRequestMetadata::Fetch)
             .with_page_network_policy()

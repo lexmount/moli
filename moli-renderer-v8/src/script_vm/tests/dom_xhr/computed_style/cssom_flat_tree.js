@@ -16,13 +16,15 @@
       const doc = owner.document;
       const callers = ownerIndex === 1 ? [window, owner] : [owner];
       const styles = (target, pseudo) => callers.map(caller => caller.getComputedStyle(target, pseudo));
-      const observe = (name, declarations, connected) => {
+      // Nodes outside the flat tree still enumerate property names while
+      // connected. Only detached targets lose both names and values.
+      const observe = (name, declarations, inFlatTree, connected = inFlatTree) => {
         for (const [index, declaration] of declarations.entries()) {
           const label = `owner ${ownerIndex}/${name}/caller ${index}`;
           record(label + '/length', () => connected ? declaration.length > 0 : declaration.length === 0);
-          record(label + '/color', () => declaration.color === (connected ? 'rgb(1, 2, 3)' : ''));
-          record(label + '/font', () => declaration.fontSize === (connected ? '19px' : ''));
-          record(label + '/custom', () => declaration.getPropertyValue('--flat-token') === (connected ? 'local' : ''));
+          record(label + '/color', () => declaration.color === (inFlatTree ? 'rgb(1, 2, 3)' : ''));
+          record(label + '/font', () => declaration.fontSize === (inFlatTree ? '19px' : ''));
+          record(label + '/custom', () => declaration.getPropertyValue('--flat-token') === (inFlatTree ? 'local' : ''));
           record(label + '/item', () => connected ? declaration.item(0) !== '' : declaration.item(0) === '');
           record(label + '/cssText', () => declaration.cssText === '');
         }
@@ -55,8 +57,8 @@
       light.appendChild(descendant);
       host.appendChild(light);
       const lightHeld = styles(light), descendantHeld = styles(descendant);
-      observe('unslotted light', lightHeld, false);
-      observe('unslotted descendant', descendantHeld, false);
+      observe('unslotted light', lightHeld, false, true);
+      observe('unslotted descendant', descendantHeld, false, true);
       const slot = doc.createElement('slot');
       root.appendChild(slot);
       observe('assigned light held', lightHeld, true);
@@ -65,23 +67,23 @@
       fallback.appendChild(fallbackDescendant);
       slot.appendChild(fallback);
       const fallbackHeld = styles(fallback), fallbackDescendantHeld = styles(fallbackDescendant);
-      observe('inactive fallback', fallbackHeld, false);
-      observe('inactive fallback descendant', fallbackDescendantHeld, false);
+      observe('inactive fallback', fallbackHeld, false, true);
+      observe('inactive fallback descendant', fallbackDescendantHeld, false, true);
       light.remove();
       observe('active fallback held', fallbackHeld, true);
       observe('active fallback descendant held', fallbackDescendantHeld, true);
       host.appendChild(light);
-      observe('inactive fallback again', fallbackHeld, false);
-      observe('inactive fallback descendant again', fallbackDescendantHeld, false);
+      observe('inactive fallback again', fallbackHeld, false, true);
+      observe('inactive fallback descendant again', fallbackDescendantHeld, false, true);
       slot.remove();
-      observe('unassigned light held', lightHeld, false);
-      observe('unassigned descendant held', descendantHeld, false);
+      observe('unassigned light held', lightHeld, false, true);
+      observe('unassigned descendant held', descendantHeld, false, true);
       const nested = doc.createElement('article');
       const nestedRoot = nested.attachShadow({mode: 'open'});
       nested.appendChild(slot);
       root.appendChild(nested);
-      observe('slot outside flat tree', lightHeld, false);
-      observe('slot descendant outside flat tree', descendantHeld, false);
+      observe('slot outside flat tree', lightHeld, false, true);
+      observe('slot descendant outside flat tree', descendantHeld, false, true);
       nestedRoot.appendChild(doc.createElement('slot'));
       observe('slot enters flat tree', lightHeld, true);
       observe('slot descendant enters flat tree', descendantHeld, true);

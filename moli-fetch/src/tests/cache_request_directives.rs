@@ -83,7 +83,7 @@ async fn cache_only_misses_never_contact_origin_on_raw_text_html_or_buffered_pat
         assert_eq!(head.status_text.as_deref(), Some("Gateway Timeout"));
         assert!(!head.from_cache);
         assert_eq!(head.cache_state, ResponseCacheState::Local);
-        assert!(head.negotiated_http_version.is_none());
+        assert!(head.network_metadata.negotiated_http_version.is_none());
     }
     client.shutdown();
     assert_eq!(server.hits(), 0);

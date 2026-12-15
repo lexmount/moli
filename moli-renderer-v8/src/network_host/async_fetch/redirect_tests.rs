@@ -187,7 +187,7 @@ fn cors_redirect_referrer_never_recovers_stripped_information() -> Result<()> {
                 from_cache: false,
                 cache_state: Default::default(),
                 preload_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             assert_eq!(
                 redirects.advance(head, None, false,),
@@ -242,7 +242,7 @@ fn cors_redirect_modes_precede_location_parsing() -> Result<()> {
                     from_cache: false,
                     cache_state: Default::default(),
                     preload_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 };
                 let result = redirects.advance(head, None, false);
                 if mode == RequestRedirectMode::Manual {

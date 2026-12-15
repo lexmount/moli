@@ -153,6 +153,12 @@ impl PageScriptHost {
     }
 
     pub(crate) fn queue_focused_element_check(&mut self, active: DomHandle) {
+        // A realtime frame checks focus after its animation and resize callbacks.
+        // A separate user-interaction task could blur the target before either.
+        if self.layout_policy().is_realtime() {
+            self.request_realtime_rendering_opportunity();
+            return;
+        }
         let Some(target) = self
             .owner_dispatch_scope_for_node(active)
             .and_then(|scope| self.current_window_document_task_target_for_dispatch_scope(scope))

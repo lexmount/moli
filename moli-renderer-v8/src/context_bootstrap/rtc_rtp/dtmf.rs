@@ -3,9 +3,7 @@
 //! tones is unavailable. WebIDL conversion still precedes InvalidStateError.
 
 use crate::{
-    context_bootstrap::{exposed_interfaces, media_queries},
-    native_bridge::throw_dom_exception,
-    util::get_private_value,
+    context_bootstrap::media_queries, native_bridge::throw_dom_exception, util::get_private_value,
     web_api_interfaces, webidl,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -63,17 +61,7 @@ pub(super) fn build<'s>(
         .get_creation_context(scope)
         .expect("RTP sender realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let object =
-        exposed_interfaces::build_intrinsic_interface_instance(scope, "RTCDTMFSender").ok()?;
-    let prototype =
-        exposed_interfaces::ensure_intrinsic_interface_prototype(scope, "RTCDTMFSender").ok()?;
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
-    Slots::new()
-        .initialize(scope, object)
-        .expect("DTMF sender slots");
-    Some(object)
+    Slots::new().bind(scope).ok()
 }
 
 fn tone_buffer<'s>(

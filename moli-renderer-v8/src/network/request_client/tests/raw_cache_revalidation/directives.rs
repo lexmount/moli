@@ -30,7 +30,7 @@ async fn raw_memory_cache_max_stale_uses_age_and_cache_only_misses_keep_the_body
         assert_eq!(miss.cache_state, ResponseCacheState::Local);
         assert!(journal.is_empty());
         assert!(cancel.response_timing().request_started_at().is_none());
-        assert!(miss.negotiated_http_version.is_none());
+        assert!(miss.network_metadata.negotiated_http_version.is_none());
     }
     for control in ["only-if-cached, max-stale=1000", "max-stale"] {
         let (hit, journal, _) = fetch(&client, controlled(&url, control)?, true).await?;

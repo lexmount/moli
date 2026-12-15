@@ -35,7 +35,7 @@ enum LocationAttribute {
 }
 
 #[derive(WebApiObject)]
-#[webapi(fragment)]
+#[webapi(fragment = crate::web_api_interfaces::Location)]
 struct LocationOwnSurfaceDeclaration<'s> {
     location: v8::Local<'s, v8::Object>,
     #[webapi(

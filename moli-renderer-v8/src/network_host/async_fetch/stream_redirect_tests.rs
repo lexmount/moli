@@ -119,7 +119,7 @@ fn response_head(url: &url::Url, status: u16, location: Option<&str>) -> Respons
         from_cache: false,
         cache_state: Default::default(),
         preload_state: Default::default(),
-        negotiated_http_version: None,
+        network_metadata: Default::default(),
     }
 }
 

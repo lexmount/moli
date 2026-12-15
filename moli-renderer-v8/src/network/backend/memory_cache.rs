@@ -1149,7 +1149,11 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
     request_headers: &RequestHeaders,
 ) -> Option<RawSubresourceCacheKey> {
     let navigation_prefetch = same_origin_navigation_prefetch(request);
-    let resource_type = if navigation_prefetch { "navigation-prefetch" } else { raw_subresource_cache_type(request)? };
+    let resource_type = if navigation_prefetch {
+        "navigation-prefetch"
+    } else {
+        raw_subresource_cache_type(request)?
+    };
     if !request.effective_cache_mode().allows_memory_cache_store()
         || (!request.redirect_chain().is_empty() && request.transport_follows_redirects())
         || !request.method.eq_ignore_ascii_case("GET")
@@ -1227,12 +1231,14 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
 }
 
 fn raw_subresource_cache_type(request: &Request) -> Option<&'static str> {
-    if is_no_cors_script_preload(request) { return Some("script"); }
-    // Fetch and XHR must observe replacements in the partition's HTTP cache.
-    // A Page-local copy would keep serving the previous response.
+    if is_no_cors_script_preload(request) {
+        return Some("script");
+    }
     match request.resource_type {
         RequestResourceType::Raw => match request.browser_request_metadata()? {
-            BrowserRequestMetadata::JsonModule
+            BrowserRequestMetadata::Fetch
+            | BrowserRequestMetadata::Xhr
+            | BrowserRequestMetadata::JsonModule
             | BrowserRequestMetadata::TextModule
             | BrowserRequestMetadata::Manifest
             | BrowserRequestMetadata::StyleModule => Some("raw"),
@@ -2377,10 +2383,16 @@ mod tests {
         let image = Request::get("https://cache.test/app.png")
             .unwrap()
             .with_resource_type(RequestResourceType::Image);
-        let key = raw_subresource_memory_cache_key(&image).unwrap();
+        let key = raw_subresource_memory_cache_key(&image, &image.request_headers).unwrap();
         let mut raw = raw_response(image.url.as_str(), b"image");
         raw.network_metadata.connection = Some(connection.clone());
-        cache.insert_raw_subresource(key.clone(), Resource::uncached(raw), u64::MAX);
+        cache.insert_raw_subresource(
+            key.clone(),
+            Resource::uncached(raw),
+            RawSubresourceCacheLifetime::Http(u64::MAX),
+            &image.request_headers,
+            None,
+        );
         assert!(cache.contains_raw_subresource(&key));
         assert_eq!(Arc::strong_count(&connection), 1);
     }

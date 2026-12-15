@@ -2415,12 +2415,8 @@ impl ScriptVm {
                                     streaming.head.cookie_set_reports.clone(),
                                 )
                                 .with_from_cache(streaming.head.from_cache)
-                                .with_network_metadata(
-                                    streaming.head.network_metadata.clone(),
-                                )
-                                .with_network_request_headers(
-                                    streaming.network_request_headers,
-                                )
+                                .with_network_metadata(streaming.head.network_metadata.clone())
+                                .with_network_request_headers(streaming.network_request_headers)
                                 .with_load_metadata(streaming.pending.info.load_metadata);
                             if let Some(handle) = request_handle {
                                 network_record = network_record.with_request_handle(handle);
@@ -2514,16 +2510,16 @@ impl ScriptVm {
                                             streaming.head.network_metadata.clone(),
                                         )
                                         .with_network_request_extra_info(
-                                            streaming.network_request_headers.map(
-                                                |headers| moli_fetch::NetworkRequestExtraInfo {
+                                            streaming.network_request_headers.map(|headers| {
+                                                moli_fetch::NetworkRequestExtraInfo {
                                                     headers,
                                                     cookie_report: streaming
                                                         .head
                                                         .request_cookie_report
                                                         .clone()
                                                         .unwrap_or_default(),
-                                                },
-                                            ),
+                                                }
+                                            }),
                                         ),
                                     );
                             }

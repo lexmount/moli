@@ -345,6 +345,7 @@ impl FetchResourceTiming {
                 timing.first_interim_start.or(timing.final_headers_start);
         }
         entry.next_hop_protocol = head
+            .network_metadata
             .negotiated_http_version
             .filter(|_| head.cache_state != ResponseCacheState::Local)
             .map(|version| version.protocol_name().to_owned())

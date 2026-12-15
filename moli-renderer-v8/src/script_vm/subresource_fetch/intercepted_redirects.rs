@@ -72,7 +72,7 @@ impl ScriptVm {
             redirect_chain: request.redirect_chain().to_vec(),
             from_cache: redirect.from_cache,
             cache_state: Default::default(),
-            negotiated_http_version: redirect.negotiated_http_version,
+            network_metadata: redirect.network_metadata.clone(),
             preload_state: Default::default(),
         };
         let entered_window_realm = pending.execution_context.context_global().is_some();

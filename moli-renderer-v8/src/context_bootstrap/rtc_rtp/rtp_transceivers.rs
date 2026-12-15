@@ -3,7 +3,7 @@
 
 use super::rtp_parameters::{Codec, Encoding, capabilities};
 use crate::{
-    context_bootstrap::{exposed_interfaces, media_queries, media_streams},
+    context_bootstrap::{media_queries, media_streams},
     native_bridge::throw_dom_exception,
     page_task_queue::RendererPageWebRtcTaskKind,
     util::{
@@ -351,11 +351,6 @@ pub(super) fn stats_selector_matches<'s>(
     }
     count
 }
-fn instance<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::Local<'s, v8::Object>> {
-    let object = exposed_interfaces::build_intrinsic_interface_instance(scope, name).ok()?;
-    let prototype = exposed_interfaces::ensure_intrinsic_interface_prototype(scope, name).ok()?;
-    (object.set_prototype(scope, prototype.into()) == Some(true)).then_some(object)
-}
 
 fn validate_encodings(
     scope: &mut v8::PinScope<'_, '_>,
@@ -468,13 +463,14 @@ fn add_transceiver<'s>(
     let Some(receiver_track) = media_streams::new_remote_track(scope, &kind) else {
         return;
     };
-    let Some(sender) = instance(scope, "RTCRtpSender") else {
+    let Ok(sender) = web_api_interfaces::RTCRtpSender::DESCRIPTOR.new_instance(scope) else {
         return;
     };
-    let Some(receiver) = instance(scope, "RTCRtpReceiver") else {
+    let Ok(receiver) = web_api_interfaces::RTCRtpReceiver::DESCRIPTOR.new_instance(scope) else {
         return;
     };
-    let Some(transceiver) = instance(scope, "RTCRtpTransceiver") else {
+    let Ok(transceiver) = web_api_interfaces::RTCRtpTransceiver::DESCRIPTOR.new_instance(scope)
+    else {
         return;
     };
     let encodings = if parsed.init.send_encodings.is_empty() {

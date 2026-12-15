@@ -320,7 +320,7 @@ mod tests {
                 from_cache: false,
                 cache_state: Default::default(),
                 preload_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             },
             response_filter: None,
             network_request_headers: None,

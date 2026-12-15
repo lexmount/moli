@@ -301,8 +301,15 @@ where
         let completion_tx = self.completion_tx.clone();
         let started_at = Instant::now();
         let complete = move |result| {
-            let timing = CurlDnsTiming { started_at, completed_at: Instant::now() };
-            let _ = completion_tx.send(CurlDnsOwnerCompletion { request_id, result, timing });
+            let timing = CurlDnsTiming {
+                started_at,
+                completed_at: Instant::now(),
+            };
+            let _ = completion_tx.send(CurlDnsOwnerCompletion {
+                request_id,
+                result,
+                timing,
+            });
             let _ = owner_waker.wakeup();
         };
         let service = match DnsResolverService::shared() {
@@ -492,7 +499,7 @@ mod tests {
 
     #[test]
     fn delayed_claim_preserves_the_resolver_completion_clock() {
-        let mut residence = CurlDnsOwnerResidence::<u64, _>::default();
+        let mut residence = CurlDnsOwnerResidence::<u64, _>::new(DnsCachePartition::fresh());
         residence.waiting.insert(7, "pending");
         let completed_at = Instant::now();
         let timing = CurlDnsTiming {
@@ -503,7 +510,6 @@ mod tests {
             .claim(CurlDnsOwnerCompletion {
                 request_id: 7,
                 result: test_result(),
-                timing: test_timing(),
                 timing,
             })
             .expect("the exact lookup should complete");

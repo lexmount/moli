@@ -39,7 +39,7 @@ fn install_responses(vm: &mut ScriptVm, origin: &str) {
                 from_cache: false,
                 cache_state: Default::default(),
                 preload_state: Default::default(),
-                negotiated_http_version: None,
+                network_metadata: Default::default(),
             };
             let response = crate::network_host::build_fetch_response_object_for_request_mode(
                 scope,

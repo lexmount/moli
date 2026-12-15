@@ -47,7 +47,7 @@ async fn fetch_request_initializers_use_request_header_guards() {
             from_cache: false,
             cache_state: Default::default(),
             preload_state: Default::default(),
-            negotiated_http_version: None,
+            network_metadata: Default::default(),
         };
         vm.complete_async_subresource_fetch(crate::types::AsyncSubresourceFetchCompletion {
             body_is_null: None,

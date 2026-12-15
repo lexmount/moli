@@ -183,7 +183,7 @@ fn xhr_null_body_statuses_discard_buffered_and_streamed_bytes() {
                     from_cache: false,
                     cache_state: Default::default(),
                     preload_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 };
                 if streaming {
                     let body_source_id = crate::network_host::new_network_body_source_id();
@@ -358,7 +358,7 @@ fn xhr_null_body_late_completion_preserves_a_replacement_requests_progress() {
                     from_cache: false,
                     cache_state: Default::default(),
                     preload_state: Default::default(),
-                    negotiated_http_version: None,
+                    network_metadata: Default::default(),
                 },
                 network_request_headers: None,
             },

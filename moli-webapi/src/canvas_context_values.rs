@@ -8,7 +8,9 @@ use crate::image_data::new_uint8_clamped_array_from_bytes;
 use crate::interfaces as web_api_interfaces;
 use moli_canvas::DEFAULT_FONT;
 use moli_v8_util::{set_private_value, throw_type_error};
-use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration, WebApiValue};
+use moli_webapi_declare::{
+    WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration, WebApiValue,
+};
 use moli_webidl as webidl;
 use std::str::FromStr;
 
