@@ -236,6 +236,15 @@ fn computed_decoration_lines(
         })
 }
 
+fn has_default_decoration_appearance(style: &ComputedValues) -> bool {
+    style.clone_text_decoration_color().is_currentcolor()
+        && style.clone_text_decoration_style() == TextDecorationStyle::Solid
+        && matches!(
+            style.clone_text_decoration_thickness(),
+            GenericTextDecorationLength::Auto
+        )
+}
+
 struct DeclaredDecoration {
     lines: TextDecorationLine,
     important: bool,
@@ -650,6 +659,12 @@ impl<'a> InlineStyleChange<'a> {
 
     fn declaration(self) -> String {
         format!("{}: {};", self.property(), self.css_value())
+    }
+
+    fn matches_declaration(self, value: &str) -> bool {
+        value == self.declaration()
+            || self.property() == TEXT_DECORATION
+                && value == format!("{TEXT_DECORATION_LINE}: {};", self.css_value())
     }
 
     fn matches(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
@@ -1566,12 +1581,8 @@ impl InlineStyleEdit<'_, '_, '_> {
         };
         for node in self.selection()?.elements {
             if let Some((style, line)) = added_decoration {
-                // If this tag's own decoration was suppressed, keep the tag
-                // and apply the requested line in a separate wrapper.
-                if self.is_strike_alias(node)
-                    || self.css && !self.dom().is_html_element_named(node, style.tag())
-                {
-                    changed |= self.combine_decorations(node, line)?;
+                if self.css || self.is_strike_alias(node) {
+                    changed |= self.combine_decorations(node, style, line)?;
                 }
             } else {
                 changed |= self.clear_conflicting_style(node)?;
@@ -2129,7 +2140,12 @@ impl InlineStyleEdit<'_, '_, '_> {
         Some(())
     }
 
-    fn combine_decorations(&mut self, node: DomHandle, line: TextDecorationLine) -> Option<bool> {
+    fn combine_decorations(
+        &mut self,
+        node: DomHandle,
+        command: EditingInlineStyle,
+        line: TextDecorationLine,
+    ) -> Option<bool> {
         let dom_node = self.dom().node(node)?;
         let element = dom_node.as_element()?;
         let presentation = is_decoration_element(dom_node);
@@ -2150,7 +2166,25 @@ impl InlineStyleEdit<'_, '_, '_> {
             return Some(false);
         };
         let lines = style.clone_text_decoration_line();
-        if lines.is_empty() || lines.contains(line) {
+        // A fully selected plain tag can join the neighboring text. As for
+        // other selected <s> aliases, use the line longhand in CSS mode.
+        if lines == line
+            && command.is_semantic(dom_node)
+            && element.attributes().is_empty()
+            && has_default_decoration_appearance(&style)
+            && is_inline_node(self.runtime(), node)
+        {
+            if self.css && self.is_strike_alias(node) {
+                let wrapper = self.replace_inline_tag(node, "span")?;
+                self.write_style(wrapper, TEXT_DECORATION_LINE, command.value(true), false)?;
+            } else {
+                unwrap_editing_element(self.scope, self.runtime_ptr, node, self.bookmarks)?;
+            }
+            return Some(true);
+        }
+        // If this tag's own decoration was suppressed, keep the tag and
+        // apply the requested line in a separate wrapper.
+        if lines.is_empty() || lines.contains(line) || element.is_html_element(command.tag()) {
             return Some(false);
         }
         let replace = presentation
@@ -2207,12 +2241,8 @@ impl InlineStyleEdit<'_, '_, '_> {
     ) -> Option<()> {
         // Using the shorthand also resets the color, style and thickness.
         let property = if declared.as_ref().is_none_or(|d| d.simple_shorthand)
-            && style.clone_text_decoration_color().is_currentcolor()
-            && style.clone_text_decoration_style() == TextDecorationStyle::Solid
-            && matches!(
-                style.clone_text_decoration_thickness(),
-                GenericTextDecorationLength::Auto
-            ) {
+            && has_default_decoration_appearance(style)
+        {
             TEXT_DECORATION
         } else {
             TEXT_DECORATION_LINE
@@ -2682,8 +2712,10 @@ impl InlineStyleEdit<'_, '_, '_> {
                 element.is_html_element("span")
                     && element.attributes().len() == 1
                     && element.attribute("style").is_some_and(|value| {
-                        declaration
-                            .map_or_else(|| value == change.declaration(), |style| value == style)
+                        declaration.map_or_else(
+                            || change.matches_declaration(value),
+                            |style| value == style,
+                        )
                     })
             }
         };
