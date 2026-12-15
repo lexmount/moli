@@ -1093,6 +1093,36 @@ fn svg_historical_interfaces_keep_current_element_constructors_only() {
 }
 
 #[test]
+fn svg_matrix_component_writes_update_the_transform_and_owner() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-matrix-component-writes-update-the-transform-and-owner.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          g.setAttribute('transform', 'rotate(20 1 4)');
+          const list = g.transform.baseVal;
+          const item = list.getItem(0);
+          const matrix = item.matrix;
+          matrix.e = 12;
+          if (item.type !== SVGTransform.SVG_TRANSFORM_MATRIX || item.angle !== 0 ||
+              item.matrix !== matrix || g.cloneNode(false).transform.baseVal.getItem(0).matrix.e !== 12) return false;
+          const animated = g.transform.animVal.getItem(0).matrix;
+          try { animated.e = 76; return false; } catch (e) {
+            if (e.name !== 'NoModificationAllowedError') return false;
+          }
+          matrix.f = { valueOf() { g.setAttribute('transform', 'scale(5 6)'); return 3; } };
+          if (matrix.f !== 3 || g.getAttribute('transform') !== 'scale(5 6)' ||
+              list.getItem(0).matrix.d !== 6) return false;
+          const standalone = document.createElementNS(g.namespaceURI, 'svg').createSVGMatrix();
+          standalone.a = 7;
+          return standalone.a === 7 && g.getAttribute('transform') === 'scale(5 6)';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_animated_enumerations_reflect_typed_content_attributes() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-enumerations.test/",
