@@ -880,8 +880,8 @@ impl ScriptVm {
         cut: bool,
         sequence: Option<u64>,
     ) -> Result<Option<String>> {
-        self.with_viewport_clipboard_edit(editing, sequence, |scope, host, _| {
-            viewport_edit::copy_or_cut_viewport_selection(scope, host, cut)
+        self.with_viewport_clipboard_edit(editing, sequence, |scope, host, editing| {
+            viewport_edit::copy_or_cut_viewport_selection(scope, host, editing, cut)
         })
     }
 
