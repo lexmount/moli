@@ -301,6 +301,49 @@ fn canvas_continuing_a_closed_subpath_does_not_transform_its_start_again() {
 }
 
 #[test]
+fn canvas_clear_rect_clears_the_entire_scaled_frame() {
+    canvas_pixels(
+        "ctx.setTransform(2,0,0,2,0,0);ctx.fillRect(0,0,48,48);ctx.globalAlpha=0;ctx.clearRect(0,0,48,48);",
+        &[(0, 0), (95, 0), (0, 95), (95, 95)],
+        &[0, 0, 0, 0],
+    );
+}
+
+#[test]
+fn canvas_clear_rect_transforms_signed_edges_before_rounding_and_preserves_the_path() {
+    canvas_pixels(
+        "ctx.fillRect(0,0,96,96);ctx.rect(26,24,5,5);ctx.setTransform(-1.5,0,0,2,40,20);
+         ctx.clearRect(11,10,-10,-10);ctx.resetTransform();ctx.fill();",
+        &[(23, 20), (24, 20), (28, 26), (38, 39), (39, 39), (38, 40)],
+        &[255, 0, 255, 0, 255, 255],
+    );
+}
+
+#[test]
+fn canvas_clear_rect_only_clears_inside_rotated_and_sheared_edges() {
+    canvas_pixels(
+        "ctx.fillRect(0,0,96,96);ctx.setTransform(1,1,-1,1,48,8);ctx.clearRect(0,0,24,24);",
+        &[(48, 32), (26, 32), (26, 10), (70, 54), (4, 4)],
+        &[0, 0, 255, 255, 255],
+    );
+    canvas_pixels(
+        "ctx.fillRect(0,0,96,96);ctx.setTransform(1,0,1,1,-12,0);ctx.clearRect(0,0,24,24);",
+        &[(0, 2), (0, 22), (32, 22), (32, 2)],
+        &[0, 255, 0, 255],
+    );
+}
+
+#[test]
+fn canvas_clear_rect_ignores_empty_nonfinite_and_singular_rectangles() {
+    canvas_pixels(
+        "ctx.fillRect(0,0,96,96);ctx.clearRect(1.25,0,0,20);ctx.clearRect(0,0,Infinity,20);
+         ctx.scale(0,1);ctx.clearRect(0,0,96,96);",
+        &[(1, 5), (10, 10)],
+        &[255, 255],
+    );
+}
+
+#[test]
 fn canvas_stroke_rect_uses_current_transform_without_changing_default_path() {
     canvas_pixels(
         "ctx.rect(5,5,10,10);ctx.translate(20,0);ctx.strokeRect(0,30,10,10);ctx.resetTransform();ctx.fill();",

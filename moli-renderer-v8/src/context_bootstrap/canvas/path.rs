@@ -311,7 +311,7 @@ impl Canvas2dPathState {
         self.transform
     }
 
-    fn map_point(&self, x: f64, y: f64) -> (f64, f64) {
+    pub(super) fn map_point(&self, x: f64, y: f64) -> (f64, f64) {
         let p = kurbo::Affine::new(self.transform.coefficients) * kurbo::Point::new(x, y);
         (p.x, p.y)
     }

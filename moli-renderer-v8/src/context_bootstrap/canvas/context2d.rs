@@ -24,9 +24,9 @@ use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
     DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline, blit_draw_image_filtered,
-    blit_image_data, byte_len, composite_rgba8_over, decode_raster_data_url,
-    draw_text_with_baseline, extract_image_data, measure_text_vertical_bounds, measure_text_width,
-    normalize_rect as canvas_normalize_rect, paint_rect,
+    blit_image_data, byte_len, clear_transformed_rect, composite_rgba8_over,
+    decode_raster_data_url, draw_text_with_baseline, extract_image_data,
+    measure_text_vertical_bounds, measure_text_width,
 };
 use moli_layout::{
     PaintBrush, PaintColor, PaintFillRule, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape,
@@ -826,14 +826,33 @@ fn canvas_context_clear_rect_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextClearRectArgs>(scope, &args) else {
         return;
     };
-    let Some(rect) = canvas_normalize_rect(parsed.x, parsed.y, parsed.width, parsed.height) else {
+    let CanvasContextClearRectArgs {
+        x,
+        y,
+        width,
+        height,
+    } = parsed;
+    if width == 0.0 || height == 0.0 || ![x, y, width, height].into_iter().all(f64::is_finite) {
         return;
-    };
+    }
     let Some(canvas) = canvas_owner_from_context(scope, context) else {
         return;
     };
+    let path_state = canvas_path_state(scope, context);
+    let state = path_state.borrow();
+    if state.inverse_transform().is_none() {
+        return;
+    }
+    let corners = [
+        (x, y),
+        (x + width, y),
+        (x + width, y + height),
+        (x, y + height),
+    ]
+    .map(|(x, y)| state.map_point(x, y));
+    drop(state);
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        paint_rect(pixels, width, height, rect, [0, 0, 0, 0]);
+        clear_transformed_rect(pixels, width, height, corners);
     });
 }
 
