@@ -353,7 +353,9 @@ fn add_network_data_collector_result(
     command.target_ids = validate_network_data_collector_target_ids(conn, &command.target_ids)?;
     command.browser_context_ids =
         resolve_network_data_collector_browser_context_ids(conn, &command.browser_context_ids)?;
-    conn.network_data_collectors.add_collector(command)
+    let result = conn.network_data_collectors.add_collector(command)?;
+    conn.refresh_network_collector_limits();
+    Ok(result)
 }
 
 fn remove_network_data_collector_result(
@@ -362,6 +364,7 @@ fn remove_network_data_collector_result(
 ) -> Result<AutomationResult, DevToolsError> {
     conn.network_data_collectors
         .remove_collector(&command.collector_id)?;
+    conn.refresh_network_collector_limits();
     Ok(AutomationResult::Empty)
 }
 
@@ -527,7 +530,15 @@ fn start_set_network_domain_enabled_command(
     enabled: bool,
 ) -> NetworkCommandTaskStep {
     let updated = if enabled {
-        conn.enable_network_listener_for_session_owner(cmd.session_id)
+        let limits = match settings::response_body_limits(cmd) {
+            Ok(limits) => limits,
+            Err(error) => return NetworkCommandTaskStep::Complete(error),
+        };
+        let updated = conn.enable_network_listener_for_session_owner(cmd.session_id);
+        if updated && let Some(slot) = conn.runtime_session_owner_slot_mut(cmd.session_id) {
+            slot.set_response_body_limits(cmd.session_id, limits);
+        }
+        updated
     } else {
         conn.disable_network_listener_for_session_owner(cmd.session_id)
     };

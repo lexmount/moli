@@ -1579,6 +1579,8 @@ pub struct SubresourceResponseBody {
 enum SubresourceResponseBodyInner {
     Bytes(BodyData),
     ParkableImage(ParkableImage),
+    // Transport accounting survives even when no consumer needs the bytes.
+    Uncaptured(usize),
 }
 
 impl PartialEq for SubresourceResponseBody {
@@ -1604,6 +1606,10 @@ impl PartialEq for SubresourceResponseBody {
                 SubresourceResponseBodyInner::ParkableImage(left),
                 SubresourceResponseBodyInner::ParkableImage(right),
             ) => left.shares_storage_with(right),
+            (
+                SubresourceResponseBodyInner::Uncaptured(_),
+                SubresourceResponseBodyInner::Uncaptured(_),
+            ) => true,
             _ => false,
         }
     }
@@ -1612,7 +1618,15 @@ impl PartialEq for SubresourceResponseBody {
 impl Eq for SubresourceResponseBody {}
 
 #[derive(Debug)]
-pub struct SubresourceResponseBodyWriter(BodyDataWriter);
+pub struct SubresourceResponseBodyWriter {
+    writer: Option<BodyDataWriter>,
+    len: usize,
+    capture_limit: usize,
+}
+
+fn uncaptured_body_error() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "response body was not retained")
+}
 
 impl Default for SubresourceResponseBodyWriter {
     fn default() -> Self {
@@ -1622,15 +1636,18 @@ impl Default for SubresourceResponseBodyWriter {
 
 impl SubresourceResponseBodyWriter {
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.len == 0
     }
 
     pub fn read_chunk(&self, offset: usize, max_len: usize) -> io::Result<Vec<u8>> {
-        self.0.read_range(offset, max_len)
+        self.writer
+            .as_ref()
+            .ok_or_else(uncaptured_body_error)?
+            .read_range(offset, max_len)
     }
 
     pub fn new(memory_limit: usize) -> Self {
@@ -1645,27 +1662,71 @@ impl SubresourceResponseBodyWriter {
         memory_limit: usize,
         disk_pool: Option<DiskPool>,
     ) -> Self {
-        Self(BodyDataWriter::new(memory_limit, disk_pool))
+        Self {
+            writer: Some(BodyDataWriter::new(memory_limit, disk_pool)),
+            len: 0,
+            capture_limit: usize::MAX,
+        }
+    }
+
+    /// Once the whole response cannot be retained, release its prefix too.
+    /// A partial capture must never be exposed as the complete response.
+    pub fn limit_capture(&mut self, limit: usize) {
+        self.capture_limit = self.capture_limit.min(limit);
+        if self.len > self.capture_limit {
+            self.writer = None;
+        }
     }
 
     pub fn may_write_to_disk(&self, bytes: usize) -> bool {
-        self.0.will_flush_chunk(bytes)
+        self.len.saturating_add(bytes) <= self.capture_limit
+            && self
+                .writer
+                .as_ref()
+                .is_some_and(|writer| writer.will_flush_chunk(bytes))
     }
 
     pub fn append(&mut self, bytes: &[u8]) {
-        self.0.append_or_buffer(bytes);
+        self.len = self.len.saturating_add(bytes.len());
+        if self.len > self.capture_limit {
+            self.writer = None;
+        } else if let Some(writer) = &mut self.writer {
+            writer.append_or_buffer(bytes);
+        }
     }
 
     pub fn finish(self) -> SubresourceResponseBody {
-        SubresourceResponseBody::from_body_data(self.0.finish())
+        match self.writer {
+            Some(writer) => SubresourceResponseBody::from_body_data(writer.finish()),
+            None => SubresourceResponseBody::uncaptured(self.len),
+        }
     }
 
     pub fn finish_with_buffered_tail(self) -> SubresourceResponseBody {
-        SubresourceResponseBody::from_body_data(self.0.finish_with_buffered_tail())
+        match self.writer {
+            Some(writer) => {
+                SubresourceResponseBody::from_body_data(writer.finish_with_buffered_tail())
+            }
+            None => SubresourceResponseBody::uncaptured(self.len),
+        }
     }
 }
 
 impl SubresourceResponseBody {
+    pub fn uncaptured(len: usize) -> Self {
+        Self {
+            inner: Arc::new(SubresourceResponseBodyInner::Uncaptured(len)),
+            prefix_len: None,
+        }
+    }
+
+    pub fn is_captured(&self) -> bool {
+        !matches!(
+            self.inner.as_ref(),
+            SubresourceResponseBodyInner::Uncaptured(_)
+        )
+    }
+
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self::from_body_data(bytes.into())
     }
@@ -1684,7 +1745,8 @@ impl SubresourceResponseBody {
     pub fn blob_data(&self) -> Option<BlobData> {
         match self.inner.as_ref() {
             SubresourceResponseBodyInner::Bytes(body) => Some(body.blob().slice(0..self.len())),
-            SubresourceResponseBodyInner::ParkableImage(_) => None,
+            SubresourceResponseBodyInner::ParkableImage(_)
+            | SubresourceResponseBodyInner::Uncaptured(_) => None,
         }
     }
 
@@ -1731,6 +1793,7 @@ impl SubresourceResponseBody {
 
     pub fn try_bytes(&self) -> io::Result<Cow<'_, [u8]>> {
         match self.inner.as_ref() {
+            SubresourceResponseBodyInner::Uncaptured(_) => Err(uncaptured_body_error()),
             SubresourceResponseBodyInner::Bytes(body) => match body.bytes() {
                 Some(bytes) => Ok(Cow::Borrowed(&bytes[..self.len()])),
                 None => self.materialize_bytes().map(Cow::Owned),
@@ -1787,17 +1850,18 @@ impl SubresourceResponseBody {
 
     pub fn read_chunk(&self, offset: usize, max_len: usize) -> io::Result<Vec<u8>> {
         let max_len = max_len.min(self.len().saturating_sub(offset));
-        if max_len == 0 {
+        if max_len == 0 && self.is_captured() {
             return Ok(Vec::new());
         }
         match self.inner.as_ref() {
+            SubresourceResponseBodyInner::Uncaptured(_) => Err(uncaptured_body_error()),
             SubresourceResponseBodyInner::Bytes(body) => body.read_range(offset, max_len),
             SubresourceResponseBodyInner::ParkableImage(image) => image.read_range(offset, max_len),
         }
     }
 
     pub fn write_bytes_to<W: Write>(&self, writer: &mut W) -> io::Result<()> {
-        if self.prefix_len.is_some() {
+        if self.prefix_len.is_some() && self.is_captured() {
             let mut offset = 0;
             while offset < self.len() {
                 let bytes = self.read_chunk(offset, 64 * 1024)?;
@@ -1807,6 +1871,7 @@ impl SubresourceResponseBody {
             return Ok(());
         }
         match self.inner.as_ref() {
+            SubresourceResponseBodyInner::Uncaptured(_) => Err(uncaptured_body_error()),
             SubresourceResponseBodyInner::Bytes(body) => body.write_to(writer),
             SubresourceResponseBodyInner::ParkableImage(image) => {
                 writer.write_all(&image.snapshot()?)
@@ -1816,6 +1881,7 @@ impl SubresourceResponseBody {
 
     pub fn len(&self) -> usize {
         let len = match self.inner.as_ref() {
+            SubresourceResponseBodyInner::Uncaptured(len) => *len,
             SubresourceResponseBodyInner::Bytes(body) => body.len(),
             SubresourceResponseBodyInner::ParkableImage(image) => image.len(),
         };
@@ -1827,6 +1893,7 @@ impl SubresourceResponseBody {
     /// This does not read or materialize the body, and excludes object metadata.
     pub fn retained_size_bytes(&self) -> usize {
         match self.inner.as_ref() {
+            SubresourceResponseBodyInner::Uncaptured(_) => 0,
             SubresourceResponseBodyInner::Bytes(body) => body.retained_size_bytes(),
             SubresourceResponseBodyInner::ParkableImage(image) => image.len(),
         }
@@ -1943,7 +2010,7 @@ impl SubresourceResponseWaitCriteria {
         Ok(true)
     }
 
-    fn requires_response_body(&self) -> bool {
+    pub fn requires_response_body(&self) -> bool {
         self.body_contains.is_some()
             || self.body_regex.is_some()
             || self.json_path_equals.is_some()
@@ -4549,6 +4616,32 @@ mod tests {
 
         assert_eq!(body.try_bytes().unwrap().as_ref(), &[0xe9]);
         assert_eq!(String::from_utf8_lossy(&body.try_bytes().unwrap()), "�");
+    }
+
+    #[test]
+    fn response_body_over_budget_drops_spilled_bytes_but_keeps_counting() {
+        let pool = DiskPool::new(None).unwrap();
+        let mut writer = pooled_body_writer(2, &pool);
+        writer.limit_capture(4);
+        writer.append(b"abcd");
+        let before = pool.diagnostics();
+        assert!(before.disk_footprint_bytes > 0);
+        writer.append(b"e");
+        writer.append(b"fghijkl");
+        let after = pool.diagnostics();
+        assert_eq!(after.disk_footprint_bytes, before.disk_footprint_bytes);
+        assert_eq!(after.disk_footprint_bytes, after.free_bytes as u64);
+        let body = writer.finish();
+        assert_eq!(body.len(), 12);
+        assert_eq!(body.retained_size_bytes(), 0);
+        assert!(body.blob_data().is_none());
+        assert!(body.try_bytes().is_err());
+        assert!(body.write_bytes_to(&mut Vec::new()).is_err());
+        let prefix = body.prefix(3);
+        assert_eq!(prefix.len(), 3);
+        assert!(!prefix.is_captured());
+        assert!(prefix.materialize_bytes().is_err());
+        assert!(prefix.read_chunk(0, 1).is_err());
     }
 
     #[test]

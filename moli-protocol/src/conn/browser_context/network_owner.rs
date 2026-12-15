@@ -527,10 +527,31 @@ impl CdpConnection {
         let Some(route) = self.target_session_route_for_target_id(target_id) else {
             return false;
         };
-        self.set_network_listener_enabled_for_owner(
+        let enabled = self.set_network_listener_enabled_for_owner(
             &crate::conn::CommandOwnerScope::for_route(route),
             true,
-        )
+        );
+        if enabled {
+            self.refresh_network_collector_limits();
+        }
+        enabled
+    }
+
+    // BiDi collectors can request a larger body than the CDP cache accepts.
+    // Their target-scoped demand never raises the inspector cache budget.
+    pub(crate) fn refresh_network_collector_limits(&mut self) {
+        for context in self
+            .browser_context
+            .iter_mut()
+            .chain(self.inactive_browser_contexts.iter_mut())
+        {
+            for target in context.page_targets.iter_mut() {
+                let limit = self
+                    .network_data_collectors
+                    .response_body_limit(target.target_id(), &context.id);
+                target.runtime_slot.set_network_collector_limit(limit);
+            }
+        }
     }
 
     pub fn disable_network_listener_for_target(&mut self, target_id: &str) -> bool {

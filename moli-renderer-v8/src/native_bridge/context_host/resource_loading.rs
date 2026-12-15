@@ -250,15 +250,42 @@ impl PageScriptHost {
         self.note_subresource_activity();
     }
 
-    pub(crate) fn push_network_output_item(&mut self, item: ScriptNetworkOutputItem) {
-        if let Some(source_document) = self.root_document_lifecycle_identity() {
-            self.append_live_turn_observation(
-                crate::runtime::RendererProtocolObservation::Network {
-                    source_document,
-                    item: item.clone(),
-                },
-            );
+    pub(crate) fn record_streaming_xhr_body(
+        &mut self,
+        handle: SubresourceNetworkRequestHandle,
+        body: SubresourceResponseBody,
+        protocol_observed: bool,
+    ) {
+        // The cumulative Page report outlives inspector cache eviction. A
+        // protocol-only capture must not keep its backing alive there too.
+        let len = body.len();
+        let finished = |body| {
+            ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
+                SubresourceBodyFinished::ready_after_streaming(handle, body),
+            ))
+        };
+        let mut item = finished(body);
+        if self.publish_network_observation(&item) && protocol_observed {
+            item = finished(SubresourceResponseBody::uncaptured(len));
         }
+        self.resource_network_output.record(item);
+        self.note_subresource_activity();
+    }
+
+    fn publish_network_observation(&self, item: &ScriptNetworkOutputItem) -> bool {
+        self.root_document_lifecycle_identity()
+            .is_some_and(|source_document| {
+                self.append_live_turn_observation(
+                    crate::runtime::RendererProtocolObservation::Network {
+                        source_document,
+                        item: item.clone(),
+                    },
+                )
+            })
+    }
+
+    pub(crate) fn push_network_output_item(&mut self, item: ScriptNetworkOutputItem) {
+        self.publish_network_observation(&item);
         // The page report remains authoritative diagnostic state used by CLI
         // and benchmark consumers. Protocol live delivery is owned solely by
         // the concrete output record above and no longer rediscovers this
@@ -1685,8 +1712,9 @@ impl PageScriptHost {
     ) -> Option<(String, usize, Option<usize>)> {
         let state = self.streaming_subresource_fetches.get_mut(&internal_id)?;
         let xhr = state.xhr_response.as_mut()?;
-        state.body_capture.append(bytes);
-        let chunk = xhr.append(bytes, || create_decoder(&state.head.headers));
+        let chunk = xhr.append(bytes, &mut state.body_capture, || {
+            create_decoder(&state.head.headers)
+        });
         self.note_subresource_activity();
         Some(chunk)
     }

@@ -3,7 +3,7 @@ use std::{
     fmt,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -127,15 +127,31 @@ impl PageNetworkConditionsState {
 /// Live target-level demand, shared with existing Documents and frozen loaders.
 /// Each dispatch samples it once so a hop never has a partial observation.
 #[derive(Clone, Debug, Default)]
-pub struct NetworkEventSubscription(Arc<AtomicBool>);
+pub struct NetworkEventSubscription(Arc<NetworkObservation>);
+
+#[derive(Debug, Default)]
+struct NetworkObservation {
+    events: AtomicBool,
+    response_body_limit: AtomicUsize,
+}
 
 impl NetworkEventSubscription {
     pub fn enabled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.events.load(Ordering::Relaxed)
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        self.0.store(enabled, Ordering::Relaxed);
+        self.0.events.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Raw body consumers (DevTools, response matching and traces) opt in
+    /// independently of request header and timing observation.
+    pub fn set_response_body_limit(&self, bytes: usize) {
+        self.0.response_body_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    pub fn response_body_limit(&self) -> usize {
+        self.0.response_body_limit.load(Ordering::Relaxed)
     }
 }
 

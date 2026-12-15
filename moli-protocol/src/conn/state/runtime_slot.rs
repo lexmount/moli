@@ -73,6 +73,7 @@ pub(crate) struct TargetRuntimeSlot {
     javascript_dialog_scope: TargetJavaScriptDialogScope,
     network_agent: TargetNetworkAgentState,
     network_subscription: Option<moli_core::network::NetworkEventSubscription>,
+    network_collector_limit: usize,
     prepared_document_output: Option<PreparedDocumentOutput>,
     retiring_renderer_document_outputs: Vec<RetiringRendererDocumentOutput>,
     last_started_output_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
@@ -1394,18 +1395,39 @@ impl TargetRuntimeSlot {
         &mut self,
         subscription: moli_core::network::NetworkEventSubscription,
     ) {
-        subscription.set_enabled(self.has_network_event_listeners());
         self.network_subscription = Some(subscription);
+        self.sync_network_subscription();
+    }
+
+    pub(crate) fn set_response_body_limits(
+        &mut self,
+        session_id: Option<&str>,
+        limits: moli_bounded_buffer::ByteLimits,
+    ) {
+        self.network_agent
+            .set_response_body_limits(session_id, limits);
+        self.sync_network_subscription();
+    }
+
+    pub(crate) fn set_network_collector_limit(&mut self, limit: usize) {
+        self.network_collector_limit = limit;
+        self.sync_network_subscription();
     }
 
     fn sync_network_subscription(&mut self) {
         let enabled = self.has_network_event_listeners();
+        let limit = self.network_agent.sync_response_body_limits();
         if let Some(subscription) = &self.network_subscription {
             if !enabled && subscription.enabled() {
                 // A late completion from the old observation must not populate
                 // the next subscriber's document certificate.
                 self.document_certificate = Default::default();
             }
+            subscription.set_response_body_limit(if enabled {
+                limit.max(self.network_collector_limit)
+            } else {
+                0
+            });
             subscription.set_enabled(enabled);
         }
     }
@@ -1878,15 +1900,28 @@ mod tests {
         slot.enable_primary_network_events();
         slot.bind_network_subscription(subscription.clone());
         assert!(subscription.enabled());
+        assert_eq!(subscription.response_body_limit(), 2_000_000);
+        slot.set_response_body_limits(None, moli_bounded_buffer::ByteLimits::new(100, 8));
+        assert_eq!(subscription.response_body_limit(), 8);
         slot.enable_attached_network_events("a");
         slot.enable_attached_network_events("b");
+        slot.set_response_body_limits(Some("a"), moli_bounded_buffer::ByteLimits::new(100, 32));
+        slot.set_response_body_limits(Some("b"), moli_bounded_buffer::ByteLimits::new(100, 16));
+        assert_eq!(subscription.response_body_limit(), 32);
         slot.disable_primary_network_events();
         slot.disable_attached_network_events("a");
         assert!(subscription.enabled());
+        assert_eq!(subscription.response_body_limit(), 16);
+        slot.set_network_collector_limit(64);
+        assert_eq!(subscription.response_body_limit(), 64);
+        slot.set_network_collector_limit(0);
+        assert_eq!(subscription.response_body_limit(), 16);
         slot.remove_attached_network_session("b");
         assert!(!subscription.enabled());
+        assert_eq!(subscription.response_body_limit(), 0);
         slot.enable_primary_network_events();
         assert!(subscription.enabled());
+        assert_eq!(subscription.response_body_limit(), 2_000_000);
         slot.disable_primary_network_events();
         assert!(!subscription.enabled());
     }

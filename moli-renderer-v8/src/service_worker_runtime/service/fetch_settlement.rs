@@ -360,7 +360,7 @@ impl ServiceWorkerRuntimeService {
         });
     }
 
-    pub(super) fn finish_fetch_stream_started(&self, started: ServiceWorkerFetchStreamStarted) {
+    pub(super) fn finish_fetch_stream_started(&self, mut started: ServiceWorkerFetchStreamStarted) {
         let forward = {
             let state = self.inner.state.lock();
             let Some(job) = state.pending_fetch_jobs.get(&started.event_id) else {
@@ -400,6 +400,9 @@ impl ServiceWorkerRuntimeService {
                 return;
             }
             let event = forward.then(|| {
+                if job.network_context.resource_type == crate::types::SubresourceResourceType::Xhr {
+                    started.body.prepare_xhr_delivery();
+                }
                 AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
                     AsyncSubresourceStreamingStarted {
                         capture: Some(started.body.clone()),

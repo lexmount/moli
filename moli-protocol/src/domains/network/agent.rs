@@ -15,8 +15,7 @@ use super::{
     TargetNetworkBacklogRequestIdResolver, TargetNetworkOutputQueue, TargetSubresourcePlanOutput,
 };
 
-const RESPONSE_BODY_BUFFER_MAX_TOTAL_BYTES: usize = 20_000_000;
-const RESPONSE_BODY_BUFFER_MAX_ENTRY_BYTES: usize = 2_000_000;
+pub(super) const DEFAULT_RESPONSE_BODY_LIMITS: ByteLimits = ByteLimits::new(20_000_000, 2_000_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RendererSubresourceTeardownDisposition {
@@ -28,6 +27,7 @@ enum RendererSubresourceTeardownDisposition {
 pub struct TargetNetworkAgentState {
     primary_enabled: bool,
     attached_event_session_ids: Vec<String>,
+    response_body_limits: HashMap<Option<String>, ByteLimits>,
     output_queue: TargetNetworkOutputQueue,
     active_renderer_subresource_requests:
         HashMap<SubresourceNetworkRequestHandle, RendererSubresourceTeardownDisposition>,
@@ -211,6 +211,9 @@ impl TargetNetworkAgentState {
 
     pub(crate) fn set_primary_events_enabled(&mut self, enabled: bool) {
         self.primary_enabled = enabled;
+        if !enabled {
+            self.response_body_limits.remove(&None);
+        }
     }
 
     #[cfg(test)]
@@ -342,6 +345,8 @@ impl TargetNetworkAgentState {
     }
 
     pub(crate) fn disable_attached_events(&mut self, session_id: &str) -> bool {
+        self.response_body_limits
+            .remove(&Some(session_id.to_owned()));
         let previous_len = self.attached_event_session_ids.len();
         self.attached_event_session_ids
             .retain(|enabled_session_id| enabled_session_id != session_id);
@@ -355,6 +360,51 @@ impl TargetNetworkAgentState {
 
     pub(crate) fn has_event_listeners(&self) -> bool {
         self.primary_enabled || !self.attached_event_session_ids.is_empty()
+    }
+
+    pub(crate) fn set_response_body_limits(
+        &mut self,
+        session_id: Option<&str>,
+        limits: ByteLimits,
+    ) {
+        let key = session_id
+            .filter(|id| self.attached_events_enabled_for_session(id))
+            .map(str::to_owned);
+        self.response_body_limits.insert(key, limits);
+    }
+
+    /// Sessions on a target share one inspector cache. Keep enough for the
+    /// largest active consumer and shrink it when that listener detaches.
+    pub(crate) fn sync_response_body_limits(&mut self) -> usize {
+        let listeners = self
+            .primary_enabled
+            .then_some(None)
+            .into_iter()
+            .chain(self.attached_event_session_ids.iter().cloned().map(Some));
+        let limits = listeners
+            .map(|key| {
+                self.response_body_limits
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(DEFAULT_RESPONSE_BODY_LIMITS)
+            })
+            .reduce(|a, b| {
+                ByteLimits::new(
+                    a.max_total_bytes.max(b.max_total_bytes),
+                    a.max_entry_bytes.max(b.max_entry_bytes),
+                )
+            })
+            .unwrap_or(DEFAULT_RESPONSE_BODY_LIMITS);
+        let store = &mut self.artifacts.body_artifacts.captured_response_bodies;
+        for (request_id, mut body) in store.buffered_bodies.set_limits(limits) {
+            body.mark_evicted();
+            store.bodies.insert(request_id, body);
+        }
+        if self.has_event_listeners() {
+            limits.max_entry_bytes.min(limits.max_total_bytes)
+        } else {
+            0
+        }
     }
 
     pub(crate) fn attached_events_enabled_for_session(&self, session_id: &str) -> bool {
@@ -1473,10 +1523,7 @@ struct CapturedResponseBodyStore {
 
 impl Default for CapturedResponseBodyStore {
     fn default() -> Self {
-        Self::with_limits(ByteLimits::new(
-            RESPONSE_BODY_BUFFER_MAX_TOTAL_BYTES,
-            RESPONSE_BODY_BUFFER_MAX_ENTRY_BYTES,
-        ))
+        Self::with_limits(DEFAULT_RESPONSE_BODY_LIMITS)
     }
 }
 
@@ -1513,12 +1560,19 @@ impl CapturedResponseBodyStore {
         collection_was_gated: bool,
     ) {
         let byte_charge = body.retained_size_bytes();
-        let captured = CapturedResponseBody::from_captured_body_with_collector_scope(
+        let retained = body.is_captured();
+        let mut captured = CapturedResponseBody::from_captured_body_with_collector_scope(
             body,
             session_ids,
             collector_ids,
             collection_was_gated,
         );
+        if !retained {
+            self.buffered_bodies.remove(&request_id);
+            captured.mark_evicted();
+            self.bodies.insert(request_id, captured);
+            return;
+        }
         self.bodies.remove(&request_id);
         match self
             .buffered_bodies

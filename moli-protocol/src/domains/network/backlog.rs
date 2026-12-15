@@ -980,13 +980,15 @@ fn record_subresource_response_body_source(
     let collector_ids =
         conn.network_data_collector_ids_for_owner_body(owner, data_type, captured_body.len());
     let collection_was_gated = conn.network_data_collection_is_gated_for_body(data_type);
-    conn.record_collected_network_data_body(
-        request_id.to_owned(),
-        data_type,
-        captured_body.clone(),
-        collector_ids.iter().cloned(),
-        collection_was_gated,
-    );
+    if response_body.is_captured() {
+        conn.record_collected_network_data_body(
+            request_id.to_owned(),
+            data_type,
+            captured_body.clone(),
+            collector_ids.iter().cloned(),
+            collection_was_gated,
+        );
+    }
     let Some(runtime_slot) = conn.runtime_session_owner_slot_mut_for_owner(owner) else {
         return;
     };

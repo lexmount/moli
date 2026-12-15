@@ -1241,13 +1241,14 @@ pub(super) struct ServiceWorkerControllerChangeCompletion {
     pub(super) controller: Option<ServiceWorkerObjectInfo>,
 }
 
-/// Page-owned streams capture locally. Native XHR only tracks delivery and
-/// shares the transport capture, including on cancellation before EOF.
+/// Native streams share the transport capture. Delivery length is independent
+/// of how many bytes remain available to a response body reader.
 pub(super) enum StreamingSubresourceBody {
     Local(SubresourceResponseBodyWriter),
     Native {
         body: crate::network::ResourceInterceptionBody,
         delivered: usize,
+        capture_limit: usize,
     },
 }
 
@@ -1257,8 +1258,28 @@ impl StreamingSubresourceBody {
         native: Option<crate::network::ResourceInterceptionBody>,
     ) -> Self {
         match native {
-            Some(body) => Self::Native { body, delivered: 0 },
+            Some(body) => Self::Native {
+                body,
+                delivered: 0,
+                capture_limit: usize::MAX,
+            },
             None => Self::Local(SubresourceResponseBodyWriter::with_disk_pool(disk_pool)),
+        }
+    }
+
+    pub(super) fn limit_xhr_capture(&mut self, limit: usize) {
+        match self {
+            Self::Local(writer) => writer.limit_capture(limit),
+            Self::Native {
+                body,
+                capture_limit,
+                ..
+            } => {
+                if limit < *capture_limit {
+                    *capture_limit = limit;
+                    body.limit_xhr_capture(limit);
+                }
+            }
         }
     }
 
@@ -1272,7 +1293,20 @@ impl StreamingSubresourceBody {
     pub(super) fn finish(self) -> SubresourceResponseBody {
         match self {
             Self::Local(writer) => writer.finish(),
-            Self::Native { body, delivered } => body.finish_capture(delivered),
+            Self::Native {
+                body,
+                delivered,
+                capture_limit,
+            } => {
+                // A cache hit or an independent interception reader may have
+                // completed the capture before the Page processed its first task.
+                if delivered > capture_limit {
+                    body.cancel();
+                    SubresourceResponseBody::uncaptured(delivered)
+                } else {
+                    body.finish_capture(delivered)
+                }
+            }
         }
     }
 }
@@ -1342,12 +1376,16 @@ pub(super) enum XhrStreamingDecoder {
 
 pub(super) struct XhrStreamingResponseState {
     decoder: XhrStreamingDecoder,
+    observers: crate::network::NetworkEventSubscription,
     loaded: usize,
     total: Option<usize>,
 }
 
 impl XhrStreamingResponseState {
-    pub(super) fn new(headers: &[(String, Vec<u8>)]) -> Self {
+    pub(super) fn new(
+        headers: &[(String, Vec<u8>)],
+        observers: crate::network::NetworkEventSubscription,
+    ) -> Self {
         let total = headers
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
@@ -1359,6 +1397,7 @@ impl XhrStreamingResponseState {
             });
         Self {
             decoder: XhrStreamingDecoder::Bytes,
+            observers,
             loaded: 0,
             total,
         }
@@ -1367,6 +1406,7 @@ impl XhrStreamingResponseState {
     pub(super) fn append(
         &mut self,
         bytes: &[u8],
+        capture: &mut StreamingSubresourceBody,
         create_decoder: impl FnOnce() -> XhrStreamingDecoder,
     ) -> (String, usize, Option<usize>) {
         // responseType and overrideMimeType can still change after the
@@ -1374,6 +1414,12 @@ impl XhrStreamingResponseState {
         if self.loaded == 0 {
             self.decoder = create_decoder();
         }
+        // A listener can detach mid-response. Only lower the limit: a later
+        // subscriber cannot reconstruct a prefix that was never kept.
+        if !matches!(self.decoder, XhrStreamingDecoder::Bytes) {
+            capture.limit_xhr_capture(self.observers.response_body_limit());
+        }
+        capture.append(bytes);
         self.loaded = self.loaded.saturating_add(bytes.len());
         let decoded = match &mut self.decoder {
             XhrStreamingDecoder::Text(decoder) => decoder.inner.push(bytes),
@@ -1393,7 +1439,7 @@ impl XhrStreamingResponseState {
     ) -> Option<crate::network_host::XhrStreamingBody> {
         use crate::network_host::XhrStreamingBody;
 
-        // Only reuse a decoder that saw the complete capture. Empty responses
+        // Only reuse a decoder that saw every delivered byte. Empty responses
         // and byte-oriented response types have no streaming decoder.
         if self.loaded != body_len {
             return None;

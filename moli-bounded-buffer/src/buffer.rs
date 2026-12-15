@@ -66,6 +66,27 @@ where
         self.limits
     }
 
+    /// Apply new budgets without changing the order of the surviving entries.
+    pub fn set_limits(&mut self, limits: ByteLimits) -> Vec<(K, V)> {
+        let mut evicted = Vec::new();
+        if limits.max_entry_bytes < self.limits.max_entry_bytes {
+            self.insertion_order.retain(|key| {
+                if self.entries[key].byte_len <= limits.max_entry_bytes {
+                    return true;
+                }
+                let entry = self.entries.remove(key).expect("ordered entry exists");
+                self.used_bytes -= entry.byte_len;
+                evicted.push((key.clone(), entry.value));
+                false
+            });
+        }
+        self.limits = limits;
+        while self.used_bytes > limits.max_total_bytes {
+            evicted.push(self.pop_oldest().expect("charged entry exists"));
+        }
+        evicted
+    }
+
     /// Returns the sum of the logical byte charges for retained entries.
     pub fn used_bytes(&self) -> usize {
         self.used_bytes
