@@ -1239,6 +1239,63 @@ fn clipboard_change_event_frozen_arrays_follow_constructor_realm_with_foreign_ne
 }
 
 #[test]
+fn menulist_uses_auto_popover_behavior_without_reflecting_an_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://menulist.test/",
+        "<!doctype html><button command=toggle-popover commandfor=panel>Open</button><menulist id=panel></menulist><div popover></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const panel = document.querySelector("menulist");
+  const button = document.querySelector("button");
+  const other = document.querySelector("[popover]");
+  const visible = node => node.matches(":popover-open");
+  if (typeof HTMLMenuListElement === "undefined" || !(panel instanceof HTMLMenuListElement) ||
+      !(document.createElement("menulist") instanceof HTMLMenuListElement)) return "interface";
+  if (panel.popover !== null || panel.hasAttribute("popover") ||
+      getComputedStyle(panel).display !== "none") return "initial state";
+
+  button.click();
+  if (!visible(panel) || panel.popover !== null ||
+      getComputedStyle(panel).display === "none") return "command";
+  panel.popover = "AUTO";
+  if (!visible(panel) || panel.popover !== "auto") return "explicit auto";
+  panel.popover = null;
+  if (!visible(panel) || panel.hasAttribute("popover")) return "implicit auto";
+  other.showPopover();
+  if (visible(panel) || !visible(other)) return "auto stack";
+
+  button.removeAttribute("commandfor");
+  button.removeAttribute("command");
+  button.popoverTargetElement = panel;
+  button.click();
+  if (!visible(panel) || visible(other)) return "popover target";
+  panel.popover = "manual";
+  if (visible(panel)) return "changed mode";
+  panel.showPopover();
+  other.showPopover();
+  if (!visible(panel) || !visible(other)) return "manual stack";
+  panel.removeAttribute("popover");
+  if (visible(panel) || !panel.togglePopover(true) || visible(other)) return "restore default";
+  panel.hidePopover();
+  if (visible(panel) || getComputedStyle(panel).display !== "none") return "hide";
+
+  panel.remove();
+  try { panel.showPopover(); return "detached"; }
+  catch (e) { if (e.name !== "InvalidStateError") return e.name; }
+  try { button.showPopover(); return "button"; }
+  catch (e) { if (e.name !== "NotSupportedError") return e.name; }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn opening_a_dialog_dismisses_unrelated_auto_popovers() {
     let mut vm = new_parsed_test_vm(
         "https://dialog-closes-popovers.test/",

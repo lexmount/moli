@@ -604,11 +604,11 @@ dialog {
   background-color: Canvas;
 }
 
-dialog:not([open]), [popover]:where(:not(:popover-open)) {
+dialog:not([open]), [popover]:where(:not(:popover-open)), menulist:where(:not(:popover-open)) {
   display: none;
 }
 
-dialog[open], [popover]:popover-open {
+dialog[open], [popover]:popover-open, menulist:popover-open {
   display: block;
 }
 

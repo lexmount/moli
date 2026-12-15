@@ -212,9 +212,26 @@ impl Element {
             .set_explicit_element_references(attribute, references);
     }
 
-    fn synchronize_element_reference_attribute(&mut self, namespace: &str, local_name: &str) {
-        if namespace.is_empty() && is_element_reference_attribute(local_name) {
+    fn synchronize_attribute_state_before_change(
+        &mut self,
+        namespace: &str,
+        local_name: &str,
+        next: Option<&str>,
+    ) {
+        if !namespace.is_empty() {
+            return;
+        }
+        if is_element_reference_attribute(local_name) {
             self.rare_data.clear_explicit_element_references(local_name);
+        }
+        // Compare the effective modes while the old attribute is still present.
+        // On a menulist, adding or removing an explicit auto keeps the panel open.
+        if local_name == "popover"
+            && self.popover_open()
+            && self.popover_state_for_attribute(self.attribute_ns("", "popover"))
+                != self.popover_state_for_attribute(next)
+        {
+            self.set_popover_open(false);
         }
     }
 
@@ -1247,6 +1264,22 @@ impl Element {
         self.control_state().has_custom_state(state)
     }
 
+    pub fn canonical_popover_state(raw: &str) -> &'static str {
+        if raw.is_empty() || raw.eq_ignore_ascii_case("auto") {
+            "auto"
+        } else if raw.eq_ignore_ascii_case("hint") {
+            "hint"
+        } else {
+            "manual"
+        }
+    }
+
+    pub fn popover_state_for_attribute(&self, value: Option<&str>) -> Option<&'static str> {
+        value
+            .map(Self::canonical_popover_state)
+            .or_else(|| self.is_html_element("menulist").then_some("auto"))
+    }
+
     pub fn set_popover_open(&mut self, open: bool) -> bool {
         if self.namespace() != "http://www.w3.org/1999/xhtml" {
             return false;
@@ -1400,7 +1433,7 @@ impl Element {
         prefix: Option<String>,
         value: String,
     ) -> bool {
-        self.synchronize_element_reference_attribute(&namespace, &local_name);
+        self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
         let next_value = value.clone();
         if let Some(index) = self
             .attributes
@@ -1445,7 +1478,7 @@ impl Element {
         prefix: Option<String>,
         value: String,
     ) -> bool {
-        self.synchronize_element_reference_attribute(&namespace, &local_name);
+        self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
         let next_value = value.clone();
         if let Some(index) = self.attributes.iter().position(|attribute| {
             attribute.local_name() == local_name && attribute.namespace() == namespace
@@ -1485,7 +1518,7 @@ impl Element {
     }
 
     pub fn remove_attribute(&mut self, name: &str) -> bool {
-        self.synchronize_element_reference_attribute("", name);
+        self.synchronize_attribute_state_before_change("", name, None);
         let Some(index) = self
             .attributes
             .iter()
@@ -1502,7 +1535,7 @@ impl Element {
     }
 
     pub fn remove_attribute_ns(&mut self, namespace: &str, local_name: &str) -> bool {
-        self.synchronize_element_reference_attribute(namespace, local_name);
+        self.synchronize_attribute_state_before_change(namespace, local_name, None);
         let Some(index) = self.attributes.iter().position(|attribute| {
             attribute.namespace() == namespace && attribute.local_name() == local_name
         }) else {
