@@ -485,14 +485,23 @@ pub fn perform_actions_ticks_with_state_and_viewport(
     let mut ticks = Vec::new();
     let mut cancel_list = Vec::new();
 
+    // A request may omit keyboards that still have keys held. For keyboards
+    // present in this request, read their live state in dispatch order.
+    let held = action_state
+        .key_sources
+        .iter()
+        .filter(|(id, _)| !source_ids.contains(*id))
+        .fold(0, |mask, (_, source)| mask | source.modifiers);
     for tick in 0..max_ticks {
         let mut commands = Vec::new();
         let mut duration_ms = 0;
-        for source in &mut sources {
+        for index in 0..sources.len() {
+            let source = &mut sources[index];
             let Some(action) = source.action_at(tick) else {
                 continue;
             };
             duration_ms = duration_ms.max(source.action_duration_ms(&action)?);
+            let first = commands.len();
             source.append_action_command(
                 context,
                 &action,
@@ -501,6 +510,14 @@ pub fn perform_actions_ticks_with_state_and_viewport(
                 viewport_bounds,
                 &mut cancel_list,
             )?;
+            for command in &mut commands[first..] {
+                if let AutomationCommand::DispatchMouseEvent(event) = command {
+                    event.modifiers = sources.iter().fold(held, |mask, source| match source {
+                        ClassicActionSource::Key(key) => mask | key.modifiers,
+                        _ => mask,
+                    });
+                }
+            }
         }
         ticks.push(ClassicActionTick {
             commands: coalesce_tick_touch_dispatch_commands(commands),
@@ -632,7 +649,7 @@ pub fn release_actions_commands(
                     continue;
                 }
                 source.buttons &= !mask;
-                commands.push(dispatch_mouse_event_command(
+                let mut release = dispatch_mouse_event_command(
                     context,
                     DevToolsMouseEventType::Released,
                     pointer_type_for_mouse_source(&source.pointer_type),
@@ -640,7 +657,14 @@ pub fn release_actions_commands(
                     source.y,
                     button,
                     Some(source.buttons),
-                ));
+                );
+                if let AutomationCommand::DispatchMouseEvent(event) = &mut release {
+                    event.modifiers = action_state
+                        .key_sources
+                        .values()
+                        .fold(0, |mask, source| mask | source.modifiers);
+                }
+                commands.push(release);
             }
             ClassicActionCancel::Touch { source_id } => {
                 let Some(source) = action_state.pointer_sources.get_mut(&source_id) else {

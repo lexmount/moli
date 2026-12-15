@@ -2423,6 +2423,67 @@ fn maps_pointer_actions_with_element_origin_to_shared_input_commands() {
 }
 
 #[test]
+fn action_mouse_modifiers_follow_held_keys_in_source_order() {
+    let context = ClassicDevToolsCommandContext::with_target_id("classic-session-1", "TID-1");
+    let mut state = ClassicActionState::default();
+    let origins = ClassicElementOriginViewportPoints::new();
+    perform_actions_commands_with_state(
+        &context,
+        &json!({"actions": [{
+            "type": "key", "id": "held",
+            "actions": [{"type": "keyDown", "value": "\u{E009}"}]
+        }]}),
+        &origins,
+        &mut state,
+    )
+    .unwrap();
+    let commands = perform_actions_commands_with_state(
+        &context,
+        &json!({"actions": [
+            {"type": "pointer", "id": "mouse", "actions": [
+                {"type": "pointerMove", "x": 20, "y": 10},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerUp", "button": 0}
+            ]},
+            {"type": "key", "id": "shift", "actions": [
+                {"type": "keyDown", "value": "\u{E008}"},
+                {"type": "pause"},
+                {"type": "keyUp", "value": "\u{E008}"}
+            ]},
+            {"type": "wheel", "id": "wheel", "actions": [
+                {"type": "scroll", "x": 0, "y": 0, "deltaX": 0, "deltaY": 5},
+                {"type": "pause"},
+                {"type": "scroll", "x": 0, "y": 0, "deltaX": 0, "deltaY": 5}
+            ]}
+        ]}),
+        &origins,
+        &mut state,
+    )
+    .unwrap();
+    let mouse = commands
+        .iter()
+        .filter_map(|command| match command {
+            AutomationCommand::DispatchMouseEvent(event) => {
+                Some((event.event_type, event.modifiers))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // Control is held by a keyboard omitted from this request. Shift changes
+    // between the pointer and wheel actions in the first and last ticks.
+    assert_eq!(
+        mouse,
+        [
+            (DevToolsMouseEventType::Moved, 2),
+            (DevToolsMouseEventType::Wheel, 10),
+            (DevToolsMouseEventType::Pressed, 10),
+            (DevToolsMouseEventType::Released, 10),
+            (DevToolsMouseEventType::Wheel, 2),
+        ]
+    );
+}
+
+#[test]
 fn maintains_action_state_across_commands_and_releases_pressed_sources() {
     let context = ClassicDevToolsCommandContext::with_target_id("classic-session-1", "TID-1");
     let mut state = ClassicActionState::default();
@@ -2477,6 +2538,7 @@ fn maintains_action_state_across_commands_and_releases_pressed_sources() {
     assert_eq!(command.x, 22.0);
     assert_eq!(command.y, 20.0);
     assert_eq!(command.buttons, Some(1));
+    assert_eq!(command.modifiers, 2);
 
     let release = release_actions_commands(&context, &mut state);
     assert_eq!(release.len(), 2);
@@ -2488,6 +2550,7 @@ fn maintains_action_state_across_commands_and_releases_pressed_sources() {
     assert_eq!(mouse_up.y, 20.0);
     assert_eq!(mouse_up.button, 0);
     assert_eq!(mouse_up.buttons, Some(0));
+    assert_eq!(mouse_up.modifiers, 2);
 
     let AutomationCommand::DispatchKeyEvent(key_up) = &release[1] else {
         panic!("expected key release command second");
