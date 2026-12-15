@@ -1011,7 +1011,7 @@ pub(super) struct ScriptVm {
     active_touch_pointer_handles: BTreeMap<i32, DomHandle>,
     active_touch_points: BTreeMap<i32, ActiveTouchPoint>,
     #[cfg(feature = "devtools")]
-    pending_touch_tap: Option<PendingTouchTap>,
+    touch_tap: Option<TouchTapState>,
     #[cfg(feature = "devtools")]
     suppress_next_keypress_after_canceled_raw_keydown: bool,
     suppress_compat_mouse_events: bool,
@@ -1083,7 +1083,22 @@ pub(super) struct ActiveTouchPoint {
 
 #[cfg(feature = "devtools")]
 #[derive(Clone, Copy)]
+pub(super) enum TouchTapState {
+    Pending(PendingTouchTap),
+    Clicked {
+        target: DomHandle,
+        document: DomHandle,
+        x: f64,
+        y: f64,
+        at: Instant,
+        count: i32,
+    },
+}
+
+#[cfg(feature = "devtools")]
+#[derive(Clone, Copy)]
 pub(super) struct PendingTouchTap {
+    pub click_count: i32,
     pub id: i32,
     pub target: DomHandle,
     pub document: DomHandle,
@@ -2562,7 +2577,7 @@ impl ScriptVmDefaultWorldBootstrap {
             active_touch_pointer_handles: BTreeMap::new(),
             active_touch_points: BTreeMap::new(),
             #[cfg(feature = "devtools")]
-            pending_touch_tap: None,
+            touch_tap: None,
             #[cfg(feature = "devtools")]
             suppress_next_keypress_after_canceled_raw_keydown: false,
             suppress_compat_mouse_events: false,

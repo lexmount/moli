@@ -1017,6 +1017,7 @@ pub(crate) fn activate_handle_after_touch_release(
     handle: DomHandle,
     coordinates: InputEventCoordinates,
     pointer_id: i32,
+    click_count: i32,
 ) -> RendererInputDispatchOutcome {
     click_handle_internal(
         scope,
@@ -1025,7 +1026,7 @@ pub(crate) fn activate_handle_after_touch_release(
         coordinates,
         0,
         0,
-        1,
+        click_count,
         0,
         ClickEventSource::Pointer {
             pointer_id,

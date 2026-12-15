@@ -124,3 +124,103 @@ fn touch_click_keeps_the_released_pointer_id() {
         "true",
     );
 }
+
+fn tap_at(vm: &mut StandaloneScriptVmHarness, x: f64) {
+    vm.dispatch_touch_event_at_point(x, 30.0, "touchstart", false)
+        .unwrap();
+    vm.dispatch_touch_event_at_points(&[], "touchend", false)
+        .unwrap();
+}
+
+#[test]
+fn canceled_touch_pointerdown_keeps_double_click_without_compat_mouse_events() {
+    let mut vm = click_test_vm();
+    vm.eval(
+        r#"
+        document.addEventListener("pointerdown", e => e.preventDefault());
+        document.addEventListener("click", e => e.preventDefault());
+        for (const type of ["mousedown", "mouseup"]) {
+            document.addEventListener(type, event => clicks.push(event));
+        }
+        "#,
+    )
+    .unwrap();
+    tap_at(&mut vm, 100.0);
+    tap_at(&mut vm, 102.0);
+    assert_eq!(
+        vm.eval(r#"clicks.map(e => e.type + e.detail).join(",")"#)
+            .unwrap(),
+        "click1,click2,dblclick2",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"clicks[2].isTrusted && clicks[2].constructor === MouseEvent &&
+            clicks[2].target === document.getElementById("button") && clicks[2].clientX === 102"#
+        )
+        .unwrap(),
+        "true",
+    );
+}
+
+#[test]
+fn touch_click_count_restarts_on_distance_cancel_expiration_and_target_change() {
+    let mut vm = new_rendered_test_vm(
+        "https://touch-click.test/",
+        r#"<!doctype html><style>
+            button { position: absolute; top: 0; width: 200px; height: 60px }
+            #first { left: 0 } #second { left: 200px }
+        </style><button id=first>One</button><button id=second>Two</button>"#,
+    );
+    vm.eval(
+        r#"
+        window.clicks = [];
+        for (const type of ["click", "dblclick"]) {
+            document.addEventListener(type, event => clicks.push(event));
+        }
+    "#,
+    )
+    .unwrap();
+    tap_at(&mut vm, 50.0);
+    tap_at(&mut vm, 100.0);
+    vm.dispatch_touch_event_at_point(100.0, 30.0, "touchstart", false)
+        .unwrap();
+    vm.dispatch_touch_event_at_points(&[], "touchcancel", false)
+        .unwrap();
+    tap_at(&mut vm, 100.0);
+    let Some(crate::script_vm::TouchTapState::Clicked { at, .. }) = &mut vm.touch_tap else {
+        panic!("expected a completed tap");
+    };
+    *at -= std::time::Duration::from_secs(2);
+    tap_at(&mut vm, 100.0);
+    tap_at(&mut vm, 198.0);
+    tap_at(&mut vm, 202.0);
+    assert_eq!(
+        vm.eval(r#"clicks.map(e => e.target.id + e.detail).join(",")"#)
+            .unwrap(),
+        "first1,first1,first1,first1,first1,second1",
+    );
+}
+
+#[test]
+fn consecutive_touch_clicks_restart_after_a_triple_tap_or_distant_press() {
+    let mut vm = click_test_vm();
+    vm.eval(
+        r#"
+        for (const type of ["mousedown", "mouseup"]) {
+            document.addEventListener(type, event => clicks.push(event));
+        }
+    "#,
+    )
+    .unwrap();
+    for x in [100.0, 120.0, 120.0, 120.0, 141.0] {
+        tap_at(&mut vm, x);
+    }
+    assert_eq!(
+        vm.eval(r#"clicks.map(e => e.type + e.detail).join(",")"#)
+            .unwrap(),
+        concat!(
+            "mousedown1,mouseup1,click1,mousedown2,mouseup2,click2,dblclick2,",
+            "mousedown3,mouseup3,click3,mousedown1,mouseup1,click1,mousedown1,mouseup1,click1"
+        ),
+    );
+}

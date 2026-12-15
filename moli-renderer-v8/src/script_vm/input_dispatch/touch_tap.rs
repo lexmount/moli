@@ -1,4 +1,46 @@
 use super::*;
+use std::time::{Duration, Instant};
+
+// Raw touch contacts arrive without the click count supplied by mouse input.
+const MULTI_TAP_INTERVAL: Duration = Duration::from_millis(400);
+const MULTI_TAP_DISTANCE: f64 = 20.0;
+
+impl PendingTouchTap {
+    fn click_count_for(self, target: DomHandle) -> i32 {
+        if self.target == target {
+            self.click_count
+        } else {
+            1
+        }
+    }
+}
+
+pub(super) fn next_click_count(
+    previous: Option<TouchTapState>,
+    target: DomHandle,
+    document: DomHandle,
+    x: f64,
+    y: f64,
+) -> i32 {
+    if let Some(TouchTapState::Clicked {
+        target: last_target,
+        document: last_document,
+        x: last_x,
+        y: last_y,
+        at,
+        count,
+    }) = previous
+        && target == last_target
+        && document == last_document
+        && at.elapsed() <= MULTI_TAP_INTERVAL
+        && (x - last_x).powi(2) + (y - last_y).powi(2) <= MULTI_TAP_DISTANCE.powi(2)
+    {
+        // Chromium starts a fresh sequence after a triple tap.
+        count % 3 + 1
+    } else {
+        1
+    }
+}
 
 fn update_tap_hover(
     scope: &mut v8::PinScope<'_, '_>,
@@ -62,6 +104,7 @@ pub(super) fn dispatch_touch_tap_activation(
     x: f64,
     y: f64,
     previous_hover: Option<DomHandle>,
+    completed_tap: &mut Option<TouchTapState>,
 ) -> Result<(RendererInputDispatchOutcome, Option<DomHandle>)> {
     let position = InputPosition::headless(x, y);
     let coordinates = |target, sample: Option<&PublishedFrameGeometry>| {
@@ -127,7 +170,7 @@ pub(super) fn dispatch_touch_tap_activation(
             hit,
             "mousedown",
             event_coordinates,
-            1,
+            tap.click_count_for(hit),
             0,
             1,
             0,
@@ -158,7 +201,7 @@ pub(super) fn dispatch_touch_tap_activation(
             hit,
             "mouseup",
             event_coordinates,
-            1,
+            tap.click_count_for(hit),
             0,
             0,
             0,
@@ -184,12 +227,39 @@ pub(super) fn dispatch_touch_tap_activation(
     let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
         return clear_hover();
     };
+    if is_disabled_form_control(host, target) {
+        return Ok((input_dispatch_outcome(true), hover));
+    }
+    let count = tap.click_count_for(target);
+    let at = Instant::now();
     let outcome = activate_handle_after_touch_release(
         scope,
         runtime_ptr,
         target,
         event_coordinates,
         touch_pointer_id(tap.id),
+        count,
     );
+    // click and dblclick still fire when pointerdown suppresses compatibility mouse events.
+    if count == 2 {
+        dispatch_double_click(
+            scope,
+            runtime_ptr,
+            target,
+            event_coordinates,
+            count,
+            0,
+            0,
+            0,
+        );
+    }
+    *completed_tap = Some(TouchTapState::Clicked {
+        target,
+        document: tap.document,
+        x,
+        y,
+        at,
+        count,
+    });
     Ok((outcome, hover))
 }
