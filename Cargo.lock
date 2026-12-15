@@ -6397,6 +6397,7 @@ dependencies = [
  "axum",
  "clap",
  "dirs",
+ "flate2",
  "futures-util",
  "gpui-ce",
  "gpui_ce_platform",

@@ -98,6 +98,7 @@ pub enum TabCommand {
         pointer_position: Option<(f64, f64)>,
     },
     Activity(DocumentActivity),
+    DevToolsAppearance(gpui::WindowAppearance),
     Pointer(RendererViewportPointerInput),
     PointerPosition {
         viewport_revision: u64,
@@ -159,7 +160,7 @@ struct OpenTab {
 }
 
 enum TabPage {
-    DevTools(crate::devtools::FrontendPage),
+    DevTools(crate::devtools::FrontendPage, gpui::WindowAppearance),
     Target(String, RendererPageWindowIdentity),
     New(RendererPageWindowIdentity),
     Popup(Box<RendererPopupActivationParts>),
@@ -312,7 +313,7 @@ impl BrowserHost {
                             _ = &mut stopping => break,
                             tab = requests.recv() => {
                                 let Some(tab) = tab else { break };
-                                let (context, url) = if let TabPage::DevTools(page) = &tab.page {
+                                let (context, url) = if let TabPage::DevTools(page, _) = &tab.page {
                                     match page.prepare(&mut tools, &mut inspector, &frontend_config).await {
                                         Ok((browser, url)) => (browser, Some(url)),
                                         Err(error) => {
@@ -403,9 +404,10 @@ impl BrowserHost {
         &self,
         target: String,
         side: crate::devtools::DockSide,
+        appearance: gpui::WindowAppearance,
     ) -> Result<(TabConnection, crate::devtools::Frontend)> {
         let (page, frontend) = self.frontends.register(target, side);
-        let connection = self.open_viewport(TabPage::DevTools(page))?;
+        let connection = self.open_viewport(TabPage::DevTools(page, appearance))?;
         Ok((connection, frontend))
     }
 
@@ -427,7 +429,7 @@ impl BrowserHost {
 
     fn open_viewport(&self, page: TabPage) -> Result<TabConnection> {
         let window_identity = match &page {
-            TabPage::DevTools(_) => RendererPageWindowIdentity::default(),
+            TabPage::DevTools(..) => RendererPageWindowIdentity::default(),
             TabPage::New(identity) | TabPage::Target(_, identity) => identity.clone(),
             TabPage::Popup(popup) => popup
                 .window_identity()
@@ -548,9 +550,11 @@ async fn run_tab(
 ) {
     let initial = tokio::time::timeout(Duration::from_secs(20), async {
         let id = match tab.page {
-            TabPage::DevTools(_) => {
-                let page = browser
+            TabPage::DevTools(_, appearance) => {
+                let mut page = browser
                     .create_viewport_page(RendererPageWindowIdentity::default())
+                    .await?;
+                page.set_emulated_media_async(&crate::devtools::media(appearance))
                     .await?;
                 return Ok((None, page));
             }
@@ -767,6 +771,9 @@ async fn run_tab(
                         } else {
                             Ok(())
                         }
+                    }
+                    TabCommand::DevToolsAppearance(appearance) => {
+                        page.set_emulated_media_async(&crate::devtools::media(appearance)).await
                     }
                     TabCommand::Activity(next) => {
                         let visibility_changed = activity.visible != next.visible;

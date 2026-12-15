@@ -113,13 +113,17 @@ impl BrowserWindow {
         else {
             return;
         };
-        let (connection, frontend) = match self.host.open_devtools(target, self.devtools_side) {
-            Ok(pair) => pair,
-            Err(error) => {
-                eprintln!("Could not open Developer Tools: {error:#}");
-                return;
-            }
-        };
+        let (connection, frontend) =
+            match self
+                .host
+                .open_devtools(target, self.devtools_side, window.appearance())
+            {
+                Ok(pair) => pair,
+                Err(error) => {
+                    eprintln!("Could not open Developer Tools: {error:#}");
+                    return;
+                }
+            };
         let pane = cx.new(|cx| Pane::new(connection, frontend, window, cx));
         if action == Action::InspectElement {
             pane.read(cx).shortcut(action);

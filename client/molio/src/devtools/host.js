@@ -21,9 +21,6 @@ host.getPreferences = callback => preferences(values => {
     callback(values);
 });
 host.platform = () => params.get('platform');
-// This embedder handles frontend zoom. In plain hosted mode DevTools
-// delegates these accelerators to the browser around the hosted page.
-host.isHostedMode = () => false;
 host.setInspectedPageBounds = bounds => send({bounds});
 host.setIsDocked = (docked, done) => {
     const side = ['left', 'bottom', 'right'].find(s => document.body.classList.contains(s));
@@ -53,16 +50,24 @@ function zoom(index) {
     send({zoom: zoomLevels[level]});
 }
 host.zoomFactor = () => zoomLevels[level];
-host.zoomIn = () => zoom(level + 1);
-host.zoomOut = () => zoom(level - 1);
-host.resetZoom = () => zoom(zoomLevels.indexOf(1));
+// The hosted frontend uses its bundled theme instead of waiting for Chrome's
+// devtools://theme/colors.css. It delegates zoom shortcuts to the embedder.
+window.addEventListener('keydown', event => {
+    const modifier = host.platform() === 'mac' ? event.metaKey : event.ctrlKey;
+    if (!modifier || event.altKey || (event.ctrlKey && event.metaKey)) return;
+    switch (event.key) {
+        case '=': case '+': zoom(level + 1); break;
+        case '-': case '_': zoom(level - 1); break;
+        case '0': zoom(zoomLevels.indexOf(1)); break;
+        default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+}, true);
 
 // A picker request can precede both frontend startup and target attachment.
 const loaded = new Promise(resolve => {
-    host.loadCompleted = () => {
-        InspectorFrontendAPI.setUseSoftMenu(true);
-        resolve();
-    };
+    host.loadCompleted = resolve;
 });
 socket.onmessage = async ({data}) => {
     await loaded;

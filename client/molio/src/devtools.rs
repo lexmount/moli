@@ -10,6 +10,21 @@ use anyhow::{Context, Result};
 pub use frontend::{Frontend, FrontendPage, Frontends};
 use moli_protocol_server::protocol_server::desktop::DesktopDevTools;
 
+/// DevTools owns theme selection. Its automatic mode reads prefers-color-scheme.
+pub fn media(
+    appearance: gpui::WindowAppearance,
+) -> moli_core::protocol_types::EmulatedMediaOverrides {
+    let scheme = if crate::palette::is_dark(appearance) {
+        "dark"
+    } else {
+        "light"
+    };
+    moli_core::protocol_types::EmulatedMediaOverrides {
+        color_scheme: Some(scheme.into()),
+        ..Default::default()
+    }
+}
+
 /// Keep discovery scoped to the explicit profile and the lifetime of this
 /// listener. A second browser using the directory may replace its file.
 pub struct ActivePort {
