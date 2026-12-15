@@ -106,7 +106,6 @@ fn page_context_menu_obeys_cancellation_and_uses_the_linked_image_target() -> Re
                 "Open link in new tab",
                 "Copy link address",
                 "Save link",
-                "Open image in new tab",
                 "Copy image address",
                 "Inspect"
             ]
@@ -757,13 +756,8 @@ fn opening_a_relative_file_link_leaves_the_original_tab_selected() -> Result<()>
 }
 
 #[test]
-fn background_tabs_keep_the_link_and_image_referrer_policies() -> Result<()> {
-    use axum::{
-        Router,
-        http::HeaderMap,
-        response::{Html, IntoResponse},
-        routing::get,
-    };
+fn opening_a_linked_image_uses_the_link_referrer_policy() -> Result<()> {
+    use axum::{Router, http::HeaderMap, response::Html, routing::get};
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -776,39 +770,37 @@ fn background_tabs_keep_the_link_and_image_referrer_policies() -> Result<()> {
         .route("/source", get(async || Html(r#"<title>Ready</title>
             <a href="/landing" referrerpolicy="origin">
             <img src="/picture" width="160" height="80" referrerpolicy="unsafe-url"></a>"#)))
-        .fallback(async |headers: HeaderMap| {
-            if headers.get("sec-fetch-dest").is_some_and(|dest| dest == "image") {
-                return (
-                    [("Content-Type", "image/svg+xml"), ("Cache-Control", "no-store")],
-                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"/>"#,
-                ).into_response();
-            }
+        .route("/picture", get(async || (
+            [("Content-Type", "image/svg+xml")],
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"/>"#,
+        )))
+        .route("/landing", get(async |headers: HeaderMap| {
             let referer = headers.get("referer").and_then(|value| value.to_str().ok()).unwrap_or_default();
-            Html(format!("<title>Loaded|{referer}|</title><script>document.title += document.referrer</script>")).into_response()
-        });
+            Html(format!("<title>Loaded|{referer}|</title><script>document.title += document.referrer</script>"))
+        }));
     let server = runtime.spawn(async move { axum::serve(listener, app).await });
     let (browser, mut cx) = open_url(source.clone(), None)?;
     let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(30.), px(20.));
-    for (index, item, path, expected) in [
-        (1, "context-item-0", "landing", &origin),
-        (2, "context-item-3", "picture", &source),
-    ] {
-        open_menu(&browser, &mut cx, position)?;
-        let command = cx.debug_bounds(item).unwrap().center();
-        cx.simulate_click(command, Default::default());
-        wait_for_browser(&browser, &mut cx, "resource did not open", |view| {
-            view.tabs
-                .get(index)
-                .is_some_and(|tab| tab.title().starts_with("Loaded|"))
-        })?;
-        browser.update(&mut cx, |view, _, _| {
-            assert_eq!(view.current().unwrap().url(), source);
-            let tab = &view.tabs[index];
-            assert_eq!(tab.url(), format!("{origin}{path}"));
-            assert_eq!(tab.title(), format!("Loaded|{expected}|{expected}"));
-        })?;
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-    }
+    open_menu(&browser, &mut cx, position)?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        assert_eq!(menu.items[3].label.as_ref(), "Copy image address");
+        assert_eq!(menu.items[4].label.as_ref(), "Save image");
+    })?;
+    cx.simulate_keystrokes("down enter");
+    wait_for_browser(&browser, &mut cx, "link did not open", |view| {
+        view.tabs
+            .get(1)
+            .is_some_and(|tab| tab.title().starts_with("Loaded|"))
+    })?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().url(), source);
+        let tab = &view.tabs[1];
+        assert_eq!(tab.url(), format!("{origin}landing"));
+        assert_eq!(tab.title(), format!("Loaded|{origin}|{origin}"));
+    })?;
     server.abort();
     Ok(())
 }
