@@ -594,6 +594,32 @@ fn svg_geometry_queries_use_computed_paths_live_tree_and_kurbo_bounds() {
 }
 
 #[test]
+fn transform_list_writes_preserve_functions_and_rotation_centers() {
+    let mut vm = new_storage_html_test_vm(
+        "https://transform-list-writes-preserve-functions-and-rotation-centers.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          g.setAttribute('transform', 'translate(3 5) rotate(60 4 2) scale(2 3)');
+          const list = g.transform.baseVal;
+          list.getItem(0).setTranslate(9, 8);
+          if (g.getAttribute('transform') !== 'translate(9 8) rotate(60 4 2) scale(2 3)') return false;
+          list.getItem(1).setRotate(90, 8, 4);
+          list.getItem(2).setSkewX(30);
+          const reflected = g.getAttribute('transform');
+          if (reflected !== 'translate(9 8) rotate(90 8 4) skewX(30)') return false;
+          const copy = g.cloneNode(false).transform.baseVal;
+          if (copy.getItem(1).matrix.e !== list.getItem(1).matrix.e) return false;
+          list.getItem(0).matrix.b = 4;
+          list.getItem(2).setScale(2, 2);
+          return g.getAttribute('transform') === 'matrix(1 4 0 1 9 8) rotate(90 8 4) scale(2 2)';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_transform_operations_update_the_same_matrix_object() {
     let mut vm = new_storage_html_test_vm(
         "https://svg-transform-operations-update-the-same-matrix-object.test/",
