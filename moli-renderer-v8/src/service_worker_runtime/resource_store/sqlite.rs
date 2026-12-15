@@ -544,6 +544,13 @@ impl ServiceWorkerResourceStore {
     + Send
     + 'static
     + use<> {
+        let matching_url = matches!(
+            lookup,
+            StoredRegistrationLookup::StorageKey {
+                document_url: Some(_),
+                ..
+            }
+        );
         let (filter, args) = match lookup {
             StoredRegistrationLookup::Key(key) => (
                 "AND registrations.storage_key=?1 AND registrations.scope_url=?2",
@@ -579,24 +586,31 @@ impl ServiceWorkerResourceStore {
             let mut rows = query.query(rusqlite::params_from_iter(args))?;
             let pending = state.pending_retirements.lock();
             let mut registrations = Vec::new();
+            let mut malformed_scopes = BTreeSet::new();
             while let Some(row) = rows.next()? {
                 let version_id = row.get(4)?;
                 let slot = row.get_ref(5)?.as_str()?;
                 if slot != "active" && pending.contains(&version_id) {
                     continue;
                 }
-                let registration = read_registration(
-                    connection,
-                    row.get(0)?,
-                    row.get_ref(1)?.as_str()?,
-                    row.get_ref(2)?.as_str()?,
-                    row.get_ref(3)?.as_str()?,
-                    version_id,
-                    slot,
-                ).inspect_err(|error| {
-                    tracing::debug!(%error, version_id, "could not decode Service Worker registration");
-                })?;
-                registrations.push(registration);
+                let scope_url = row.get_ref(1)?.as_str()?;
+                match read_registration(connection, row, scope_url, version_id, slot) {
+                    Ok(registration) => registrations.push(registration),
+                    Err(error)
+                        if matching_url
+                            && !error.is::<rusqlite::Error>()
+                            && !error.is::<std::io::Error>() =>
+                    {
+                        tracing::warn!(%error, version_id, scope_url, "skipping malformed Service Worker registration");
+                        malformed_scopes.insert(scope_url.to_owned());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            // A URL lookup covers one storage key. Never restore just one slot
+            // of a registration if the other slot failed to decode.
+            if !malformed_scopes.is_empty() {
+                registrations.retain(|row| !malformed_scopes.contains(row.scope_url.as_str()));
             }
             Ok(registrations)
         }
@@ -895,33 +909,31 @@ fn write_registration(
 
 fn read_registration(
     connection: &Connection,
-    storage_key: String,
+    row: &rusqlite::Row<'_>,
     scope_url: &str,
-    options: &str,
-    version: &str,
     version_id: i64,
     slot: &str,
 ) -> Result<ServiceWorkerStoredRegistration> {
-    let options: RegistrationOptions = serde_json::from_str(options)?;
-    let version: StoredVersion = serde_json::from_str(version)?;
+    let options: RegistrationOptions = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
+    let version: StoredVersion = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
     let mut scripts = connection
         .prepare_cached("SELECT name, properties FROM script_resources WHERE version_id=?1")?;
     let mut rows = scripts.query([version_id])?;
     let mut main = None;
     let mut imports = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        let name: String = row.get(0)?;
-        let properties: String = row.get(1)?;
-        let resource = WorkerScriptResource::new(serde_json::from_str(&properties)?);
+        let name = row.get_ref(0)?.as_str()?;
+        let properties = row.get_ref(1)?.as_str()?;
+        let resource = WorkerScriptResource::new(serde_json::from_str(properties)?);
         if name.is_empty() {
             main = Some(resource);
         } else {
-            imports.insert(name, resource);
+            imports.insert(name.to_owned(), resource);
         }
     }
     Ok(ServiceWorkerStoredRegistration {
         version_id: ServiceWorkerVersionId(u64::try_from(version_id)?),
-        storage_key,
+        storage_key: row.get(0)?,
         scope_url: Url::parse(scope_url)?,
         script_url: version.script_url,
         script_kind: version.script_kind.parse()?,
