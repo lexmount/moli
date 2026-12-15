@@ -353,6 +353,12 @@ impl DocumentLayoutState {
         self.frame_viewports.get(&frame).copied()
     }
 
+    pub(super) fn initialize_frame_viewport(&mut self, frame: DomHandle, device_pixel_ratio: f32) {
+        self.frame_viewports
+            .entry(frame)
+            .or_insert_with(|| LayoutViewport::new(0, 0, device_pixel_ratio));
+    }
+
     pub(super) fn retire_frame_viewport(&mut self, frame: DomHandle) {
         self.frame_viewports.remove(&frame);
         self.inferred_frame_style_viewports.remove(&frame);
