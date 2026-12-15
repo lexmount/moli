@@ -586,7 +586,9 @@ impl ServiceWorkerResourceStore {
             let mut rows = query.query(rusqlite::params_from_iter(args))?;
             let pending = state.pending_retirements.lock();
             let mut registrations = Vec::new();
-            let mut malformed_scopes = BTreeSet::new();
+            let mut current_scope = String::new();
+            let mut scope_start = 0;
+            let mut scope_failed = false;
             while let Some(row) = rows.next()? {
                 let version_id = row.get(4)?;
                 let slot = row.get_ref(5)?.as_str()?;
@@ -594,23 +596,28 @@ impl ServiceWorkerResourceStore {
                     continue;
                 }
                 let scope_url = row.get_ref(1)?.as_str()?;
+                // URL lookups have one storage key and contiguous slots per stored
+                // scope. Distinct database keys can parse to the same URL.
+                if matching_url && current_scope != scope_url {
+                    scope_url.clone_into(&mut current_scope);
+                    scope_start = registrations.len();
+                    scope_failed = false;
+                }
+                // Still read the other slot so SQLite and I/O errors propagate.
                 match read_registration(connection, row, scope_url, version_id, slot) {
-                    Ok(registration) => registrations.push(registration),
+                    Ok(registration) if !scope_failed => registrations.push(registration),
+                    Ok(_) => {}
                     Err(error)
                         if matching_url
                             && !error.is::<rusqlite::Error>()
                             && !error.is::<std::io::Error>() =>
                     {
                         tracing::warn!(%error, version_id, scope_url, "skipping malformed Service Worker registration");
-                        malformed_scopes.insert(scope_url.to_owned());
+                        registrations.truncate(scope_start);
+                        scope_failed = true;
                     }
                     Err(error) => return Err(error),
                 }
-            }
-            // A URL lookup covers one storage key. Never restore just one slot
-            // of a registration if the other slot failed to decode.
-            if !malformed_scopes.is_empty() {
-                registrations.retain(|row| !malformed_scopes.contains(row.scope_url.as_str()));
             }
             Ok(registrations)
         }
