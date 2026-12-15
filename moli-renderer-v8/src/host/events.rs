@@ -7,7 +7,10 @@ use crate::{
     },
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
     native_bridge::IsolatedWindowWorldId,
-    util::{get_private_object, get_private_value, serialize_v8_iter_array},
+    util::{
+        context_host_ptr_from_context_slot, get_private_object, get_private_value,
+        serialize_v8_iter_array,
+    },
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
@@ -128,17 +131,19 @@ fn invoke_prepared_event_callback_with_receiver<'s>(
     arguments: &[v8::Local<'s, v8::Value>],
 ) -> Option<v8::Global<v8::Value>> {
     let relevant_identity = callback.relevant_identity();
+    let relevant_context = callback.relevant_context(scope);
+    let callback_host = context_host_ptr_from_context_slot(relevant_context).unwrap_or(host_ptr);
     let invocation = CallbackInvocation::new(
         callback.callback(scope),
         receiver,
-        callback.relevant_context(scope),
+        relevant_context,
         callback.incumbent_context(scope),
         callback.is_callable(),
         "handleEvent",
         arguments,
         current_event,
     )
-    .with_execution_context_currentness(host_ptr, relevant_identity);
+    .with_execution_context_currentness(callback_host, relevant_identity);
     let invocation = if let Some(initiator) = callback.resource_initiator() {
         invocation.with_resource_initiator(initiator.clone())
     } else {
@@ -157,7 +162,8 @@ fn invoke_prepared_event_callback_with_receiver<'s>(
             CallbackInvocationOutcome::Threw(report) => {
                 report_event_callback_exception(
                     scope,
-                    host_ptr,
+                    callback_host,
+                    relevant_context,
                     event_type,
                     relevant_identity,
                     None,
@@ -170,51 +176,89 @@ fn invoke_prepared_event_callback_with_receiver<'s>(
     })
 }
 
-// A Node has a capture invocation and a bubble invocation, each taking
-// its own snapshot. Direct Window dispatch takes one snapshot in list order.
-pub(crate) fn invoke_at_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut PageScriptHost,
-    target: EventTargetHandle,
-    in_shadow_tree: bool,
-    event_type: &str,
-    event: v8::Local<'s, v8::Object>,
-) -> DispatchStatus {
-    let phases: &[ListenerFilter] = if target.is_window() {
-        &[ListenerFilter::All]
-    } else {
-        &[ListenerFilter::Capturing, ListenerFilter::Bubbling]
-    };
-    for &filter in phases {
-        let status = invoke_listener_phase(
-            scope,
-            host_ptr,
-            target,
-            in_shadow_tree,
-            event_type,
-            event,
-            filter,
-            true,
-        );
-        if status != DispatchStatus::Continue {
-            return status;
+// The event path stays fixed during dispatch. A listener can nevertheless
+// adopt a node into another Page. Only resolve the wrapper's live delegate
+// if an adoption happened since this dispatch began.
+#[derive(Clone, Copy)]
+pub(crate) struct ListenerDispatch {
+    host: *mut PageScriptHost,
+    node_exports: u64,
+}
+
+impl ListenerDispatch {
+    pub(crate) fn new(host: *mut PageScriptHost) -> Self {
+        Self {
+            host,
+            node_exports: unsafe { &*host }.events.node_exports,
         }
     }
-    DispatchStatus::Continue
+
+    fn location<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: EventTargetHandle,
+        event: v8::Local<'s, v8::Object>,
+    ) -> (*mut PageScriptHost, EventTargetHandle) {
+        if matches!(target, EventTargetHandle::Node(_))
+            && unsafe { &*self.host }.events.node_exports != self.node_exports
+            && let Ok(wrapper) = v8::Local::<v8::Object>::try_from(event_target_receiver(
+                scope, self.host, target, event,
+            ))
+            && let Ok((host, node)) =
+                crate::native_bridge::node_runtime_and_handle_from_object(scope, wrapper)
+        {
+            return (host, EventTargetHandle::Node(node));
+        }
+        (self.host, target)
+    }
+
+    // A Node has a capture invocation and a bubble invocation, each taking
+    // its own snapshot. Direct Window dispatch takes one snapshot in list order.
+    pub(crate) fn invoke_at_target<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: EventTargetHandle,
+        in_shadow_tree: bool,
+        event_type: &str,
+        event: v8::Local<'s, v8::Object>,
+    ) -> DispatchStatus {
+        let phases: &[ListenerFilter] = if target.is_window() {
+            &[ListenerFilter::All]
+        } else {
+            &[ListenerFilter::Capturing, ListenerFilter::Bubbling]
+        };
+        for &filter in phases {
+            let status = invoke_listener_phase(
+                scope,
+                self,
+                target,
+                in_shadow_tree,
+                event_type,
+                event,
+                filter,
+                true,
+            );
+            if status != DispatchStatus::Continue {
+                return status;
+            }
+        }
+        DispatchStatus::Continue
+    }
 }
 
 // Snapshot positions, not callbacks. Script can remove a registration or
 // replace a handler in place. Never keep a registry borrow across a call to JS.
 fn invoke_listener_phase<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut PageScriptHost,
-    target: EventTargetHandle,
+    dispatch: ListenerDispatch,
+    path_target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
     event_type: &str,
     event: v8::Local<'s, v8::Object>,
     filter: ListenerFilter,
     at_target: bool,
 ) -> DispatchStatus {
+    let (host_ptr, target) = dispatch.location(scope, path_target, event);
     if !event_target_is_current(host_ptr, target) {
         return DispatchStatus::StopPropagation;
     }
@@ -254,6 +298,7 @@ fn invoke_listener_phase<'s>(
             if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
                 return DispatchStatus::StopImmediate;
             }
+            let (host_ptr, target) = dispatch.location(scope, path_target, event);
             let entries = unsafe { &*host_ptr }.events.entries(target, event_type);
             let Ok(index) = entries.binary_search_by_key(&listener_id, |entry| entry.id) else {
                 continue;
@@ -412,13 +457,17 @@ pub(crate) fn report_event_listener_exception<'s>(
     handler: v8::Local<'s, v8::Function>,
     report: &V8ExceptionReport,
 ) {
-    let relevant_identity = handler.get_creation_context(scope).and_then(|context| {
-        unsafe { &*host_ptr }.window_execution_context_identity_for_v8_context(scope, context)
-    });
+    let relevant_context = handler
+        .get_creation_context(scope)
+        .unwrap_or_else(|| scope.get_current_context());
+    let host_ptr = context_host_ptr_from_context_slot(relevant_context).unwrap_or(host_ptr);
+    let relevant_identity = unsafe { &*host_ptr }
+        .window_execution_context_identity_for_v8_context(scope, relevant_context);
     let child_handle = callback_error_window_handle(scope, handler);
     report_event_callback_exception(
         scope,
         host_ptr,
+        relevant_context,
         event_type,
         relevant_identity,
         child_handle,
@@ -429,6 +478,7 @@ pub(crate) fn report_event_listener_exception<'s>(
 pub(crate) fn report_event_callback_exception<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
+    relevant_context: v8::Local<'s, v8::Context>,
     event_type: &str,
     relevant_identity: Option<crate::native_bridge::WindowExecutionContextIdentity>,
     child_handle: Option<DomHandle>,
@@ -438,6 +488,9 @@ pub(crate) fn report_event_callback_exception<'s>(
         return;
     }
 
+    // CallbackInvoker has already restored the dispatcher's context. Create
+    // the ErrorEvent in the throwing callback's realm, even for primitive throws.
+    let scope = &mut v8::ContextScope::new(scope, relevant_context);
     let child_handle = child_handle.or_else(|| {
         relevant_identity.and_then(|identity| match identity.dispatch_scope() {
             crate::native_bridge::OwnerDispatchScope::Child(handle) => Some(handle),
@@ -447,8 +500,8 @@ pub(crate) fn report_event_callback_exception<'s>(
     });
     let child_event = child_handle.and_then(|handle| {
         let host = unsafe { &mut *host_ptr };
-        let window = host.child_browsing_context_window_wrapper(scope, handle)?;
-        event_listener_error_event_from_report(scope, window, report).map(|event| (handle, event))
+        host.child_browsing_context_window_wrapper(scope, handle)?;
+        event_listener_error_event_from_report(scope, report).map(|event| (handle, event))
     });
     dispatch_window_callback_exception(scope, host_ptr, child_event, report);
 }
@@ -488,11 +541,8 @@ fn dom_handle_from_value(
 
 fn event_listener_error_event_from_report<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
     report: &V8ExceptionReport,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let context = global.get_creation_context(scope)?;
-    let scope = &mut v8::ContextScope::new(scope, context);
     let error_value = report
         .exception
         .as_ref()
@@ -611,6 +661,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
             default_prevented: event_default_prevented(scope, event),
         });
     }
+    let dispatch = ListenerDispatch::new(host_ptr);
     let target_object = event_target_object(scope, host_ptr, dispatch_target)?;
     let event_type = normalize_public_event_record(scope, event, target_object.into())?;
     // Keyboard input belongs to its dispatch document even if a listener adopts
@@ -711,7 +762,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
 
             let status = invoke_listener_phase(
                 scope,
-                host_ptr,
+                dispatch,
                 *ancestor,
                 invocation_targets_in_shadow_tree.contains(ancestor),
                 &event_type,
@@ -758,9 +809,8 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         )?;
         set_event_phase(scope, event, 2);
 
-        stopped = invoke_at_target(
+        stopped = dispatch.invoke_at_target(
             scope,
-            host_ptr,
             dispatch_target,
             invocation_targets_in_shadow_tree.contains(&dispatch_target),
             &event_type,
@@ -825,7 +875,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
 
             let status = invoke_listener_phase(
                 scope,
-                host_ptr,
+                dispatch,
                 *ancestor,
                 invocation_targets_in_shadow_tree.contains(ancestor),
                 &event_type,
@@ -921,9 +971,8 @@ pub(crate) fn dispatch_host_event(
 
     let invocation_target_in_shadow_tree =
         invocation_target_is_in_shadow_tree(host_ptr, dispatch_target);
-    invoke_at_target(
+    ListenerDispatch::new(host_ptr).invoke_at_target(
         scope,
-        host_ptr,
         dispatch_target,
         invocation_target_in_shadow_tree,
         event_type,

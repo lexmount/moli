@@ -1,4 +1,5 @@
 use super::{PageScriptHost, WindowExecutionContextIdentity};
+use crate::util::context_host_ptr_from_context_slot;
 use moli_webidl_callback::{PreparedWebIdlCallbackInterface, WebIdlCallbackInterface};
 use std::collections::{HashMap, HashSet};
 
@@ -8,9 +9,30 @@ pub(crate) struct EventCallbackId(u64);
 struct EventCallbackRecord {
     callback: WebIdlCallbackInterface,
     resource_initiator: Option<crate::resource_initiator::CallbackInitiator>,
+    // The identity is scoped to the callback's host, which may differ from
+    // the registry storing this record after adoption or a cross-Page setter.
+    foreign: bool,
     relevant_identity: Option<WindowExecutionContextIdentity>,
     #[cfg(test)]
     incumbent_identity: Option<WindowExecutionContextIdentity>,
+}
+
+impl EventCallbackRecord {
+    fn is_current(&self, scope: &mut v8::PinScope<'_, '_>, host: &PageScriptHost) -> bool {
+        let owner = if self.foreign {
+            let Some(owner) =
+                context_host_ptr_from_context_slot(self.callback.relevant_context(scope))
+            else {
+                return false;
+            };
+            // The context slot checks the original host's lifetime on access.
+            unsafe { &*owner }
+        } else {
+            host
+        };
+        self.relevant_identity
+            .is_none_or(|id| owner.window_execution_context_identity_is_current(id))
+    }
 }
 
 pub(crate) struct PreparedEventCallback {
@@ -77,7 +99,7 @@ impl EventCallbackRegistry {
     ) -> HashSet<EventCallbackId> {
         let mut retired = HashSet::new();
         self.records.retain(|id, record| {
-            if record.relevant_identity.is_some_and(&matches) {
+            if !record.foreign && record.relevant_identity.is_some_and(&matches) {
                 retired.insert(*id);
                 return false;
             }
@@ -96,23 +118,23 @@ impl PageScriptHost {
         new_node: crate::document_runtime::DomHandle,
         wrapper: v8::Local<'_, v8::Object>,
     ) {
-        let Some(mut registrations) = source.events.take_node(old_node) else {
+        let Some(mut registrations) = self.events.take_node_from(&mut source.events, old_node)
+        else {
             return;
         };
         registrations.move_callbacks(|old_id| {
-            let record = source
+            let mut record = source
                 .event_callbacks
                 .records
                 .remove(&old_id)
                 .expect("live listener owns a callback");
-            // Callback IDs and execution-context identities are host-local.
-            // Retain the Web IDL callback with its original execution realm.
-            let new_id = self.register_webidl_event_callback(scope, record.callback);
-            self.event_callbacks
-                .records
-                .get_mut(&new_id)
-                .unwrap()
-                .resource_initiator = record.resource_initiator;
+            // Only the callback storage key changes. Never look up the source
+            // realm's token in the destination Page's context table.
+            record.foreign =
+                context_host_ptr_from_context_slot(record.callback.relevant_context(scope))
+                    .is_none_or(|owner| !std::ptr::eq(owner, self));
+            let new_id = self.event_callbacks.allocate_id();
+            self.event_callbacks.records.insert(new_id, record);
             self.bridge.abort.adopt_target_listener(
                 scope,
                 &mut source.bridge.abort,
@@ -304,13 +326,29 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         callback: WebIdlCallbackInterface,
     ) -> EventCallbackId {
+        let identity =
+            |scope: &mut v8::PinScope<'_, '_>, context| match context_host_ptr_from_context_slot(
+                context,
+            ) {
+                Some(owner) if !std::ptr::eq(owner, self) => {
+                    let owner = unsafe { &*owner };
+                    (
+                        true,
+                        owner.window_execution_context_identity_for_access_check(context),
+                    )
+                }
+                None if crate::util::page_context_is_disconnected(context) => (true, None),
+                _ => (
+                    false,
+                    self.window_execution_context_identity_for_v8_context(scope, context),
+                ),
+            };
         let relevant_context = callback.relevant_context(scope);
-        let relevant_identity =
-            self.window_execution_context_identity_for_v8_context(scope, relevant_context);
+        let (foreign, relevant_identity) = identity(scope, relevant_context);
         #[cfg(test)]
         let incumbent_identity = {
-            let incumbent_context = callback.incumbent_context(scope);
-            self.window_execution_context_identity_for_v8_context(scope, incumbent_context)
+            let context = callback.incumbent_context(scope);
+            identity(scope, context).1
         };
         let id = self.event_callbacks.allocate_id();
         let previous = self.event_callbacks.records.insert(
@@ -318,6 +356,7 @@ impl PageScriptHost {
             EventCallbackRecord {
                 callback,
                 resource_initiator: None,
+                foreign,
                 relevant_identity,
                 #[cfg(test)]
                 incumbent_identity,
@@ -379,6 +418,7 @@ impl PageScriptHost {
         self.event_callbacks
             .records
             .get(&id)
+            .filter(|record| !record.foreign || record.is_current(scope, self))
             .map(|record| record.callback.value(scope))
     }
 
@@ -402,10 +442,7 @@ impl PageScriptHost {
         id: EventCallbackId,
     ) -> Option<PreparedEventCallback> {
         let record = self.event_callbacks.records.get(&id)?;
-        if record
-            .relevant_identity
-            .is_some_and(|identity| !self.window_execution_context_identity_is_current(identity))
-        {
+        if !record.is_current(scope, self) {
             return None;
         }
         Some(PreparedEventCallback {

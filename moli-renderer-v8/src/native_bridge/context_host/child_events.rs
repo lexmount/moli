@@ -3,7 +3,7 @@ use crate::{
     context_bootstrap::event_target_dispatch::{begin_at_target_dispatch, finish_dispatch},
     document_runtime::{DomHandle, EventTargetHandle},
     frame_owner_model::FrameDocumentTaskOwner,
-    host::{ChildWindowEventTarget, ListenerTarget, create_host_event, invoke_at_target},
+    host::{ChildWindowEventTarget, ListenerDispatch, ListenerTarget, create_host_event},
     native_bridge::ACTIVE_CHILD_WINDOW_HANDLE_SLOT,
     util::{get_private_value, set_private_value},
 };
@@ -126,7 +126,13 @@ impl PageScriptHost {
             window
         };
         if begin_at_target_dispatch(scope, target, window, event) {
-            invoke_at_target(scope, self, dispatch_target, false, event_type, event);
+            ListenerDispatch::new(self).invoke_at_target(
+                scope,
+                dispatch_target,
+                false,
+                event_type,
+                event,
+            );
         }
         finish_dispatch(scope, event);
     }

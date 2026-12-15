@@ -928,9 +928,13 @@ Covered well:
   order, lazy Window handlers and cleanup after evaluation. After
   reactivating an inline handler, it compares the actual click order with
   both the command line helper and `DOMDebugger.getEventListeners`.
+  An ordinary XML element with an `onclick` attribute has no inline listener.
   Assigning or clearing one world's `window.onerror` leaves the other
-  world's getter and `reportError()` dispatch intact. Both Inspector APIs
-  see the current Window promise rejection handlers. Plain events reach
+  world's getter and `reportError()` dispatch intact. An exception thrown
+  by a listener reaches the callback's world even when the other world
+  dispatches the event. An uncanceled Worker runtime error reaches both
+  Window worlds. Both Inspector APIs see the current Window promise
+  rejection handlers. Plain events reach
   both worlds, while `PromiseRejectionEvent` reaches only its source
   world's listeners and handlers, even with a custom event type. A same-origin
   iframe supplies a callback to check that inspection follows the target

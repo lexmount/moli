@@ -893,6 +893,62 @@ async fn listener_and_handler_order_survives_mutation_and_nested_dispatch() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_handlers_require_an_element_with_global_event_handlers() {
+    let mut vm = new_parsed_test_vm("https://handler-interface.test/", "<body></body>");
+    let facts = vm
+        .eval(
+            r#"
+        JSON.stringify(['urn:example', 'http://www.w3.org/1999/xhtml',
+                        'http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML']
+            .map(ns => {
+                const element = document.createElementNS(ns, 'item');
+                document.body.append(element);
+                window.calls = 0;
+                element.setAttribute('onclick', '++window.calls');
+                element.dispatchEvent(new Event('click'));
+                return [calls, typeof element.onclick];
+            }))
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        facts,
+        r#"[[0,"undefined"],[1,"function"],[1,"function"],[1,"function"]]"#
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn listener_exceptions_follow_the_callback_world_in_both_directions() {
+    let mut vm = new_parsed_test_vm("https://listener-errors.test/", "<body><button></button>");
+    let isolated = vm.create_isolated_world("listener-errors", false).unwrap();
+    let setup = r#"
+        window.errors = [];
+        addEventListener('error', event => { errors.push('listener:' + event.error); event.preventDefault(); });
+        window.onerror = (message, url, line, col, error) => { errors.push('handler:' + error); return true; };
+        window.button = document.querySelector('button');
+    "#;
+    vm.eval(setup).unwrap();
+    vm.eval_in_isolated_context(isolated, setup).unwrap();
+    vm.eval("button.addEventListener('click', () => { throw 'main'; })")
+        .unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        "button.dispatchEvent(new Event('click')); button.oninput = () => { throw 'isolated'; };",
+    )
+    .unwrap();
+    vm.eval("button.dispatchEvent(new Event('input'))").unwrap();
+    assert_eq!(
+        vm.eval("errors.join()").unwrap(),
+        "listener:main,handler:main"
+    );
+    assert_eq!(
+        vm.eval_in_isolated_context(isolated, "errors.join()")
+            .unwrap(),
+        "listener:isolated,handler:isolated"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn window_handler_assignments_are_local_to_each_world() {
     let mut vm = new_parsed_test_vm(
         "https://window-handlers.test/",

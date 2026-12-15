@@ -20,7 +20,6 @@ pub(super) fn dispatch_script_load_failure<'s>(
     error_message: &str,
     script_url: &str,
 ) {
-    let worker_error = v8::null(scope).into();
     let _ = crate::context_bootstrap::dispatch_worker_error_event_with_kind(
         scope,
         worker,
@@ -28,7 +27,6 @@ pub(super) fn dispatch_script_load_failure<'s>(
         script_url,
         0,
         0,
-        worker_error,
         crate::worker::WorkerParentErrorEventKind::Event,
     );
 }
@@ -41,7 +39,6 @@ pub(super) fn dispatch_error_and_maybe_propagate<'s>(
     mut error: WorkerErrorReport,
 ) -> Result<()> {
     let unhandled = if let Some(worker) = worker {
-        let worker_error = v8::null(scope).into();
         let Some(unhandled) = crate::context_bootstrap::dispatch_worker_error_event_with_kind(
             scope,
             worker,
@@ -49,7 +46,6 @@ pub(super) fn dispatch_error_and_maybe_propagate<'s>(
             &error.filename,
             error.lineno,
             error.colno,
-            worker_error,
             error.event_kind,
         ) else {
             return Ok(());
@@ -66,19 +62,18 @@ pub(super) fn dispatch_error_and_maybe_propagate<'s>(
         if !unsafe { &*host_ptr }.window_execution_context_identity_is_current(owner_window) {
             return Ok(());
         }
-        let Some(event) = crate::context_bootstrap::dispatch_window_error_event(
+        let Some(event) = crate::context_bootstrap::construct_worker_error_event(
             scope,
-            host_ptr,
             &error.message,
             &error.filename,
             error.lineno,
             error.colno,
-            None,
-        )
-        .map_err(anyhow::Error::msg)?
-        else {
+            crate::worker::WorkerParentErrorEventKind::ErrorEvent,
+        ) else {
             return Ok(());
         };
+        crate::context_bootstrap::dispatch_window_error_event(scope, host_ptr, event)
+            .map_err(anyhow::Error::msg)?;
         error.complete(|| {
             ErrorReportOutcome::from_default_prevented(
                 crate::context_bootstrap::event_bool_attribute(scope, event, "defaultPrevented"),

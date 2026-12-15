@@ -1752,7 +1752,6 @@ fn native_worker_errors_share_dispatch_state_and_handler_cancellation() {
             .get(scope, crate::util::v8str(scope, "worker").into())
             .unwrap();
         let worker = v8::Local::<v8::Object>::try_from(worker).unwrap();
-        let error = v8::null(scope).into();
         assert_eq!(
             crate::context_bootstrap::worker_host::dispatch::dispatch_worker_error_event_with_kind(
                 scope,
@@ -1761,7 +1760,6 @@ fn native_worker_errors_share_dispatch_state_and_handler_cancellation() {
                 "https://worker.test/worker.js",
                 1,
                 1,
-                error,
                 crate::worker::WorkerParentErrorEventKind::ErrorEvent,
             ),
             Some(false)
@@ -1794,7 +1792,6 @@ fn native_worker_errors_share_dispatch_state_and_handler_cancellation() {
             .get(scope, crate::util::v8str(scope, "worker").into())
             .unwrap();
         let worker = v8::Local::<v8::Object>::try_from(worker).unwrap();
-        let error = v8::null(scope).into();
         assert_eq!(
             crate::context_bootstrap::worker_host::dispatch::dispatch_worker_error_event_with_kind(
                 scope,
@@ -1803,7 +1800,6 @@ fn native_worker_errors_share_dispatch_state_and_handler_cancellation() {
                 "https://worker.test/worker.js",
                 1,
                 1,
-                error,
                 crate::worker::WorkerParentErrorEventKind::ErrorEvent,
             ),
             Some(uncanceled),

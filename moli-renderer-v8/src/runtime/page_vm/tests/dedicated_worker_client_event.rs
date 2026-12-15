@@ -218,6 +218,12 @@ async fn dedicated_worker_error_propagation_distinguishes_bootstrap_from_runtime
         let (mut page_vm, _resource_source, _owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
 
+        let isolated = page_vm.vm_mut().create_isolated_world("worker-errors", false)?;
+        page_vm.vm_mut().exec_in_execution_context(isolated, r#"
+            window.reports = [];
+            addEventListener("error", event => reports.push("listener:" + event.message));
+            window.onerror = message => reports.push("handler:" + message);
+        "#)?;
         page_vm.vm_mut().eval(
             r#"
 globalThis.__dedicatedWorkerErrorPhases = [];
@@ -298,6 +304,12 @@ __dedicatedWorkerErrorPhaseWorker.onerror = event => {
             "worker:Event:undefined:false|worker:ErrorEvent:runtime boom:true|window:ErrorEvent:runtime boom",
             "uncanceled runtime errors must retain their owning Window propagation"
         );
+        page_vm.vm_mut().eval("dispatchEvent(new ErrorEvent('error', {message: 'local', error: null}))")?;
+        page_vm.vm_mut().exec_in_execution_context(isolated, r#"
+            if (reports.join("|") !== "listener:runtime boom|handler:runtime boom") {
+                throw new Error("Unexpected worker error delivery: " + reports);
+            }
+        "#)?;
 
         Ok::<_, anyhow::Error>(())
     })
