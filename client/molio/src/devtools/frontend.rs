@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{Action, DockSide, Update, assets};
+use super::{DockSide, Update, assets};
 
 pub struct FrontendPage {
     target: String,
@@ -61,14 +61,14 @@ impl FrontendPage {
 pub struct Frontends(Arc<Mutex<HashMap<String, Bridge>>>);
 
 struct Bridge {
-    commands: mpsc::Receiver<Action>,
+    commands: mpsc::Receiver<&'static str>,
     updates: mpsc::Sender<Update>,
 }
 
 pub struct Frontend {
     key: String,
     pending: Frontends,
-    pub(super) actions: mpsc::Sender<Action>,
+    pub(super) actions: mpsc::Sender<&'static str>,
     pub(super) updates: mpsc::Receiver<Update>,
 }
 
@@ -146,11 +146,7 @@ impl Bridge {
         loop {
             tokio::select! {
                 command = self.commands.recv() => {
-                    let action = match command {
-                        Some(Action::InspectElement) => "elements.toggle-element-search",
-                        Some(Action::ToggleDock) => "main.toggle-dock",
-                        _ => break,
-                    };
+                    let Some(action) = command else { break };
                     if socket.send(Message::Text(action.into())).await.is_err() { break; }
                 }
                 next = socket.recv() => match next {
