@@ -69,7 +69,7 @@ impl TextControlMouseSelection {
         position: InputPosition,
         click_count: i32,
         modifiers: InputModifiers,
-        selection_before_focus: Option<(u32, u32)>,
+        untouched_range: Option<(u32, u32)>,
     ) -> Result<Option<Self>, LayoutError> {
         let runtime = unsafe { &*host };
         if !is_active_text_editor(runtime, control) {
@@ -116,11 +116,9 @@ impl TextControlMouseSelection {
             SelectionGranularity::Word if start < end => (start, end),
             _ => granularity.at_point(&value, caret),
         };
-        // A range created during focus belongs to the page. Only a range
-        // predating focus may collapse on a stationary release.
+        // Preserve ranges set during focus through both press and release.
         let plain_press = granularity == SelectionGranularity::Character && !extend;
-        let selected_on_focus =
-            plain_press && start < end && selection_before_focus != Some((start, end));
+        let selected_on_focus = plain_press && start < end && untouched_range != Some((start, end));
         let pending_collapse =
             (plain_press && !selected_on_focus && start < end && (start..=end).contains(&offset))
                 .then(|| PendingControlCollapse {

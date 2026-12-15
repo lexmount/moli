@@ -1986,13 +1986,10 @@ impl ScriptVm {
                             } else {
                                 None
                             };
-                        let control_selection_before_focus = runtime()
-                            .dom_host()
-                            .node(hit)
-                            .and_then(Node::as_element)
-                            .filter(|element| element.is_html_input() || element.is_html_textarea())
-                            .map(|element| (element.selection_start(), element.selection_end()));
+                        unsafe { &mut *runtime_ptr }.track_control_range_for_mouse_focus(hit);
                         perform_mouse_focus_default_action(scope, runtime_ptr, hit);
+                        let untouched_range =
+                            unsafe { &mut *runtime_ptr }.take_untouched_control_range();
                         if button == 0 {
                             text_control_selection = TextControlMouseSelection::begin(
                                 scope,
@@ -2001,7 +1998,7 @@ impl ScriptVm {
                                 position,
                                 click_count,
                                 moli_input::InputModifiers::from_bits(modifiers),
-                                control_selection_before_focus,
+                                untouched_range,
                             )?;
                         }
                         if place_dom_caret && text_control_selection.is_none() {
