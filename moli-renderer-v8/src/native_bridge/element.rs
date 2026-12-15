@@ -194,6 +194,8 @@ pub(crate) use activation::activate_handle_via_click_with_detail_and_modifiers;
 use activation::navigate_form_target_browsing_context;
 #[cfg(feature = "devtools")]
 pub(crate) use activation::perform_text_input;
+#[cfg(feature = "ace-protocol")]
+pub(crate) use activation::select_contenteditable_contents;
 pub(crate) use activation::{
     SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
     navigate_named_iframe_target,
@@ -204,10 +206,7 @@ pub(crate) use activation::{
     perform_auxiliary_link_default_action, perform_drop_default_action,
 };
 #[cfg(feature = "devtools")]
-pub(crate) use activation::{
-    activate_handle_after_touch_release, activate_handle_via_keyboard,
-    select_contenteditable_contents,
-};
+pub(crate) use activation::{activate_handle_after_touch_release, activate_handle_via_keyboard};
 pub(crate) use activation::{
     activate_handle_via_synthetic_click, dispatched_click_activation_target,
     finish_legacy_activation_for_dispatched_click,
@@ -322,6 +321,8 @@ pub(crate) use focus::{perform_mouse_focus_default_action, update_focus_preservi
 pub(crate) use forms::cache_input_files_from_selected_files;
 #[cfg(feature = "devtools")]
 pub(crate) use forms::perform_implicit_submission_from_control;
+#[cfg(feature = "devtools")]
+pub(crate) use forms::text_control_set_selection_range_with_direction_internal;
 pub(super) use forms::{
     button_command_for_element_getter_function, button_command_for_element_setter_function,
     button_disabled_getter_function, button_disabled_setter_function,
@@ -426,7 +427,7 @@ pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
 pub(crate) use forms::{
     dispatch_text_control_event, is_text_control, queue_text_control_selection_change_event,
     replace_text_control_selection, replace_text_control_selection_for_insert_html,
-    text_control_value,
+    text_control_set_selection_range_internal, text_control_value,
 };
 pub(crate) use forms::{form_control_is_effectively_disabled, input_files_for_object};
 #[cfg(feature = "molio")]
@@ -435,11 +436,6 @@ pub(crate) use forms::{
 };
 pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
-};
-#[cfg(feature = "devtools")]
-pub(crate) use forms::{
-    text_control_set_selection_range_internal,
-    text_control_set_selection_range_with_direction_internal,
 };
 use rendered_state::{node_check_visibility_callback, node_current_css_zoom_getter_function};
 

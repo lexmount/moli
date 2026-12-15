@@ -278,6 +278,8 @@ pub(super) use hit_test::{
     node_document_elements_from_point_callback, node_shadow_root_element_from_point_callback,
     node_shadow_root_elements_from_point_callback,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use lifecycle::exec_command_select_all;
 pub(in crate::native_bridge) use lifecycle::{
     append_detached_html_document_body_html, set_detached_html_document_body_html,
 };

@@ -650,38 +650,109 @@ pub(in crate::native_bridge) fn node_document_query_command_value_callback<'s>(
     }
 }
 
-fn exec_command_select_all<'s>(
+pub(crate) fn exec_command_select_all<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: v8::Local<'s, v8::Object>,
     document_handle: DomHandle,
 ) -> bool {
-    let Some(selection) = call_object_method(scope, document, "getSelection", &[])
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
+    use crate::native_bridge::element::{
+        construct_simple_event_for_target, dispatch_public_event,
+        text_control_set_selection_range_internal,
     };
     let Some(target_handle) =
         exec_command_select_all_target(unsafe { &*runtime_ptr }, document_handle)
     else {
         return false;
     };
+    let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
+        scope,
+        runtime_ptr,
+        target_handle,
+    ) else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let window = context.global(scope);
+    let runtime = unsafe { &*runtime_ptr };
+    let is_control = is_text_control(runtime, target_handle);
+    let starts_selection = if is_control {
+        runtime
+            .dom_host()
+            .node(target_handle)
+            .and_then(|node| node.as_element())
+            .is_some_and(|element| {
+                element.selection_start() == element.selection_end()
+                    && !text_control_value(runtime, target_handle).is_empty()
+            })
+    } else {
+        runtime
+            .dom_host()
+            .child_handles(target_handle)
+            .next()
+            .is_some()
+            && crate::context_bootstrap::window_selection_is_collapsed(scope, window)
+    };
+    if starts_selection {
+        let Some(event) = construct_simple_event_for_target(
+            scope,
+            runtime_ptr,
+            target_handle,
+            "selectstart",
+            true,
+            true,
+            false,
+        ) else {
+            return false;
+        };
+        // Canceling the default action still counts as handling the command.
+        if !dispatch_public_event(scope, runtime_ptr, target_handle, event).allows_default() {
+            return true;
+        }
+        // Listeners can change focus, detach an editor, or replace its contents.
+        let runtime = unsafe { &*runtime_ptr };
+        if exec_command_select_all_target(runtime, document_handle) != Some(target_handle)
+            || is_text_control(runtime, target_handle) != is_control
+        {
+            return true;
+        }
+    }
+    if is_control {
+        // Clamp the endpoint against the current UTF-16 length after listeners run.
+        text_control_set_selection_range_internal(scope, runtime_ptr, target_handle, 0, u32::MAX);
+        return true;
+    }
     let Some(target) = node_wrapper_from_handle(scope, target_handle) else {
         return false;
     };
-    let _ = call_object_method(scope, selection, "selectAllChildren", &[target.into()]);
-    true
+    let Some(selection) = crate::context_bootstrap::selection_value_for_window(scope, window)
+    else {
+        return false;
+    };
+    let count = unsafe { &*runtime_ptr }
+        .dom_host()
+        .child_handles(target_handle)
+        .count() as u32;
+    crate::context_bootstrap::select_all_children(scope, selection, document, target, count)
 }
 
 fn exec_command_select_all_target(
     runtime: &PageScriptHost,
     document_handle: DomHandle,
 ) -> Option<DomHandle> {
+    if !runtime.document_is_fully_active(document_handle) {
+        return None;
+    }
     let active_modal_dialog = runtime
         .dom_host()
         .active_modal_dialog_for_document(document_handle);
     if let Some(active) = runtime.active_element_handle()
-        && let Some(editing_host) = contenteditable_editing_host(runtime, active)
+        && runtime.dom_host().owner_document_handle(active) == Some(document_handle)
+        && let Some(editing_host) = if is_text_control(runtime, active) {
+            Some(active)
+        } else {
+            contenteditable_editing_host(runtime, active)
+        }
         && active_modal_dialog
             .is_none_or(|dialog| dom_descendant_or_self(runtime, dialog, editing_host))
     {

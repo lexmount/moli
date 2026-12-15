@@ -412,7 +412,7 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     true
 }
 
-#[cfg(feature = "devtools")]
+#[cfg(feature = "ace-protocol")]
 pub(crate) fn select_contenteditable_contents(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,

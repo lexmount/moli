@@ -49,8 +49,7 @@ use crate::native_bridge::element::{
     perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action,
     perform_mouse_focus_default_action, perform_scrollbar_scroll_default_action,
     perform_text_input, perform_wheel_scroll_default_action, replace_contenteditable_selection,
-    replace_text_control_selection, select_contenteditable_contents,
-    text_control_set_selection_range_internal,
+    replace_text_control_selection, text_control_set_selection_range_internal,
     text_control_set_selection_range_with_direction_internal, text_control_value, update_focus,
 };
 use crate::native_bridge::{
@@ -62,8 +61,8 @@ use crate::runtime::{
     RendererPointerEventProperties, RendererTouchPoint, RendererWheelDispatchOutcome,
 };
 use crate::util::{
-    node_wrapper_from_handle, utf16_len, utf16_next_scalar_boundary,
-    utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after, utf16_units,
+    node_wrapper_from_handle, utf16_next_scalar_boundary, utf16_previous_scalar_boundary,
+    utf16_scalar_boundary_at_or_after, utf16_units,
 };
 #[cfg(feature = "molio")]
 use crate::{host::EventTargetHandle, native_bridge::OwnerDispatchScope};
@@ -3283,27 +3282,23 @@ impl ScriptVm {
                 )));
             }
 
-            if target.is_text_control && (ctrl || meta) && key_lower == "a" {
-                let value_len = utf16_len(&text_control_value(runtime, handle)) as u32;
-                let _ = text_control_set_selection_range_internal(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                    0,
-                    value_len,
-                );
-                return Ok(input_dispatch_outcome(true));
-            }
-
             if (ctrl || meta)
+                && !alt
+                && !shift
                 && key_lower == "a"
-                && let Some(editing_host) = contenteditable_editing_host(runtime, handle)
+                && (target.is_text_control
+                    || contenteditable_editing_host(runtime, handle).is_some())
+                && let Some(document_handle) = runtime.dom_host().owner_document_handle(handle)
+                && let Some(document) = node_wrapper_from_handle(scope, document_handle)
             {
-                return Ok(input_dispatch_outcome(select_contenteditable_contents(
-                    scope,
-                    runtime_ptr,
-                    editing_host,
-                )));
+                return Ok(input_dispatch_outcome(
+                    crate::native_bridge::document::exec_command_select_all(
+                        scope,
+                        runtime_ptr,
+                        document,
+                        document_handle,
+                    ),
+                ));
             }
 
             if matches!(key_lower.as_str(), "backspace" | "delete")
