@@ -1328,6 +1328,63 @@ fn svg_string_lists_reflect_conditional_processing_attributes() {
 }
 
 #[test]
+fn registered_svg_angle_wrappers_retain_the_marker_and_its_units() {
+    let mut vm = new_storage_html_test_vm(
+        "https://registered-svg-angle-wrappers-retain-the-marker-and-its-units.test/",
+    );
+    vm.eval(
+        r#"
+globalThis.marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+marker.setAttribute("orient", "45deg");
+globalThis.nativeItem = marker.orientAngle.baseVal;
+"#,
+    )
+    .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let target = global
+            .get(scope, crate::util::v8str(scope, "nativeItem").into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .unwrap();
+        let handler = v8::Object::new(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        assert_eq!(
+            global.create_data_property(
+                scope,
+                crate::util::v8str(scope, "wrapped").into(),
+                proxy.into()
+            ),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          if (wrapped.value !== 45 || wrapped.valueAsString !== "45deg") return false;
+          wrapped.valueInSpecifiedUnits = 90;
+          if (nativeItem.value !== 90 || marker.getAttribute("orient") !== "90deg") return false;
+          wrapped.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_DEG, 180);
+          wrapped.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD);
+          if (nativeItem.unitType !== SVGAngle.SVG_ANGLETYPE_RAD ||
+              Math.abs(nativeItem.valueInSpecifiedUnits - Math.PI) > 0.00001) return false;
+          marker.setAttribute("orient", "30deg");
+          if (wrapped.value !== 30) return false;
+          const copy = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+          copy.setOrientToAngle(wrapped);
+          return copy.orientAngle.baseVal.value === 30 && marker.orientAngle.baseVal === nativeItem;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_marker_orient_angle_is_a_live_animated_angle() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-angle.test/",
