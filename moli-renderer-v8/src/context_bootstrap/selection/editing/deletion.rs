@@ -1040,18 +1040,26 @@ fn adjacent_deletion(
             }
             return Some(AdjacentDeletion::Backspace(action));
         }
-        // A second Backspace after clearing the final paragraph joins its
-        // empty line into the host. Include the padding BR in the target range.
-        if source == DeletionSource::Keyboard
-            && !forward
-            && at_block_start
-            && dom.child_handles(host).eq([block])
+        // Join the last empty line into its host, including the padding BR
+        // in the deletion range. A command can clear a chain of plain divs.
+        if at_block_start
+            && block != host
             && let Some(padding) = dom.first_child(block)
             && dom.next_sibling(padding).is_none()
             && dom.is_html_element_named(padding, "br")
             && is_editable(runtime, padding)
+            && match source {
+                DeletionSource::Keyboard => !forward && dom.child_handles(host).eq([block]),
+                DeletionSource::ExecCommand => {
+                    dom.element(padding)?.attributes().is_empty()
+                        && is_only_plain_div_line(dom, host, block)
+                }
+            }
         {
-            let from = boundary_of_node(dom, block, false)?;
+            let from = Boundary {
+                container: host,
+                offset: 0,
+            };
             let to = boundary_of_node(dom, padding, true)?;
             return block_boundary_deletion(runtime, host, [from, to]);
         }
@@ -1313,6 +1321,24 @@ fn adjacent_deletion(
         }
         point = boundary_of_node(dom, point.container, forward)?;
     }
+}
+
+fn is_only_plain_div_line(dom: &DomHost, host: DomHandle, mut block: DomHandle) -> bool {
+    while block != host {
+        let Some(parent) = dom.parent_node(block) else {
+            return false;
+        };
+        if !dom.child_handles(parent).eq([block])
+            || dom.shadow_root_handle(block).is_some()
+            || !dom.element(block).is_some_and(|element| {
+                element.is_html_element("div") && element.attributes().is_empty()
+            })
+        {
+            return false;
+        }
+        block = parent;
+    }
+    true
 }
 
 // Both directions join the blank line to the last item. A final BR after
