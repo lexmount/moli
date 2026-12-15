@@ -52,7 +52,9 @@ impl XhrResponseDecoder {
 
     pub fn push(&mut self, bytes: &[u8]) -> String {
         if let Some(html) = self.html.as_mut() {
-            return html.push(bytes).concat();
+            // A later meta can select a stateful encoding such as ISO-2022-JP.
+            // Even ASCII-range bytes may belong to an escape sequence.
+            return html.push_decoded(bytes).unwrap_or_default();
         }
         self.decode(bytes, false)
     }

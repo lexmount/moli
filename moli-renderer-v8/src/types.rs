@@ -1299,8 +1299,18 @@ pub(super) struct EventSourceStreamingChunkDelivery<'s> {
     pub(super) messages: Vec<crate::network_host::EventSourceMessage>,
 }
 
+pub(super) enum XhrStreamingDecoder {
+    Bytes,
+    Text(moli_encoding::XhrResponseDecoder),
+    Document {
+        decoder: moli_encoding::XhrResponseDecoder,
+        source: String,
+    },
+    NullDocument,
+}
+
 pub(super) struct XhrStreamingResponseState {
-    decoder: Option<moli_encoding::XhrResponseDecoder>,
+    decoder: XhrStreamingDecoder,
     loaded: usize,
     total: Option<usize>,
 }
@@ -1317,7 +1327,7 @@ impl XhrStreamingResponseState {
                     .ok()
             });
         Self {
-            decoder: None,
+            decoder: XhrStreamingDecoder::Bytes,
             loaded: 0,
             total,
         }
@@ -1326,7 +1336,7 @@ impl XhrStreamingResponseState {
     pub(super) fn append(
         &mut self,
         bytes: &[u8],
-        create_decoder: impl FnOnce() -> Option<moli_encoding::XhrResponseDecoder>,
+        create_decoder: impl FnOnce() -> XhrStreamingDecoder,
     ) -> (String, usize, Option<usize>) {
         // responseType and overrideMimeType can still change after the
         // HEADERS_RECEIVED callback, until the first body chunk starts LOADING.
@@ -1334,29 +1344,56 @@ impl XhrStreamingResponseState {
             self.decoder = create_decoder();
         }
         self.loaded = self.loaded.saturating_add(bytes.len());
-        let decoded = self
-            .decoder
-            .as_mut()
-            .map(|decoder| decoder.push(bytes))
-            .unwrap_or_default();
+        let decoded = match &mut self.decoder {
+            XhrStreamingDecoder::Text(decoder) => decoder.push(bytes),
+            XhrStreamingDecoder::Document { decoder, source } => {
+                // Only the parser consumes a document response, at EOF.
+                let chunk = decoder.push(bytes);
+                if source.is_empty() {
+                    *source = chunk;
+                } else {
+                    source.push_str(&chunk);
+                }
+                String::new()
+            }
+            XhrStreamingDecoder::Bytes | XhrStreamingDecoder::NullDocument => String::new(),
+        };
         (decoded, self.loaded, self.total)
     }
 
     pub(super) fn finish_text(
-        mut self,
+        self,
         body_len: usize,
     ) -> Option<crate::network_host::XhrStreamingBody> {
+        use crate::network_host::XhrStreamingBody;
+
         // Only reuse a decoder that saw the complete capture. Empty responses
         // and byte-oriented response types have no streaming decoder.
         if self.loaded != body_len {
             return None;
         }
-        let decoder = self.decoder.as_mut()?;
-        let tail = decoder.finish();
-        Some(crate::network_host::XhrStreamingBody::DecodedText {
-            tail,
-            character_set: decoder.encoding_name(),
-            loaded: self.loaded,
+        let loaded = self.loaded;
+        Some(match self.decoder {
+            XhrStreamingDecoder::Bytes => return None,
+            XhrStreamingDecoder::Text(mut decoder) => XhrStreamingBody::DecodedText {
+                tail: decoder.finish(),
+                character_set: decoder.encoding_name(),
+                loaded,
+            },
+            XhrStreamingDecoder::Document {
+                mut decoder,
+                mut source,
+            } => {
+                source.push_str(&decoder.finish());
+                XhrStreamingBody::Document {
+                    source: Some((source, decoder.encoding_name())),
+                    loaded,
+                }
+            }
+            XhrStreamingDecoder::NullDocument => XhrStreamingBody::Document {
+                source: None,
+                loaded,
+            },
         })
     }
 }

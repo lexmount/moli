@@ -1667,6 +1667,13 @@ fn xhr_response_decoder_preserves_encoding_across_every_chunk_boundary() {
         (
             Html,
             None,
+            b"<title>\x1b$B$\x22\x1b(B</title><meta charset=iso-2022-jp>".to_vec(),
+            "<title>あ</title><meta charset=iso-2022-jp>",
+            "ISO-2022-JP",
+        ),
+        (
+            Html,
+            None,
             b"<meta charset=windows-1252><x>\xff</x>".to_vec(),
             "<meta charset=windows-1252><x>ÿ</x>",
             "windows-1252",

@@ -2295,6 +2295,14 @@ fn deliver_streaming_text_headers(
     vm: &mut StandaloneScriptVmHarness,
     length: usize,
 ) -> (u64, crate::types::NetworkBodySourceId) {
+    deliver_streaming_xhr_headers(vm, length, "text/plain; charset=utf-8")
+}
+
+fn deliver_streaming_xhr_headers(
+    vm: &mut StandaloneScriptVmHarness,
+    length: usize,
+    content_type: &str,
+) -> (u64, crate::types::NetworkBodySourceId) {
     let pending = vm.take_pending_subresource_fetch_infos();
     assert_eq!(pending.len(), 1);
     let pending = &pending[0];
@@ -2306,10 +2314,7 @@ fn deliver_streaming_text_headers(
         status: 200,
         status_text: None,
         headers: vec![
-            (
-                "Content-Type".to_owned(),
-                b"text/plain; charset=utf-8".to_vec(),
-            ),
+            ("Content-Type".to_owned(), content_type.as_bytes().to_vec()),
             ("Content-Length".to_owned(), length.to_string().into_bytes()),
         ],
         request_cookie_report: None,
@@ -2338,6 +2343,23 @@ fn deliver_streaming_text_headers(
     (internal_id, body_source_id)
 }
 
+fn capture_streaming_xhr_on_disk(
+    vm: &mut StandaloneScriptVmHarness,
+    internal_id: u64,
+) -> moli_disk_pool::DiskPool {
+    let pool = moli_disk_pool::DiskPool::new(None).unwrap();
+    let mut host = vm._context_host.borrow_mut();
+    let mut stream = host.take_streaming_subresource_fetch(internal_id).unwrap();
+    stream.body_capture = crate::types::StreamingSubresourceBody::Local(
+        crate::types::SubresourceResponseBodyWriter::with_memory_limit_and_disk_pool(
+            1,
+            Some(pool.clone()),
+        ),
+    );
+    host.record_streaming_subresource_fetch(stream);
+    pool
+}
+
 #[test]
 fn streaming_xhr_finishes_text_without_reading_the_capture() {
     let mut vm = new_storage_test_vm("https://xhr-streaming-finish.test/");
@@ -2360,18 +2382,7 @@ fn streaming_xhr_finishes_text_without_reading_the_capture() {
     )
     .unwrap();
     let (internal_id, source) = deliver_streaming_text_headers(&mut vm, 5);
-    let pool = moli_disk_pool::DiskPool::new(None).unwrap();
-    {
-        let mut host = vm._context_host.borrow_mut();
-        let mut stream = host.take_streaming_subresource_fetch(internal_id).unwrap();
-        stream.body_capture = crate::types::StreamingSubresourceBody::Local(
-            crate::types::SubresourceResponseBodyWriter::with_memory_limit_and_disk_pool(
-                1,
-                Some(pool.clone()),
-            ),
-        );
-        host.record_streaming_subresource_fetch(stream);
-    }
+    let pool = capture_streaming_xhr_on_disk(&mut vm, internal_id);
 
     vm.append_streaming_async_subresource_fetch_chunk(source, b"ab".to_vec());
     vm.append_streaming_async_subresource_fetch_chunk(source, b"c\xe2\x82".to_vec());
@@ -2386,6 +2397,69 @@ fn streaming_xhr_finishes_text_without_reading_the_capture() {
         r#"[["progress",3,2,5,"ab"],["progress",3,5,5,"abc"],["load",4,5,5,"abc�"],["loadend",4,5,5,"abc�"]]"#
     );
     assert_eq!(vm.eval("xhr.response").unwrap(), "abc�");
+}
+
+#[test]
+fn streaming_xhr_document_uses_the_effective_mime_without_rereading_the_capture() {
+    let title = b"<title>\x1b$B$\x22\x1b(B</title>";
+    let meta = b"<meta charset=iso-2022-jp>";
+    let length = title.len() + meta.len();
+    for (mime, override_mime) in [
+        ("text/html", None),
+        ("application/octet-stream", None),
+        ("text/html", Some("text/plain")),
+    ] {
+        let mut vm = new_storage_test_vm("https://xhr-document-mime.test/");
+        vm.set_fetch_subresource_interception(
+            crate::types::SubresourceInterceptionClasses::for_resource_type(
+                crate::types::SubresourceResourceType::Xhr,
+            ),
+        );
+        vm.eval(
+            r#"
+            globalThis.xhr = new XMLHttpRequest();
+            globalThis.events = [];
+            xhr.open("GET", "/data");
+            xhr.responseType = "document";
+            xhr.onprogress = e => events.push(e.loaded);
+            xhr.onload = e => events.push("load", e.loaded, e.total);
+            xhr.send();
+            "#,
+        )
+        .unwrap();
+        let (internal_id, source) = deliver_streaming_xhr_headers(&mut vm, length, mime);
+        if let Some(value) = override_mime {
+            vm.eval(&format!("xhr.overrideMimeType('{value}')"))
+                .unwrap();
+        }
+        let pool = capture_streaming_xhr_on_disk(&mut vm, internal_id);
+        vm.append_streaming_async_subresource_fetch_chunk(source, title.to_vec());
+        vm.append_streaming_async_subresource_fetch_chunk(source, meta.to_vec());
+        assert_eq!(
+            vm.eval("xhr.response === null && xhr.responseXML === null")
+                .unwrap(),
+            "true"
+        );
+        assert!(pool.diagnostics().disk_footprint_bytes > 0);
+        pool.truncate_file_for_test(0).unwrap();
+        vm.finish_streaming_async_subresource_fetch(internal_id, source, Ok(()))
+            .unwrap();
+        assert_eq!(
+            vm.eval("events.join(',')").unwrap(),
+            format!("{},{length},load,{length},{length}", title.len())
+        );
+        assert_eq!(vm.eval("xhr.response === xhr.responseXML").unwrap(), "true");
+        if override_mime.unwrap_or(mime) == "text/html" {
+            assert_eq!(vm.eval("xhr.response.characterSet").unwrap(), "ISO-2022-JP");
+            assert_eq!(
+                vm.eval("xhr.response.querySelector('title').textContent")
+                    .unwrap(),
+                "あ"
+            );
+        } else {
+            assert_eq!(vm.eval("xhr.response === null").unwrap(), "true");
+        }
+    }
 }
 
 #[test]
