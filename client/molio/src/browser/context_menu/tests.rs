@@ -424,6 +424,43 @@ fn menu_select_all_includes_non_text_children_of_contenteditable() -> Result<()>
 }
 
 #[test]
+fn readonly_menu_copy_stays_with_the_original_input() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <input id="first" readonly value="first text" style="width:200px;height:60px">
+        <input id="second" value="second text">
+        <script>
+        first.oncontextmenu = () => {
+            first.focus(); first.setSelectionRange(0, 5);
+            setTimeout(() => {
+                second.focus(); second.select(); document.title = 'Moved';
+            }, 100);
+        };
+        document.oncopy = e => document.title = 'Copy ' + e.target.id;
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    open_menu(&browser, &mut cx, origin + point(px(20.), px(25.)))?;
+    wait_for_browser(&browser, &mut cx, "focus did not move", |view| {
+        view.current().unwrap().title() == "Moved"
+    })?;
+    cx.simulate_keystrokes("down enter");
+    wait_for_browser(&browser, &mut cx, "copy did not run", |view| {
+        view.current().unwrap().title().starts_with("Copy ")
+    })?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), "Copy first")
+    })?;
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("first")
+    );
+    Ok(())
+}
+
+#[test]
 fn menu_copy_dispatches_in_the_frame_that_owns_the_selection() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<style>body{margin:0}iframe{display:block;border:0}</style>
