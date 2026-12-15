@@ -995,6 +995,14 @@ fn adjacent_deletion(
 ) -> Option<AdjacentDeletion> {
     let dom = runtime.dom_host();
     let block = editing_block(runtime, host, caret.container);
+    let join_at = |edge| {
+        let bounds = if forward {
+            [caret, edge]
+        } else {
+            [edge, caret]
+        };
+        block_boundary_deletion(runtime, host, bounds)
+    };
     let mut point = caret;
     let mut hidden_edge = None;
     loop {
@@ -1057,12 +1065,7 @@ fn adjacent_deletion(
                 },
             ) {
                 if editing_block(runtime, host, point.container) != block {
-                    let bounds = if forward {
-                        [caret, point]
-                    } else {
-                        [point, caret]
-                    };
-                    return block_boundary_deletion(runtime, host, bounds);
+                    return join_at(point);
                 }
                 let from = Boundary {
                     container: point.container,
@@ -1148,6 +1151,17 @@ fn adjacent_deletion(
                         return Some(AdjacentDeletion::Contents([caret, end]));
                     }
                 }
+                // Across a paragraph break the first deletion joins the lines.
+                // Keep the inline object on the far side outside the range.
+                let replaced = is_replaced_element(element);
+                if replaced
+                    && style.visibility_visible
+                    && is_inline_container(style.display)
+                    && !element.has_attribute("inert")
+                    && editing_block(runtime, host, point.container) != block
+                {
+                    return join_at(point);
+                }
                 let atom = || {
                     let point = hidden_edge.unwrap_or(point);
                     AdjacentDeletion::Contents(if forward {
@@ -1158,7 +1172,7 @@ fn adjacent_deletion(
                 };
                 if line_break
                     || element.is_html_element("hr")
-                    || is_replaced_element(element)
+                    || replaced
                     || element.has_attribute("inert")
                     || !is_editable(runtime, child)
                     || (style.visibility_visible
@@ -1238,12 +1252,7 @@ fn adjacent_deletion(
                         return Some(atom());
                     }
                     let edge = block_edge_boundary(runtime, child, forward, is_editable)?;
-                    let bounds = if forward {
-                        [caret, edge]
-                    } else {
-                        [edge, caret]
-                    };
-                    return block_boundary_deletion(runtime, host, bounds);
+                    return join_at(edge);
                 }
             }
             point = Boundary {
@@ -1268,12 +1277,7 @@ fn adjacent_deletion(
             && let Some(edge) =
                 block_after_noneditable_content(runtime, host, block, forward, is_editable)
         {
-            let bounds = if forward {
-                [caret, edge]
-            } else {
-                [edge, caret]
-            };
-            return block_boundary_deletion(runtime, host, bounds);
+            return join_at(edge);
         }
         point = boundary_of_node(dom, point.container, forward)?;
     }
