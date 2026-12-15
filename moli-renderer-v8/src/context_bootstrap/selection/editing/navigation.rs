@@ -1,5 +1,5 @@
 use super::deletion::{
-    adjacent_text_span, editing_block, is_editing_block_display, terminal_break,
+    TextStep, adjacent_text_span, editing_block, is_editing_block_display, terminal_break,
 };
 use super::line_break::{collapses_white_space, preserves_newlines, white_space};
 use super::{adjacent_child, boundary_of_node, editing_boundary_length, is_text};
@@ -82,9 +82,18 @@ fn walk_line(
                 if hard_break {
                     break;
                 }
-            } else if let Some((from, to)) =
-                adjacent_text_span(runtime, node, parent, &units, point.offset, forward)
-            {
+            } else if let Some((from, to)) = adjacent_text_span(
+                runtime,
+                node,
+                parent,
+                &units,
+                point.offset,
+                if forward {
+                    TextStep::Forward
+                } else {
+                    TextStep::Backward
+                },
+            ) {
                 let offset = if forward != crossed_line { to } else { from };
                 return Some(Boundary {
                     container: node,

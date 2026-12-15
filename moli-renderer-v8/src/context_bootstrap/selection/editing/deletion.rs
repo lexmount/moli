@@ -32,6 +32,11 @@ use crate::native_bridge::element::{ComputedStyleRead, TextEditInputType};
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::range_boundary::point_order_in_dom;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
+use crate::util::utf16_previous_scalar_boundary;
+use icu_properties::{
+    CodePointMapData, CodePointSetData,
+    props::{GeneralCategory, GeneralCategoryGroup, VariationSelector},
+};
 use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter, options::WordBreakInvariantOptions};
 
 type Boundary = SelectionBoundarySnapshot;
@@ -1045,7 +1050,11 @@ fn adjacent_deletion(
                 parent,
                 &units,
                 point.offset,
-                forward,
+                if forward {
+                    TextStep::Forward
+                } else {
+                    TextStep::Backspace
+                },
             ) {
                 if editing_block(runtime, host, point.container) != block {
                     let bounds = if forward {
@@ -1664,15 +1673,24 @@ fn trailing_break(dom: &DomHost, mut node: DomHandle) -> Option<DomHandle> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextStep {
+    Forward,
+    #[cfg(feature = "devtools")]
+    Backward,
+    Backspace,
+}
+
 pub(super) fn adjacent_text_span(
     runtime: &PageScriptHost,
     node: DomHandle,
     parent: DomHandle,
     units: &[u16],
     offset: u32,
-    forward: bool,
+    step: TextStep,
 ) -> Option<(u32, u32)> {
     let offset = offset as usize;
+    let forward = step == TextStep::Forward;
     let at = if forward {
         offset
     } else {
@@ -1696,25 +1714,51 @@ pub(super) fn adjacent_text_span(
         let after = to != units.len() || adjacent_inline_content(runtime, node, true);
         match (before, after, forward) {
             (true, true, _) => (from, to),
-            (true, false, false) if from > 0 => (grapheme_span(units, from - 1)?.0, to),
-            (false, true, true) if to < units.len() => (from, grapheme_span(units, to)?.1),
+            (true, false, false) if from > 0 => (grapheme_span(units, from - 1, step)?.0, to),
+            (false, true, true) if to < units.len() => (from, grapheme_span(units, to, step)?.1),
             _ => return None,
         }
     } else {
-        grapheme_span(units, at)?
+        grapheme_span(units, at, step)?
     };
     Some((from as u32, to as u32))
 }
 
-fn grapheme_span(units: &[u16], at: usize) -> Option<(usize, usize)> {
+fn grapheme_span(units: &[u16], at: usize, step: TextStep) -> Option<(usize, usize)> {
     let mut from = 0;
     for to in GraphemeClusterSegmenter::new().segment_utf16(units).skip(1) {
         if at < to {
+            if step == TextStep::Backspace && to - from > 1 {
+                from = backspace_start(units, from, to);
+            }
             return Some((from, to));
         }
         from = to;
     }
     None
+}
+
+// Backspace peels off a trailing combining mark. A variation selector
+// or an enclosing keycap on a keycap base stays with its character.
+fn backspace_start(units: &[u16], from: usize, to: usize) -> usize {
+    let last = utf16_previous_scalar_boundary(units, to);
+    if last == from {
+        return from;
+    }
+    let Some(Ok(ch)) = char::decode_utf16(units[last..to].iter().copied()).next() else {
+        return from;
+    };
+    if !GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(ch))
+        || CodePointSetData::new::<VariationSelector>().contains(ch)
+        || (ch == '\u{20e3}'
+            && matches!(
+                char::from_u32(u32::from(units[from])),
+                Some('#' | '*' | '0'..='9')
+            ))
+    {
+        return from;
+    }
+    last
 }
 
 // Selecting all the children of a line includes its final placeholder in

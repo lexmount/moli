@@ -3157,6 +3157,90 @@ fn exec_command_delete_joins_adjacent_lists_and_preserves_their_ranges() {
 }
 
 #[test]
+fn exec_command_delete_removes_combining_marks_one_at_a_time() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-combining-marks.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const sel = getSelection();
+  const failures = [];
+  function check(before, after, forward = false) {
+    box.textContent = "x" + before + "y";
+    const text = box.firstChild;
+    sel.collapse(text, forward ? 1 : 1 + before.length);
+    const command = forward ? "forwardDelete" : "delete";
+    if (!document.execCommand(command) || box.textContent !== "x" + after + "y" ||
+        !sel.isCollapsed || sel.anchorNode !== text || sel.anchorOffset !== 1 + after.length)
+      failures.push([command, before, box.textContent, sel.anchorOffset]);
+  }
+  for (const [before, after] of [
+    ["o\u0308", "o"], ["o\u0308\u0327", "o\u0308"],
+    ["\u05e9\u05c1\u05b8", "\u05e9\u05c1"], ["\u0646\u064e\u0651", "\u0646\u064e"],
+    ["\u0915\u093f", "\u0915"], ["x\u20dd", "x"],
+    ["\u{10400}\u{1d165}", "\u{10400}"], ["\ud800\u0301", "\ud800"],
+    ["👍🏽\u0308", "👍🏽"], ["a\u20e3", "a"]
+  ]) check(before, after);
+  for (const whole of ["ö", "😀", "👩‍🚀", "👍🏽", "🇵🇱", "❤️", "漢\u{e0100}", "1️⃣", "#\u20e3"])
+    check(whole, "");
+  check("o\u0308\u0327", "", true);
+
+  box.innerHTML = "<b>o\u0308\u0327</b>y";
+  sel.collapse(box.lastChild, 0);
+  if (!document.execCommand("delete") || box.innerHTML !== "<b>o\u0308</b>y" ||
+      !document.execCommand("delete") || box.innerHTML !== "<b>o</b>y" ||
+      !document.execCommand("undo") || box.innerHTML !== "<b>o\u0308</b>y" ||
+      !document.execCommand("redo") || box.innerHTML !== "<b>o</b>y")
+    failures.push(["history", box.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"##,
+        )
+        .expect("deleting combining marks");
+    assert_eq!(result, "[]");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_backspace_reports_only_the_mark_being_removed() {
+    let mut vm = new_parsed_test_vm(
+        "https://backspace-combining-marks.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        editor.textContent = "a\u{10400}\u{1d165}\u0301b";
+        const text = editor.firstChild, sel = getSelection(), events = [];
+        sel.collapse(text, 6);
+        editor.onbeforeinput = event => {
+          const [range] = event.getTargetRanges();
+          events.push([event.inputType, range.startContainer === text, range.startOffset,
+                       range.endContainer === text, range.endOffset]);
+        };
+    "#,
+    )
+    .unwrap();
+    for key in ["ArrowLeft", "ArrowRight", "Backspace", "Backspace"] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval(
+            r#"JSON.stringify([editor.textContent === "a\u{10400}b", sel.anchorOffset, events])"#
+        )
+        .unwrap(),
+        r#"[true,3,[["deleteContentBackward",true,5,true,6],["deleteContentBackward",true,3,true,5]]]"#
+    );
+}
+
+#[test]
 fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
     let mut vm = new_storage_html_test_vm("https://exec-command-backspace-block-boundary.test/");
     let result = vm
