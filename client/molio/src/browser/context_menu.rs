@@ -142,17 +142,18 @@ impl ContextMenu {
                 .initiator
                 .as_ref()
                 .is_some_and(|source| source.allows_local_file_navigation()),
-            "data" => image && url.path().starts_with("image/"),
             _ => false,
         };
         self.separate();
-        if can_open && let Some(source) = &resource.initiator {
-            let open = if image {
-                "Open image in new tab"
-            } else {
-                "Open link in new tab"
-            };
-            self.item(open, Command::OpenBackground(url.clone(), source.clone()));
+        // A raster response cannot be opened as an HTML document.
+        if !image
+            && can_open
+            && let Some(source) = &resource.initiator
+        {
+            self.item(
+                "Open link in new tab",
+                Command::OpenBackground(url.clone(), source.clone()),
+            );
         }
         let copy = if image {
             "Copy image address"
