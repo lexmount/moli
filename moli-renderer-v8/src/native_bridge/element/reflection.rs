@@ -7,7 +7,9 @@ pub(super) use crate::webidl::dom_string_property_value as property_dom_string_v
 use super::super::node::{node_is_element, node_runtime_and_handle_from_object_or_detached};
 use super::{
     remove_live_element_attribute_appending_to_current_reaction_queue,
+    remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_appending_to_current_reaction_queue,
+    set_live_element_attribute_ns_appending_to_current_reaction_queue,
 };
 
 macro_rules! impl_reflection_callback_data {
@@ -1164,6 +1166,21 @@ impl CrossOriginReflection {
 
 impl_reflection_callback_data!(CrossOriginReflection);
 
+// IDL reflection identifies the content attribute by local name in the null
+// namespace. A qualified-name lookup can instead match an unprefixed foreign
+// attribute, even when the element also has a local attribute with that name.
+fn qualified_name_matches_foreign_attribute(
+    runtime: &super::super::PageScriptHost,
+    handle: DomHandle,
+    name: &str,
+) -> bool {
+    runtime
+        .dom_host()
+        .dom()
+        .find_attribute(handle, name)
+        .is_some_and(|attr| !attr.namespace().is_empty())
+}
+
 pub(in crate::native_bridge) fn set_reflected_attribute(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut super::super::PageScriptHost,
@@ -1172,6 +1189,19 @@ pub(in crate::native_bridge) fn set_reflected_attribute(
     value: &str,
 ) {
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        if qualified_name_matches_foreign_attribute(unsafe { &*runtime_ptr }, handle, name) {
+            let _ = set_live_element_attribute_ns_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                handle,
+                None,
+                None,
+                name,
+                name,
+                value,
+            );
+            return;
+        }
         let _ = set_live_element_attribute_appending_to_current_reaction_queue(
             scope,
             runtime_ptr,
@@ -1189,6 +1219,16 @@ pub(super) fn remove_reflected_attribute(
     name: &str,
 ) {
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        if qualified_name_matches_foreign_attribute(unsafe { &*runtime_ptr }, handle, name) {
+            let _ = remove_live_element_attribute_ns_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                handle,
+                None,
+                name,
+            );
+            return;
+        }
         let _ = remove_live_element_attribute_appending_to_current_reaction_queue(
             scope,
             runtime_ptr,

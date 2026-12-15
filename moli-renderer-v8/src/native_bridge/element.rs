@@ -930,7 +930,10 @@ fn element_id_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "id").unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, "id")
+        .unwrap_or_default();
     set_element_string_return_value(scope, &mut rv, &value);
 }
 
@@ -963,7 +966,10 @@ fn element_class_name_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "class").unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, "class")
+        .unwrap_or_default();
     set_element_string_return_value(scope, &mut rv, &value);
 }
 
