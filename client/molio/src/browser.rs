@@ -1217,6 +1217,13 @@ impl Render for BrowserWindow {
             .flex_col()
             .text_color(colors.text)
             .bg(colors.toolbar)
+            .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
+                // A slow page contextmenu handler may still be running when
+                // the next press lands on the tab strip or address bar.
+                browser
+                    .surface
+                    .update(cx, |surface, _| surface.cancel_pending_menu());
+            }))
             .capture_key_down(cx.listener(Self::context_menu_key_down))
             .capture_key_up(cx.listener(Self::context_menu_key_up))
             .on_action(cx.listener(|view, _: &NewTab, window, cx| view.add_tab(None, window, cx)))
