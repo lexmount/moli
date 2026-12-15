@@ -2979,6 +2979,93 @@ fn keyboard_deletion_joins_the_blank_line_after_a_list() {
 }
 
 #[test]
+fn exec_command_delete_joins_paragraphs_across_empty_blocks() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-empty-blocks.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const sel = getSelection(), failures = [];
+  for (const forward of [false, true]) {
+    const command = forward ? "forwardDelete" : "delete";
+    for (const nested of [false, true]) {
+      const left = text => nested ? "<div><div><p>" + text + "</p></div></div>" : "<div>" + text + "</div>";
+      const right = nested ? "<div><div>bar</div></div>" : "<div>bar</div>";
+      for (const gap of ["<div></div>", "<div></div><p></p>", "<div>  <!--empty--></div>"]) {
+        const original = left("foo") + gap + right;
+        box.innerHTML = original;
+        const text = nested ? box.querySelector("p").firstChild : box.firstChild.firstChild;
+        const suffix = nested ? box.lastChild.firstChild.firstChild : box.lastChild.firstChild;
+        sel.collapse(forward ? text : suffix, forward ? 3 : 0);
+        const ok = document.execCommand(command);
+        const joined = box.innerHTML;
+        const caret = sel.isCollapsed && sel.anchorNode === text && sel.anchorOffset === 3;
+        if (!ok || !caret || joined !== left("foobar") ||
+            !document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== joined ||
+            !document.execCommand("insertText", false, "!") || box.innerHTML !== left("foo!bar"))
+          failures.push([command, nested, gap, joined, caret, box.innerHTML]);
+      }
+    }
+    box.innerHTML = "<div>foo</div><div><br></div><div>bar</div>";
+    sel.collapse(forward ? box.firstChild.firstChild : box.lastChild.firstChild, forward ? 3 : 0);
+    if (!document.execCommand(command) || box.innerHTML !== "<div>foo</div><div>bar</div>")
+      failures.push([command, "blank line", box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("deletion should join the text on either side of empty paragraphs");
+    assert_eq!(result, "[]");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_deletion_spans_empty_blocks_between_paragraphs() {
+    for (key, select) in [
+        ("Backspace", "sel.collapse(right, 0)"),
+        ("Delete", "sel.collapse(left, 3)"),
+    ] {
+        let mut vm = new_parsed_test_vm(
+            "https://join-empty-blocks.test/",
+            "<!doctype html><div contenteditable><div>foo</div><div></div><div>bar</div></div>",
+        );
+        vm.eval(
+            r#"
+            const box = document.querySelector("div");
+            box.focus();
+            const left = box.firstChild.firstChild, right = box.lastChild.firstChild;
+            const sel = getSelection();
+            let spansGap = false;
+            box.onbeforeinput = e => {
+              const [range] = e.getTargetRanges();
+              spansGap = range.startContainer === left && range.startOffset === 3 &&
+                         range.endContainer === right && range.endOffset === 0;
+            };
+            "#,
+        )
+        .unwrap();
+        vm.eval(select).unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval(
+                "[spansGap, sel.anchorNode === left, sel.anchorOffset, box.innerHTML].join('|')"
+            )
+            .unwrap(),
+            "true|true|3|<div>foobar</div>",
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn exec_command_delete_consumes_the_separator_when_joining_an_empty_paragraph() {
     let mut vm = new_parsed_test_vm(
         "https://join-empty-paragraph.test/",
