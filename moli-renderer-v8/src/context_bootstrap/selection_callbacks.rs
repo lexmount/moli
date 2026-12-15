@@ -21,6 +21,7 @@ mod edit;
 mod ranges;
 
 pub(super) use accessors::selection_attribute_getter_callback;
+pub(crate) use collapse::select_all_children;
 pub(super) use collapse::{
     selection_collapse_callback, selection_collapse_to_end_callback,
     selection_collapse_to_start_callback, selection_extend_callback,

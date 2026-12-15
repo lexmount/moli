@@ -16,6 +16,8 @@ pub(in crate::native_bridge) use click::{input_show_picker_callback, node_click_
 pub(crate) use default_action::activate_handle_via_click_with_detail_and_modifiers;
 pub(crate) use default_action::dispatch_click_event;
 pub(in crate::native_bridge) use default_action::navigate_form_target_browsing_context;
+#[cfg(feature = "ace-protocol")]
+pub(crate) use default_action::select_contenteditable_contents;
 #[cfg(feature = "devtools")]
 pub(crate) use default_action::{
     accepts_drop_default_action, activate_handle_after_pointer_release,
@@ -24,7 +26,6 @@ pub(crate) use default_action::{
 #[cfg(feature = "devtools")]
 pub(crate) use default_action::{
     activate_handle_after_touch_release, activate_handle_via_keyboard,
-    select_contenteditable_contents,
 };
 pub(crate) use default_action::{
     activate_handle_via_synthetic_click, dispatched_click_activation_target,

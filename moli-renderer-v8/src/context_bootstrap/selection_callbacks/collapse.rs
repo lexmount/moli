@@ -407,26 +407,30 @@ pub(in crate::context_bootstrap) fn selection_select_all_children_callback<'s>(
     let Some(document) = node_owner_document_or_self(scope, parsed.node) else {
         return;
     };
-    let Some(range) = new_range_for_document(scope, document) else {
-        return;
-    };
     let end_offset = crate::util::object_property_as_object(scope, parsed.node, "childNodes")
         .and_then(|child_nodes| {
             object_number_property(scope, child_nodes, "length").map(|len| len as u32)
         })
         .unwrap_or(0);
+    select_all_children(scope, args.this(), document, parsed.node, end_offset);
+}
+
+pub(crate) fn select_all_children<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+    document: v8::Local<'s, v8::Object>,
+    target: v8::Local<'s, v8::Object>,
+    end_offset: u32,
+) -> bool {
+    let Some(range) = new_range_for_document(scope, document) else {
+        return false;
+    };
     let direction = if end_offset == 0 { "none" } else { "forward" };
     selection_store(
-        scope,
-        args.this(),
-        range,
-        parsed.node,
-        0,
-        parsed.node,
-        end_offset,
-        direction,
+        scope, selection, range, target, 0, target, end_offset, direction,
     );
     selection_dispatch_change(scope);
+    true
 }
 
 pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(

@@ -1,8 +1,9 @@
 use super::*;
 use crate::native_bridge::element::{
     activate_handle_via_click_with_detail_and_modifiers, form_associated_form_owner,
-    is_valid_submit_button, submit_form_with_submit_event,
+    is_valid_submit_button, select_contenteditable_contents, submit_form_with_submit_event,
 };
+use crate::util::utf16_len;
 use std::collections::HashSet;
 
 #[cfg(test)]

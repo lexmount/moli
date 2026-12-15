@@ -1136,3 +1136,125 @@ fn range_document_type_preflight_preserves_partial_contents_and_live_boundaries(
         "6"
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn select_all_start_precedes_keyboard_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-key.test/",
+        "<!doctype html><div contenteditable>abc</div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div"), sel = getSelection();
+        host.focus();
+        sel.collapse(host.firstChild, 1);
+        const events = [];
+        document.addEventListener("selectstart", e => {
+          events.push([e.target === host, e.bubbles, e.cancelable, e.composed, e.isTrusted,
+                       sel.anchorNode === host.firstChild, sel.anchorOffset].join());
+          if (events.length === 1) e.preventDefault();
+        });
+        document.createRange = sel.addRange = sel.removeAllRanges = () => {
+          throw new Error("unexpected script call");
+        };
+        "#,
+    )
+    .unwrap();
+    let select_all = |vm: &mut StandaloneScriptVmHarness| {
+        vm.dispatch_key_event("keydown", "a", "KeyA", "", 2, false, false)
+            .unwrap();
+    };
+    select_all(&mut vm);
+    assert_eq!(
+        vm.eval("[...events, sel.isCollapsed, sel.anchorOffset].join()")
+            .unwrap(),
+        "true,true,true,false,true,true,1,true,1"
+    );
+    select_all(&mut vm);
+    assert_eq!(
+        vm.eval("[events.length, sel.toString()].join()").unwrap(),
+        "2,abc"
+    );
+    vm.eval("sel.setBaseAndExtent(host.firstChild, 2, host.firstChild, 1)")
+        .unwrap();
+    select_all(&mut vm);
+    assert_eq!(
+        vm.eval("[events.length, sel.toString()].join()").unwrap(),
+        "2,abc"
+    );
+}
+
+#[test]
+fn select_all_start_honors_command_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-command.test/",
+        "<!doctype html><div contenteditable>abc</div><div contenteditable>other</div>",
+    );
+    vm.eval(
+        r#"
+        const [host, other] = document.querySelectorAll("div"), sel = getSelection();
+        host.focus();
+        sel.collapse(host, 0);
+        const events = [];
+        host.addEventListener("selectstart", e => {
+          events.push(e.target === host);
+          if (events.length === 1) host.append("def");
+          else other.focus();
+        });
+        const select = () => document.execCommand("selectAll");
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval(r#"
+          const enabled = document.queryCommandEnabled("selectAll"), before = events.length;
+          const handled = select(), range = sel.getRangeAt(0);
+          [enabled, before, handled, events, range.startContainer === host, range.startOffset,
+           range.endContainer === host, range.endOffset, host.childNodes.length, range.toString()].join()
+        "#).unwrap(),
+        "true,0,true,true,true,0,true,2,2,abcdef"
+    );
+    assert_eq!(
+        vm.eval("sel.collapse(host, 0); sel.selectAllChildren(host); events.length")
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        vm.eval("sel.collapse(host, 0); [select(), events.length, document.activeElement === other, sel.isCollapsed].join()").unwrap(),
+        "true,2,true,true"
+    );
+}
+
+#[test]
+fn select_all_start_respects_control_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-control-event.test/",
+        "<!doctype html><textarea>abc</textarea>",
+    );
+    vm.eval(
+        r#"
+        const field = document.querySelector("textarea");
+        field.focus();
+        const unexpected = () => { throw new Error("unexpected script call"); };
+        const setRange = field.setSelectionRange.bind(field);
+        document.getSelection = field.setSelectionRange = unexpected;
+        const select = () => document.execCommand("selectAll");
+        let starts = 0;
+        field.addEventListener("selectstart", event => {
+          ++starts;
+          event.preventDefault();
+        });
+        setRange(1, 1);
+        const report = () => [select(), starts, field.selectionStart, field.selectionEnd].join();
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("report()").unwrap(), "true,1,1,1");
+    assert_eq!(vm.eval("setRange(1, 2); report()").unwrap(), "true,1,0,3");
+    assert_eq!(
+        vm.eval("setRange(1, 1); field.select(); starts").unwrap(),
+        "1"
+    );
+    assert_eq!(vm.eval("field.value = ''; report()").unwrap(), "true,1,0,0");
+}
