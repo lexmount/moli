@@ -5232,6 +5232,63 @@ fn exec_command_partial_font_removal_keeps_containers_and_formats_their_other_ru
 }
 
 #[test]
+fn exec_command_font_size_inherits_through_a_legacy_size_override() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-inherited-font-size.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  box.focus();
+  for (const css of [false, true]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    const wrap = text => css
+      ? '<span style="font-size: x-small;">' + text + '</span>'
+      : '<font size="1">' + text + '</font>';
+    for (const backward of [false, true]) {
+      box.innerHTML = '<font size="4">foo<font size="1">bar</font>baz</font>';
+      const outer = box.firstChild, text = outer.firstElementChild.firstChild;
+      const before = box.innerHTML;
+      const small = getComputedStyle(text.parentElement).fontSize;
+      selection.setBaseAndExtent(text, backward ? 2 : 1, text, backward ? 1 : 2);
+      const range = selection.getRangeAt(0);
+      const changed = document.execCommand("fontSize", false, "4");
+      const after = box.innerHTML;
+      if (!changed || box.firstChild !== outer ||
+          outer.innerHTML !== "foo" + wrap("b") + "a" + wrap("r") + "baz" ||
+          getComputedStyle(outer.firstElementChild).fontSize !== small ||
+          getComputedStyle(outer.lastElementChild).fontSize !== small ||
+          selection.getRangeAt(0) !== range || selection.toString() !== "a" ||
+          selection.direction !== (backward ? "backward" : "forward") ||
+          document.queryCommandValue("fontSize") !== "4" ||
+          !document.execCommand("undo") || box.innerHTML !== before ||
+          !document.execCommand("redo") || box.innerHTML !== after) {
+        failures.push([css, backward, after, box.innerHTML]);
+      }
+    }
+    box.innerHTML = '<p><font size="5" color="red">abc</font></p>';
+    const font = box.querySelector("font");
+    selection.selectAllChildren(font);
+    if (!document.execCommand("fontSize", false, "3") || box.querySelector("font") !== font ||
+        font.hasAttribute("size") || font.color !== "red" || selection.toString() !== "abc" ||
+        document.queryCommandValue("fontSize") !== "3") {
+      failures.push([css, "color", box.innerHTML]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("restore the parent font size");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_font_size_restores_the_inherited_size_without_wrapping_the_selection() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-size.test/",
