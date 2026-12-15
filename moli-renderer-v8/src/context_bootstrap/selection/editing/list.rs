@@ -1,4 +1,4 @@
-use super::block_selection::{is_table_row_container, ordered_selection};
+use super::block_selection::is_table_row_container;
 use super::bookmarks::{SelectionBookmark, restore_editing_selection};
 use super::move_editing_nodes;
 use crate::context_bootstrap::selection::selection_range;
@@ -152,7 +152,7 @@ pub(crate) fn editable_selection_list_state(
     host: DomHandle,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<EditingListState> {
-    let points = ordered_selection(runtime, document)?;
+    let points = selection::list_selection(runtime, document, host, &is_editable)?;
     // A range expressed as table row or section boundaries selects cells.
     // Lists inside those cells are editable independently of the query state.
     if points.iter().any(|point| {
@@ -183,7 +183,7 @@ pub(crate) fn toggle_editable_selection_list(
 ) -> Option<bool> {
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
-    let [start, end] = ordered_selection(runtime, document)?;
+    let [start, end] = selection::list_selection(runtime, document, host, &is_editable)?;
     let collapsed = start == end;
     let mut nodes = selection::selected_list_nodes(runtime, host, [start, end], &is_editable)?;
     let state = selection::list_state(runtime, host, [start, end], &nodes, &is_editable);

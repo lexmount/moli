@@ -1,12 +1,71 @@
-use super::super::block_selection::{extend_to_block, is_inline_node, node_edges, visible_content};
-use super::super::boundary_order;
+use super::super::block_selection::{
+    block_limit, extend_to_block, is_inline_node, node_edges, ordered_selection, visible_content,
+};
+use super::super::deletion::block_edge_boundary;
 use super::super::indentation::is_indentation_element;
+use super::super::whitespace::is_collapsed_whitespace;
+use super::super::{
+    RangeBoundarySide, adjacent_child, boundary_order, lift_editing_boundary, text_boundary,
+};
 use super::{EditingListKind, EditingListState};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, Node};
 use crate::native_bridge::{
     PageScriptHost, SelectionBoundarySnapshot as Boundary, document::XHTML_NS,
 };
+
+pub(super) fn list_selection(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<[Boundary; 2]> {
+    let [start, end] = ordered_selection(runtime, document)?;
+    // A range ending at the first caret of the next paragraph doesn't
+    // select that paragraph. Move the end before expanding to whole items
+    // so the list state, mutation and restored selection agree.
+    if start != end
+        && end.offset == 0
+        && let Some(previous) = preceding_line_end(runtime, host, end, is_editable)
+        && boundary_order(runtime.dom_host(), start, previous)?.is_le()
+    {
+        return Some([start, previous]);
+    }
+    Some([start, end])
+}
+
+fn preceding_line_end(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    end: Boundary,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    let dom = runtime.dom_host();
+    let limit = block_limit(dom, host, end.container)?;
+    let mut edge = lift_editing_boundary(dom, limit, end, false);
+    let next = adjacent_child(dom, edge, true)?;
+    if is_inline_node(runtime, next)
+        || !visible_content(runtime, next, dom.node(next)?)
+        || !is_editable(runtime, next)
+    {
+        return None;
+    }
+    let mut previous = adjacent_child(dom, edge, false)?;
+    while is_collapsed_whitespace(runtime, edge.container, dom.node(previous)?) {
+        edge.offset -= 1;
+        previous = dom.previous_sibling(previous)?;
+    }
+    if !is_inline_node(runtime, previous) {
+        edge = block_edge_boundary(runtime, previous, false, is_editable).unwrap_or(edge);
+    }
+    if let Some((container, offset)) =
+        text_boundary(dom, edge.container, edge.offset, RangeBoundarySide::End)
+        && is_editable(runtime, container)
+    {
+        return Some(Boundary { container, offset });
+    }
+    Some(edge)
+}
 
 pub(super) fn selected_list_nodes(
     runtime: &PageScriptHost,
