@@ -8684,6 +8684,73 @@ fn exec_command_insert_line_break_preserves_the_line_and_caret() {
 }
 
 #[test]
+fn exec_command_line_break_trims_only_collapsed_line_edges() {
+    let mut vm = new_parsed_test_vm(
+        "https://line-break-whitespace.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  for (const [content, offset, leading] of [
+    ["  abc", 0, true], ["  abc", 1, true], ["  abc", 2, true],
+    ["\t\nabc", 1, true], ["abc  ", 3, false], ["abc  ", 4, false], ["abc\t ", 4, false]
+  ]) {
+    host.textContent = content;
+    const text = host.firstChild;
+    const kept = document.createRange();
+    kept.selectNodeContents(text);
+    const observer = new MutationObserver(() => {});
+    observer.observe(text, {characterData:true, characterDataOldValue:true});
+    selection.collapse(text, offset);
+    if (!document.execCommand("insertLineBreak") ||
+        host.innerHTML !== (leading ? "<br>abc" : "abc<br><br>") ||
+        kept.toString() !== "abc" || !selection.isCollapsed ||
+        selection.anchorNode !== (leading ? text : host) ||
+        selection.anchorOffset !== (leading ? 0 : 2))
+      return JSON.stringify(["break", content, offset, host.innerHTML, kept.toString()]);
+    const records = observer.takeRecords();
+    observer.disconnect();
+    if (records.length !== 1 || records[0].oldValue !== content)
+      return JSON.stringify(["mutations", content, offset, records.length]);
+    if (!document.execCommand("insertText", false, "Z") ||
+        host.innerHTML !== (leading ? "<br>Zabc" : "abc<br>Z"))
+      return JSON.stringify(["typing", content, offset, host.innerHTML]);
+  }
+  host.innerHTML = "<span> </span><b> ab</b>";
+  selection.collapse(host.lastChild.firstChild, 1);
+  if (!document.execCommand("insertLineBreak") || host.innerHTML !== "<span></span><b><br>ab</b>")
+    return "inline: " + host.innerHTML;
+  host.textContent = " x abc";
+  selection.setBaseAndExtent(host.firstChild, 2, host.firstChild, 1);
+  if (!document.execCommand("insertLineBreak") || host.innerHTML !== "<br>abc")
+    return "replace: " + host.innerHTML;
+  for (const [content, offset, mode, expected] of [
+    ["a b", 1, "normal", "a<br>&nbsp;b"],
+    ["\u00a0abc", 0, "normal", "<br>&nbsp;abc"],
+    ["  abc", 1, "pre-wrap", " \n abc"],
+    ["  abc", 0, "break-spaces", "\n  abc"],
+    ["abc  \ndef", 4, "pre-line", "abc\n\ndef"],
+  ]) {
+    host.style.whiteSpace = mode;
+    host.textContent = content;
+    selection.collapse(host.firstChild, offset);
+    if (!document.execCommand("insertLineBreak") || host.innerHTML !== expected)
+      return JSON.stringify(["preserve", content, mode, host.innerHTML]);
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("line breaks should preserve only visible whitespace");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_reuses_preformatted_newlines_at_the_end_of_a_line() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-terminal-newline.test/",
