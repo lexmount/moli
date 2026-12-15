@@ -20,6 +20,9 @@ pub(super) fn in_realm<'s>(
     if let Some(wrapper) = world_wrappers::get(scope, object, context) {
         return Some(wrapper.into());
     }
+    if let Some(window) = shared_event_targets::window_target_in_realm(scope, object, context) {
+        return Some(window.into());
+    }
     let scope = &mut v8::ContextScope::new(scope, context);
     let wrapper = if web_api_interfaces::AbortSignal::is_instance(scope, object) {
         let wrapper = abort_signal::new_signal(scope)?;

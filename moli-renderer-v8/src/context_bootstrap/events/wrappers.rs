@@ -32,9 +32,8 @@ impl AttributeProjection {
     fn for_property(property: &str) -> Self {
         match property {
             "target" | "srcElement" | "currentTarget" => Self::Target,
-            "signal" | "formData" | "sourceElement" | "relatedTarget" | "submitter" | "source" => {
-                Self::PlatformObject
-            }
+            "signal" | "formData" | "sourceElement" | "relatedTarget" | "submitter" | "source"
+            | "view" => Self::PlatformObject,
             "from" => Self::NavigationEntry,
             "destination" => Self::NavigationDestination,
             // Arbitrary JS payloads have their own value access semantics;
