@@ -57,6 +57,7 @@ pub(crate) fn define_function_accessor_property(
 ) -> Result<()> {
     let key = v8str(scope, name);
     let getter = v8::Function::builder(getter_callback)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(getter_data.unwrap_or_else(|| v8::undefined(scope).into()))
         .build(scope)
         .ok_or_else(|| anyhow!("failed to build `{name}` getter"))?;
@@ -64,6 +65,7 @@ pub(crate) fn define_function_accessor_property(
         .ok_or_else(|| anyhow!("failed to allocate getter name for `{name}`"))?;
     getter.set_name(getter_name);
     let setter = v8::Function::builder(setter_callback)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(setter_data.unwrap_or_else(|| v8::undefined(scope).into()))
         .length(1)
         .build(scope)

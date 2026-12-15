@@ -230,20 +230,24 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
         let (getter, setter) = match owner {
             GlobalEventHandlerOwner::Document => (
                 v8::FunctionTemplate::builder(document_event_handler_getter_function)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(data)
                     .length(0)
                     .build(scope),
                 v8::FunctionTemplate::builder(document_event_handler_setter_function)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(data)
                     .length(1)
                     .build(scope),
             ),
             GlobalEventHandlerOwner::Element | GlobalEventHandlerOwner::ShadowRoot => (
                 v8::FunctionTemplate::builder(node_event_handler_getter_function)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(data)
                     .length(0)
                     .build(scope),
                 v8::FunctionTemplate::builder(node_event_handler_setter_function)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(data)
                     .length(1)
                     .build(scope),

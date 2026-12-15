@@ -230,23 +230,28 @@ fn bind_attribute<'s>(
         let field = property.to_rust_string_lossy(scope);
         let getter = match AttributeProjection::for_property(&field) {
             AttributeProjection::Value => v8::Function::builder(event_attribute_getter::<0>)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
                 .data(property)
                 .build(scope),
             AttributeProjection::Target => v8::Function::builder(event_attribute_getter::<1>)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
                 .data(property)
                 .build(scope),
             AttributeProjection::PlatformObject => {
                 v8::Function::builder(event_attribute_getter::<2>)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(property)
                     .build(scope)
             }
             AttributeProjection::NavigationEntry => {
                 v8::Function::builder(event_attribute_getter::<3>)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(property)
                     .build(scope)
             }
             AttributeProjection::NavigationDestination => {
                 v8::Function::builder(event_attribute_getter::<4>)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(property)
                     .build(scope)
             }
