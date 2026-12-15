@@ -134,32 +134,45 @@ incorrect anchors and hostnames, without modifying any keychain or trust setting
 ## Network profile
 
 `NetProfile::Chrome` (`--net-profile chrome`) is opt-in; `default` keeps the
-v1.1.31 wire format, pinned by the `default_*` tests in
+existing wire format, pinned by the `default_*` tests in
 `moli-fetch/src/tests/net_profile.rs`. All Chrome constants live in
 `src/net_profile.rs` and `src/net_profile/` except the HTTP/2 ones, which the
 bundled libcurl needs in C (`vendor/curl-sys-0.4.91/moli_http2_profile.c`).
-Refresh both when Chrome changes; the offline recorder tests compare against a
-hand-copied Chrome 158 capture.
+The profile is per handle: the patched libcurl recognises a Chrome handle by
+its SSL_CTX callback (`moli_net_profile.c`), so default handles in the same
+process keep the default wire format.
+
+Reference data comes from real Chromium hitting local servers:
+`scripts/net-profile-chromium-differential.py capture` records each request
+class (navigations, form POST and its 303, subresources, fetch/XHR, CORS
+preflights, EventSource, WebSocket, through HTTP CONNECT and SOCKS5 proxies),
+and `table` compares Chromium with Moli. Fixtures from Chrome for Testing
+158.0.8127.18 are in `scripts/net_profile_wire/fixtures/`.
 
 Matches Chrome 158: TLS cipher and extension sets with GREASE and per-connection
 extension permutation, supported groups incl. X25519MLKEM768, signature
-algorithms, ALPN, ALPS (new codepoint), brotli certificate compression, OCSP
-and SCT requests, session tickets, ECH GREASE; HTTP/2 SETTINGS, connection
-window, pseudo-header order and the akamai fingerprint; HEADERS priority flag
-and urgency-derived weight; request-header order and `priority` values for
-navigations and subresources over HTTP/2.
+algorithms, ALPN, ALPS (new codepoint, only next to h2), brotli certificate
+compression, OCSP and SCT requests, session tickets, ECH GREASE (same 144-240
+byte payload distribution); HTTP/2 SETTINGS, connection window, pseudo-header
+order; HEADERS priority with Chrome's stream dependency chain and
+urgency-derived weight; request-header order and `priority` per request class
+over HTTP/2 and HTTP/1.1 (Connection after Host, Content-Length first, no
+`priority` on HTTP/1.1); the wss handshake (ALPN http/1.1, header order); the
+CONNECT request (Host, Proxy-Connection, User-Agent).
 
 Does not match:
 
-- AWS-LC has no Trust Anchor Identifiers extension, so JA4 reads `t13d1516h2`
-  instead of `t13d1517h2`, with a different extension hash.
-- Chrome puts a GREASE value first in signature_algorithms; AWS-LC does not
-  (JA4 ignores GREASE). ECH GREASE payload sizes are not compared.
-- Chrome chains subresource streams by dependency; Moli sends depends_on 0.
-- The HTTP/2 switch is process-wide (one profile per Moli process).
-- HTTP/1.1: `Connection` comes last, and `priority` is also sent there.
-- Header values (User-Agent, client hints, Accept) are unchanged; `zstd` is
-  not advertised because this libcurl cannot decode it.
+- AWS-LC 5.11 (aws-lc-sys 0.46) has no Trust Anchor Identifiers extension, so
+  JA4 reads `t13d1516h2` instead of `t13d1517h2`, with a different extension
+  hash. It also has no GREASE value for signature_algorithms (JA4 ignores it).
+- Header values: no `zstd` (this libcurl cannot decode it) and no `image/jxl`
+  (no decoder); the wss handshake has no Accept-Language and no
+  permessage-deflate offer.
+- Stream dependencies follow Chrome's algorithm, but which streams are still
+  open depends on Moli's own fetch timing.
+- Credentials sent by libcurl itself (CURLOPT_PROXYUSERPWD) come before the
+  Chrome CONNECT fields; a Proxy-Authorization header comes last (Chromium source order, not
+  captured).
 
 It is not a guarantee against bot detection: JavaScript, IP reputation and
 behaviour signals are out of its reach.
