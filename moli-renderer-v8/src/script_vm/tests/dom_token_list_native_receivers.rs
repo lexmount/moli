@@ -53,3 +53,38 @@ fn dom_token_list_native_receivers_reject_forgery_before_conversion_in_the_calle
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn borrowed_token_list_getters_create_live_lists_in_the_element_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-token-list-getters-create-live-lists-in-the-element-realm.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          document.body.innerHTML = '<iframe></iframe>';
+          const other = document.querySelector('iframe').contentWindow;
+          for (const [caller, owner] of [[window, other], [other, window]]) {
+            for (const [iface, prop, attr] of [
+              ["Element", "part", "part"], ["Element", "classList", "class"],
+              ["HTMLAnchorElement", "relList", "rel"]
+            ]) {
+              const element = owner.document.createElement('a');
+              const get = Object.getOwnPropertyDescriptor(caller[iface].prototype, prop).get;
+              const tokens = get.call(element);
+              if (Object.getPrototypeOf(tokens) !== owner.DOMTokenList.prototype ||
+                  tokens !== element[prop] || tokens !== get.call(element)) return false;
+              tokens.add('first');
+              if (element.getAttribute(attr) !== 'first') return false;
+              element.setAttribute(attr, 'second');
+              if (tokens.value !== 'second') return false;
+            }
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
