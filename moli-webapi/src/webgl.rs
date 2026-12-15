@@ -14,8 +14,9 @@ mod profile;
 mod texture_upload;
 
 pub use profile::{
-    BUILTIN_PROFILES, CHROME_MACOS_METAL, CHROME_WINDOWS_D3D11, WebGlContextAttributeDefaults,
-    WebGlPrecision, WebGlProfile, WebGlValue,
+    BUILTIN_PROFILES, CHROME_MACOS_METAL, CHROME_MACOS_METAL_DEFAULT_RENDERER,
+    CHROME_WINDOWS_D3D11, WebGlContextAttributeDefaults, WebGlPrecision, WebGlProfile,
+    WebGlRendererChoice, WebGlValue,
 };
 
 const WEBGL_VIEWPORT_SLOT: &str = "__moliWebGlViewport";

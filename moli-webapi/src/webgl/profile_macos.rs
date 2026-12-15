@@ -1,9 +1,11 @@
 //! Chrome 158 headless on macOS, ANGLE Metal on Apple silicon. Every value is
-//! `[cap-mac]` unless marked otherwise.
+//! `[cap-mac]` unless marked otherwise; the default renderer string is not
+//! (see `MACOS_METAL_RENDERERS`).
 
 use super::{
     ANGLE_FLOAT_PRECISION, ANGLE_INT_PRECISION, CHROMIUM_CONTEXT_ATTRIBUTES, MAX_COLOR_ATTACHMENTS,
-    MAX_DRAW_BUFFERS, MAX_VIEWPORT_DIMS, WebGlProfile, WebGlValue, concat_parameters,
+    MAX_DRAW_BUFFERS, MAX_VIEWPORT_DIMS, WebGlProfile, WebGlRendererChoice, WebGlValue,
+    concat_parameters,
 };
 use WebGlValue::{Float, Float32Array, Int, Int32Array, Uint32Array};
 use std::borrow::Cow;
@@ -142,6 +144,70 @@ const MACOS_METAL_WEBGL2_EXTENSIONS: &[&str] = &[
     "WEBGL_stencil_texturing",
 ];
 
+/// Real Apple-silicon renderer strings selectable with `--webgl-renderer <key>`.
+///
+/// Every string was seen in the wild with the exact ANGLE Metal shape of the
+/// `[cap-mac]` capture. Source for M1..M4 / Pro: the checkproxy.org GPU library
+/// (crowd-sourced WebGL scans, pages `gpu-list/detail/angle-apple-angle-metal-
+/// renderer-apple-<chip>-unspecified-version`, read 2026-12-15), which reports
+/// vendor `Google Inc. (Apple)` and MAX_TEXTURE_SIZE 16384 for each, as here.
+///
+/// The parameter and extension tables are still the single M5 Max capture:
+/// no capture exists for the other chips, so per-chip differences (if ANGLE
+/// derives any from the Metal GPU family) are not modelled. Only the
+/// renderer string varies; vendor and tables stay one coherent Apple set.
+const MACOS_METAL_RENDERERS: &[WebGlRendererChoice] = &[
+    WebGlRendererChoice {
+        key: "apple-m1",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+        source: "checkproxy.org GPU library",
+    },
+    WebGlRendererChoice {
+        key: "apple-m2",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+        source: "checkproxy.org GPU library",
+    },
+    WebGlRendererChoice {
+        key: "apple-m3",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+        source: "checkproxy.org GPU library",
+    },
+    WebGlRendererChoice {
+        key: "apple-m4",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+        source: "checkproxy.org GPU library",
+    },
+    WebGlRendererChoice {
+        key: "apple-m1-pro",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)",
+        source: "checkproxy.org GPU library",
+    },
+    WebGlRendererChoice {
+        key: "apple-m2-pro",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)",
+        source: "checkproxy.org GPU library",
+    },
+    WebGlRendererChoice {
+        key: "apple-m3-pro",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)",
+        source: "checkproxy.org GPU library",
+    },
+    WebGlRendererChoice {
+        key: "apple-m4-pro",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
+        source: "checkproxy.org GPU library",
+    },
+    WebGlRendererChoice {
+        key: "apple-m5-max",
+        unmasked_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Max, Unspecified Version)",
+        source: "[cap-mac], the capture the tables come from",
+    },
+];
+
+/// The default chip: the M1 base chip has the largest installed base of the
+/// Apple-silicon Macs, so it is the least distinctive string in the table.
+pub const CHROME_MACOS_METAL_DEFAULT_RENDERER: &str = "apple-m1";
+
 pub const CHROME_MACOS_METAL: WebGlProfile = WebGlProfile {
     name: "chrome-macos-metal",
     vendor: "WebKit",
@@ -151,8 +217,9 @@ pub const CHROME_MACOS_METAL: WebGlProfile = WebGlProfile {
     webgl2_version: "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
     webgl2_shading_language_version: "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)",
     unmasked_vendor: Cow::Borrowed("Google Inc. (Apple)"),
+    // Must equal MACOS_METAL_RENDERERS[CHROME_MACOS_METAL_DEFAULT_RENDERER] (tested).
     unmasked_renderer: Cow::Borrowed(
-        "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Max, Unspecified Version)",
+        "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
     ),
     shared_parameters: &MACOS_METAL_SHARED,
     webgl2_parameters: MACOS_METAL_WEBGL2,
@@ -162,4 +229,5 @@ pub const CHROME_MACOS_METAL: WebGlProfile = WebGlProfile {
     float_precision: ANGLE_FLOAT_PRECISION,
     int_precision: ANGLE_INT_PRECISION,
     context_attributes: CHROMIUM_CONTEXT_ATTRIBUTES,
+    renderer_choices: MACOS_METAL_RENDERERS,
 };

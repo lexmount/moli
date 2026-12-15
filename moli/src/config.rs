@@ -16,7 +16,7 @@ use crate::cli::{Cli, Commands, CommonArgs, DumpFormat, StripOptions, WebBotAuth
 use crate::network_trace::NetworkTraceConfigSummary;
 
 pub use moli_protocol_server::ServerConfig;
-use moli_webapi::webgl::{CHROME_WINDOWS_D3D11, WebGlProfile};
+use moli_webapi::webgl::{CHROME_MACOS_METAL, CHROME_WINDOWS_D3D11, WebGlProfile};
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -357,10 +357,42 @@ fn webgl_profile_from_args(common: &CommonArgs) -> Result<Option<WebGlProfile>> 
         })?,
         None => &CHROME_WINDOWS_D3D11,
     };
-    Ok(Some(base.clone().with_unmasked(
-        common.webgl_vendor.clone(),
-        common.webgl_renderer.clone(),
-    )))
+    let renderer = common
+        .webgl_renderer
+        .as_deref()
+        .map(|value| resolve_webgl_renderer(base, value))
+        .transpose()?;
+    Ok(Some(
+        base.clone()
+            .with_unmasked(common.webgl_vendor.clone(), renderer),
+    ))
+}
+
+/// `--webgl-renderer` is either a full `UNMASKED_RENDERER_WEBGL` string
+/// (used verbatim) or a key of the base profile's renderer table such as
+/// `apple-m2`. Real renderer strings never start with `apple-`, so a value
+/// with that prefix is always treated as a key: a typo is an error rather
+/// than a page-visible bogus renderer.
+fn resolve_webgl_renderer(base: &WebGlProfile, value: &str) -> Result<String> {
+    if let Some(choice) = base.renderer_choice(value) {
+        return Ok(choice.unmasked_renderer.to_owned());
+    }
+    if !value.starts_with("apple-") {
+        return Ok(value.to_owned());
+    }
+    if base.renderer_choices.is_empty() {
+        bail!(
+            "--webgl-renderer key `{value}`: WebGL profile `{}` has no renderer choices; \
+             select --webgl-profile {} or pass a full renderer string",
+            base.name,
+            CHROME_MACOS_METAL.name
+        );
+    }
+    let keys: Vec<&str> = base.renderer_choices.iter().map(|c| c.key).collect();
+    bail!(
+        "unknown --webgl-renderer key `{value}`; expected one of: {} (or a full renderer string)",
+        keys.join(", ")
+    )
 }
 
 fn parse_block_cidrs(raw: Option<&str>) -> Result<Vec<AnyIpCidr>> {
@@ -497,6 +529,64 @@ mod tests {
         assert!(
             error.contains("chrome-windows-d3d11, chrome-macos-metal"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn webgl_renderer_accepts_a_chip_key_from_the_profiles_table() {
+        let renderer = |extra: &[&str]| {
+            let mut arguments = vec!["moli", "serve"];
+            arguments.extend_from_slice(extra);
+            AppConfig::from_cli(&Cli::parse_from(arguments))
+                .map(|config| {
+                    config
+                        .webgl_profile
+                        .map(|p| p.unmasked_renderer.into_owned())
+                })
+                .map_err(|error| format!("{error:#}"))
+        };
+        // No override: a common base chip, not the rare chip the tables came from.
+        assert_eq!(
+            renderer(&["--webgl-profile=chrome-macos-metal"])
+                .unwrap()
+                .unwrap(),
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)"
+        );
+        // A table key resolves to its full string, on the auto-selected base too.
+        assert_eq!(
+            renderer(&[
+                "--webgl-profile=chrome-macos-metal",
+                "--webgl-renderer=apple-m3-pro"
+            ])
+            .unwrap()
+            .unwrap(),
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)"
+        );
+        // Unknown key: rejected with the valid keys listed (a typo must not
+        // become the literal renderer string).
+        let error = renderer(&[
+            "--webgl-profile=chrome-macos-metal",
+            "--webgl-renderer=apple-m9",
+        ])
+        .unwrap_err();
+        assert!(
+            error.contains("unknown --webgl-renderer key `apple-m9`"),
+            "{error}"
+        );
+        assert!(error.contains("apple-m1, "), "{error}");
+        // A chip key on a base with a different GPU would mix strings and
+        // tables from different GPUs.
+        let error = renderer(&["--webgl-renderer=apple-m1"]).unwrap_err();
+        assert!(
+            error.contains("`chrome-windows-d3d11` has no renderer choices"),
+            "{error}"
+        );
+        // Full strings still pass through verbatim.
+        assert_eq!(
+            renderer(&["--webgl-profile=chrome-macos-metal", "--webgl-renderer=R"])
+                .unwrap()
+                .unwrap(),
+            "R"
         );
     }
 

@@ -110,3 +110,46 @@ fn shader_precision_rejects_invalid_enums() {
     assert_eq!(profile.shader_precision(0, 0x8DF2), None);
     assert_eq!(profile.shader_precision(0x8B31, 0x8DF6), None);
 }
+
+#[test]
+fn macos_renderer_defaults_to_a_common_base_chip_from_the_choice_table() {
+    // A fixed top-end chip (the M5 Max the tables were captured on) is rare
+    // in the wild and so is itself a signal; the default is a base M-series.
+    let choices = CHROME_MACOS_METAL.renderer_choices;
+    assert!(
+        choices.len() >= 4,
+        "a small set of real Apple-silicon strings"
+    );
+    let keys: Vec<&str> = choices.iter().map(|choice| choice.key).collect();
+    assert_unique("renderer choice keys", &keys);
+    let default = CHROME_MACOS_METAL
+        .renderer_choice(CHROME_MACOS_METAL_DEFAULT_RENDERER)
+        .expect("default key is in the table");
+    assert_eq!(
+        CHROME_MACOS_METAL.unmasked_renderer,
+        default.unmasked_renderer
+    );
+    assert!(
+        !default.unmasked_renderer.contains(" Max,")
+            && !default.unmasked_renderer.contains(" Pro,"),
+        "{}",
+        default.unmasked_renderer
+    );
+    for choice in choices {
+        // Same vendor and ANGLE Metal shape as the captured parameter tables.
+        assert!(choice.key.starts_with("apple-m"), "{}", choice.key);
+        let chip = choice
+            .unmasked_renderer
+            .strip_prefix("ANGLE (Apple, ANGLE Metal Renderer: Apple M")
+            .and_then(|rest| rest.strip_suffix(", Unspecified Version)"))
+            .unwrap_or_else(|| panic!("not ANGLE Metal shaped: {}", choice.unmasked_renderer));
+        assert!(
+            chip.chars().next().is_some_and(|c| c.is_ascii_digit()),
+            "{chip}"
+        );
+        assert!(!choice.source.is_empty(), "{}: source note", choice.key);
+    }
+    // Profiles without captured alternatives expose no choices.
+    assert!(CHROME_WINDOWS_D3D11.renderer_choices.is_empty());
+    assert!(CHROME_WINDOWS_D3D11.renderer_choice("apple-m1").is_none());
+}

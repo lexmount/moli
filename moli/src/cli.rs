@@ -799,7 +799,10 @@ pub struct CommonArgs {
     #[arg(long, value_name = "VENDOR")]
     pub webgl_vendor: Option<String>,
 
-    /// Override the profile's UNMASKED_RENDERER_WEBGL string.
+    /// Override the profile's UNMASKED_RENDERER_WEBGL string: a full string,
+    /// or a chip key from the profile's table (`chrome-macos-metal`:
+    /// apple-m1 (default), apple-m2, apple-m3, apple-m4, apple-m1-pro ..
+    /// apple-m4-pro, apple-m5-max).
     #[arg(long, value_name = "RENDERER")]
     pub webgl_renderer: Option<String>,
 

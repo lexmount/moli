@@ -5,6 +5,7 @@
 //!
 //! Provenance key used in the comments below:
 //! - `[cap-mac]`  captured from headless Chrome 158 on macOS (ANGLE Metal, Apple M5 Max), 2026-12-15.
+//!   The default macOS renderer *string* is a base M1 instead (see `profile_macos.rs`).
 //! - `[pub-win]`  a public Windows Chrome fingerprint dump (ANGLE D3D11, NVIDIA RTX 4070 Ti SUPER).
 //! - `[pub-win2]` a public Windows 11 Chromium `getSupportedExtensions()` dump for WebGL2 on ANGLE D3D11.
 //! - `[angle]`    derived from ANGLE `renderer11_utils.cpp` feature-level 11 caps and D3D11 limits.
@@ -73,6 +74,18 @@ pub struct WebGlProfile {
     pub float_precision: WebGlPrecision,
     pub int_precision: WebGlPrecision,
     pub context_attributes: WebGlContextAttributeDefaults,
+    /// Real `UNMASKED_RENDERER_WEBGL` strings that `--webgl-renderer <key>` may
+    /// select without contradicting this profile's vendor and tables. Empty
+    /// when no alternative is known to share them.
+    pub renderer_choices: &'static [WebGlRendererChoice],
+}
+
+/// One selectable renderer string, with where it was observed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WebGlRendererChoice {
+    pub key: &'static str,
+    pub unmasked_renderer: &'static str,
+    pub source: &'static str,
 }
 
 pub const UNMASKED_VENDOR_WEBGL: u32 = 0x9245;
@@ -282,6 +295,8 @@ pub const CHROME_WINDOWS_D3D11: WebGlProfile = WebGlProfile {
     float_precision: ANGLE_FLOAT_PRECISION,
     int_precision: ANGLE_INT_PRECISION,
     context_attributes: CHROMIUM_CONTEXT_ATTRIBUTES,
+    // Only one D3D11 capture exists; another GPU would need its own tables.
+    renderer_choices: &[],
 };
 
 const fn concat_parameters<const A: usize, const B: usize, const N: usize>(
@@ -304,7 +319,7 @@ const fn concat_parameters<const A: usize, const B: usize, const N: usize>(
 
 #[path = "profile_macos.rs"]
 mod macos;
-pub use macos::CHROME_MACOS_METAL;
+pub use macos::{CHROME_MACOS_METAL, CHROME_MACOS_METAL_DEFAULT_RENDERER};
 
 /// Built-in profiles selectable by name (`--webgl-profile`).
 pub const BUILTIN_PROFILES: &[&WebGlProfile] = &[&CHROME_WINDOWS_D3D11, &CHROME_MACOS_METAL];
@@ -349,6 +364,12 @@ impl WebGlProfile {
             self.unmasked_renderer = Cow::Owned(renderer);
         }
         self
+    }
+
+    pub fn renderer_choice(&self, key: &str) -> Option<&'static WebGlRendererChoice> {
+        self.renderer_choices
+            .iter()
+            .find(|choice| choice.key == key)
     }
 
     pub fn extensions(&self, webgl2: bool) -> &'static [&'static str] {
