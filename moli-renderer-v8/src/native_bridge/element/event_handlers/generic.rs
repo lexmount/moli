@@ -1,9 +1,11 @@
+use crate::web_api_interfaces;
 use crate::{
     document_runtime::{DomHandle, EventTargetHandle},
     host::HandlerValue,
     native_bridge::{OwnerDispatchScope, PageScriptHost, isolated_window_world_for_context},
     util::{node_wrapper_from_handle, throw_type_error, v8_string, v8str},
 };
+use moli_webapi_declare::WebApiFunctionTemplate;
 
 use super::super::super::node::{
     node_is_document, node_is_element, node_runtime_and_handle_from_object_or_detached,
@@ -12,30 +14,69 @@ use super::super::forms::form_associated_form_owner;
 use super::super::{element_attribute, queue_text_track_load_if_needed};
 use super::shared::compile_event_attribute_handler;
 
-const BODY_WINDOW_PROPERTIES: &[&str] = &[
-    "onafterprint",
-    "onbeforeprint",
-    "onbeforeunload",
-    "onblur",
-    "onerror",
-    "onfocus",
-    "onhashchange",
-    "onlanguagechange",
-    "onload",
-    "onmessage",
-    "onmessageerror",
-    "onoffline",
-    "ononline",
-    "onpagehide",
-    "onpageshow",
-    "onpopstate",
-    "onresize",
-    "onscroll",
-    "onstorage",
-    "onunload",
-    "onrejectionhandled",
-    "onunhandledrejection",
-];
+// Keep the parser's reflected handler names and both interface bindings in
+// one declaration. Each accessor validates its own native interface before
+// the shared callback resolves the receiver's Window.
+macro_rules! declare_body_window_event_handlers {
+    ($($name:ident),+ $(,)?) => {
+        const BODY_WINDOW_PROPERTIES: &[&str] = &[
+            $(stringify!($name)),+
+        ];
+
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::HTMLBodyElement, enumerable)]
+        pub(in crate::native_bridge::element) struct HtmlBodyWindowEventHandlersDeclaration {
+            $(#[webapi(
+                accessor_property,
+                getter = node_event_handler_getter_function,
+                setter = node_event_handler_setter_function,
+                data = v8str(scope, stringify!($name))
+            )]
+            $name: (),)+
+        }
+
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::HTMLFrameSetElement, enumerable)]
+        pub(in crate::native_bridge::element) struct HtmlFrameSetWindowEventHandlersDeclaration {
+            $(#[webapi(
+                accessor_property,
+                getter = node_event_handler_getter_function,
+                setter = node_event_handler_setter_function,
+                data = v8str(scope, stringify!($name))
+            )]
+            $name: (),)+
+        }
+    };
+}
+
+declare_body_window_event_handlers!(
+    onblur,
+    onerror,
+    onfocus,
+    onload,
+    onresize,
+    onscroll,
+    onafterprint,
+    onbeforeprint,
+    onbeforeunload,
+    ongamepadconnected,
+    ongamepaddisconnected,
+    onhashchange,
+    onlanguagechange,
+    onmessage,
+    onmessageerror,
+    onoffline,
+    ononline,
+    onpagehide,
+    onpagereveal,
+    onpageshow,
+    onpageswap,
+    onpopstate,
+    onrejectionhandled,
+    onstorage,
+    onunhandledrejection,
+    onunload,
+);
 
 pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onclick",
@@ -157,7 +198,6 @@ const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
 pub(crate) enum GlobalEventHandlerOwner {
     Document,
     Element,
-    BodyOrFrameSet,
     ShadowRoot,
 }
 
@@ -173,7 +213,6 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
     let extra: &[&str] = match owner {
         GlobalEventHandlerOwner::Document => DOCUMENT_EVENT_HANDLER_PROPERTIES,
         GlobalEventHandlerOwner::Element => &[],
-        GlobalEventHandlerOwner::BodyOrFrameSet => BODY_WINDOW_PROPERTIES,
         GlobalEventHandlerOwner::ShadowRoot => &["onslotchange"],
     };
     let prototype = template.prototype_template(scope);
@@ -199,9 +238,7 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
                     .length(1)
                     .build(scope),
             ),
-            GlobalEventHandlerOwner::Element
-            | GlobalEventHandlerOwner::BodyOrFrameSet
-            | GlobalEventHandlerOwner::ShadowRoot => (
+            GlobalEventHandlerOwner::Element | GlobalEventHandlerOwner::ShadowRoot => (
                 v8::FunctionTemplate::builder(node_event_handler_getter_function)
                     .data(data)
                     .length(0)
