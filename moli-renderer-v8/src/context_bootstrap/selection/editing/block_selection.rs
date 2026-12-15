@@ -86,6 +86,11 @@ pub(super) fn selection_overlap(
     ]))
 }
 
+pub(super) fn block_limit(dom: &DomHost, host: DomHandle, node: DomHandle) -> Option<DomHandle> {
+    std::iter::successors(Some(node), |&node| dom.parent_node(node))
+        .find(|&handle| handle == host || dom.node(handle).is_some_and(is_editing_block_limit))
+}
+
 pub(super) fn extend_to_block(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -93,8 +98,7 @@ pub(super) fn extend_to_block(
     after: bool,
 ) -> Option<Boundary> {
     let dom = runtime.dom_host();
-    let limit = std::iter::successors(Some(point.container), |&node| dom.parent_node(node))
-        .find(|&handle| handle == host || dom.node(handle).is_some_and(is_editing_block_limit))?;
+    let limit = block_limit(dom, host, point.container)?;
     if let Some(item) = std::iter::successors(Some(point.container), |&node| dom.parent_node(node))
         .take_while(|&node| node != limit)
         .find(|&node| dom.is_html_element_named(node, "li"))
