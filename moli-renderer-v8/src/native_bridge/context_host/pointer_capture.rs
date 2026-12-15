@@ -7,6 +7,8 @@ pub(super) struct PointerState {
     pending: Option<PointerCaptureTarget>,
     #[cfg(feature = "devtools")]
     active: Option<PointerCaptureTarget>,
+    #[cfg(feature = "devtools")]
+    pub(super) origin: BoundaryOrigin,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

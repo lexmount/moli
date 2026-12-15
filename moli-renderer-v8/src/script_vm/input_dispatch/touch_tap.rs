@@ -53,18 +53,13 @@ fn update_tap_hover(
         // Keep the projection available if a boundary listener clears the publication.
         (hit, host.published_frame_geometry())
     };
-    let host = unsafe { &mut *runtime_ptr };
-    host.set_hovered_element_for_input(current);
-    let previous = host.replace_mouse_hover_target(current);
-    let coordinates =
-        |target| position.for_target(unsafe { &*runtime_ptr }, target, fallback_sample.as_deref());
-    dispatch_mouse_boundary_events(
+    unsafe { &mut *runtime_ptr }.set_hovered_element_for_input(current);
+    update_mouse_boundary(
         scope,
         runtime_ptr,
-        previous,
         current,
-        previous.target().map(coordinates).unwrap_or_default(),
-        current.map(coordinates).unwrap_or_default(),
+        position,
+        fallback_sample.as_deref(),
         0,
         0,
         0,
@@ -113,7 +108,7 @@ pub(super) fn dispatch_touch_tap_activation(
     let clear_hover = || {
         let host = unsafe { &mut *runtime_ptr };
         host.set_hovered_element_for_input(None);
-        host.replace_mouse_hover_target(None);
+        host.move_mouse_boundary(None);
         Ok(input_dispatch_outcome(true))
     };
     if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {

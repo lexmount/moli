@@ -1105,7 +1105,7 @@ fn hover_removal_vm() -> StandaloneScriptVmHarness {
           for (const suffix of ['out','leave','over','enter','move','down','up']) {
             document.addEventListener(prefix + suffix, e => {
               const related = e.relatedTarget ? '/' + e.relatedTarget.id : '';
-              events.push(e.type + '@' + e.target.id + related);
+              events.push(e.type + '@' + (e.target.id || e.target.nodeName) + related);
             }, true);
           }
         }
@@ -1158,17 +1158,175 @@ fn hover_removal_during_raw_update_is_visible_to_the_same_move() {
 }
 
 #[test]
-fn hover_removal_and_reinsertion_reenters_the_leaf_without_out_on_the_parent() {
-    let mut vm = hover_removal_vm();
-    vm.eval("{ const node = leaf; node.remove(); left.appendChild(node); }")
+fn hover_removal_in_pointerover_or_pointerenter_defers_reentry_until_the_next_move() {
+    for event in ["pointerover", "pointerenter"] {
+        let mut vm = hover_removal_vm();
+        vm.eval(&format!(
+            r#"tap.addEventListener('{event}', e => {{
+                const node = e.currentTarget;
+                node.remove();
+                right.appendChild(node);
+            }}, {{ once: true }})"#
+        ))
         .unwrap();
+        assert_eq!(
+            move_and_read_hover_events(&mut vm, 120.0),
+            concat!(
+                "pointerout@leaf/tap pointerleave@leaf/tap pointerleave@left/tap ",
+                "pointerover@tap/leaf pointerenter@right/leaf pointerenter@tap/leaf ",
+                "mouseout@leaf/tap mouseleave@leaf/tap mouseleave@left/tap ",
+                "mouseover@tap/leaf mouseenter@right/leaf mouseenter@tap/leaf ",
+                "pointermove@tap mousemove@tap"
+            ),
+            "{event}"
+        );
+        assert_eq!(
+            move_and_read_hover_events(&mut vm, 121.0),
+            "pointerover@tap/right pointerenter@tap/right pointermove@tap mousemove@tap",
+            "{event}"
+        );
+        assert_eq!(
+            move_and_read_hover_events(&mut vm, 122.0),
+            "pointermove@tap mousemove@tap",
+            "{event}"
+        );
+    }
+}
+
+#[test]
+fn mouse_and_pen_keep_separate_pointer_origins_but_share_mouse_hover() {
+    let mut vm = hover_removal_vm();
+    let move_pen = |vm: &mut StandaloneScriptVmHarness| {
+        let pen = crate::runtime::RendererPointerEventProperties {
+            pointer_id: 17,
+            pointer_type: "pen".to_owned(),
+            ..Default::default()
+        };
+        vm.dispatch_mouse_event_at_point_with_pointer(
+            120.0,
+            20.0,
+            "mousemove",
+            -1,
+            Some(0),
+            0,
+            0.0,
+            0.0,
+            pen,
+        )
+        .unwrap();
+        vm.eval("events.splice(0).join(' ')").unwrap()
+    };
+    let first = move_pen(&mut vm);
+    assert!(
+        first.starts_with("pointerover@tap pointerenter@#document "),
+        "{first}"
+    );
+    assert!(first.contains("mouseout@leaf/tap"), "{first}");
+
+    vm.eval("leaf.remove()").unwrap();
     assert_eq!(
         move_and_read_hover_events(&mut vm, 25.0),
         concat!(
-            "pointerover@leaf/left pointerenter@leaf/left ",
-            "mouseover@leaf/left mouseenter@leaf/left pointermove@leaf mousemove@leaf"
+            "pointerover@left/left mouseout@tap/left mouseleave@tap/left ",
+            "mouseleave@right/left mouseover@left/tap mouseenter@left/tap ",
+            "pointermove@left mousemove@left"
         )
     );
+    assert_eq!(
+        move_pen(&mut vm),
+        concat!(
+            "mouseout@left/tap mouseleave@left/tap mouseover@tap/left ",
+            "mouseenter@right/left mouseenter@tap/left pointermove@tap mousemove@tap"
+        )
+    );
+}
+
+#[test]
+fn touch_pointer_leaves_only_surviving_ancestors_after_removal_on_release() {
+    for handler in [
+        "leaf.onpointerup = e => e.currentTarget.remove()",
+        "leaf.onpointerup = e => { const n = e.currentTarget; n.remove(); left.appendChild(n); }",
+        "leaf.onlostpointercapture = e => e.currentTarget.remove()",
+    ] {
+        let mut vm = hover_removal_vm();
+        vm.eval(handler).unwrap();
+        for event in ["touchstart", "touchend"] {
+            vm.dispatch_touch_event_at_point(20.0, 20.0, event, false)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval("events.filter(e => e.startsWith('pointer')).join(' ')")
+                .unwrap(),
+            concat!(
+                "pointerover@leaf pointerenter@#document pointerenter@HTML pointerenter@BODY ",
+                "pointerenter@left pointerenter@leaf pointerdown@leaf pointerup@leaf ",
+                "pointerleave@left pointerleave@BODY pointerleave@HTML pointerleave@#document"
+            ),
+            "{handler}"
+        );
+    }
+}
+
+#[test]
+fn touch_pointer_removal_does_not_change_another_contacts_exit_path() {
+    use crate::runtime::RendererTouchPoint;
+    let mut vm = hover_removal_vm();
+    vm.eval("leaf.onpointerup = e => e.currentTarget.remove()")
+        .unwrap();
+    let left = RendererTouchPoint {
+        id: 0,
+        x: 20.0,
+        y: 20.0,
+    };
+    let right = RendererTouchPoint {
+        id: 1,
+        x: 120.0,
+        y: 20.0,
+    };
+    vm.dispatch_touch_event_at_points(&[left, right], "touchstart", false)
+        .unwrap();
+    vm.eval("events.length = 0").unwrap();
+    for contact in [left, right] {
+        vm.dispatch_touch_event_at_points(&[contact], "touchend", false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("events.filter(e => e.startsWith('pointer')).join(' ')")
+            .unwrap(),
+        concat!(
+            "pointerup@leaf pointerleave@left pointerleave@BODY pointerleave@HTML pointerleave@#document ",
+            "pointerup@tap pointerout@tap pointerleave@tap pointerleave@right ",
+            "pointerleave@BODY pointerleave@HTML pointerleave@#document"
+        )
+    );
+}
+
+#[test]
+fn hover_removal_and_reinsertion_reenters_the_leaf_without_out_on_the_parent() {
+    for setup in [
+        "{ const node = leaf; node.remove(); left.appendChild(node); }",
+        r#"leaf.addEventListener('pointerrawupdate', e => {
+            const node = e.currentTarget;
+            node.remove();
+            left.appendChild(node);
+        }, { once: true })"#,
+    ] {
+        let mut vm = hover_removal_vm();
+        vm.eval(setup).unwrap();
+        assert_eq!(
+            move_and_read_hover_events(&mut vm, 25.0),
+            concat!(
+                "pointerover@leaf/left pointerenter@leaf/left ",
+                "mouseover@leaf/left mouseenter@leaf/left pointermove@leaf mousemove@leaf"
+            ),
+            "{setup}"
+        );
+        assert_eq!(
+            move_and_read_hover_events(&mut vm, 26.0),
+            "pointermove@leaf mousemove@leaf",
+            "{setup}"
+        );
+    }
 }
 
 #[test]
@@ -2495,7 +2653,9 @@ fn touch_contacts_keep_primary_identity_until_the_entire_stream_ends() {
         r#"[["pointerdown",9,true],["pointerdown",2,false],["pointerup",9,true],["pointermove",2,false],["pointerup",2,false],["pointerdown",2,true],["pointerup",2,true]]"#
     );
     assert!(vm.active_touch_points.is_empty());
-    assert!(vm.active_touch_pointer_handles.is_empty());
+    for id in [2, 9] {
+        assert!(!vm._context_host.borrow().pointer_is_known(id));
+    }
 }
 
 #[test]

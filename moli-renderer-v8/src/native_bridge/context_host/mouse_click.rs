@@ -1,36 +1,10 @@
 use super::*;
-use crate::dom::native::{DomHost, DomMutationEffects};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BoundaryOrigin {
-    Hit(Option<DomHandle>),
-    // The parent anchors the leave path. It did not receive the original hit,
-    // so it must not receive out, and a new hit on it still needs over.
-    RemovedChildOf(DomHandle),
-}
-
-impl Default for BoundaryOrigin {
-    fn default() -> Self {
-        Self::Hit(None)
-    }
-}
-
-impl BoundaryOrigin {
-    pub(crate) fn target(self) -> Option<DomHandle> {
-        match self {
-            Self::Hit(target) => target,
-            Self::RemovedChildOf(parent) => Some(parent),
-        }
-    }
-}
+use crate::dom::native::DomHost;
 
 #[derive(Default)]
 pub(super) struct MouseInputState {
-    presses: std::collections::BTreeMap<i32, DomHandle>,
-    // A touch tap can move compatibility mouse hover without moving the
-    // physical pointer. Both paths need their own removal history.
-    pointer: BoundaryOrigin,
-    mouse: BoundaryOrigin,
+    pub(super) presses: std::collections::BTreeMap<i32, DomHandle>,
+    pub(super) origin: BoundaryOrigin,
     #[cfg(feature = "molio")]
     compat_press_owners: [Option<WindowDocumentTaskTarget>; 5],
 }
@@ -74,9 +48,9 @@ impl PageScriptHost {
         self.mouse_input = MouseInputState::default();
     }
 
-    pub(crate) fn suppress_mouse_pointer(&mut self) {
+    pub(crate) fn cancel_mouse_presses(&mut self) {
         self.mouse_input = MouseInputState {
-            mouse: self.mouse_input.mouse,
+            origin: self.mouse_input.origin,
             ..Default::default()
         };
     }
@@ -100,72 +74,6 @@ impl PageScriptHost {
         &mut self,
     ) -> [Option<WindowDocumentTaskTarget>; 5] {
         std::mem::take(&mut self.mouse_input.compat_press_owners)
-    }
-
-    pub(crate) fn replace_mouse_pointer_target(
-        &mut self,
-        target: Option<DomHandle>,
-    ) -> BoundaryOrigin {
-        std::mem::replace(&mut self.mouse_input.pointer, BoundaryOrigin::Hit(target))
-    }
-
-    pub(crate) fn replace_mouse_hover_target(
-        &mut self,
-        target: Option<DomHandle>,
-    ) -> BoundaryOrigin {
-        std::mem::replace(&mut self.mouse_input.mouse, BoundaryOrigin::Hit(target))
-    }
-
-    pub(crate) fn mouse_pointer_target(&self) -> Option<DomHandle> {
-        self.mouse_input.pointer.target()
-    }
-
-    pub(crate) fn note_mouse_input_target_removals(
-        &mut self,
-        dom: &DomHost,
-        effects: &DomMutationEffects,
-    ) {
-        let state = &mut self.mouse_input;
-        if state.presses.is_empty()
-            && state.pointer.target().is_none()
-            && state.mouse.target().is_none()
-        {
-            return;
-        }
-        // These facts include removals followed by reinsertion, independently
-        // of MutationObserver registration. Unlike click targeting, removal
-        // uses shadow-including DOM ancestry: removing a slot does not remove
-        // its assigned light children. A moved press is itself a removed root.
-        for mutation in effects.style().child_list_mutations() {
-            for &root in mutation.removed_nodes() {
-                state
-                    .presses
-                    .retain(|_, target| !in_shadow_including_subtree(dom, root, *target));
-                let retarget = |origin: BoundaryOrigin| {
-                    if !origin
-                        .target()
-                        .is_some_and(|node| in_shadow_including_subtree(dom, root, node))
-                    {
-                        return origin;
-                    }
-                    std::iter::successors(Some(mutation.target()), |node| {
-                        dom.parent_node(*node)
-                            .or_else(|| dom.shadow_root_host(*node))
-                    })
-                    .find(|node| dom.node(*node).is_some_and(|node| node.is_element()))
-                    .map(BoundaryOrigin::RemovedChildOf)
-                    .unwrap_or_default()
-                };
-                // Usually both events hit the same node. Walk its ancestors once.
-                let pointer = retarget(state.pointer);
-                state.mouse = if state.mouse == state.pointer {
-                    pointer
-                } else {
-                    retarget(state.mouse)
-                };
-                state.pointer = pointer;
-            }
-        }
     }
 
     pub(crate) fn mouse_release_follow_up(

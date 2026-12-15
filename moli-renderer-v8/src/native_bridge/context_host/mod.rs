@@ -158,17 +158,21 @@ pub(crate) use text_track_loads::{
     PendingMediaCanPlayFollowup, PendingMediaTextTrackGateRegistration,
     PendingTextTrackLoadTerminal, PendingTextTrackLoadTerminalFollowup,
 };
+#[cfg(feature = "devtools")]
+mod input_boundary;
 mod message_ports;
 mod messages;
 mod module_owner_tasks;
+#[cfg(feature = "devtools")]
+pub(crate) use input_boundary::{BoundaryOrigin, BoundaryTransition};
 #[cfg(feature = "devtools")]
 mod mouse_click;
 #[cfg(feature = "devtools")]
 mod wheel_targets;
 #[cfg(feature = "devtools")]
-pub(crate) use mouse_click::common_flat_tree_ancestor;
+pub(crate) use mouse_click::MouseReleaseFollowUp;
 #[cfg(feature = "devtools")]
-pub(crate) use mouse_click::{BoundaryOrigin, MouseReleaseFollowUp};
+pub(crate) use mouse_click::common_flat_tree_ancestor;
 mod navigation;
 mod navigator_overrides;
 mod permissions;
