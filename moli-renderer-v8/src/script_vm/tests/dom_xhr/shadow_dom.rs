@@ -717,6 +717,42 @@ fn created_html_document_activates_inserted_inline_stylesheet() {
 }
 
 #[test]
+fn slot_name_lookup_ignores_foreign_attributes_during_redistribution() {
+    let mut vm = new_storage_html_test_vm(
+        "https://slot-name-lookup-ignores-foreign-attributes-during-redistribution.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const host = document.createElement("div");
+          document.body.append(host);
+          const root = host.attachShadow({ mode: "open" });
+          root.innerHTML = '<slot></slot><slot name="named"></slot>';
+          const [first, second] = root.children;
+          const a = document.createElement("i");
+          const b = document.createElement("b");
+          b.slot = "named";
+          host.append(a, b);
+          first.setAttributeNS("urn:other", "name", "named");
+          function initial() {
+            return a.assignedSlot === first && b.assignedSlot === second &&
+              first.assignedNodes()[0] === a && second.assignedElements()[0] === b;
+          }
+          if (!initial()) return false;
+          first.setAttributeNS(null, "name", "named");
+          if (a.assignedSlot !== null || b.assignedSlot !== first ||
+              first.assignedElements()[0] !== b || second.assignedNodes().length) return false;
+          first.removeAttributeNS(null, "name");
+          return initial();
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_slot_element_assigned_node_methods_surface_current_assignments() {
     let mut vm = new_storage_test_vm("https://html-slot-assignment-surface.test/");
 

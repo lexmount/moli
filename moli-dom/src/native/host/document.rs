@@ -2830,7 +2830,7 @@ impl DomHost {
         let slot_name = self
             .node(slot_handle)
             .and_then(Node::as_element)
-            .and_then(|element| element.attribute("name"))
+            .and_then(|element| element.attribute_ns("", "name"))
             .unwrap_or_default()
             .to_owned();
 
