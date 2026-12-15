@@ -907,7 +907,7 @@ async fn run_tab(
                             Err(error) => Err(error),
                         }
                     }
-                    TabCommand::Edit { edit, password_selection } => {
+                    TabCommand::Edit(edit) => {
                         let sequence = edit.sequence;
                         let editor = page.edit_viewport(edit).await.map(|reply| {
                             if let Some(capture) = &mut capture {
@@ -965,36 +965,6 @@ async fn run_tab(
     if let Some(id) = target_id {
         let _ = targets.close(id).await;
     }
-}
-
-async fn apply_editor_command(
-    page: &mut Page,
-    mut edit: RendererViewportEdit,
-    password_selection: Option<std::ops::Range<usize>>,
-) -> Result<moli_core::RendererViewportEditReply> {
-    // Password revisions include the DOM version. A title change can invalidate
-    // them without producing a new viewport frame. Recheck the live selection
-    // before rebasing a standalone clipboard command, never an IME edit chain.
-    if let Some(selection) = password_selection
-        && edit.previous.is_none()
-    {
-        let state = page.viewport_editor_state().await?;
-        let Some(editor) = state.editor.as_ref().filter(|editor| {
-            state.document == edit.document
-                && editor.target == edit.target
-                && editor.password
-                && editor.marked.is_none()
-                && editor.selection == selection
-        }) else {
-            return Ok(moli_core::RendererViewportEditReply {
-                applied: false,
-                editor: state.editor,
-                last_frame_sequence: state.sequence,
-            });
-        };
-        edit.revision = editor.revision;
-    }
-    page.edit_viewport(edit).await
 }
 
 fn start_navigation(
