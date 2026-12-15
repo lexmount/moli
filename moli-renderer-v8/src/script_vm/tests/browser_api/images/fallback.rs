@@ -440,6 +440,67 @@ async fn srcset_only_failure_does_not_add_intrinsic_icon_dimensions() {
 }
 
 #[tokio::test]
+async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        for (setup, was_visible) in [
+            ("", false),
+            (
+                "image.style.display = 'none'; document.body.append(image)",
+                false,
+            ),
+            ("document.body.append(image)", true),
+        ] {
+            let mut page = new_storage_page_task_executor_test_vm_with_loader(
+                "https://image-fallback.test/",
+                &loader,
+            );
+            page.set_layout_policy(policy);
+            page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+            let budget = page._context_host.borrow().image_decode_budget_for_test();
+            page.eval(&format!(
+                "globalThis.image = new Image(); {setup}; image.src = 'first.gif'; image.decode()"
+            ))
+            .unwrap();
+            let first = page.take_pending_subresource_fetch_infos();
+            page.fulfill_pending_subresource_fetch(
+                first[0].internal_id,
+                200,
+                vec![("Content-Type".into(), b"image/gif".to_vec())],
+                one_by_one_gif_response_body(),
+            )
+            .unwrap();
+            run_next_image_event_task(&mut page, &loader, "preloaded image").await;
+            assert_eq!(page.eval("image.naturalWidth").unwrap(), "1");
+            assert_eq!(budget.counters().2, 4);
+            page.publish_layout_for_test().unwrap();
+            assert_eq!(
+                page.eval("image.getClientRects().length > 0").unwrap(),
+                was_visible.to_string()
+            );
+            if was_visible {
+                page.eval("image.remove()").unwrap();
+            }
+            page.eval("image.src = 'slow.png'").unwrap();
+            assert_eq!(budget.counters().2, 0, "{policy:?} {setup}");
+            assert_eq!(page.take_pending_subresource_fetch_infos().len(), 1);
+            page.eval("image.style.display = 'block'; document.body.append(image)")
+                .unwrap();
+            assert!(
+                fallback_snapshot(&mut page).images.is_empty(),
+                "{policy:?} {setup}"
+            );
+            assert_eq!(
+                page.eval("[image.width,image.height,image.naturalWidth,image.complete].join('|')")
+                    .unwrap(),
+                "0|0|0|false"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn pending_image_replacements_keep_the_last_painted_pixels_until_ready_or_failed() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
