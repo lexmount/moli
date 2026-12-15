@@ -7,20 +7,26 @@
   };
   for (const factory of ['createDelay']) {
     for (const automaticPull of [false, true]) {
-      await check(factory + '/unsupported processing/' + automaticPull, async () => {
-        const context = new OfflineAudioContext(1, 32, 8000);
-        const source = context.createOscillator(), node = context[factory](), analyser = context.createAnalyser();
-        source.connect(node); node.connect(analyser);
+      await check(factory + '/fractional and automated delay/' + automaticPull, async () => {
+        const rate = 8192, frames = 256, frequency = 128;
+        const context = new OfflineAudioContext(1, frames, rate);
+        const source = new OscillatorNode(context, {frequency}), delay = context.createDelay(), analyser = context.createAnalyser();
+        analyser.fftSize = frames;
+        delay.delayTime.value = 16.5 / rate;
+        delay.delayTime.setValueAtTime(2 / rate, 128 / rate);
+        source.connect(delay).connect(analyser);
         if (!automaticPull) analyser.connect(context.destination);
-        node.__moliAudioNodeNeedsProcessingBackend = false;
         source.start();
-        const rendering = context.startRendering();
-        assert(rendering instanceof Promise, 'failure is a rejected Promise');
-        let failure; try { await rendering; } catch (error) { failure = error; }
-        assert(failure instanceof DOMException && failure.name === 'NotSupportedError', 'unsupported processor cannot pass through the synthetic oscillator');
-        assert(context.state === 'suspended', 'failure preserves context state');
-        const bins = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
-        assert(bins.every(value => value === -Infinity), 'failure does not commit a synthetic render snapshot');
+        const rendered = (await context.startRendering()).getChannelData(0);
+        const observed = new Float32Array(frames);
+        analyser.getFloatTimeDomainData(observed);
+        const input = frame => frame >= 0 ? Math.sin(2 * Math.PI * frequency * frame / rate) : 0;
+        for (let frame = 0; frame < frames; ++frame) {
+          const expected = frame < 128 ? (input(frame - 16) + input(frame - 17)) / 2 : input(frame - 2);
+          assert(Math.abs(observed[frame] - expected) < 1e-6, 'delayed frame ' + frame);
+          assert(Math.abs(rendered[frame] - (automaticPull ? 0 : expected)) < 1e-6, 'destination frame ' + frame);
+        }
+        assert(delay.delayTime.value === 2 / rate, 'last scheduled delay time');
       });
     }
     await check(factory + '/inactive input is silence', async () => {

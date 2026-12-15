@@ -25,6 +25,7 @@ pub enum Processor {
     Gain(Box<Param>),
     BufferSource(Box<super::BufferSource>),
     Oscillator(Box<Oscillator>),
+    Delay(Box<super::Delay>),
     Compressor(Box<Compressor>),
     Iir(Box<super::IirFilter>),
     Biquad(Box<super::Biquad>),
@@ -49,6 +50,7 @@ pub enum Observation {
         parameters: [f32; 2],
         ended: Option<usize>,
     },
+    DelayTime(f32),
     OscillatorParameters([f32; 2]),
     BiquadParameters([f32; 4]),
     StereoPan(f32),
@@ -192,6 +194,12 @@ pub fn render(
                         &mut remaining_work,
                     )?;
                 }
+                Processor::Delay(delay) => {
+                    if quantum_offset == 0 {
+                        delay.begin_quantum(start);
+                    }
+                    delay.render(start, end, rate, buffer);
+                }
                 Processor::Compressor(compressor) => {
                     if quantum_offset == 0 {
                         compressor.begin_quantum(start);
@@ -261,6 +269,9 @@ pub fn render(
                     ended: source.ended_at(frames.output),
                 },
             )),
+            Processor::Delay(delay) if active[id] => {
+                Some((id, Observation::DelayTime(delay.current_time())))
+            }
             Processor::Gain(gain) if active[id] => {
                 Some((id, Observation::Gain(gain.current_value())))
             }
@@ -365,7 +376,7 @@ fn prepare(
         if matches!(node.processor, Processor::StereoPanner(_)) {
             work_per_frame = work_per_frame.saturating_add(3 * output);
         }
-        let retained = match &node.processor {
+        let retained = match &mut node.processor {
             Processor::Analyser => processing_length.min(MAX_FFT_SIZE),
             Processor::BufferSource(source) => {
                 work_per_frame = work_per_frame.saturating_add(5 * output);
@@ -377,6 +388,10 @@ fn prepare(
                 shaper.storage_samples(output)
             }
             Processor::Compressor(_) => input * Compressor::delay_frames(rate),
+            Processor::Delay(delay) => {
+                work_per_frame = work_per_frame.saturating_add(output * 4);
+                delay.prepare(output, processing_length, rate)
+            }
             Processor::Oscillator(oscillator) => {
                 wave_tables.reserve(oscillator.waveform());
                 work_per_frame =
