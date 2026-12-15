@@ -2339,6 +2339,94 @@ fn deliver_streaming_text_headers(
 }
 
 #[test]
+fn streaming_xhr_finishes_text_without_reading_the_capture() {
+    let mut vm = new_storage_test_vm("https://xhr-streaming-finish.test/");
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Xhr,
+        ),
+    );
+    vm.eval(
+        r#"
+        globalThis.xhr = new XMLHttpRequest();
+        globalThis.events = [];
+        xhr.open("GET", "/data");
+        xhr.responseType = "text";
+        for (const type of ["progress", "load", "loadend", "error"]) {
+            xhr.addEventListener(type, e => events.push([type, xhr.readyState, e.loaded, e.total, xhr.responseText]));
+        }
+        xhr.send();
+        "#,
+    )
+    .unwrap();
+    let (internal_id, source) = deliver_streaming_text_headers(&mut vm, 5);
+    let pool = moli_disk_pool::DiskPool::new(None).unwrap();
+    {
+        let mut host = vm._context_host.borrow_mut();
+        let mut stream = host.take_streaming_subresource_fetch(internal_id).unwrap();
+        stream.body_capture = crate::types::StreamingSubresourceBody::Local(
+            crate::types::SubresourceResponseBodyWriter::with_memory_limit_and_disk_pool(
+                1,
+                Some(pool.clone()),
+            ),
+        );
+        host.record_streaming_subresource_fetch(stream);
+    }
+
+    vm.append_streaming_async_subresource_fetch_chunk(source, b"ab".to_vec());
+    vm.append_streaming_async_subresource_fetch_chunk(source, b"c\xe2\x82".to_vec());
+    assert_eq!(vm.eval("xhr.responseText").unwrap(), "abc");
+    // The decoder already saw every byte. Make any second read of the capture fail.
+    assert!(pool.diagnostics().disk_footprint_bytes > 0);
+    pool.truncate_file_for_test(0).unwrap();
+    vm.finish_streaming_async_subresource_fetch(internal_id, source, Ok(()))
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["progress",3,2,5,"ab"],["progress",3,5,5,"abc"],["load",4,5,5,"abc�"],["loadend",4,5,5,"abc�"]]"#
+    );
+    assert_eq!(vm.eval("xhr.response").unwrap(), "abc�");
+}
+
+#[test]
+fn streaming_xhr_preserves_xml_encoding_and_response_type_at_eof() {
+    for response_type in ["", "document"] {
+        let mut vm = new_storage_test_vm("https://xhr-streaming-xml.test/");
+        vm.set_fetch_subresource_interception(
+            crate::types::SubresourceInterceptionClasses::for_resource_type(
+                crate::types::SubresourceResourceType::Xhr,
+            ),
+        );
+        vm.eval(&format!(
+            r#"
+            globalThis.xhr = new XMLHttpRequest();
+            xhr.open("GET", "/data");
+            xhr.responseType = "{response_type}";
+            xhr.send();
+            "#,
+        ))
+        .unwrap();
+        let (internal_id, source) = deliver_streaming_text_headers(&mut vm, 8);
+        vm.eval("xhr.overrideMimeType('application/xml; charset=windows-1252')")
+            .unwrap();
+        vm.append_streaming_async_subresource_fetch_chunk(source, b"<x>\x80".to_vec());
+        vm.append_streaming_async_subresource_fetch_chunk(source, b"</x>".to_vec());
+        assert_eq!(vm.eval("xhr.responseXML === null").unwrap(), "true");
+        vm.finish_streaming_async_subresource_fetch(internal_id, source, Ok(()))
+            .unwrap();
+        assert_eq!(
+            vm.eval("JSON.stringify([xhr.responseXML.characterSet, xhr.responseXML.documentElement.textContent])").unwrap(),
+            r#"["windows-1252","€"]"#
+        );
+        if response_type.is_empty() {
+            assert_eq!(vm.eval("xhr.responseText").unwrap(), "<x>€</x>");
+        } else {
+            assert_eq!(vm.eval("xhr.response === xhr.responseXML").unwrap(), "true");
+        }
+    }
+}
+
+#[test]
 fn streaming_xhr_switches_from_blob_to_text_before_the_first_chunk() {
     let mut vm = new_storage_test_vm("https://xhr-late-response-type.test/");
     vm.set_fetch_subresource_interception(
