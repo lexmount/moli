@@ -1191,6 +1191,12 @@ impl Element {
         self.control_state().image_load_dispatched()
     }
 
+    /// Removing a source triggers selection even if no candidate remains.
+    /// A newly created image without a source has not made that transition.
+    pub fn image_source_was_removed(&self) -> bool {
+        self.control_state().image_source_removed
+    }
+
     pub fn cryptographic_nonce(&self) -> Option<&str> {
         self.control_state().cryptographic_nonce()
     }
@@ -1545,8 +1551,15 @@ impl Element {
         true
     }
 
-    fn invalidate_dialog_modal_opening_for_removed_attribute(&mut self, attribute: &Attribute) {
-        if self.is_html_element("dialog")
+    fn did_remove_attribute(&mut self, attribute: &Attribute) {
+        self.rare_data
+            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
+        if attribute.namespace().is_empty()
+            && matches!(attribute.local_name(), "src" | "srcset" | "sizes")
+            && self.is_html_element("img")
+        {
+            self.control_state_mut().image_source_removed = true;
+        } else if self.is_html_element("dialog")
             && self.dialog_modal()
             && attribute.namespace().is_empty()
             && attribute.local_name() == "open"
@@ -1554,6 +1567,9 @@ impl Element {
             // Removing open ends the close request without running the node's
             // removing steps or changing its modal/top-layer registration.
             self.control_state_mut().invalidate_dialog_modal_opening();
+        }
+        if attribute.namespace().is_empty() {
+            self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
         }
     }
 
@@ -1567,12 +1583,7 @@ impl Element {
             return false;
         };
         let attribute = self.attributes.remove(index);
-        self.rare_data
-            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
-        self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
-        if attribute.namespace().is_empty() {
-            self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
-        }
+        self.did_remove_attribute(&attribute);
         true
     }
 
@@ -1584,12 +1595,7 @@ impl Element {
             return false;
         };
         let attribute = self.attributes.remove(index);
-        self.rare_data
-            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
-        self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
-        if attribute.namespace().is_empty() {
-            self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
-        }
+        self.did_remove_attribute(&attribute);
         true
     }
 
