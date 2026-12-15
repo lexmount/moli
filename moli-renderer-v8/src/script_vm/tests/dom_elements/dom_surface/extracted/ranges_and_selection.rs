@@ -553,6 +553,70 @@ fn exec_command_insert_text_edits_focused_text_controls_and_contenteditable() {
     );
 }
 #[test]
+fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-slot.test/",
+        "<!doctype html><div><span>light</span></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div"), light = host.firstChild;
+        const shadow = host.attachShadow({mode: "closed"});
+        shadow.innerHTML = '<slot name="a"><b>fallback</b></slot>';
+        const fallback = shadow.firstChild.firstChild;
+        const sel = getSelection();
+        function check(text) {
+          return [sel.containsNode(text), sel.containsNode(text, true),
+                  sel.getRangeAt(0).comparePoint(text, 0)].join();
+        }
+        sel.selectAllChildren(light);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("check(light.firstChild)").unwrap(), "false,false,0");
+    assert_eq!(
+        vm.eval("light.slot = 'a'; check(light.firstChild)")
+            .unwrap(),
+        "true,true,0"
+    );
+    assert_eq!(
+        vm.eval("sel.selectAllChildren(fallback); check(fallback.firstChild)")
+            .unwrap(),
+        "false,false,0"
+    );
+    assert_eq!(
+        vm.eval("light.removeAttribute('slot'); check(fallback.firstChild)")
+            .unwrap(),
+        "true,true,0"
+    );
+}
+
+#[test]
+fn selection_contains_node_uses_native_node_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-node.test/",
+        "<!doctype html><p><span>text</span></p>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const sel = getSelection(), span = document.querySelector("span");
+        const text = span.firstChild;
+        sel.setBaseAndExtent(text, 1, text, 3);
+        const unexpected = () => { throw new Error("unexpected property access"); };
+        Object.defineProperty(text, "nodeType", {get: unexpected});
+        Object.defineProperty(span, "parentNode", {get: unexpected});
+        let rejected = false;
+        try { sel.containsNode({}); } catch (e) { rejected = e instanceof TypeError; }
+        [sel.containsNode(text), sel.containsNode(text, true), sel.containsNode(span, true),
+         sel.containsNode(document.createAttribute("title")), rejected].join();
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "false,true,true,false,true");
+}
+
+#[test]
 fn selection_to_string_uses_rendered_native_range_projection() {
     let mut vm = new_storage_test_vm("https://selection-rendered-string.test/");
 

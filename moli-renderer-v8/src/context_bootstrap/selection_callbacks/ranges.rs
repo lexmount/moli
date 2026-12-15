@@ -1,7 +1,10 @@
+use super::super::range::range_node_parent;
 use super::super::range_algorithms::range_compare_point_internal;
 use super::*;
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::{callback_value_dom_handle, throw_dom_exception, wrapped_handle_value};
+use crate::native_bridge::{
+    NativeNodeReference, callback_value_dom_handle, throw_dom_exception, wrapped_handle_value,
+};
 use crate::webidl;
 use moli_webapi_declare::ObjectLiteralDeclaration;
 
@@ -46,33 +49,10 @@ struct SelectionGetRangeAtArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Selection.containsNode")]
 struct SelectionContainsNodeArgs<'s> {
-    #[webidl(with = selection_contains_node_arg)]
+    #[webidl(required, interface = web_api_interfaces::Node)]
     node: v8::Local<'s, v8::Object>,
     #[webidl(default = false)]
     allow_partial_containment: bool,
-}
-
-fn selection_contains_node_arg<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    index: i32,
-) -> Result<v8::Local<'s, v8::Object>, webidl::WebIdlError> {
-    if args.length() <= index {
-        return Err(webidl::WebIdlError::custom_message(
-            "Selection.containsNode requires a Node",
-        ));
-    }
-    let Ok(node) = v8::Local::<v8::Object>::try_from(args.get(index)) else {
-        return Err(webidl::WebIdlError::custom_message(
-            "Selection.containsNode requires a Node",
-        ));
-    };
-    if callback_value_dom_handle(scope, node.into()).is_none() {
-        return Err(webidl::WebIdlError::custom_message(
-            "Selection.containsNode requires a Node",
-        ));
-    }
-    Ok(node)
 }
 
 fn selection_contains_node_boundary_points<'s>(
@@ -85,13 +65,19 @@ fn selection_contains_node_boundary_points<'s>(
     u32,
     bool,
 )> {
-    let node_type = object_number_property(scope, node, "nodeType")? as u32;
-    let is_character_data = matches!(node_type, 3 | 7 | 8);
-    if is_character_data {
+    let native = NativeNodeReference::from_object(scope, node)?.tree_node()?;
+    let dom = unsafe { &*native.runtime_ptr }.dom_host();
+    // Unassigned light children and suppressed slot fallback still have DOM
+    // range positions, but neither participates in the document's selection.
+    let root = std::iter::successors(Some(native.handle), |&n| dom.flat_tree_parent(n)).last()?;
+    if !dom.node(root)?.is_document() {
+        return None;
+    }
+    if dom.node(native.handle)?.data_value().is_some() {
         return Some((node, 0, node, range_node_length(scope, node)?, true));
     }
 
-    let parent = object_property_as_object(scope, node, "parentNode")?;
+    let parent = range_node_parent(scope, node)?;
     let index = child_index(scope, parent, node)?;
     Some((parent, index, parent, index + 1, false))
 }
