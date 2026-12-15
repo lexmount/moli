@@ -31,7 +31,9 @@ impl From<EventTargetHandle> for ListenerTarget {
 pub(crate) enum HandlerValue {
     // The live attribute holds the source. Mutating it resets this state.
     Uncompiled(DomHandle),
-    Compiling,
+    // A reentrant getter and a failed compilation both expose null. An
+    // explicit null assignment removes the registration altogether.
+    Null,
     Compiled(EventCallbackId),
 }
 
@@ -151,9 +153,7 @@ impl HostEventTargetRegistry {
     // handler whose content attribute was copied onto the fresh handle.
     pub(crate) fn install_adopted_node(&mut self, node: DomHandle, mut listeners: TargetListeners) {
         for entry in listeners.types.values_mut().flatten() {
-            if let ListenerKind::Handler(HandlerValue::Uncompiled(_) | HandlerValue::Compiling) =
-                entry.kind
-            {
+            if let ListenerKind::Handler(HandlerValue::Uncompiled(_)) = entry.kind {
                 entry.kind = ListenerKind::Handler(HandlerValue::Uncompiled(node));
             }
         }
