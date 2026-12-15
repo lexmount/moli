@@ -1461,8 +1461,6 @@ impl ScriptVm {
             #[cfg(feature = "molio")]
             runtime.set_compat_mouse_press_owner(button, None);
             self.pending_drag_gesture = None;
-        } else if event_name == "mouseup" || self.pressed_mouse_buttons & 1 == 0 {
-            self.pending_drag_gesture = None;
         }
         PreparedMouseInputDispatch {
             button,
@@ -1492,6 +1490,18 @@ impl ScriptVm {
             button, buttons, ..
         } = prepared;
         let position = InputPosition::headless(x, y);
+        // Crossing the drag threshold consumes the gesture, even when script
+        // cancels dragstart. Only a stationary primary release can collapse it.
+        let released_caret = if event_name == "mouseup" || buttons & 1 == 0 {
+            self.pending_drag_gesture
+                .take()
+                .filter(|press| {
+                    event_name == "mouseup" && button == 0 && press.position.root == position.root
+                })
+                .and_then(|press| press.deferred_caret)
+        } else {
+            None
+        };
         let sampled = self._context_host.borrow().published_frame_geometry();
         let drag_input = DragInput {
             position,
@@ -1687,6 +1697,7 @@ impl ScriptVm {
             let coordinates = position.coordinates(Some(root_to_frame));
             self.pending_drag_gesture = Some(PendingDragGesture {
                 handle: initial_target,
+                deferred_caret: None,
                 position,
                 x: coordinates.client_x,
                 y: coordinates.client_y,
@@ -1697,6 +1708,7 @@ impl ScriptVm {
         let active_drag_session: *mut Option<ActiveDragSession> = &mut self.active_drag_session;
         let intercepted_drag = Cell::new(None);
         let mouse_down_allows_drag = Cell::new(true);
+        let mut deferred_caret = None;
 
         let mut suppress_compat_mouse_events = self.suppress_compat_mouse_events;
 
@@ -1877,6 +1889,10 @@ impl ScriptVm {
                     runtime().ensure_observable_layout()?;
                 }
                 let mouse_coordinates = coordinates_for(mouse_dispatch_handle);
+                let client_point = LayoutPoint::new(
+                    mouse_coordinates.client_x as f32,
+                    mouse_coordinates.client_y as f32,
+                );
                 let event = if event_name == "wheel" {
                     construct_wheel_event_for_target(
                         scope,
@@ -1972,11 +1988,38 @@ impl ScriptVm {
                         // their default action was not canceled. Focus the
                         // actual hit target rather than a pointer-capture
                         // target retained from an earlier event.
-                        perform_mouse_focus_default_action(
-                            scope,
-                            runtime_ptr,
-                            routed_target.unwrap_or(initial_target),
-                        );
+                        let hit = routed_target.unwrap_or(initial_target);
+                        let place_caret = button == 0
+                            && click_count <= 1
+                            && modifiers == 0
+                            && mouse_dispatch_handle == hit
+                            && runtime().layout_policy().is_realtime();
+                        // Sample after mousedown handlers, immediately before focus callbacks.
+                        let selection_before_focus =
+                            if place_caret {
+                                runtime().dom_host().owner_document_handle(hit).and_then(
+                                    |document| runtime().document_selection_snapshot(document),
+                                )
+                            } else {
+                                None
+                            };
+                        perform_mouse_focus_default_action(scope, runtime_ptr, hit);
+                        if place_caret {
+                            deferred_caret =
+                                crate::context_bootstrap::place_mouse_caret_in_editing_host(
+                                    scope,
+                                    runtime_ptr,
+                                    hit,
+                                    surface_hit.hover_source(),
+                                    client_point,
+                                    selection_before_focus,
+                                )?;
+                        }
+                    } else if let Some(caret) = released_caret
+                        && dispatched.allows_default()
+                        && runtime().mouse_press_handle() == Some(mouse_dispatch_handle)
+                    {
+                        caret.release(scope, runtime_ptr, client_point)?;
                     }
                 }
             }
@@ -2214,6 +2257,10 @@ impl ScriptVm {
         self.suppress_compat_mouse_events = suppress_compat_mouse_events;
         if !mouse_down_allows_drag.get() {
             self.pending_drag_gesture = None;
+        } else if let Some(caret) = deferred_caret
+            && let Some(press) = &mut self.pending_drag_gesture
+        {
+            press.deferred_caret = Some(caret);
         }
         result.map(|mut outcome| {
             outcome.intercepted_drag = intercepted_drag.take();
