@@ -1116,7 +1116,6 @@ css/css-typed-om/the-stylepropertymap/properties/alignment-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/all.html
 css/css-typed-om/the-stylepropertymap/properties/animation-duration.html
 css/css-typed-om/the-stylepropertymap/properties/background-position.html
-css/css-typed-om/the-stylepropertymap/properties/border-radius.html
 css/css-typed-om/the-stylepropertymap/properties/clip-path.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-width.html
 css/css-typed-om/the-stylepropertymap/properties/fill-color.html
