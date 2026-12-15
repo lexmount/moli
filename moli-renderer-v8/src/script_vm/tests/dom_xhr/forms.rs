@@ -4766,6 +4766,30 @@ fn file_input_click_returns_pending_file_chooser_activation() {
 }
 
 #[test]
+fn file_chooser_multiplicity_tracks_the_html_attribute_only() {
+    let mut vm = new_parsed_test_vm(
+        "https://file-input-multiple.test/",
+        r#"<html><body><input id="picker" type="file"></body></html>"#,
+    );
+    let lifecycle = crate::runtime::RendererDocumentLifecycleJournalHandle::new_initial(
+        crate::runtime::PageId::new_for_testing(93),
+    );
+    vm.set_root_document_lifecycle(lifecycle);
+    for (mutation, expected) in [
+        ("field.setAttributeNS('urn:other', 'multiple', '')", false),
+        ("field.setAttributeNS(null, 'multiple', '')", true),
+        ("field.removeAttributeNS(null, 'multiple')", false),
+    ] {
+        vm.eval(&format!(
+            "(() => {{ const field = document.getElementById('picker'); {mutation}; field.click(); }})()"
+        )).unwrap();
+        let requests = vm.take_pending_file_chooser_activations();
+        assert_eq!(requests.len(), 1, "{mutation}");
+        assert_eq!(requests[0].allow_multiple(), expected, "{mutation}");
+    }
+}
+
+#[test]
 fn file_input_click_document_open_matches_chromium_activation_state() {
     let cases = [
         ("file", "", "file", false, Some(false)),

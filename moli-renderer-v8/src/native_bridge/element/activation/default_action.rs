@@ -1613,7 +1613,7 @@ fn perform_file_chooser_default_action_with_source(
             return None;
         }
         (
-            element.attribute("multiple").is_some(),
+            element.has_attribute_ns("", "multiple"),
             runtime.webdriver_bidi_should_auto_cancel_file_chooser(),
         )
     };

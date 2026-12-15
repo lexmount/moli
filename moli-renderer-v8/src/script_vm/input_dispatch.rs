@@ -2882,8 +2882,8 @@ impl ScriptVm {
             if !element.is_html_input() || element.input_type() != InputType::File {
                 return Ok(false);
             }
-            let multiple =
-                element.has_attribute("multiple") || element.has_attribute("webkitdirectory");
+            let multiple = element.has_attribute_ns("", "multiple")
+                || element.has_attribute_ns("", "webkitdirectory");
             if (append || files.len() > 1) && !multiple {
                 return Ok(false);
             }
