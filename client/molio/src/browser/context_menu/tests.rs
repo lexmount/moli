@@ -159,6 +159,51 @@ fn page_menu_fits_at_the_edge_and_skips_disabled_commands() -> Result<()> {
 }
 
 #[test]
+fn menu_key_releases_do_not_reach_the_focused_page_button() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <button style="width:160px;height:80px" oncontextmenu="this.focus()" onclick="++clicks">Submit</button>
+        <script>
+        let clicks = 0, releases = 0;
+        onkeyup = e => { if (e.key === ' ' || e.key === 'Escape') ++releases };
+        onkeydown = e => { if (e.key === 'b') document.title = clicks + '/' + releases };
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    open_menu(&browser, &mut cx, origin + point(px(34.), px(32.)))?;
+    cx.simulate_keystrokes("up up up up space");
+    browser.update(&mut cx, |view, _, _| assert!(view.popup.is_none()))?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let release = gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    };
+    cx.simulate_event(release.clone());
+    open_menu(&browser, &mut cx, origin + point(px(34.), px(32.)))?;
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+    });
+    cx.simulate_keystrokes("b");
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "page did not receive the next key",
+        |view| view.current().unwrap().title() != "Ready",
+    )?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), "0/0")
+    })?;
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(release);
+    cx.simulate_keystrokes("b");
+    wait_for_browser(&browser, &mut cx, "normal space release was lost", |view| {
+        view.current().unwrap().title() == "1/1"
+    })?;
+    Ok(())
+}
+
+#[test]
 fn editor_menu_preserves_focus_for_paste_and_protects_passwords() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title><style>body{margin:0}input{display:block;width:220px;height:60px}</style>

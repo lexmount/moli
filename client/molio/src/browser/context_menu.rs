@@ -1,6 +1,6 @@
 use gpui::{
-    App, ClipboardItem, Context, KeyDownEvent, Pixels, Point, ScrollHandle, SharedString, Window,
-    anchored, div, prelude::*, px,
+    App, ClipboardItem, Context, KeyDownEvent, KeyUpEvent, Pixels, Point, ScrollHandle,
+    SharedString, Window, anchored, div, prelude::*, px,
 };
 use moli_core::{
     RendererDocumentLifecycleIdentity, RendererViewportMenuResource,
@@ -394,15 +394,39 @@ impl BrowserWindow {
         }
     }
 
-    pub(super) fn context_menu_key(
+    pub(super) fn context_menu_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A command can close the menu or switch tabs before the key is released.
+        if self.menu_keys.remove(&event.keystroke.key)
+            || matches!(self.popup, Some(Popup::Context(_)))
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn context_menu_key_down(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let key = &event.keystroke.key;
         let Some(Popup::Context(menu)) = &mut self.popup else {
+            if !event.is_held {
+                // A release can be lost when the window loses focus.
+                self.menu_keys.remove(key);
+            } else if self.menu_keys.contains(key) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
             return;
         };
+        self.menu_keys.insert(key.clone());
         window.prevent_default();
         cx.stop_propagation();
         let modifiers = event.keystroke.modifiers;

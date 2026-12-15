@@ -1,7 +1,7 @@
 mod context_menu;
 mod devtools;
 
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
     App, Context, Entity, FontWeight, MouseButton, Render, ScrollHandle, SharedString,
@@ -141,6 +141,7 @@ pub struct BrowserWindow {
     next_id: TabId,
     closed: Vec<Option<String>>,
     popup: Option<Popup>,
+    menu_keys: HashSet<String>,
     displayed_address: String,
     tab_scroll: ScrollHandle,
     _address_events: Subscription,
@@ -216,6 +217,7 @@ impl BrowserWindow {
             next_id: 1,
             closed: Vec::new(),
             popup: None,
+            menu_keys: HashSet::new(),
             displayed_address: String::new(),
             tab_scroll: ScrollHandle::new(),
             _address_events: address_events,
@@ -1215,14 +1217,8 @@ impl Render for BrowserWindow {
             .flex_col()
             .text_color(colors.text)
             .bg(colors.toolbar)
-            .when(matches!(self.popup, Some(Popup::Context(_))), |browser| {
-                browser
-                    .capture_key_down(cx.listener(Self::context_menu_key))
-                    .capture_key_up(|_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-            })
+            .capture_key_down(cx.listener(Self::context_menu_key_down))
+            .capture_key_up(cx.listener(Self::context_menu_key_up))
             .on_action(cx.listener(|view, _: &NewTab, window, cx| view.add_tab(None, window, cx)))
             .on_action(
                 cx.listener(|view, _: &CloseTab, window, cx| {
