@@ -42,7 +42,7 @@ pub(super) fn exec_command_link(
         editing_host_at_boundary(runtime, document, handle) == Some(host)
             && !plaintext_insertion(runtime, document, host, handle)
     };
-    let (changed, input_type) = match href {
+    let (notify, input_type) = match href {
         Some(href) => (
             link_editable_selection(scope, runtime_ptr, document, host, href, is_editable),
             TextEditInputType::InsertLink,
@@ -52,10 +52,10 @@ pub(super) fn exec_command_link(
             TextEditInputType::None,
         ),
     };
-    let Some(changed) = changed else {
+    let Some(notify) = notify else {
         return false;
     };
-    if changed && let Some(event) = construct_input_event(scope, "input", input_type, href) {
+    if notify && let Some(event) = construct_input_event(scope, "input", input_type, href) {
         let _ = dispatch_public_event(scope, runtime_ptr, host, event);
     }
     true

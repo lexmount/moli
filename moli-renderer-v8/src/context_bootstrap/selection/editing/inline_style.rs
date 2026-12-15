@@ -855,8 +855,7 @@ impl EditingInlineStyleOverrides {
         // Equivalent selections can start before a wrapper, at the end of
         // the preceding text, or inside the wrapper. Use the first selected
         // leaf, stopping at an image or break.
-        let selected = InlineStyleSelection::collect(runtime, document, host, bounds, true)?;
-        let &text = selected.leaves.first()?;
+        let text = first_formattable_leaf(runtime, document, host, bounds)?;
         if !is_text(runtime, text) {
             return None;
         }
@@ -1279,6 +1278,18 @@ pub(crate) fn editable_selection_inline_value_state(
 struct InlineStyleSelection {
     leaves: Vec<DomHandle>,
     elements: Vec<DomHandle>,
+}
+
+pub(super) fn first_formattable_leaf(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    bounds: [Boundary; 2],
+) -> Option<DomHandle> {
+    InlineStyleSelection::collect(runtime, document, host, bounds, true)?
+        .leaves
+        .first()
+        .copied()
 }
 
 fn selected_text_is_formattable(
