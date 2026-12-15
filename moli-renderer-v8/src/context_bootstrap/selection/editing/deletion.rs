@@ -1876,6 +1876,28 @@ pub(super) fn exclude_line_placeholder(
     end
 }
 
+// An ordinary inline container can disappear with its last text run.
+// Keep attributed elements, independent boxes and shadow hosts intact.
+pub(super) fn is_plain_inline_container(runtime: &PageScriptHost, node: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    let Some(element) = dom.element(node) else {
+        return false;
+    };
+    if !element.attributes().is_empty()
+        || !super::line_break::allows_inline_editing_content(element)
+        || is_replaced_element(element)
+        || dom.shadow_root_handle(node).is_some()
+    {
+        return false;
+    }
+    let style = ComputedStyleRead::new(runtime, node);
+    style.rendered_style_facts().is_some_and(|facts| {
+        facts.visibility_visible
+            && !facts.hides_contents
+            && super::line_break::inline_has_no_box_content(style, facts.display)
+    })
+}
+
 // Keep the typing position inside a wrapper with surviving children or
 // attributed formatting. Siblings outside the emptied run can stay in place
 // while the editing style overrides preserve the selection's formatting.
@@ -1895,12 +1917,11 @@ fn cleared_inline_run(
         if dom.is_html_element_named(parent, "span") {
             return Some(parent);
         }
-        if !dom.node(parent).is_some_and(|data| {
-            is_inline_formatting(data)
-                && data
-                    .as_element()
-                    .is_some_and(|element| element.attributes().is_empty())
-        }) {
+        if is_inline_formatting(dom.node(parent)?) {
+            if !dom.element(parent)?.attributes().is_empty() {
+                return None;
+            }
+        } else if !is_plain_inline_container(runtime, parent) {
             return None;
         }
         node = parent;
@@ -1974,9 +1995,12 @@ pub(super) fn prune_empty_boundary(
             } else {
                 // A formatting element can be the paragraph that owns the
                 // caret, for example a span that is a flex or grid item.
-                is_inline_formatting(data)
-                    && dom.first_child(node).is_none()
-                    && is_inline(runtime, node)
+                dom.first_child(node).is_none()
+                    && if is_inline_formatting(data) {
+                        is_inline(runtime, node)
+                    } else {
+                        is_plain_inline_container(runtime, node)
+                    }
             }
         });
         if !empty
