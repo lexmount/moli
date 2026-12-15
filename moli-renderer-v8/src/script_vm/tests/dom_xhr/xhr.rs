@@ -2291,6 +2291,95 @@ globalThis.__pendingReader.read().then(({ value, done }) => {
     );
 }
 
+fn deliver_streaming_text_headers(
+    vm: &mut StandaloneScriptVmHarness,
+    length: usize,
+) -> (u64, crate::types::NetworkBodySourceId) {
+    let pending = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(pending.len(), 1);
+    let pending = &pending[0];
+    let internal_id = pending.internal_id;
+    let request_url = pending.url.clone();
+    let body_source_id = crate::network_host::new_network_body_source_id();
+    let response_head = moli_fetch::ResponseHead {
+        final_url: request_url.clone(),
+        status: 200,
+        status_text: None,
+        headers: vec![
+            (
+                "Content-Type".to_owned(),
+                b"text/plain; charset=utf-8".to_vec(),
+            ),
+            ("Content-Length".to_owned(), length.to_string().into_bytes()),
+        ],
+        request_cookie_report: None,
+        cookie_set_reports: Vec::new(),
+        redirected: false,
+        redirect_chain: Vec::new(),
+        from_cache: false,
+        cache_state: Default::default(),
+        network_metadata: Default::default(),
+    };
+
+    vm.start_streaming_async_subresource_fetch(crate::types::AsyncSubresourceStreamingStarted {
+        capture: None,
+        skip_fetch_security_validation: false,
+        response_filter: None,
+        internal_id,
+        request_url: request_url.clone(),
+        request_method: "GET".to_owned(),
+        request_headers: Vec::new().into(),
+        request_body: None,
+        body_source_id,
+        head: response_head,
+        network_request_headers: None,
+    })
+    .expect("streaming XHR headers should be delivered");
+    (internal_id, body_source_id)
+}
+
+#[test]
+fn streaming_xhr_switches_from_blob_to_text_before_the_first_chunk() {
+    let mut vm = new_storage_test_vm("https://xhr-late-response-type.test/");
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Xhr,
+        ),
+    );
+    vm.eval(
+        r#"
+        globalThis.xhr = new XMLHttpRequest();
+        globalThis.progress = [];
+        xhr.open("GET", "/data");
+        xhr.responseType = "blob";
+        xhr.onprogress = event => progress.push([xhr.readyState, event.loaded, xhr.responseText, xhr.response]);
+        xhr.send();
+        "#,
+    )
+    .unwrap();
+    let (internal_id, body_source_id) = deliver_streaming_text_headers(&mut vm, 7);
+    assert_eq!(
+        vm.eval("xhr.readyState + ':' + xhr.responseType").unwrap(),
+        "2:blob"
+    );
+    vm.eval("xhr.responseType = 'text'").unwrap();
+
+    vm.append_streaming_async_subresource_fetch_chunk(body_source_id, b"hi \xe2".to_vec());
+    assert_eq!(
+        vm.eval("JSON.stringify(progress)").unwrap(),
+        r#"[[3,4,"hi ","hi "]]"#
+    );
+    vm.append_streaming_async_subresource_fetch_chunk(body_source_id, b"\x82\xac!".to_vec());
+    assert_eq!(vm.eval("xhr.responseText").unwrap(), "hi €!");
+    vm.finish_streaming_async_subresource_fetch(internal_id, body_source_id, Ok(()))
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([xhr.readyState, xhr.responseText, xhr.response])")
+            .unwrap(),
+        r#"[4,"hi €!","hi €!"]"#
+    );
+}
+
 #[test]
 fn streaming_xhr_coalesces_progress_while_publishing_partial_text_before_done() {
     let mut vm = new_storage_test_vm("https://xhr-streaming-visible.test/");
@@ -2321,46 +2410,7 @@ __streamingXhr.send();
     )
     .expect("streaming XHR should be intercepted");
 
-    let pending = vm.take_pending_subresource_fetch_infos();
-    assert_eq!(pending.len(), 1);
-    let pending = &pending[0];
-    let internal_id = pending.internal_id;
-    let request_url = pending.url.clone();
-    let body_source_id = crate::network_host::new_network_body_source_id();
-    let response_head = moli_fetch::ResponseHead {
-        final_url: request_url.clone(),
-        status: 200,
-        status_text: None,
-        headers: vec![
-            (
-                "Content-Type".to_owned(),
-                b"text/plain; charset=utf-8".to_vec(),
-            ),
-            ("Content-Length".to_owned(), b"7".to_vec()),
-        ],
-        request_cookie_report: None,
-        cookie_set_reports: Vec::new(),
-        redirected: false,
-        redirect_chain: Vec::new(),
-        from_cache: false,
-        cache_state: Default::default(),
-        network_metadata: Default::default(),
-    };
-
-    vm.start_streaming_async_subresource_fetch(crate::types::AsyncSubresourceStreamingStarted {
-        capture: None,
-        skip_fetch_security_validation: false,
-        response_filter: None,
-        internal_id,
-        request_url: request_url.clone(),
-        request_method: "GET".to_owned(),
-        request_headers: Vec::new().into(),
-        request_body: None,
-        body_source_id,
-        head: response_head,
-        network_request_headers: None,
-    })
-    .expect("streaming XHR headers should be delivered");
+    let (internal_id, body_source_id) = deliver_streaming_text_headers(&mut vm, 7);
     assert_eq!(
         vm.eval(
             r#"JSON.stringify({

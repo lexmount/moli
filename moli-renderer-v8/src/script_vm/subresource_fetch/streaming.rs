@@ -985,14 +985,7 @@ impl ScriptVm {
                         &observable_head,
                         started.internal_id,
                     );
-                if remains_current {
-                    let decoder = crate::network_host::xhr_streaming_text_decoder(
-                        scope, xhr, &observable_head.headers,
-                    );
-                    self._context_host.borrow_mut().set_streaming_xhr_response_decoder(
-                        started.internal_id, decoder,
-                    );
-                } else {
+                if !remains_current {
                     // Registering the stream before dispatching state 2 lets abort()
                     // retire the transport synchronously. open() and isolate
                     // termination also invalidate the old XHR generation; retire
@@ -1225,27 +1218,24 @@ impl ScriptVm {
                 .with_entered_renderer_document_isolate(|isolate| {
                     let scope = pin!(v8::HandleScope::new(isolate));
                     let scope = &mut scope.init();
-                    let Some(delivery) = context_host.borrow_mut().append_streaming_xhr_chunk(
-                        scope,
-                        body_source_id,
-                        &bytes,
-                    ) else {
+                    let Some(target) = context_host
+                        .borrow()
+                        .streaming_xhr_chunk_target(scope, body_source_id)
+                    else {
                         return Ok(false);
                     };
-                    if let Some(handle) = delivery.request_handle {
+                    if let Some(handle) = target.request_handle {
                         context_host.borrow_mut().record_subresource_data_received(
                             crate::types::SubresourceDataReceived::new(
                                 handle, bytes_len, bytes_len,
                             ),
                         );
                     }
-                    let context = delivery.context;
-                    let xhr = delivery.xhr;
-                    let dispatch_scope = delivery.dispatch_scope;
-                    let realm_token = delivery.realm_token;
-                    let internal_id = delivery.internal_id;
-                    let scope = &mut v8::ContextScope::new(scope, context);
-                    if realm_token.is_some_and(|expected| {
+                    let xhr = target.xhr;
+                    let dispatch_scope = target.dispatch_scope;
+                    let internal_id = target.internal_id;
+                    let scope = &mut v8::ContextScope::new(scope, target.context);
+                    if target.realm_token.is_some_and(|expected| {
                         crate::native_bridge::current_runtime_observable_context_token(scope)
                             != Some(expected)
                     }) {
@@ -1254,15 +1244,23 @@ impl ScriptVm {
                             .abort_subresource_fetch(internal_id);
                         return Ok(false);
                     }
+                    let Some((decoded_text, loaded, total)) = context_host
+                        .borrow_mut()
+                        .append_streaming_xhr_chunk(internal_id, &bytes, |headers| {
+                            crate::network_host::xhr_streaming_text_decoder(scope, xhr, headers)
+                        })
+                    else {
+                        return Ok(false);
+                    };
                     let previous =
                         enter_subresource_owner_async_scope(&context_host, scope, dispatch_scope);
                     let remains_current = crate::network_host::apply_xhr_streaming_response_chunk(
                         scope,
                         xhr,
                         internal_id,
-                        &delivery.decoded_text,
-                        delivery.loaded,
-                        delivery.total,
+                        &decoded_text,
+                        loaded,
+                        total,
                     );
                     defer_subresource_owner_async_scope(
                         &context_host,
