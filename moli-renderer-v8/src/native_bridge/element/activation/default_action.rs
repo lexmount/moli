@@ -1456,15 +1456,8 @@ fn apply_button_popover_action_if_needed(
     let Some(target) = popover_target_element_target(runtime_ptr, handle) else {
         return false;
     };
-    let action = element_attribute(runtime, handle, "popovertargetaction")
-        .map_or_else(|| "toggle".to_owned(), |value| value.to_ascii_lowercase());
-    super::super::popover::apply_popover_invoker_action(
-        scope,
-        runtime_ptr,
-        handle,
-        target,
-        &action,
-    );
+    let action = super::super::popover::popover_target_action(runtime, handle);
+    super::super::popover::apply_popover_invoker_action(scope, runtime_ptr, handle, target, action);
     true
 }
 

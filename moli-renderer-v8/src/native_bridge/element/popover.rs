@@ -488,6 +488,18 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
     rv.set_bool(opened);
 }
 
+pub(super) fn popover_target_action(runtime: &PageScriptHost, invoker: DomHandle) -> &'static str {
+    match runtime
+        .dom_host()
+        .get_attribute_ns(invoker, None, "popovertargetaction")
+        .as_deref()
+    {
+        Some(value) if value.eq_ignore_ascii_case("show") => "show",
+        Some(value) if value.eq_ignore_ascii_case("hide") => "hide",
+        _ => "toggle",
+    }
+}
+
 pub(crate) fn perform_popover_invoker_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -497,8 +509,7 @@ pub(crate) fn perform_popover_invoker_default_action(
     let Some(target_id) = element_attribute(runtime, invoker, "popovertarget") else {
         return false;
     };
-    let action = element_attribute(runtime, invoker, "popovertargetaction")
-        .map_or_else(|| "toggle".to_owned(), |value| value.to_ascii_lowercase());
+    let action = popover_target_action(runtime, invoker);
     if target_id.is_empty() {
         return false;
     }
@@ -508,7 +519,7 @@ pub(crate) fn perform_popover_invoker_default_action(
     if effective_popover_state(runtime, target).is_none() {
         return false;
     }
-    apply_popover_invoker_action(scope, runtime_ptr, invoker, target, &action);
+    apply_popover_invoker_action(scope, runtime_ptr, invoker, target, action);
     true
 }
 
