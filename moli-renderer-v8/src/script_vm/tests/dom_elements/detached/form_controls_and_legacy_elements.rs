@@ -1770,3 +1770,29 @@ fn form_submission_method_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn windowless_textarea_defaults_use_direct_child_text() {
+    let mut vm = new_storage_html_test_vm(
+        "https://windowless-textarea-defaults-use-direct-child-text.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const doc = document.implementation.createHTMLDocument('');
+          const control = doc.createElement('textarea');
+          control.setAttribute('value', 'unrelated');
+          if (control.value !== '' || control.defaultValue !== '') return false;
+          const span = doc.createElement('span');
+          span.textContent = 'nested';
+          control.append('first', span, 'last');
+          if (control.defaultValue !== 'firstlast') return false;
+          control.defaultValue = 'fresh';
+          if (control.value !== 'fresh' || control.textContent !== 'fresh') return false;
+          control.value = 'edit';
+          control.defaultValue = 'new default';
+          return control.value === 'edit' && control.defaultValue === 'new default' &&
+                 control.textContent === 'new default' && control.getAttribute('value') === 'unrelated';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

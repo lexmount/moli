@@ -1,6 +1,5 @@
 use super::*;
 pub(in crate::native_bridge) use crate::dom_presentation::normalize_textarea_api_value;
-use crate::native_bridge::document::detached_native_handle_for_runtime;
 use crate::util::utf16_len;
 
 pub(crate) fn text_control_value(runtime: &PageScriptHost, handle: DomHandle) -> String {
@@ -75,34 +74,11 @@ pub(in crate::native_bridge) fn textarea_value_getter_function<'s>(
         return;
     };
     let value = text_control_value(unsafe { &*runtime_ptr }, handle);
-    let value =
-        detached_textarea_value_attribute_default(scope, runtime_ptr, args.this(), handle, &value)
-            .unwrap_or(value);
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
         return;
     };
     rv.set(value.into());
-}
-
-fn detached_textarea_value_attribute_default<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    receiver: v8::Local<'s, v8::Object>,
-    handle: DomHandle,
-    current_value: &str,
-) -> Option<String> {
-    if !current_value.is_empty()
-        || detached_native_handle_for_runtime(scope, runtime_ptr, receiver).is_none()
-    {
-        return None;
-    }
-    let runtime = unsafe { &*runtime_ptr };
-    let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
-    if !element.is_html_textarea() || element.input_value_dirty() {
-        return None;
-    }
-    element.attribute_ns("", "value").map(str::to_owned)
 }
 
 pub(in crate::native_bridge) fn textarea_value_setter_function<'s>(
