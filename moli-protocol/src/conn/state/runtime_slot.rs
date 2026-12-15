@@ -1664,6 +1664,10 @@ impl TargetRuntimeSlot {
         self.network_agent.collected_network_data_artifacts()
     }
 
+    pub(crate) fn retain_in_flight_response_bodies(&mut self) {
+        self.network_agent.retain_in_flight_response_bodies();
+    }
+
     pub(crate) fn clear_captured_response_bodies(&mut self) {
         self.network_agent.clear_captured_response_bodies();
     }

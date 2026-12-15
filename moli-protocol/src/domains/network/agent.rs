@@ -191,6 +191,17 @@ impl TargetNetworkAgentState {
     /// lets those terminal facts reuse the request ids announced before the
     /// commit without making the successor replay historical requests.
     pub(crate) fn rotate_document_for_replacement(&mut self) -> RetiringTargetNetworkAgentState {
+        // Cancellation can deliver a partial body on either side of the
+        // commit. Retire the old Document's request IDs even if a terminal
+        // event has already removed their handles from the active set.
+        let requests = &self.artifacts.subresource_network_artifacts;
+        let stores = &mut self.artifacts.body_artifacts.captured_response_bodies;
+        for id in requests.request_ids_by_handle.values() {
+            for store in stores.values_mut() {
+                store.bodies.remove(id);
+                store.buffered_bodies.remove(id);
+            }
+        }
         RetiringTargetNetworkAgentState {
             output_queue: std::mem::take(&mut self.output_queue),
             active_renderer_subresource_requests: std::mem::take(
@@ -819,6 +830,29 @@ impl TargetNetworkAgentState {
         self.artifacts
             .body_artifacts
             .captured_request_body(request_id)
+    }
+
+    pub(crate) fn retain_in_flight_response_bodies(&mut self) {
+        // A navigation can leave the current Document running (e.g. HTTP 204).
+        // Keep each session's existing capture or eviction marker, including
+        // the first chunk's FIFO position and any bytes already charged.
+        let requests = &self.artifacts.subresource_network_artifacts;
+        let live = self
+            .active_renderer_subresource_requests
+            .keys()
+            .filter_map(|&handle| requests.request_id_for_handle(handle))
+            .collect::<HashSet<_>>();
+        if live.is_empty() {
+            self.clear_captured_response_bodies();
+            return;
+        }
+        let stores = &mut self.artifacts.body_artifacts.captured_response_bodies;
+        for store in stores.values_mut() {
+            store.bodies.retain(|id, _| live.contains(id.as_str()));
+            store
+                .buffered_bodies
+                .retain(|id, _| live.contains(id.as_str()));
+        }
     }
 
     pub(crate) fn clear_captured_response_bodies(&mut self) {

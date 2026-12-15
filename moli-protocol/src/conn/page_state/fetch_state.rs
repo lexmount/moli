@@ -312,12 +312,12 @@ impl PageTargetHost {
     pub(crate) fn prepare_document_navigation_request_ids(
         &mut self,
         network_request_id_allocator: &mut ConnectionNetworkRequestIdAllocator,
-        clear_captured_response_bodies: bool,
+        has_network_event_listeners: bool,
         observes_document_request: bool,
         needs_fetch_navigation_request_id: bool,
     ) -> (String, Option<String>, Option<String>) {
-        if clear_captured_response_bodies {
-            self.runtime_slot.clear_captured_response_bodies();
+        if has_network_event_listeners {
+            self.runtime_slot.retain_in_flight_response_bodies();
         }
         let mut allocator = self.runtime_slot.request_id_allocator();
         let document_loader_id =
