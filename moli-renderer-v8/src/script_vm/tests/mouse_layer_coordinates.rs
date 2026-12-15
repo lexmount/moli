@@ -154,6 +154,51 @@ fn undispatched_mouse_offsets_preserve_page_coordinates_until_dispatch() {
 }
 
 #[test]
+fn mouse_offsets_preserve_fractional_page_coordinates_without_a_layout_target() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-relative.test/",
+        r#"<!doctype html><div id="box" style="position:absolute;left:2px;top:3px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const options = {clientX: 10.25, clientY: -20.75, view: window};
+                const events = [
+                    new MouseEvent("mousemove", options),
+                    new PointerEvent("click", options),
+                    new DragEvent("dragover", options),
+                    new WheelEvent("wheel", options),
+                ];
+                const position = event => [event.offsetX, event.offsetY, event.layerX, event.layerY];
+                const target = new EventTarget();
+                return JSON.stringify(events.map(event => {
+                    const before = position(event);
+                    target.dispatchEvent(event);
+                    const plain = position(event);
+                    document.getElementById("box").dispatchEvent(event);
+                    const relative = [event.offsetX, event.offsetY];
+                    target.dispatchEvent(event);
+                    return [before, plain, relative, position(event)];
+                }));
+            })()
+            "#,
+        )
+        .unwrap();
+    let position = serde_json::json!([10.25, -20.75, 10, -21]);
+    let expected = vec![
+        [
+            position.clone(),
+            position.clone(),
+            serde_json::json!([8, -24]),
+            position
+        ];
+        4
+    ];
+    assert_eq!(result, serde_json::to_string(&expected).unwrap());
+}
+
+#[test]
 fn mouse_layer_cache_preserves_fractional_pointer_offsets() {
     let mut vm = new_rendered_test_vm(
         "https://mouse-relative.test/",
