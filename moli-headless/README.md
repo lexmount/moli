@@ -30,8 +30,9 @@ Start with [the C11 example](examples/fetch.c) or [run it on a local page](#rend
    the final document response, including repeated names. Preserve the pairs
    in a list. A map with one value per name loses data.
 5. On failure, switch on the numeric return code. The UTF-8 error message is
-   diagnostic text and may change. Downloads and other non-page responses
-   produce a navigation error.
+   diagnostic text and may change. HTTP 204, HTTP 205 and downloads return
+   `MOLI_HEADLESS_NAVIGATION_ERROR` before the selector wait. An empty HTTP
+   200 response can still produce a document.
 6. Copy the borrowed byte spans before calling `moli_headless_destroy`. Use
    the explicit length for each span. A header value can contain non-UTF-8
    bytes. Join the render and all possible cancellation calls before destroy.
