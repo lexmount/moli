@@ -1,4 +1,6 @@
-use super::block_join::{BlockStylePolicy, blocks_to_join, child_within, is_inline, join_blocks};
+use super::block_join::{
+    BlockJoin, BlockStylePolicy, blocks_to_join, child_within, is_inline, join_blocks,
+};
 use super::block_selection::node_edges;
 use super::indentation::{
     BackspaceEdit, allows_list_item, apply_backspace_edit, backspace_at_block_start,
@@ -346,7 +348,7 @@ pub(crate) fn delete_editable_selection(
             document,
             host,
             [right, left],
-            None,
+            BlockJoin::All(BlockStylePolicy::KeepOnBlock),
             &is_editable,
         );
         (None, retained)
@@ -371,6 +373,10 @@ pub(crate) fn delete_editable_selection(
     let first_line = keyboard_blocks.and_then(|blocks| {
         list_line_separator(runtime, blocks, &is_editable).map(|separator| (blocks, separator))
     });
+    let policy = match source {
+        DeletionSource::Keyboard => BlockStylePolicy::KeepOnBlock,
+        DeletionSource::ExecCommand => BlockStylePolicy::MoveToContent,
+    };
     if let Some((blocks, separator)) = first_line {
         let _ = join_blocks(
             scope,
@@ -378,14 +384,10 @@ pub(crate) fn delete_editable_selection(
             document,
             host,
             blocks,
-            Some(separator),
+            BlockJoin::FirstLine(separator),
             &is_editable,
         );
     } else if let Some(blocks) = siblings {
-        let policy = match source {
-            DeletionSource::Keyboard => BlockStylePolicy::KeepOnBlock,
-            DeletionSource::ExecCommand => BlockStylePolicy::MoveToContent,
-        };
         join_sibling_blocks(scope, runtime_ptr, document, blocks, policy, &is_editable);
     } else if let Some([left, right]) = other_blocks {
         let runtime = unsafe { &*runtime_ptr };
@@ -400,7 +402,7 @@ pub(crate) fn delete_editable_selection(
             document,
             host,
             [left, right],
-            None,
+            BlockJoin::All(policy),
             &is_editable,
         );
     }

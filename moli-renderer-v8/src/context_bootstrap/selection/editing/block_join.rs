@@ -10,16 +10,48 @@ use crate::dom::native::{DomHost, Node};
 use crate::native_bridge::element::{ComputedStyleRead, raw_inline_style_property_value};
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 
+#[derive(PartialEq, Eq)]
 struct BlockStyle {
     property: &'static str,
     value: String,
     declaration: Option<String>,
 }
 
+const BLOCK_FORMATTING: [&str; 6] = [
+    "color",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "text-decoration",
+];
+
+fn declared_block_style(
+    runtime: &PageScriptHost,
+    block: DomHandle,
+    property: &'static str,
+) -> Option<BlockStyle> {
+    let (value, declaration) = if property == "text-decoration" {
+        block_decoration_for_join(runtime, block)
+    } else {
+        raw_inline_style_property_value(runtime, block, property).map(|value| (value, None))
+    }?;
+    Some(BlockStyle {
+        property,
+        value,
+        declaration,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BlockStylePolicy {
     KeepOnBlock,
     MoveToContent,
+}
+
+pub(super) enum BlockJoin {
+    All(BlockStylePolicy),
+    FirstLine(DomHandle),
 }
 
 pub(super) fn preserve_sibling_block_formatting(
@@ -45,24 +77,10 @@ pub(super) fn preserve_sibling_block_formatting(
         && block_style_can_follow_content(runtime, left, is_editable);
     let mut left_styles = Vec::new();
     let mut right_styles = Vec::new();
-    for property in [
-        "color",
-        "font-family",
-        "font-size",
-        "font-style",
-        "font-weight",
-        "text-decoration",
-    ] {
+    for property in BLOCK_FORMATTING {
         let decoration = property == "text-decoration";
-        let declared = |block| {
-            if decoration {
-                block_decoration_for_join(runtime, block)
-            } else {
-                raw_inline_style_property_value(runtime, block, property).map(|value| (value, None))
-            }
-        };
-        let left_declared = declared(left);
-        let right_declared = declared(right);
+        let left_declared = declared_block_style(runtime, left, property);
+        let right_declared = declared_block_style(runtime, right, property);
         if left_declared.is_none() && right_declared.is_none() {
             continue;
         }
@@ -84,30 +102,20 @@ pub(super) fn preserve_sibling_block_formatting(
         // formatting over the joined text. Decorations cannot be canceled
         // by a declaration on a descendant.
         let transfer_left = left_declared.is_some() && (right_declared.is_none() || decoration);
-        if let Some((value, declaration)) = left_declared
+        if let Some(mut style) = left_declared
             && transfer_left
             && can_transfer_left_style
         {
-            left_styles.push(BlockStyle {
-                property,
-                value: if left_value.is_empty() {
-                    value
-                } else {
-                    left_value
-                },
-                declaration,
-            });
+            if !left_value.is_empty() {
+                style.value = left_value;
+            }
+            left_styles.push(style);
         }
-        if let Some((value, declaration)) = right_declared {
-            right_styles.push(BlockStyle {
-                property,
-                value: if right_value.is_empty() {
-                    value
-                } else {
-                    right_value
-                },
-                declaration,
-            });
+        if let Some(mut style) = right_declared {
+            if !right_value.is_empty() {
+                style.value = right_value;
+            }
+            right_styles.push(style);
         } else if transfer_left
             && !can_transfer_left_style
             && !decoration
@@ -125,14 +133,93 @@ pub(super) fn preserve_sibling_block_formatting(
     }
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         for style in left_styles {
-            wrap_block_style(scope, runtime_ptr, document, left, &style, is_editable)?;
+            wrap_block_style(scope, runtime_ptr, document, left, &style, &[], is_editable)?;
             write_editing_style(scope, runtime_ptr, left, style.property, "", false)?;
         }
         for style in right_styles {
-            wrap_block_style(scope, runtime_ptr, document, right, &style, is_editable)?;
+            wrap_block_style(
+                scope,
+                runtime_ptr,
+                document,
+                right,
+                &style,
+                &[],
+                is_editable,
+            )?;
         }
         Some(())
     })
+}
+
+// Joining inline siblings into a descendant paragraph crosses every block
+// between the paragraph and their common parent. Leave the parent intact.
+fn move_branch_formatting_to_content(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    [left, right]: [DomHandle; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let branch: Vec<_> = std::iter::successors(Some(left), |&node| dom.parent_node(node))
+        .take_while(|&node| node != right)
+        .filter(|&node| dom.get_attribute_ns(node, None, "style").is_some())
+        .collect();
+    let Some(&outer) = branch.last() else {
+        return Some(());
+    };
+    if !block_style_can_follow_content(runtime, outer, is_editable) {
+        return Some(());
+    }
+    for property in BLOCK_FORMATTING {
+        let runtime = unsafe { &*runtime_ptr };
+        let mut declarations: Vec<_> = branch
+            .iter()
+            .filter_map(|&node| {
+                declared_block_style(runtime, node, property).map(|style| (node, style))
+            })
+            .collect();
+        // Decorations accumulate. An inherited property needs one walk from
+        // the outermost declaration, including any overrides along the path.
+        if property == "text-decoration" {
+            for (node, style) in declarations {
+                wrap_block_style(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    node,
+                    &style,
+                    &[node],
+                    is_editable,
+                )?;
+            }
+            continue;
+        }
+        let Some((block, mut style)) = declarations.pop() else {
+            continue;
+        };
+        let computed = |node| ComputedStyleRead::new(runtime, node).property(property);
+        if computed(left) == computed(right) {
+            continue;
+        }
+        let outer_value = computed(block);
+        if !outer_value.is_empty() {
+            style.value = outer_value;
+        }
+        let mut clear = vec![block];
+        clear.extend(declarations.into_iter().map(|(node, _)| node));
+        wrap_block_style(
+            scope,
+            runtime_ptr,
+            document,
+            block,
+            &style,
+            &clear,
+            is_editable,
+        )?;
+    }
+    Some(())
 }
 
 fn block_style_can_follow_content(
@@ -165,21 +252,17 @@ fn wrap_block_style(
     document: DomHandle,
     block: DomHandle,
     style: &BlockStyle,
+    clear: &[DomHandle],
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<()> {
     let mut pending = vec![block];
+    let mut contents = Vec::new();
     while let Some(parent) = pending.pop() {
         let runtime = unsafe { &*runtime_ptr };
         let dom = runtime.dom_host();
         if !is_editable(runtime, parent) {
             continue;
         }
-        let nested_value = (parent != block && style.property != "text-decoration")
-            .then(|| ComputedStyleRead::new(runtime, parent).property(style.property));
-        let value = nested_value
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&style.value);
         let mut runs = Vec::new();
         let mut run = Vec::new();
         for child in dom.child_handles(parent) {
@@ -197,6 +280,29 @@ fn wrap_block_style(
         }
         if !run.is_empty() {
             runs.push(run);
+        }
+        if !runs.is_empty() {
+            let nested_value = (parent != block && style.property != "text-decoration")
+                .then(|| ComputedStyleRead::new(runtime, parent).property(style.property));
+            contents.push((parent, runs, nested_value));
+        }
+    }
+    // Read all inherited values before clearing the branch. A paragraph
+    // with an independent override can then keep its children untouched.
+    for &node in clear {
+        write_editing_style(scope, runtime_ptr, node, style.property, "", false)?;
+    }
+    for (parent, runs, nested_value) in contents {
+        let value = nested_value
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&style.value);
+        let runtime = unsafe { &*runtime_ptr };
+        if !clear.is_empty()
+            && style.property != "text-decoration"
+            && ComputedStyleRead::new(runtime, parent).property(style.property) == value
+        {
+            continue;
         }
         for run in runs {
             let runtime = unsafe { &mut *runtime_ptr };
@@ -260,7 +366,7 @@ pub(super) fn join_blocks(
     document: DomHandle,
     host: DomHandle,
     [left, right]: [DomHandle; 2],
-    line_end: Option<DomHandle>,
+    join: BlockJoin,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<()> {
     let runtime = unsafe { &*runtime_ptr };
@@ -280,7 +386,9 @@ pub(super) fn join_blocks(
     let mut separator = None;
     let mut children = Vec::new();
     for child in std::iter::successors(first, |&node| dom.next_sibling(node)) {
-        if Some(child) == line_end || (nested && dom.is_html_element_named(child, "br")) {
+        if matches!(join, BlockJoin::FirstLine(end) if child == end)
+            || (nested && dom.is_html_element_named(child, "br"))
+        {
             separator = Some(child);
             break;
         }
@@ -312,6 +420,18 @@ pub(super) fn join_blocks(
                 .then_some(())?;
         }
         if !children.is_empty() {
+            if source_branch.is_some()
+                && matches!(join, BlockJoin::All(BlockStylePolicy::MoveToContent))
+            {
+                move_branch_formatting_to_content(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    [left, right],
+                    is_editable,
+                )?;
+            }
+            let runtime = unsafe { &mut *runtime_ptr };
             let wrapper = inherited_color_wrapper(runtime, document, left, right);
             if let Some(wrapper) = wrapper {
                 runtime
