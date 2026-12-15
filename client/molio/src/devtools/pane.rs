@@ -14,7 +14,7 @@ pub struct Pane {
     connection: TabConnection,
     window: Option<AnyWindowHandle>,
     appearance: gpui::Subscription,
-    actions: mpsc::Sender<Action>,
+    actions: mpsc::Sender<&'static str>,
     _inbox: gpui::Task<()>,
 }
 
@@ -103,7 +103,12 @@ impl Pane {
     }
 
     pub fn shortcut(&self, action: Action) {
-        let _ = self.actions.try_send(action);
+        let command = match action {
+            Action::InspectElement => "elements.toggle-element-search",
+            Action::ToggleDock => "main.toggle-dock",
+            Action::Toggle => return,
+        };
+        let _ = self.actions.try_send(command);
     }
 }
 

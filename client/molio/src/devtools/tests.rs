@@ -12,7 +12,7 @@ use moli_core::{
 };
 use tokio::sync::oneshot;
 
-use super::{Action, DockSide, Event, Pane, Result, Update};
+use super::{DockSide, Event, Pane, Result, Update};
 use crate::{
     browser::{self, BrowserWindow},
     host::{BrowserHost, KeyInput, TabCommand, TabConnection},
@@ -195,7 +195,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     // ShadowRoot selection from the selection used for keyboard input.
     for (i, undocked) in [true, false, true, false].into_iter().enumerate() {
         if i > 0 {
-            frontend.actions.send(Action::ToggleDock).await?;
+            frontend.actions.send("main.toggle-dock").await?;
         }
         let side = tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(update) = frontend.updates.recv().await {
@@ -234,8 +234,23 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     } else {
         "ctrl"
     };
-    for (key, expected) in [("=", 1.1), ("0", 1.0), ("-", 0.9), ("0", 1.0)] {
-        press(&format!("{modifier}-{key}"))?;
+    for (command, expected) in [
+        ("=", 1.1),
+        ("0", 1.0),
+        ("-", 0.9),
+        ("0", 1.0),
+        ("main.zoom-in", 1.1),
+        ("main.zoom-reset", 1.0),
+        ("main.zoom-out", 0.9),
+        ("main.zoom-reset", 1.0),
+    ] {
+        if command.starts_with("main.") {
+            // Invoke the same registered actions as the Command Menu,
+            // independently of keyboard bindings and its async search UI.
+            frontend.actions.send(command).await?;
+        } else {
+            press(&format!("{modifier}-{command}"))?;
+        }
         let zoom = tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(update) = frontend.updates.recv().await {
                 if let Update::Zoom(zoom) = update {
@@ -245,7 +260,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
             None
         })
         .await
-        .context("waiting for inspector zoom")?;
+        .with_context(|| format!("waiting for inspector zoom via {command}"))?;
         assert_eq!(zoom, Some(expected));
     }
     press("escape")?;

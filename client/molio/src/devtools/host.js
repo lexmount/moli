@@ -16,10 +16,16 @@ socket.onopen = () => {
 };
 
 const preferences = host.getPreferences.bind(host);
-host.getPreferences = callback => preferences(values => {
-    values.currentDockState = JSON.stringify(params.get('side'));
-    callback(values);
-});
+host.getPreferences = async callback => {
+    // Main has registered its actions, but hasn't constructed the shortcut
+    // registry yet. Hosted DevTools leaves zoom to the embedding browser.
+    const {ActionRegistration} = await import('./ui/legacy/legacy.js');
+    registerZoomActions(ActionRegistration);
+    preferences(values => {
+        values.currentDockState = JSON.stringify(params.get('side'));
+        callback(values);
+    });
+};
 host.platform = () => params.get('platform');
 host.setInspectedPageBounds = bounds => send({bounds});
 host.setIsDocked = (docked, done) => {
@@ -50,28 +56,46 @@ function zoom(index) {
     send({zoom: zoomLevels[level]});
 }
 host.zoomFactor = () => zoomLevels[level];
-// The hosted frontend uses its bundled theme instead of waiting for Chrome's
-// devtools://theme/colors.css. It delegates zoom shortcuts to the embedder.
-window.addEventListener('keydown', event => {
-    const modifier = host.platform() === 'mac' ? event.metaKey : event.ctrlKey;
-    if (!modifier || event.altKey || (event.ctrlKey && event.metaKey)) return;
-    switch (event.key) {
-        case '=': case '+': zoom(level + 1); break;
-        case '-': case '_': zoom(level - 1); break;
-        case '0': zoom(zoomLevels.indexOf(1)); break;
-        default: return;
+function registerZoomActions(registry) {
+    const zoomActions = new Map([
+        ['main.zoom-in', () => zoom(level + 1)],
+        ['main.zoom-out', () => zoom(level - 1)],
+        ['main.zoom-reset', () => zoom(zoomLevels.indexOf(1))],
+    ]);
+    // Keep DevTools' localized commands and configurable platform bindings
+    // together. The same delegate handles shortcuts and the Command Menu.
+    for (const action of registry.getRegisteredActionExtensions()) {
+        const run = zoomActions.get(action.id());
+        if (!run) continue;
+        registry.maybeRemoveActionExtension(action.id());
+        registry.registerActionExtension({
+            actionId: action.id(),
+            category: action.category(),
+            title: () => action.title(),
+            bindings: action.bindings(),
+            async loadActionDelegate() {
+                return {handleAction() { run(); return true; }};
+            },
+        });
     }
-    event.preventDefault();
-    event.stopPropagation();
-}, true);
+}
 
 // A picker request can precede both frontend startup and target attachment.
 const loaded = new Promise(resolve => {
     host.loadCompleted = resolve;
+}).then(() => import('./ui/legacy/legacy.js'));
+loaded.then(({ShortcutRegistry}) => {
+    // The hosted stub stops these two keys at document capture. Forward
+    // them to DevTools first so its shortcut registry still owns bindings.
+    window.addEventListener('keydown', event => {
+        const modifier = host.platform() === 'mac' ? event.metaKey : event.ctrlKey;
+        if (modifier && (event.key === '+' || event.key === '-')) {
+            ShortcutRegistry.ShortcutRegistry.instance().handleShortcut(event);
+        }
+    }, true);
 });
 socket.onmessage = async ({data}) => {
-    await loaded;
-    const UI = await import('./ui/legacy/legacy.js');
+    const UI = await loaded;
     const action = UI.ActionRegistry.ActionRegistry.instance().getAction(data);
     await action.execute();
 };
