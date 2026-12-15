@@ -1300,7 +1300,7 @@ pub(super) struct EventSourceStreamingChunkDelivery<'s> {
 }
 
 pub(super) struct XhrStreamingResponseState {
-    pub(super) decoder: Option<moli_encoding::XhrResponseDecoder>,
+    decoder: Option<moli_encoding::XhrResponseDecoder>,
     loaded: usize,
     total: Option<usize>,
 }
@@ -1323,7 +1323,16 @@ impl XhrStreamingResponseState {
         }
     }
 
-    pub(super) fn append(&mut self, bytes: &[u8]) -> (String, usize, Option<usize>) {
+    pub(super) fn append(
+        &mut self,
+        bytes: &[u8],
+        create_decoder: impl FnOnce() -> Option<moli_encoding::XhrResponseDecoder>,
+    ) -> (String, usize, Option<usize>) {
+        // responseType and overrideMimeType can still change after the
+        // HEADERS_RECEIVED callback, until the first body chunk starts LOADING.
+        if self.loaded == 0 {
+            self.decoder = create_decoder();
+        }
         self.loaded = self.loaded.saturating_add(bytes.len());
         let decoded = self
             .decoder
@@ -1334,16 +1343,13 @@ impl XhrStreamingResponseState {
     }
 }
 
-pub(super) struct XhrStreamingChunkDelivery<'s> {
+pub(super) struct XhrStreamingChunkTarget<'s> {
     pub(super) context: v8::Local<'s, v8::Context>,
     pub(super) xhr: v8::Local<'s, v8::Object>,
     pub(super) dispatch_scope: crate::native_bridge::OwnerDispatchScope,
     pub(super) realm_token: Option<crate::native_bridge::RuntimeObservableContextToken>,
     pub(super) internal_id: u64,
     pub(super) request_handle: Option<SubresourceNetworkRequestHandle>,
-    pub(super) decoded_text: String,
-    pub(super) loaded: usize,
-    pub(super) total: Option<usize>,
 }
 
 /// Exact PageVm-local identity of one parser-blocking external script created

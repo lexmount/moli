@@ -1619,20 +1619,6 @@ impl PageScriptHost {
             .is_some_and(|state| state.event_source_parser.is_some())
     }
 
-    pub(crate) fn set_streaming_xhr_response_decoder(
-        &mut self,
-        internal_id: u64,
-        decoder: Option<moli_encoding::XhrResponseDecoder>,
-    ) {
-        if let Some(xhr) = self
-            .streaming_subresource_fetches
-            .get_mut(&internal_id)
-            .and_then(|state| state.xhr_response.as_mut())
-        {
-            xhr.decoder = decoder;
-        }
-    }
-
     pub(crate) fn streaming_subresource_is_xhr(&self, body_source_id: NetworkBodySourceId) -> bool {
         self.streaming_subresource_fetches
             .values()
@@ -1669,39 +1655,40 @@ impl PageScriptHost {
         Some(delivery)
     }
 
-    pub(crate) fn append_streaming_xhr_chunk<'s>(
-        &mut self,
+    pub(crate) fn streaming_xhr_chunk_target<'s>(
+        &self,
         scope: &mut v8::PinScope<'s, '_, ()>,
         body_source_id: NetworkBodySourceId,
-        bytes: &[u8],
-    ) -> Option<crate::types::XhrStreamingChunkDelivery<'s>> {
-        let delivery = {
-            let state = self
-                .streaming_subresource_fetches
-                .values_mut()
-                .find(|state| state.body_source_id == body_source_id)?;
-            let PendingSubresourceContinuation::Xhr { xhr, .. } = &state.pending.continuation
-            else {
-                return None;
-            };
-            let context = v8::Local::new(scope, state.pending.execution_context.context_global()?);
-            let xhr = v8::Local::new(scope, xhr);
-            state.body_capture.append(bytes);
-            let (decoded_text, loaded, total) = state.xhr_response.as_mut()?.append(bytes);
-            crate::types::XhrStreamingChunkDelivery {
-                context,
-                xhr,
-                dispatch_scope: state.pending.execution_context.dispatch_scope(),
-                realm_token: state.pending.execution_context.realm_token(),
-                internal_id: state.pending.info.internal_id,
-                request_handle: state.pending.info.network_request_handle,
-                decoded_text,
-                loaded,
-                total,
-            }
+    ) -> Option<crate::types::XhrStreamingChunkTarget<'s>> {
+        let state = self
+            .streaming_subresource_fetches
+            .values()
+            .find(|state| state.body_source_id == body_source_id)?;
+        let PendingSubresourceContinuation::Xhr { xhr, .. } = &state.pending.continuation else {
+            return None;
         };
+        Some(crate::types::XhrStreamingChunkTarget {
+            context: v8::Local::new(scope, state.pending.execution_context.context_global()?),
+            xhr: v8::Local::new(scope, xhr),
+            dispatch_scope: state.pending.execution_context.dispatch_scope(),
+            realm_token: state.pending.execution_context.realm_token(),
+            internal_id: state.pending.info.internal_id,
+            request_handle: state.pending.info.network_request_handle,
+        })
+    }
+
+    pub(crate) fn append_streaming_xhr_chunk(
+        &mut self,
+        internal_id: u64,
+        bytes: &[u8],
+        create_decoder: impl FnOnce(&[(String, Vec<u8>)]) -> Option<moli_encoding::XhrResponseDecoder>,
+    ) -> Option<(String, usize, Option<usize>)> {
+        let state = self.streaming_subresource_fetches.get_mut(&internal_id)?;
+        let xhr = state.xhr_response.as_mut()?;
+        state.body_capture.append(bytes);
+        let chunk = xhr.append(bytes, || create_decoder(&state.head.headers));
         self.note_subresource_activity();
-        Some(delivery)
+        Some(chunk)
     }
 
     pub(crate) fn streaming_subresource_body_binding_by_body_source_id(
