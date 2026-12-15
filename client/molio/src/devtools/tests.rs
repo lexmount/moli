@@ -321,6 +321,8 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         .context("Console editor")?;
     let sequence = edit.sequence;
     send(TabCommand::Edit(edit), sequence).await?;
+    let mut frames = pane.viewport.subscribe();
+    let before = pane.viewport.read(|frame| frame.sequence);
     press(if cfg!(target_os = "macos") {
         "cmd-a"
     } else {
@@ -329,9 +331,26 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     let mut selection = pane.state.clone();
     tokio::time::timeout(
         Duration::from_secs(5),
-        selection.wait_for(|s| s.editor.as_ref().is_some_and(|e| !e.selection.is_empty())),
+        selection.wait_for(|s| {
+            s.editor.as_ref().is_some_and(|e| {
+                e.selection == (0..e.text.encode_utf16().count()) && !e.text.is_empty()
+            })
+        }),
     )
     .await??;
+
+    // Key dispatch publishes the native range before CodeMirror receives
+    // selectionchange. Wait for the selection to be presented before copying.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        frames.wait_for(|_| {
+            pane.viewport
+                .read(|frame| frame.document == document && Some(frame.sequence) > before)
+                == Some(true)
+        }),
+    )
+    .await
+    .context("presenting the Console selection")??;
     let mut clipboard = async |key: &str, action| -> Result<_> {
         let modifier = if cfg!(target_os = "macos") {
             "cmd"
