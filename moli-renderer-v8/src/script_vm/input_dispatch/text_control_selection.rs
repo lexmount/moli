@@ -69,6 +69,7 @@ impl TextControlMouseSelection {
         position: InputPosition,
         click_count: i32,
         modifiers: InputModifiers,
+        selection_before_focus: Option<(u32, u32)>,
     ) -> Result<Option<Self>, LayoutError> {
         let runtime = unsafe { &*host };
         if !is_active_text_editor(runtime, control) {
@@ -115,17 +116,18 @@ impl TextControlMouseSelection {
             SelectionGranularity::Word if start < end => (start, end),
             _ => granularity.at_point(&value, caret),
         };
-        // A press on an existing selection keeps the range until the gesture
-        // becomes a click or starts extending the selection.
-        let pending_collapse = (granularity == SelectionGranularity::Character
-            && !extend
-            && start < end
-            && (start..=end).contains(&offset))
-        .then(|| PendingControlCollapse {
-            point: position.layout_point(),
-            selection: (start, end),
-        });
-        if pending_collapse.is_none() {
+        // A range created during focus belongs to the page. Only a range
+        // predating focus may collapse on a stationary release.
+        let plain_press = granularity == SelectionGranularity::Character && !extend;
+        let selected_on_focus =
+            plain_press && start < end && selection_before_focus != Some((start, end));
+        let pending_collapse =
+            (plain_press && !selected_on_focus && start < end && (start..=end).contains(&offset))
+                .then(|| PendingControlCollapse {
+                    point: position.layout_point(),
+                    selection: (start, end),
+                });
+        if !selected_on_focus && pending_collapse.is_none() {
             let focus = if granularity == SelectionGranularity::Character {
                 offset
             } else {
@@ -156,6 +158,12 @@ impl TextControlMouseSelection {
         else {
             return Ok(false);
         };
+        // A mousemove handler may have replaced the value. Revalidate both
+        // ends of the press range before choosing the drag direction.
+        let Some(anchor) = normalized_anchor(&value, self.anchor) else {
+            return Ok(false);
+        };
+        self.anchor = anchor;
         let range = self.granularity.at_point(&value, caret);
         let (anchor, focus) = if range.0 < self.anchor.0 {
             (self.anchor.1, range.0)
@@ -201,6 +209,14 @@ impl TextControlMouseSelection {
     fn is_active(self, host: &PageScriptHost) -> bool {
         self.document.contains(host, self.control) && is_active_text_editor(host, self.control)
     }
+}
+
+fn normalized_anchor(value: &str, (start, end): (u32, u32)) -> Option<(u32, u32)> {
+    let edge = |offset: u32| {
+        moli_layout::text_caret_offset(value, offset as usize, false).map(|offset| offset as u32)
+    };
+    let anchor = edge(start)?;
+    Some((anchor, if start == end { anchor } else { edge(end)? }))
 }
 
 fn is_active_text_editor(host: &PageScriptHost, control: DomHandle) -> bool {

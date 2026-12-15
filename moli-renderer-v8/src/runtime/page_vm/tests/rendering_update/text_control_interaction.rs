@@ -161,6 +161,69 @@ fn text_control_pointer_places_caret_and_extends_a_selection() {
 }
 
 #[test]
+fn text_control_mouse_preserves_focus_ranges_until_the_next_click() {
+    run_page_vm_large_stack_async_test("text-control-focus-selection", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for (control, event, inside) in [
+            ("field", "focus", false),
+            ("area", "focusin", false),
+            ("field", "focus", true),
+        ] {
+            let mut page = editor_page(&loader);
+            page.vm_mut().eval(&format!(
+                "{control}.value='abcdef'; {control}.addEventListener('{event}', () => {control}.setSelectionRange(0,1))"
+            )).unwrap();
+            let end = editor_point(&mut page, control, EditorPoint::Character(5, 0.8));
+            let first = if inside {
+                character_point(&mut page, control, 0)
+            } else {
+                end
+            };
+            click(&mut page, first, 1, 0);
+            let selected = selected_value(&mut page, control);
+            assert!(page.vm_mut().insert_text_into_active_control("X").unwrap());
+            assert_eq!(
+                page.vm_mut().eval(&format!("{control}.value")).unwrap(),
+                "Xbcdef"
+            );
+            assert_eq!(selected, "a");
+
+            page.vm_mut()
+                .eval(&format!("{control}.setSelectionRange(0,1)"))
+                .unwrap();
+            click(&mut page, end, 1, 0);
+            assert_eq!(selection(&mut page, control), "6:6:none");
+        }
+    });
+}
+
+#[test]
+fn text_control_drag_revalidates_anchor_after_value_change() {
+    run_page_vm_large_stack_async_test("text-control-drag-value", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = editor_page(&loader);
+        for value in ["😀", "e\u{301}"] {
+            page.vm_mut().eval(&format!(
+                "field.value='ab'; field.addEventListener('mousemove', () => field.value='{value}', {{once:true}})"
+            )).unwrap();
+            let start = character_point(&mut page, "field", 1);
+            let end = (240.0, start.1);
+            mouse(&mut page, "mousedown", start, 1, 0);
+            assert_eq!(selection(&mut page, "field"), "1:1:none");
+            mouse(&mut page, "mousemove", end, 0, 0);
+            mouse(&mut page, "mouseup", end, 1, 0);
+            let range = selection(&mut page, "field");
+            assert!(page.vm_mut().insert_text_into_active_control("X").unwrap());
+            assert_eq!(
+                page.vm_mut().eval("field.value").unwrap(),
+                format!("{value}X")
+            );
+            assert_eq!(range, "2:2:none");
+        }
+    });
+}
+
+#[test]
 fn text_control_release_uses_live_layout_and_preserves_a_script_selection() {
     run_page_vm_large_stack_async_test("text-control-release", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
