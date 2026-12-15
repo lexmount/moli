@@ -367,12 +367,12 @@ mod tests {
     fn ready_red_pixel() -> Arc<DecodedImage> {
         use crate::resource::{DecodedImageContent, image_budget::SharedImageResourceBudget};
         let budget = SharedImageResourceBudget::default();
-        Arc::new(DecodedImage {
-            content: DecodedImageContent::Raster(Arc::new(
+        Arc::new(DecodedImage::new(
+            DecodedImageContent::Raster(Arc::new(
                 moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap(),
             )),
-            permit: budget.reserve_decoded(4).unwrap(),
-        })
+            budget.reserve_decoded(4).unwrap(),
+        ))
     }
 
     #[test]

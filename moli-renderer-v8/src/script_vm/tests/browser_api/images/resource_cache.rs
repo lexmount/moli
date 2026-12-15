@@ -23,6 +23,10 @@ async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
         globalThis.events = []; image.onload = image.onerror = e => events.push(e.type)",
     )
     .unwrap();
+    let viewport = {
+        let host = vm._context_host.borrow();
+        host.layout_viewport_for_document(host.document_handle())
+    };
     for (name, color) in [("red", [255, 0, 0, 255]), ("green", [0, 255, 0, 255])] {
         vm.eval(&format!("image.src = '{name}.png'")).unwrap();
         let pending = vm.take_pending_subresource_fetch_infos();
@@ -41,15 +45,97 @@ async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
         assert_eq!(vm.eval("events.join()").unwrap(), "load", "{name}");
         vm.eval("events.length = 0").unwrap();
         assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
-        let snapshot = vm
-            .screenshot_layout_snapshot(moli_layout::LayoutViewport::new(200, 200, 1.0))
-            .unwrap()
-            .unwrap();
+        let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
         assert_eq!(snapshot.images[0].image.rgba, color);
     }
     drop(occupied);
     vm.eval("image.removeAttribute('src')").unwrap();
     assert_eq!(budget.counters().2, 0);
+}
+
+#[tokio::test]
+async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
+    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for (width, second) in [(2, "blue.png"), (1, "green.png")] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-budget.test/",
+            &loader,
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        let occupied = budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - width * 4)
+            .unwrap();
+        vm.eval(
+            "globalThis.a = new Image(); globalThis.b = new Image();
+            document.body.append(a,b); a.src = 'red.png'",
+        )
+        .unwrap();
+        let first = vm.take_pending_subresource_fetch_infos();
+        let png = |width: usize, color: [u8; 4]| {
+            let pixels =
+                moli_image::RgbaImage::try_new(width as u32, 1, color.repeat(width)).unwrap();
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(
+                moli_image::encode_png(&pixels).unwrap().bytes,
+            )
+        };
+        let headers = || vec![("Content-Type".into(), b"image/png".to_vec())];
+        vm.fulfill_pending_subresource_fetch(
+            first[0].internal_id,
+            200,
+            headers(),
+            png(width, [255, 0, 0, 255]),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "first image").await;
+        vm.eval("b.src = a.src").unwrap();
+        run_next_image_event_task(&mut vm, &loader, "shared image").await;
+        assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+        assert_eq!(
+            vm.eval("a.naturalWidth + b.naturalWidth").unwrap(),
+            (width * 2).to_string()
+        );
+        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        // A transient capture at a different viewport cannot establish a
+        // displayed image. Publish the actual screen layout before swapping.
+        vm.publish_layout_for_test().unwrap();
+        vm.eval(&format!(
+            "globalThis.events = [];
+            a.onload = b.onload = a.onerror = b.onerror = e => events.push(e.type);
+            a.src = 'green.png'; b.src = '{second}'"
+        ))
+        .unwrap();
+        let pending = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        assert_eq!(
+            vm.eval("a.width + b.width").unwrap(),
+            (width * 2).to_string()
+        );
+        for request in pending {
+            let color = if request.url.path().ends_with("blue.png") {
+                [0, 0, 255, 255]
+            } else {
+                [0, 255, 0, 255]
+            };
+            vm.fulfill_pending_subresource_fetch(
+                request.internal_id,
+                200,
+                headers(),
+                png(1, color),
+            )
+            .unwrap();
+        }
+        run_next_image_event_task(&mut vm, &loader, "first replacement").await;
+        run_next_image_event_task(&mut vm, &loader, "second replacement").await;
+        assert_eq!(vm.eval("events.join()").unwrap(), "load,load", "{second}");
+        drop(occupied);
+        assert_eq!(budget.counters().2, width * 4);
+    }
 }
 
 #[tokio::test]
