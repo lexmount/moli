@@ -37,8 +37,12 @@ jobs:
       - name: Install Android and bindgen tools
         run: |
           rustup target add ${{ matrix.target }}
-          sdkmanager "ndk;28.2.13676358"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o ndk.zip
+          echo 'dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f  ndk.zip' | sha256sum -c -
+          unzip -q ndk.zip
+          rm ndk.zip
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r28c" >> "$GITHUB_ENV"
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor > "$RUNNER_TEMP/llvm.gpg"
           sudo install -m 644 "$RUNNER_TEMP/llvm.gpg" /usr/share/keyrings/llvm.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
@@ -74,10 +78,12 @@ jobs:
         run: |
           sha256sum -c SHA256SUMS-x86_64
           sudo chown "$USER" /dev/kvm
+          managers=("$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager)
+          export PATH="$(dirname "${managers[0]}"):$ANDROID_HOME/platform-tools:$PATH"
           image="system-images;android-35;google_apis;x86_64"
           sdkmanager "emulator" "platform-tools" "$image"
           echo no | avdmanager create avd --name smoke --package "$image"
-          "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect &
+          "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -no-metrics &
           trap 'adb emu kill || true' EXIT
           adb wait-for-device
           until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done
