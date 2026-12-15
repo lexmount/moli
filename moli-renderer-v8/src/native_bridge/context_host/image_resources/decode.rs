@@ -1,10 +1,14 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 
 use parking_lot::Mutex;
 
 use super::{
     ImageDecodeMetadata, ImageResourceRequestIdentity, ImageResponseDescriptor,
     css::{CssImageResourceRequestIdentity, CssImageResourceStore},
+    state::PreviousImage,
 };
 use crate::{
     native_bridge::WindowDocumentTaskTarget,
@@ -15,7 +19,7 @@ use crate::{
     },
     resource::{
         DecodedImage, DecodedImageContent, EncodedImage,
-        image_budget::{ImageDecodeJobPermit, SharedImageResourceBudget},
+        image_budget::{ImageDecodeJobPermit, ImageResourceBudgetError, SharedImageResourceBudget},
     },
 };
 
@@ -77,32 +81,38 @@ impl ImageDecodeCoordinator {
         sender: RendererPageImageLoadEventSender,
         identity: ImageResourceRequestIdentity,
         target: WindowDocumentTaskTarget,
-        descriptor: ImageResponseDescriptor,
-        encoded: EncodedImage,
+        (descriptor, encoded): (ImageResponseDescriptor, EncodedImage),
+        previous: Weak<PreviousImage>,
     ) -> Result<(), ImageDecodeQueueError> {
         let coordinator = self.clone();
         let task_id = RendererPageImageLoadEventTaskId::new(identity.element, identity.sequence);
-        self.submit_job(runner, descriptor, encoded, move |result, job_permit| {
-            let completion = ImageDecodeCompletion {
-                identity,
-                target,
-                result,
-                _job_permit: job_permit,
-            };
-            let kind = completion.kind();
-            let previous = coordinator
-                .inner
-                .completions
-                .lock()
-                .insert(task_id, completion);
-            debug_assert!(
-                previous.is_none(),
-                "one image sequence queued two decode completions"
-            );
-            if sender.send(target, task_id, kind).is_err() {
-                coordinator.inner.completions.lock().remove(&task_id);
-            }
-        })
+        self.submit_job(
+            runner,
+            descriptor,
+            encoded,
+            previous,
+            move |result, job_permit| {
+                let completion = ImageDecodeCompletion {
+                    identity,
+                    target,
+                    result,
+                    _job_permit: job_permit,
+                };
+                let kind = completion.kind();
+                let previous = coordinator
+                    .inner
+                    .completions
+                    .lock()
+                    .insert(task_id, completion);
+                debug_assert!(
+                    previous.is_none(),
+                    "one image sequence queued two decode completions"
+                );
+                if sender.send(target, task_id, kind).is_err() {
+                    coordinator.inner.completions.lock().remove(&task_id);
+                }
+            },
+        )
     }
 
     pub(super) fn submit_css(
@@ -117,6 +127,7 @@ impl ImageDecodeCoordinator {
             runner,
             descriptor,
             encoded,
+            Weak::new(),
             move |result, _job_permit| match result {
                 ImageDecodeResult::Ready(ready) => {
                     if !store.complete_decode(&identity, ready) {
@@ -147,9 +158,15 @@ impl ImageDecodeCoordinator {
         encoded: EncodedImage,
         complete: impl FnOnce(ImageDecodeResult) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
-        self.submit_job(runner, descriptor, encoded, move |result, _job_permit| {
-            complete(result);
-        })
+        self.submit_job(
+            runner,
+            descriptor,
+            encoded,
+            Weak::new(),
+            move |result, _job_permit| {
+                complete(result);
+            },
+        )
     }
 
     fn submit_job(
@@ -157,6 +174,7 @@ impl ImageDecodeCoordinator {
         runner: RendererResourceTaskRunner,
         descriptor: ImageResponseDescriptor,
         encoded: EncodedImage,
+        previous: Weak<PreviousImage>,
         complete: impl FnOnce(ImageDecodeResult, ImageDecodeJobPermit) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
         // A shared hit still occupies a completion slot. Only the consumer
@@ -168,7 +186,7 @@ impl ImageDecodeCoordinator {
             .map_err(|_| ImageDecodeQueueError::JobLimit)?;
         let coordinator = self.clone();
         runner.spawn(async move {
-            let decode = coordinator.decode(&descriptor, encoded.payload);
+            let decode = coordinator.decode(&descriptor, encoded.payload, previous);
             let result = match encoded.image_decode {
                 Some(shared) => {
                     shared
@@ -195,6 +213,7 @@ impl ImageDecodeCoordinator {
         &self,
         descriptor: &ImageResponseDescriptor,
         encoded: moli_parkable_image::ParkableImage,
+        previous: Weak<PreviousImage>,
     ) -> Result<Arc<DecodedImage>, String> {
         let encoded_permit = self
             .inner
@@ -218,9 +237,10 @@ impl ImageDecodeCoordinator {
             let retained_bytes = metadata
                 .retained_byte_len(snapshot.len())
                 .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
-            let mut permit = budget.reserve_decoded(retained_bytes).map_err(|error| {
-                format!("decoded image budget rejected the resource: {error:?}")
-            })?;
+            let mut permit =
+                reserve_for_decode(&previous, || budget.reserve_decoded(retained_bytes)).map_err(
+                    |error| format!("decoded image budget rejected the resource: {error:?}"),
+                )?;
             let content = match metadata {
                 ImageDecodeMetadata::Raster(metadata) => {
                     let decoded =
@@ -234,11 +254,12 @@ impl ImageDecodeCoordinator {
                     });
                     let decoded = moli_svg_dom::SvgImageDocument::parse(&snapshot, base)
                         .map_err(|error| error.to_string())?;
-                    permit
-                        .grow_to(decoded.retained_byte_estimate(snapshot.len()))
-                        .map_err(|error| {
+                    let measured_bytes = decoded.retained_byte_estimate(snapshot.len());
+                    reserve_for_decode(&previous, || permit.grow_to(measured_bytes)).map_err(
+                        |error| {
                             format!("decoded SVG image budget rejected the resource: {error:?}")
-                        })?;
+                        },
+                    )?;
                     DecodedImageContent::Svg {
                         document: Arc::new(decoded),
                         base_url,
@@ -285,6 +306,31 @@ impl ImageDecodeCoordinator {
 
     pub(super) fn discard_completion(&self, task_id: RendererPageImageLoadEventTaskId) -> bool {
         self.inner.completions.lock().remove(&task_id).is_some()
+    }
+}
+
+// Shared hits never enter the decoder. On a miss, try the normal budget
+// first so a replacement keeps painting until the new pixels are ready.
+fn reserve_for_decode<T>(
+    previous: &Weak<PreviousImage>,
+    mut reserve: impl FnMut() -> Result<T, ImageResourceBudgetError>,
+) -> Result<T, ImageResourceBudgetError> {
+    match reserve() {
+        Err(ImageResourceBudgetError::DecodedByteLimit)
+            if previous
+                .upgrade()
+                .is_some_and(|image| image.release_if_exclusive()) =>
+        {
+            reserve()
+        }
+        result => result,
+    }
+}
+
+#[cfg(test)]
+impl crate::native_bridge::PageScriptHost {
+    pub(crate) fn image_decode_budget_for_test(&self) -> SharedImageResourceBudget {
+        self.image_resources.decode.inner.budget.clone()
     }
 }
 

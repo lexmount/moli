@@ -598,12 +598,12 @@ impl super::PageScriptHost {
             };
         }
         if decode_enabled {
-            if !self
+            let Some(previous) = self
                 .image_resources
                 .mark_decode_queued(identity, descriptor.clone())
-            {
+            else {
                 return ImageResponseCompletion::Ignored;
-            }
+            };
             let encoded_len = encoded.payload.len();
             let submission = loader
                 .map(|loader| loader.task_runner())
@@ -614,8 +614,8 @@ impl super::PageScriptHost {
                         self.page_image_load_event_sender(),
                         identity.clone(),
                         pending.target(),
-                        descriptor,
-                        encoded,
+                        (descriptor, encoded),
+                        previous,
                     )
                 });
             if submission.is_ok() {
