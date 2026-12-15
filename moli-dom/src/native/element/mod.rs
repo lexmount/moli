@@ -1191,10 +1191,14 @@ impl Element {
         self.control_state().image_load_dispatched()
     }
 
-    /// Removing a source triggers selection even if no candidate remains.
-    /// A newly created image without a source has not made that transition.
-    pub fn image_source_was_removed(&self) -> bool {
-        self.control_state().image_source_removed
+    pub fn image_source_selection_started(&self) -> bool {
+        self.control_state().image_source_selection_started
+    }
+
+    pub fn note_image_source_selection(&mut self) {
+        if self.is_html_element("img") {
+            self.control_state_mut().image_source_selection_started = true;
+        }
     }
 
     pub fn cryptographic_nonce(&self) -> Option<&str> {
@@ -1554,12 +1558,7 @@ impl Element {
     fn did_remove_attribute(&mut self, attribute: &Attribute) {
         self.rare_data
             .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
-        if attribute.namespace().is_empty()
-            && matches!(attribute.local_name(), "src" | "srcset" | "sizes")
-            && self.is_html_element("img")
-        {
-            self.control_state_mut().image_source_removed = true;
-        } else if self.is_html_element("dialog")
+        if self.is_html_element("dialog")
             && self.dialog_modal()
             && attribute.namespace().is_empty()
             && attribute.local_name() == "open"

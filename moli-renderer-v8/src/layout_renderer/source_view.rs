@@ -335,10 +335,7 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         let src = element.attribute_ns("", "src");
         // Only a placeholder still awaiting its first source keeps the primary
         // box. Reselecting without a candidate also enters fallback.
-        if src.is_none()
-            && alt_text.is_none_or(str::is_empty)
-            && !element.image_source_was_removed()
-            && !self.runtime.image_resource_failed(node)
+        if alt_text.is_none_or(str::is_empty) && !self.runtime.image_source_selection_started(node)
         {
             return None;
         }

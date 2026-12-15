@@ -363,6 +363,49 @@ async fn image_without_a_source_loses_its_outline_while_loading_and_shows_failur
 }
 
 #[tokio::test]
+async fn image_selection_without_a_candidate_enters_fallback_without_a_fetch() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut page = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-fallback.test/",
+            &loader,
+        );
+        page.set_layout_policy(policy);
+        page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        for mutation in ["image.srcset = ''", "image.sizes = '100vw'"] {
+            page.eval("globalThis.image = new Image(88, 53); image.crossOrigin = 'anonymous'; document.body.replaceChildren(image)").unwrap();
+            assert!(fallback_snapshot(&mut page).images.is_empty());
+            page.eval(mutation).unwrap();
+            assert!(
+                broken_image_icon(&fallback_snapshot(&mut page)).is_some(),
+                "{policy:?} {mutation}"
+            );
+            assert!(page.take_pending_subresource_fetch_infos().is_empty());
+        }
+        page.eval("document.body.innerHTML = '<picture><source srcset=first.gif><img width=88 height=53></picture>'").unwrap();
+        let pending = page.take_pending_subresource_fetch_infos();
+        assert_eq!(pending.len(), 1);
+        page.fulfill_pending_subresource_fetch(
+            pending[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut page, &loader, "picture source").await;
+        assert_eq!(fallback_snapshot(&mut page).images[0].image.width, 1);
+        page.eval("document.querySelector('source').remove()")
+            .unwrap();
+        assert!(
+            broken_image_icon(&fallback_snapshot(&mut page)).is_some(),
+            "{policy:?} removed source"
+        );
+        assert!(page.take_pending_subresource_fetch_infos().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn srcset_only_failure_does_not_add_intrinsic_icon_dimensions() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

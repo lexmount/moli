@@ -449,8 +449,19 @@ impl super::PageScriptHost {
             .canvas_image_pixels(element, origin, size)
     }
 
-    pub(crate) fn image_resource_failed(&self, element: DomHandle) -> bool {
-        self.image_resources.potential_availability(element) == Some(false)
+    /// Parser-created images can reach layout before the loader runs. A later
+    /// reselection still counts even if it removed the last source entirely.
+    pub(crate) fn image_source_selection_started(&self, handle: DomHandle) -> bool {
+        let host = self.dom_host();
+        host.element(handle).is_some_and(|image| {
+            image.image_source_selection_started()
+                || image.has_attribute_ns("", "src")
+                || image.has_attribute_ns("", "srcset")
+                || image.has_attribute_ns("", "sizes")
+                || host
+                    .parent_node(handle)
+                    .is_some_and(|parent| host.is_html_element_named(parent, "picture"))
+        })
     }
 
     pub(crate) fn image_resource_is_potentially_available(&self, element: DomHandle) -> bool {
