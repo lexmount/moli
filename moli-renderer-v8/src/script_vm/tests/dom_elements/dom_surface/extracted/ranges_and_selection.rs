@@ -5696,6 +5696,67 @@ fn exec_command_strikethrough_keeps_unselected_semantic_runs() {
 }
 
 #[test]
+fn exec_command_inline_values_notify_selected_content_without_mutations() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-value-input.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  box.style.fontFamily = "serif";
+  box.focus();
+  const sel = getSelection(), events = [], failures = [];
+  box.onbeforeinput = () => events.push("beforeinput");
+  box.oninput = e => events.push([e.inputType, e.data, e.dataTransfer === null,
+    e.target === box && e.isTrusted && e.bubbles && !e.cancelable]);
+  const exec = (command, value) => document.execCommand(command, false, value);
+
+  box.innerHTML = "foo<b>bar</b>baz";
+  const bold = box.querySelector("b"), text = bold.firstChild;
+  sel.setBaseAndExtent(bold, 1, text, 0);
+  function check(command, value, type, data, result) {
+    const ok = exec(command, value);
+    const delivered = events.splice(0);
+    if (ok !== result || JSON.stringify(delivered) !== JSON.stringify([[type, data, true, true]]) ||
+        box.innerHTML !== "foo<b>bar</b>baz" || sel.anchorNode !== bold || sel.anchorOffset !== 1 ||
+        sel.focusNode !== text || sel.focusOffset !== 0 || sel.toString() !== "bar")
+      failures.push([command, value, ok, delivered, box.innerHTML]);
+  }
+  for (const command of ["foreColor", "backColor", "hiliteColor"]) {
+    const type = command === "foreColor" ? "formatFontColor" : "formatBackColor";
+    check(command, "", type, "", true);
+    check(command, "Not-A-Color", type, "Not-A-Color", true);
+    check(command, "rEsEt", type, "reset", true);
+    check(command, "CuRrEnTcOlOr", type, "currentcolor", false);
+  }
+  check("fontName", "", "formatFontName", "", true);
+  check("fontName", "serif", "formatFontName", "serif", true);
+  if (exec("fontSize", "bad") || exec("undo") || events.length)
+    failures.push(["history", events.splice(0)]);
+
+  sel.collapse(text, 1);
+  if (!exec("foreColor", "green") || !exec("foreColor", "invalid") ||
+      exec("backColor", "currentColor") || !exec("fontName", "") || events.length ||
+      document.queryCommandValue("foreColor") !== "rgb(0, 128, 0)")
+    failures.push(["caret", events.splice(0)]);
+  for (const html of ["<span></span>", '<span contenteditable="false">x</span>']) {
+    box.innerHTML = html;
+    sel.selectAllChildren(box);
+    exec("backColor", "Not-A-Color");
+    if (box.innerHTML !== html || events.length) failures.push(["empty", html, events.splice(0)]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("inline value commands on ranges and carets");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_colors_preserve_other_formatting_across_selection_and_typing() {
     let mut vm = new_parsed_test_vm(
         "https://inline-color-editing.test/",

@@ -1162,6 +1162,12 @@ pub(crate) fn toggle_editable_selection_inline_style(
     )
 }
 
+pub(crate) struct InlineValueCommandResult {
+    pub(crate) accepted: bool,
+    // None means no input event. An empty argument still delivers an event.
+    pub(crate) input: Option<String>,
+}
+
 pub(crate) fn set_editable_selection_inline_value(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -1169,33 +1175,46 @@ pub(crate) fn set_editable_selection_inline_value(
     host: DomHandle,
     property: EditingInlineProperty,
     input: &str,
-) -> Option<(bool, String)> {
+) -> Option<InlineValueCommandResult> {
     let runtime = unsafe { &*runtime_ptr };
     let bounds = ordered_selection(runtime, document)?;
-    let Some(value) = property.parse(input) else {
-        return (property != EditingInlineProperty::FontSize).then(|| (false, String::new()));
-    };
-    if matches!(
-        property,
-        EditingInlineProperty::Color | EditingInlineProperty::BackgroundColor
-    ) && value.css_value.eq_ignore_ascii_case("currentcolor")
-    {
+    let value = property.parse(input);
+    if property == EditingInlineProperty::FontSize && value.is_none() {
         return None;
     }
-    let changed = InlineStyleSelection::new(runtime, document, host, bounds)?.apply(
-        scope,
-        runtime_ptr,
-        document,
-        host,
-        bounds,
-        InlineStyleChange::Value(property, &value),
-    )?;
-    let event_data = if property == EditingInlineProperty::FontFamily {
-        input.to_owned()
-    } else {
-        value.css_value.to_string()
-    };
-    Some((changed, event_data))
+    let selected = InlineStyleSelection::new(runtime, document, host, bounds)?;
+    // A command on a formattable range reports its value even if the style
+    // already matches or the argument cannot produce a declaration. A caret
+    // only updates the pending typing style.
+    let event_data = (!selected.leaves.is_empty()).then(|| match (property, &value) {
+        (EditingInlineProperty::FontFamily, _) => input.to_owned(),
+        (_, Some(value)) => value.css_value.to_string(),
+        // The input event serializes Reset in lowercase even though CSS rejects it.
+        (_, None) if input.eq_ignore_ascii_case("reset") => "reset".to_owned(),
+        (_, None) => input.to_owned(),
+    });
+    let current_color = matches!(
+        property,
+        EditingInlineProperty::Color | EditingInlineProperty::BackgroundColor
+    ) && value
+        .as_ref()
+        .is_some_and(|v| v.css_value.eq_ignore_ascii_case("currentcolor"));
+    if let Some(value) = &value
+        && !current_color
+    {
+        selected.apply(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            bounds,
+            InlineStyleChange::Value(property, value),
+        )?;
+    }
+    Some(InlineValueCommandResult {
+        accepted: !current_color,
+        input: event_data,
+    })
 }
 
 pub(crate) fn editable_selection_inline_value_state(
