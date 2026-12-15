@@ -885,37 +885,13 @@ impl DocumentRuntime {
         ) else {
             return false;
         };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
-        let records_enabled = self.dom_host().mutation_records_enabled();
-        let removes_existing_children = !existing_children.is_empty();
-        for &child in &existing_children {
-            let _ = self
-                .remove_child_appending_to_current_reaction_queue(scope, host_ptr, target, child);
-        }
-        let changed = self.append_html_fragment_child_appending_to_current_reaction_queue(
-            scope, host_ptr, target, fragment,
-        ) || removes_existing_children;
-        if changed
-            && !self.upgrade_inserted_html_fragment_custom_elements(
-                scope,
-                host_ptr,
-                target,
-                &added_children,
-            )
-        {
-            return false;
-        }
-        if changed && records_enabled {
-            crate::observer_runtime::coalesce_child_list_replacement_records(
-                host_ptr,
-                target,
-                &added_children,
-                &existing_children,
-                None,
-                None,
-            );
-        }
-        changed
+        self.replace_children_with_html_fragment(
+            scope,
+            host_ptr,
+            target,
+            fragment,
+            &existing_children,
+        )
     }
 
     pub(crate) fn set_html_unsafe(
@@ -945,19 +921,40 @@ impl DocumentRuntime {
         ) else {
             return false;
         };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
         let existing_children = self
             .dom_host()
             .node(target)
             .map(|node| node.child_ids(self.dom_host().dom()).collect::<Vec<_>>())
             .unwrap_or_default();
-        for child in existing_children {
+        self.replace_children_with_html_fragment(
+            scope,
+            host_ptr,
+            target,
+            fragment,
+            &existing_children,
+        )
+    }
+
+    fn replace_children_with_html_fragment(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: DomHandle,
+        fragment: DomHandle,
+        existing_children: &[DomHandle],
+    ) -> bool {
+        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+        let records_enabled = self.dom_host().mutation_records_enabled();
+        let checkpoint =
+            records_enabled.then(|| crate::observer_runtime::mutation_record_checkpoint(host_ptr));
+        let removes_existing_children = !existing_children.is_empty();
+        for &child in existing_children {
             let _ = self
                 .remove_child_appending_to_current_reaction_queue(scope, host_ptr, target, child);
         }
         let changed = self.append_html_fragment_child_appending_to_current_reaction_queue(
             scope, host_ptr, target, fragment,
-        );
+        ) || removes_existing_children;
         if changed
             && !self.upgrade_inserted_html_fragment_custom_elements(
                 scope,
@@ -967,6 +964,17 @@ impl DocumentRuntime {
             )
         {
             return false;
+        }
+        if changed && let Some(checkpoint) = checkpoint {
+            crate::observer_runtime::coalesce_child_list_replacement_records(
+                host_ptr,
+                checkpoint,
+                target,
+                &added_children,
+                existing_children,
+                None,
+                None,
+            );
         }
         changed
     }
@@ -987,6 +995,8 @@ impl DocumentRuntime {
         let previous_sibling = self.dom_host().node(handle).and_then(Node::prev_sibling);
         let next_sibling = self.dom_host().node(handle).and_then(Node::next_sibling);
         let records_enabled = self.dom_host().mutation_records_enabled();
+        let checkpoint =
+            records_enabled.then(|| crate::observer_runtime::mutation_record_checkpoint(host_ptr));
         let removed =
             self.remove_child_appending_to_current_reaction_queue(scope, host_ptr, parent, handle);
         if !removed {
@@ -1024,9 +1034,10 @@ impl DocumentRuntime {
         {
             return false;
         }
-        if changed && records_enabled {
+        if changed && let Some(checkpoint) = checkpoint {
             crate::observer_runtime::coalesce_child_list_replacement_records(
                 host_ptr,
+                checkpoint,
                 parent,
                 &added_children,
                 std::slice::from_ref(&handle),
