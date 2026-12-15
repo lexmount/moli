@@ -245,19 +245,19 @@ pub(crate) fn delete_editable_selection(
     };
     let starts_in_text = is_text(runtime, from.container);
     let within_text = from.container == to.container && starts_in_text;
-    // A selection leaving a cell consumes the remainder of its first run.
-    // The caret stays in that cell, even when the last cell has a suffix.
+    // The caret stays in the first cell, even when the last cell has a suffix.
     let leaves_cell = !order.is_eq()
         && from.container != to.container
         && table::enclosing_cell(dom, from.container)
             .is_some_and(|cell| !dom.dom().contains(cell, to.container));
+    // A range starting at text offset zero consumes the entire run if its
+    // end is at the end of that text or anywhere beyond it.
     let cleared_run = if !order.is_eq()
         && from.offset == 0
         && starts_in_text
-        && (leaves_cell
-            || (within_text
-                && to.offset as usize
-                    == editing_boundary_length(dom, dom.node(from.container)?, from.container)))
+        && (!within_text
+            || to.offset as usize
+                == editing_boundary_length(dom, dom.node(from.container)?, from.container))
     {
         cleared_inline_run(runtime, host, from.container)
     } else {
