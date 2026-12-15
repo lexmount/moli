@@ -147,7 +147,8 @@ pub(in crate::native_bridge) fn media_loading_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "loading").unwrap_or_default();
+    let value =
+        media_reflected_attribute(unsafe { &*runtime_ptr }, handle, "loading").unwrap_or_default();
     let Some(value) = v8_string(scope, canonical_loading_value(&value)) else {
         rv.set_null();
         return;
@@ -170,7 +171,7 @@ pub(in crate::native_bridge) fn media_loading_setter_function<'s>(
     else {
         return;
     };
-    let previous = element_attribute(unsafe { &*runtime_ptr }, handle, "loading");
+    let previous = media_reflected_attribute(unsafe { &*runtime_ptr }, handle, "loading");
     set_reflected_attribute(scope, runtime_ptr, handle, "loading", &value);
     if previous.as_deref() == Some(value.as_str()) {
         queue_media_load_if_source_or_loading_change(scope, runtime_ptr, handle, "loading");
@@ -423,9 +424,9 @@ fn lazy_media_load_candidate_state(
         return LazyMediaLoadCandidateState::Stale;
     }
     if !element
-        .attribute("loading")
+        .attribute_ns("", "loading")
         .is_some_and(|loading| loading.eq_ignore_ascii_case("lazy"))
-        || element.attribute("controls").is_none()
+        || element.attribute_ns("", "controls").is_none()
         || selected_media_source(runtime, handle)
             .ok()
             .flatten()
@@ -465,15 +466,15 @@ fn media_load_deferral(
         .filter(|element| element.is_html_element("audio") || element.is_html_element("video"))?;
     if trigger == MediaLoadTrigger::Automatic
         && element
-            .attribute("loading")
+            .attribute_ns("", "loading")
             .is_some_and(|loading| loading.eq_ignore_ascii_case("lazy"))
     {
         return Some(MediaLoadDeferral::Lazy);
     }
     if trigger != MediaLoadTrigger::Explicit
-        && element.attribute("autoplay").is_none()
+        && element.attribute_ns("", "autoplay").is_none()
         && element
-            .attribute("preload")
+            .attribute_ns("", "preload")
             .is_some_and(|preload| preload.eq_ignore_ascii_case("none"))
     {
         return Some(MediaLoadDeferral::PreloadNone);
@@ -848,7 +849,7 @@ fn dispatch_media_autoplay_if_needed(
             .node(handle)
             .and_then(crate::dom::native::Node::as_element)
             .is_some_and(|element| {
-                element.attribute("autoplay").is_some() && element.media_paused()
+                element.attribute_ns("", "autoplay").is_some() && element.media_paused()
             });
         should_autoplay && runtime.set_media_paused(handle, false)
     };

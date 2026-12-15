@@ -4311,3 +4311,30 @@ fn media_source_selection_ignores_namespaced_src_attributes() {
         .unwrap();
     assert_eq!(result, "[0,1,0,1]");
 }
+
+#[test]
+fn media_loading_and_dimensions_only_reflect_local_attributes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://media-loading-and-dimensions-only-reflect-local-attributes.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const ns = 'urn:other';
+          for (const tag of ['audio', 'video']) {
+            const media = document.createElement(tag);
+            const fields = [['loading', 'lazy', 'eager', 'lazy']];
+            if (tag === 'video') fields.push(['width', '320', 0, 160], ['height', '240', 0, 120]);
+            for (const [field, foreign, initial, local] of fields) {
+              media.setAttributeNS(ns, field, foreign);
+              if (media[field] !== initial) return false;
+              media[field] = local;
+              if (media[field] !== local || media.getAttributeNS(null, field) !== String(local)) return false;
+              media.removeAttributeNS(null, field);
+              if (media[field] !== initial || media.getAttributeNS(ns, field) !== foreign) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
