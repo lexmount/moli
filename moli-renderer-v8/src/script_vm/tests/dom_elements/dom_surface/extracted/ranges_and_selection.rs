@@ -1285,6 +1285,67 @@ fn exec_command_insert_paragraph_leaves_collapsed_edge_spaces_outside_the_run() 
 }
 
 #[test]
+fn exec_command_insert_paragraph_promotes_empty_nested_list_items() {
+    let mut vm = new_parsed_test_vm(
+        "https://nested-list-paragraph.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const sel = getSelection();
+  const failures = [];
+  function promote(html, expected) {
+    box.innerHTML = html;
+    const original = box.innerHTML;
+    const item = box.querySelector("#empty");
+    const tail = box.querySelector("#tail");
+    sel.collapse(item, 0);
+    if (!document.execCommand("insertParagraph") || box.innerHTML !== expected ||
+        sel.anchorNode !== item || sel.anchorOffset !== 0 || !sel.isCollapsed ||
+        box.querySelector("#tail") !== tail) {
+      failures.push([original, box.innerHTML]);
+      return;
+    }
+    if (!document.execCommand("undo") || box.innerHTML !== original ||
+        !document.execCommand("redo") || box.innerHTML !== expected)
+      failures.push(["history", original, box.innerHTML]);
+  }
+  for (const separator of ["div", "p"]) {
+    document.execCommand("defaultParagraphSeparator", false, separator);
+    const li = '<li id="empty"><br></li>';
+    const dt = '<dt id="empty"><br></dt>';
+    const dd = '<dd id="empty"><br></dd>';
+    const tail = '<dd id="tail">baz</dd>';
+    promote('<ol><li>foo</li><ul>' + li + '</ul></ol>',
+            '<ol><li>foo</li>' + li + '</ol>');
+    promote('<ul><li>foo<ol>' + li + '<li id="tail">bar</li></ol></li></ul>',
+            '<ul><li>foo</li><li id="empty"><br><ol><li id="tail">bar</li></ol></li></ul>');
+    promote('<dl><dt>foo<dd>bar<dl>' + dt + tail + '</dl></dl>',
+            '<dl><dt>foo</dt><dd>bar</dd>' + dt + '<dd><dl>' + tail + '</dl></dd></dl>');
+    promote('<dl><dt>foo<dd>bar<dl><dt>baz' + dd + '</dl></dl>',
+            '<dl><dt>foo</dt><dd>bar<dl><dt>baz</dt></dl></dd>' + dd + '</dl>');
+    promote('<dl><dd>foo<dl><dt>bar' + dt + tail + '</dl></dd></dl>',
+            '<dl><dd>foo<dl><dt>bar</dt></dl></dd>' + dt + '<dd><dl>' + tail + '</dl></dd></dl>');
+
+    box.innerHTML = '<dl><dt>foo</dt>' + dd + '</dl>';
+    sel.collapse(box.querySelector("#empty"), 0);
+    if (!document.execCommand("insertParagraph") ||
+        box.innerHTML !== '<dl><dt>foo</dt></dl><' + separator + '><br></' + separator + '>')
+      failures.push(["top-level list", box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"##,
+        )
+        .expect("promoting an empty nested list item");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_insert_paragraph_preserves_explicit_and_adjacent_empty_blocks() {
     let mut vm = new_parsed_test_vm(
         "https://explicit-paragraphs.test/",

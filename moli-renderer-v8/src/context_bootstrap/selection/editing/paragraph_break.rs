@@ -1,4 +1,5 @@
 use super::deletion::prune_empty_editor;
+use super::indentation::allows_list_item;
 use super::inline_style::EditingInlineStyleOverrides;
 use super::line_break::{
     BreakInsertion, InsertionKind, PreparedBreak, allows_inline_editing_content, collapsed_prefix,
@@ -766,14 +767,8 @@ fn empty_list_item_parent(
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<DomHandle> {
     let dom = runtime.dom_host();
-    let item_node = dom.node(item)?.as_element()?;
     let parent = dom.parent_node(item)?;
-    let list = dom.node(parent)?.as_element()?;
-    let item_in_list = (item_node.is_html_element("li")
-        && (list.is_html_element("ol") || list.is_html_element("ul")))
-        || ((item_node.is_html_element("dt") || item_node.is_html_element("dd"))
-            && list.is_html_element("dl"));
-    (item_in_list
+    (allows_list_item(dom, parent, item)
         && is_editable(runtime, parent)
         && (dom
             .child_handles(item)
@@ -801,19 +796,22 @@ fn exit_empty_list_item<'s>(
         .then_some(())?;
     let runtime = unsafe { &mut *runtime_ptr };
     let dom = runtime.dom_host();
-    if dom.parent_node(list) != Some(parent) || !is_editable(runtime, parent) {
+    if dom.parent_node(list) != Some(parent)
+        || dom.parent_node(item).is_some()
+        || !is_editable(runtime, parent)
+    {
         return None;
     }
-    if dom
-        .node(parent)
-        .is_some_and(|node| node.is_html_element_named("li"))
-        && dom
-            .node(item)
-            .is_some_and(|node| node.is_html_element_named("li"))
-        && let Some(outer) = dom.parent_node(parent)
-        && dom.node(outer).is_some_and(|node| {
-            node.is_html_element_named("ol") || node.is_html_element_named("ul")
-        })
+    // A sublist may sit directly in the outer list or inside one of its
+    // items. Promote the empty item after the branch containing the sublist.
+    let branch = if allows_list_item(dom, parent, item) {
+        list
+    } else {
+        parent
+    };
+    if let Some(outer) = dom.parent_node(branch)
+        && (branch == list || allows_list_item(dom, outer, branch))
+        && allows_list_item(dom, outer, item)
         && is_editable(runtime, outer)
     {
         return outdent_empty_list_item(
@@ -822,7 +820,7 @@ fn exit_empty_list_item<'s>(
             insertion,
             item,
             (list, offset),
-            parent,
+            branch,
             is_editable,
         );
     }
@@ -863,12 +861,13 @@ fn outdent_empty_list_item<'s>(
     insertion: &ParagraphInsertion<'s>,
     item: DomHandle,
     (list, offset): (DomHandle, u32),
-    parent: DomHandle,
+    branch: DomHandle,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<DomHandle> {
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
-    let outer = dom.parent_node(parent)?;
+    let parent = dom.parent_node(list)?;
+    let outer = dom.parent_node(branch)?;
     let count = dom.child_handles(list).count() as u32;
     let tail = if offset == 0 && count != 0 {
         // The promoted item takes the entire remaining list.
@@ -895,22 +894,39 @@ fn outdent_empty_list_item<'s>(
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let dom = runtime.dom_host();
-    if dom.parent_node(parent) != Some(outer) || !is_editable(runtime, outer) {
+    if dom.parent_node(branch) != Some(outer)
+        || dom.parent_node(list) != Some(parent)
+        || dom.parent_node(item).is_some()
+        || !is_editable(runtime, outer)
+    {
         return None;
     }
-    let after_parent = dom.child_index(outer, parent)? as u32 + 1;
+    let after_branch = dom.child_index(outer, branch)? as u32 + 1;
     if lone_editor_break(dom, item).is_none() {
         let padding = create_break(runtime, insertion.document);
         insert_node(scope, insertion.edit.range, item, 0, padding)?;
     }
-    insert_node(scope, insertion.edit.range, outer, after_parent, item)?;
+    insert_node(scope, insertion.edit.range, outer, after_branch, item)?;
     let runtime = unsafe { &mut *runtime_ptr };
-    if !is_editable(runtime, item) {
+    if runtime.dom_host().parent_node(item) != Some(outer) || !is_editable(runtime, item) {
         return None;
     }
     if let Some(tail) = tail.filter(|&tail| runtime.dom_host().parent_node(tail) == Some(parent)) {
+        // A definition following a promoted term belongs in its own dd.
+        let owner = if runtime.dom_host().is_html_element_named(item, "dt") {
+            let description = create_paragraph(runtime, insertion, "dd");
+            let offset = runtime.dom_host().child_index(outer, item)? as u32 + 1;
+            insert_node(scope, insertion.edit.range, outer, offset, description)?;
+            description
+        } else {
+            item
+        };
+        let runtime = unsafe { &mut *runtime_ptr };
+        if runtime.dom_host().parent_node(tail) != Some(parent) || !is_editable(runtime, owner) {
+            return None;
+        }
         runtime
-            .append_child(scope, runtime_ptr, item, tail)
+            .append_child(scope, runtime_ptr, owner, tail)
             .then_some(())?;
     } else if runtime.dom_host().parent_node(list) == Some(parent)
         && runtime.dom_host().first_child(list).is_none()
