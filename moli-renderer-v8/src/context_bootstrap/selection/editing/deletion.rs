@@ -231,31 +231,46 @@ pub(crate) fn delete_editable_selection(
     } else {
         to
     };
-    let within_text = from.container == to.container && is_text(runtime, from.container);
-    let cleared_run = if within_text
-        && !order.is_eq()
+    let starts_in_text = is_text(runtime, from.container);
+    let within_text = from.container == to.container && starts_in_text;
+    // A selection leaving a cell consumes the remainder of its first run.
+    // The caret stays in that cell, even when the last cell has a suffix.
+    let leaves_cell = !order.is_eq()
+        && from.container != to.container
+        && table::enclosing_cell(dom, from.container)
+            .is_some_and(|cell| !dom.dom().contains(cell, to.container));
+    let cleared_run = if !order.is_eq()
         && from.offset == 0
-        && to.offset as usize
-            == editing_boundary_length(dom, dom.node(from.container)?, from.container)
+        && starts_in_text
+        && (leaves_cell
+            || (within_text
+                && to.offset as usize
+                    == editing_boundary_length(dom, dom.node(from.container)?, from.container)))
     {
         cleared_inline_run(runtime, host, from.container)
     } else {
         None
     };
     let keep_text_caret = !order.is_eq() && within_text && cleared_run.is_none();
-    let mut typing_styles = if !order.is_eq() && !keep_text_caret {
-        EditingInlineStyleOverrides::for_replacement(runtime, document, host, [from, to])
+    let typing_styles = if !order.is_eq() && !keep_text_caret {
+        let preserve_run = cleared_run.filter(|&run| {
+            run != from.container
+                && (leaves_cell
+                    || dom.previous_sibling(run).is_some()
+                    || dom.next_sibling(run).is_some())
+        });
+        EditingInlineStyleOverrides::for_replacement(
+            runtime,
+            document,
+            host,
+            [from, to],
+            preserve_run,
+        )
     } else {
         None
     };
-    if let Some(run) = cleared_run
-        && run != from.container
-        && (dom.previous_sibling(run).is_some() || dom.next_sibling(run).is_some())
-        && let Some(styles) = &mut typing_styles
-    {
-        styles.preserve_run_markup(dom, from.container, run);
-    }
-    let mut removed_line_content = siblings.is_some()
+    let mut removed_line_content = leaves_cell
+        || siblings.is_some()
         || (editing_block(runtime, host, from.container)
             == editing_block(runtime, host, to.container)
             && ([from, to]
@@ -263,7 +278,10 @@ pub(crate) fn delete_editable_selection(
                 .any(|point| is_text(runtime, point.container))
                 || (from.container == to.container
                     && adjacent_child(dom, from, true).is_some_and(|child| {
-                        is_text(runtime, child) || dom.node(child).is_some_and(is_inline_formatting)
+                        is_text(runtime, child)
+                            || dom.node(child).is_some_and(is_inline_formatting)
+                            || (dom.is_html_element_named(child, "table")
+                                && dom.child_handles(from.container).eq([child]))
                     }))));
     // A selection entering a link from outside can consume it completely.
     // Include the end wrapper so it doesn't leave a second, empty link.
@@ -281,7 +299,9 @@ pub(crate) fn delete_editable_selection(
         document,
         deletion_range,
         [from, to],
-        false,
+        // The caret's cell is padded after its empty wrappers are pruned.
+        // Leave an editable line in every other cleared cell now.
+        true,
         &is_editable,
     )?;
 

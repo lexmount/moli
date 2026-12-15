@@ -850,6 +850,7 @@ impl EditingInlineStyleOverrides {
         document: DomHandle,
         host: DomHandle,
         bounds: [Boundary; 2],
+        preserve_run: Option<DomHandle>,
     ) -> Option<Self> {
         // Equivalent selections can start before a wrapper, at the end of
         // the preceding text, or inside the wrapper. Use the first selected
@@ -864,7 +865,11 @@ impl EditingInlineStyleOverrides {
         let mut styles = Self::new(host);
         // A wrapper that still contains the end boundary has a surviving
         // suffix. Let the new caret decide whether to inherit that wrapper.
-        styles.collect_wrappers(&mut StyleObservation::new(runtime), text, end.container)?;
+        let mut observation = StyleObservation::new(runtime);
+        styles.collect_wrappers(&mut observation, text, end.container)?;
+        if let Some(run) = preserve_run.filter(|&run| dom.dom().contains(run, text)) {
+            styles.preserve_run_markup(&mut observation, text, run);
+        }
         styles.changes().next()?;
         Some(styles)
     }
@@ -966,14 +971,15 @@ impl EditingInlineStyleOverrides {
         Some(())
     }
 
-    // A caret between surviving runs continues the deleted run on input.
-    // Keep its plain semantic tags in nesting order, even in styleWithCSS mode.
-    pub(super) fn preserve_run_markup(
+    // Keep the deleted run's semantic tags in nesting order. A table header
+    // can supply bold by itself, but an explicit <b> still belongs to the run.
+    fn preserve_run_markup(
         &mut self,
-        dom: &DomHost,
+        observation: &mut StyleObservation<'_>,
         mut text: DomHandle,
         run: DomHandle,
     ) {
+        let dom = observation.runtime().dom_host();
         while text != run {
             let Some(parent) = dom.parent_node(text) else {
                 break;
@@ -988,9 +994,12 @@ impl EditingInlineStyleOverrides {
             } else if let Some((style, tag)) = EditingInlineStyle::INDEPENDENT_TOGGLES
                 .into_iter()
                 .find_map(|style| style.semantic_tag(element).map(|tag| (style, tag)))
-                && self.get(style) == Some(true)
+                && self
+                    .get(style)
+                    .unwrap_or_else(|| style.is_active(observation, parent))
                 && !self.run_tags.iter().any(|&(existing, _)| existing == style)
             {
+                self.toggles[style as usize] = Some(true);
                 self.run_tags.push((style, tag));
             }
             text = parent;
@@ -1066,6 +1075,16 @@ impl EditingInlineStyleOverrides {
                 .get(style)
                 .is_some_and(|enabled| enabled == style.is_active(&mut observation, node))
             {
+                // An inherited value doesn't replace an explicit tag. Once
+                // typing is inside that tag, continue it without nesting a copy.
+                let dom = runtime.dom_host();
+                if let Some(&(_, tag)) = self.run_tags.iter().find(|&&(source, _)| source == style)
+                    && !std::iter::successors(Some(node), |&n| dom.parent_node(n))
+                        .take_while(|&n| n != self.host)
+                        .any(|n| dom.is_html_element_named(n, tag))
+                {
+                    continue;
+                }
                 self.toggles[style as usize] = None;
             }
         }

@@ -7456,6 +7456,65 @@ fn keyboard_typing_past_a_link_preserves_only_the_linked_prefix() {
 }
 
 #[test]
+fn exec_command_deleting_table_contents_preserves_typing_lines_and_the_grid() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-table-delete.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  const grid = () => [...box.querySelectorAll("table, tbody, tr, td, th")];
+  const cells = () => [...box.querySelectorAll("td, th")];
+  const contents = () => cells().map(cell => cell.innerHTML).join("|");
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const backwards of [true, false]) {
+      const select = (a, x, b, y) => backwards
+        ? selection.setBaseAndExtent(b, y, a, x)
+        : selection.setBaseAndExtent(a, x, b, y);
+      box.innerHTML = "<table><tr><th>foo<th>bar<th>baz<tr><td>quz<td contenteditable=false>keep<td>qiz</table>";
+      const before = box.innerHTML, nodes = grid(), first = cells()[0].firstChild, last = cells()[5].firstChild;
+      select(first, 2, last, 1);
+      const ok = document.execCommand(command);
+      const after = box.innerHTML;
+      if (!ok || contents() !== "fo|<br>|<br>|<br>|keep|iz" ||
+          !nodes.every((node, i) => grid()[i] === node) ||
+          selection.anchorNode !== first || selection.anchorOffset !== 2 || !selection.isCollapsed ||
+          !document.execCommand("undo") || box.innerHTML !== before ||
+          !document.execCommand("redo") || box.innerHTML !== after)
+        failures.push([command, backwards, "across rows", contents()]);
+      for (const tag of ["td", "th"]) {
+        for (const mode of [true, false]) {
+          document.execCommand("styleWithCSS", false, String(mode));
+          box.innerHTML = "<table><tr>" + ["a", "<b>b</b>", "c", "<b>d</b>", "e"]
+            .map(text => "<" + tag + ">" + text + "</" + tag + ">").join("") + "</tr></table>";
+          const row = cells();
+          select(row[1].firstChild.firstChild, 0, row[3].firstChild.firstChild, 1);
+          if (!document.execCommand(command) || contents() !== "a|<br>|<br>|<br>|e" ||
+              selection.anchorNode !== row[1] || selection.anchorOffset !== 0 || !selection.isCollapsed ||
+              !document.queryCommandState("bold") || !document.execCommand("insertText", false, "B") ||
+              contents() !== "a|<b>B</b>|<br>|<br>|e" ||
+              !document.execCommand("insertText", false, "C") ||
+              contents() !== "a|<b>BC</b>|<br>|<br>|e")
+            failures.push([command, backwards, tag, mode, contents()]);
+        }
+      }
+      box.innerHTML = "<table><tr><td>A<td>B<tr><td>C<td>D</table>";
+      select(box, 0, box, 1);
+      if (!document.execCommand(command) || box.innerHTML !== "<br>" ||
+          selection.anchorNode !== box || selection.anchorOffset !== 0 || !selection.isCollapsed)
+        failures.push([command, backwards, "whole table", box.innerHTML]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).expect("deleting ranges in tables");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_across_tables_clears_cells_without_removing_the_grid() {
     let mut vm = new_storage_html_test_vm("https://edit-across-tables.test/");
     let result = vm
