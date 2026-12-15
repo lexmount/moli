@@ -725,6 +725,132 @@ fn repeated_device_aligned_svg_images_keep_the_same_pixels() {
 }
 
 #[test]
+fn svg_background_reuses_one_image_only_for_aligned_full_tiles() {
+    use anyrender::{Paint, recording::RenderCommand};
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let svg = native_svg_scene(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+            <rect width="2" height="4" fill="red"/><rect x="2" width="2" height="2" fill="blue"/>
+        </svg>"##,
+        4.0,
+        4.0,
+    );
+    let full = PaintRect::new(0.0, 0.0, 4.0, 4.0);
+    let aligned = PaintTileAxis::new(-1.0, 4.0, 4.0, 5);
+    let shift = PaintTransform2D::translation(0.5, 0.0);
+    let identity = PaintTransform2D::IDENTITY;
+    let gaps = PaintTileAxis::new(-1.0, 4.0, 5.0, 4);
+    let partial_gap = PaintTileAxis::new(-1.0, 4.0, 20.0, 2);
+    let uneven = PaintTileAxis::new(-1.0, 3.5, 3.5, 5);
+    let slice = PaintRect::new(1.0, 0.0, 2.0, 4.0);
+    for (dpr, x, source_rect, transform, repeat) in [
+        (1.0, aligned, full, identity, true),
+        (2.0, aligned, full, shift, true),
+        (1.0, aligned, full, shift, false),
+        (1.0, uneven, full, identity, false),
+        (1.0, gaps, full, identity, false),
+        (1.0, partial_gap, full, identity, false),
+        (1.0, aligned, slice, identity, false),
+    ] {
+        let mut snapshot = snapshot(18, 12, dpr);
+        let id = snapshot.add_svg_image(svg.clone());
+        snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+            source: PaintTileSource::Svg(id, LayoutSize::new(4.0, 4.0)),
+            source_rect,
+            grid: PaintTileGrid {
+                x,
+                y: PaintTileAxis::new(-2.0, 4.0, 4.0, 3),
+                coverage: PaintRect::new(1.0, 1.0, 15.0, 10.0),
+                snap_tiles: true,
+            },
+            transform,
+        })));
+        let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
+        let mut scene = anyrender::Scene::new();
+        paint_fragment_stream(
+            &mut scene,
+            &snapshot,
+            &snapshot.fragments,
+            dpr.into(),
+            layout.bounds(),
+            &mut RasterPaintResources::for_raster(layout.byte_len),
+        )
+        .unwrap();
+        let one_image = matches!(scene.commands.as_slice(),
+            [RenderCommand::Fill(fill)] if matches!(fill.brush, Paint::Image(_)));
+        assert_eq!(
+            one_image, repeat,
+            "{dpr}x {x:?} {source_rect:?} {transform:?}"
+        );
+        let mut pixels = vec![0; layout.byte_len];
+        render_snapshot(&snapshot, layout, &mut pixels).unwrap();
+        assert!(
+            pixels == raster_with_vector_resources(&snapshot),
+            "{dpr}x {x:?} {source_rect:?} {transform:?}"
+        );
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn viewport_reuses_only_the_last_live_svg_tile_at_its_device_size() {
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let make_scene = || {
+        native_svg_scene(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+                <rect width="2" height="4" fill="red"/>
+            </svg>"#,
+            4.0,
+            4.0,
+        )
+    };
+    let mut cache = ViewportRasterCache::default();
+    let mut pixels = vec![0; 16 * 8 * 4];
+    let mut paint = |svg, size| {
+        let mut frame = snapshot(16, 8, 1.0);
+        let id = frame.add_svg_image(svg);
+        frame.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+            source: PaintTileSource::Svg(id, LayoutSize::new(4.0, 4.0)),
+            source_rect: PaintRect::new(0.0, 0.0, 4.0, 4.0),
+            grid: PaintTileGrid {
+                x: PaintTileAxis::new(0.0, size, size, 4),
+                y: PaintTileAxis::new(0.0, 4.0, 4.0, 2),
+                coverage: PaintRect::new(0.0, 0.0, 16.0, 8.0),
+                snap_tiles: true,
+            },
+            transform: PaintTransform2D::IDENTITY,
+        })));
+        cache
+            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Bgra8, 0..8)
+            .unwrap();
+        Arc::downgrade(&cache.tile.as_ref().unwrap().1)
+    };
+
+    let svg = make_scene();
+    let first = paint(svg.clone(), 4.0);
+    assert!(first.ptr_eq(&paint(svg.clone(), 4.0)));
+    let resized = paint(svg, 8.0);
+    assert!(first.upgrade().is_none());
+    assert_eq!(resized.upgrade().unwrap().width, 8);
+    let replacement = make_scene();
+    let weak_scene = Arc::downgrade(&replacement);
+    let last = paint(replacement, 8.0);
+    assert!(resized.upgrade().is_none());
+    assert!(weak_scene.upgrade().is_none());
+    cache
+        .raster_rows_into(
+            &snapshot(16, 8, 1.0),
+            &mut pixels,
+            RasterPixelFormat::Bgra8,
+            0..8,
+        )
+        .unwrap();
+    assert!(last.upgrade().is_none());
+}
+
+#[test]
 fn tiled_svg_image_applies_software_mask_before_repetition() {
     use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
 
@@ -937,7 +1063,7 @@ fn repeated_small_rounded_borders_match_strokes_with_scroll_and_clipping() {
 
     assert_eq!(
         raster_snapshot(&snapshot).unwrap().rgba,
-        raster_with_border_strokes(&snapshot),
+        raster_with_vector_resources(&snapshot),
     );
 }
 
@@ -972,7 +1098,7 @@ fn clipped_large_rounded_borders_match_strokes() {
         });
         snapshot.push_fragment(PaintFragment::PopLayer);
 
-        let strokes = raster_with_border_strokes(&snapshot);
+        let strokes = raster_with_vector_resources(&snapshot);
         assert!(
             strokes
                 .as_chunks::<4>()
@@ -988,7 +1114,7 @@ fn clipped_large_rounded_borders_match_strokes() {
     }
 }
 
-fn raster_with_border_strokes(snapshot: &PaintSnapshot) -> Vec<u8> {
+fn raster_with_vector_resources(snapshot: &PaintSnapshot) -> Vec<u8> {
     let (layout, _) = validated_snapshot_layout(snapshot).unwrap();
     let mut pixels = vec![0; layout.byte_len];
     render_snapshot_with_resources(
