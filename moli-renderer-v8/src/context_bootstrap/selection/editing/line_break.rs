@@ -1,4 +1,5 @@
 use super::block_join::{BlockStylePolicy, preserve_sibling_block_formatting};
+use super::block_selection::ordered_selection;
 use super::deletion::{exclude_line_placeholder, is_editing_block_display};
 use super::inline_style::EditingInlineStyleOverrides;
 use super::{
@@ -31,6 +32,7 @@ pub(crate) fn replace_editable_selection_line_break(
         runtime_ptr,
         document,
         host,
+        ordered_selection(unsafe { &*runtime_ptr }, document)?,
         InsertionKind::LineBreak,
         &insertion_point_is_editable,
     )?
@@ -72,28 +74,15 @@ pub(super) fn prepare_break<'s>(
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     host: DomHandle,
+    [start, end]: [SelectionBoundarySnapshot; 2],
     kind: InsertionKind,
     insertion_point_is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<PreparedBreak<'s>> {
     let runtime = unsafe { &*runtime_ptr };
-    let snapshot = runtime.document_editing_selection(document)?;
-    let (start, end) = (snapshot.start, snapshot.end);
-    let order = crate::range_boundary::point_order_in_dom(
-        runtime.dom_host(),
-        start.container,
-        start.offset,
-        end.container,
-        end.offset,
-    )?;
-    let (start, end) = if order.is_gt() {
-        (end, start)
-    } else {
-        (start, end)
-    };
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
     let mut typing_styles = None;
-    let range = if order.is_eq() {
+    let range = if start == end {
         let point = super::outside_void_element(runtime, host, start, insertion_point_is_editable)?;
         new_editing_range(scope, document, point, point)?
     } else {
@@ -160,7 +149,7 @@ pub(super) fn prepare_break<'s>(
     Some(PreparedBreak::Insert(BreakInsertion {
         range,
         selection,
-        deleted_selection: !order.is_eq(),
+        deleted_selection: start != end,
         typing_styles,
     }))
 }

@@ -1,3 +1,4 @@
+use super::block_selection::ordered_selection;
 use super::deletion::prune_empty_editor;
 use super::indentation::allows_list_item;
 use super::inline_style::EditingInlineStyleOverrides;
@@ -41,7 +42,10 @@ pub(crate) fn replace_editable_selection_paragraph(
     host: DomHandle,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
-    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let bounds = ordered_selection(runtime, document)?;
+    let following_block = block_after_selected_blocks(dom, bounds);
     let ends_with_line = dom
         .last_child(host)
         .and_then(|child| dom.node(child))
@@ -55,6 +59,7 @@ pub(crate) fn replace_editable_selection_paragraph(
         runtime_ptr,
         document,
         host,
+        bounds,
         InsertionKind::Paragraph,
         &is_editable,
     )?
@@ -124,7 +129,19 @@ pub(crate) fn replace_editable_selection_paragraph(
     let (block, point) = match container {
         ParagraphContainer::Block(block) => (block, point),
         ParagraphContainer::InlineRun(parent) => {
-            wrap_inline_run(scope, runtime_ptr, &insertion, parent, point, &is_editable)?
+            let (block, point) =
+                wrap_inline_run(scope, runtime_ptr, &insertion, parent, point, &is_editable)?;
+            // An empty run replacing whole blocks already supplies the new
+            // paragraph. The following block supplies the continuation.
+            let dom = unsafe { &*runtime_ptr }.dom_host();
+            if let Some(next) = following_block
+                && dom.next_sibling(block) == Some(next)
+                && dom.first_child(block).is_none()
+            {
+                pad_empty_paragraph(scope, runtime_ptr, &insertion, block, &is_editable)?;
+                return finish_paragraph(scope, runtime_ptr, insertion, point);
+            }
+            (block, point)
         }
         ParagraphContainer::LineBreak => {
             return insert_line_break_at_range(
@@ -171,6 +188,19 @@ pub(crate) fn replace_editable_selection_paragraph(
         )?
     };
     finish_paragraph(scope, runtime_ptr, insertion, caret)
+}
+
+fn block_after_selected_blocks(
+    dom: &DomHost,
+    [start, end]: [SelectionBoundarySnapshot; 2],
+) -> Option<DomHandle> {
+    if start.container != end.container || start.offset >= end.offset {
+        return None;
+    }
+    dom.child_handles(start.container)
+        .skip(start.offset as usize)
+        .take_while(|&child| dom.node(child).is_some_and(is_prohibited_paragraph_child))
+        .nth((end.offset - start.offset) as usize)
 }
 
 fn finish_paragraph<'s>(
