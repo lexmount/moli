@@ -1191,12 +1191,22 @@ contracts while iterating with
 MOLI_INSPECTOR_ROUTING_SCENARIOS=raw_cdp_active_javascript_main_io_lane_matrix \
   uv run moli-cdp-smoke --group inspector-routing
 
+MOLI_INSPECTOR_ROUTING_SCENARIOS=raw_cdp_capture_timeout_interrupt,raw_cdp_capture_timeout_close \
+  uv run moli-cdp-smoke --group inspector-routing
+
 MOLI_INSPECTOR_ROUTING_SCENARIOS=raw_cdp_nested_v8_main_receiver_matrix,raw_cdp_nested_non_v8_main_receiver_matrix \
   uv run moli-cdp-smoke --group inspector-routing
 
 MOLI_INSPECTOR_ROUTING_SCENARIOS=raw_cdp_dedicated_worker_active_javascript_interrupt,raw_cdp_shared_worker_active_javascript_interrupt \
   uv run moli-cdp-smoke --group inspector-routing
 ```
+
+The capture scenarios issue screenshot, MHTML, and DOM snapshot requests
+while a load handler is running a loop. The interrupt case waits 11 seconds
+to detect a server that cuts off slow captures at 10 seconds. It then
+interrupts the script and checks the replies against their original IDs.
+The close case exercises target teardown while the captures are pending
+and checks that the browser connection remains usable.
 
 The Chromium 147 IO catalog exercised by the complete group is:
 

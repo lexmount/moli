@@ -41,6 +41,18 @@ async def run_inspector_routing_group(
             ),
         ),
         (
+            "raw_cdp_capture_timeout_interrupt",
+            lambda client, page: _capture_after_client_timeout(
+                client, page, fixture, results, close_target=False
+            ),
+        ),
+        (
+            "raw_cdp_capture_timeout_close",
+            lambda client, page: _capture_after_client_timeout(
+                client, page, fixture, results, close_target=True
+            ),
+        ),
+        (
             "raw_cdp_dedicated_worker_active_javascript_interrupt",
             lambda client, page: _worker_active_javascript_interrupt(
                 client, page, fixture, results, target_type="worker"
@@ -386,6 +398,90 @@ for (;;) {}"""
             "Runtime.terminateExecution",
         ],
         observed={"responseOrder": response_order},
+    )
+
+
+async def _capture_after_client_timeout(
+    client: RawCdpClient,
+    page: InspectorRoutingPage,
+    fixture: str,
+    results: list[dict[str, Any]],
+    *,
+    close_target: bool,
+) -> None:
+    await _reset_witness(fixture)
+    session = page.primary_session_id
+    script = """addEventListener('load', () => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', '/inspector-routing-witness/entered', false);
+        xhr.send();
+        for (;;) {}
+    });"""
+    install = await client.send(
+        "Page.addScriptToEvaluateOnNewDocument", {"source": script}, session_id=session
+    )
+    await client.recv_until_id(install, timeout=5)
+    try:
+        nav = await client.send(
+            "Page.navigate", {"url": f"{fixture}/plain?blocked-load"}, session_id=session
+        )
+        await client.recv_until_id(nav, timeout=5)
+        await _wait_for_witness(fixture, expected_count=1)
+        captures = {
+            await client.send(method, params, session_id=session): (method, field)
+            for method, params, field in (
+                ("Page.captureScreenshot", {"format": "png"}, "data"),
+                ("Page.captureSnapshot", {"format": "mhtml"}, "data"),
+                ("DOMSnapshot.captureSnapshot", {"computedStyles": []}, "documents"),
+            )
+        }
+        # A long client wait catches a server imposing ChromeDriver's 10s
+        # screenshot deadline. Closing only needs captures to be in flight.
+        budget = 0.2 if close_target else 11.0
+        for message in await _recv_for(client, budget):
+            if message.get("id") in captures:
+                method, _ = captures[message["id"]]
+                outcome = message.get("error", "success")
+                raise SmokeError(f"{method} replied during blocked load: {outcome}")
+
+        if close_target:
+            action = "Target.closeTarget"
+            close = await client.send(action, {"targetId": page.target_id})
+            closed, seen = await client.recv_until_id(close, timeout=5)
+            assert_equal(closed["result"]["success"], True, action)
+            if not any(
+                m.get("method") == "Inspector.detached" and m.get("sessionId") == session
+                for m in seen
+            ):
+                await _recv_until_session_event(client, session, "Inspector.detached", timeout=5)
+            # A detached session need not deliver its outstanding replies.
+            version = await client.send("Browser.getVersion")
+            await client.recv_until_id(version, timeout=5)
+        else:
+            action = "Runtime.terminateExecution"
+            interrupt = await client.send(action, session_id=session)
+            replies, _ = await _recv_responses(client, {*captures, interrupt}, timeout=5)
+            assert_equal(replies[interrupt].get("result"), {}, action)
+            for request_id, (method, field) in captures.items():
+                reply = replies[request_id]
+                assert_equal(reply.get("sessionId"), session, method)
+                if not reply.get("result", {}).get(field):
+                    raise SmokeError(f"{method} failed after interrupt: {reply.get('error')}")
+            fresh = await client.send("Page.captureScreenshot", session_id=session)
+            image, seen = await client.recv_until_id(fresh, timeout=5)
+            if not image["result"].get("data") or any(m.get("id") in replies for m in seen):
+                raise SmokeError("Expected a fresh screenshot and no duplicate responses")
+    except Exception:
+        await _best_effort_terminate_execution(client, page.attached_session_id)
+        raise
+
+    record_contract(
+        results,
+        "raw_cdp_capture_timeout_close" if close_target else "raw_cdp_capture_timeout_interrupt",
+        contract=f"Captures stay pending through the client deadline and {action} remains usable.",
+        source="Chromium CDP with a non-yielding load handler",
+        commands=[method for method, _ in captures.values()] + [action],
+        observed={"clientTimeoutSeconds": budget},
     )
 
 
