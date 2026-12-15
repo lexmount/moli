@@ -690,8 +690,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn malformed_registration_fails_lookup_without_unregistering_the_scope() -> anyhow::Result<()> {
+    #[tokio::test]
+    async fn malformed_registration_fails_lookup_without_unregistering_the_scope()
+    -> anyhow::Result<()> {
         let temp = TempStorePath::new("bad-version");
         let store = temp.open()?;
         let good = stored_registration();
@@ -708,6 +709,16 @@ mod tests {
             .query_registrations(StoredRegistrationLookup::All)
             .unwrap_err();
         assert!(error.is::<serde_json::Error>());
+        let error = store
+            .query_registrations(StoredRegistrationLookup::Key(&registration_key_for(&bad)))
+            .unwrap_err();
+        assert!(error.is::<serde_json::Error>());
+        assert_eq!(
+            store
+                .registrations_for_url(&bad.storage_key, &bad.scope_url)
+                .await?,
+            vec![good.clone()]
+        );
         assert_eq!(
             store.registration_for_key(&registration_key_for(&good)),
             Some(good.clone())
@@ -720,6 +731,75 @@ mod tests {
             [],
         )?;
         assert_eq!(temp.open()?.registrations(), vec![good, bad]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn navigation_restores_a_healthy_scope_despite_malformed_overlapping_metadata()
+    -> anyhow::Result<()> {
+        use crate::runtime::{RendererBrowserContextRuntime, RendererWorkerContextRuntime};
+
+        let temp = TempStorePath::new("overlapping-scopes");
+        let store = temp.open()?;
+        let app = stored_registration();
+        let mut root = stored_registration();
+        root.scope_url = app.scope_url.join("/")?;
+        root.version_id = ServiceWorkerVersionId(2);
+        let mut waiting = stored_registration();
+        waiting.scope_url = root.scope_url.clone();
+        waiting.version_id = ServiceWorkerVersionId(3);
+        waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        store.store_installed_version(app.clone())?;
+        store.store_installed_version(root.clone())?;
+        store.store_installed_version(waiting.clone())?;
+        store.close()?;
+        rusqlite::Connection::open(&temp.path)?
+            .execute("UPDATE versions SET properties='{' WHERE version_id=3", [])?;
+
+        {
+            let worker = RendererWorkerContextRuntime::new(
+                crate::message_port_runtime::new_message_port_registry(),
+                crate::broadcast_channel_runtime::new_broadcast_channel_registry(),
+            );
+            let browser = RendererBrowserContextRuntime::new_with_worker_context_and_service_worker_store_for_test(
+                worker, temp.open()?,
+            );
+            let client = browser
+                .prepare_service_worker_main_resource_client(
+                    &app.scope_url.join("index.html")?,
+                    false,
+                )
+                .await
+                .expect("navigation should restore the matching app registration");
+            let service = browser.service_worker_runtime();
+            let controller = service.matching_controller_for_client(client.id()).unwrap();
+            assert_eq!(controller.scope_url(), &app.scope_url);
+            // The root's active slot must not be published without its waiting slot.
+            assert_eq!(service.diagnostics_snapshot().registration_count, 1);
+        }
+
+        rusqlite::Connection::open(&temp.path)?.execute(
+            "UPDATE versions SET properties=(SELECT properties FROM versions WHERE version_id=2) WHERE version_id=3",
+            [],
+        )?;
+        assert_eq!(temp.open()?.registrations(), vec![root, waiting, app]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn navigation_propagates_script_query_errors() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("script-query-error");
+        let store = temp.open()?;
+        let app = stored_registration();
+        store.store_installed_version(app.clone())?;
+        store.close()?;
+        rusqlite::Connection::open(&temp.path)?.execute("DROP TABLE script_resources", [])?;
+        let error = temp
+            .open()?
+            .registrations_for_url(&app.storage_key, &app.scope_url)
+            .await
+            .unwrap_err();
+        assert!(error.is::<rusqlite::Error>());
         Ok(())
     }
 
