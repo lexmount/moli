@@ -4638,6 +4638,67 @@ fn exec_command_partial_font_removal_keeps_containers_and_formats_their_other_ru
 }
 
 #[test]
+fn exec_command_font_size_restores_the_inherited_size_without_wrapping_the_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-size.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const css of [true, false]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    for (const size of ["xx-small", "large", "2em"]) {
+      const wrap = text => css || size !== "large"
+        ? '<span style="font-size: ' + size + ';">' + text + '</span>'
+        : '<font size="4">' + text + '</font>';
+      for (const backward of [false, true]) {
+        box.innerHTML = '<p id="keep" style="font-size:' + size + '">foobarbaz</p>';
+        const paragraph = box.firstChild, text = paragraph.firstChild, original = box.innerHTML;
+        const previous = getComputedStyle(paragraph).fontSize;
+        selection.setBaseAndExtent(text, backward ? 6 : 3, text, backward ? 3 : 6);
+        const range = selection.getRangeAt(0);
+        const changed = document.execCommand("fontSize", false, "3");
+        const actual = box.innerHTML;
+        if (!changed || paragraph !== box.firstChild ||
+            actual !== '<p id="keep">' + wrap("foo") + 'bar' + wrap("baz") + '</p>' ||
+            getComputedStyle(paragraph.firstElementChild).fontSize !== previous ||
+            getComputedStyle(paragraph.lastElementChild).fontSize !== previous ||
+            selection.getRangeAt(0) !== range || selection.toString() !== "bar" ||
+            selection.direction !== (backward ? "backward" : "forward") ||
+            document.queryCommandValue("fontSize") !== "3" ||
+            !document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== actual)
+          failures.push([css, size, backward, actual]);
+      }
+    }
+    box.innerHTML = '<div style="font-size:2em"><i style="font-size:50%">foo</i>bar<b style="font-size:12px">baz</b></div>';
+    const block = box.firstChild, relative = block.firstChild, fixed = block.lastChild;
+    const before = getComputedStyle(relative).fontSize;
+    selection.setBaseAndExtent(relative.nextSibling, 0, relative.nextSibling, 3);
+    if (!document.execCommand("fontSize", false, "3") || block.style.fontSize ||
+        relative.parentNode.style.fontSize !== "2em" || getComputedStyle(relative).fontSize !== before ||
+        fixed.parentNode !== block || selection.toString() !== "bar")
+      failures.push([css, "relative child", box.innerHTML]);
+    for (const [source, target] of [["large", "5"], ["large !important", "3"]]) {
+      box.innerHTML = '<p style="font-size:' + source + '">foobarbaz</p>';
+      const p = box.firstChild, text = p.firstChild;
+      selection.setBaseAndExtent(text, 3, text, 6);
+      if (!document.execCommand("fontSize", false, target) ||
+          p.style.fontSize !== "large" || selection.toString() !== "bar" ||
+          document.queryCommandValue("fontSize") !== target)
+        failures.push([css, source, target, box.innerHTML]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).expect("restore inherited font size");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_mixed_font_runs_distinguish_active_and_requested_values() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-mixed-fonts.test/",
