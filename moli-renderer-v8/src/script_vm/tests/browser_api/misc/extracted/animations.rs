@@ -348,6 +348,32 @@ fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
     );
 }
 #[test]
+fn document_and_shadow_root_get_animations_query_their_own_tree() {
+    let mut vm = new_parsed_test_vm(
+        "https://tree-animation-query.test/",
+        "<!doctype html><body><div id='host'></div><div id='light'></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const root = document.getElementById('host').attachShadow({mode: 'open'});
+            const target = root.appendChild(document.createElement('div'));
+            const shadowAnimation = target.animate([], 10_000);
+            const lightAnimation = document.getElementById('light').animate([], 10_000);
+            const documentList = document.getAnimations();
+            const shadowList = root.getAnimations();
+            JSON.stringify([
+                documentList.length === 1 && documentList[0] === lightAnimation,
+                shadowList.length === 1 && shadowList[0] === shadowAnimation,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true]",
+    );
+}
+
+#[test]
 fn keyframe_effect_applies_background_image_against_document_base_url() {
     let mut vm = new_parsed_test_vm(
         "https://animations.test/page.html",

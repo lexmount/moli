@@ -48,6 +48,20 @@ struct ElementAnimationPrototypeDeclaration {
     get_animations: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Document, enumerable)]
+struct DocumentAnimationPrototypeDeclaration {
+    #[webapi(method, length = 0, callback = tree_get_animations_callback)]
+    get_animations: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable)]
+struct ShadowRootAnimationPrototypeDeclaration {
+    #[webapi(method, length = 0, callback = tree_get_animations_callback)]
+    get_animations: (),
+}
+
 #[derive(WebApiObject)]
 #[webapi(plain)]
 struct AnimationFinishMicrotaskPayloadDeclaration<'s> {
@@ -73,6 +87,12 @@ pub(super) fn install_animation_template_bindings<'s>(
         }
         "Document" => {
             timeline::DocumentTimelineAttributeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+            DocumentAnimationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "ShadowRoot" => {
+            ShadowRootAnimationPrototypeDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
         }
@@ -259,24 +279,89 @@ fn element_get_animations_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let mut animations = Vec::new();
-    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, args.this()) {
-        let runtime = unsafe { &*runtime_ptr };
-        if crate::native_bridge::element::css_animation_start_applies(runtime, handle)
-            && let Some(animation) = new_running_animation(scope)
-        {
-            set_private_value(
-                scope,
-                animation,
-                CSS_ANIMATION_TARGET_SLOT,
-                args.this().into(),
-            );
-            animations.push(animation.into());
-        }
+    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, args.this())
+        && crate::native_bridge::element::css_animation_start_applies(
+            unsafe { &*runtime_ptr },
+            handle,
+        )
+        && let Some(animation) = new_element_css_animation(scope, args.this())
+    {
+        animations.push(animation.into());
     }
     let mut scripted = element_registry::for_element(scope, args.this());
     scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
     animations.extend(scripted.into_iter().map(v8::Local::<v8::Value>::from));
     rv.set(v8::Array::new_with_elements(scope, &animations).into());
+}
+
+fn tree_get_animations_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let root = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Document or ShadowRoot receiver validation");
+    let animations = animations_in_tree(scope, root);
+    rv.set(v8::Array::new_with_elements(scope, &animations).into());
+}
+
+fn animations_in_tree<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    root: v8::Local<'s, v8::Object>,
+) -> Vec<v8::Local<'s, v8::Value>> {
+    let Ok((runtime_ptr, root_handle)) = node_runtime_and_handle_from_object(scope, root) else {
+        return Vec::new();
+    };
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let mut handles = Vec::new();
+    let mut stack = vec![root_handle];
+    while let Some(handle) = stack.pop() {
+        if dom
+            .node(handle)
+            .is_some_and(|node| node.as_element().is_some())
+        {
+            handles.push(handle);
+        }
+        stack.extend(dom.child_handles_reversed(handle));
+    }
+
+    let mut animations = Vec::new();
+    let mut scripted = Vec::new();
+    for handle in handles {
+        let css_applies = crate::native_bridge::element::css_animation_start_applies(
+            unsafe { &*runtime_ptr },
+            handle,
+        );
+        let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
+        let target = if handle == root_handle {
+            Some(root)
+        } else if css_applies {
+            bridge.wrap_handle_for_receiver(scope, runtime_ptr, root, handle)
+        } else {
+            bridge.cached_handle_wrapper(scope, handle)
+        };
+        let Some(target) = target else {
+            continue;
+        };
+        if css_applies && let Some(animation) = new_element_css_animation(scope, target) {
+            animations.push(animation.into());
+        }
+        scripted.extend(element_registry::for_element(scope, target));
+    }
+    scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
+    animations.extend(scripted.into_iter().map(v8::Local::<v8::Value>::from));
+    animations
+}
+
+fn new_element_css_animation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let context = target.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let animation = new_running_animation(scope)?;
+    set_private_value(scope, animation, CSS_ANIMATION_TARGET_SLOT, target.into());
+    Some(animation)
 }
 
 fn new_keyframe_effect_for_target<'s>(
