@@ -277,6 +277,9 @@ pub(crate) use event_handlers::{
     inline_handler_event_type, node_event_handler_getter_function,
     node_event_handler_setter_function,
 };
+use event_handlers::{
+    HtmlBodyWindowEventHandlersDeclaration, HtmlFrameSetWindowEventHandlersDeclaration,
+};
 pub(crate) use events::ClickEventSource;
 use events::construct_click_event;
 pub(crate) use events::construct_element_focus_event;
@@ -1466,18 +1469,14 @@ pub(crate) fn install_element_template_bindings<'s>(
         "HTMLLIElement" => install!(HtmlLiElementValuePrototypeDeclaration),
         "HTMLOListElement" => install!(HtmlOListElementPrototypeDeclaration),
         "HTMLUListElement" => install!(HtmlUListElementPrototypeDeclaration),
-        "HTMLBodyElement" | "HTMLFrameSetElement" => {
-            install_global_event_handler_templates_for_owner(
-                scope,
-                template,
-                GlobalEventHandlerOwner::BodyOrFrameSet,
-            );
-            if interface_name == "HTMLBodyElement" {
-                install!(HtmlBodyElementLegacyPrototypeDeclaration);
-            } else {
-                install!(HtmlFrameSetElementLegacyPrototypeDeclaration);
-            }
-        }
+        "HTMLBodyElement" => install!(
+            HtmlBodyWindowEventHandlersDeclaration,
+            HtmlBodyElementLegacyPrototypeDeclaration,
+        ),
+        "HTMLFrameSetElement" => install!(
+            HtmlFrameSetWindowEventHandlersDeclaration,
+            HtmlFrameSetElementLegacyPrototypeDeclaration,
+        ),
         "HTMLHRElement" => install!(HtmlHrElementLegacyPrototypeDeclaration),
         "HTMLFontElement" => install!(HtmlFontElementLegacyPrototypeDeclaration),
         "HTMLMarqueeElement" => install!(HtmlMarqueeElementLegacyPrototypeDeclaration),
