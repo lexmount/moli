@@ -11,10 +11,10 @@ use crate::{
     domains::{
         log_output_state::{TargetLogOutputQueueState, TargetNetworkLogEntry},
         network::{
-            CapturedRequestBody, CapturedResponseBody, NavigationFetchHopIds,
-            NetworkBacklogPreferredRequestId, PendingNetworkBacklogDeliverySnapshot,
-            RetiringTargetNetworkAgentState, TargetNetworkAgentState,
-            TargetNetworkBacklogPreparedDelivery,
+            CapturedRequestBody, CapturedResponseBody, CapturedResponseBodyState,
+            NavigationFetchHopIds, NetworkBacklogPreferredRequestId,
+            PendingNetworkBacklogDeliverySnapshot, RetiringTargetNetworkAgentState,
+            TargetNetworkAgentState, TargetNetworkBacklogPreparedDelivery,
         },
         observable_output::{
             ObservableSourceIdentity, TargetRuntimeObservableQueueState,
@@ -1416,7 +1416,6 @@ impl TargetRuntimeSlot {
 
     fn sync_network_subscription(&mut self) {
         let enabled = self.has_network_event_listeners();
-        let limit = self.network_agent.sync_response_body_limits();
         if let Some(subscription) = &self.network_subscription {
             if !enabled && subscription.enabled() {
                 // A late completion from the old observation must not populate
@@ -1424,7 +1423,9 @@ impl TargetRuntimeSlot {
                 self.document_certificate = Default::default();
             }
             subscription.set_response_body_limit(if enabled {
-                limit.max(self.network_collector_limit)
+                self.network_agent
+                    .response_body_limit()
+                    .max(self.network_collector_limit)
             } else {
                 0
             });
@@ -1529,8 +1530,11 @@ impl TargetRuntimeSlot {
         response_body: String,
         session_ids: impl IntoIterator<Item = Option<String>>,
     ) {
-        self.network_agent
-            .record_captured_response_body(request_id, response_body, session_ids);
+        self.record_captured_response_body_source(
+            request_id,
+            CapturedBody::from_string(response_body),
+            session_ids,
+        );
     }
 
     #[cfg(test)]
@@ -1557,14 +1561,13 @@ impl TargetRuntimeSlot {
         collector_ids: impl IntoIterator<Item = String>,
         collection_was_gated: bool,
     ) {
-        self.network_agent
-            .record_captured_response_body_source_with_collector_scope(
-                request_id,
-                response_body,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
+        self.network_agent.record_response(
+            request_id,
+            CapturedResponseBodyState::Ready(response_body),
+            session_ids,
+            collector_ids,
+            collection_was_gated,
+        );
     }
 
     pub(crate) fn record_captured_request_body_with_collector_scope(
@@ -1592,13 +1595,13 @@ impl TargetRuntimeSlot {
         collector_ids: impl IntoIterator<Item = String>,
         collection_was_gated: bool,
     ) {
-        self.network_agent
-            .record_pending_response_body_with_collector_scope(
-                request_id,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
+        self.network_agent.record_response(
+            request_id,
+            CapturedResponseBodyState::Pending,
+            session_ids,
+            collector_ids,
+            collection_was_gated,
+        );
     }
 
     pub(crate) fn record_failed_response_body_with_collector_scope(
@@ -1609,14 +1612,13 @@ impl TargetRuntimeSlot {
         collector_ids: impl IntoIterator<Item = String>,
         collection_was_gated: bool,
     ) {
-        self.network_agent
-            .record_failed_response_body_with_collector_scope(
-                request_id,
-                error_text,
-                session_ids,
-                collector_ids,
-                collection_was_gated,
-            );
+        self.network_agent.record_response(
+            request_id,
+            CapturedResponseBodyState::Failed(error_text),
+            session_ids,
+            collector_ids,
+            collection_was_gated,
+        );
     }
 
     #[cfg(test)]
@@ -1625,10 +1627,29 @@ impl TargetRuntimeSlot {
         request_id: String,
         session_ids: impl IntoIterator<Item = Option<String>>,
     ) {
-        self.network_agent
-            .record_pending_response_body(request_id, session_ids);
+        self.record_pending_response_body_with_collector_scope(request_id, session_ids, [], false);
     }
 
+    pub(crate) fn charge_response_body_chunk(
+        &mut self,
+        request_id: &str,
+        sessions: &[Option<String>],
+        len: usize,
+    ) {
+        self.network_agent
+            .charge_response_body_chunk(request_id, sessions, len);
+    }
+
+    pub(crate) fn response_body_for_session(
+        &self,
+        request_id: &str,
+        session_id: Option<&str>,
+    ) -> Option<&CapturedResponseBody> {
+        self.network_agent
+            .response_body_for_session(request_id, session_id)
+    }
+
+    #[cfg(test)]
     pub(crate) fn captured_response_body(&self, request_id: &str) -> Option<&CapturedResponseBody> {
         self.network_agent.captured_response_body(request_id)
     }
@@ -1649,14 +1670,6 @@ impl TargetRuntimeSlot {
 
     pub(crate) fn clear_network_body_artifacts(&mut self) {
         self.network_agent.clear_body_artifacts();
-    }
-
-    pub(crate) fn remove_captured_response_body_visibility_for_session(
-        &mut self,
-        session_id: Option<&str>,
-    ) {
-        self.network_agent
-            .remove_captured_response_body_visibility_for_session(session_id);
     }
 
     pub(crate) fn allocate_io_stream_handle(&mut self) -> String {

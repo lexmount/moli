@@ -2750,6 +2750,9 @@ document.body.setAttribute('data-xhr-status', String(xhr.status));
     let mut bc = BrowserContext::new("BID-1".into());
     bc.set_active_target_id("TID-1");
     bc.attach_active_session("SID-1");
+    if !over_limit {
+        assert!(bc.assign_attached_session_to_target("TID-1", "SID-small".to_owned()));
+    }
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
 
     let mut enable = json!({
@@ -2762,6 +2765,14 @@ document.body.setAttribute('data-xhr-status', String(xhr.status));
     }
     ctx.process_async(enable).await;
     ctx.expect_result(43, json!({}), Some("SID-1"));
+    if !over_limit {
+        ctx.process_async(json!({
+            "id": 46, "method": "Network.enable", "sessionId": "SID-small",
+            "params": {"maxResourceBufferSize": 4}
+        }))
+        .await;
+        ctx.expect_result(46, json!({}), Some("SID-small"));
+    }
 
     ctx.process_async(json!({
         "id": 44,
@@ -2773,7 +2784,11 @@ document.body.setAttribute('data-xhr-status', String(xhr.status));
 
     flush_until_subresource_finished(&mut ctx, "XHR", 1, "page xhr network completion").await;
 
-    let messages = ctx.take_all();
+    let messages = ctx
+        .take_all()
+        .into_iter()
+        .filter(|message| message["sessionId"] == "SID-1")
+        .collect::<Vec<_>>();
     let xhr_request = messages
         .iter()
         .find(|message| {
@@ -2845,6 +2860,16 @@ document.body.setAttribute('data-xhr-status', String(xhr.status));
                 "base64Encoded": false
             }),
             Some("SID-1"),
+        );
+        ctx.process_async(json!({
+            "id": 47, "method": "Network.getResponseBody", "sessionId": "SID-small",
+            "params": { "requestId": xhr_request_id }
+        }))
+        .await;
+        ctx.expect_error(
+            47,
+            -32000,
+            "Request content was evicted from inspector cache",
         );
     }
 

@@ -84,12 +84,6 @@ impl TargetNetworkListenerOwnerMut<'_> {
             .remove_network_session_observation_cursor(session_id);
     }
 
-    fn remove_captured_response_body_visibility_for_session(&mut self, session_id: Option<&str>) {
-        self.target
-            .runtime_slot
-            .remove_captured_response_body_visibility_for_session(session_id);
-    }
-
     fn clear_network_observation_artifacts_if_unobserved(&mut self) {
         if !self.target.runtime_slot.has_network_event_listeners() {
             self.target.runtime_slot.clear_captured_response_bodies();
@@ -135,7 +129,6 @@ impl TargetNetworkListenerOwnerMut<'_> {
             self.set_primary_network_enabled(false);
         }
         self.remove_network_observation_cursor(listener_session_id.as_deref());
-        self.remove_captured_response_body_visibility_for_session(listener_session_id.as_deref());
         self.clear_network_observation_artifacts_if_unobserved();
         true
     }
@@ -302,12 +295,9 @@ impl CdpConnection {
     ) -> Option<&CapturedResponseBody> {
         self.browser_contexts().find_map(|browser_context| {
             browser_context.page_targets.iter().find_map(|target| {
-                target
-                    .runtime_slot()
-                    .captured_response_body(request_id)
-                    .filter(|body| {
-                        body.is_visible_to_session(session_id) || body.is_visible_to_session(None)
-                    })
+                let slot = target.runtime_slot();
+                slot.response_body_for_session(request_id, session_id)
+                    .or_else(|| slot.response_body_for_session(request_id, None))
             })
         })
     }
@@ -527,12 +517,14 @@ impl CdpConnection {
         let Some(route) = self.target_session_route_for_target_id(target_id) else {
             return false;
         };
-        let enabled = self.set_network_listener_enabled_for_owner(
-            &crate::conn::CommandOwnerScope::for_route(route),
-            true,
-        );
-        if enabled {
-            self.refresh_network_collector_limits();
+        let limit = route.browser_context_id().map_or(0, |context_id| {
+            self.network_data_collectors
+                .response_body_limit(target_id, context_id)
+        });
+        let owner = crate::conn::CommandOwnerScope::for_route(route);
+        let enabled = self.set_network_listener_enabled_for_owner(&owner, true);
+        if enabled && let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(&owner) {
+            slot.set_network_collector_limit(limit);
         }
         enabled
     }
@@ -1050,11 +1042,11 @@ mod tests {
             .expect("background runtime slot");
         assert!(!slot.primary_network_events_enabled());
         assert!(slot.attached_network_events_enabled_for_session("SID-attached"));
-        let shared = slot
-            .captured_response_body("REQ-shared")
-            .expect("shared body should remain while attached can observe it");
-        assert!(!shared.is_visible_to_session(None));
-        assert!(shared.is_visible_to_session(Some("SID-attached")));
+        assert!(slot.response_body_for_session("REQ-shared", None).is_none());
+        assert!(
+            slot.response_body_for_session("REQ-shared", Some("SID-attached"))
+                .is_some()
+        );
         assert!(
             slot.captured_response_body("REQ-primary-only").is_none(),
             "primary-only body should be dropped when primary Network is disabled"
@@ -1088,11 +1080,11 @@ mod tests {
             .expect("background runtime slot");
         assert!(slot.primary_network_events_enabled());
         assert!(!slot.attached_network_events_enabled_for_session("SID-attached"));
-        let shared = slot
-            .captured_response_body("REQ-shared")
-            .expect("shared body should remain while primary can observe it");
-        assert!(shared.is_visible_to_session(None));
-        assert!(!shared.is_visible_to_session(Some("SID-attached")));
+        assert!(slot.response_body_for_session("REQ-shared", None).is_some());
+        assert!(
+            slot.response_body_for_session("REQ-shared", Some("SID-attached"))
+                .is_none()
+        );
         assert!(
             slot.captured_response_body("REQ-aux-only").is_none(),
             "attached-only body should be dropped when attached Network is disabled"

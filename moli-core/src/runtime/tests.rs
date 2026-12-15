@@ -3852,6 +3852,18 @@ async fn async_xhr_send_returns_before_slow_network_response() -> Result<()> {
             .await?
             .contains("data-xhr-state=\"settled-slow\"")
     );
+    // Rust callers can first choose a body matcher after the XHR has finished.
+    browser
+        .wait_for_subresource_response(
+            &mut page,
+            SubresourceResponseWaitCriteria {
+                url_contains: Some("/wait-until-slow-data".to_owned()),
+                body_contains: Some("settled-slow".to_owned()),
+                ..Default::default()
+            },
+            Duration::from_secs(2),
+        )
+        .await?;
 
     server.abort();
     Ok(())

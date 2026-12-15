@@ -42,18 +42,15 @@ impl BodyKind {
         session_id: Option<&str>,
     ) -> Result<CapturedBody> {
         let body = match self {
-            Self::Response => {
-                let body = slot
-                    .captured_response_body(request_id)
-                    .ok_or(self.missing())?;
-                anyhow::ensure!(body.is_visible_to_session(session_id), self.missing());
-                body.captured_body()?
-            }
+            Self::Response => slot
+                .response_body_for_session(request_id, session_id)
+                .ok_or(self.missing())?
+                .captured_body()?,
             Self::PostData => {
                 let body = slot.captured_request_body(request_id).ok_or_else(|| {
                     if slot
-                        .captured_response_body(request_id)
-                        .is_some_and(|body| body.is_visible_to_session(session_id))
+                        .response_body_for_session(request_id, session_id)
+                        .is_some()
                     {
                         BodyReadError::NoPostData
                     } else {

@@ -1716,6 +1716,7 @@ impl ScriptVm {
                             trace_fields,
                             finish_body_started,
                         );
+                        let retain_for_page = streaming.xhr_response.as_ref().is_some_and(|xhr| xhr.retain_for_page());
                         let xhr_delivery_body = if let PendingSubresourceContinuation::Xhr { xhr, .. } =
                             &streaming.pending.continuation
                         {
@@ -1824,7 +1825,7 @@ impl ScriptVm {
                             context_host.borrow_mut().record_streaming_xhr_body(
                                 handle,
                                 response_body,
-                                streaming.pending.load.request_client().network_events_enabled(),
+                                retain_for_page,
                             );
                         } else {
                             let mut network_record =

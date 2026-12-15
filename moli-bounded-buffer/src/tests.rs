@@ -25,6 +25,21 @@ fn lowering_limits_removes_oversized_entries_before_evicting_in_order() {
 }
 
 #[test]
+fn growing_an_entry_preserves_order_and_drops_oversized_entries() {
+    let mut buffer = BoundedByteBuffer::new(ByteLimits::new(6, 5));
+    buffer.insert("first", (), 2);
+    buffer.insert("second", (), 2);
+    assert!(buffer.grow("first", 2).is_empty());
+    assert_eq!(buffer.grow("second", 1), [("first", ())]);
+    assert_eq!(buffer.used_bytes(), 3);
+    assert!(buffer.grow("first", 1).is_empty());
+    buffer.insert("last", (), 3);
+    assert_eq!(buffer.grow("second", 1), [("second", ())]);
+    assert_eq!(buffer.grow("last", usize::MAX), [("last", ())]);
+    assert!(buffer.is_empty());
+}
+
+#[test]
 fn accepts_entries_at_exact_limits() {
     let mut buffer = BoundedByteBuffer::new(ByteLimits::new(4, 4));
 
