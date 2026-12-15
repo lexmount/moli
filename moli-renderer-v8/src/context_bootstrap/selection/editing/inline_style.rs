@@ -931,7 +931,12 @@ impl EditingInlineStyleOverrides {
         while node != self.host && !dom.dom().contains(node, limit) {
             let element = dom.node(node)?;
             let link = super::link::is_editing_link(element);
-            if !link && !super::is_inline_formatting(element) {
+            // Deletion also removes plain inline containers. Capture their
+            // typing style before removing them, including UA styles on kbd.
+            if !link
+                && !super::is_inline_formatting(element)
+                && !super::deletion::is_plain_inline_container(observation.runtime(), node)
+            {
                 break;
             }
             let parent = dom.parent_node(node)?;
