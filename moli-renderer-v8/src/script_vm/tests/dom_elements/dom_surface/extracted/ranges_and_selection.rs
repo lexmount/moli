@@ -9045,6 +9045,69 @@ fn exec_command_line_break_trims_only_collapsed_line_edges() {
 }
 
 #[test]
+fn exec_command_line_break_preserves_selected_inline_formatting() {
+    let mut vm = new_parsed_test_vm(
+        "https://line-break-formatting.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  document.execCommand("styleWithCSS", false, "true");
+  for (const mode of ["element", "backward", "preceding", "contents", "text"]) {
+    host.innerHTML = '<p>foo<span style="color:rgb(171, 205, 239)">bar</span>baz</p>';
+    const p = host.firstChild;
+    const run = p.querySelector("span");
+    const suffix = p.lastChild;
+    if (mode === "element") selection.setBaseAndExtent(p, 1, p, 2);
+    if (mode === "backward") selection.setBaseAndExtent(p, 2, p, 1);
+    if (mode === "preceding") selection.setBaseAndExtent(p.firstChild, 3, p, 2);
+    if (mode === "contents") selection.selectAllChildren(run);
+    if (mode === "text") selection.setBaseAndExtent(run.firstChild, 0, run.firstChild, 3);
+    if (!document.execCommand("insertLineBreak") ||
+        !selection.isCollapsed || p.textContent !== "foobaz" ||
+        run.parentNode !== p || run.innerHTML !== "<br>" || p.lastChild !== suffix)
+      return JSON.stringify([mode, "break", host.innerHTML]);
+    const changed = host.innerHTML;
+    if (!document.execCommand("insertText", false, "X") ||
+        p.textContent !== "fooXbaz" || suffix.data !== "baz" ||
+        getComputedStyle(selection.anchorNode.parentElement).color !== "rgb(171, 205, 239)")
+      return JSON.stringify([mode, "typing", host.innerHTML]);
+    if (!document.execCommand("undo") || host.innerHTML !== changed ||
+        !document.execCommand("undo") || host.textContent !== "foobarbaz" ||
+        !document.execCommand("redo") || host.innerHTML !== changed)
+      return JSON.stringify([mode, "history", host.innerHTML]);
+  }
+  document.execCommand("styleWithCSS", false, "false");
+  host.innerHTML = "<p>A<b><i>ab</i></b>z</p>";
+  const p = host.firstChild;
+  selection.setBaseAndExtent(p, 1, p, 2);
+  if (!document.execCommand("insertLineBreak") || p.innerHTML !== "A<b><i><br></i></b>z" ||
+      !document.queryCommandState("bold") || !document.queryCommandState("italic") ||
+      !document.execCommand("insertText", false, "Y") || p.textContent !== "AYz" ||
+      !selection.anchorNode.parentElement.closest("b") ||
+      !selection.anchorNode.parentElement.closest("i"))
+    return "nested: " + host.innerHTML;
+  for (const html of ["<span>ab</span>", '<span class="plain">ab</span>', "<img><b>ab</b>"]) {
+    p.innerHTML = "A" + html + "z";
+    selection.setBaseAndExtent(p, 1, p, p.childNodes.length - 1);
+    if (!document.execCommand("insertLineBreak") || p.innerHTML !== "A<br>z" ||
+        document.queryCommandState("bold") || document.queryCommandState("italic"))
+      return JSON.stringify(["plain", html, p.innerHTML]);
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("a line break should retain the selected formatting for typing");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_reuses_preformatted_newlines_at_the_end_of_a_line() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-terminal-newline.test/",
