@@ -207,3 +207,36 @@ fn shutdown_from_the_hosts_only_blocking_worker_does_not_wait_for_another_worker
         });
     }
 }
+
+#[test]
+fn shared_scheduler_keeps_admission_failure_and_shutdown_partition_local() {
+    let mut slow = Runtime::for_partition().unwrap();
+    let mut other = Runtime::for_partition().unwrap();
+    let handle = slow.handle();
+    let retired = other.handle();
+    assert_eq!(handle.handle.id(), retired.handle.id());
+    let worker = handle.clone();
+    let (started, ready) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    handle
+        .spawn(async move {
+            worker
+                .blocking(move || {
+                    started.send(()).unwrap();
+                    gate.recv().unwrap();
+                })
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    ready.recv().unwrap();
+    retired
+        .spawn(async { panic!("isolated task failure") })
+        .unwrap();
+    assert!(matches!(other.shutdown(), Err(RuntimeError::Task(_))));
+    assert!(matches!(retired.spawn(async {}), Err(RuntimeError::Closed)));
+    assert_eq!(handle.wait(async { 42 }).unwrap(), 42);
+    resume.send(()).unwrap();
+    slow.shutdown().unwrap();
+    assert!(matches!(handle.spawn(async {}), Err(RuntimeError::Closed)));
+}

@@ -94,7 +94,7 @@ impl fmt::Debug for StoragePartitionState {
 
 impl StoragePartitionState {
     pub fn open(profile_dir: Option<&Path>) -> Result<Self> {
-        let runtime = moli_sqlite::Runtime::new()?;
+        let runtime = moli_sqlite::Runtime::for_partition()?;
         let profile = profile_dir.map(BrowserProfile::open).transpose()?;
         Self::from_profile(profile.map(Arc::new), runtime)
     }
