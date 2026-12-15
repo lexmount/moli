@@ -10,6 +10,10 @@ Run `cargo run --locked -p molio -- --help` to see all startup options. By defau
 
 Use `--profile-dir DIRECTORY` to persist your molio profile. The address field opens URLs and submits search terms to DuckDuckGo. Address suggestions use visits from the current session.
 
+Open local pages by passing a `file://` URL at startup or entering it in the address bar. For example, run `cargo run --locked -p molio -- file:///tmp/example.html`. This keeps the usual restrictions on web pages accessing local files.
+
+Use `--block-host-file-access` or set `MOLI_BLOCK_HOST_FILE_ACCESS=1` to block file URLs and host paths supplied through automation, as in `moli`.
+
 Files save to your system's Downloads folder. Open the Downloads tab from the toolbar, the browser menu, or with Ctrl+J (Cmd+J on macOS). Search by file name or source, cancel a transfer, open a finished file, or reveal it in its folder. With `--profile-dir`, Molio restores download history on startup.
 
 The GPUI-CE window displays software frames from Moli's Realtime renderer. The raster worker writes into GPUI-allocated BGRA buffers, and the window uploads each completed frame by borrowing its pixels. The UI and platform crates are pinned to the same Git revision. Tabs have independent navigation history, zoom, and focus state. The page surface accepts keyboard, mouse, composition input, text clipboard shortcuts, and dropped files.

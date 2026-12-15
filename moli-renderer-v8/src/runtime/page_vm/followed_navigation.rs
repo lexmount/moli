@@ -94,20 +94,30 @@ impl LoadedFollowedLocationNavigation {
     }
 }
 
-pub(super) async fn load_followed_location_navigation(
+// A missing captured initiator does not imply that the browser chose the URL.
+enum FollowedNavigationSource {
+    BrowserUi,
+    Document(Url),
+    Captured(RendererNavigationInitiator),
+}
+
+async fn load_followed_location_navigation(
     loader: &ResourceRequestClient,
     runtime: &RendererBrowserContextRuntime,
-    initiator_url: Option<Url>,
+    source: FollowedNavigationSource,
     url: Url,
     request_method: String,
     request_body: Option<bytes::Bytes>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
-    initiator: Option<&RendererNavigationInitiator>,
     stream_downloads: bool,
     cancel: FetchCancelHandle,
 ) -> Result<LoadedFollowedLocationNavigation> {
     debug!(%url, "starting pre-commit location navigation fetch");
+    let initiator = match &source {
+        FollowedNavigationSource::Captured(initiator) => Some(initiator),
+        _ => None,
+    };
     if let Some(response) = about_blank_navigation_response(&url)
         .map(Ok)
         .or_else(|| crate::network_host::local_url_response_result(&url, &request_method))
@@ -150,13 +160,12 @@ pub(super) async fn load_followed_location_navigation(
         });
     }
     let request = build_followed_location_navigation_request(
-        initiator_url.as_ref(),
+        &source,
         &url,
         &request_method,
         request_body,
         request_headers,
         browser_navigation_kind,
-        initiator,
     )
     .map_err(|error| anyhow!("failed to build location navigation request: {error}"))?;
     let referrer_request = initiator.map(|source| (source, request.clone()));
@@ -606,38 +615,44 @@ fn external_raw_document_body_from_materialized_response(
 }
 
 fn build_followed_location_navigation_request(
-    initiator_url: Option<&Url>,
+    source: &FollowedNavigationSource,
     url: &Url,
     request_method: &str,
     request_body: Option<bytes::Bytes>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
-    initiator: Option<&RendererNavigationInitiator>,
 ) -> Result<Request> {
     Request::new_bytes(request_method, url.as_str(), request_body, request_headers).map(|request| {
         let request = request
             .with_request_mode(moli_fetch::RequestMode::Navigate)
             .with_top_level_navigation_cookie_context()
             .with_browser_navigation_kind(browser_navigation_kind);
-        if let Some(initiator) = initiator {
-            initiator
+        match source {
+            FollowedNavigationSource::Captured(initiator) => initiator
                 .authorize_file_navigation(request)
                 .with_initiator_url(initiator.url())
                 .with_request_origin(initiator.origin())
-                .with_subresource_request_metadata(initiator.request_metadata())
-        } else if let Some(initiator_url) = initiator_url {
-            request
+                .with_subresource_request_metadata(initiator.request_metadata()),
+            FollowedNavigationSource::Document(initiator_url) => request
                 .with_initiator_url(initiator_url)
-                .with_request_origin(moli_url::WebOrigin::from_url(initiator_url))
-        } else {
-            request
-                .with_request_origin(moli_url::WebOrigin::Opaque)
-                .without_inferred_referrer()
-                .with_cookie_context(
-                    moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(
-                        request_method,
-                    ),
-                )
+                .with_request_origin(moli_url::WebOrigin::from_url(initiator_url)),
+            FollowedNavigationSource::BrowserUi => {
+                let request = if url.scheme() == "file" {
+                    request.with_local_file_navigation_access(
+                        moli_fetch::LocalFileNavigationAccess::BrowserGranted,
+                    )
+                } else {
+                    request
+                };
+                request
+                    .with_request_origin(moli_url::WebOrigin::Opaque)
+                    .without_inferred_referrer()
+                    .with_cookie_context(
+                        moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(
+                            request_method,
+                        ),
+                    )
+            }
         }
     })
 }
@@ -709,25 +724,29 @@ impl PageVmFollowedNavigationRequest {
         runtime: RendererBrowserContextRuntime,
         cancel: FetchCancelHandle,
     ) -> impl Future<Output = Result<LoadedFollowedLocationNavigation>> + use<> {
-        let initiator_url = (!self.pending.from_address_bar).then(|| self.initiator_url.clone());
+        let source = if let Some(initiator) = &self.pending.navigation_initiator {
+            FollowedNavigationSource::Captured(initiator.clone())
+        } else if self.pending.from_browser_ui {
+            FollowedNavigationSource::BrowserUi
+        } else {
+            FollowedNavigationSource::Document(self.initiator_url.clone())
+        };
         let url = self.pending.url.clone();
         let method = self.pending.request_method.clone();
         let body = self.pending.request_body.clone();
         let headers = self.pending.request_headers.clone();
         let kind = self.pending.browser_navigation_kind;
-        let initiator = self.pending.navigation_initiator.clone();
         let stream_downloads = self.stream_downloads;
         async move {
             load_followed_location_navigation(
                 &loader,
                 &runtime,
-                initiator_url,
+                source,
                 url,
                 method,
                 body,
                 headers,
                 kind,
-                initiator.as_ref(),
                 stream_downloads,
                 cancel,
             )
@@ -1789,9 +1808,9 @@ impl PageVm {
 #[cfg(test)]
 mod tests {
     use super::{
-        LoadedFollowedLocationNavigation, about_blank_navigation_response,
-        build_followed_location_navigation_request, load_followed_location_navigation,
-        update_history_entry_after_redirect,
+        FollowedNavigationSource, LoadedFollowedLocationNavigation,
+        about_blank_navigation_response, build_followed_location_navigation_request,
+        load_followed_location_navigation, update_history_entry_after_redirect,
     };
     use crate::network::ResourceRequestClient;
     use crate::runtime::RendererBrowserContextRuntime;
@@ -1947,19 +1966,51 @@ mod tests {
     }
 
     #[test]
+    fn document_navigation_cannot_claim_the_browser_ui_file_grant() {
+        use moli_fetch::LocalFileNavigationAccess;
+
+        let target = Url::parse("file:///example.html").unwrap();
+        let access = |source| {
+            build_followed_location_navigation_request(
+                &source,
+                &target,
+                "GET",
+                None,
+                Vec::new(),
+                BrowserNavigationRequestKind::Navigate,
+            )
+            .unwrap()
+            .local_file_navigation_access()
+        };
+        assert_eq!(
+            access(FollowedNavigationSource::BrowserUi),
+            LocalFileNavigationAccess::BrowserGranted
+        );
+        for url in [
+            "about:blank",
+            "https://example.org/",
+            "file:///untrusted.html",
+        ] {
+            assert_eq!(
+                access(FollowedNavigationSource::Document(Url::parse(url).unwrap())),
+                LocalFileNavigationAccess::Denied
+            );
+        }
+    }
+
+    #[test]
     fn followed_location_navigation_request_uses_document_url_as_initiator() {
         let initiator_url =
             Url::parse("https://example.com/path/index.html?from=challenge").unwrap();
         let target_url = Url::parse("https://example.com/path/index.html?from=challenge").unwrap();
 
         let request = build_followed_location_navigation_request(
-            Some(&initiator_url),
+            &FollowedNavigationSource::Document(initiator_url.clone()),
             &target_url,
             "GET",
             None,
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
-            None,
         )
         .unwrap();
         let headers = outgoing_request_headers(&Default::default(), &request, None);
@@ -1997,13 +2048,12 @@ mod tests {
         let target_url = initiator_url.clone();
 
         let request = build_followed_location_navigation_request(
-            Some(&initiator_url),
+            &FollowedNavigationSource::Document(initiator_url),
             &target_url,
             "GET",
             None,
             Vec::new(),
             BrowserNavigationRequestKind::Reload,
-            None,
         )
         .unwrap();
         let headers = outgoing_request_headers(&Default::default(), &request, None);
@@ -2028,7 +2078,7 @@ mod tests {
         let body = bytes::Bytes::from_static(b"answer=42");
 
         let request = build_followed_location_navigation_request(
-            Some(&initiator_url),
+            &FollowedNavigationSource::Document(initiator_url),
             &target_url,
             "POST",
             Some(body.clone()),
@@ -2037,7 +2087,6 @@ mod tests {
                 "application/x-www-form-urlencoded".to_owned(),
             )],
             BrowserNavigationRequestKind::Navigate,
-            None,
         )
         .unwrap();
 
@@ -2061,13 +2110,12 @@ mod tests {
             let result = load_followed_location_navigation(
                 &loader,
                 &runtime.handle(),
-                Some(initiator.clone()),
+                FollowedNavigationSource::Document(initiator.clone()),
                 Url::parse("blob:https://navigation.test/unregistered").unwrap(),
                 method.to_owned(),
                 None,
                 Vec::new(),
                 BrowserNavigationRequestKind::Navigate,
-                None,
                 false,
                 FetchCancelHandle::new(),
             )
@@ -2083,13 +2131,12 @@ mod tests {
         let data = load_followed_location_navigation(
             &loader,
             &runtime.handle(),
-            Some(initiator),
+            FollowedNavigationSource::Document(initiator),
             Url::parse("data:text/html,<p>payload</p>").unwrap(),
             "POST".to_owned(),
             Some(bytes::Bytes::from_static(b"upload")),
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
-            None,
             false,
             FetchCancelHandle::new(),
         )

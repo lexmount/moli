@@ -30,7 +30,7 @@ pub(crate) struct PendingLocationNavigation {
     pub(crate) request_body: Option<bytes::Bytes>,
     pub(crate) request_headers: Vec<(String, String)>,
     pub(crate) browser_navigation_kind: BrowserNavigationRequestKind,
-    pub(crate) from_address_bar: bool,
+    pub(crate) from_browser_ui: bool,
     pub(crate) navigation_initiator: Option<crate::runtime::RendererNavigationInitiator>,
     pub(crate) initial_document_environment:
         Option<crate::runtime::RendererCapturedDocumentEnvironment>,
@@ -47,7 +47,7 @@ pub(crate) enum LocationNavigationSource {
         initiator: crate::runtime::RendererNavigationInitiator,
         initial_document_environment: Option<crate::runtime::RendererCapturedDocumentEnvironment>,
     },
-    AddressBar,
+    BrowserUi,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +172,7 @@ impl PageScriptHost {
     ) {
         self.clear_pending_top_level_navigation();
         let handoff = self.top_level_navigation_handoff_tx.next_handoff();
-        let from_address_bar = matches!(source, Some(LocationNavigationSource::AddressBar));
+        let from_browser_ui = matches!(source, Some(LocationNavigationSource::BrowserUi));
         let (navigation_initiator, initial_document_environment) = match source {
             Some(LocationNavigationSource::Document {
                 initiator,
@@ -193,7 +193,7 @@ impl PageScriptHost {
                 request_body,
                 request_headers,
                 browser_navigation_kind,
-                from_address_bar,
+                from_browser_ui,
                 navigation_initiator,
                 initial_document_environment,
                 entry_seed,
@@ -225,7 +225,7 @@ impl PageScriptHost {
                 request_body: None,
                 request_headers: Vec::new(),
                 browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
-                from_address_bar: false,
+                from_browser_ui: false,
                 navigation_initiator: None,
                 initial_document_environment: None,
                 entry_seed: None,
