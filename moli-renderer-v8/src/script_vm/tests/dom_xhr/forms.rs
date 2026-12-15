@@ -3427,6 +3427,44 @@ fn live_form_request_submit_rejects_empty_form_attribute_submitter() {
 }
 
 #[test]
+fn button_type_and_value_ignore_foreign_attributes() {
+    let mut vm =
+        new_storage_html_test_vm("https://button-type-and-value-ignore-foreign-attributes.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const form = document.createElement('form');
+          const button = document.createElement('button');
+          form.append(button);
+          document.body.append(form);
+          const ns = 'urn:other';
+          button.setAttributeNS(ns, 'type', 'reset');
+          button.setAttributeNS(ns, 'value', 'foreign');
+          const seen = [];
+          for (const name of ['submit', 'reset']) {
+            form.addEventListener(name, e => { seen.push(e.type); e.preventDefault(); });
+          }
+          if (button.type !== 'submit' || button.value !== '') return false;
+          button.click();
+          button.type = 'button';
+          button.value = 'local';
+          if (button.type !== 'button' || button.value !== 'local') return false;
+          button.click();
+          button.removeAttributeNS(null, 'type');
+          button.removeAttributeNS(null, 'value');
+          button.click();
+          return button.type === 'submit' && button.value === '' &&
+            seen.join(',') === 'submit,submit' && button.getAttributeNS(ns, 'type') === 'reset' &&
+            button.getAttributeNS(ns, 'value') === 'foreign';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn live_submit_button_click_dispatches_submit_event_with_submitter_and_click_order() {
     let mut vm = new_storage_test_vm("https://submit-button-click.test/");
 
