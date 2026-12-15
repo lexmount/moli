@@ -582,6 +582,7 @@ impl BrowserWindow {
             return;
         };
         let document_changed = tab.state.document != state.document;
+        let entered_error = tab.state.error.is_none() && state.error.is_some();
         if state.navigation != tab.state.navigation
             && let Some(navigation) = state.navigation.as_ref()
         {
@@ -597,7 +598,7 @@ impl BrowserWindow {
             self.surface.update(cx, |surface, cx| {
                 surface.update_editor(document, editor, ack, window, cx)
             });
-            if document_changed {
+            if document_changed || entered_error {
                 self.dismiss_context_menu(cx);
                 self.surface
                     .update(cx, |surface, cx| surface.clear_frame(window, cx));
@@ -1160,6 +1161,7 @@ impl Render for BrowserWindow {
             surface.child(
                 div()
                     .absolute()
+                    .occlude()
                     .inset_0()
                     .bg(colors.toolbar)
                     .flex()

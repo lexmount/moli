@@ -234,7 +234,9 @@ impl ContextMenu {
 
 impl BrowserWindow {
     pub(super) fn show_page_menu(&mut self, request: &ContextMenuRequest, cx: &mut Context<Self>) {
-        let Some(tab) = self.current() else { return };
+        let Some(tab) = self.current().filter(|tab| tab.state.error.is_none()) else {
+            return;
+        };
         let target = &request.target;
         let mut menu = ContextMenu::new(request.position);
         if let Some(link) = &target.link {

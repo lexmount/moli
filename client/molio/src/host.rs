@@ -772,7 +772,7 @@ async fn run_tab(
                         downloads.start(*activation);
                         Ok(())
                     }
-                    TabCommand::SavePage { document, format } if activity.visible => {
+                    TabCommand::SavePage { document, format } if activity.visible && tab.state.borrow().error.is_none() => {
                         if let Some(state) = navigation_updates.borrow().as_ref()
                             && state.document == document
                         {

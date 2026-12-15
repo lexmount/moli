@@ -204,6 +204,51 @@ fn menu_key_releases_do_not_reach_the_focused_page_button() -> Result<()> {
 }
 
 #[test]
+fn failed_navigation_retires_the_page_menu_and_blocks_the_old_surface() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let missing = dir.path().join("missing.html");
+    let url = url::Url::from_file_path(&missing).unwrap();
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <script>
+        let count = 0;
+        oncontextmenu = () => ++count;
+        onkeydown = () => document.title = 'Count ' + count;
+        </script>"#,
+    )?;
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(32.), px(32.));
+    open_menu(&browser, &mut cx, position)?;
+    browser.update(&mut cx, |view, _, _| {
+        view.send(TabCommand::Navigate(Some(url.to_string())))
+    })?;
+    wait_for_browser(&browser, &mut cx, "expected a failed navigation", |view| {
+        view.current().unwrap().state.error.is_some()
+    })?;
+    browser.update(&mut cx, |view, _, _| assert!(view.popup.is_none()))?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    right_click(&mut cx, position);
+    // Send a barrier through the same command queue as the pointer events.
+    browser.update(&mut cx, |view, _, _| {
+        view.send(TabCommand::Key(crate::host::KeyInput {
+            event: "keydown",
+            key: "F2".into(),
+            code: "F2".into(),
+            text: None,
+            modifiers: 0,
+            repeat: false,
+        }));
+    })?;
+    wait_for_browser(&browser, &mut cx, "original page did not respond", |view| {
+        view.current().unwrap().title().starts_with("Count ")
+    })?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), "Count 1");
+        assert!(view.popup.is_none());
+    })?;
+    Ok(())
+}
+
+#[test]
 fn a_late_page_menu_cannot_replace_the_tab_menu() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>
