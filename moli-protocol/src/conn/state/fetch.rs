@@ -1856,16 +1856,6 @@ impl TargetFetchOwner {
             .register_pending_fetch_navigation_request(pending);
     }
 
-    pub(crate) fn drop_active_fetch_response_body_streams(&mut self) {
-        for request_id in self
-            .pending
-            .pending_fetch_response_transfers
-            .drop_active_body_streams()
-        {
-            self.pending.pending_fetch_request_ids.remove(&request_id);
-        }
-    }
-
     pub(crate) fn take_superseded_document_navigations(
         &mut self,
         current: &DocumentNavigationToken,

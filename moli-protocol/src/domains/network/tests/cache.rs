@@ -439,7 +439,7 @@ async fn clear_browser_cache_requires_browser_context() {
     ctx.expect_error(3, -31998, "BrowserContextNotLoaded");
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn clear_browser_cache_clears_response_body_and_stream_artifacts() {
+async fn clear_browser_cache_preserves_inspector_bodies_and_io_streams() {
     let mut ctx = TestContext::new();
     let mut bc = BrowserContext::new_with_page_for_test("BID-1", "TID-1");
     bc.record_captured_response_body("REQ-1".to_owned(), "body".to_owned(), [None]);
@@ -451,9 +451,12 @@ async fn clear_browser_cache_clears_response_body_and_stream_artifacts() {
     ctx.expect_result(4, json!({}), None);
 
     ctx.with_fixture(|conn| {
-        let bc = conn.browser_context.as_ref().unwrap();
-        assert!(bc.captured_response_bodies_empty_for_test());
-        assert!(bc.io_streams_empty_for_test());
+        let bc = conn.browser_context.as_mut().unwrap();
+        assert_eq!(bc.captured_response_body("REQ-1").unwrap().body(), "body");
+        assert_eq!(
+            bc.read_io_stream("STREAM-1", None, None).unwrap().bytes,
+            b"payload"
+        );
     });
 }
 #[tokio::test(flavor = "multi_thread")]
@@ -663,15 +666,19 @@ async fn clear_browser_cache_targets_command_session_browser_context() {
     assert!(active_entry_dir.exists());
     assert!(!inactive_entry_dir.exists());
     ctx.with_fixture(|conn| {
-        assert!(!{
-            conn.browser_context
-                .as_ref()
+        let active = conn.browser_context.as_ref().unwrap();
+        let inactive = &conn.inactive_browser_contexts[0];
+        assert_eq!(
+            active.captured_response_body("REQ-active").unwrap().body(),
+            "active"
+        );
+        assert_eq!(
+            inactive
+                .captured_response_body("REQ-inactive")
                 .unwrap()
-                .captured_response_bodies_empty_for_test()
-        })
-    });
-    ctx.with_fixture(|conn| {
-        assert!({ conn.inactive_browser_contexts[0].captured_response_bodies_empty_for_test() })
+                .body(),
+            "inactive"
+        );
     });
 
     let _ = fs::remove_dir_all(active_cache_dir);

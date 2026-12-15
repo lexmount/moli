@@ -211,13 +211,6 @@ impl BrowserContext {
             .captured_response_body(request_id)
     }
 
-    pub(crate) fn clear_network_body_artifacts(&mut self) {
-        for target in self.page_targets.iter_mut() {
-            target.runtime_slot.clear_network_body_artifacts();
-            target.fetch_owner.drop_active_fetch_response_body_streams();
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn allocate_io_stream_handle(&mut self) -> String {
         self.active_page_target_mut()
@@ -312,13 +305,9 @@ impl PageTargetHost {
     pub(crate) fn prepare_document_navigation_request_ids(
         &mut self,
         network_request_id_allocator: &mut ConnectionNetworkRequestIdAllocator,
-        has_network_event_listeners: bool,
         observes_document_request: bool,
         needs_fetch_navigation_request_id: bool,
     ) -> (String, Option<String>, Option<String>) {
-        if has_network_event_listeners {
-            self.runtime_slot.retain_in_flight_response_bodies();
-        }
         let mut allocator = self.runtime_slot.request_id_allocator();
         let document_loader_id =
             document_navigation_loader_id(network_request_id_allocator.allocate_sequence());
