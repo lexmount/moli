@@ -5,7 +5,7 @@
 
 use moli_canvas::TextBaseline;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use style::color::AbsoluteColor;
+use style::{color::AbsoluteColor, properties::ComputedValues, servo_arc::Arc as ServoArc};
 
 use super::color::CanvasColorStyle;
 use super::path::Canvas2dPathState;
@@ -25,6 +25,7 @@ struct CanvasStateEntry {
     path: Rc<RefCell<Canvas2dPathState>>,
     fill: AbsoluteColor,
     stroke: AbsoluteColor,
+    font: Option<ServoArc<ComputedValues>>,
     text_baseline: TextBaseline,
 }
 
@@ -80,6 +81,7 @@ fn with_canvas_state<'s, T>(
                 path: Rc::new(RefCell::new(Canvas2dPathState::default())),
                 fill: AbsoluteColor::BLACK,
                 stroke: AbsoluteColor::BLACK,
+                font: None,
                 text_baseline: TextBaseline::default(),
             },
         );
@@ -120,6 +122,21 @@ pub(super) fn set_canvas_color<'s>(
     with_canvas_state(scope, context, |state| *state.color(style) = color);
 }
 
+pub(super) fn canvas_font<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<ServoArc<ComputedValues>> {
+    with_canvas_state(scope, context, |state| state.font.clone())
+}
+
+pub(super) fn set_canvas_font<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    font: ServoArc<ComputedValues>,
+) {
+    with_canvas_state(scope, context, |state| state.font = Some(font));
+}
+
 pub(super) fn canvas_text_baseline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
@@ -144,6 +161,7 @@ pub(super) fn reset_canvas_state<'s>(
             *state.path.borrow_mut() = Canvas2dPathState::default();
             state.fill = AbsoluteColor::BLACK;
             state.stroke = AbsoluteColor::BLACK;
+            state.font = None;
             state.text_baseline = TextBaseline::default();
         });
     }
