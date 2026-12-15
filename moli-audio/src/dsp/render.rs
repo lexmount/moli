@@ -443,6 +443,7 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
         match node.processor {
             Processor::Oscillator(_) => signals.push(id),
             Processor::BufferSource(ref source) if source.generates_signal() => signals.push(id),
+            Processor::WaveShaper(ref shaper) if shaper.generates_signal() => signals.push(id),
             Processor::Unsupported {
                 generates_signal: true,
             } => return Err(RenderError::Unsupported),
@@ -606,6 +607,46 @@ fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
 mod tests {
     use super::*;
     use crate::dsp::{Param, Waveform};
+
+    #[test]
+    fn offline_waveshaper_dc_reaches_unsupported_processors() {
+        let graph = |curve: [f32; 2]| {
+            let node = |processor, inputs| Node {
+                processor,
+                inputs,
+                channels: Channels {
+                    count: 1,
+                    mode: ChannelMode::Max,
+                    speakers: true,
+                },
+            };
+            vec![
+                node(Processor::Destination, vec![1]),
+                node(
+                    Processor::Unsupported {
+                        generates_signal: false,
+                    },
+                    vec![2],
+                ),
+                node(
+                    Processor::WaveShaper(Box::new(super::super::WaveShaper::new(
+                        Some(Box::new(curve)),
+                        super::super::Oversampling::None,
+                    ))),
+                    vec![],
+                ),
+            ]
+        };
+        let frames = || RenderFrames::new(32, 128).unwrap();
+        assert!(matches!(
+            render(graph([1.0, 1.0]), 0, frames(), 8000.0),
+            Err(RenderError::Unsupported)
+        ));
+        let silent = render(graph([-1.0, 1.0]), 0, frames(), 8000.0)
+            .ok()
+            .expect("a zero-centered WaveShaper without input is silent");
+        assert!(silent.channels[0].iter().all(|&byte| byte == 0));
+    }
 
     #[test]
     fn offline_audio_prunes_silent_edges_after_resolving_channel_widths() {
