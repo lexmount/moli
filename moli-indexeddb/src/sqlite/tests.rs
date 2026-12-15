@@ -107,16 +107,22 @@ fn commit_quota_failure_rolls_back_records_generator_and_usage() {
         } else {
             candidate - 1
         };
-        assert!(matches!(
-            database.commit_with_quota(
+        let error = database
+            .commit_with_quota(
                 TX,
                 Some(QuotaCheck {
                     quota,
-                    committed_usage
-                })
-            ),
-            Err(IndexedDbError::QuotaExceeded { .. })
-        ));
+                    committed_usage,
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            IndexedDbError::QuotaExceeded {
+                quota,
+                requested: committed_usage.saturating_add(candidate - baseline),
+            }
+        );
         assert_eq!(database.committed(), &original);
         assert!(!database.is_transaction_active());
         begin(&mut database, TransactionMode::ReadOnly);
