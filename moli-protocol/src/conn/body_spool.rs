@@ -121,6 +121,10 @@ impl CapturedBody {
         }
     }
 
+    pub(crate) fn is_captured(&self) -> bool {
+        !matches!(self.inner.as_ref(), CapturedBodyInner::Subresource(body) if !body.is_captured())
+    }
+
     pub(crate) fn len(&self) -> usize {
         match self.inner.as_ref() {
             CapturedBodyInner::Bytes(body) => body.len(),

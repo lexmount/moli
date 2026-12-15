@@ -958,9 +958,11 @@ impl ScriptVm {
             if let PendingSubresourceContinuation::Xhr { xhr, .. } = &pending.continuation {
                 let xhr = v8::Local::new(scope, xhr);
                 let pending_owner = pending.execution_context.dispatch_scope();
-                let disk_pool = pending.load.request_client().disk_pool();
+                let loader = pending.load.request_client();
+                let disk_pool = loader.disk_pool();
                 let xhr_response = crate::types::XhrStreamingResponseState::new(
                     &observable_head.headers,
+                    loader.page_network_policy().network_event_subscription(),
                 );
                 self._context_host
                     .borrow_mut()
@@ -1819,11 +1821,10 @@ impl ScriptVm {
                             PendingSubresourceContinuation::Xhr { .. }
                         ) && let Some(handle) = request_handle
                         {
-                            context_host.borrow_mut().record_subresource_body_finished(
-                                crate::types::SubresourceBodyFinished::ready_after_streaming(
-                                    handle,
-                                    response_body,
-                                ),
+                            context_host.borrow_mut().record_streaming_xhr_body(
+                                handle,
+                                response_body,
+                                streaming.pending.load.request_client().network_events_enabled(),
                             );
                         } else {
                             let mut network_record =

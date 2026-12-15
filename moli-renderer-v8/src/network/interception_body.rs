@@ -15,6 +15,7 @@ pub struct ResourceInterceptionBody {
     state: Arc<Mutex<BodyState>>,
     captured: Arc<parking_lot::Mutex<BodyCapture>>,
     cancel: FetchCancelHandle,
+    sequential_xhr: bool,
 }
 
 impl PartialEq for ResourceInterceptionBody {
@@ -27,7 +28,10 @@ impl Eq for ResourceInterceptionBody {}
 
 #[derive(Debug)]
 enum BodyState {
-    Receiving(BodyTransport),
+    Receiving {
+        transport: BodyTransport,
+        pending: bytes::Bytes,
+    },
     Complete,
     Failed(String),
 }
@@ -171,8 +175,34 @@ impl ResourceInterceptionBody {
     fn receiving(body: BodyTransport, cancel: FetchCancelHandle, capture: BodyCapture) -> Self {
         Self {
             cancel,
-            state: Arc::new(Mutex::new(BodyState::Receiving(body))),
+            state: Arc::new(Mutex::new(BodyState::Receiving {
+                transport: body,
+                pending: bytes::Bytes::new(),
+            })),
             captured: Arc::new(parking_lot::Mutex::new(capture)),
+            sequential_xhr: false,
+        }
+    }
+
+    /// Only an unread transport with no other readers can give up random
+    /// access. Existing captures, cache backings and Fetch readers stay shared.
+    pub(crate) fn prepare_xhr_delivery(&mut self) {
+        self.sequential_xhr = Arc::get_mut(&mut self.state).is_some()
+            && Arc::get_mut(&mut self.captured).is_some_and(|capture| {
+                matches!(capture.get_mut(), BodyCapture::Receiving(writer) if writer.is_empty())
+            });
+    }
+
+    pub(crate) fn limit_xhr_capture(&self, limit: usize) {
+        if !self.sequential_xhr {
+            return;
+        }
+        match &mut *self.captured.lock() {
+            BodyCapture::Receiving(writer) => writer.limit_capture(limit),
+            BodyCapture::Complete(body) if body.len() > limit => {
+                *body = SubresourceResponseBody::uncaptured(body.len());
+            }
+            _ => {}
         }
     }
 
@@ -199,6 +229,7 @@ impl ResourceInterceptionBody {
             cancel: FetchCancelHandle::new(),
             state: Arc::new(Mutex::new(BodyState::Complete)),
             captured: Arc::new(parking_lot::Mutex::new(BodyCapture::Complete(body))),
+            sequential_xhr: false,
         }
     }
 
@@ -213,14 +244,24 @@ impl ResourceInterceptionBody {
     pub async fn take_unread_response(&self) -> Option<StreamingRawResponse> {
         let mut state = self.state.lock().await;
         if self.captured.lock().len() != 0
-            || !matches!(*state, BodyState::Receiving(BodyTransport::Network(_)))
+            || !matches!(
+                *state,
+                BodyState::Receiving {
+                    transport: BodyTransport::Network(_),
+                    ..
+                }
+            )
         {
             return None;
         }
-        let BodyState::Receiving(BodyTransport::Network(response)) = std::mem::replace(
+        let BodyState::Receiving {
+            transport: BodyTransport::Network(response),
+            ..
+        } = std::mem::replace(
             &mut *state,
             BodyState::Failed("response body transferred to download".into()),
-        ) else {
+        )
+        else {
             unreachable!()
         };
         Some(*response)
@@ -229,7 +270,7 @@ impl ResourceInterceptionBody {
     pub fn cancel(&self) {
         self.cancel.cancel();
         if let Ok(mut state) = self.state.try_lock()
-            && matches!(*state, BodyState::Receiving(_))
+            && matches!(*state, BodyState::Receiving { .. })
         {
             // Retained protocol handles must not keep a retired transport or
             // its runtime lease alive. An active reader takes this same path
@@ -276,14 +317,14 @@ impl ResourceInterceptionBody {
                     return Ok(body);
                 }
                 BodyState::Failed(error) => return Err(anyhow!(error.clone())),
-                BodyState::Receiving(_) => {
+                BodyState::Receiving { .. } => {
                     ensure!(
                         self.captured.lock().len() <= limit,
                         "response body exceeds materialization limit"
                     );
                 }
             }
-            let _ = self.receive(&mut state).await?;
+            let _ = self.receive(&mut state, usize::MAX).await?;
         }
     }
 
@@ -299,12 +340,15 @@ impl ResourceInterceptionBody {
             match &*state {
                 BodyState::Complete => {
                     let body = self.captured.lock().finish();
+                    if offset >= body.len() {
+                        return Ok((Vec::new(), true));
+                    }
                     let bytes = body.read_chunk(offset, size)?;
                     let eof = offset.saturating_add(bytes.len()) >= body.len();
                     return Ok((bytes, eof));
                 }
                 BodyState::Failed(error) => return Err(anyhow!(error.clone())),
-                BodyState::Receiving(_) => {
+                BodyState::Receiving { .. } => {
                     let available = {
                         let captured = self.captured.lock();
                         (offset < captured.len() || size == 0)
@@ -314,7 +358,7 @@ impl ResourceInterceptionBody {
                         return Ok((bytes?, false));
                     }
                     let start = self.captured.lock().len();
-                    if let Some(bytes) = self.receive(&mut state).await?
+                    if let Some(bytes) = self.receive(&mut state, size).await?
                         && offset == start
                         && bytes.len() <= size
                     {
@@ -327,17 +371,29 @@ impl ResourceInterceptionBody {
         }
     }
 
-    async fn receive(&self, state: &mut BodyState) -> Result<Option<Vec<u8>>> {
-        let BodyState::Receiving(response) = state else {
+    async fn receive(&self, state: &mut BodyState, size: usize) -> Result<Option<Vec<u8>>> {
+        let BodyState::Receiving { transport, pending } = state else {
             return Ok(None);
         };
-        let next = tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => Err(anyhow!("net::ERR_ABORTED")),
-            next = response.next_chunk() => next,
+        // A transport chunk can itself be larger than the disk threshold.
+        // Slice before capture so the eight queued 64 KiB tasks bound read-ahead
+        // while the first Page task decides responseType. Once capture stops,
+        // every subsequent read still returns its bytes directly.
+        let next = if !pending.is_empty() {
+            Ok(Some(pending.split_to(size.min(pending.len())).to_vec()))
+        } else {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => Err(anyhow!("net::ERR_ABORTED")),
+                next = transport.next_chunk() => next,
+            }
         };
         match next {
-            Ok(Some(bytes)) => {
+            Ok(Some(mut bytes)) => {
+                if self.sequential_xhr && bytes.len() > size {
+                    *pending = bytes.into();
+                    bytes = pending.split_to(size).to_vec();
+                }
                 let append = {
                     let mut capture = self.captured.lock();
                     match &mut *capture {
@@ -390,6 +446,71 @@ impl ResourceInterceptionBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sequential_xhr_bounds_read_ahead_and_forwards_oversized_chunks_without_spooling() {
+        let pool = moli_disk_pool::DiskPool::new(None).unwrap();
+        let (tx, rx) = mpsc::channel(1);
+        let (done, completion) = oneshot::channel();
+        let mut body = ResourceInterceptionBody::from_pipe(
+            rx,
+            completion,
+            FetchCancelHandle::new(),
+            Some(pool.clone()),
+        );
+        body.prepare_xhr_delivery();
+        let data = (0..=250)
+            .cycle()
+            .take(2 * 1024 * 1024 + 17)
+            .collect::<Vec<u8>>();
+        tx.try_send(data.clone()).unwrap();
+        drop(tx);
+        done.send(Ok(())).unwrap();
+
+        let mut offset = 0;
+        loop {
+            let (chunk, eof) = body.read_chunk(offset, 64 * 1024).await.unwrap();
+            assert_eq!(chunk, data[offset..offset + chunk.len()]);
+            offset += chunk.len();
+            if offset == 8 * 64 * 1024 {
+                // The Page consumes its first task after the queue fills.
+                body.limit_xhr_capture(0);
+            }
+            if eof {
+                break;
+            }
+        }
+        let result = body.finish_capture(offset);
+        assert_eq!(offset, data.len());
+        assert_eq!(result.len(), offset);
+        assert!(!result.is_captured());
+        assert_eq!(pool.diagnostics().disk_footprint_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn xhr_capture_limit_does_not_discard_an_interception_readers_bytes() {
+        let (tx, rx) = mpsc::channel(1);
+        let (done, completion) = oneshot::channel();
+        let mut body =
+            ResourceInterceptionBody::from_pipe(rx, completion, FetchCancelHandle::new(), None);
+        let reader = body.clone();
+        body.prepare_xhr_delivery();
+        tx.try_send(b"shared".to_vec()).unwrap();
+        drop(tx);
+        done.send(Ok(())).unwrap();
+        assert_eq!(body.read_chunk(0, 3).await.unwrap().0, b"sha");
+        body.limit_xhr_capture(0);
+        assert_eq!(body.read_chunk(3, 3).await.unwrap().0, b"red");
+        assert_eq!(
+            reader
+                .capture(6)
+                .await
+                .unwrap()
+                .materialize_bytes()
+                .unwrap(),
+            b"shared"
+        );
+    }
 
     #[tokio::test]
     async fn download_takes_only_unread_transports_and_keeps_shared_cancellation() {

@@ -172,6 +172,9 @@ impl SubresourceResponseBody {
     pub fn renderer_transport_retained_memory_bytes(&self) -> usize {
         match self.inner.as_ref() {
             SubresourceResponseBodyInner::Bytes(body) => body.retained_memory_bytes(),
+            SubresourceResponseBodyInner::Uncaptured(_) => {
+                std::mem::size_of::<SubresourceResponseBodyInner>()
+            }
             SubresourceResponseBodyInner::ParkableImage(image) => image
                 .retained_memory_bytes()
                 .saturating_add(std::mem::size_of::<SubresourceResponseBodyInner>()),

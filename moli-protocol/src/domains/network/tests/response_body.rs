@@ -190,6 +190,46 @@ async fn get_response_body_rejects_bodies_over_materialization_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn network_enable_bounds_response_bodies_and_marks_discarded_xhr_evicted() {
+    let mut ctx = TestContext::new();
+    let bc = BrowserContext::new_with_page_for_test("BID-1", "TID-1");
+    ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
+    ctx.process_async(json!({
+        "id": 1, "method": "Network.enable",
+        "params": { "maxResourceBufferSize": 3, "maxTotalBufferSize": 5 }
+    }))
+    .await;
+    ctx.expect_result(1, json!({}), None);
+    ctx.with_fixture(|conn| {
+        let bc = conn.browser_context.as_mut().unwrap();
+        for (request, text) in [("old", "abc"), ("new", "def"), ("large", "abcd")] {
+            bc.record_captured_response_body(request.to_owned(), text.to_owned(), [None::<String>]);
+        }
+        bc.record_captured_response_body_source(
+            "dropped".to_owned(),
+            CapturedBody::from_subresource_response_body(&SubresourceResponseBody::uncaptured(2)),
+            [None::<String>],
+        );
+    });
+    for (id, request) in [(2, "old"), (3, "large"), (4, "dropped"), (5, "new")] {
+        ctx.process_async(json!({
+            "id": id, "method": "Network.getResponseBody",
+            "params": { "requestId": request }
+        }))
+        .await;
+        if request == "new" {
+            ctx.expect_result(id, json!({"body":"def","base64Encoded":false}), None);
+        } else {
+            ctx.expect_error(
+                id,
+                -32000,
+                "Request content was evicted from inspector cache",
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn get_response_body_reports_default_single_resource_budget_eviction() {
     let mut ctx = TestContext::new();
     let mut bc = BrowserContext::new_with_page_for_test("BID-1", "TID-1");

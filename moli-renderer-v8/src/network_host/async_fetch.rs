@@ -823,6 +823,10 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
     request_body: Option<String>,
 ) -> Result<(), String> {
     let body_source_id = new_network_body_source_id();
+    let is_xhr = matches!(
+        request.browser_request_metadata(),
+        Some(BrowserRequestMetadata::Xhr)
+    );
     let requires_manual_preflight_redirects =
         browser_request_needs_manual_preflight_redirects(&request, &preflight_request_headers);
     let observed = if requires_manual_preflight_redirects {
@@ -847,7 +851,10 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
     };
     let (response, request_observation) = observed.into_parts();
     let head = response.head();
-    let body = crate::network::ResourceInterceptionBody::new(response, loader.disk_pool());
+    let mut body = crate::network::ResourceInterceptionBody::new(response, loader.disk_pool());
+    if is_xhr {
+        body.prepare_xhr_delivery();
+    }
     let started = completion_tx.send_async_subresource_event(
         AsyncSubresourceFetchEvent::StreamingStarted(Box::new(AsyncSubresourceStreamingStarted {
             capture: Some(body.clone()),

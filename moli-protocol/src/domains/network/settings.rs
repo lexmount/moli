@@ -7,6 +7,33 @@ use chromiumoxide_cdp::cdp::browser_protocol::network::{
 };
 use serde::Deserialize;
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkBufferParams {
+    max_total_buffer_size: Option<usize>,
+    max_resource_buffer_size: Option<usize>,
+}
+
+pub(super) fn response_body_limits(
+    cmd: &Cmd<'_>,
+) -> Result<moli_bounded_buffer::ByteLimits, CommandOutputPlan> {
+    let params = cmd
+        .get_params::<NetworkBufferParams>()
+        .map_err(|_| CommandOutputPlan::error(-32602, "InvalidParams"))?
+        .unwrap_or_default();
+    let defaults = super::agent::DEFAULT_RESPONSE_BODY_LIMITS;
+    let total = params
+        .max_total_buffer_size
+        .unwrap_or(defaults.max_total_bytes);
+    let entry = params
+        .max_resource_buffer_size
+        .unwrap_or(defaults.max_entry_bytes);
+    Ok(moli_bounded_buffer::ByteLimits::new(
+        total,
+        entry.min(total),
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SetBlockedUrlsParams {

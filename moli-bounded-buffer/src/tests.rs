@@ -1,6 +1,30 @@
 use super::{BoundedByteBuffer, ByteLimits, InsertOutcome};
 
 #[test]
+fn lowering_limits_removes_oversized_entries_before_evicting_in_order() {
+    let mut buffer = BoundedByteBuffer::new(ByteLimits::new(12, 6));
+    for (key, size) in [("a", 2), ("b", 6), ("c", 2), ("d", 2)] {
+        buffer.insert(key, size, size);
+    }
+    assert_eq!(
+        buffer.set_limits(ByteLimits::new(4, 2)),
+        [("b", 6), ("a", 2)]
+    );
+    assert_eq!(buffer.used_bytes(), 4);
+    assert_eq!(
+        buffer.insert("e", 2, 2),
+        InsertOutcome::Stored {
+            evicted: vec![("c", 2)]
+        }
+    );
+    assert_eq!(
+        buffer.set_limits(ByteLimits::new(0, 0)),
+        [("d", 2), ("e", 2)]
+    );
+    assert!(buffer.is_empty());
+}
+
+#[test]
 fn accepts_entries_at_exact_limits() {
     let mut buffer = BoundedByteBuffer::new(ByteLimits::new(4, 4));
 

@@ -2347,10 +2347,18 @@ fn deliver_streaming_xhr_headers(
 fn capture_streaming_xhr_on_disk(
     vm: &mut StandaloneScriptVmHarness,
     internal_id: u64,
+    limit: usize,
 ) -> moli_disk_pool::DiskPool {
     let pool = moli_disk_pool::DiskPool::new(None).unwrap();
     let mut host = vm._context_host.borrow_mut();
     let mut stream = host.take_streaming_subresource_fetch(internal_id).unwrap();
+    stream
+        .pending
+        .load
+        .request_client()
+        .page_network_policy()
+        .network_event_subscription()
+        .set_response_body_limit(limit);
     stream.body_capture = crate::types::StreamingSubresourceBody::Local(
         crate::types::SubresourceResponseBodyWriter::with_memory_limit_and_disk_pool(
             1,
@@ -2383,7 +2391,7 @@ fn streaming_xhr_finishes_text_without_reading_the_capture() {
     )
     .unwrap();
     let (internal_id, source) = deliver_streaming_text_headers(&mut vm, 5);
-    let pool = capture_streaming_xhr_on_disk(&mut vm, internal_id);
+    let pool = capture_streaming_xhr_on_disk(&mut vm, internal_id, 5);
 
     vm.append_streaming_async_subresource_fetch_chunk(source, b"ab".to_vec());
     vm.append_streaming_async_subresource_fetch_chunk(source, b"c\xe2\x82".to_vec());
@@ -2398,6 +2406,151 @@ fn streaming_xhr_finishes_text_without_reading_the_capture() {
         r#"[["progress",3,2,5,"ab"],["progress",3,5,5,"abc"],["load",4,5,5,"abc�"],["loadend",4,5,5,"abc�"]]"#
     );
     assert_eq!(vm.eval("xhr.response").unwrap(), "abc�");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_xhr_native_text_only_spools_for_an_observer_with_room() {
+    const SIZE: usize = 2 * 1024 * 1024 + 1;
+    for limit in [0, 1024, SIZE] {
+        let server = StaticHttpServer::spawn_with_responder(
+            1,
+            "Content-Type: text/plain\r\nCache-Control: no-store\r\n",
+            |_, _| "x".repeat(SIZE),
+        )
+        .await;
+        let loader = static_http_loader([]);
+        let pool = loader.disk_pool().unwrap();
+        let subscription = loader.page_network_policy().network_event_subscription();
+        subscription.set_enabled(limit != 0);
+        subscription.set_response_body_limit(limit);
+        let (mut vm, mut completions) =
+            new_storage_test_vm_with_loader_and_resource_completion_queue(
+                server.base_url().as_str(),
+                &loader,
+            );
+        vm.eval(
+            r#"
+            globalThis.xhr = new XMLHttpRequest();
+            globalThis.loaded = 0;
+            xhr.open("GET", "/large");
+            xhr.onprogress = e => loaded = e.loaded;
+            xhr.send();
+        "#,
+        )
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while vm.eval("xhr.readyState").unwrap() != "4" {
+                assert!(completions.wait_for_arrival_without_timeout().await);
+                while let Some(event) = completions.pop_next_async_subresource_event() {
+                    let activity = vm
+                        .complete_async_subresource_fetch_event_body(event)
+                        .unwrap();
+                    vm.finish_async_subresource_body_checkpoint_for_test(activity)
+                        .unwrap();
+                }
+            }
+        })
+        .await
+        .expect("native XHR must reach EOF");
+        assert_eq!(
+            vm.eval("[xhr.responseText.length, loaded, performance.getEntriesByType('resource')[0].decodedBodySize].join(',')").unwrap(),
+            format!("{SIZE},{SIZE},{SIZE}")
+        );
+        let body = vm
+            ._context_host
+            .borrow_mut()
+            .take_network_output()
+            .into_items()
+            .find_map(|item| match item {
+                crate::types::ScriptNetworkOutputItem::SubresourceBodyFinished(finished) => {
+                    let crate::types::SubresourceBodyFinishedResult::Ready(body) =
+                        finished.result()
+                    else {
+                        panic!("expected successful XHR");
+                    };
+                    Some(body.clone())
+                }
+                _ => None,
+            })
+            .expect("XHR should publish its terminal byte count");
+        assert_eq!(body.len(), SIZE);
+        assert_eq!(body.is_captured(), limit == SIZE);
+        if limit == SIZE {
+            assert!(pool.diagnostics().disk_footprint_bytes > 0);
+            assert_eq!(body.materialize_bytes().unwrap(), vec![b'x'; SIZE]);
+        } else {
+            assert_eq!(pool.diagnostics().disk_footprint_bytes, 0);
+            assert_eq!(body.retained_size_bytes(), 0);
+            assert!(body.materialize_bytes().is_err());
+        }
+        server.finish().await;
+    }
+}
+
+#[test]
+fn streaming_xhr_releases_the_prefix_when_the_last_observer_detaches() {
+    let subscription = crate::network::NetworkEventSubscription::default();
+    subscription.set_response_body_limit(32);
+    let mut xhr = crate::types::XhrStreamingResponseState::new(&[], subscription.clone());
+    let mut capture = crate::types::StreamingSubresourceBody::new(None, None);
+    for (limit, chunk) in [(32, b"ab"), (0, b"cd"), (32, b"ef")] {
+        subscription.set_response_body_limit(limit);
+        xhr.append(chunk, &mut capture, || {
+            crate::types::XhrStreamingDecoder::NullDocument
+        });
+    }
+    let body = capture.finish();
+    assert_eq!(body.len(), 6);
+    assert!(!body.is_captured());
+    assert!(xhr.finish_text(body.len()).is_some());
+}
+
+#[test]
+fn streaming_xhr_uses_the_final_response_type_for_local_capture() {
+    for (response_type, mime, expression, expected, captured) in [
+        ("", "text/plain", "xhr.responseText", "<x/>", false),
+        (
+            "document",
+            "text/xml",
+            "xhr.response.documentElement.tagName",
+            "x",
+            false,
+        ),
+        (
+            "document",
+            "text/plain",
+            "String(xhr.response)",
+            "null",
+            false,
+        ),
+        (
+            "arraybuffer",
+            "text/plain",
+            "new Uint8Array(xhr.response).join(',')",
+            "60,120,47,62",
+            true,
+        ),
+        ("blob", "text/plain", "String(xhr.response.size)", "4", true),
+    ] {
+        let mut vm = new_storage_test_vm("https://xhr-body-demand.test/");
+        vm.set_fetch_subresource_interception(
+            crate::types::SubresourceInterceptionClasses::for_resource_type(
+                crate::types::SubresourceResourceType::Xhr,
+            ),
+        );
+        vm.eval("globalThis.xhr = new XMLHttpRequest(); xhr.open('GET', '/data'); xhr.send()")
+            .unwrap();
+        let (id, source) = deliver_streaming_xhr_headers(&mut vm, 4, &[mime]);
+        let pool = capture_streaming_xhr_on_disk(&mut vm, id, 0);
+        vm.eval(&format!("xhr.responseType = '{response_type}'"))
+            .unwrap();
+        vm.append_streaming_async_subresource_fetch_chunk(source, b"<x".to_vec());
+        vm.append_streaming_async_subresource_fetch_chunk(source, b"/>".to_vec());
+        vm.finish_streaming_async_subresource_fetch(id, source, Ok(()))
+            .unwrap();
+        assert_eq!(pool.diagnostics().disk_footprint_bytes > 0, captured);
+        assert_eq!(vm.eval(expression).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -2433,7 +2586,7 @@ fn streaming_xhr_document_uses_the_effective_mime_without_rereading_the_capture(
             vm.eval(&format!("xhr.overrideMimeType('{value}')"))
                 .unwrap();
         }
-        let pool = capture_streaming_xhr_on_disk(&mut vm, internal_id);
+        let pool = capture_streaming_xhr_on_disk(&mut vm, internal_id, length);
         vm.append_streaming_async_subresource_fetch_chunk(source, title.to_vec());
         vm.append_streaming_async_subresource_fetch_chunk(source, meta.to_vec());
         assert_eq!(
@@ -2573,6 +2726,7 @@ fn streaming_xhr_switches_from_blob_to_text_before_the_first_chunk() {
     );
     vm.eval("xhr.responseType = 'text'").unwrap();
 
+    let pool = capture_streaming_xhr_on_disk(&mut vm, internal_id, 0);
     vm.append_streaming_async_subresource_fetch_chunk(body_source_id, b"hi \xe2".to_vec());
     assert_eq!(
         vm.eval("JSON.stringify(progress)").unwrap(),
@@ -2582,6 +2736,7 @@ fn streaming_xhr_switches_from_blob_to_text_before_the_first_chunk() {
     assert_eq!(vm.eval("xhr.responseText").unwrap(), "hi €!");
     vm.finish_streaming_async_subresource_fetch(internal_id, body_source_id, Ok(()))
         .unwrap();
+    assert_eq!(pool.diagnostics().disk_footprint_bytes, 0);
     assert_eq!(
         vm.eval("JSON.stringify([xhr.readyState, xhr.responseText, xhr.response])")
             .unwrap(),

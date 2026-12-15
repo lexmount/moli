@@ -128,6 +128,19 @@ async fn run_cli_with_transport<W: Write>(
             };
             let request = build_fetch_request(&args.url, &config)?;
             let browser = Browser::new(config.browser.clone())?;
+            if config.fetch.trace_network
+                || config
+                    .fetch
+                    .response_wait
+                    .as_ref()
+                    .is_some_and(|criteria| criteria.requires_response_body())
+            {
+                browser
+                    .resource_request_client()
+                    .page_network_policy()
+                    .network_event_subscription()
+                    .set_response_body_limit(usize::MAX);
+            }
             let fetch = browser.config().fetch();
             if fetch.obey_robots() {
                 // Use the partition's cache before importing cookies or navigating.

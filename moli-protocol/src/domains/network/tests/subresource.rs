@@ -2700,6 +2700,15 @@ fetch('/api')
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn page_xhr_emits_subresource_network_events_and_captures_body() {
+    check_page_xhr_network_delivery(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn page_xhr_over_capture_limit_still_reports_all_delivered_bytes() {
+    check_page_xhr_network_delivery(true).await;
+}
+
+async fn check_page_xhr_network_delivery(over_limit: bool) {
     async fn page() -> impl IntoResponse {
         (
             [(CONTENT_TYPE.as_str(), "text/html")],
@@ -2743,12 +2752,15 @@ document.body.setAttribute('data-xhr-status', String(xhr.status));
     bc.attach_active_session("SID-1");
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
 
-    ctx.process_async(json!({
+    let mut enable = json!({
         "id": 43,
         "method": "Network.enable",
         "sessionId": "SID-1"
-    }))
-    .await;
+    });
+    if over_limit {
+        enable["params"] = json!({ "maxResourceBufferSize": 4 });
+    }
+    ctx.process_async(enable).await;
     ctx.expect_result(43, json!({}), Some("SID-1"));
 
     ctx.process_async(json!({
@@ -2792,6 +2804,7 @@ document.body.setAttribute('data-xhr-status', String(xhr.status));
     assert!(messages.iter().any(|message| {
         message["method"] == json!("Network.loadingFinished")
             && message["params"]["requestId"] == json!(xhr_request_id)
+            && message["params"]["encodedDataLength"] == json!(b"subresource xhr body".len())
     }));
     let data_length = messages
         .iter()
@@ -2818,14 +2831,22 @@ document.body.setAttribute('data-xhr-status', String(xhr.status));
         "params": { "requestId": xhr_request_id }
     }))
     .await;
-    ctx.expect_result(
-        45,
-        json!({
-            "body": "subresource xhr body",
-            "base64Encoded": false
-        }),
-        Some("SID-1"),
-    );
+    if over_limit {
+        ctx.expect_error(
+            45,
+            -32000,
+            "Request content was evicted from inspector cache",
+        );
+    } else {
+        ctx.expect_result(
+            45,
+            json!({
+                "body": "subresource xhr body",
+                "base64Encoded": false
+            }),
+            Some("SID-1"),
+        );
+    }
 
     server.abort();
 }

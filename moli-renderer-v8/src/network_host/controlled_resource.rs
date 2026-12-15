@@ -53,13 +53,16 @@ use moli_page_types::SubresourceRequestData;
 
 impl LoadedResponse {
     async fn deliver(
-        &self,
+        &mut self,
         info: &PendingSubresourceFetchInfo,
         stream: Option<&mut ControlledResourceStream>,
         network_request_headers: Option<Vec<(String, String)>>,
         cancel: &FetchCancelHandle,
     ) -> Result<Option<BufferedResourceResponse>, String> {
         if let Some(stream) = stream {
+            if info.resource_type == crate::types::SubresourceResourceType::Xhr {
+                self.body.prepare_xhr_delivery();
+            }
             stream.start(
                 info,
                 self.head.clone(),

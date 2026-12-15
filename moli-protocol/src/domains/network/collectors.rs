@@ -170,6 +170,18 @@ impl NetworkDataCollectorStore {
             .any(|collector| collector.collects_data_type(data_type))
     }
 
+    pub(crate) fn response_body_limit(&self, target_id: &str, browser_context_id: &str) -> usize {
+        self.collectors
+            .values()
+            .filter(|collector| {
+                collector.collects_data_type(DevToolsNetworkDataType::Response)
+                    && collector.scope_matches(Some(target_id), Some(browser_context_id))
+            })
+            .map(|collector| collector.max_encoded_data_size as usize)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(crate) fn body_is_collected(
         &self,
         request_id: &str,
