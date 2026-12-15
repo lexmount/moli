@@ -259,7 +259,7 @@ impl BrowserWindow {
                 return;
             };
             menu.separate();
-            menu.edit_items(target, !editor.password && !editor.selection.is_empty(), cx);
+            menu.edit_items(target, !editor.password && editor.has_selection, cx);
         } else if let Some(text) = &target.selected_text {
             menu.separate();
             menu.item("Copy", Command::CopySelection(target.copy_target))
