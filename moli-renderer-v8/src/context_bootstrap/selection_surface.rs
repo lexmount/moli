@@ -278,6 +278,7 @@ impl MouseEditingHost {
         host: &PageScriptHost,
         source: DomHandle,
         offset: usize,
+        at_source_start: bool,
     ) -> Option<SelectionBoundarySnapshot> {
         let dom = host.dom_host();
         if !dom.is_connected(source)
@@ -289,7 +290,7 @@ impl MouseEditingHost {
             return None;
         }
         let text = dom.node(source)?.as_text()?.data();
-        let offset = moli_layout::text_caret_offset(text, offset)?;
+        let offset = moli_layout::text_caret_offset(text, offset, at_source_start)?;
         Some(SelectionBoundarySnapshot {
             container: source,
             offset: u32::try_from(offset).ok()?,
@@ -303,10 +304,14 @@ impl MouseEditingHost {
     ) -> Result<Option<SelectionBoundarySnapshot>, moli_layout::LayoutError> {
         // A nearby text fragment can belong to a non-editable placeholder.
         let caret = native_bridge::element::observable_caret_position(host, self.document, point)?;
-        Ok(
-            caret
-                .and_then(|caret| self.normalize_position(host, caret.source, caret.utf16_offset?)),
-        )
+        Ok(caret.and_then(|caret| {
+            self.normalize_position(
+                host,
+                caret.source,
+                caret.utf16_offset?,
+                caret.at_source_start,
+            )
+        }))
     }
 
     fn apply(
@@ -448,7 +453,7 @@ pub(crate) fn place_mouse_caret_in_editing_host(
         return Ok(None);
     }
     let Some(position) =
-        target.normalize_position(host, position.container, position.offset as usize)
+        target.normalize_position(host, position.container, position.offset as usize, false)
     else {
         return Ok(None);
     };

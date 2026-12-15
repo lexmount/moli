@@ -67,6 +67,9 @@ pub struct LayoutCaretPosition<N> {
     /// Present when `source` owns a rendered text fragment. The offset uses
     /// the source node's UTF-16 code-unit coordinate space.
     pub utf16_offset: Option<usize>,
+    /// For text hits, whether the pointer chose the logical start of the fragment.
+    /// This disambiguates interior offsets in fragments sharing one grapheme.
+    pub at_source_start: bool,
     pub rect: LayoutQuad,
     /// Source boxes from the selected fragment towards the construction root.
     /// This lets tree-scope retargeting use the same pass without retaining
@@ -117,13 +120,13 @@ impl TextFragmentCaret {
     }
 }
 
-/// Resolve a DOM UTF-16 offset to a mouse insertion boundary. A text edit can
-/// put a previously valid offset inside a surrogate pair or a larger grapheme.
-pub fn text_caret_offset(text: &str, utf16_offset: usize) -> Option<usize> {
+/// Snap an interior UTF-16 offset to the hit edge of its grapheme. For a
+/// saved offset invalidated by an edit, advance to the next boundary.
+pub fn text_caret_offset(text: &str, utf16_offset: usize, at_source_start: bool) -> Option<usize> {
     TextFragmentCaret {
         offset: utf16_offset,
         source_start: utf16_offset,
-        at_source_start: false,
+        at_source_start,
     }
     .normalized(text)
     .map(|caret| caret.offset)
@@ -391,6 +394,7 @@ where
         Some(LayoutCaretPosition {
             source: top_entry.source,
             utf16_offset: None,
+            at_source_start: false,
             rect,
             ancestor_boxes: self.ancestor_box_models(top_box),
         })
@@ -531,6 +535,7 @@ where
         Some(LayoutCaretPosition {
             source: entry.source,
             utf16_offset: Some(caret.offset),
+            at_source_start: caret.at_source_start,
             rect: local_to_viewport.map_rect(LayoutRect::new(
                 caret_x,
                 fragment.rect.y,
@@ -799,7 +804,7 @@ mod tests {
     fn text_caret_offsets_advance_to_the_next_grapheme_boundary() {
         let text = "a😀e\u{301}z";
         let offsets = (0..=7)
-            .map(|offset| text_caret_offset(text, offset))
+            .map(|offset| text_caret_offset(text, offset, false))
             .collect::<Vec<_>>();
         assert_eq!(
             offsets,

@@ -2856,6 +2856,8 @@ fn caret_query_uses_parley_cluster_sides_and_inline_direction() {
             .expect("right cluster half should resolve a caret");
         assert_eq!(left.source, 1);
         assert_eq!(right.source, 1);
+        assert_ne!(left.at_source_start, expected_rtl);
+        assert_eq!(right.at_source_start, expected_rtl);
         if expected_rtl {
             assert_eq!(left.utf16_offset, Some(1));
             assert_eq!(right.utf16_offset, Some(0));
