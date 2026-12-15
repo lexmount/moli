@@ -1582,3 +1582,41 @@ fn adopt_and_import_attribute_nodes_preserve_identity_and_code_units() {
 
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn attribute_setters_convert_once_before_validating_windowless_document_names() {
+    let mut vm = new_storage_html_test_vm(
+        "https://attribute-setters-convert-once-before-validating-windowless-document-names.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const doc of [document, document.implementation.createHTMLDocument(""),
+                             new DOMParser().parseFromString("<root/>", "application/xml")]) {
+            const node = doc.createElement("test");
+            for (const method of ["setAttribute", "setAttributeNS"]) {
+              const log = [];
+              const record = value => ({toString() { log.push(value); return value; }});
+              const ns = method === "setAttributeNS" ? [record("urn:test")] : [];
+              const marker = {};
+              try {
+                node[method](...ns, record("invalid name"), {toString() { log.push("value"); throw marker; }});
+                return false;
+              } catch (error) {
+                if (error !== marker) return false;
+              }
+              if (log.join("|") !== (ns.length ? "urn:test|invalid name|value" : "invalid name|value")) return false;
+              log.length = 0;
+              try { node[method](...ns, record("name")); return false; }
+              catch (error) { if (error.name !== "TypeError" || log.length !== 0) return false; }
+              node[method](...ns, record("name"), record("ok"));
+              if (node.getAttributeNS(ns.length ? "urn:test" : null, "name") !== "ok" ||
+                  log.join("|") !== (ns.length ? "urn:test|name|ok" : "name|ok")) return false;
+            }
+            node.setAttributeNS(null, "plain", "value");
+            if (node.getAttributeNS(null, "plain") !== "value") return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

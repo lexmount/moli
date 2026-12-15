@@ -27,6 +27,7 @@ mod activation;
 pub(crate) use activation::replace_contenteditable_selection_after_beforeinput;
 mod anchors;
 mod animations;
+pub(in crate::native_bridge) use attributes::{SetAttributeArgs, SetAttributeNsArgs};
 mod attributes;
 mod canvas;
 mod class_list;
