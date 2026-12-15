@@ -228,19 +228,25 @@ pub(in crate::native_bridge) fn node_toggle_attribute_callback<'s>(
         .dom_host()
         .has_attribute_by_qualified_name(handle, &parsed.name);
     let next_value = parsed.force.unwrap_or(!has_attribute);
-    if next_value == has_attribute {
-        rv.set_bool(next_value);
-        return;
+    if has_attribute != next_value {
+        custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+            if next_value {
+                let _ = set_live_element_attribute_appending_to_current_reaction_queue(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    &parsed.name,
+                    "",
+                );
+            } else {
+                let _ = remove_live_element_attribute_appending_to_current_reaction_queue(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    &parsed.name,
+                );
+            }
+        });
     }
-    custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let runtime = unsafe { &mut *runtime_ptr };
-        let _ = runtime.set_boolean_attribute_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            &parsed.name,
-            next_value,
-        );
-    });
     rv.set_bool(next_value);
 }
