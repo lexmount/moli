@@ -383,6 +383,34 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-point-list-getters-keep-items-in-the-owner-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          document.body.innerHTML = '<iframe></iframe>';
+          const w = document.querySelector('iframe').contentWindow;
+          for (const [tag, iface] of [['polygon', SVGPolygonElement], ['polyline', SVGPolylineElement]]) {
+            for (const key of ['points', 'animatedPoints']) {
+              const shape = w.document.createElementNS('http://www.w3.org/2000/svg', tag);
+              shape.setAttribute('points', '3,4');
+              const get = Object.getOwnPropertyDescriptor(iface.prototype, key).get;
+              const list = get.call(shape);
+              if (shape[key] !== list || !(list instanceof w.SVGPointList) ||
+                  !(list.getItem(0) instanceof w.DOMPoint)) return false;
+              shape.setAttribute('points', '5,6 7,8');
+              if (list !== get.call(shape) || !(list.getItem(1) instanceof w.DOMPoint) ||
+                  list.getItem(1).x !== 7) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_value_list_insertions_copy_attached_items_and_preserve_units() {
     let mut vm = new_storage_html_test_vm(
         "https://svg-value-list-insertions-copy-attached-items-and-preserve-units.test/",

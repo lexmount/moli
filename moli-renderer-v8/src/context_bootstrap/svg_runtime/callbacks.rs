@@ -909,6 +909,10 @@ pub(super) fn svg_animated_points_getter<'s>(
         );
         return;
     }
+    let Some(context) = owner.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, owner, cache_slot) {
         if let Ok(list) = v8::Local::<v8::Object>::try_from(value) {
             sync_svg_value_list_from_owner_attribute(scope, list, SvgListKind::Point);
