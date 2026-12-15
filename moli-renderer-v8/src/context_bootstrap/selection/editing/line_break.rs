@@ -123,16 +123,28 @@ pub(super) fn prepare_break<'s>(
         if kind == InsertionKind::Paragraph {
             bounds[1] =
                 exclude_line_placeholder(runtime, host, bounds, insertion_point_is_editable);
+        }
+        typing_styles =
+            EditingInlineStyleOverrides::for_replacement(runtime, document, host, bounds, None);
+        if kind == InsertionKind::Paragraph {
             // Delete selected wrappers with their contents. Preserve the typing
             // style separately so the new paragraph needs no empty wrappers.
-            typing_styles =
-                EditingInlineStyleOverrides::for_replacement(runtime, document, host, bounds, None);
             bounds[0] = expand_rich_replacement_boundary(
                 runtime.dom_host(),
                 bounds[0],
                 host,
                 RangeBoundarySide::Start,
                 |node| is_inline_formatting(node) || link::is_editing_link(node),
+            );
+        } else if typing_styles.is_some() {
+            // A soft break belongs to the first selected run. Use the same
+            // equivalent text boundary as typing to retain its formatting.
+            bounds[0] = super::typing_selection_start(
+                runtime,
+                host,
+                bounds[0],
+                bounds[1],
+                insertion_point_is_editable,
             );
         }
         delete_before_insertion(
@@ -213,7 +225,7 @@ pub(super) fn insert_line_break_at_range<'s>(
         range: insertion_range,
         selection,
         deleted_selection,
-        ..
+        typing_styles,
     } = insertion;
     let start = range::native_range_boundary_handles(scope, insertion_range)?.start;
 
@@ -351,6 +363,18 @@ pub(super) fn insert_line_break_at_range<'s>(
         }
     };
     collapse_editing_selection(scope, selection, caret, offset)?;
+    // The following text can be outside the run that contains the break.
+    // Keep its formatting for typing without changing the unselected suffix.
+    if !force_element_break && let Some(styles) = typing_styles {
+        styles.restore_at_caret(
+            unsafe { &mut *runtime_ptr },
+            document,
+            SelectionBoundarySnapshot {
+                container: caret,
+                offset,
+            },
+        );
+    }
     Some(true)
 }
 
