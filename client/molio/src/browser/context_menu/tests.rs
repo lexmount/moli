@@ -158,6 +158,51 @@ fn page_menu_fits_at_the_edge_and_skips_disabled_commands() -> Result<()> {
 }
 
 #[test]
+fn menu_forwards_releases_for_keys_pressed_on_the_page() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <script>
+        const events = [];
+        onkeydown = e => {
+            if (e.key === 'b') document.title = 'Events ' + events.join(' ');
+            else events.push('down-' + e.key);
+        };
+        onkeyup = e => events.push('up-' + e.key);
+        </script>"#,
+    )?;
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(34.), px(32.));
+    cx.simulate_click(position, Default::default());
+    cx.simulate_keystrokes("w a");
+    open_menu(&browser, &mut cx, position)?;
+    // An auto-repeat while the menu is open must not transfer ownership of A.
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("a").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    cx.simulate_keystrokes("y");
+    for key in ["w", "a", "y"] {
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+    }
+    cx.simulate_keystrokes("escape b");
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "page did not report key events",
+        |view| view.current().unwrap().title().starts_with("Events "),
+    )?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(
+            view.current().unwrap().title(),
+            "Events down-w down-a up-w up-a"
+        );
+    })?;
+    Ok(())
+}
+
+#[test]
 fn menu_key_releases_do_not_reach_the_focused_page_button() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>
