@@ -2337,7 +2337,10 @@ fn svg_style_dom_string_getter_function<'s>(
     else {
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute).unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, attribute)
+        .unwrap_or_default();
     set_element_string_return_value(scope, &mut rv, &value);
 }
 
