@@ -43,6 +43,7 @@ type Boundary = SelectionBoundarySnapshot;
 
 enum AdjacentDeletion {
     Contents([Boundary; 2]),
+    BreakAfterList([Boundary; 2]),
     SelectTable([Boundary; 2]),
     List(ListDeletion),
     Backspace(BackspaceEdit),
@@ -139,9 +140,10 @@ pub(crate) fn delete_editable_selection(
     } else {
         None
     };
+    let break_after_list = matches!(action, Some(AdjacentDeletion::BreakAfterList(_)));
     let bounds = if let Some(action) = action {
         match action {
-            AdjacentDeletion::Contents(bounds) => bounds,
+            AdjacentDeletion::Contents(bounds) | AdjacentDeletion::BreakAfterList(bounds) => bounds,
             AdjacentDeletion::List(list) => {
                 let placeholder = apply_list_deletion(scope, runtime_ptr, document, list)?;
                 let runtime = unsafe { &*runtime_ptr };
@@ -222,17 +224,20 @@ pub(crate) fn delete_editable_selection(
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     let siblings = enclosing_sibling_blocks(runtime, host, from.container, to.container);
-    let other_blocks = if siblings.is_none() {
+    // A standalone BR after a list belongs to the deletion range. Joining
+    // the item to its parent would also pull in the line after the BR.
+    let other_blocks = if siblings.is_none() && !break_after_list {
         blocks_to_join(runtime, host, [from, to])
     } else {
         None
     };
-    // Deleting a BR after a list can remove the separator directly,
-    // without joining the list container to the enclosing block.
-    let removed_list_separator = EditingListKind::at(dom, from.container).is_some()
-        && from.offset as usize == dom.child_handles(from.container).count()
-        && boundary_of_node(dom, from.container, true)
-            .is_some_and(|edge| edge.container == to.container && edge.offset < to.offset);
+    // Backspace can merge matching lists across their separator. Forward
+    // Delete leaves the following list separate.
+    let removed_list_separator = (break_after_list && !forward)
+        || (EditingListKind::at(dom, from.container).is_some()
+            && from.offset as usize == dom.child_handles(from.container).count()
+            && boundary_of_node(dom, from.container, true)
+                .is_some_and(|edge| edge.container == to.container && edge.offset < to.offset));
     let to = if !order.is_eq() && to.offset > 1 {
         exclude_line_placeholder(runtime, host, [from, to], &is_editable)
     } else {
@@ -706,7 +711,9 @@ pub(super) fn deletion_target_range(
         DeletionSource::Keyboard,
         is_editable,
     )? {
-        AdjacentDeletion::Contents(bounds) => Some(bounds),
+        AdjacentDeletion::Contents(bounds) | AdjacentDeletion::BreakAfterList(bounds) => {
+            Some(bounds)
+        }
         AdjacentDeletion::List(list) => Some(list.bounds),
         AdjacentDeletion::SelectTable(_) | AdjacentDeletion::Backspace(_) => None,
     }
@@ -1109,6 +1116,12 @@ fn adjacent_deletion(
                 let follows_block = forward
                     && adjacent_child(dom, point, false)
                         .is_some_and(|node| is_rendered_block(runtime, node));
+                if (follows_block || (!forward && is_editing_block_display(style.display)))
+                    && let Some(action) =
+                        empty_line_after_list(runtime, point, block, forward, is_editable)
+                {
+                    return Some(action);
+                }
                 if !forward
                     && line_break
                     && editing_block(runtime, host, point.container) != block
@@ -1281,6 +1294,63 @@ fn adjacent_deletion(
         }
         point = boundary_of_node(dom, point.container, forward)?;
     }
+}
+
+// Both directions join the blank line to the last item. A final BR after
+// text is part of the separator. Keep it when it holds an empty line open.
+fn empty_line_after_list(
+    runtime: &PageScriptHost,
+    point: Boundary,
+    block: DomHandle,
+    forward: bool,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<AdjacentDeletion> {
+    let dom = runtime.dom_host();
+    let list = adjacent_child(dom, point, false)?;
+    EditingListKind::at(dom, list)?;
+    let next = adjacent_child(dom, point, true)?;
+    if !is_editable(runtime, next) || inert_ancestor(dom, next).is_some() {
+        return None;
+    }
+    let direct = dom.is_html_element_named(next, "br");
+    let end = if direct {
+        boundary_of_node(dom, next, true)?
+    } else {
+        if !(dom.node(next).is_some_and(super::is_paragraph_or_heading)
+            || dom.is_html_element_named(next, "div"))
+            || !is_rendered_block(runtime, next)
+        {
+            return None;
+        }
+        lone_editor_break_with(dom, next, is_inline_formatting)?;
+        Boundary {
+            container: next,
+            offset: 0,
+        }
+    };
+    let edge = block_edge_boundary(runtime, list, false, is_editable)?;
+    let item = edge.container;
+    let expected_block = if forward { item } else { end.container };
+    if block != expected_block
+        || !dom.is_html_element_named(item, "li")
+        || dom.parent_node(item) != Some(list)
+    {
+        return None;
+    }
+    let start = if let Some(br) = trailing_break(dom, item)
+        && is_editable(runtime, br)
+        && inert_ancestor(dom, br).is_none()
+        && !super::line_break::starts_line(runtime, item, br)
+    {
+        boundary_of_node(dom, br, false)?
+    } else {
+        edge
+    };
+    Some(if direct {
+        AdjacentDeletion::BreakAfterList([start, end])
+    } else {
+        AdjacentDeletion::Contents([start, end])
+    })
 }
 
 // A delete command at a line edge can consume whole noneditable blocks
