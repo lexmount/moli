@@ -467,6 +467,23 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         Some(changed)
     }
 
+    pub(super) fn keep_empty_container(&self, block: DomHandle) -> bool {
+        let dom = self.dom();
+        if !dom.is_html_element_named(block, "div") || !self.editable(block) || self.inline(block) {
+            return false;
+        }
+        if let Some(first) = dom.first_child(block)
+            && (!dom.is_html_element_named(first, "br")
+                || dom.next_sibling(first).is_some()
+                || !self.editable(first))
+        {
+            return false;
+        }
+        // Keep a blank line next to a compatible list in the normal
+        // paragraph conversion path so it joins that list.
+        self.adjacent_list(block, true).is_none() && self.adjacent_list(block, false).is_none()
+    }
+
     pub(super) fn insert_empty_item(&mut self, point: Boundary) -> Option<DomHandle> {
         let (parent, offset) =
             fragment_insertion_point(self.runtime(), point.container, point.offset);
@@ -875,6 +892,9 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
     }
 
     fn merge_neighbors(&mut self, list: DomHandle) -> Option<bool> {
+        if !self.is_mergeable_list(list) {
+            return Some(false);
+        }
         let next = self.adjacent_list(list, false);
         if let Some((previous, gap)) = self.adjacent_list(list, true) {
             self.merge_into(previous, list, false, &gap)?;
@@ -891,11 +911,11 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
 
     fn adjacent_list(
         &self,
-        list: DomHandle,
+        anchor: DomHandle,
         previous: bool,
     ) -> Option<(DomHandle, Vec<DomHandle>)> {
         let dom = self.dom();
-        let parent = dom.parent_node(list)?;
+        let parent = dom.parent_node(anchor)?;
         let sibling = |node| {
             if previous {
                 dom.previous_sibling(node)
@@ -903,7 +923,7 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                 dom.next_sibling(node)
             }
         };
-        let mut candidate = sibling(list)?;
+        let mut candidate = sibling(anchor)?;
         let mut gap = Vec::new();
         while is_collapsed_whitespace(self.runtime(), parent, dom.node(candidate)?) {
             if !self.editable(candidate) {
@@ -912,8 +932,8 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             gap.push(candidate);
             candidate = sibling(candidate)?;
         }
-        if !self.can_merge(list, candidate)
-            || !gap.is_empty() && (self.inline(list) || self.inline(candidate))
+        if !self.is_mergeable_list(candidate)
+            || !gap.is_empty() && (self.inline(anchor) || self.inline(candidate))
         {
             return None;
         }
@@ -923,13 +943,10 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         Some((candidate, gap))
     }
 
-    fn can_merge(&self, list: DomHandle, candidate: DomHandle) -> bool {
-        let dom = self.dom();
-        [list, candidate].into_iter().all(|node| {
-            self.editable(node)
-                && EditingListKind::at(dom, node) == Some(self.kind)
-                && !self.has_attributes(node)
-        })
+    fn is_mergeable_list(&self, node: DomHandle) -> bool {
+        self.editable(node)
+            && EditingListKind::at(self.dom(), node) == Some(self.kind)
+            && !self.has_attributes(node)
     }
 
     fn has_attributes(&self, node: DomHandle) -> bool {
