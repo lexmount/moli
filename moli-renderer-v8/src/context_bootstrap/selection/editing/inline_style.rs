@@ -771,13 +771,17 @@ impl<'a> InlineStyleChange<'a> {
             )
     }
 
-    fn preserves_other_wrapper(self, runtime: &PageScriptHost, node: DomHandle) -> bool {
+    fn preserves_other_wrapper(self, runtime: &PageScriptHost, node: DomHandle, css: bool) -> bool {
         let Some(element) = runtime.dom_host().node(node) else {
             return false;
         };
         let styles = match self {
             Self::Toggle(style, true)
-                if style.decoration_line().is_some() && is_modification_element(element) =>
+                if style.decoration_line().is_some()
+                    && (is_modification_element(element)
+                        || !css
+                            && element.is_html_element_named("span")
+                            && DeclaredDecoration::read(runtime, node).is_none()) =>
             {
                 return true;
             }
@@ -1580,7 +1584,24 @@ impl InlineStyleEdit<'_, '_, '_> {
         let selection = self.selection()?;
         let targets = self.wrapping_targets(&selection);
         let single_target = targets.len() == 1;
-        for (target, reuse_only) in targets {
+        let mut previous_parent = None;
+        for (index, &(target, reuse_only)) in targets.iter().enumerate() {
+            if self.css
+                && let Some((_, line)) = added_decoration
+            {
+                // Siblings share one wrapper. A span covering a run by itself
+                // can carry the decoration without introducing another span.
+                let parent = self.dom().parent_node(target);
+                let joined = parent == previous_parent
+                    || targets
+                        .get(index + 1)
+                        .is_some_and(|&(next, _)| self.dom().parent_node(next) == parent);
+                previous_parent = parent;
+                if !joined && self.decorate_existing_span(target, line)? {
+                    changed = true;
+                    continue;
+                }
+            }
             if reuse_only {
                 changed |= self.reuse_sibling_wrapper(target, self.change, self.css, None)?;
             } else {
@@ -2152,6 +2173,38 @@ impl InlineStyleEdit<'_, '_, '_> {
         } else {
             node
         };
+        self.write_decoration_lines(node, lines | line, &style, declared)?;
+        Some(true)
+    }
+
+    fn decorate_existing_span(
+        &mut self,
+        node: DomHandle,
+        line: TextDecorationLine,
+    ) -> Option<bool> {
+        // Explicit lines are handled by combine_decorations before wrapping.
+        if !self.dom().is_html_element_named(node, "span")
+            || DeclaredDecoration::read(self.runtime(), node).is_some()
+        {
+            return Some(false);
+        }
+        let Some(style) = StyleObservation::new(self.runtime())
+            .read(node)
+            .computed_values()
+        else {
+            return Some(false);
+        };
+        self.write_decoration_lines(node, line, &style, None)?;
+        Some(true)
+    }
+
+    fn write_decoration_lines(
+        &mut self,
+        node: DomHandle,
+        lines: TextDecorationLine,
+        style: &ComputedValues,
+        declared: Option<DeclaredDecoration>,
+    ) -> Option<()> {
         // Using the shorthand also resets the color, style and thickness.
         let property = if declared.as_ref().is_none_or(|d| d.simple_shorthand)
             && style.clone_text_decoration_color().is_currentcolor()
@@ -2165,8 +2218,7 @@ impl InlineStyleEdit<'_, '_, '_> {
             TEXT_DECORATION_LINE
         };
         let important = declared.is_some_and(|d| d.important);
-        self.write_style(node, property, &(lines | line).to_css_string(), important)?;
-        Some(true)
+        self.write_style(node, property, &lines.to_css_string(), important)
     }
 
     fn clear_conflicting_style(&mut self, node: DomHandle) -> Option<bool> {
@@ -2347,7 +2399,8 @@ impl InlineStyleEdit<'_, '_, '_> {
         let bounds = self.bounds();
         let reuse_existing_style = matches!(self.change.font_toggle(), Some((_, true)));
         let keeps_existing_wrapper = |node| {
-            self.change.preserves_other_wrapper(self.runtime(), node)
+            self.change
+                .preserves_other_wrapper(self.runtime(), node, self.css)
                 && selection
                     .leaves
                     .first()

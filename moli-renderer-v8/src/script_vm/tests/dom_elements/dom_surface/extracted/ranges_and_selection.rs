@@ -6212,6 +6212,75 @@ fn exec_command_inline_decorations_respect_overridden_tag_defaults() {
 }
 
 #[test]
+fn exec_command_decorates_a_selected_span_without_replacing_it() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-decoration.test/",
+        "<!doctype html><style>.marked {text-decoration: line-through}</style><div contenteditable></div>",
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, line, tag] of [
+    ["underline", "underline", "u"], ["strikeThrough", "line-through", "strike"],
+  ]) {
+    for (const css of [true, false]) {
+      box.innerHTML = 'a<span>word</span>b';
+      const span = box.querySelector("span");
+      if (command === "underline") {
+        span.id = "label";
+        span.className = "marked";
+      }
+      const before = box.innerHTML;
+      document.execCommand("styleWithCSS", false, String(css));
+      selection.setBaseAndExtent(span.firstChild, 4, span.firstChild, 0);
+      if (!document.execCommand(command) || span.parentNode !== box ||
+          selection.toString() !== "word" || selection.direction !== "backward" ||
+          (css ? span.childElementCount || span.style.textDecorationLine !== line
+               : span.firstElementChild?.localName !== tag))
+        failures.push([command, css, box.innerHTML]);
+      const after = box.innerHTML;
+      if (!document.execCommand("undo") || box.innerHTML !== before ||
+          !document.execCommand("redo") || box.innerHTML !== after)
+        failures.push([command, css, "history", box.innerHTML]);
+    }
+  }
+
+  document.execCommand("styleWithCSS", false, "true");
+  box.innerHTML = '<span>word</span>';
+  const partial = box.firstChild;
+  selection.setBaseAndExtent(partial.firstChild, 1, partial.firstChild, 3);
+  document.execCommand("underline");
+  if (partial.hasAttribute("style") || partial.firstElementChild?.textContent !== "or")
+    failures.push(["partial", box.innerHTML]);
+
+  box.innerHTML = '<span>hello</span> <span>world</span>';
+  const [first, last] = box.children;
+  selection.setBaseAndExtent(first.firstChild, 0, last.firstChild, 5);
+  document.execCommand("underline");
+  if (first.parentNode !== last.parentNode || first.parentNode === box ||
+      first.hasAttribute("style") || last.hasAttribute("style") ||
+      first.parentNode.style.textDecorationLine !== "underline")
+    failures.push(["siblings", box.innerHTML]);
+
+  box.innerHTML = '<p>one</p><p> <span style="text-decoration-color:red">two</span> </p><p>three</p>';
+  const middle = box.querySelector("span");
+  const color = middle.style.textDecorationColor;
+  selection.setBaseAndExtent(box.firstChild.firstChild, 0, box.lastChild.firstChild, 5);
+  document.execCommand("underline");
+  if (middle.parentNode !== box.children[1] || middle.style.textDecorationLine !== "underline" ||
+      !color || middle.style.textDecorationColor !== color)
+    failures.push(["blocks", box.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"#,
+    ).expect("editing a selected span should preserve its identity and the selection");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_inline_decorations_keep_insertions_and_deletions() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-modifications.test/",
