@@ -277,6 +277,23 @@ pub fn build_svg_matrix<'s>(
     .expect("SVGMatrix declaration should bind")
 }
 
+pub fn set_svg_matrix_components<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    matrix: v8::Local<'s, v8::Object>,
+    components: SvgMatrixComponents,
+) {
+    for (slot, value) in [
+        (SVG_MATRIX_A_SLOT, components.a),
+        (SVG_MATRIX_B_SLOT, components.b),
+        (SVG_MATRIX_C_SLOT, components.c),
+        (SVG_MATRIX_D_SLOT, components.d),
+        (SVG_MATRIX_E_SLOT, components.e),
+        (SVG_MATRIX_F_SLOT, components.f),
+    ] {
+        set_private_value(scope, matrix, slot, v8::Number::new(scope, value).into());
+    }
+}
+
 fn svg_matrix_value_or_throw<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,

@@ -524,6 +524,39 @@ fn svg_geometry_queries_use_computed_paths_live_tree_and_kurbo_bounds() {
 }
 
 #[test]
+fn svg_transform_operations_update_the_same_matrix_object() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-transform-operations-update-the-same-matrix-object.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const ns = "http://www.w3.org/2000/svg";
+          const root = document.createElementNS(ns, "svg");
+          const target = document.createElementNS(ns, "g");
+          target.setAttribute("transform", "scale(2)");
+          for (const transform of [root.createSVGTransform(), target.transform.baseVal.getItem(0)]) {
+            const matrix = transform.matrix;
+            transform.setTranslate(4, 7);
+            if (matrix !== transform.matrix || matrix.e !== 4 || matrix.f !== 7) return false;
+            transform.setScale(2, 3);
+            if (matrix.a !== 2 || matrix.d !== 3 || matrix.e !== 0 || matrix.f !== 0) return false;
+            transform.setRotate(90, 0, 0);
+            if (matrix !== transform.matrix || matrix.b !== 1 || matrix.c !== -1) return false;
+            const source = root.createSVGMatrix();
+            source.e = 11;
+            transform.setMatrix(source);
+            source.e = 20;
+            if (matrix === source || matrix.e !== 11 || matrix !== transform.matrix) return false;
+            try { transform.setTranslate(1, Symbol()); return false; }
+            catch (error) { if (error.name !== "TypeError" || matrix.e !== 11) return false; }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_path_errors_keep_valid_prefix_and_positive_zero_length() {
     let mut vm = new_parsed_test_vm(
         "https://svg-path-error-handling.test/",
