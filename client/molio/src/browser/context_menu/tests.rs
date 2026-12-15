@@ -655,7 +655,7 @@ fn page_supplied_urls_are_not_treated_as_address_bar_input() {
         "data:text/html,test",
         "mailto:a@example.com",
     ] {
-        let mut menu = ContextMenu::new(Point::default());
+        let mut menu = ContextMenu::new(1, Point::default());
         menu.resource(
             &RendererViewportMenuResource {
                 url: url::Url::parse(address).unwrap(),
@@ -767,6 +767,22 @@ fn address_and_background_tab_menus_act_on_their_own_targets() -> Result<()> {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let tab = cx.debug_bounds("tab-1").unwrap().center();
     open_menu(&browser, &mut cx, tab)?;
+    // A foreground document can commit while the background tab's menu is open.
+    browser.update(&mut cx, |view, _, _| {
+        view.send(TabCommand::Navigate(Some(html_url(
+            "<title>Foreground</title>",
+        ))));
+    })?;
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "foreground navigation did not commit",
+        |view| view.current().unwrap().title() == "Foreground",
+    )?;
+    browser.update(&mut cx, |view, _, _| {
+        assert!(matches!(view.popup, Some(Popup::Context(_))));
+    })?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     let close = cx.debug_bounds("context-item-3").unwrap().center();
     cx.simulate_click(close, Default::default());
     browser.update(&mut cx, |view, _, _| {
