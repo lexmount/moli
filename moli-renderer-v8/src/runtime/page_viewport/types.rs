@@ -19,6 +19,7 @@ pub struct RendererViewportCursor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RendererViewportMenuResource {
     pub url: url::Url,
+    pub suggested_filename: Option<String>,
     pub initiator: Option<crate::runtime::RendererNavigationInitiator>,
 }
 

@@ -26,6 +26,7 @@ pub(crate) fn viewport_context_menu(
             .and_then(|src| parsed_url_attribute_value(runtime, target, &src))
             .map(|url| RendererViewportMenuResource {
                 url,
+                suggested_filename: None,
                 initiator: hyperlink_download_initiator(scope, runtime_ptr, target),
             }),
         ..Default::default()
@@ -38,6 +39,8 @@ pub(crate) fn viewport_context_menu(
         {
             menu.link = Some(RendererViewportMenuResource {
                 url,
+                suggested_filename: super::element_attribute(runtime, node, "download")
+                    .filter(|value| !value.is_empty()),
                 initiator: hyperlink_download_initiator(scope, runtime_ptr, node),
             });
         }

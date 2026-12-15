@@ -490,7 +490,7 @@ fn save_link_downloads_without_navigating_the_page() -> Result<()> {
     let server = std::net::TcpListener::bind("127.0.0.1:0")?;
     let link = format!("http://{}/sample.txt", server.local_addr()?);
     let html = format!(
-        r#"<title>Ready</title><a style="display:block;height:120px" href="{link}">Save</a>"#
+        r#"<title>Ready</title><a download="report.csv" href="{link}"><span style="display:block;height:120px">Save</span></a>"#
     );
     let (browser, mut cx) = open_url(html_url(&html), Some(dir.path()))?;
     let origin = cx.debug_bounds("moli-surface").unwrap().origin;
@@ -509,7 +509,7 @@ fn save_link_downloads_without_navigating_the_page() -> Result<()> {
     });
     let save = cx.debug_bounds("context-item-2").unwrap().center();
     cx.simulate_click(save, Default::default());
-    let path = dir.path().join("sample.txt");
+    let path = dir.path().join("report.csv");
     wait_for_browser(&browser, &mut cx, "download did not finish", |_| {
         path.exists()
     })?;
@@ -533,6 +533,7 @@ fn page_supplied_urls_are_not_treated_as_address_bar_input() {
         menu.resource(
             &RendererViewportMenuResource {
                 url: url::Url::parse(address).unwrap(),
+                suggested_filename: None,
                 initiator: None,
             },
             false,

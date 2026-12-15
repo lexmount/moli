@@ -164,8 +164,12 @@ impl ContextMenu {
             && matches!(url.scheme(), "http" | "https")
             && let Some(source) = &resource.initiator
         {
-            let mut download =
-                RendererPendingDownloadActivation::new(url.to_string(), None, None, None);
+            let mut download = RendererPendingDownloadActivation::new(
+                url.to_string(),
+                None,
+                resource.suggested_filename.clone(),
+                None,
+            );
             download.navigation_initiator = Some(source.clone());
             self.item(
                 if image { "Save image" } else { "Save link" },
