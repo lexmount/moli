@@ -35,27 +35,40 @@ struct ImageResourceSlot {
 }
 
 enum ImageResourceState {
-    // Keep only the presentation across source changes, including the gap
-    // before a lazy request is admitted. It cannot satisfy decode() or canvas.
-    AwaitingReplacement(LayoutImageResource),
-    Pending(Option<LayoutImageResource>),
-    DecodeQueued(ImageResponseDescriptor, Option<LayoutImageResource>),
+    AwaitingReplacement(PreviousImage),
+    Pending(Option<PreviousImage>),
+    DecodeQueued(ImageResponseDescriptor, Option<PreviousImage>),
     Ready(Arc<ReadyImageResource>),
     Failed,
 }
 
+// Keep the decode and its byte permit together while the old image is painted.
+// Retaining ReadyImageResource would also keep the old request reusable.
+#[derive(Clone)]
+struct PreviousImage {
+    decoded: Arc<DecodedImage>,
+    intrinsic_size: (f32, f32),
+}
+
 impl ImageResourceSlot {
-    fn displayed_image(&self) -> Option<LayoutImageResource> {
+    fn previous_image(&self) -> Option<&PreviousImage> {
         match &self.state {
-            ImageResourceState::AwaitingReplacement(image) => Some(image.clone()),
+            ImageResourceState::AwaitingReplacement(image) => Some(image),
             ImageResourceState::Pending(image) | ImageResourceState::DecodeQueued(_, image) => {
-                image.clone()
+                image.as_ref()
             }
-            ImageResourceState::Ready(resource) => {
-                resource.for_layout(self.identity.request_key.density())
-            }
-            ImageResourceState::Failed => None,
+            ImageResourceState::Ready(_) | ImageResourceState::Failed => None,
         }
+    }
+
+    fn retain_for_replacement(&self) -> Option<PreviousImage> {
+        let ImageResourceState::Ready(resource) = &self.state else {
+            return self.previous_image().cloned();
+        };
+        Some(PreviousImage {
+            decoded: resource.decoded.clone()?,
+            intrinsic_size: intrinsic_dimensions(resource, self.identity.request_key.density()),
+        })
     }
 }
 
@@ -66,18 +79,27 @@ pub(super) struct ReadyImageResource {
 
 impl ReadyImageResource {
     pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
-        let content = match &self.decoded.as_ref()?.content {
-            DecodedImageContent::Raster(pixels) => LayoutImageContent::Raster(pixels.clone()),
-            DecodedImageContent::Svg { document, .. } => {
-                LayoutImageContent::SvgSource(document.clone())
-            }
-        };
-        let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(self, density);
-        Some(LayoutImageResource {
-            intrinsic_width,
-            intrinsic_height,
-            content,
-        })
+        Some(layout_image(
+            self.decoded.as_deref()?,
+            intrinsic_dimensions(self, density),
+        ))
+    }
+}
+
+fn layout_image(
+    decoded: &DecodedImage,
+    (intrinsic_width, intrinsic_height): (f32, f32),
+) -> LayoutImageResource {
+    let content = match &decoded.content {
+        DecodedImageContent::Raster(pixels) => LayoutImageContent::Raster(pixels.clone()),
+        DecodedImageContent::Svg { document, .. } => {
+            LayoutImageContent::SvgSource(document.clone())
+        }
+    };
+    LayoutImageResource {
+        intrinsic_width,
+        intrinsic_height,
+        content,
     }
 }
 
@@ -223,7 +245,7 @@ impl ImageResourceStore {
                     .slots
                     .get(&identity.element)
                     .filter(|slot| slot.identity.document_handle == identity.document_handle)
-                    .and_then(ImageResourceSlot::displayed_image);
+                    .and_then(ImageResourceSlot::retain_for_replacement);
                 ImageResourceState::Pending(displayed)
             });
         self.slots.insert(
@@ -374,7 +396,12 @@ impl ImageResourceStore {
     }
 
     pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
-        self.slots.get(&element)?.displayed_image()
+        let slot = self.slots.get(&element)?;
+        if let ImageResourceState::Ready(resource) = &slot.state {
+            return resource.for_layout(slot.identity.request_key.density());
+        }
+        let image = slot.previous_image()?;
+        Some(layout_image(&image.decoded, image.intrinsic_size))
     }
 
     pub(super) fn canvas_image_pixels(
@@ -456,8 +483,7 @@ impl ImageResourceStore {
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
-            let image = slot.displayed_image()?;
-            return Some((image.intrinsic_width, image.intrinsic_height));
+            return Some(slot.previous_image()?.intrinsic_size);
         };
         Some(intrinsic_dimensions(
             resource,
@@ -484,7 +510,7 @@ impl ImageResourceStore {
     pub(super) fn prepare_replacement(&mut self, element: DomHandle, document: DomHandle) {
         if let Some(slot) = self.slots.get_mut(&element)
             && slot.identity.document_handle == document
-            && let Some(image) = slot.displayed_image()
+            && let Some(image) = slot.retain_for_replacement()
         {
             slot.state = ImageResourceState::AwaitingReplacement(image);
             slot.scanned_preload = None;
@@ -644,6 +670,48 @@ mod tests {
             height: 1,
             preferred_density_corrected_dimensions: None,
         })
+    }
+
+    #[test]
+    fn replacement_keeps_the_displayed_decode_charged_until_it_is_discarded() {
+        use crate::resource::image_budget::SharedImageResourceBudget;
+
+        let budget = SharedImageResourceBudget::default();
+        let mut store = ImageResourceStore::default();
+        let mut first = identity(11, 1, 10, 0, "https://example.test/first.png");
+        first.request_key = ImageRequestKey::with_density(
+            first.request_key.url().to_owned(),
+            ImageRequestCorsMode::NoCors,
+            2.0,
+        );
+        let next = identity(11, 2, 10, 0, "https://example.test/next.png");
+        let pixels = Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap());
+        let weak = Arc::downgrade(&pixels);
+        store.begin(first.clone());
+        assert!(store.mark_decode_queued(&first, one_pixel_descriptor()));
+        assert!(store.complete_decode(
+            &first,
+            Arc::new(DecodedImage {
+                content: DecodedImageContent::Raster(pixels),
+                permit: budget.reserve_decoded(4).unwrap(),
+            })
+        ));
+        let check_display = |store: &ImageResourceStore| {
+            assert!(weak.upgrade().is_some());
+            assert_eq!(store.intrinsic_dimensions(first.element), Some((0.5, 0.5)));
+            assert_eq!(budget.counters().2, 4);
+        };
+        check_display(&store);
+        store.prepare_replacement(first.element, first.document_handle);
+        assert!(!store.has_ready_request(first.document_handle, &first.request_key));
+        check_display(&store);
+        store.begin(next.clone());
+        check_display(&store);
+        assert!(store.mark_decode_queued(&next, one_pixel_descriptor()));
+        check_display(&store);
+        assert!(store.fail(&next));
+        assert!(weak.upgrade().is_none());
+        assert_eq!(budget.counters().2, 0);
     }
 
     /// Regression: a frame asking for the URL its parent had already loaded
