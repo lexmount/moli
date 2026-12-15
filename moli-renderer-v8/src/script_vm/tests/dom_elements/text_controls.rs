@@ -1274,6 +1274,68 @@ async fn text_control_selectionchange_targets_document_for_shadow_controls() {
 }
 
 #[tokio::test]
+async fn set_range_text_notifies_focused_controls_even_when_the_caret_stays_put() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    for tag in ["input", "textarea"] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://set-range-text-selection.test/",
+            &loader,
+        );
+        vm.eval(&format!("globalThis.tag = '{tag}'")).unwrap();
+        vm.eval(
+            r#"
+            globalThis.control = document.createElement(tag);
+            globalThis.background = document.createElement(tag);
+            for (const el of [control, background]) {
+              el.value = 'abc';
+              (document.body || document.documentElement || document).append(el);
+              el.setSelectionRange(3, 3);
+            }
+            control.focus();
+            control.setSelectionRange(3, 3);
+        "#,
+        )
+        .unwrap();
+        for (script, expected) in [
+            ("", ""),
+            (
+                r#"
+                globalThis.log = [];
+                for (const el of [control, background]) {
+                  el.addEventListener('selectionchange', () => log.push(el === control ? 'active' : 'background'));
+                  el.addEventListener('select', () => log.push('select'));
+                  el.setRangeText('X', 0, 1, 'preserve');
+                }
+                if (log.length || control.value !== 'Xbc' ||
+                    control.selectionStart !== 3 || control.selectionEnd !== 3) throw Error('replacement');
+            "#,
+                "active",
+            ),
+            (
+                "log.length = 0; control.setRangeText('X', 0, 1, 'preserve');",
+                "",
+            ),
+        ] {
+            vm.eval(script).unwrap();
+            for _ in 0..8 {
+                if !vm
+                    .run_one_oldest_ready_page_task_executor_turn(&loader)
+                    .await
+                    .unwrap()
+                {
+                    break;
+                }
+            }
+            assert_eq!(
+                vm.eval("(globalThis.log || []).join(',')").unwrap(),
+                expected,
+                "{tag} {script}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn exec_delete_queues_a_bubbling_selectionchange_on_a_light_tree_control() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
