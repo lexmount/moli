@@ -1381,11 +1381,19 @@ mod tests {
             &data_tab,
             "data:text/html,<body><script>const link=document.createElement('a');link.download='large.bin';link.href='data:application/octet-stream;base64,'+'A'.repeat(16*1024*1024);document.body.append(link);link.click()</script>",
         )?;
-        let large = download_matching(&mut entries, |entry| {
-            entry.name == "large.bin" && !entry.is_active()
-        })
+        // The renderer builds and decodes a 16 MiB data URL before the
+        // download manager sees it. Time that work separately on debug builds.
+        let id = tokio::time::timeout(
+            Duration::from_secs(30),
+            entries.wait_for(|list| list.first().is_some_and(|entry| entry.name == "large.bin")),
+        )
         .await
-        .context("large data download")?;
+        .context("waiting for the large data URL to reach the download manager")??[0]
+            .id;
+        let large = download_matching(&mut entries, |entry| entry.id == id && !entry.is_active())
+            .await
+            .context("writing the large data download")?;
+        assert_eq!(large.name, "large.bin");
         let DownloadState::Complete(path) = large.state else {
             anyhow::bail!("large data download did not complete");
         };
