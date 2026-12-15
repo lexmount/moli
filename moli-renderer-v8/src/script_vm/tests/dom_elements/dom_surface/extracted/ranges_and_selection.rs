@@ -2948,6 +2948,113 @@ fn exec_command_delete_joins_nested_editable_blocks() {
 }
 
 #[test]
+fn exec_command_delete_joins_a_list_item_to_a_trailing_empty_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://list-empty-line.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const sel = getSelection(), failures = [];
+  for (const forward of [false, true]) {
+    for (const tail of ["<br>", "<p><br></p>", "<div><br></div>"]) {
+      for (const [before, after, typed] of [
+        ["abc", "abc", "abc!"],
+        ["abc<br>", "abc", "abc!"],
+        ["<b>abc<br></b>", "<b>abc</b>", "<b>abc!</b>"],
+        ["<br>", "<br>", "!"],
+        ["abc<br><br>", "abc<br><br>", "abc<br>!"]
+      ]) {
+        const tag = forward ? "ul" : "ol";
+        const list = text => "<" + tag + "><li>one</li><li>" + text + "</li></" + tag + ">";
+        box.innerHTML = list(before) + tail;
+        const item = box.firstChild.lastChild;
+        const end = item.querySelector("b") || item;
+        if (forward) {
+          if (end.lastChild.localName === "br") sel.collapse(end, end.childNodes.length - 1);
+          else sel.collapse(end.lastChild, 3);
+        } else if (tail === "<br>") sel.collapse(box, 1);
+        else sel.collapse(box.lastChild, 0);
+        const ok = document.execCommand(forward ? "forwardDelete" : "delete");
+        const joined = box.innerHTML;
+        const inside = sel.isCollapsed && item.contains(sel.anchorNode);
+        const inserted = document.execCommand("insertText", false, "!");
+        if (!ok || !inside || joined !== list(after) || !inserted || box.innerHTML !== list(typed))
+          failures.push([forward, before, tail, joined, inside, box.innerHTML]);
+      }
+    }
+  }
+  for (const forward of [false, true]) {
+    box.innerHTML = "<ul><li>abc<br></li></ul><br><ul><li>def</li></ul>";
+    const text = box.querySelector("li").firstChild;
+    sel.collapse(forward ? text : box, forward ? 3 : 1);
+    const expected = forward ? "<ul><li>abc</li></ul><ul><li>def</li></ul>" :
+                               "<ul><li>abc</li><li>def</li></ul>";
+    if (!document.execCommand(forward ? "forwardDelete" : "delete") ||
+        box.innerHTML !== expected || sel.anchorNode !== text || sel.anchorOffset !== 3)
+      failures.push([forward, "between lists", box.innerHTML]);
+    box.innerHTML = "<ol><li>abc<br></li></ol><br>def";
+    sel.collapse(forward ? box.querySelector("li").firstChild : box, forward ? 3 : 1);
+    if (!document.execCommand(forward ? "forwardDelete" : "delete") ||
+        box.innerHTML !== "<ol><li>abc</li></ol>def")
+      failures.push([forward, "following text", box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("deleting an empty line after a list should keep typing in the last item");
+    assert_eq!(result, "[]");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_deletion_joins_the_blank_line_after_a_list() {
+    for (key, select) in [
+        ("Backspace", "sel.collapse(box, 1)"),
+        ("Delete", "sel.collapse(text, 3)"),
+    ] {
+        let mut vm = new_parsed_test_vm(
+            "https://list-empty-line.test/",
+            "<!doctype html><div contenteditable><ul><li>abc<br></li></ul><br></div>",
+        );
+        vm.eval(
+            r#"
+            const box = document.querySelector("div");
+            box.focus();
+            const text = box.querySelector("li").firstChild, sel = getSelection();
+            const ranges = [];
+            box.onbeforeinput = e => {
+              const [range] = e.getTargetRanges();
+              ranges.push(range.startContainer === text && range.startOffset === 3 &&
+                          range.endContainer === box && range.endOffset === 2);
+              if (ranges.length === 1) e.preventDefault();
+            };
+            "#,
+        )
+        .unwrap();
+        vm.eval(select).unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("box.innerHTML").unwrap(),
+            "<ul><li>abc<br></li></ul><br>"
+        );
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("[ranges.join(), sel.anchorNode === text, sel.anchorOffset, box.innerHTML].join('|')").unwrap(),
+            "true,true|true|3|<ul><li>abc</li></ul>",
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn exec_command_delete_consumes_the_separator_when_joining_an_empty_paragraph() {
     let mut vm = new_parsed_test_vm(
         "https://join-empty-paragraph.test/",
