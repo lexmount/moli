@@ -38,6 +38,7 @@ pub(super) fn bidi_call_function_value_at_path_mut<'a>(
 pub(super) async fn materialize_bidi_channel_argument_proxies_using(
     workflow: &mut RuntimeWorkflow,
     target: &DevToolsRuntimeTarget,
+    execution: Option<&RuntimeExecutionContextEvent>,
     command: &mut DevToolsCallFunctionCommand,
 ) -> Result<
     Vec<(
@@ -47,26 +48,19 @@ pub(super) async fn materialize_bidi_channel_argument_proxies_using(
     DevToolsError,
 > {
     let mut listeners = Vec::new();
-    let realm_id = devtools_realm_id_for_runtime_target_using(workflow, target).await;
     if let Some(this_parameter) = command.this_parameter.as_mut() {
         materialize_bidi_channel_value_using(
             workflow,
             target,
-            realm_id.as_ref(),
+            execution,
             this_parameter,
             &mut listeners,
         )
         .await?;
     }
     for argument in &mut command.arguments {
-        materialize_bidi_channel_value_using(
-            workflow,
-            target,
-            realm_id.as_ref(),
-            argument,
-            &mut listeners,
-        )
-        .await?;
+        materialize_bidi_channel_value_using(workflow, target, execution, argument, &mut listeners)
+            .await?;
     }
     Ok(listeners)
 }
@@ -137,10 +131,18 @@ mod workflow_tests {
                 ))
                 .await
                 .unwrap();
+            let execution = fixture
+                .drive_owned_wait(devtools_runtime_realm_for_target_using(
+                    &mut workflow,
+                    &target,
+                ))
+                .await
+                .unwrap();
             let staged = fixture
                 .drive_owned_wait(materialize_bidi_channel_argument_proxies_using(
                     &mut workflow,
                     &target,
+                    Some(&execution),
                     &mut command,
                 ))
                 .await;
@@ -208,7 +210,7 @@ mod workflow_tests {
 pub(super) async fn materialize_bidi_channel_value_using(
     workflow: &mut RuntimeWorkflow,
     target: &DevToolsRuntimeTarget,
-    realm_id: Option<&DevToolsRealmId>,
+    execution: Option<&RuntimeExecutionContextEvent>,
     value: &mut Value,
     listeners: &mut Vec<(
         crate::conn::BidiChannelObjectGroupLease,
@@ -226,7 +228,7 @@ pub(super) async fn materialize_bidi_channel_value_using(
             let properties =
                 bidi_channel_properties_from_local_value(map).map_err(workflow::workflow_error)?;
             let (proxy_handle, lease, listener) = prepare_bidi_channel_proxy_and_listener_using(
-                workflow, target, realm_id, properties,
+                workflow, target, execution, properties,
             )
             .await?;
             *value = json!({
@@ -239,7 +241,7 @@ pub(super) async fn materialize_bidi_channel_value_using(
             if let Some(items) = map.get_mut("value").and_then(Value::as_array_mut) {
                 for item in items {
                     Box::pin(materialize_bidi_channel_value_using(
-                        workflow, target, realm_id, item, listeners,
+                        workflow, target, execution, item, listeners,
                     ))
                     .await?;
                 }
@@ -253,7 +255,7 @@ pub(super) async fn materialize_bidi_channel_value_using(
                     };
                     for item in pair {
                         Box::pin(materialize_bidi_channel_value_using(
-                            workflow, target, realm_id, item, listeners,
+                            workflow, target, execution, item, listeners,
                         ))
                         .await?;
                     }
@@ -363,7 +365,7 @@ enum BidiChannelPreparationError {
 pub(super) async fn prepare_bidi_channel_proxy_and_listener_using(
     workflow: &mut RuntimeWorkflow,
     target: &DevToolsRuntimeTarget,
-    realm: Option<&DevToolsRealmId>,
+    execution: Option<&RuntimeExecutionContextEvent>,
     properties: DevToolsBidiChannelProperties,
 ) -> Result<
     (
@@ -378,8 +380,10 @@ pub(super) async fn prepare_bidi_channel_proxy_and_listener_using(
         .window_context_id
         .clone()
         .ok_or_else(|| workflow::workflow_error(NoTarget))?;
-    let realm_id = realm
-        .cloned()
+    // The channel and its listener must use the exact realm selected for this call.
+    // Searching all Pages again would make unrelated closing popups part of the call.
+    let (realm_id, context_id) = execution
+        .and_then(|event| event.realm_id.as_ref().zip(event.context_id))
         .ok_or_else(|| workflow::workflow_error(NoRealm))?;
     let route = target.route.clone();
     let owner = workflow
@@ -390,8 +394,11 @@ pub(super) async fn prepare_bidi_channel_proxy_and_listener_using(
         .ok_or_else(|| workflow::workflow_error(NoTarget))?;
     let proxy = Box::pin(create_bidi_channel_proxy_using(
         workflow,
-        target,
-        realm,
+        DevToolsRuntimeTarget {
+            execution_context_id: Some(context_id),
+            ..target.clone()
+        },
+        realm_id,
         lease.name(),
     ))
     .await;
@@ -407,7 +414,7 @@ pub(super) async fn prepare_bidi_channel_proxy_and_listener_using(
     };
     let listener = PendingBidiChannelListener::new(
         Some(target_id),
-        Some(realm_id),
+        Some(realm_id.clone()),
         handle.clone(),
         lease.name().to_owned(),
         properties,
@@ -416,35 +423,23 @@ pub(super) async fn prepare_bidi_channel_proxy_and_listener_using(
     Ok((handle, lease, listener))
 }
 
-pub(super) async fn create_bidi_channel_proxy_using(
+async fn create_bidi_channel_proxy_using(
     workflow: &mut RuntimeWorkflow,
-    target: &DevToolsRuntimeTarget,
-    realm_id: Option<&DevToolsRealmId>,
+    target: DevToolsRuntimeTarget,
+    realm_id: &DevToolsRealmId,
     channel_object_group: &str,
 ) -> Result<Option<DevToolsRemoteHandleId>, DevToolsError> {
-    let call_target = if let Some(realm_id) = realm_id
-        && target.execution_context_id.is_none()
-    {
-        devtools_runtime_realm_target_using(workflow, realm_id).await?
-    } else {
-        target.clone()
-    };
-    let command_target_id = if realm_id.is_some() {
-        None
-    } else {
-        call_target.window_context_id.clone()
-    };
     let value = Box::pin(devtools_probe_remote_value_using(
         workflow,
-        call_target,
+        target,
         AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
             context: AutomationContext {
                 protocol: FrontendProtocol::WebDriverBidi,
                 session_id: None,
-                target_id: command_target_id,
+                target_id: None,
                 browser_context_id: None,
             },
-            realm_id: realm_id.cloned(),
+            realm_id: Some(realm_id.clone()),
             world_name: None,
             object_id: None,
             this_parameter: None,
