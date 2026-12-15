@@ -120,14 +120,14 @@ pub(super) fn exec_command_inline_style(
         return false;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let (changed, input_type, data) = match command {
+    let (accepted, input_type, data) = match command {
         InlineStyleCommand::Toggle(style) => {
-            let input_type = inline_style_input_type(style);
-            (
-                toggle_editable_selection_inline_style(scope, runtime_ptr, document, host, style),
-                input_type,
-                None,
-            )
+            match toggle_editable_selection_inline_style(scope, runtime_ptr, document, host, style)
+            {
+                None => return false,
+                Some(false) => return true,
+                Some(true) => (true, inline_style_input_type(style), None),
+            }
         }
         InlineStyleCommand::SetValue(property, value) => {
             let input_type = match property {
@@ -136,7 +136,7 @@ pub(super) fn exec_command_inline_style(
                 EditingInlineProperty::Color => TextEditInputType::FormatFontColor,
                 EditingInlineProperty::BackgroundColor => TextEditInputType::FormatBackColor,
             };
-            let Some((changed, data)) = set_editable_selection_inline_value(
+            let Some(result) = set_editable_selection_inline_value(
                 scope,
                 runtime_ptr,
                 document,
@@ -146,17 +146,15 @@ pub(super) fn exec_command_inline_style(
             ) else {
                 return false;
             };
-            let data = input_type.data(&data).is_some().then_some(data);
-            (Some(changed), input_type, data)
+            let Some(data) = result.input else {
+                return result.accepted;
+            };
+            (result.accepted, input_type, Some(data))
         }
     };
-    let Some(changed) = changed else {
-        return false;
-    };
-    if changed
-        && let Some(event) = construct_input_event(scope, "input", input_type, data.as_deref())
-    {
+    let data = data.as_deref().and_then(|value| input_type.data(value));
+    if let Some(event) = construct_input_event(scope, "input", input_type, data) {
         let _ = dispatch_public_event(scope, runtime_ptr, host, event);
     }
-    true
+    accepted
 }
