@@ -75,6 +75,9 @@ pub struct Request {
     /// Body header values removed by method rewriting. Replaying these values
     /// does not restore an upload; a new value remains an explicit override.
     removed_redirect_headers: crate::RequestHeaders,
+    /// A redirect turned this POST into a GET. Kept for later hops, like
+    /// Chrome's cache-validation load flag on a form submission.
+    redirected_from_post: bool,
     additional_cookies: Option<String>,
     cookie_header_policy: CookieHeaderPolicy,
     cache_mode: RequestCacheMode,
@@ -654,6 +657,7 @@ impl Request {
             redirect_headers: None,
             interception_authorization_url: None,
             removed_redirect_headers: Default::default(),
+            redirected_from_post: false,
             additional_cookies: None,
             cookie_header_policy: CookieHeaderPolicy::default(),
             cache_mode: RequestCacheMode::Default,
@@ -697,6 +701,7 @@ impl Request {
             redirect_headers: None,
             interception_authorization_url: None,
             removed_redirect_headers: Default::default(),
+            redirected_from_post: false,
             additional_cookies: None,
             cookie_header_policy: CookieHeaderPolicy::default(),
             cache_mode: RequestCacheMode::Default,
@@ -773,6 +778,7 @@ impl Request {
             redirect_headers: None,
             interception_authorization_url: None,
             removed_redirect_headers: Default::default(),
+            redirected_from_post: false,
             additional_cookies: None,
             cookie_header_policy: CookieHeaderPolicy::default(),
             cache_mode: RequestCacheMode::Default,
@@ -1328,6 +1334,7 @@ impl Request {
             self.request_headers = headers;
         }
         if rewrites_method {
+            self.redirected_from_post |= self.method.eq_ignore_ascii_case("POST");
             self.method = "GET".to_owned();
             self.body = None;
             self.body_text = None;
@@ -1754,6 +1761,11 @@ impl Request {
         self.cookie_context.set_subresource_request_type();
         self.cookie_context.set_request_method(&self.method);
         self
+    }
+
+    /// Whether a redirect rewrote this request from POST to GET.
+    pub(crate) fn redirected_from_post(&self) -> bool {
+        self.redirected_from_post
     }
 
     pub(crate) fn is_navigation_request(&self) -> bool {

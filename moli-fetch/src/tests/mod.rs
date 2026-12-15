@@ -10,6 +10,7 @@ mod header_bytes;
 mod header_eof;
 mod mixed_transport;
 mod net_profile;
+mod net_profile_chrome;
 mod redirect_auth;
 mod redirect_policy;
 mod request_security;

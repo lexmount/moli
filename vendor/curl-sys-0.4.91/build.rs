@@ -712,15 +712,18 @@ fn websocket_source(dst: &Path) -> PathBuf {
 
 fn http_source(dst: &Path) -> PathBuf {
     let source = PathBuf::from("curl/lib/http.c");
+    let mut contents = fs::read_to_string(source).unwrap().replace("\r\n", "\n");
+    http_net_profile_patch(&mut contents);
     if !cfg!(feature = "browser-response-headers") {
-        return source;
+        let patched = dst.join("http.c");
+        fs::write(&patched, contents).unwrap();
+        return patched;
     }
 
     // Keep the upstream submodule untouched, as for websocket_source. Only
     // HTTP/1 response parsing uses the browser's CR-delimited field segments;
     // HTTP/2 and HTTP/3 still use libcurl's strict header validation.
     println!("cargo:rerun-if-changed=http_browser_headers.c");
-    let mut contents = fs::read_to_string(source).unwrap().replace("\r\n", "\n");
     let anchor = "static CURLcode http_parse_headers(struct Curl_easy *data,";
     assert_eq!(contents.matches(anchor).count(), 1);
     contents = contents.replacen(
@@ -779,6 +782,70 @@ fn http_source(dst: &Path) -> PathBuf {
     let patched = dst.join("http.c");
     fs::write(&patched, contents).unwrap();
     patched
+}
+
+/// Asserts `before` occurs exactly once in `contents`, then replaces it.
+fn patch_once(contents: &mut String, purpose: &str, before: &str, after: &str) {
+    assert_eq!(
+        contents.matches(before).count(),
+        1,
+        "recheck the Moli network profile patch ({purpose}) against bundled libcurl"
+    );
+    *contents = contents.replacen(before, after, 1);
+}
+
+/// Moli: opt-in Chrome profile, HTTP/1 request side. The profile is a
+/// per-handle choice (moli_net_profile.c); default handles are unchanged.
+fn http_net_profile_patch(contents: &mut String) {
+    println!("cargo:rerun-if-changed=moli_net_profile.c");
+    let anchor = "CURLcode Curl_add_custom_headers(struct Curl_easy *data,\n";
+    patch_once(
+        contents,
+        "profile marker",
+        anchor,
+        &format!("{}\n{anchor}", include_str!("moli_net_profile.c")),
+    );
+    // Chrome sends `priority` (RFC 9218) only over HTTP/2 and HTTP/3. Moli
+    // picks header values before ALPN, so drop it here for HTTP/1.x.
+    patch_once(
+        contents,
+        "priority on HTTP/1",
+        "      else if(curlx_str_casecompare(&name, \"Connection\"))",
+        "      else if((httpversion < 20) && Curl_moli_chrome_profile(data) &&\n              curlx_str_casecompare(&name, \"priority\"))\n        /* Moli: Chrome sends priority only over HTTP/2 */\n        ;\n      else if(curlx_str_casecompare(&name, \"Connection\"))",
+    );
+    // Chrome's HTTP/1 layout starts Host, Connection, Content-Length; the
+    // custom (browser) headers keep their own order after that. Connection
+    // then runs before UPGRADE/TE could add values, so the Chrome profile
+    // always supplies its own Connection header (keep-alive, or Upgrade).
+    patch_once(
+        contents,
+        "HTTP/1 header order",
+        "  for(hd_id = 0; hd_id <= H1_HD_LAST; ++hd_id) {\n    result = http_add_hd(data, &req, (http_hd_t)hd_id,\n",
+        r#"  for(hd_id = 0; hd_id <= H1_HD_LAST; ++hd_id) {
+    /* Moli: Chrome profile order. TRANSFER_ENCODING stays before CONTENT,
+       which reads the upload_chunky it sets. */
+    static const http_hd_t moli_chrome_order[] = {
+      H1_HD_REQUEST, H1_HD_HOST, H1_HD_CONNECTION, H1_HD_TRANSFER_ENCODING,
+      H1_HD_CONTENT,
+#ifndef CURL_DISABLE_PROXY
+      H1_HD_PROXY_AUTH,
+#endif
+      H1_HD_AUTH, H1_HD_RANGE, H1_HD_USER_AGENT, H1_HD_ACCEPT, H1_HD_TE,
+      H1_HD_ACCEPT_ENCODING, H1_HD_REFERER,
+#ifndef CURL_DISABLE_PROXY
+      H1_HD_PROXY_CONNECTION,
+#endif
+#ifndef CURL_DISABLE_ALTSVC
+      H1_HD_ALT_USED,
+#endif
+      H1_HD_UPGRADE, H1_HD_COOKIES, H1_HD_CONDITIONALS, H1_HD_CUSTOM,
+      H1_HD_LAST
+    };
+    DEBUGASSERT(CURL_ARRAYSIZE(moli_chrome_order) == H1_HD_LAST + 1);
+    result = http_add_hd(data, &req, Curl_moli_chrome_profile(data) ?
+                         moli_chrome_order[hd_id] : (http_hd_t)hd_id,
+"#,
+    );
 }
 
 fn curl_config_reports_http2() -> bool {
@@ -879,23 +946,19 @@ fn brotli_include_in(root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Moli: copy lib/http2.c with the opt-in Chrome HTTP/2 profile. Every hook is
-/// guarded by `moli_h2_chrome_enabled()`, which is false unless Moli calls
-/// `curl_moli_set_http2_chrome_profile(1)`, so default builds and transfers
-/// keep upstream behaviour. Like http_source, each replacement asserts its
-/// anchor exists exactly once; recheck them on every libcurl update.
+/// Moli: copy lib/http2.c with the opt-in Chrome HTTP/2 profile. A connection
+/// takes the profile of the handle that opens it (`ctx->moli_chrome`, from
+/// `Curl_moli_chrome_profile`); Chrome handles also set their own cipher list,
+/// so libcurl never shares a connection between profiles. Default handles keep
+/// upstream behaviour. Like http_source, each replacement asserts its anchor
+/// exists exactly once; recheck them on every libcurl update.
 fn http2_source(dst: &Path) -> PathBuf {
     println!("cargo:rerun-if-changed=moli_http2_profile.c");
     let mut contents = fs::read_to_string("curl/lib/http2.c")
         .unwrap()
         .replace("\r\n", "\n");
     let mut patch = |purpose: &str, before: &str, after: &str| {
-        assert_eq!(
-            contents.matches(before).count(),
-            1,
-            "recheck the Moli HTTP/2 profile patch ({purpose}) against bundled libcurl"
-        );
-        contents = contents.replacen(before, after, 1);
+        patch_once(&mut contents, &format!("HTTP/2 {purpose}"), before, after);
     };
 
     // Chrome sends four SETTINGS entries; libcurl's array holds three.
@@ -904,12 +967,13 @@ fn http2_source(dst: &Path) -> PathBuf {
         "#define H2_SETTINGS_IV_LEN 3\n",
         "#define H2_SETTINGS_IV_LEN 4\n",
     );
-    // Track partial frame writes so the HEADERS rewrite only ever sees a
-    // send_callback chunk that starts a frame.
+    // Connection state: the profile bit, partial frame writes (so the HEADERS
+    // rewrite only ever sees a send_callback chunk that starts a frame), and
+    // the open streams Chrome's dependency chain is built from.
     patch(
-        "partial send state",
+        "connection state",
         "  BIT(nw_out_blocked);\n};",
-        "  BIT(nw_out_blocked);\n  BIT(moli_send_partial); /* Moli: last send wrote part of a frame */\n};",
+        "  BIT(nw_out_blocked);\n  BIT(moli_chrome); /* Moli: Chrome profile connection */\n  BIT(moli_send_partial); /* Moli: last send wrote part of a frame */\n  size_t moli_nopen; /* Moli: open streams in moli_open */\n  struct { int32_t sid; uint8_t urgency; } moli_open[256];\n};",
     );
     let anchor = "static uint32_t cf_h2_initial_win_size(struct Curl_easy *data)\n";
     patch(
@@ -921,39 +985,51 @@ fn http2_source(dst: &Path) -> PathBuf {
     patch(
         "initial stream window",
         "    return CURLMAX((uint32_t)rps, 8192);\n#endif\n  return H2_STREAM_WINDOW_SIZE_INITIAL;\n}",
-        "    return CURLMAX((uint32_t)rps, 8192);\n#endif\n  return moli_h2_chrome_enabled() ?\n    MOLI_CHROME_STREAM_WINDOW : H2_STREAM_WINDOW_SIZE_INITIAL;\n}",
+        "    return CURLMAX((uint32_t)rps, 8192);\n#endif\n  return Curl_moli_chrome_profile(data) ?\n    MOLI_CHROME_STREAM_WINDOW : H2_STREAM_WINDOW_SIZE_INITIAL;\n}",
     );
     // Keep the stream window at Chrome's 6 MiB instead of growing to 10 MiB.
     patch(
         "desired stream window",
         "  return H2_STREAM_WINDOW_SIZE_MAX;\n}",
-        "  return moli_h2_chrome_enabled() ?\n    MOLI_CHROME_STREAM_WINDOW : H2_STREAM_WINDOW_SIZE_MAX;\n}",
+        "  return ((struct cf_h2_ctx *)cf->ctx)->moli_chrome ?\n    MOLI_CHROME_STREAM_WINDOW : H2_STREAM_WINDOW_SIZE_MAX;\n}",
     );
     // SETTINGS ids, values and order.
     patch(
         "settings",
         "                                struct cf_h2_ctx *ctx)\n{\n  iv[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;",
-        "                                struct cf_h2_ctx *ctx)\n{\n  if(moli_h2_chrome_enabled()) {\n    size_t ivlen = moli_chrome_settings(iv, data, cf_h2_initial_win_size(data));\n    if(ctx)\n      ctx->initial_win_size = iv[2].value;\n    return ivlen;\n  }\n  iv[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;",
+        "                                struct cf_h2_ctx *ctx)\n{\n  if(Curl_moli_chrome_profile(data)) {\n    size_t ivlen = moli_chrome_settings(iv, data, cf_h2_initial_win_size(data));\n    if(ctx)\n      ctx->initial_win_size = iv[2].value;\n    return ivlen;\n  }\n  iv[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;",
+    );
+    // The opening handle decides the connection's profile.
+    patch(
+        "connection profile",
+        "  DEBUGASSERT(!ctx->h2);\n  DEBUGASSERT(ctx->initialized);\n",
+        "  DEBUGASSERT(!ctx->h2);\n  DEBUGASSERT(ctx->initialized);\n  ctx->moli_chrome = Curl_moli_chrome_profile(data);\n",
     );
     // Connection WINDOW_UPDATE increment 15663105.
     patch(
         "connection window",
         "  rc = nghttp2_session_set_local_window_size(ctx->h2, NGHTTP2_FLAG_NONE, 0,\n                                             HTTP2_HUGE_WINDOW_SIZE);",
-        "  rc = nghttp2_session_set_local_window_size(ctx->h2, NGHTTP2_FLAG_NONE, 0,\n                                             moli_h2_chrome_enabled() ?\n                                             MOLI_CHROME_CONN_WINDOW :\n                                             HTTP2_HUGE_WINDOW_SIZE);",
+        "  rc = nghttp2_session_set_local_window_size(ctx->h2, NGHTTP2_FLAG_NONE, 0,\n                                             ctx->moli_chrome ?\n                                             MOLI_CHROME_CONN_WINDOW :\n                                             HTTP2_HUGE_WINDOW_SIZE);",
     );
-    // Per-stream HEADERS weight, derived from the `priority` urgency.
+    // Per-stream urgency, from the `priority` field (weight and parent).
     patch(
-        "stream weight",
+        "stream urgency",
         "  curl_off_t nrcvd_data;  /* number of DATA bytes received */\n",
-        "  curl_off_t nrcvd_data;  /* number of DATA bytes received */\n  int32_t moli_weight; /* Moli: Chrome HEADERS weight, 0 = unset */\n",
+        "  curl_off_t nrcvd_data;  /* number of DATA bytes received */\n  uint8_t moli_urgency; /* Moli: RFC 9218 urgency + 1, 0 = unset */\n",
     );
-    // Pseudo-header order m,a,s,p, and the stream weight.
+    // Pseudo-header order m,a,s,p, and the stream urgency.
     patch(
         "pseudo-header order",
         "  nva = Curl_dynhds_to_nva(&h2_headers, &nheader);\n  if(!nva) {\n    result = CURLE_OUT_OF_MEMORY;\n    goto out;\n  }\n\n  h2_pri_spec(data, &pri_spec);",
-        "  nva = Curl_dynhds_to_nva(&h2_headers, &nheader);\n  if(!nva) {\n    result = CURLE_OUT_OF_MEMORY;\n    goto out;\n  }\n  if(moli_h2_chrome_enabled()) {\n    moli_chrome_pseudo_order(nva, nheader);\n    stream->moli_weight = moli_chrome_weight(nva, nheader);\n  }\n\n  h2_pri_spec(data, &pri_spec);",
+        "  nva = Curl_dynhds_to_nva(&h2_headers, &nheader);\n  if(!nva) {\n    result = CURLE_OUT_OF_MEMORY;\n    goto out;\n  }\n  if(ctx->moli_chrome) {\n    moli_chrome_pseudo_order(nva, nheader);\n    stream->moli_urgency = (uint8_t)(moli_chrome_urgency(nva, nheader) + 1);\n  }\n\n  h2_pri_spec(data, &pri_spec);",
     );
-    // HEADERS PRIORITY flag (exclusive, depends on 0, stream weight).
+    // A closed stream can no longer be a dependency parent.
+    patch(
+        "stream close",
+        "  DEBUGASSERT(call_data);\n  /* stream id 0 is the connection, do not look there for streams. */",
+        "  DEBUGASSERT(call_data);\n  if(ctx->moli_chrome)\n    moli_chrome_stream_closed(ctx, stream_id);\n  /* stream id 0 is the connection, do not look there for streams. */",
+    );
+    // HEADERS PRIORITY flag (exclusive, Chrome's parent, stream weight).
     patch(
         "headers priority",
         "  (void)h2;\n  (void)flags;\n  DEBUGASSERT(data);\n\n  if(!cf->connected)",
@@ -961,7 +1037,7 @@ fn http2_source(dst: &Path) -> PathBuf {
   (void)flags;
   DEBUGASSERT(data);
 
-  if(moli_h2_chrome_enabled() && !ctx->moli_send_partial) {
+  if(ctx->moli_chrome && !ctx->moli_send_partial) {
     int queued = moli_chrome_queue_priority_headers(ctx, buf, blen);
     if(queued < 0) {
       failf(data, "Failed queueing HTTP2 HEADERS");

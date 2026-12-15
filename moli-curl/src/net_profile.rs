@@ -71,34 +71,21 @@ impl FromStr for NetProfile {
 }
 
 /// Install the profile on a fresh handle: TLS ClientHello settings, and for
-/// `Chrome` also the bundled libcurl's HTTP/2 framing switch.
+/// `Chrome` also the bundled libcurl's HTTP/1 and HTTP/2 request layout.
 ///
 /// The SSL_CTX callback also runs for HTTPS-proxy handshakes, as Chrome uses
 /// one TLS stack for proxies and origins. The default profile sets nothing.
 ///
-/// The HTTP/2 switch is process-wide (vendor/curl-sys-0.4.91/
-/// moli_http2_profile.c): once a Chrome-profile handle exists, every HTTP/2
-/// connection in the process uses Chrome's SETTINGS, windows, pseudo-header
-/// order and HEADERS priority. Moli selects one profile per process.
+/// The profile is per handle: the patched libcurl (vendor/curl-sys-0.4.91/
+/// moli_net_profile.c) recognises a Chrome handle by its SSL_CTX callback, and
+/// an HTTP/2 connection takes the profile of the handle that opens it. One
+/// fetch client has one profile and its own connection pool, so a connection
+/// is never shared between profiles.
 pub(crate) fn configure<H: Handler>(easy: &mut Easy2<H>, profile: NetProfile) -> Result<()> {
     match profile {
         NetProfile::Default => Ok(()),
-        NetProfile::Chrome => {
-            enable_chrome_http2();
-            tls::install_chrome_ssl_ctx_callback(easy)
-        }
+        NetProfile::Chrome => tls::install_chrome_ssl_ctx_callback(easy),
     }
-}
-
-unsafe extern "C" {
-    /// Defined by the patched lib/http2.c of the vendored curl-sys.
-    fn curl_moli_set_http2_chrome_profile(enabled: std::ffi::c_int);
-}
-
-fn enable_chrome_http2() {
-    static ENABLED: std::sync::Once = std::sync::Once::new();
-    // SAFETY: the setter only stores an int atomically.
-    ENABLED.call_once(|| unsafe { curl_moli_set_http2_chrome_profile(1) });
 }
 
 /// Chrome reference values. Refresh all of them together from a capture of
@@ -107,7 +94,9 @@ pub mod chrome {
     use std::ffi::CStr;
 
     pub use super::headers::{
-        ACCEPT_ENCODING_ORDER, CONNECTION, ChromeRequestKind, order_request_headers, priority,
+        ACCEPT_ENCODING_ORDER, CLIENT_HINTS, CONNECTION, ChromeRequestKind, NO_CACHE,
+        POST_NAVIGATION_CACHE_CONTROL, STYLE_ACCEPT, accept_encoding, order_request_headers,
+        priority,
     };
 
     /// TLS 1.2 cipher suites in Chrome's order; AWS-LC already orders the

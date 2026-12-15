@@ -15,20 +15,7 @@ fn supported_content_codings() -> impl Iterator<Item = &'static str> {
 pub(crate) fn accept_encoding_for(profile: moli_curl::NetProfile) -> String {
     match profile {
         moli_curl::NetProfile::Default => default_accept_encoding(),
-        moli_curl::NetProfile::Chrome => {
-            let supported: Vec<_> = supported_content_codings().collect();
-            let value = moli_curl::net_profile::chrome::ACCEPT_ENCODING_ORDER
-                .iter()
-                .filter(|coding| supported.contains(coding))
-                .copied()
-                .collect::<Vec<_>>()
-                .join(", ");
-            if value.is_empty() {
-                "identity".to_owned()
-            } else {
-                value
-            }
-        }
+        moli_curl::NetProfile::Chrome => moli_curl::net_profile::chrome::accept_encoding(),
     }
 }
 

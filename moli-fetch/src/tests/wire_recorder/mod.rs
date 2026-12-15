@@ -4,6 +4,7 @@
 //! records against fingerprints captured from real Chrome.
 
 pub(crate) mod h2;
+pub(crate) mod streams;
 pub(crate) mod tls;
 
 use std::{

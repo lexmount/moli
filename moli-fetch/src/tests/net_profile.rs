@@ -7,9 +7,9 @@
 use super::wire_recorder::{ConnectionRecord, WireRecorder};
 use super::*;
 
-const DEADLINE: Duration = Duration::from_secs(10);
+pub(super) const DEADLINE: Duration = Duration::from_secs(10);
 
-async fn record_one(
+pub(super) async fn record_one(
     config: FetchConfig,
     request: impl FnOnce(&str) -> Result<Request>,
     alpn: &[&[u8]],
@@ -23,21 +23,21 @@ async fn record_one(
     recorder.only_record()
 }
 
-fn insecure_config() -> FetchConfig {
+pub(super) fn insecure_config() -> FetchConfig {
     let mut config = FetchConfig::default();
     config.set_tls_verify_host(false);
     config
 }
 
-fn navigation(url: &str) -> Result<Request> {
+pub(super) fn navigation(url: &str) -> Result<Request> {
     Ok(Request::get(url)?.with_top_level_navigation_cookie_context())
 }
 
 /// Moli v1.1.31 / curl 8.23 / AWS-LC 0.46 ClientHello. Matches the
 /// tls.peet.ws capture of Moli 1.1.22 except for SNI-derived fields.
-const DEFAULT_JA4_R: &str = "t13d2010h2_002f,0035,003c,009c,009d,1301,1302,1303,c009,c00a,c013,c014,c027,c028,c02b,c02c,c02f,c030,cca8,cca9_000a,000b,000d,0017,002b,002d,0033,ff01_0403,0804,0401,0503,0805,0501,0603,0806,0601,0904,0905,0906,0201";
+pub(super) const DEFAULT_JA4_R: &str = "t13d2010h2_002f,0035,003c,009c,009d,1301,1302,1303,c009,c00a,c013,c014,c027,c028,c02b,c02c,c02f,c030,cca8,cca9_000a,000b,000d,0017,002b,002d,0033,ff01_0403,0804,0401,0503,0805,0501,0603,0806,0601,0904,0905,0906,0201";
 const DEFAULT_EXTENSION_ORDER: [u16; 10] = [0, 23, 65281, 10, 11, 16, 13, 51, 45, 43];
-const DEFAULT_AKAMAI: &str = "3:100;4:65536;2:0|1048510465|0|m,s,a,p";
+pub(super) const DEFAULT_AKAMAI: &str = "3:100;4:65536;2:0|1048510465|0|m,s,a,p";
 
 #[tokio::test]
 async fn default_profile_client_hello_is_unchanged() -> Result<()> {
@@ -180,7 +180,7 @@ fn recorder_ja4_matches_tls_peet_for_the_chrome_capture() {
     assert_eq!(hello.ja4(), chrome_capture::JA4);
 }
 
-fn chrome_config() -> FetchConfig {
+pub(super) fn chrome_config() -> FetchConfig {
     let mut config = insecure_config();
     config.set_net_profile(crate::NetProfile::Chrome);
     config
@@ -323,7 +323,9 @@ async fn chrome_profile_http2_keeps_oversized_headers_within_frame_limit() -> Re
     Ok(())
 }
 
-fn subresource(metadata: BrowserRequestMetadata) -> impl FnOnce(&str) -> Result<Request> {
+pub(super) fn subresource(
+    metadata: BrowserRequestMetadata,
+) -> impl FnOnce(&str) -> Result<Request> {
     move |url| {
         let target = Url::parse(url)?;
         Ok(Request::get(url)?
@@ -397,7 +399,8 @@ async fn chrome_profile_subresource_header_order_matches_chrome() -> Result<()> 
             "{metadata:?}"
         );
         assert_eq!(h2.header("priority"), Some(priority), "{metadata:?}");
-        // Chrome also chains subresource streams by dependency; Moli does not.
+        // A lone stream has no open stream to depend on (chaining is covered
+        // by `chrome_profile_chains_open_streams_like_chrome`).
         assert_eq!(
             h2.headers_priority,
             Some(H2Priority {
@@ -412,10 +415,9 @@ async fn chrome_profile_subresource_header_order_matches_chrome() -> Result<()> 
 }
 
 #[tokio::test]
-async fn chrome_profile_http11_header_order_is_close_to_chrome() -> Result<()> {
-    // Known gaps on HTTP/1.1: libcurl writes Connection after all custom
-    // headers (Chrome: right after Host), and `priority` is chosen before ALPN
-    // so it is also sent when the server only speaks HTTP/1.1.
+async fn chrome_profile_http11_header_order_matches_chrome() -> Result<()> {
+    // Chrome 158 over HTTP/1.1 (local recorder): Connection right after Host,
+    // and no `priority` field (Chrome sends it on HTTP/2 and HTTP/3 only).
     let record = record_one(chrome_config(), navigation, &[b"http/1.1"]).await?;
     let fields = record
         .http1_fields
@@ -425,6 +427,7 @@ async fn chrome_profile_http11_header_order_is_close_to_chrome() -> Result<()> {
         names,
         [
             "Host",
+            "Connection",
             "sec-ch-ua",
             "sec-ch-ua-mobile",
             "sec-ch-ua-platform",
@@ -437,8 +440,6 @@ async fn chrome_profile_http11_header_order_is_close_to_chrome() -> Result<()> {
             "Sec-Fetch-Dest",
             "Accept-Encoding",
             "Accept-Language",
-            "priority",
-            "Connection",
         ]
     );
     Ok(())

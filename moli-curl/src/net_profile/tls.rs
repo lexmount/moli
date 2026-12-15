@@ -21,6 +21,7 @@ const TLS_SETUP_FAILED: &str = "MOLI_NET_PROFILE_TLS_SETUP_FAILED";
 /// so with AWS-LC it is a no-op and nothing is lost by replacing it.
 pub(super) fn install_chrome_ssl_ctx_callback<H: Handler>(easy: &mut Easy2<H>) -> Result<()> {
     let callback: curl_sys::curl_ssl_ctx_callback = chrome_ssl_ctx;
+    register_profile_marker(callback);
     // SAFETY: CURLOPT_SSL_CTX_FUNCTION takes a callback with exactly this ABI;
     // the callback ignores CURLOPT_SSL_CTX_DATA, which curl-rust still owns.
     let code = unsafe {
@@ -33,6 +34,21 @@ pub(super) fn install_chrome_ssl_ctx_callback<H: Handler>(easy: &mut Easy2<H>) -
         );
     }
     Ok(())
+}
+
+unsafe extern "C" {
+    /// Defined by the patched lib/http.c of the vendored curl-sys
+    /// (moli_net_profile.c): handles whose SSL_CTX callback is `marker` use
+    /// the Chrome request layout.
+    fn curl_moli_set_chrome_profile_marker(marker: curl_sys::curl_ssl_ctx_callback);
+}
+
+/// Tell the bundled libcurl which callback marks a Chrome-profile handle.
+/// Runs before the first Chrome handle gets its callback.
+fn register_profile_marker(callback: curl_sys::curl_ssl_ctx_callback) {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    // SAFETY: the setter only stores the function pointer atomically.
+    REGISTERED.call_once(|| unsafe { curl_moli_set_chrome_profile_marker(callback) });
 }
 
 extern "C" fn chrome_ssl_ctx(

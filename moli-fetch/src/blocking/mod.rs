@@ -669,13 +669,7 @@ pub(crate) fn configure_easy<H: Handler>(
         outgoing_headers.push(("Proxy-Authorization".to_owned(), authorization.into_bytes()));
     }
     if config.net_profile() == NetProfile::Chrome {
-        apply_chrome_request_headers(
-            &mut outgoing_headers,
-            config,
-            request,
-            request_url,
-            http_version,
-        );
+        apply_chrome_request_headers(&mut outgoing_headers, config, request, request_url);
     }
     if let Some(web_bot_auth) = config.web_bot_auth() {
         let mut signed_headers = outgoing_headers.to_byte_strings();
@@ -768,7 +762,6 @@ fn apply_chrome_request_headers(
     config: &FetchConfig,
     request: &Request,
     request_url: &Url,
-    http_version: RequestHttpVersion,
 ) {
     append_encoded_header_if_missing(
         outgoing,
@@ -776,17 +769,41 @@ fn apply_chrome_request_headers(
         request.browser_identity(config).user_agent().to_owned(),
     );
     append_encoded_header_if_missing(outgoing, "Connection", chrome::CONNECTION.to_owned());
-    let kind = if request.is_navigation_request() {
-        ChromeRequestKind::Navigation
-    } else {
-        ChromeRequestKind::Subresource
-    };
+    let metadata = request.browser_request_metadata();
+    let destination = metadata.map_or("", |metadata| metadata.fetch_destination());
+    let kind = chrome_request_kind(request, outgoing, metadata);
+    match kind {
+        // Chrome sends no client hints on a CORS preflight, and no
+        // Sec-Fetch-Storage-Access: a preflight never carries credentials.
+        ChromeRequestKind::Preflight => outgoing.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("sec-fetch-storage-access")
+                && !chrome::CLIENT_HINTS
+                    .iter()
+                    .any(|hint| hint.eq_ignore_ascii_case(name))
+        }),
+        // Chrome revalidates form submissions, also across their redirects.
+        ChromeRequestKind::Navigation | ChromeRequestKind::NavigationRedirect
+            if is_post_navigation(request) =>
+        {
+            append_encoded_header_if_missing(
+                outgoing,
+                "Cache-Control",
+                chrome::POST_NAVIGATION_CACHE_CONTROL.to_owned(),
+            );
+        }
+        _ => {}
+    }
+    if destination == "style" {
+        for (name, value) in outgoing.iter_mut() {
+            if name.eq_ignore_ascii_case("accept") && value.as_slice() == b"*/*" {
+                *value = chrome::STYLE_ACCEPT.as_bytes().to_vec();
+            }
+        }
+    }
     // Chrome sends `priority` only over HTTP/2. The protocol is negotiated
-    // later, so send it whenever HTTP/2 is possible (https with ALPN h2).
-    if request_url.scheme() == "https" && http_version == RequestHttpVersion::PreferHttp2 {
-        let destination = request
-            .browser_request_metadata()
-            .map_or("", |metadata| metadata.fetch_destination());
+    // later, so add it to every https request; the bundled libcurl drops it
+    // when the connection turns out to be HTTP/1.x.
+    if request_url.scheme() == "https" {
         append_encoded_header_if_missing(
             outgoing,
             "priority",
@@ -794,6 +811,36 @@ fn apply_chrome_request_headers(
         );
     }
     chrome::order_request_headers(kind, outgoing);
+}
+
+/// Chrome's header layout for this request (see `net_profile::chrome`).
+fn chrome_request_kind(
+    request: &Request,
+    outgoing: &crate::RequestHeaders,
+    metadata: Option<crate::BrowserRequestMetadata>,
+) -> ChromeRequestKind {
+    if request.is_navigation_request() {
+        return if request.redirect_chain().is_empty() {
+            ChromeRequestKind::Navigation
+        } else {
+            ChromeRequestKind::NavigationRedirect
+        };
+    }
+    if request.method.eq_ignore_ascii_case("OPTIONS")
+        && header_present(outgoing, "access-control-request-method")
+    {
+        return ChromeRequestKind::Preflight;
+    }
+    match metadata {
+        Some(crate::BrowserRequestMetadata::Font) => ChromeRequestKind::Font,
+        Some(crate::BrowserRequestMetadata::EventSource) => ChromeRequestKind::EventSource,
+        _ => ChromeRequestKind::Subresource,
+    }
+}
+
+/// A form POST navigation, or a redirect hop that started as one.
+fn is_post_navigation(request: &Request) -> bool {
+    request.method.eq_ignore_ascii_case("POST") || request.redirected_from_post()
 }
 
 fn append_curl_request_header(headers: &mut List, name: &str, value: &[u8]) -> Result<()> {
