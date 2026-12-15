@@ -194,8 +194,6 @@ pub(crate) use activation::activate_handle_via_click_with_detail_and_modifiers;
 use activation::navigate_form_target_browsing_context;
 #[cfg(feature = "devtools")]
 pub(crate) use activation::perform_text_input;
-#[cfg(feature = "ace-protocol")]
-pub(crate) use activation::select_contenteditable_contents;
 pub(crate) use activation::{
     SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
     navigate_named_iframe_target,

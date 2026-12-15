@@ -165,6 +165,33 @@ async fn native_beforeinput_cancellation_does_not_forge_event_default_prevented(
     }
 }
 
+#[cfg(feature = "ace-protocol")]
+#[tokio::test(flavor = "current_thread")]
+async fn ace_replace_control_text_selects_in_the_child_window_only() {
+    let mut vm = native_outcome_vm(moli_page_types::LayoutPolicy::Mock).await;
+    vm.eval(
+        r#"
+        globalThis.editor = frame.contentDocument.getElementById('childTarget');
+        editor.contentEditable = 'true';
+        const child = frame.contentWindow, seen = [];
+        child.document.createRange = () => { throw new Error('unexpected script call'); };
+        editor.addEventListener('beforeinput', () => {
+          const selection = child.getSelection();
+          seen.push(selection.anchorNode === editor, selection.toString(),
+                    selection.getRangeAt(0) instanceof child.Range);
+        });
+        "#,
+    )
+    .unwrap();
+    let editor = node_handle(&mut vm, "editor");
+    assert!(vm.replace_control_text(editor, "updated").unwrap());
+    assert_eq!(
+        vm.eval("JSON.stringify([editor.textContent, getSelection().rangeCount, ...seen])")
+            .unwrap(),
+        r#"["updated",0,true,"child",true]"#
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn native_contenteditable_edit_refuses_a_retired_document_before_mutation() {
     for policy in [

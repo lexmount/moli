@@ -722,9 +722,21 @@ pub(crate) fn exec_command_select_all<'s>(
         text_control_set_selection_range_internal(scope, runtime_ptr, target_handle, 0, u32::MAX);
         return true;
     }
+    select_node_contents_in_current_window(scope, runtime_ptr, document, target_handle)
+}
+
+/// Set the range in the target's realm. Only user-facing commands dispatch
+/// `selectstart` and revalidate the target before reaching this step.
+pub(crate) fn select_node_contents_in_current_window<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: v8::Local<'s, v8::Object>,
+    target_handle: DomHandle,
+) -> bool {
     let Some(target) = node_wrapper_from_handle(scope, target_handle) else {
         return false;
     };
+    let window = scope.get_current_context().global(scope);
     let Some(selection) = crate::context_bootstrap::selection_value_for_window(scope, window)
     else {
         return false;
