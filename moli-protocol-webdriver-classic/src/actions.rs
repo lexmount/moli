@@ -343,6 +343,17 @@ pub fn element_send_keys_prepare_target_command(
                     this.focus({ preventScroll: true });
                 }
                 if (root.activeElement !== this) {
+                    // Clicking editable text focuses its editing host. A key sent to
+                    // that text should use the existing selection, even when the
+                    // requested descendant cannot take focus independently.
+                    if (root.activeElement === activeElement && this.isContentEditable &&
+                        !this.matches(':disabled') && this.contains(doc.getSelection()?.focusNode)) {
+                        for (let node = this; node?.isContentEditable && !node.inert; node = node.parentElement) {
+                            if (node === activeElement) {
+                                return 'dispatch-keys';
+                            }
+                        }
+                    }
                     if (!documentTarget) {
                         throw new Error('__moli_webdriver_classic_element_not_interactable__');
                     }

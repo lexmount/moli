@@ -957,6 +957,81 @@ async fn webdriver_classic_send_keys_focuses_without_pointer_events() {
 }
 
 #[tokio::test]
+async fn webdriver_classic_send_keys_targets_the_focused_editable_descendant() {
+    let app = build_router(test_state());
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"].as_str().expect("session id");
+    let page = classic_data_url(
+        r#"<!doctype html>
+        <div id="editor" contenteditable><i id="italic">ab</i><span id="plain" contenteditable="plaintext-only">cd</span><span id="locked" contenteditable="false">ef</span></div>
+        <script>
+          const editor = document.getElementById('editor');
+          window.place = id => {
+            editor.focus();
+            getSelection().collapse(document.getElementById(id).firstChild, 1);
+          };
+          window.keys = [];
+          document.addEventListener('keydown', e => {
+            const selection = getSelection();
+            keys.push([e.target.id, e.key, selection.focusNode.parentElement.id, selection.focusOffset]);
+            // Isolate WebDriver targeting from the editor's default deletion algorithm.
+            e.preventDefault();
+          });
+        </script>"#,
+    );
+    let response = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/url"),
+        json!({ "url": page }),
+    )
+    .await;
+    assert_eq!(response, json!({ "value": null }));
+    for (caret, target, key, allowed) in [
+        ("italic", "plain", "x", false),
+        ("italic", "italic", "\u{e017}", true),
+        ("plain", "plain", "\u{e003}", true),
+        ("locked", "locked", "x", false),
+    ] {
+        let placed = classic_request_json_with_body(
+            app.clone(), Method::POST, &format!("/session/{session_id}/execute/sync"),
+            json!({"script": "window.place(arguments[0]); return document.activeElement.id;", "args": [caret]}),
+        ).await;
+        assert_eq!(placed["value"], "editor");
+        let element =
+            classic_find_css_element_id(app.clone(), session_id, &format!("#{target}")).await;
+        let (status, response) = classic_request_status_and_json_with_body(
+            app.clone(),
+            Method::POST,
+            &format!("/session/{session_id}/element/{element}/value"),
+            json!({ "text": key }),
+        )
+        .await;
+        if allowed {
+            assert_eq!(status, StatusCode::OK, "{target} {response:?}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{target} {response:?}");
+            assert_eq!(response["value"]["error"], "element not interactable");
+        }
+    }
+    let observed = classic_request_json_with_body(
+        app.clone(), Method::POST, &format!("/session/{session_id}/execute/sync"),
+        json!({"script": "return [window.keys, document.getElementById('editor').textContent];", "args": []}),
+    ).await;
+    assert_eq!(
+        observed["value"],
+        json!([
+            [
+                ["editor", "Delete", "italic", 1],
+                ["editor", "Backspace", "plain", 1]
+            ],
+            "abcdef"
+        ])
+    );
+    classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
+}
+
+#[tokio::test]
 async fn webdriver_classic_send_keys_form_control_cases_ported_from_chromium_wpt() {
     // Ported from Chromium's WPT checkout:
     // third_party/blink/web_tests/external/wpt/webdriver/tests/classic/
