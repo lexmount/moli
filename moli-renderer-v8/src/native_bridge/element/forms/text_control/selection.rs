@@ -756,9 +756,7 @@ pub(in crate::native_bridge) fn text_control_select_callback(
         rv.set_undefined();
         return;
     };
-    let len = text_control_value(unsafe { &*runtime_ptr }, handle)
-        .chars()
-        .count() as u32;
-    let _ = text_control_set_selection_range_internal(scope, runtime_ptr, handle, 0, len);
+    // The setter clamps the end to the current UTF-16 value length.
+    text_control_set_selection_range_internal(scope, runtime_ptr, handle, 0, u32::MAX);
     rv.set_undefined();
 }

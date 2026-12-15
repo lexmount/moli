@@ -447,6 +447,36 @@ fn text_control_value_setters_reset_selection_only_when_api_value_changes() {
     assert_eq!(result, "1:3:backward|6:6:none|1:3:backward|6:6:none");
 }
 #[test]
+fn select_and_form_reset_use_utf16_offsets_in_text_controls() {
+    let mut vm = new_parsed_test_vm(
+        "https://control-selection.test/",
+        "<!doctype html><form><input><textarea></textarea></form>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const form = document.querySelector("form");
+          const controls = [...form.querySelectorAll("input,textarea")];
+          for (const control of controls) {
+            control.defaultValue = "a😀b";
+            control.value = "😀😃";
+            control.setSelectionRange(1, 2);
+            control.select();
+          }
+          const snapshot = () => controls.map(control =>
+            [control.value, control.selectionStart, control.selectionEnd].join(":")).join("|");
+          const selected = snapshot();
+          form.reset();
+          return [selected, snapshot()].join("/");
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "😀😃:0:4|😀😃:0:4/a😀b:4:4|a😀b:4:4");
+}
+
+#[test]
 fn text_control_default_value_type_and_reset_paths_clamp_selection() {
     let mut vm = new_storage_test_vm("https://forms-selection-clamp-reset.test/");
 

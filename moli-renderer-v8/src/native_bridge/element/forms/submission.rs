@@ -493,7 +493,7 @@ pub(in crate::native_bridge) fn reset_form_default_action(
                         did_change |= runtime.set_input_value_with_dirty(handle, &value, false);
                         let next_value = text_control_value(runtime, handle);
                         if next_value != previous_value {
-                            let end = next_value.chars().count() as u32;
+                            let end = crate::util::utf16_len(&next_value) as u32;
                             did_change |=
                                 runtime.dom_host_mut().set_selection_range(handle, end, end);
                         }
