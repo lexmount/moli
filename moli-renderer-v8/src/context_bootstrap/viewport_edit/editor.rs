@@ -1,8 +1,4 @@
-use std::{
-    collections::HashMap,
-    hash::{DefaultHasher, Hash, Hasher},
-    ops::Range,
-};
+use std::{collections::HashMap, hash::Hash, ops::Range};
 
 use moli_layout::{LayoutQuery, LayoutQueryAnswer, LayoutRect};
 
@@ -19,6 +15,7 @@ use crate::{
             text_control_set_selection_range_internal, text_control_value,
         },
     },
+    range_boundary::point_order_in_dom,
     runtime::RendererViewportEditor,
     util::node_wrapper_from_handle,
 };
@@ -33,22 +30,57 @@ pub(super) struct Editor {
     map: Option<EditableTextMap>,
 }
 
+// These objects carry content that text/plain cannot put back on paste.
+fn is_embedded_content(element: &crate::dom::native::Element) -> bool {
+    element.is_image_resource_element()
+        || element.is_svg_element("svg")
+        || (element.namespace() == crate::native_bridge::document::XHTML_NS
+            && matches!(
+                element.local_name(),
+                "input"
+                    | "select"
+                    | "textarea"
+                    | "meter"
+                    | "progress"
+                    | "audio"
+                    | "video"
+                    | "canvas"
+                    | "object"
+                    | "embed"
+                    | "frame"
+                    | "iframe"
+            ))
+}
+
 impl Editor {
     pub(super) fn is_text_control(&self) -> bool {
         self.map.is_none()
     }
 
-    pub(super) fn revision(&self, host: &PageScriptHost) -> u64 {
-        let mut hash = DefaultHasher::new();
-        self.target.hash(&mut hash);
-        self.selection.hash(&mut hash);
-        self.reversed.hash(&mut hash);
-        if self.password {
-            host.dom_host().dom_version().hash(&mut hash);
-        } else {
-            self.text.hash(&mut hash);
-        }
-        hash.finish()
+    pub(super) fn state(&self) -> impl Eq + Hash + '_ {
+        (
+            self.target,
+            self.password,
+            self.text.as_str(),
+            &self.selection,
+            self.reversed,
+            self.map.as_ref().map(|map| map.selection),
+        )
+    }
+
+    fn has_selection(&self) -> bool {
+        !self.selection.is_empty()
+            || self
+                .map
+                .as_ref()
+                .and_then(|map| map.selection)
+                .is_some_and(|[anchor, focus]| anchor != focus)
+    }
+
+    // A text-only clipboard cannot restore an image or another embedded object.
+    // The page can still handle cut itself, even for an image-only selection.
+    pub(super) fn can_cut_as_text(&self, _dom: &DomHost) -> bool {
+        !self.password && !self.selection.is_empty()
     }
 
     pub(super) fn into_snapshot(
@@ -92,6 +124,7 @@ impl Editor {
             text,
             password: self.password,
             text_start: start,
+            has_selection: self.has_selection(),
             selection: self.selection,
             reversed: self.reversed,
             marked,
@@ -108,6 +141,9 @@ impl Editor {
 }
 
 struct EditableTextMap {
+    // A range around an image can have equal UTF-16 offsets. Preserve the
+    // endpoints so clipboard and beforeinput listeners cannot swap ranges.
+    selection: Option<[(DomHandle, u32); 2]>,
     text: String,
     segments: Vec<(DomHandle, Range<usize>)>,
     nodes: HashMap<DomHandle, Range<usize>>,
@@ -116,6 +152,7 @@ struct EditableTextMap {
 impl EditableTextMap {
     fn read(dom: &DomHost, root: DomHandle) -> Self {
         let mut map = Self {
+            selection: None,
             text: String::new(),
             segments: Vec::new(),
             nodes: HashMap::new(),
@@ -201,21 +238,21 @@ pub(super) fn read_editor(
     }
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
-    let map = EditableTextMap::read(dom, target);
+    let mut map = EditableTextMap::read(dom, target);
     let anchor = selection_anchor_node(scope, selection)
         .and_then(|node| callback_value_dom_handle(scope, node.into()))
-        .and_then(|node| {
-            map.absolute(
-                dom,
-                node,
-                selection_anchor_offset(scope, selection) as usize,
-            )
-        })
-        .unwrap_or_default();
+        .map(|node| (node, selection_anchor_offset(scope, selection)));
     let focus = selection_focus_node(scope, selection)
         .and_then(|node| callback_value_dom_handle(scope, node.into()))
-        .and_then(|node| map.absolute(dom, node, selection_focus_offset(scope, selection) as usize))
-        .unwrap_or(anchor);
+        .map(|node| (node, selection_focus_offset(scope, selection)));
+    let absolute = |(node, offset)| map.absolute(dom, node, offset as usize);
+    let start = anchor.and_then(absolute);
+    let end = focus.and_then(absolute);
+    if start.is_some() && end.is_some() {
+        map.selection = anchor.zip(focus).map(|(anchor, focus)| [anchor, focus]);
+    }
+    let anchor = start.unwrap_or_default();
+    let focus = end.unwrap_or(anchor);
     Some(Editor {
         target,
         text: map.text.clone(),
@@ -230,12 +267,12 @@ pub(super) fn replace_range(
     scope: &mut v8::PinScope<'_, '_>,
     host: *mut PageScriptHost,
     editor: &Editor,
-    revision: u64,
-    range: &Range<usize>,
+    explicit_range: Option<&Range<usize>>,
     text: &str,
     input_type: TextEditInputType,
 ) -> bool {
     let target = editor.target;
+    let range = explicit_range.unwrap_or(&editor.selection);
     if range.start > range.end
         || range.end > editor.text.encode_utf16().count()
         || active_target(unsafe { &*host }) != Some(target)
@@ -247,9 +284,19 @@ pub(super) fn replace_range(
     let Some(live) = read_editor(scope, live_host, target) else {
         return false;
     };
-    if live.revision(live_host) != revision
-        || active_target(live_host) != Some(target)
-        || !set_range(scope, host, &live, range)
+    if live.state() != editor.state() || active_target(live_host) != Some(target) {
+        return false;
+    }
+    // A beforeinput handler can insert an image without changing the text or endpoints.
+    if matches!(input_type, TextEditInputType::DeleteByCut)
+        && !live.can_cut_as_text(live_host.dom_host())
+    {
+        return false;
+    }
+    // Ordinary cut and paste already have a validated DOM range. Rebuilding
+    // it from text offsets loses non-text nodes at either boundary.
+    if (explicit_range.is_some() || live.map.as_ref().is_none_or(|map| map.selection.is_none()))
+        && !set_range(scope, host, &live, range)
     {
         return false;
     }

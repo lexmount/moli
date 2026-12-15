@@ -374,9 +374,10 @@ pub use runtime::{
 pub use runtime::{
     RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
     RendererViewportClipboardReply, RendererViewportClipboardResult,
-    RendererViewportClipboardShortcut, RendererViewportCursor, RendererViewportCursorKind,
-    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
-    RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
+    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportCopyTarget,
+    RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
+    RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
+    RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
     RendererViewportPointerInput, RendererViewportState, RendererViewportSubscription,
     RendererViewportWheelInput, RendererViewportWheelPhase,
 };

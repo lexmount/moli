@@ -242,6 +242,33 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
     let details = client
         .call("DOM.describeNode", json!({"nodeId":node}))
         .await?;
+    // The menu must inspect the original hit, even if opening the tools
+    // resizes the page before the frontend attaches.
+    let press = RendererViewportPointerInput {
+        document,
+        viewport_revision: 1,
+        event: "mousedown",
+        position: (12., 10.),
+        button: 2,
+        buttons: 2,
+        click_count: 1,
+        modifiers: 0,
+    };
+    let (reply, menu) = oneshot::channel();
+    tab.commands.send(TabCommand::pointer(press))?;
+    tab.commands.send(TabCommand::Pointer {
+        input: RendererViewportPointerInput {
+            event: "mouseup",
+            buttons: 0,
+            ..press
+        },
+        context_menu: Some(reply),
+    })?;
+    let menu = tokio::time::timeout(Duration::from_secs(5), menu).await??;
+    assert_eq!(
+        json!(menu.backend_node_id),
+        details["node"]["backendNodeId"]
+    );
     let config = json!({"contentColor":{"r":0,"g":255,"b":0,"a":1}});
     let highlight = json!({"nodeId":node,"highlightConfig":config});
     client
@@ -267,7 +294,7 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
     let inspect = json!({"mode":"searchForNode","highlightConfig":config});
     let hover = || {
         tab.commands
-            .send(TabCommand::Pointer(RendererViewportPointerInput {
+            .send(TabCommand::pointer(RendererViewportPointerInput {
                 document,
                 viewport_revision: 1,
                 event: "mousemove",

@@ -15,7 +15,7 @@ use crate::{
     document_runtime::DomHandle,
     dom::native::Node,
     native_bridge::{
-        PageScriptHost,
+        PageScriptHost, WindowDocumentTaskTarget,
         element::{
             TextEditInputType, contenteditable_editing_host, dispatch_public_event,
             is_text_control, text_control_value,
@@ -23,6 +23,68 @@ use crate::{
         node_owner_document_relevant_context,
     },
 };
+
+/// Copy from the focused selection by default. Menu selections retain their
+/// original document and, for read-only controls, their exact text range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RendererViewportCopyTarget(CopySource);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CopySource {
+    #[default]
+    Focused,
+    Document(WindowDocumentTaskTarget),
+    Control(WindowDocumentTaskTarget, ControlSelection),
+}
+
+impl RendererViewportCopyTarget {
+    pub(crate) fn document(owner: WindowDocumentTaskTarget) -> Self {
+        Self(CopySource::Document(owner))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ControlSelection {
+    target: DomHandle,
+    start: u32,
+    end: u32,
+}
+
+impl ControlSelection {
+    fn read(host: &PageScriptHost, target: DomHandle) -> Option<Self> {
+        let dom = host.dom_host();
+        let element = dom.node(target)?.as_element()?;
+        if !dom.is_connected(target)
+            || !is_text_control(host, target)
+            || is_password_control(element)
+        {
+            return None;
+        }
+        let start = element.selection_start();
+        let end = element.selection_end();
+        (start < end).then_some(Self { target, start, end })
+    }
+
+    fn text(self, host: &PageScriptHost) -> String {
+        text_at(
+            &text_control_value(host, self.target),
+            &(self.start as usize..self.end as usize),
+        )
+    }
+}
+
+pub(crate) fn control_menu_selection(
+    host: &PageScriptHost,
+    target: DomHandle,
+) -> Option<(RendererViewportCopyTarget, String)> {
+    let control = ControlSelection::read(host, target)?;
+    let document = host.dom_host().owner_document_handle(target)?;
+    let owner = host.input_owner_for_document(document)?;
+    Some((
+        RendererViewportCopyTarget(CopySource::Control(owner, control)),
+        control.text(host),
+    ))
+}
 
 fn clipboard_selection_target(
     host: &PageScriptHost,
@@ -62,12 +124,7 @@ pub(crate) fn selected_viewport_text(
         let scope = &mut v8::ContextScope::new(scope, realm);
         let host = unsafe { &*host };
         if is_text_control(host, target) {
-            let element = host.dom_host().node(target)?.as_element()?;
-            if is_password_control(element) {
-                return None;
-            }
-            let range = element.selection_start() as usize..element.selection_end() as usize;
-            return (!range.is_empty()).then(|| text_at(&text_control_value(host, target), &range));
+            return Some(ControlSelection::read(host, target)?.text(host));
         }
         return document_selection_text(scope);
     }
@@ -109,6 +166,30 @@ impl ClipboardTarget {
             focus_target
         } else {
             clipboard_selection_target(host, focus_target, document).unwrap_or(focus_target)
+        };
+        Some(Self {
+            document,
+            event_target,
+        })
+    }
+
+    fn for_copy(host: &PageScriptHost, source: CopySource) -> Option<Self> {
+        let (frame, control) = match source {
+            CopySource::Focused => return Self::resolve(host),
+            CopySource::Document(frame) => (frame, None),
+            CopySource::Control(frame, control) => (frame, Some(control)),
+        };
+        let document = host.input_document_for_owner(frame)?;
+        let event_target = if let Some(control) = control {
+            // Validate the menu's original range only before dispatch.
+            if host.dom_host().owner_document_handle(control.target) != Some(document)
+                || ControlSelection::read(host, control.target) != Some(control)
+            {
+                return None;
+            }
+            control.target
+        } else {
+            clipboard_selection_target(host, document, document)?
         };
         Some(Self {
             document,
@@ -168,9 +249,10 @@ pub(crate) fn copy_or_cut_viewport_selection(
     host: *mut PageScriptHost,
     editing: &ViewportEditing,
     cut: bool,
+    source: RendererViewportCopyTarget,
 ) -> Option<String> {
     let runtime = unsafe { &*host };
-    let clipboard = ClipboardTarget::resolve(runtime)?;
+    let clipboard = ClipboardTarget::for_copy(runtime, source.0)?;
     let initial_focus = runtime.active_element_handle();
     if runtime
         .dom_host()
@@ -188,7 +270,7 @@ pub(crate) fn copy_or_cut_viewport_selection(
         && let Some(state) = &editing.composition
         && active_target(runtime) == Some(state.target)
         && read_editor(scope, runtime, state.target)
-            .is_some_and(|editor| editor.revision(runtime) == state.revision)
+            .is_some_and(|editor| editing.revision(&editor) == state.revision)
     {
         return None;
     }
@@ -204,19 +286,51 @@ pub(crate) fn copy_or_cut_viewport_selection(
     }
 
     let runtime = unsafe { &*host };
-    if !clipboard.is_current_document(runtime)
-        || (cut && runtime.active_element_handle() != initial_focus)
-    {
-        return None;
-    }
     if !cut {
+        // A handler may choose a new selection in the source document. Focus
+        // elsewhere before dispatch must not redirect an iframe menu copy.
+        let (frame, control) = match source.0 {
+            CopySource::Focused => {
+                return clipboard
+                    .is_current_document(runtime)
+                    .then(|| selected_viewport_text(scope, host))
+                    .flatten();
+            }
+            CopySource::Document(frame) => {
+                runtime.input_document_for_owner(frame)?;
+                return document_selection_text(scope);
+            }
+            CopySource::Control(frame, control) => (frame, Some(control)),
+        };
+        let document = runtime.input_document_for_owner(frame)?;
+        let dom = runtime.dom_host();
+        if let Some(control) = control
+            && (!dom.is_connected(control.target)
+                || dom.owner_document_handle(control.target) != Some(document))
+        {
+            return None;
+        }
+        if runtime.active_element_handle() == initial_focus {
+            return match control {
+                Some(control) => {
+                    Some(ControlSelection::read(runtime, control.target)?.text(runtime))
+                }
+                None => document_selection_text(scope),
+            };
+        }
+        if !clipboard.is_current_document(runtime) {
+            return None;
+        }
         return selected_viewport_text(scope, host);
+    }
+    if !clipboard.is_current_document(runtime) || runtime.active_element_handle() != initial_focus {
+        return None;
     }
     // Use the current selection, including changes made by the cut listener.
     let target = active_target(runtime)?;
     let editor = read_editor(scope, runtime, target)?;
     // Native cut writes the selection even when beforeinput vetoes deletion.
-    cut_selection(scope, host, &editor, editor.revision(runtime)).map(|(text, _)| text)
+    cut_selection(scope, host, &editor).map(|(text, _)| text)
 }
 
 /// A versioned edit cannot follow a selection changed by a cut listener.
@@ -225,7 +339,6 @@ pub(super) fn cut_versioned_selection(
     scope: &mut v8::PinScope<'_, '_>,
     host: *mut PageScriptHost,
     editor: &Editor,
-    revision: u64,
     reply: tokio::sync::oneshot::Sender<Option<String>>,
 ) -> bool {
     if let ControlFlow::Break(text) =
@@ -237,12 +350,12 @@ pub(super) fn cut_versioned_selection(
     let runtime = unsafe { &*host };
     if active_target(runtime) != Some(editor.target)
         || read_editor(scope, runtime, editor.target)
-            .is_none_or(|live| live.revision(runtime) != revision)
+            .is_none_or(|live| live.state() != editor.state())
     {
         return false;
     }
-    let text = cut_selection(scope, host, editor, revision)
-        .and_then(|(text, deleted)| deleted.then_some(text));
+    let text =
+        cut_selection(scope, host, editor).and_then(|(text, deleted)| deleted.then_some(text));
     let applied = text.is_some();
     let _ = reply.send(text);
     applied
@@ -252,9 +365,8 @@ fn cut_selection(
     scope: &mut v8::PinScope<'_, '_>,
     host: *mut PageScriptHost,
     editor: &Editor,
-    revision: u64,
 ) -> Option<(String, bool)> {
-    if editor.password || editor.selection.is_empty() {
+    if !editor.can_cut_as_text(unsafe { &*host }.dom_host()) {
         return None;
     }
     let text = text_at(&editor.text, &editor.selection);
@@ -262,8 +374,7 @@ fn cut_selection(
         scope,
         host,
         editor,
-        revision,
-        &editor.selection,
+        None,
         "",
         TextEditInputType::DeleteByCut,
     );
@@ -276,6 +387,16 @@ impl ViewportEditing {
         scope: &mut v8::PinScope<'_, '_>,
         host: *mut PageScriptHost,
         text: Option<&str>,
+    ) -> bool {
+        self.paste(scope, host, text, None)
+    }
+
+    pub(super) fn paste(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host: *mut PageScriptHost,
+        text: Option<&str>,
+        versioned: Option<&Editor>,
     ) -> bool {
         let Some(clipboard) = ClipboardTarget::resolve(unsafe { &*host }) else {
             return false;
@@ -291,11 +412,14 @@ impl ViewportEditing {
             clipboard.event_target,
             ClipboardEvent::Paste(text),
         )
-        .is_continue()
-            && clipboard.is_current_document(unsafe { &*host })
+        .is_break()
+        {
+            return versioned.is_some();
+        }
+        if clipboard.is_current_document(unsafe { &*host })
             && let Some(text) = text.filter(|text| !text.is_empty())
         {
-            self.insert_clipboard_text(scope, host, text)
+            self.insert_clipboard_text(scope, host, text, versioned)
                 .unwrap_or(false)
         } else {
             false
@@ -307,21 +431,25 @@ impl ViewportEditing {
         scope: &mut v8::PinScope<'_, '_>,
         host: *mut PageScriptHost,
         text: &str,
+        versioned: Option<&Editor>,
     ) -> Option<bool> {
         let runtime = unsafe { &*host };
         let target = active_target(runtime)?;
         let editor = read_editor(scope, runtime, target)?;
-        let revision = editor.revision(runtime);
-        let existing = self.take_composition(target, revision);
-        let range = existing
-            .as_ref()
-            .map_or(&editor.selection, |state| &state.marked);
+        // Native paste follows the live selection. A password menu must
+        // never apply a captured paste to a different control or value.
+        if let Some(original) = versioned
+            && (original.password || editor.password)
+            && original.state() != editor.state()
+        {
+            return None;
+        }
+        let existing = self.take_composition(target, self.revision(&editor));
         let applied = replace_range(
             scope,
             host,
             &editor,
-            revision,
-            range,
+            existing.as_ref().map(|state| &state.marked),
             text,
             TextEditInputType::InsertFromPaste,
         );

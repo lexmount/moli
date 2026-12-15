@@ -1,3 +1,5 @@
+mod page_export;
+
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -14,7 +16,7 @@ use anyhow::{Context as _, Result};
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity,
     RendererOwnerAction, RendererViewportClipboard, RendererViewportClipboardResult,
-    RendererViewportClipboardShortcut, RendererViewportEdit, RendererViewportEditor,
+    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportEdit, RendererViewportEditor,
     RendererViewportNavigation, RendererViewportPointerInput, RendererViewportWheelInput,
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
@@ -34,6 +36,7 @@ use tokio::{
 };
 
 use crate::downloads::{DownloadClient, Downloads};
+pub use page_export::PageFormat;
 
 pub struct BrowserHost {
     tabs: mpsc::UnboundedSender<OpenTab>,
@@ -90,6 +93,11 @@ pub enum TabError {
 
 pub enum TabCommand {
     Navigate(Option<String>),
+    Download(Box<moli_core::page::RendererPendingDownloadActivation>),
+    SavePage {
+        document: RendererDocumentLifecycleIdentity,
+        format: PageFormat,
+    },
     ContinueToSite(url::Url),
     History(i64),
     Stop,
@@ -100,7 +108,10 @@ pub enum TabCommand {
     },
     Activity(DocumentActivity),
     DevToolsAppearance(gpui::WindowAppearance),
-    Pointer(RendererViewportPointerInput),
+    Pointer {
+        input: RendererViewportPointerInput,
+        context_menu: Option<oneshot::Sender<Box<RendererViewportContextMenu>>>,
+    },
     PointerPosition {
         viewport_revision: u64,
         position: Option<(f64, f64)>,
@@ -115,7 +126,7 @@ pub enum TabCommand {
     Edit(RendererViewportEdit),
     Clipboard {
         document: RendererDocumentLifecycleIdentity,
-        key: KeyInput,
+        key: Option<KeyInput>,
         action: ClipboardAction,
         sequence: Option<u64>,
         reply: Option<oneshot::Sender<Option<String>>>,
@@ -131,10 +142,22 @@ pub enum TabCommand {
 pub(crate) use moli_core::RendererViewportClipboardAction as ClipboardAction;
 
 impl TabCommand {
+    pub fn pointer(input: RendererViewportPointerInput) -> Self {
+        Self::Pointer {
+            input,
+            context_menu: None,
+        }
+    }
+
     fn superseded_by(&self, next: &Self) -> bool {
         match (self, next) {
             (Self::Viewport { .. }, Self::Viewport { .. }) => true,
-            (Self::Pointer(previous), Self::Pointer(next)) => {
+            (
+                Self::Pointer {
+                    input: previous, ..
+                },
+                Self::Pointer { input: next, .. },
+            ) => {
                 previous.event == "mousemove"
                     && next.event == "mousemove"
                     && previous.document == next.document
@@ -210,7 +233,7 @@ impl BrowserHost {
     }
 
     #[cfg(test)]
-    fn start_with_download_directory(
+    pub(crate) fn start_with_download_directory(
         profile: Option<PathBuf>,
         directory: PathBuf,
         max_fps: Option<u32>,
@@ -735,6 +758,18 @@ async fn run_tab(
                         start_navigation(&page, &tab.state, target)
                             .map(|task| navigation = Some(task))
                     }
+                    TabCommand::Download(activation) if activity.visible => {
+                        downloads.start(*activation);
+                        Ok(())
+                    }
+                    TabCommand::SavePage { document, format } if activity.visible => {
+                        if let Some(state) = navigation_updates.borrow().as_ref()
+                            && state.document == document
+                        {
+                            format.save(&downloads, &page, state);
+                        }
+                        Ok(())
+                    }
                     TabCommand::ContinueToSite(url)
                         if tab.state.borrow().certificate_error_url() == Some(&url) => {
                         tab.state.send_modify(|state| {
@@ -812,14 +847,22 @@ async fn run_tab(
                             Ok(())
                         }
                     }
-                    TabCommand::Pointer(input) if activity.visible => {
+                    TabCommand::Pointer { input, context_menu } if activity.visible => {
                         let refresh = activity.focused && input.event != "mousemove";
                         match page.dispatch_viewport_pointer(input).await {
                             Ok(Some(outcome)) => {
                                 if let Some(activation) = outcome.pending_download {
                                     downloads.start(activation);
                                 }
-                                if refresh { refresh_editor(&mut page, &mut capture, &tab.state).await } else { Ok(()) }
+                                if refresh {
+                                    let result = refresh_editor(&mut page, &mut capture, &tab.state).await;
+                                    if result.is_ok() && let (Some(reply), Some(menu)) = (context_menu, outcome.context_menu) {
+                                        let _ = reply.send(menu);
+                                    }
+                                    result
+                                } else {
+                                    Ok(())
+                                }
                             }
                             Ok(None) => Ok(()),
                             Err(error) => Err(error),
@@ -869,7 +912,7 @@ async fn run_tab(
                         if activity.focused && tab.state.borrow().document == Some(document) => {
                         let input = RendererViewportClipboard {
                             document, action, sequence,
-                            shortcut: Some(RendererViewportClipboardShortcut {
+                            shortcut: key.map(|key| RendererViewportClipboardShortcut {
                                 key: key.key, code: key.code, modifiers: key.modifiers, repeat: key.repeat,
                             }),
                         };
@@ -1719,7 +1762,7 @@ mod tests {
             .context("no displayed viewport for the click")?;
         for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
             tab.commands
-                .send(TabCommand::Pointer(RendererViewportPointerInput {
+                .send(TabCommand::pointer(RendererViewportPointerInput {
                     document,
                     viewport_revision,
                     event,
@@ -1889,14 +1932,14 @@ mod tests {
             tab.commands
                 .send(TabCommand::Clipboard {
                     document,
-                    key: KeyInput {
+                    key: Some(KeyInput {
                         text: None,
                         event: "keydown",
                         key: "c".into(),
                         code: "KeyC".into(),
                         modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
                         repeat: false,
-                    },
+                    }),
                     action: ClipboardAction::Copy,
                     sequence: None,
                     reply: Some(reply),
@@ -1994,14 +2037,14 @@ mod tests {
             for command in [
                 TabCommand::Clipboard {
                     document,
-                    key: KeyInput {
+                    key: Some(KeyInput {
                         text: None,
                         event: "keydown",
                         key: "x".into(),
                         code: "KeyX".into(),
                         modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
                         repeat: false,
-                    },
+                    }),
                     action: ClipboardAction::Cut,
                     sequence: Some(cut_sequence),
                     reply: Some(reply),
@@ -2115,7 +2158,7 @@ mod tests {
         let key = match &action {
             ClipboardAction::Copy => "c",
             ClipboardAction::Paste(_) => "v",
-            ClipboardAction::Cut => unreachable!(),
+            ClipboardAction::Cut | ClipboardAction::CopyFrom(_) => unreachable!(),
         };
         if !matches!(&action, ClipboardAction::Paste(Some(text)) if !text.is_empty()) {
             assert_eq!(input.editor(), Some(&editor));
@@ -2131,14 +2174,14 @@ mod tests {
         for command in [
             TabCommand::Clipboard {
                 document,
-                key: KeyInput {
+                key: Some(KeyInput {
                     text: None,
                     event: "keydown",
                     key: key.into(),
                     code: format!("Key{}", key.to_uppercase()),
                     modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
                     repeat: false,
-                },
+                }),
                 action,
                 sequence: Some(sequence),
                 reply: None,

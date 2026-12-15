@@ -96,6 +96,26 @@ loaded.then(({ShortcutRegistry}) => {
 });
 socket.onmessage = async ({data}) => {
     const UI = await loaded;
+    if (data.startsWith('inspect-node:')) {
+        const backendNodeId = Number(data.slice('inspect-node:'.length));
+        const SDK = await import('./core/sdk/sdk.js');
+        const Common = await import('./core/common/common.js');
+        const manager = SDK.TargetManager.TargetManager.instance();
+        const target = manager.primaryPageTarget() || await new Promise(resolve => {
+            const observer = {
+                targetAdded(target) {
+                    if (target === manager.primaryPageTarget()) {
+                        manager.unobserveTargets(observer);
+                        resolve(target);
+                    }
+                },
+                targetRemoved() {},
+            };
+            manager.observeTargets(observer);
+        });
+        await Common.Revealer.reveal(new SDK.DOMModel.DeferredDOMNode(target, backendNodeId));
+        return;
+    }
     const action = UI.ActionRegistry.ActionRegistry.instance().getAction(data);
     await action.execute();
 };

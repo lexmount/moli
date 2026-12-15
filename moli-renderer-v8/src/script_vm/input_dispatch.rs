@@ -900,12 +900,16 @@ impl ScriptVm {
             let document =
                 sequence.and_then(|_| viewport_edit::clipboard_document(unsafe { &*host }));
             let outcome = match action {
-                Some(action @ (Action::Copy | Action::Cut)) => {
+                Some(action @ (Action::Copy | Action::CopyFrom(_) | Action::Cut)) => {
                     Outcome::Write(viewport_edit::copy_or_cut_viewport_selection(
                         scope,
                         host,
                         editing,
                         matches!(action, Action::Cut),
+                        match action {
+                            Action::CopyFrom(target) => target,
+                            _ => Default::default(),
+                        },
                     ))
                 }
                 Some(Action::Paste(text)) => {
@@ -2237,6 +2241,21 @@ impl ScriptVm {
                         modifiers,
                         click_source,
                     );
+                    #[cfg(feature = "molio")]
+                    if follow_up_event_name == "contextmenu"
+                        && dispatched.is_some_and(|event| event.allows_default())
+                    {
+                        return Ok(RendererInputDispatchOutcome {
+                            handled: true,
+                            context_menu: crate::native_bridge::element::viewport_context_menu(
+                                scope,
+                                runtime_ptr,
+                                target,
+                                coordinates_for(target),
+                            ),
+                            ..Default::default()
+                        });
+                    }
                     if follow_up_event_name == "auxclick" {
                         let pending_download =
                             if dispatched.is_some_and(|event| event.allows_default()) {
@@ -2253,13 +2272,11 @@ impl ScriptVm {
                             };
                         return Ok(RendererInputDispatchOutcome {
                             handled: true,
-                            wheel: None,
                             triggered_top_level_navigation:
                                 !had_pending_top_level_navigation_before_event
                                     && unsafe { &*runtime_ptr }.has_pending_location_navigation(),
                             pending_download,
-                            pending_file_chooser: None,
-                            intercepted_drag: None,
+                            ..Default::default()
                         });
                     }
                 }

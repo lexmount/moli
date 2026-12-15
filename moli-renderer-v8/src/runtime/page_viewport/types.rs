@@ -4,6 +4,7 @@ use moli_layout::PaintSnapshot;
 
 use super::RendererDocumentLifecycleIdentity;
 
+pub use crate::context_bootstrap::viewport_edit::RendererViewportCopyTarget;
 pub use style::values::specified::ui::CursorKind as RendererViewportCursorKind;
 
 /// The resolved native cursor keyword for the current viewport pointer.
@@ -12,6 +13,26 @@ pub struct RendererViewportCursor {
     pub document: RendererDocumentLifecycleIdentity,
     pub viewport_revision: u64,
     pub kind: RendererViewportCursorKind,
+}
+
+/// An image and its enclosing link can have different referrer policies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RendererViewportMenuResource {
+    pub url: url::Url,
+    pub initiator: Option<crate::runtime::RendererNavigationInitiator>,
+}
+
+/// Context of the actual event target, resolved in its owning document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RendererViewportContextMenu {
+    pub backend_node_id: Option<u32>,
+    pub allows_downloads: bool,
+    pub link: Option<RendererViewportMenuResource>,
+    pub image: Option<RendererViewportMenuResource>,
+    pub selected_text: Option<String>,
+    pub copy_target: RendererViewportCopyTarget,
+    /// Match against the current editor before offering editing commands.
+    pub editor_target: Option<u32>,
 }
 
 /// Owned input for presenting one version of a live viewport on another thread.
@@ -31,6 +52,8 @@ pub struct RendererViewportEditor {
     pub text: String,
     pub password: bool,
     pub text_start: usize,
+    /// A DOM range may select only non-text nodes.
+    pub has_selection: bool,
     pub selection: Range<usize>,
     pub reversed: bool,
     pub marked: Option<Range<usize>>,
@@ -64,6 +87,7 @@ pub struct RendererViewportClipboard {
 
 pub enum RendererViewportClipboardAction {
     Copy,
+    CopyFrom(RendererViewportCopyTarget),
     Cut,
     Paste(Option<String>),
 }
@@ -98,6 +122,10 @@ pub enum RendererViewportEditAction {
         range: Option<Range<usize>>,
         text: String,
     },
+    Copy {
+        reply: tokio::sync::oneshot::Sender<Option<String>>,
+    },
+    SelectAll,
     /// Versioned edit. Reject a changed selection after cut listeners and
     /// return the default text only on successful deletion. System shortcuts
     /// use RendererViewportClipboard and follow the live selection instead.

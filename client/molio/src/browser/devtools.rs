@@ -95,10 +95,14 @@ impl BrowserWindow {
         let Some(tab) = self.current() else { return };
         let id = tab.id;
         if let Some(tools) = &tab.tools {
+            if matches!(action, Action::InspectNode(_))
+                && let Some(focus) = tools.docked_focus(cx)
+            {
+                focus.focus(window, cx);
+            }
             match action {
                 Action::Toggle => self.close_tools(id, window, cx),
-                Action::InspectElement => tools.pane.read(cx).shortcut(Action::InspectElement),
-                Action::ToggleDock => tools.pane.read(cx).shortcut(Action::ToggleDock),
+                _ => tools.pane.read(cx).shortcut(action),
             }
             return;
         }
@@ -125,9 +129,10 @@ impl BrowserWindow {
                 }
             };
         let pane = cx.new(|cx| Pane::new(connection, frontend, window, cx));
-        if action == Action::InspectElement {
+        if matches!(action, Action::InspectElement | Action::InspectNode(_)) {
             pane.read(cx).shortcut(action);
-        } else if self.devtools_side != DockSide::Undocked {
+        }
+        if action != Action::InspectElement && self.devtools_side != DockSide::Undocked {
             pane.read(cx).focus.clone().focus(window, cx);
         }
         self.attach_tools(pane, window, cx);

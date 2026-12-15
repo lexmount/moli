@@ -146,13 +146,11 @@ impl ControlHistory {
         if editor.password || editor.text != *expected {
             return false;
         }
-        let revision = editor.revision(runtime);
         let applied = replace_range(
             scope,
             host,
             &editor,
-            revision,
-            &(0..expected.encode_utf16().count()),
+            Some(&(0..expected.encode_utf16().count())),
             value,
             kind,
         );

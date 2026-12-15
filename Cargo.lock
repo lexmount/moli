@@ -6405,6 +6405,7 @@ dependencies = [
  "gpui-ce",
  "gpui_ce_platform",
  "image",
+ "lopdf",
  "moli-core",
  "moli-fetch",
  "moli-image",

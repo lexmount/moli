@@ -1,0 +1,430 @@
+use std::rc::Rc;
+
+use anyhow::Result;
+use gpui::{MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, size};
+
+use super::*;
+use crate::{
+    browser::tests::{html_url, wait_for_browser},
+    host::BrowserHost,
+};
+
+fn page(html: &str) -> Result<(WindowHandle<BrowserWindow>, VisualTestContext)> {
+    open_url(html_url(html), None)
+}
+
+fn open_url(
+    url: String,
+    directory: Option<&std::path::Path>,
+) -> Result<(WindowHandle<BrowserWindow>, VisualTestContext)> {
+    let (host, events) = match directory {
+        Some(dir) => {
+            BrowserHost::start_with_download_directory(None, dir.to_owned(), Some(60), None)?
+        }
+        None => BrowserHost::start(None, Some(60), None)?,
+    };
+    let mut app = TestAppContext::single();
+    app.update(crate::browser::bind_keys);
+    let browser = app.open_window(size(px(720.), px(520.)), |window, cx| {
+        BrowserWindow::new(
+            Rc::new(host),
+            events,
+            Some(url),
+            Default::default(),
+            window,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(browser.into(), &app);
+    cx.update(|window, _| window.activate());
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| window.is_window_active()));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    wait_for_browser(&browser, &mut cx, "no viewport frame", |browser| {
+        let tab = browser.current().unwrap();
+        tab.title() == "Ready"
+            && tab
+                .connection
+                .as_ref()
+                .unwrap()
+                .viewport
+                .read(|frame| Some(frame.document) == tab.state.document && frame.pixels.is_some())
+                == Some(true)
+    })?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    Ok((browser, cx))
+}
+
+fn right_click(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.simulate_mouse_down(position, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(position, MouseButton::Right, Default::default());
+}
+
+fn open_menu(
+    browser: &WindowHandle<BrowserWindow>,
+    cx: &mut VisualTestContext,
+    position: Point<Pixels>,
+) -> Result<()> {
+    right_click(cx, position);
+    wait_for_browser(browser, cx, "no context menu", |view| {
+        matches!(view.popup, Some(Popup::Context(_)))
+    })?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    Ok(())
+}
+
+#[test]
+fn page_context_menu_obeys_cancellation_and_uses_the_linked_image_target() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"
+        <title>Ready</title><base href="https://example.test/dir/">
+        <body style="margin:0" oncontextmenu="document.title='event '+(++window.count)">
+        <script>window.count=0</script>
+        <div style="height:60px" oncontextmenu="event.preventDefault()">custom menu</div>
+        <a href="../article"><img width="130" height="80" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></a>
+    "#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    right_click(&mut cx, origin + point(px(32.), px(24.)));
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "page did not receive contextmenu",
+        |view| view.current().unwrap().title() == "event 1",
+    )?;
+    browser.update(&mut cx, |view, _, _| assert!(view.popup.is_none()))?;
+    open_menu(&browser, &mut cx, origin + point(px(32.), px(90.)))?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        let labels: Vec<_> = menu.items.iter().map(|item| item.label.as_ref()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Open link in new tab",
+                "Copy link address",
+                "Save link",
+                "Open image in new tab",
+                "Copy image address",
+                "Inspect"
+            ]
+        );
+    })?;
+    let copy = cx.debug_bounds("context-item-1").unwrap().center();
+    cx.simulate_click(copy, Default::default());
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("https://example.test/article")
+    );
+    browser.update(&mut cx, |view, _, _| assert!(view.popup.is_none()))?;
+    wait_for_browser(&browser, &mut cx, "unexpected event count", |view| {
+        view.current().unwrap().title() == "event 2"
+    })?;
+    Ok(())
+}
+
+#[test]
+fn page_menu_fits_at_the_edge_and_skips_disabled_commands() -> Result<()> {
+    let (browser, mut cx) = page(
+        "<title>Ready</title><body style='height:100vh' onclick='document.title=\"clicked\"'>",
+    )?;
+    let edge = point(px(717.), px(517.));
+    open_menu(&browser, &mut cx, edge)?;
+    let bounds = cx.debug_bounds("context-menu").unwrap();
+    assert!(bounds.right() <= px(720.) && bounds.bottom() <= px(520.));
+    cx.simulate_keystrokes("down down");
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        assert!(menu.items[1].command.is_none());
+        assert_eq!(menu.items[menu.selected.unwrap()].label.as_ref(), "Reload");
+    })?;
+    cx.simulate_keystrokes("escape");
+    browser.update(&mut cx, |view, _, _| assert!(view.popup.is_none()))?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    open_menu(&browser, &mut cx, edge)?;
+    cx.simulate_click(point(px(100.), px(300.)), Default::default());
+    browser.update(&mut cx, |view, _, _| assert!(view.popup.is_none()))?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    open_menu(&browser, &mut cx, edge)?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), "Ready")
+    })?;
+    Ok(())
+}
+
+#[test]
+fn editor_menu_preserves_focus_for_paste_and_protects_passwords() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title><style>body{margin:0}input{display:block;width:220px;height:60px}</style>
+        <input oninput="document.title=this.value">
+        <input type="password" value="sensitive" onfocus="this.select()">"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+    open_menu(&browser, &mut cx, origin + point(px(25.), px(25.)))?;
+    cx.simulate_keystrokes("down enter");
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "paste did not reach the focused control",
+        |view| view.current().unwrap().title() == "pasted",
+    )?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    open_menu(&browser, &mut cx, origin + point(px(25.), px(25.)))?;
+    let select_all = cx.debug_bounds("context-item-3").unwrap().center();
+    cx.simulate_click(select_all, Default::default());
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "select all did not update the editor",
+        |view| {
+            view.current()
+                .unwrap()
+                .state
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.selection == (0..6))
+        },
+    )?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    open_menu(&browser, &mut cx, origin + point(px(25.), px(92.)))?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        assert_eq!(menu.items[0].label.as_ref(), "Cut");
+        assert!(menu.items[0].command.is_none() && menu.items[1].command.is_none());
+        assert!(
+            !menu
+                .items
+                .iter()
+                .any(|item| matches!(item.command, Some(Command::Search(_))))
+        );
+    })?;
+    Ok(())
+}
+
+#[test]
+fn page_menu_saves_the_live_document_as_markdown_and_pdf() -> Result<()> {
+    use crate::downloads::DownloadState;
+
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("Ready.md"), "existing file")?;
+    let url = html_url(
+        r#"<!doctype html><title>Ready</title>
+        <style>
+            @page { size: 4in 6in; margin: 0 }
+            @media screen { .print { display: none } }
+        </style>
+        <h1>Original</h1><p class="print">Printed</p>
+        <script>document.querySelector("h1").textContent = "Live report"</script>"#,
+    );
+    let (browser, mut cx) = open_url(url.clone(), Some(dir.path()))?;
+    let position = cx.debug_bounds("moli-surface").unwrap().center();
+    for (selector, filename) in [
+        ("context-item-4", "Ready (1).md"),
+        ("context-item-5", "Ready.pdf"),
+    ] {
+        open_menu(&browser, &mut cx, position)?;
+        let button = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(button, Default::default());
+        let path = dir.path().join(filename);
+        wait_for_browser(&browser, &mut cx, "page export did not finish", |view| {
+            view.host
+                .downloads
+                .entries
+                .borrow()
+                .iter()
+                .any(|entry| match &entry.state {
+                    DownloadState::Complete(saved) => saved == &path && entry.name == filename,
+                    DownloadState::Failed(error) => panic!("Saving {filename} failed: {error}"),
+                    _ => false,
+                })
+        })?;
+        browser.update(&mut cx, |view, _, _| {
+            assert!(view.popup.is_none());
+            assert_eq!(view.current().unwrap().url(), url);
+        })?;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("Ready.md"))?,
+        "existing file"
+    );
+    let markdown = std::fs::read_to_string(dir.path().join("Ready (1).md"))?;
+    assert!(markdown.contains("# Live report"), "{markdown}");
+    assert!(!markdown.contains("Original"));
+    let pdf = lopdf::Document::load(dir.path().join("Ready.pdf"))?;
+    let text = pdf.extract_text(&[1])?;
+    assert!(
+        text.contains("Live report") && text.contains("Printed"),
+        "{text}"
+    );
+    let page = pdf.get_dictionary(pdf.get_pages()[&1])?;
+    let bounds = page.get(b"MediaBox")?.as_array()?;
+    assert_eq!((bounds[2].as_float()?, bounds[3].as_float()?), (288., 432.));
+    Ok(())
+}
+
+#[test]
+fn save_link_downloads_without_navigating_the_page() -> Result<()> {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir()?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let link = format!("http://{}/sample.txt", server.local_addr()?);
+    let html = format!(
+        r#"<title>Ready</title><a style="display:block;height:120px" href="{link}">Save</a>"#
+    );
+    let (browser, mut cx) = open_url(html_url(&html), Some(dir.path()))?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    open_menu(&browser, &mut cx, origin + point(px(20.), px(20.)))?;
+    let serving = std::thread::spawn(move || -> Result<()> {
+        let (mut client, _) = server.accept()?;
+        let mut lines = BufReader::new(&client).lines();
+        assert!(lines.next().unwrap()?.starts_with("GET /sample.txt "));
+        for line in lines {
+            if line?.is_empty() {
+                break;
+            }
+        }
+        client.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")?;
+        Ok(())
+    });
+    let save = cx.debug_bounds("context-item-2").unwrap().center();
+    cx.simulate_click(save, Default::default());
+    let path = dir.path().join("sample.txt");
+    wait_for_browser(&browser, &mut cx, "download did not finish", |_| {
+        path.exists()
+    })?;
+    serving.join().unwrap()?;
+    assert_eq!(std::fs::read(path)?, b"hello");
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), "Ready")
+    })?;
+    Ok(())
+}
+
+#[test]
+fn page_supplied_urls_are_not_treated_as_address_bar_input() {
+    for address in [
+        "javascript:void(0)",
+        "file:///private/secret",
+        "data:text/html,test",
+        "mailto:a@example.com",
+    ] {
+        let mut menu = ContextMenu::new(Point::default());
+        menu.resource(
+            &RendererViewportMenuResource {
+                url: url::Url::parse(address).unwrap(),
+                initiator: None,
+            },
+            false,
+            true,
+        );
+        assert_eq!(menu.items.len(), 1);
+        assert!(matches!(
+            menu.items[0].command,
+            Some(Command::CopyAddress(_))
+        ));
+    }
+}
+
+#[test]
+fn text_menu_only_applies_inside_the_selection_and_dispatches_copy() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <body style="margin:0;font:24px sans-serif" oncopy="document.title='copied'">
+        <span id="words">Hello world</span>
+        <script>getSelection().selectAllChildren(document.getElementById('words'))</script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    open_menu(&browser, &mut cx, origin + point(px(8.), px(12.)))?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        assert_eq!(menu.items[0].label.as_ref(), "Copy");
+        assert!(
+            matches!(&menu.items[1].command, Some(Command::Search(text)) if text == "Hello world")
+        );
+    })?;
+    cx.simulate_keystrokes("down enter");
+    wait_for_browser(&browser, &mut cx, "copy event was not dispatched", |view| {
+        view.current().unwrap().title() == "copied"
+    })?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    open_menu(&browser, &mut cx, origin + point(px(450.), px(210.)))?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        assert_eq!(menu.items[0].label.as_ref(), "Back");
+    })?;
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("Hello world")
+    );
+    Ok(())
+}
+
+#[test]
+fn address_and_background_tab_menus_act_on_their_own_targets() -> Result<()> {
+    let (browser, mut cx) = page("<title>Ready</title>")?;
+    let field = cx.debug_bounds("address-field").unwrap().center();
+    open_menu(&browser, &mut cx, field)?;
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    assert!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap()
+            .starts_with("data:text/html,")
+    );
+    cx.dispatch_action(crate::browser::NewTab);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let tab = cx.debug_bounds("tab-1").unwrap().center();
+    open_menu(&browser, &mut cx, tab)?;
+    let close = cx.debug_bounds("context-item-3").unwrap().center();
+    cx.simulate_click(close, Default::default());
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.tabs.len(), 1);
+        assert!(view.current().unwrap().show_new_tab_page);
+        assert_eq!(view.closed.len(), 1);
+    })?;
+    Ok(())
+}
+
+#[test]
+fn opening_a_relative_file_link_leaves_the_original_tab_selected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("start.html");
+    std::fs::write(
+        &path,
+        r#"<title>Ready</title><a href="next.html"><span style="display:block;height:80px">Next</span></a>"#,
+    )?;
+    std::fs::write(dir.path().join("next.html"), "<title>Next</title>")?;
+    let url = url::Url::from_file_path(path).unwrap();
+    let (browser, mut cx) = open_url(url.to_string(), None)?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    open_menu(&browser, &mut cx, origin + point(px(30.), px(20.)))?;
+    cx.simulate_keystrokes("down enter");
+    wait_for_browser(&browser, &mut cx, "relative link did not open", |view| {
+        view.tabs.get(1).is_some_and(|tab| tab.title() == "Next")
+    })?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().url(), url.as_str());
+    })?;
+    Ok(())
+}

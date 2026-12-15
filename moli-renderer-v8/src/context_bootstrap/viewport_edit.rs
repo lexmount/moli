@@ -3,12 +3,17 @@ mod editor;
 mod history;
 pub(crate) use history::ControlHistory;
 
-use std::ops::Range;
+use std::{
+    hash::{BuildHasher, RandomState},
+    ops::Range,
+};
 
 use moli_webapi::events::subclasses::construct_native_composition_event;
 
+pub use self::clipboard::RendererViewportCopyTarget;
 pub(crate) use self::clipboard::{
-    clipboard_document, copy_or_cut_viewport_selection, selected_viewport_text,
+    clipboard_document, control_menu_selection, copy_or_cut_viewport_selection,
+    selected_viewport_text,
 };
 use self::editor::{active_target, read_editor, replace_range, set_range, text_at};
 use crate::{
@@ -19,10 +24,14 @@ use crate::{
         node_owner_document_relevant_context,
     },
     runtime::{RendererViewportEdit, RendererViewportEditAction, RendererViewportEditor},
+    util::node_wrapper_from_handle,
 };
 
 #[derive(Default)]
 pub(crate) struct ViewportEditing {
+    // Revisions leave the renderer. Key them per viewport so a password never
+    // produces a predictable value that can be compared across documents.
+    revisions: RandomState,
     composition: Option<Composition>,
     last_edit: Option<(u64, u32, u64)>,
 }
@@ -35,6 +44,10 @@ struct Composition {
 }
 
 impl ViewportEditing {
+    fn revision(&self, editor: &editor::Editor) -> u64 {
+        self.revisions.hash_one(editor.state())
+    }
+
     fn remember_edit(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -43,7 +56,7 @@ impl ViewportEditing {
         sequence: u64,
     ) {
         self.last_edit = read_editor(scope, host, target)
-            .map(|editor| (sequence, target.index_u32(), editor.revision(host)));
+            .map(|editor| (sequence, target.index_u32(), self.revision(&editor)));
     }
 
     pub(crate) fn complete_clipboard_edit(
@@ -80,7 +93,7 @@ impl ViewportEditing {
         let scope = &mut v8::ContextScope::new(scope, realm);
         let editor = read_editor(scope, unsafe { &*host_ptr }, target)?;
         let host = unsafe { &*host_ptr };
-        let revision = editor.revision(host);
+        let revision = self.revision(&editor);
         let marked = self
             .composition
             .as_ref()
@@ -107,7 +120,7 @@ impl ViewportEditing {
         let Some(editor) = read_editor(scope, unsafe { &*host_ptr }, target) else {
             return false;
         };
-        let revision = editor.revision(unsafe { &*host_ptr });
+        let revision = self.revision(&editor);
         let based_on_current = match edit.previous {
             Some(sequence) => self.last_edit == Some((sequence, edit.target, revision)),
             None => revision == edit.revision,
@@ -143,8 +156,7 @@ impl ViewportEditing {
                     scope,
                     host_ptr,
                     &editor,
-                    revision,
-                    &range,
+                    Some(&range),
                     &text,
                     TextEditInputType::InsertCompositionText,
                 ) {
@@ -171,7 +183,7 @@ impl ViewportEditing {
                         target,
                         original,
                         marked,
-                        revision: after.revision(unsafe { &*host_ptr }),
+                        revision: self.revision(&after),
                     });
                 true
             }
@@ -184,9 +196,8 @@ impl ViewportEditing {
                 } else {
                     TextEditInputType::InsertText
                 };
-                let applied = replace_range(
-                    scope, host_ptr, &editor, revision, &range, &text, input_type,
-                );
+                let applied =
+                    replace_range(scope, host_ptr, &editor, Some(&range), &text, input_type);
                 if let Some(state) = existing {
                     if applied {
                         ControlHistory::record_replacement(
@@ -205,20 +216,56 @@ impl ViewportEditing {
                 }
                 applied
             }
+            RendererViewportEditAction::Copy { reply } => {
+                self.composition = existing;
+                if reply.is_closed() {
+                    return false;
+                }
+                let text = copy_or_cut_viewport_selection(
+                    scope,
+                    host_ptr,
+                    self,
+                    false,
+                    Default::default(),
+                );
+                let _ = reply.send(text);
+                true
+            }
             RendererViewportEditAction::Cut { reply } => {
                 if existing.is_some() || reply.is_closed() {
                     self.composition = existing;
                     return false;
                 }
-                clipboard::cut_versioned_selection(scope, host_ptr, &editor, revision, reply)
+                clipboard::cut_versioned_selection(scope, host_ptr, &editor, reply)
             }
             RendererViewportEditAction::Paste { text } => {
                 let document = clipboard_document(unsafe { &*host_ptr });
-                let applied = self.paste_from_clipboard(scope, host_ptr, Some(&text));
+                let applied = self.paste(scope, host_ptr, Some(&text), Some(&editor));
                 if let Some(document) = document {
                     self.complete_clipboard_edit(scope, host_ptr, document, edit.sequence);
                 }
                 return applied;
+            }
+            RendererViewportEditAction::SelectAll => {
+                if existing.is_some() {
+                    self.composition = existing;
+                    return false;
+                }
+                let Some(document_handle) = unsafe { &*host_ptr }
+                    .dom_host()
+                    .owner_document_handle(target)
+                else {
+                    return false;
+                };
+                let Some(document) = node_wrapper_from_handle(scope, document_handle) else {
+                    return false;
+                };
+                crate::native_bridge::document::exec_command_select_all(
+                    scope,
+                    host_ptr,
+                    document,
+                    document_handle,
+                )
             }
             RendererViewportEditAction::Finish => {
                 if let Some(state) = existing {
@@ -238,8 +285,7 @@ impl ViewportEditing {
                         scope,
                         host_ptr,
                         &editor,
-                        revision,
-                        &state.marked,
+                        Some(&state.marked),
                         &state.original,
                         TextEditInputType::InsertCompositionText,
                     );

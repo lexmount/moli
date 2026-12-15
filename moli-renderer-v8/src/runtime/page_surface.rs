@@ -557,6 +557,9 @@ pub use moli_input::WheelDispatchOutcome as RendererWheelDispatchOutcome;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RendererInputDispatchOutcome {
     pub handled: bool,
+    /// Only an uncanceled native contextmenu default action can request browser UI.
+    #[cfg(feature = "molio")]
+    pub context_menu: Option<Box<super::RendererViewportContextMenu>>,
     /// Present once a wheel event was dispatched to a document.
     pub wheel: Option<RendererWheelDispatchOutcome>,
     pub triggered_top_level_navigation: bool,

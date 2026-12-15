@@ -17,9 +17,10 @@ mod types;
 pub use self::types::{
     RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
     RendererViewportClipboardReply, RendererViewportClipboardResult,
-    RendererViewportClipboardShortcut, RendererViewportCursor, RendererViewportCursorKind,
-    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
-    RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
+    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportCopyTarget,
+    RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
+    RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
+    RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
     RendererViewportPointerInput, RendererViewportState, RendererViewportWheelInput,
     RendererViewportWheelPhase,
 };

@@ -23,7 +23,11 @@ pub(crate) fn address_target(input: &str) -> Option<url::Url> {
             return Some(url);
         }
     }
+    Some(search_url(input))
+}
+
+pub(crate) fn search_url(input: &str) -> url::Url {
     let mut search = url::Url::parse("https://duckduckgo.com/").expect("search URL");
     search.query_pairs_mut().append_pair("q", input);
-    Some(search)
+    search
 }
