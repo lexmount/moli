@@ -25,24 +25,58 @@ fn fractional_font_sizes_survive_cssom_and_relative_inheritance() {
 }
 
 #[test]
-fn shadow_styles_can_explicitly_resolve_to_initial_font_size() {
+fn shadow_styles_can_explicitly_resolve_to_initial_font_size_and_color() {
     let mut vm = realtime_vm("<!doctype html><body>");
     let result = vm.eval(r#"
 (() => {
   const host = document.createElement('div');
-  host.style.cssText = 'font: 12px system-ui; --heading: 16px';
+  host.style.cssText = 'font: 12px system-ui; color: red; --heading: 16px';
   document.body.append(host);
   const root = host.attachShadow({mode:'open'});
-  root.innerHTML = '<style>h2 { font-size:var(--heading) }</style><h2>Local metrics</h2><span>Hint</span>';
+  root.innerHTML = '<style>h2 { font-size:var(--heading); color:black }</style><h2>Local metrics</h2><span>Hint</span>';
   const heading = getComputedStyle(root.querySelector('h2'));
   const hint = getComputedStyle(root.querySelector('span'));
-  const read = () => [heading.fontSize, hint.fontSize];
+  const read = () => [heading.fontSize, heading.color, hint.fontSize, hint.color];
   const before = read();
   host.style.fontSize = '20px';
+  host.style.color = 'blue';
   return JSON.stringify([before,read()]);
 })()
 "#).unwrap();
-    assert_eq!(result, r#"[["16px","12px"],["16px","20px"]]"#);
+    assert_eq!(
+        result,
+        r#"[["16px","rgb(0, 0, 0)","12px","rgb(255, 0, 0)"],["16px","rgb(0, 0, 0)","20px","rgb(0, 0, 255)"]]"#
+    );
+}
+
+#[test]
+fn shadow_text_inherits_animated_color_only_across_inheriting_declarations() {
+    let mut vm = realtime_vm(
+        "<!doctype html><style>@keyframes pulse { from { color: green } to { color: green } }</style><body>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.createElement('div');
+  host.style.cssText = 'color:black; animation: pulse 10s infinite';
+  document.body.append(host);
+  const root = host.attachShadow({mode:'open'});
+  root.innerHTML = `<style>
+    .own { color:var(--ink, black) }
+    .initial { color:initial }
+    .same { color:currentColor }
+    .inherit { color:inherit }
+  </style><section><span></span><i class="own"><b></b></i><i class="initial"></i><i class="same"></i><i class="inherit"></i></section>`;
+  const colors = () => [host, ...root.querySelectorAll('section,span,i,b')].map(e => getComputedStyle(e).color);
+  const before = colors();
+  host.style.animationName = 'none';
+  const after = colors();
+  host.style.animationName = 'pulse';
+  root.querySelector('section').style.color = 'black';
+  return [before, after, colors()].map(row => row.map(c =>
+      c === 'rgb(0, 128, 0)' ? 'G' : c === 'rgb(0, 0, 0)' ? 'B' : c).join('')).join('/');
+})()
+"#).unwrap();
+    assert_eq!(result, "GGGBBBGG/BBBBBBBB/GBBBBBBB");
 }
 
 #[test]
