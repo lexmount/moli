@@ -1956,7 +1956,6 @@ editing/run/inserthtml.html
 editing/run/insertimage.html
 editing/run/insertlinebreak.html?1-1000
 editing/run/insertlinebreak.html?1001-last
-editing/run/insertorderedlist.html?1-1000
 editing/run/insertorderedlist.html?1001-last
 editing/run/insertparagraph.html?1001-2000
 editing/run/insertparagraph.html?2001-3000
@@ -2014,7 +2013,6 @@ editing/run/superscript.html
 editing/run/underline.html?1-1000
 editing/run/underline.html?1001-2000
 editing/run/underline.html?2001-last
-editing/run/unlink.html
 encrypted-media/missing-sinf.html
 eventsource/dedicated-worker/eventsource-close.htm
 eventsource/dedicated-worker/eventsource-close2.htm
