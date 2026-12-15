@@ -1,0 +1,57 @@
+# Moli Headless
+
+[Moli Headless ABI 1](include/moli_headless.h) is a C interface for a single
+HTTP(S) GET in an embedded browser. Each job owns a fresh ephemeral browser.
+It waits for load, optionally waits for a CSS selector in the main document,
+then serializes the live DOM. The caller needs no CLI process or CDP port.
+
+## Calling from a binding
+
+1. Check `moli_headless_abi_version()` against `MOLI_HEADLESS_ABI_VERSION`.
+   ABI 1 freezes the layouts and status codes in the header.
+2. Create one job per render. Zero-initialize a request. Supply NUL-terminated
+   UTF-8 input strings, keeping them alive through the call. Use an app-private
+   writable cache directory for `temporary_root` on Android. A private
+   subdirectory is removed on teardown. Set `ca_bundle` to a PEM file when the
+   platform has no default CA bundle.
+3. Call `moli_headless_render` on a worker thread. The total timeout covers
+   navigation, selector wait and serialization. A zero timeout selects 30 s.
+   Cancellation from another thread wakes the wait, including a stalled
+   navigation. It can also be requested before starting. The blocking call
+   returns after browser teardown, which can add time to the budget. A result
+   that already completed wins a race with later cancellation.
+4. On `MOLI_HEADLESS_OK`, read the HTML, final URL and status from
+   `moli_headless_response`. Renderable 4xx and 5xx pages succeed. Iterate
+   `[0, header_count)` with `moli_headless_header` to get all field lines on
+   the final document response, including repeated names. Preserve the pairs
+   in a list. A map with one value per name loses data.
+5. On failure, switch on the numeric return code. The UTF-8 error message is
+   diagnostic text and may change. Downloads and other non-page responses
+   produce a navigation error.
+6. Copy the borrowed byte spans before calling `moli_headless_destroy`. Use
+   the explicit length for each span. A header value can contain non-UTF-8
+   bytes. Join the render and all possible cancellation calls before destroy.
+   Keep the library loaded for the process lifetime, as V8 is process-global.
+
+## Build and smoke test on Linux
+
+Run from the repository root with the usual Moli build prerequisites.
+
+```sh
+cargo nextest run -p moli-headless
+cargo rustc --locked -p moli-headless --release --lib --crate-type staticlib -- --print native-static-libs
+```
+
+Link [the C smoke test](examples/smoke.c) with the flags printed by Cargo.
+For example, on Linux with fontconfig and the GNU C++ runtime installed, run
+
+```sh
+cc -std=c11 -I moli-headless/include moli-headless/examples/smoke.c \
+  target/release/libmoli_headless.a -Wl,--gc-sections \
+  -lstdc++ -lfontconfig -lfreetype -lz -lpthread -lm -ldl -o target/headless-smoke
+env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
+  target/headless-smoke
+```
+
+The test serves a local HTTP 418 page with two cookies and a DOM mutation
+scheduled from JavaScript. It also checks cancellation before navigation.

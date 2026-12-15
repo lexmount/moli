@@ -1,0 +1,74 @@
+#ifndef MOLI_HEADLESS_H
+#define MOLI_HEADLESS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MOLI_HEADLESS_ABI_VERSION 1
+#define MOLI_HEADLESS_OK 0
+#define MOLI_HEADLESS_INVALID_ARGUMENT 1
+#define MOLI_HEADLESS_ALREADY_STARTED 2
+#define MOLI_HEADLESS_CANCELLED 3
+#define MOLI_HEADLESS_TIMEOUT 4
+#define MOLI_HEADLESS_NAVIGATION_ERROR 5
+#define MOLI_HEADLESS_SELECTOR_ERROR 6
+#define MOLI_HEADLESS_ENGINE_ERROR 7
+
+typedef struct MoliHeadless MoliHeadless;
+
+/* ABI 1. Zero-initialize and set url. Input strings are NUL-terminated UTF-8
+ * and must remain valid until render returns. Optional fields accept NULL. */
+typedef struct {
+    const char *url;                 /* HTTP or HTTPS */
+    const char *wait_selector;       /* CSS selector to wait for after load */
+    const char *temporary_root;      /* writable directory, e.g. Android cacheDir */
+    const char *ca_bundle;           /* optional path to a PEM CA file */
+    uint32_t timeout_ms;             /* total render budget, zero selects 30 s */
+} MoliHeadlessRequest;
+
+/* Borrowed until destroy. Empty spans may have a NULL data pointer.
+ * Text is UTF-8. Header values are raw bytes. No trailing NUL is promised. */
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+} MoliHeadlessBytes;
+
+typedef struct {
+    MoliHeadlessBytes html;
+    MoliHeadlessBytes final_url;
+    MoliHeadlessBytes error;
+    size_t header_count;
+    uint16_t http_status;
+} MoliHeadlessResponse;
+
+typedef struct {
+    MoliHeadlessBytes name;
+    MoliHeadlessBytes value;
+} MoliHeadlessHeader;
+
+uint32_t moli_headless_abi_version(void);
+MoliHeadless *moli_headless_create(void);
+
+/* Call once on a background thread. HTTP error pages also return OK.
+ * A second invocation returns ALREADY_STARTED and preserves the first result. */
+int32_t moli_headless_render(MoliHeadless *job, const MoliHeadlessRequest *request);
+
+/* Thread-safe and idempotent, including before render starts. */
+void moli_headless_cancel(MoliHeadless *job);
+
+/* Read after render returns. Indices start at zero. Duplicates are retained.
+ * An out-of-bounds index returns an empty pair. */
+MoliHeadlessResponse moli_headless_response(const MoliHeadless *job);
+MoliHeadlessHeader moli_headless_header(const MoliHeadless *job, size_t index);
+
+/* Join all calls (including cancellation) and copy any needed bytes first. */
+void moli_headless_destroy(MoliHeadless *job);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
