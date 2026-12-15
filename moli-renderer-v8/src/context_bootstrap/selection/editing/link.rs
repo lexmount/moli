@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use super::bookmarks::{SelectionBookmark, restore_editing_selection};
-use super::inline_style::{editing_styles_at_caret, format_inserted_text};
+use super::deletion::exclude_line_placeholder;
+use super::inline_style::{editing_styles_at_caret, first_formattable_leaf, format_inserted_text};
 use super::line_break::is_inline_container;
 use super::{
     boundary_order, is_inline_formatting, lift_editing_boundary, move_editing_nodes,
@@ -109,6 +110,7 @@ pub(crate) fn link_editable_selection(
     }
 
     let changes = plan_link_changes(runtime, host, start, end, &is_editable)?;
+    let selected_link = !changes.anchors.is_empty();
     let mut bookmarks = [
         SelectionBookmark::new(dom, start, false),
         SelectionBookmark::new(dom, end, true),
@@ -144,6 +146,11 @@ pub(crate) fn link_editable_selection(
                 &bookmarks,
                 backward,
             )?;
+        }
+        // Reapplying the same href to selected text still reports insertLink.
+        if selected_link && !changed && !wrapped {
+            let runtime = unsafe { &*runtime_ptr };
+            return Some(first_formattable_leaf(runtime, document, host, [start, end]).is_some());
         }
         Some(changed || wrapped)
     })
@@ -198,7 +205,10 @@ pub(crate) fn unlink_editable_selection(
         }
     }
     if anchors.is_empty() {
-        return Some(false);
+        // Unlink reports input for selected content even without a link.
+        // A caret or an empty editor's placeholder has no content to format.
+        let end = exclude_line_placeholder(runtime, host, [start, end], &is_editable);
+        return Some(first_formattable_leaf(runtime, document, host, [start, end]).is_some());
     }
     let backward = runtime.document_selection_is_backward(document);
     let window = scope.get_current_context().global(scope);
