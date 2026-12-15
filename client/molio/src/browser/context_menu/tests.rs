@@ -289,6 +289,23 @@ fn failed_navigation_retires_the_page_menu_and_blocks_the_old_surface() -> Resul
         assert_eq!(view.current().unwrap().title(), "Count 1");
         assert!(view.popup.is_none());
     })?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let tab = cx.debug_bounds("tab-1").unwrap().center();
+    open_menu(&browser, &mut cx, tab)?;
+    browser.update(&mut cx, |view, _, _| {
+        let tab = view.current().unwrap();
+        assert_eq!(tab.address_url(), url.as_str());
+        assert_ne!(tab.url(), tab.address_url());
+        let Some(Popup::Context(menu)) = &view.popup else {
+            panic!()
+        };
+        let duplicate = menu
+            .items
+            .iter()
+            .find(|item| item.label.as_ref() == "Duplicate")
+            .unwrap();
+        assert!(duplicate.command.is_none());
+    })?;
     Ok(())
 }
 
