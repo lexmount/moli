@@ -13,6 +13,37 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
     vm
 }
 
+#[test]
+fn auto_checkbox_accent_tracks_stylo_accent_color_across_preference_changes() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><meta name=color-scheme content='light dark'>",
+        "<style>input{width:16px;height:16px}</style>",
+        "<input type=checkbox checked style='accent-color:auto'>",
+        "<input type=checkbox checked style='accent-color:AccentColor'>",
+        "<input type=checkbox checked style='color-scheme:light'>",
+    ));
+    let viewport = moli_layout::PaintViewport::new(200, 80, 1.0);
+    for preference in ["light", "dark", "light"] {
+        vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
+            color_scheme: Some(preference.into()),
+            ..Default::default()
+        });
+        let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+        let faces: Vec<_> = snapshot
+            .fragments
+            .iter()
+            .filter_map(|fragment| fragment.solid_fill())
+            .filter(|(rect, _, _)| rect.width == 16.0 && rect.height == 16.0)
+            .map(|(_, color, _)| color)
+            .collect();
+        let [auto, system, light] = faces.as_slice() else {
+            panic!("expected three checkbox faces, got {faces:?}");
+        };
+        assert_eq!(auto, system, "{preference}");
+        assert_eq!(auto == light, preference == "light", "{preference}");
+    }
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn transparent_checkbox_accents_follow_the_used_color_scheme() {
