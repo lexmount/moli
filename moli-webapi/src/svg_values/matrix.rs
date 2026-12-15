@@ -5,7 +5,7 @@ use moli_svg::SvgMatrixComponents;
 use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
 use moli_webidl as webidl;
 
 const SVG_MATRIX_A_SLOT: &str = "__moliSvgMatrixA";
@@ -304,6 +304,7 @@ pub fn svg_matrix_components<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> SvgMatrixComponents {
+    let object = web_api_object_target(scope, object).unwrap_or(object);
     SvgMatrixComponents {
         a: svg_number_slot(scope, object, SVG_MATRIX_A_SLOT).unwrap_or(1.0),
         b: svg_number_slot(scope, object, SVG_MATRIX_B_SLOT).unwrap_or(0.0),
@@ -356,7 +357,8 @@ fn svg_matrix_getter<'s>(
         return;
     };
     let slot = svg_matrix_slot(name).expect("SVGMatrix callback data must name a component");
-    let value = svg_number_slot(scope, args.this(), slot).unwrap_or(svg_matrix_default(slot));
+    let object = web_api_object_target(scope, args.this()).expect("validated SVGMatrix receiver");
+    let value = svg_number_slot(scope, object, slot).unwrap_or(svg_matrix_default(slot));
     rv.set(v8::Number::new(scope, value).into());
 }
 
@@ -374,6 +376,7 @@ fn svg_matrix_setter<'s>(
         return;
     };
     let slot = svg_matrix_slot(name).expect("SVGMatrix callback data must name a component");
+    let object = web_api_object_target(scope, args.this()).expect("validated SVGMatrix receiver");
     let value = match webidl::convert::<webidl::Double>(
         scope,
         args.get(0),
@@ -385,12 +388,7 @@ fn svg_matrix_setter<'s>(
             return;
         }
     };
-    set_private_value(
-        scope,
-        args.this(),
-        slot,
-        v8::Number::new(scope, value).into(),
-    );
+    set_private_value(scope, object, slot, v8::Number::new(scope, value).into());
 }
 
 fn svg_matrix_multiply_callback<'s>(
