@@ -529,9 +529,7 @@ pub(crate) fn update_focus(
     )
 }
 
-#[cfg(feature = "devtools")]
-/// Drop keeps its own insertion range; focusing must not replace it with the
-/// caret that keyboard editing would initialize at the host's beginning.
+/// Drop and select() establish a selection before focusing the target.
 pub(crate) fn update_focus_preserving_selection(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
