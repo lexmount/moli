@@ -123,6 +123,14 @@ pub fn set_process_environment_defaults(
     locale: Option<&str>,
     timezone: Option<&str>,
 ) -> Result<(), ProcessEnvironmentError> {
+    // Every launch calls this; without --locale/--timezone there is nothing to
+    // install. While the state is uninitialized nothing has changed ICU, so the
+    // host values are already in effect and the first real use captures them
+    // lazily. Initializing here would make every plain launch detect the host
+    // zone (ICU reads /etc/localtime and zone data) before any page needs it.
+    if locale.is_none() && timezone.is_none() && ENVIRONMENT.get().is_none() {
+        return Ok(());
+    }
     let mut state = environment().lock();
     if state.locale.is_some() || state.timezone.is_some() {
         return Err(ProcessEnvironmentError::DefaultsChangedWhileOverridden);
@@ -329,6 +337,23 @@ mod tests {
         owner.release();
         drop(owner);
         assert!(ENVIRONMENT.get().is_none());
+    }
+
+    #[test]
+    fn launch_without_defaults_leaves_process_state_and_icu_untouched() {
+        // Nextest runs each process-global environment test in its own process.
+        assert!(ENVIRONMENT.get().is_none());
+        set_process_environment_defaults(None, None).unwrap();
+        assert!(ENVIRONMENT.get().is_none());
+        // The lazily captured host values are what an eager call would have kept.
+        let host_locale = v8::icu::get_default_locale_name();
+        let host_timezone = v8::icu::get_default_time_zone();
+        let owner = ProcessEnvironmentOwner::default();
+        owner.set_timezone(Some("Europe/Paris")).unwrap();
+        owner.set_locale(Some("fr_FR")).unwrap();
+        drop(owner);
+        assert_eq!(v8::icu::get_default_time_zone(), host_timezone);
+        assert_eq!(v8::icu::get_default_locale_name(), host_locale);
     }
 
     #[test]
