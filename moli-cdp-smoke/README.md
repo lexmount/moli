@@ -1205,8 +1205,10 @@ The capture scenarios issue screenshot, MHTML, and DOM snapshot requests
 while a load handler is running a loop. The interrupt case waits 11 seconds
 to detect a server that cuts off slow captures at 10 seconds. It then
 interrupts the script and checks the replies against their original IDs.
-The close case exercises target teardown while the captures are pending
-and checks that the browser connection remains usable.
+The close case checks that the browser connection survives target teardown.
+The session may detach without replying to pending captures. Any reply
+observed through 200 ms after the browser probe must report target closure
+on the original session, at most once per request ID.
 
 The Chromium 147 IO catalog exercised by the complete group is:
 
