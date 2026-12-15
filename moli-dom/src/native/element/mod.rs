@@ -605,7 +605,7 @@ impl Element {
         if self.is_html_input()
             && self.input_type().is_checkable()
             && !self.input_value_dirty()
-            && self.attribute("value").is_none()
+            && self.attribute_ns("", "value").is_none()
         {
             return "on".to_owned();
         }
@@ -709,11 +709,11 @@ impl Element {
             self.input_type(),
             value,
             InputValueSanitizationContext {
-                multiple: self.has_attribute("multiple"),
-                min: self.attribute("min"),
-                max: self.attribute("max"),
-                step: self.attribute("step"),
-                value_attribute: self.attribute("value"),
+                multiple: self.has_attribute_ns("", "multiple"),
+                min: self.attribute_ns("", "min"),
+                max: self.attribute_ns("", "max"),
+                step: self.attribute_ns("", "step"),
+                value_attribute: self.attribute_ns("", "value"),
             },
         )
     }
@@ -722,7 +722,10 @@ impl Element {
         if !self.is_html_input() || self.input_value_dirty() {
             return false;
         }
-        let source = self.attribute("value").unwrap_or_default().to_owned();
+        let source = self
+            .attribute_ns("", "value")
+            .unwrap_or_default()
+            .to_owned();
         let value = self.sanitized_input_value(&source);
         self.control_state_mut()
             .set_input_value_with_dirty(&value, false)
@@ -1394,10 +1397,10 @@ impl Element {
         } else {
             self.input_type()
         };
-        let input_multiple = self.is_html_input() && self.has_attribute("multiple");
+        let input_multiple = self.is_html_input() && self.has_attribute_ns("", "multiple");
         let range_attribute = |name| {
             (input_type == InputType::Range)
-                .then(|| self.attribute(name).map(str::to_owned))
+                .then(|| self.attribute_ns("", name).map(str::to_owned))
                 .flatten()
         };
         let input_min = range_attribute("min");
@@ -1449,6 +1452,9 @@ impl Element {
             }
             self.attributes[index].set_value(value);
             self.invalidate_svg_attribute_at(index);
+            if !self.attributes[index].namespace().is_empty() {
+                return true;
+            }
             let attribute_local_name = self.attributes[index].local_name.clone();
             self.sync_control_state_from_attribute(
                 attribute_local_name.as_ref(),
@@ -1459,15 +1465,16 @@ impl Element {
         }
 
         let attribute = Attribute::new(local_name, namespace, prefix, value);
-        let attribute_local_name = attribute.local_name.clone();
+        let attribute_local_name = attribute
+            .namespace()
+            .is_empty()
+            .then(|| attribute.local_name.clone());
         self.rare_data
             .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
         self.attributes.push(attribute);
-        self.sync_control_state_from_attribute(
-            attribute_local_name.as_ref(),
-            Some(&next_value),
-            true,
-        );
+        if let Some(name) = attribute_local_name {
+            self.sync_control_state_from_attribute(name.as_ref(), Some(&next_value), true);
+        }
         true
     }
 
@@ -1488,20 +1495,23 @@ impl Element {
             }
             self.attributes[index].set_value(value);
             self.invalidate_svg_attribute_at(index);
-            self.sync_control_state_from_attribute(&local_name, Some(&next_value), false);
+            if namespace.is_empty() {
+                self.sync_control_state_from_attribute(&local_name, Some(&next_value), false);
+            }
             return true;
         }
 
         let attribute = Attribute::new(local_name, namespace, prefix, value);
-        let attribute_local_name = attribute.local_name.clone();
+        let attribute_local_name = attribute
+            .namespace()
+            .is_empty()
+            .then(|| attribute.local_name.clone());
         self.rare_data
             .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
         self.attributes.push(attribute);
-        self.sync_control_state_from_attribute(
-            attribute_local_name.as_ref(),
-            Some(&next_value),
-            true,
-        );
+        if let Some(name) = attribute_local_name {
+            self.sync_control_state_from_attribute(name.as_ref(), Some(&next_value), true);
+        }
         true
     }
 
@@ -1530,7 +1540,9 @@ impl Element {
         self.rare_data
             .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
         self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
-        self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
+        if attribute.namespace().is_empty() {
+            self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
+        }
         true
     }
 
@@ -1545,7 +1557,9 @@ impl Element {
         self.rare_data
             .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
         self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
-        self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
+        if attribute.namespace().is_empty() {
+            self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
+        }
         true
     }
 

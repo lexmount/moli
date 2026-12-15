@@ -679,3 +679,28 @@ fn media_volume_assignments_compare_the_initial_playback_volume() {
         assert_eq!(media.media_volume(), 0.0);
     }
 }
+
+#[test]
+fn foreign_control_attributes_do_not_change_native_state() {
+    let mut input = Element::new_html("input");
+    input.set_attribute_ns("value".into(), "urn:other".into(), None, "foreign".into());
+    assert_eq!(input.input_value(), "");
+    input.set_attribute("value".into(), String::new(), None, "updated".into());
+    assert_eq!(input.attribute_ns("urn:other", "value"), Some("updated"));
+    assert_eq!(input.input_value(), "");
+    input.set_attribute_ns("type".into(), String::new(), None, "checkbox".into());
+    assert_eq!(input.input_value(), "on");
+    input.set_attribute_ns("checked".into(), "urn:other".into(), None, String::new());
+    assert!(!input.checked());
+    input.set_attribute_ns("checked".into(), String::new(), None, String::new());
+    input.remove_attribute_ns("urn:other", "checked");
+    assert!(input.checked());
+
+    let mut option = Element::new_html("option");
+    option.set_attribute_ns("selected".into(), "urn:other".into(), None, String::new());
+    assert!(!option.selected());
+    option.set_attribute_ns("selected".into(), String::new(), None, String::new());
+    option.remove_attribute("selected");
+    assert!(option.selected());
+    assert!(option.has_attribute_ns("", "selected"));
+}
