@@ -7,6 +7,9 @@
 
 mod headers;
 mod tls;
+mod websocket;
+
+pub(crate) use websocket::apply_chrome_handshake_headers;
 
 use std::{fmt, str::FromStr};
 
@@ -71,7 +74,7 @@ impl FromStr for NetProfile {
 }
 
 /// Install the profile on a fresh handle: TLS ClientHello settings, and for
-/// `Chrome` also the bundled libcurl's HTTP/1 and HTTP/2 request layout.
+/// `Chrome` also the bundled libcurl's HTTP/1, HTTP/2 and wss request layout.
 ///
 /// The SSL_CTX callback also runs for HTTPS-proxy handshakes, as Chrome uses
 /// one TLS stack for proxies and origins. The default profile sets nothing.

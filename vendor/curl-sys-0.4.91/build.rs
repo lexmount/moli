@@ -276,7 +276,7 @@ fn main() {
         .file("curl/lib/uint-bset.c")
         .file("curl/lib/uint-spbset.c")
         .file("curl/lib/uint-table.c")
-        .file("curl/lib/url.c")
+        .file(url_source(&dst))
         .file("curl/lib/urlapi.c")
         .file("curl/lib/vauth/digest.c")
         .file("curl/lib/vauth/vauth.c")
@@ -846,6 +846,30 @@ fn http_net_profile_patch(contents: &mut String) {
                          moli_chrome_order[hd_id] : (http_hd_t)hd_id,
 "#,
     );
+}
+
+/// Moli: under the Chrome profile, wss:// offers ALPN `http/1.1` as Chrome
+/// does (libcurl's wss scheme has no PROTOPT_ALPN, so it offers none).
+fn url_source(dst: &Path) -> PathBuf {
+    let mut contents = fs::read_to_string("curl/lib/url.c")
+        .unwrap()
+        .replace("\r\n", "\n");
+    patch_once(
+        &mut contents,
+        "wss ALPN",
+        "  if(needle->scheme->flags & PROTOPT_ALPN) {",
+        "  if((needle->scheme->flags & PROTOPT_ALPN) ||\n     (Curl_moli_chrome_profile(data) &&\n      (needle->scheme->protocol & CURLPROTO_WSS))) {",
+    );
+    let anchor = "static CURLcode url_create_needle(struct Curl_easy *data,";
+    patch_once(
+        &mut contents,
+        "profile declaration",
+        anchor,
+        &format!("int Curl_moli_chrome_profile(const struct Curl_easy *data);\n\n{anchor}"),
+    );
+    let patched = dst.join("url.c");
+    fs::write(&patched, contents).unwrap();
+    patched
 }
 
 fn curl_config_reports_http2() -> bool {

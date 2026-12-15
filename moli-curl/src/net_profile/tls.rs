@@ -52,12 +52,16 @@ fn register_profile_marker(callback: curl_sys::curl_ssl_ctx_callback) {
 }
 
 extern "C" fn chrome_ssl_ctx(
-    _easy: *mut curl_sys::CURL,
+    easy: *mut curl_sys::CURL,
     ssl_ctx: *mut c_void,
     _data: *mut c_void,
 ) -> curl_sys::CURLcode {
+    // Chrome offers ALPS only next to an h2 ALPN offer; a wss handshake offers
+    // http/1.1 alone, so its ClientHello carries no ALPS.
+    // SAFETY: libcurl passes its own live easy handle to this callback.
+    let alps = !unsafe { is_websocket_transfer(easy) };
     // SAFETY: libcurl passes the connection's fresh AWS-LC SSL_CTX.
-    match unsafe { configure_chrome_ssl_ctx(ssl_ctx.cast()) } {
+    match unsafe { configure_chrome_ssl_ctx(ssl_ctx.cast(), alps) } {
         Ok(()) => curl_sys::CURLE_OK,
         Err(step) => {
             error!(
@@ -69,8 +73,24 @@ extern "C" fn chrome_ssl_ctx(
     }
 }
 
+/// Whether `easy` is connecting for a `wss://` URL (proxies do not change it).
+unsafe fn is_websocket_transfer(easy: *mut curl_sys::CURL) -> bool {
+    let mut url: *const std::ffi::c_char = ptr::null();
+    // SAFETY: CURLINFO_EFFECTIVE_URL (the transfer URL, set before connecting)
+    // writes a `char *` owned by the handle, valid during this callback.
+    unsafe {
+        curl_sys::curl_easy_getinfo(easy, curl_sys::CURLINFO_EFFECTIVE_URL, &mut url)
+            == curl_sys::CURLE_OK
+            && !url.is_null()
+            && std::ffi::CStr::from_ptr(url)
+                .to_bytes()
+                .get(..6)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"wss://"))
+    }
+}
+
 /// Applies every Chrome ClientHello knob. Returns the failing step name.
-unsafe fn configure_chrome_ssl_ctx(ctx: *mut ssl::SSL_CTX) -> Result<(), &'static str> {
+unsafe fn configure_chrome_ssl_ctx(ctx: *mut ssl::SSL_CTX, alps: bool) -> Result<(), &'static str> {
     // SAFETY: `ctx` is a live SSL_CTX that libcurl has not used for a
     // handshake yet; all pointers passed below outlive the calls.
     unsafe {
@@ -107,12 +127,33 @@ unsafe fn configure_chrome_ssl_ctx(ctx: *mut ssl::SSL_CTX) -> Result<(), &'stati
         // ALPS and ECH GREASE are per-SSL settings, and libcurl creates the
         // SSL only after this callback. HANDSHAKE_START fires before AWS-LC
         // builds the ClientHello (ssl/handshake_client.cc do_start_connect).
-        ssl::SSL_CTX_set_info_callback(ctx, Some(chrome_info_callback));
+        ssl::SSL_CTX_set_info_callback(
+            ctx,
+            Some(if alps {
+                chrome_info_callback
+            } else {
+                chrome_info_callback_without_alps
+            }),
+        );
     }
     Ok(())
 }
 
 unsafe extern "C" fn chrome_info_callback(ssl: *const ssl::SSL, kind: c_int, _value: c_int) {
+    // SAFETY: forwarded unchanged from AWS-LC.
+    unsafe { chrome_handshake_start(ssl, kind, true) }
+}
+
+unsafe extern "C" fn chrome_info_callback_without_alps(
+    ssl: *const ssl::SSL,
+    kind: c_int,
+    _value: c_int,
+) {
+    // SAFETY: forwarded unchanged from AWS-LC.
+    unsafe { chrome_handshake_start(ssl, kind, false) }
+}
+
+unsafe fn chrome_handshake_start(ssl: *const ssl::SSL, kind: c_int, alps: bool) {
     if kind != ssl::SSL_CB_HANDSHAKE_START as c_int {
         return;
     }
@@ -124,6 +165,10 @@ unsafe extern "C" fn chrome_info_callback(ssl: *const ssl::SSL, kind: c_int, _va
             return;
         }
         let ssl = ssl.cast_mut();
+        ssl::SSL_set_enable_ech_grease(ssl, 1);
+        if !alps {
+            return;
+        }
         let settings = chrome::h2_settings_payload();
         if ssl::SSL_add_application_settings(
             ssl,
@@ -141,7 +186,6 @@ unsafe extern "C" fn chrome_info_callback(ssl: *const ssl::SSL, kind: c_int, _va
             );
         }
         ssl::SSL_set_alps_use_new_codepoint(ssl, 1);
-        ssl::SSL_set_enable_ech_grease(ssl, 1);
     }
 }
 

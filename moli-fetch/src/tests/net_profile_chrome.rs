@@ -3,6 +3,8 @@
 //! Expected lists are Chromium's, minus fields Moli does not send for the
 //! request built here (cookies, `zstd`, `image/jxl`).
 
+use moli_curl::websocket::{CurlWebSocketEvent, CurlWebSocketRequest};
+
 use super::net_profile::{
     DEADLINE, DEFAULT_AKAMAI, DEFAULT_JA4_R, chrome_config, insecure_config, navigation,
     record_one, subresource,
@@ -258,5 +260,58 @@ async fn chrome_profile_chains_open_streams_like_chrome() -> Result<()> {
     assert_eq!(style.priority, priority(0, 256), "u=0");
     assert_eq!(script.priority, priority(style.stream_id, 220), "u=1");
     assert_eq!(image.priority, priority(script.stream_id, 183), "u=2, i");
+    Ok(())
+}
+
+/// Chrome 158 wss handshake: ALPN http/1.1 and this field order. Moli has no
+/// permessage-deflate, so Sec-WebSocket-Extensions is not offered.
+#[tokio::test]
+async fn chrome_profile_websocket_handshake_matches_chrome() -> Result<()> {
+    let recorder = WireRecorder::start(&[b"http/1.1"]).await?;
+    let client = FetchClient::new(&chrome_config(), new_shared_browser_cookie_store());
+    let mut request = CurlWebSocketRequest::new(recorder.url("/ws").replacen("https", "wss", 1));
+    request.tls = chrome_config().tls_config().clone();
+    request.headers = moli_header_field::HeaderFields::from_utf8(vec![
+        ("Origin".to_owned(), "https://localhost".to_owned()),
+        (
+            "User-Agent".to_owned(),
+            "Mozilla/5.0 Chrome/158.0.0.0".to_owned(),
+        ),
+    ]);
+    let mut connection = client.handle().websocket_connector().connect(request)?;
+    // The recorder answers 200, so the handshake fails after being recorded.
+    let event = tokio::time::timeout(DEADLINE, connection.recv()).await?;
+    assert!(
+        matches!(
+            event,
+            Some(
+                CurlWebSocketEvent::Handshake { result: Err(_), .. }
+                    | CurlWebSocketEvent::Closed { result: Err(_) }
+            )
+        ),
+        "{event:?}"
+    );
+    let record = recorder.only_record()?;
+    assert_eq!(record.client_hello.alpn, ["http/1.1"]);
+    assert_eq!(record.client_hello.alps, Vec::<String>::new());
+    let fields = record
+        .http1_fields
+        .context("expected an HTTP/1.1 request")?;
+    let names: Vec<_> = fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Host",
+            "Connection",
+            "Pragma",
+            "Cache-Control",
+            "User-Agent",
+            "Upgrade",
+            "Origin",
+            "Sec-WebSocket-Version",
+            "Accept-Encoding",
+            "Sec-WebSocket-Key",
+        ]
+    );
     Ok(())
 }
