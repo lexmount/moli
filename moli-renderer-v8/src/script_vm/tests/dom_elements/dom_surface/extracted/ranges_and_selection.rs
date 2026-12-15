@@ -1276,6 +1276,51 @@ fn exec_command_delete_removes_an_emptied_formatting_run_between_text_nodes() {
 }
 
 #[test]
+fn exec_command_delete_restores_inline_tags_when_the_selection_ends_outside_the_run() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-across-formatting.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  for (const command of ["delete", "forwardDelete"]) {
+    for (const css of ["false", "true"]) {
+      document.execCommand("styleWithCSS", false, css);
+      for (const [tag, state] of [["strong", "bold"], ["em", "italic"], ["s", "strikeThrough"],
+                                  ["u", "underline"], ["sup", "superscript"], ["sub", "subscript"]]) {
+        host.innerHTML = "foo<" + tag + ">bar</" + tag + ">baz";
+        const text = host.firstElementChild.firstChild;
+        selection.setBaseAndExtent(text, 0, host.lastChild, 3);
+        if (!document.execCommand(command) || host.innerHTML !== "foo" || !document.queryCommandState(state) ||
+            !document.execCommand("insertText", false, "x") || host.innerHTML !== "foo<" + tag + ">x</" + tag + ">" ||
+            !selection.isCollapsed || selection.anchorNode !== host.firstElementChild.firstChild ||
+            selection.anchorOffset !== 1 || !document.queryCommandState(state))
+          return [command, css, tag, host.innerHTML].join(" ");
+      }
+      const before = "a<strong><em>bcd</em></strong>ef";
+      host.innerHTML = before;
+      selection.setBaseAndExtent(host.lastChild, 1, host.querySelector("em").firstChild, 0);
+      if (!document.execCommand(command) || host.innerHTML !== "af" ||
+          !document.execCommand("insertText", false, "x") || host.innerHTML !== "a<strong><em>x</em></strong>f" ||
+          !document.execCommand("undo") || !document.execCommand("undo") || host.innerHTML !== before ||
+          selection.toString() !== "bcde" || selection.anchorOffset !== 1 || selection.focusOffset !== 0)
+        return [command, css, "backward", host.innerHTML].join(" ");
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("delete across inline formatting and type");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_paragraph_keeps_the_empty_editors_first_line() {
     let mut vm = new_parsed_test_vm(
         "https://paragraph-placeholder.test/",
