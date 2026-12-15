@@ -73,7 +73,7 @@ pub(crate) fn apply_xhr_streaming_response_body_source(
         return;
     }
     let mode = XhrResponseDeliveryMode::Streaming { internal_id };
-    match body {
+    let (text, document, loaded) = match body {
         XhrStreamingBody::DecodedText {
             tail,
             document,
@@ -85,35 +85,15 @@ pub(crate) fn apply_xhr_streaming_response_body_source(
                 super::apply_xhr_streaming_failure(scope, xhr, internal_id);
                 return;
             };
-            let Some(response_type) = prepare_xhr_response(scope, xhr, &head, None, mode) else {
-                return;
-            };
-            let value = xhr_decoded_text_value(
-                scope,
-                xhr,
-                &head.headers,
-                response_type,
-                XhrText::Streamed(text),
-                document,
-            );
-            let progress = xhr_response_progress(&head, loaded as f64);
-            finish_xhr_response(scope, xhr, response_type, value, progress, mode);
+            (XhrText::Streamed(text), document, loaded)
         }
         XhrStreamingBody::Document { source, loaded } => {
-            let Some(response_type) = prepare_xhr_response(scope, xhr, &head, None, mode) else {
-                return;
-            };
-            let value = match source {
-                Some((source, metadata)) => parse_xhr_response_document(
-                    scope,
-                    &XhrText::Buffered(source),
-                    &head.headers,
-                    &metadata,
-                ),
-                None => v8::null(scope).into(),
-            };
-            let progress = xhr_response_progress(&head, loaded as f64);
-            finish_xhr_response(scope, xhr, response_type, value, progress, mode);
+            let (text, document) = source.unzip();
+            (
+                XhrText::Buffered(text.unwrap_or_default()),
+                document,
+                loaded,
+            )
         }
         XhrStreamingBody::Blob(data) => {
             let loaded = data.len();
@@ -121,7 +101,7 @@ pub(crate) fn apply_xhr_streaming_response_body_source(
             let value = blob::build_blob_object_from_data(scope, data, mime_type)
                 .map(Into::into)
                 .unwrap_or_else(|| v8::undefined(scope).into());
-            apply_xhr_response_prebuilt_value(
+            return apply_xhr_response_prebuilt_value(
                 scope,
                 xhr,
                 head,
@@ -133,9 +113,16 @@ pub(crate) fn apply_xhr_streaming_response_body_source(
             );
         }
         XhrStreamingBody::Materialized(body) => {
-            apply_xhr_response_body_source_with_mode(scope, xhr, head, body, None, mode);
+            return apply_xhr_response_body_source_with_mode(scope, xhr, head, body, None, mode);
         }
-    }
+    };
+
+    let Some(response_type) = prepare_xhr_response(scope, xhr, &head, None, mode) else {
+        return;
+    };
+    let value = xhr_decoded_text_value(scope, xhr, &head.headers, response_type, text, document);
+    let progress = xhr_response_progress(&head, loaded as f64);
+    finish_xhr_response(scope, xhr, response_type, value, progress, mode);
 }
 
 fn apply_xhr_response_body_source_with_mode(
