@@ -348,6 +348,41 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn svg_value_list_insertions_copy_attached_items_and_preserve_units() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-value-list-insertions-copy-attached-items-and-preserve-units.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const create = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+          for (const name of ["x", "rotate", "points"]) {
+            const shape = name === "points" ? "polygon" : "text";
+            const a = create(shape), b = create(shape);
+            a.setAttribute(name, name === "points" ? "10,20" : name === "x" ? "10px" : "10");
+            const list = element => name === "points" ? element.points : element[name].baseVal;
+            const source = list(a), target = list(b);
+            const item = source.getItem(0);
+            const copy = target.appendItem(item);
+            if (copy === item || copy !== target.getItem(0) || source.getItem(0) !== item) return false;
+            if (name === "x" && copy.valueAsString !== "10px") return false;
+            const key = name === "points" ? "x" : "value";
+            const before = b.getAttribute(name);
+            item[key] = 15;
+            if (copy[key] !== 10 || b.getAttribute(name) !== before) return false;
+            if (target.initialize(source.removeItem(0)) !== item) return false;
+          }
+          const rect = create("rect");
+          rect.setAttribute("width", "20px");
+          const width = rect.width.baseVal;
+          const inserted = create("text").x.baseVal.appendItem(width);
+          inserted.value = 25;
+          return inserted !== width && width.value === 20;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_owner_svg_element_tracks_the_nearest_svg_fragment_root() {
     let mut vm = new_parsed_test_vm(
         "https://svg-owner-element.test/",

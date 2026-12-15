@@ -1274,7 +1274,42 @@ pub(super) fn svg_value_list_item_or_throw<'s>(
         }
     });
     if valid {
-        return object;
+        let item = object?;
+        if let Some(owner_list) =
+            get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
+                .and_then(|owner| v8::Local::<v8::Object>::try_from(owner).ok())
+        {
+            sync_svg_value_list_from_owner_attribute(scope, owner_list, kind);
+        }
+        let length_attribute = matches!(kind, SvgListKind::Length)
+            && get_private_value(scope, item, SVG_LENGTH_OWNER_ELEMENT_SLOT)
+                .is_some_and(|owner| owner.is_object());
+        if !length_attribute
+            && !get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
+                .is_some_and(|owner| owner.is_object())
+        {
+            return Some(item);
+        }
+        return Some(match kind {
+            SvgListKind::Length => {
+                sync_svg_length_from_owner_attribute(scope, item);
+                let raw = get_private_value(scope, item, SVG_LENGTH_VALUE_AS_STRING_SLOT)?
+                    .to_string(scope)?
+                    .to_rust_string_lossy(scope);
+                build_svg_length_from_parsed(
+                    scope,
+                    parse_svg_length_value(&raw).unwrap_or_default(),
+                )
+            }
+            SvgListKind::Number => {
+                let value = svg_number_slot(scope, item, SVG_NUMBER_VALUE_SLOT).unwrap_or_default();
+                build_svg_number(scope, value)
+            }
+            SvgListKind::Point => {
+                let (_, coordinates) = dom_point_clone_data(scope, item)?;
+                moli_webapi::geometry::build_svg_point_object_with_coordinates(scope, coordinates)
+            }
+        });
     }
     let interface = match kind {
         SvgListKind::Length => "SVGLength",

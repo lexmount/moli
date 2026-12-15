@@ -808,7 +808,14 @@ pub fn build_svg_point_object_with_values<'s>(
     x: f64,
     y: f64,
 ) -> v8::Local<'s, v8::Object> {
-    let object = build_dom_point_object(scope, x, y, 0.0, 1.0);
+    build_svg_point_object_with_coordinates(scope, [x, y, 0.0, 1.0])
+}
+
+pub fn build_svg_point_object_with_coordinates<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    [x, y, z, w]: [f64; 4],
+) -> v8::Local<'s, v8::Object> {
+    let object = build_dom_point_object(scope, x, y, z, w);
     let restricted = v8::Boolean::new(scope, true);
     set_private_value(
         scope,
