@@ -26,7 +26,7 @@ use super::inspector::{
 };
 use super::{
     ActiveDragSession, ActiveScrollbarDrag, ActiveTouchPoint, PendingDragGesture, PendingTouchTap,
-    ScriptVm,
+    ScriptVm, TouchTapState,
 };
 use crate::context_bootstrap::DragDataStoreMode;
 use crate::document_runtime::DomHandle;
@@ -633,6 +633,31 @@ struct PreparedMouseInputDispatch {
     button: i32,
     buttons: i32,
     previous_buttons: i32,
+}
+
+fn dispatch_double_click(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+    coordinates: InputEventCoordinates,
+    count: i32,
+    button: i32,
+    buttons: i32,
+    modifiers: u8,
+) {
+    if let Some(event) = construct_mouse_event_with_detail_for_target(
+        scope,
+        runtime_ptr,
+        target,
+        "dblclick",
+        coordinates,
+        count,
+        button,
+        buttons,
+        modifiers,
+    ) {
+        let _ = dispatch_public_event(scope, runtime_ptr, target, event);
+    }
 }
 
 fn touch_pointer_id(touch_id: i32) -> i32 {
@@ -1488,6 +1513,11 @@ impl ScriptVm {
         wheel_cancelable: bool,
         wheel_scroll_target: Option<&WheelScrollTarget>,
     ) -> Result<RendererInputDispatchOutcome> {
+        if event_name == "mousedown"
+            && matches!(self.touch_tap, Some(TouchTapState::Clicked { .. }))
+        {
+            self.touch_tap = None;
+        }
         let PreparedMouseInputDispatch {
             button, buttons, ..
         } = prepared;
@@ -2135,20 +2165,17 @@ impl ScriptVm {
                         modifiers,
                         click_source,
                     );
-                    if click_count >= 2
-                        && let Some(event) = construct_mouse_event_with_detail_for_target(
+                    if click_count >= 2 {
+                        dispatch_double_click(
                             scope,
                             runtime_ptr,
                             click_target,
-                            "dblclick",
                             coordinates,
                             click_count,
                             button,
                             buttons,
                             modifiers,
-                        )
-                    {
-                        let _ = dispatch_public_event(scope, runtime_ptr, click_target, event);
+                        );
                     }
                     return Ok(outcome);
                 }
@@ -2460,7 +2487,12 @@ impl ScriptVm {
         if changed_points.is_empty() {
             return Ok(input_dispatch_outcome(false));
         }
-        let mut tap = self.pending_touch_tap.take();
+
+        let previous = self.touch_tap.take();
+        let mut tap = match previous {
+            Some(TouchTapState::Pending(tap)) => Some(tap),
+            _ => None,
+        };
         if event_name == "touchstart"
             && was_empty
             && let [(point, target, _)] = changed_points.as_slice()
@@ -2471,6 +2503,9 @@ impl ScriptVm {
                 .owner_document_handle(*target)
         {
             tap = Some(PendingTouchTap {
+                click_count: touch_tap::next_click_count(
+                    previous, *target, document, point.x, point.y,
+                ),
                 id: point.id,
                 target: *target,
                 document,
@@ -2529,6 +2564,7 @@ impl ScriptVm {
             .collect::<Vec<_>>();
         let previous_mouse_hover = self.hovered_mouse_handle;
         let mut compatibility_hover = None;
+        let mut completed_tap = None;
         let document = self.document_runtime.document_handle();
         let mut pointer_handles = std::mem::take(&mut self.active_touch_pointer_handles);
         let sampled = self._context_host.borrow().published_frame_geometry();
@@ -2686,6 +2722,7 @@ impl ScriptVm {
                     point.x,
                     point.y,
                     previous_mouse_hover,
+                    &mut completed_tap,
                 )?;
                 compatibility_hover = Some(hover);
                 return Ok(outcome);
@@ -2700,10 +2737,13 @@ impl ScriptVm {
         }
         pointer_handles.retain(|id, _| self.active_touch_points.contains_key(id));
         self.active_touch_pointer_handles = pointer_handles;
-        self.pending_touch_tap = tap.filter(|candidate| {
-            self.active_touch_points.contains_key(&candidate.id)
-                && touch_tap_is_live(&self._context_host.borrow(), *candidate)
-        });
+        self.touch_tap = tap
+            .filter(|candidate| {
+                self.active_touch_points.contains_key(&candidate.id)
+                    && touch_tap_is_live(&self._context_host.borrow(), *candidate)
+            })
+            .map(TouchTapState::Pending)
+            .or(completed_tap);
         if let Some(hover) = compatibility_hover {
             self.hovered_mouse_handle =
                 hover.filter(|node| self._context_host.borrow().dom_host().is_connected(*node));
