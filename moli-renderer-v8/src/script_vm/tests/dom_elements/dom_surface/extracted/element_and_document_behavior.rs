@@ -1727,3 +1727,36 @@ fn generic_boolean_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn specialized_html_getters_ignore_same_named_foreign_attributes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://specialized-html-getters-ignore-same-named-foreign-attributes.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const ns = "urn:other";
+          for (const doc of [document, document.implementation.createHTMLDocument("")]) {
+            for (const [tag, property, other, own, empty, expected] of [
+              ["a", "target", "foreign", "mine", "", "mine"],
+              ["area", "target", "foreign", "mine", "", "mine"],
+              ["base", "target", "foreign", "mine", "", "mine"],
+              ["div", "dir", "rtl", "LTR", "", "ltr"],
+              ["pre", "width", "19", "31", 0, 31],
+              ["frame", "noResize", "", "", false, true],
+              ["marquee", "trueSpeed", "", "", false, true],
+            ]) {
+              const element = doc.createElement(tag), name = property.toLowerCase();
+              element.setAttributeNS(ns, name, other);
+              if (element[property] !== empty) return false;
+              element.setAttributeNS(null, name, own);
+              if (element[property] !== expected || element.getAttribute(name) !== other) return false;
+              element.removeAttributeNS(null, name);
+              if (element[property] !== empty || element.getAttributeNS(ns, name) !== other) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

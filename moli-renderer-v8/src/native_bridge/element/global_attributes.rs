@@ -24,10 +24,9 @@ use super::reflection::{
 };
 use super::{
     attribute_property_getter_from_object_or_detached,
-    boolean_attribute_property_getter_from_object_or_detached, element_attribute,
-    element_has_attribute, form_associated_form_owner, html_element_getter_receiver,
-    html_element_setter_receiver, property_dom_string_value, resolve_url_like_attribute,
-    set_attribute_property_on_object_or_detached,
+    boolean_attribute_property_getter_from_object_or_detached, form_associated_form_owner,
+    html_element_getter_receiver, html_element_setter_receiver, property_dom_string_value,
+    resolve_url_like_attribute, set_attribute_property_on_object_or_detached,
     set_boolean_attribute_property_on_object_or_detached,
     set_dom_string_attribute_property_on_object, set_reflected_attribute,
     set_reflected_boolean_attribute, set_usv_string_attribute_property_on_object,
@@ -210,7 +209,9 @@ pub(in crate::native_bridge) fn dom_string_reflection_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, descriptor.attribute)
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, descriptor.attribute)
         .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
@@ -1260,11 +1261,12 @@ fn html_boolean_attribute_getter<'s>(
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(element_has_attribute(
-        unsafe { &*runtime_ptr },
-        handle,
-        attribute,
-    ));
+    rv.set_bool(
+        unsafe { &*runtime_ptr }
+            .dom_host()
+            .get_attribute_ns(handle, None, attribute)
+            .is_some(),
+    );
 }
 
 fn html_boolean_attribute_setter<'s>(
@@ -1443,7 +1445,9 @@ pub(in crate::native_bridge) fn pre_width_getter_function<'s>(
         rv.set_int32(0);
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "width")
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, "width")
         .and_then(|value| parse_html_integer_prefix(&value))
         .unwrap_or(0);
     rv.set_int32(value);
@@ -1552,7 +1556,10 @@ fn html_target_getter_for_receiver<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "target").unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, "target")
+        .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
         return;
@@ -2218,7 +2225,10 @@ pub(in crate::native_bridge) fn node_access_key_label_getter_function<'s>(
         return;
     }
 
-    let access_key = element_attribute(runtime, handle, "accesskey").unwrap_or_default();
+    let access_key = runtime
+        .dom_host()
+        .get_attribute_ns(handle, None, "accesskey")
+        .unwrap_or_default();
     if access_key.is_empty() || access_key.encode_utf16().count() != 1 {
         rv.set_empty_string();
         return;
@@ -2455,7 +2465,10 @@ fn canonical_attribute_getter_from_object<'s>(
         rv.set_undefined();
         return;
     }
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, name).unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, name)
+        .unwrap_or_default();
     let Some(value) = v8_string(scope, canonical(&value)) else {
         rv.set_null();
         return;
