@@ -1,0 +1,86 @@
+name: Headless Android
+on:
+  pull_request:
+    paths:
+      - moli-headless/**
+      - .github/workflows/headless-android.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: headless-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: x86_64
+            target: x86_64-linux-android
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_BUILD_JOBS: "3"
+      LIBCLANG_PATH: /usr/lib/llvm-21/lib
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install Android and bindgen tools
+        run: |
+          rustup target add ${{ matrix.target }}
+          sdkmanager "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor > "$RUNNER_TEMP/llvm.gpg"
+          sudo install -m 644 "$RUNNER_TEMP/llvm.gpg" /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-21-dev
+      - name: Build pinned V8
+        run: moli-headless/android/build-v8.sh ${{ matrix.abi }}
+      - name: Link Moli and the C consumer
+        run: moli-headless/android/build.sh ${{ matrix.abi }}
+      - uses: ./.github/actions/upload-artifact-with-retry
+        with:
+          name: moli-headless-android-${{ matrix.abi }}
+          path: target/headless-android/dist/
+          if-no-files-found: error
+      - uses: ./.github/actions/upload-artifact-with-retry
+        if: matrix.abi == 'x86_64'
+        with:
+          name: android-test-client
+          path: target/headless-android/smoke/x86_64/headless-smoke
+          if-no-files-found: error
+  emulator:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: moli-headless-android-x86_64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android-test-client
+      - name: Run the packaged library on Android
+        run: |
+          sha256sum -c SHA256SUMS-x86_64
+          sudo chown "$USER" /dev/kvm
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager "emulator" "platform-tools" "$image"
+          echo no | avdmanager create avd --name smoke --package "$image"
+          "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect &
+          trap 'adb emu kill || true' EXIT
+          adb wait-for-device
+          until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done
+          adb shell mkdir -p /data/local/tmp/moli
+          adb push headless-smoke jniLibs/x86_64/*.so /data/local/tmp/moli/
+          adb shell 'cd /data/local/tmp/moli && chmod +x headless-smoke && LD_LIBRARY_PATH=$PWD ./headless-smoke "$PWD"'

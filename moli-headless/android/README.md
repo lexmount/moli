@@ -1,0 +1,44 @@
+# Moli Headless for Android
+
+The **Headless Android** workflow produces `moli-headless-android-arm64-v8a`
+and `moli-headless-android-x86_64` artifacts for Android API 28 and newer.
+Each ZIP contains a C header, a stripped shared library in
+`jniLibs/<abi>/`, its shared C++ runtime when required, and SHA-256 checksums.
+
+1. Unpack each artifact and run `sha256sum -c SHA256SUMS-<abi>`. Copy both
+   ABI directories to `app/src/main/jniLibs/` and include
+   `include/moli_headless.h` in the native binding. Use a single compatible
+   `libc++_shared.so` per ABI in the APK.
+2. Link the JNI bridge with `libmoli_headless.so`. The library exports
+   [the C API](../README.md). The embedding app owns the mapping to Kotlin
+   types and coroutine cancellation.
+3. Declare `android.permission.INTERNET`. Pass an absolute path to the
+   application's writable cache directory in `temporary_root` and provide an
+   app-managed CA bundle in PEM format via `ca_bundle` for HTTPS. Ensure both
+   files and directories are accessible to the app process. Keep certificate
+   verification enabled.
+4. Render on a worker thread. Call `moli_headless_cancel` from the cancel
+   handler, wait for the worker and copy all output before releasing the job.
+
+## Reproduce the libraries
+
+Use Linux x86-64 with Git, Rustup, Python 3, curl, a C/C++ toolchain, libclang
+21 and Android NDK r28c. Run from the repository root with the usual Moli
+build prerequisites. V8 is compiled from source and needs substantial time
+and disk space. Run the two builds sequentially when sharing a workspace.
+
+```sh
+sdkmanager "ndk;28.2.13676358"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+export LIBCLANG_PATH=/usr/lib/llvm-21/lib
+rustup target add aarch64-linux-android x86_64-linux-android
+for abi in arm64-v8a x86_64; do
+    moli-headless/android/build-v8.sh "$abi"
+    moli-headless/android/build.sh "$abi"
+done
+```
+
+By default the build writes to `target/headless-android/dist`. Set
+`MOLI_ANDROID_BUILD_DIR` to change the working directory. Both builds check
+the ELF machine and 16 KiB segment alignment, then link the C smoke client.
+CI additionally executes the client on an x86-64 emulator.

@@ -69,6 +69,11 @@ fn main() {
     "GN_ARGS",
     "HOST",
     "LIBCLANG_PATH",
+    "MOLI_ANDROID_V8_CXX",
+    "MOLI_ANDROID_V8_DEFINES",
+    "MOLI_ANDROID_V8_SOURCE",
+    "MOLI_ANDROID_V8_SYSROOT",
+    "MOLI_ANDROID_V8_TARGET",
     "MOLIO_IOS_V8_CXX",
     "MOLIO_IOS_V8_DEFINES",
     "MOLIO_IOS_V8_SOURCE",
@@ -484,33 +489,22 @@ fn build_moli_v8_ext(sources: &[PathBuf]) {
     let defines = PathBuf::from(
       env::var_os("MOLIO_IOS_V8_DEFINES").expect("missing V8 target defines"),
     );
-    println!("cargo:rerun-if-changed={}", defines.display());
+    build.compiler(env::var_os("MOLIO_IOS_V8_CXX").expect("missing V8 C++ toolchain"));
+    configure_chromium_libcxx(&mut build, source, defines);
+  }
+  if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+    let source = PathBuf::from(
+      env::var_os("MOLI_ANDROID_V8_SOURCE").expect("missing Android V8 checkout"),
+    );
+    let defines = PathBuf::from(
+      env::var_os("MOLI_ANDROID_V8_DEFINES").expect("missing Android V8 defines"),
+    );
     build
-      .compiler(env::var_os("MOLIO_IOS_V8_CXX").expect("missing V8 C++ toolchain"))
-      .std("c++23")
-      .flag("-nostdinc++");
-    for include in [
-      "buildtools/third_party/libc++",
-      "third_party/libc++/src/include",
-      "third_party/libc++abi/src/include",
-    ] {
-      let path = source.join(include);
-      assert!(path.is_dir(), "missing V8 C++ headers: {}", path.display());
-      build.flag("-isystem").flag(path.as_os_str());
-    }
-    let defines = fs::read_to_string(defines).expect("read V8 target defines");
-    for line in defines.lines() {
-      match line {
-        "V8_COMPRESS_POINTERS" | "V8_COMPRESS_POINTERS_IN_SHARED_CAGE"
-        | "V8_31BIT_SMIS_ON_64BIT_ARCH" => {}
-        _ => {
-          let (name, value) = line
-            .split_once('=')
-            .map_or((line, None), |(name, value)| (name, Some(value)));
-          build.define(name, value);
-        }
-      }
-    }
+      .compiler(env::var_os("MOLI_ANDROID_V8_CXX").expect("missing V8 C++ toolchain"))
+      .flag(env::var("MOLI_ANDROID_V8_TARGET").expect("missing Android Clang target"))
+      .flag("--sysroot")
+      .flag(env::var_os("MOLI_ANDROID_V8_SYSROOT").expect("missing NDK sysroot"));
+    configure_chromium_libcxx(&mut build, source, defines);
   }
   let compiler = build.get_compiler();
   if compiler.is_like_msvc() && !compiler.is_like_clang_cl() {
@@ -520,6 +514,33 @@ fn build_moli_v8_ext(sources: &[PathBuf]) {
     build.file(source);
   }
   build.compile("rusty_v8_moli_ext");
+}
+
+fn configure_chromium_libcxx(build: &mut cc::Build, source: PathBuf, defines: PathBuf) {
+  println!("cargo:rerun-if-changed={}", defines.display());
+  build.std("c++23").flag("-nostdinc++");
+  for include in [
+    "buildtools/third_party/libc++",
+    "third_party/libc++/src/include",
+    "third_party/libc++abi/src/include",
+  ] {
+    let path = source.join(include);
+    assert!(path.is_dir(), "missing V8 C++ headers: {}", path.display());
+    build.flag("-isystem").flag(path.as_os_str());
+  }
+  let defines = fs::read_to_string(defines).expect("read V8 target defines");
+  for line in defines.lines() {
+    match line {
+      "V8_COMPRESS_POINTERS" | "V8_COMPRESS_POINTERS_IN_SHARED_CAGE"
+      | "V8_31BIT_SMIS_ON_64BIT_ARCH" => {}
+      _ => {
+        let (name, value) = line
+          .split_once('=')
+          .map_or((line, None), |(name, value)| (name, Some(value)));
+        build.define(name, value);
+      }
+    }
+  }
 }
 
 fn configure_ohos_moli_v8_ext(build: &mut cc::Build) {
