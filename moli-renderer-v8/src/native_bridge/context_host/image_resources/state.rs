@@ -266,7 +266,7 @@ impl ImageResourceStore {
                     .slots
                     .get(&identity.element)
                     .filter(|slot| slot.identity.document_handle == identity.document_handle)
-                    .and_then(|slot| slot.retain_for_replacement(&self.visual_generation));
+                    .and_then(|slot| slot.previous_image().cloned());
                 ImageResourceState::Pending(displayed)
             });
         self.slots.insert(

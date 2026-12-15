@@ -227,10 +227,19 @@ impl super::PageScriptHost {
 
     pub(in crate::native_bridge) fn reset_image_resource(&mut self, element: DomHandle) {
         self.with_image_layout_input_change(element, |host| {
-            if host.dom_host().is_html_element_named(element, "img")
+            // Only an existing layout box can carry an image across a source
+            // change. A detached preload or a display:none image has no such box.
+            if host.image_resources.intrinsic_dimensions(element).is_some()
+                && host.dom_host().is_html_element_named(element, "img")
+                && host.dom_host().is_connected(element)
                 && let Some(document) = host.dom_host().owner_document_handle(element)
                 && crate::native_bridge::element::image_selected_request_key(host, element)
                     .is_some()
+                && host
+                    .with_latest_layout_tree_for_document(document, |tree| {
+                        tree.principal_box_for_source(element).is_some()
+                    })
+                    .unwrap_or(false)
             {
                 host.image_resources.prepare_replacement(element, document);
             } else {
