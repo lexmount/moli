@@ -180,30 +180,47 @@ fn successful_native_drag_suppresses_the_effective_pointer_target_and_its_flat_a
 }
 
 #[test]
-fn removing_the_pressed_child_during_dragstart_cancels_its_stream_without_boundary_events() {
-    let mut vm = new_rendered_test_vm("https://drag-removed-press-child.test/", POINTER_DRAG_PAGE);
-    install_suppression_log(&mut vm, None);
-    vm.eval(
-        r#"(() => {
-      const leaf=document.getElementById('leaf');
-      window.__removedLeafEvents=[];
-      for(const type of ['pointercancel','pointerout','pointerleave'])
-        leaf.addEventListener(type,event=>window.__removedLeafEvents.push(
-          [type,event.target===leaf,event.buttons,event.pressure]));
-      document.getElementById('source').addEventListener('dragstart',()=>leaf.remove());
-    })()"#,
-    )
-    .unwrap();
-    vm.publish_layout_for_test().unwrap();
-    pointer_drag_mouse(&mut vm, "mousedown", 20.0, 20.0);
-    let outcome = pointer_drag_mouse(&mut vm, "mousemove", 40.0, 40.0);
-    assert!(outcome.intercepted_drag.is_some());
-    assert_eq!(suppression_log(&mut vm), serde_json::json!([]));
-    assert_eq!(
-        vm.eval("JSON.stringify(window.__removedLeafEvents)")
-            .unwrap(),
-        r#"[["pointercancel",true,0,0]]"#
-    );
+fn native_drag_uses_the_surviving_path_at_each_stage_of_cancellation() {
+    for (remove_at, cancel_target) in [("dragstart", "source"), ("pointercancel", "leaf")] {
+        let mut vm =
+            new_rendered_test_vm("https://drag-removed-press-child.test/", POINTER_DRAG_PAGE);
+        install_suppression_log(&mut vm, None);
+        vm.eval(&format!(
+            r#"(() => {{
+              const leaf=document.getElementById('leaf');
+              window.__leafEvents=[];
+              for(const type of ['pointercancel','pointerout','pointerleave'])
+                leaf.addEventListener(type,event=>window.__leafEvents.push(event.type));
+              document.getElementById('source').addEventListener('{remove_at}',()=>leaf.remove());
+            }})()"#,
+        ))
+        .unwrap();
+        vm.publish_layout_for_test().unwrap();
+        pointer_drag_mouse(&mut vm, "mousedown", 20.0, 20.0);
+        let outcome = pointer_drag_mouse(&mut vm, "mousemove", 40.0, 40.0);
+        assert!(outcome.intercepted_drag.is_some());
+        // The leaf is gone before out in both cases. The surviving branch
+        // still needs leave, even when cancel already reached the leaf.
+        let mut expected = expected_suppression(
+            cancel_target,
+            &["source", "parent", "outer", "BODY", "HTML", "#document"],
+            false,
+        );
+        expected
+            .as_array_mut()
+            .unwrap()
+            .retain(|event| event[0] != "pointerout");
+        assert_eq!(suppression_log(&mut vm), expected, "{remove_at}");
+        assert_eq!(
+            vm.eval("window.__leafEvents.join()").unwrap(),
+            if cancel_target == "leaf" {
+                "pointercancel"
+            } else {
+                ""
+            },
+            "{remove_at}"
+        );
+    }
 }
 
 #[test]

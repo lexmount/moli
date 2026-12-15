@@ -1007,7 +1007,6 @@ pub(super) struct ScriptVm {
     pressed_mouse_buttons: i32,
     #[cfg(feature = "devtools")]
     mouse_routed_frame: Option<crate::native_bridge::WindowDocumentTaskTarget>,
-    active_touch_pointer_handles: BTreeMap<i32, DomHandle>,
     active_touch_points: BTreeMap<i32, ActiveTouchPoint>,
     #[cfg(feature = "devtools")]
     touch_tap: Option<TouchTapState>,
@@ -2572,7 +2571,6 @@ impl ScriptVmDefaultWorldBootstrap {
             pressed_mouse_buttons: 0,
             #[cfg(feature = "devtools")]
             mouse_routed_frame: None,
-            active_touch_pointer_handles: BTreeMap::new(),
             active_touch_points: BTreeMap::new(),
             #[cfg(feature = "devtools")]
             touch_tap: None,

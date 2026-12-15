@@ -10,7 +10,9 @@ mod current_input;
 #[cfg(feature = "devtools")]
 pub use context_host::RendererScreencastPaintSession;
 #[cfg(feature = "devtools")]
-pub(crate) use context_host::{BoundaryOrigin, MouseReleaseFollowUp, PublishedFrameGeometry};
+pub(crate) use context_host::{
+    BoundaryOrigin, BoundaryTransition, MouseReleaseFollowUp, PublishedFrameGeometry,
+};
 pub(crate) use context_host::{
     CanvasImageSize, ChildDocumentFetch, CssImagePaintSnapshot, LayoutPublicationRequest,
     PageScriptHost, PageScriptHostTaskCapabilities, PendingScrollObservableEffects,
