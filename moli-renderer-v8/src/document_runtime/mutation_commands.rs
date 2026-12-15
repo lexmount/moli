@@ -766,7 +766,8 @@ impl DocumentRuntime {
         if changed && name == "disabled" && self.dom_host.is_html_element_named(handle, "link") {
             let _ = self.dom_host.set_link_explicitly_enabled(handle, false);
         }
-        if changed
+        // Reassigning srcdoc is a navigation even if the DOM value stayed the same.
+        if (changed || (name.eq_ignore_ascii_case("srcdoc") && old_value.as_deref() == Some(value)))
             && !Self::apply_frame_owner_attribute_mutation_followup(
                 scope, host_ptr, handle, name, false,
             )
@@ -793,10 +794,8 @@ impl DocumentRuntime {
             return true;
         }
         let is_srcdoc = name.eq_ignore_ascii_case("srcdoc");
-        if is_srcdoc
-            && !removed
-            && !Self::dispatch_child_srcdoc_navigation_event(scope, host_ptr, handle)
-        {
+        let srcdoc_set = is_srcdoc && !removed;
+        if srcdoc_set && !Self::dispatch_child_srcdoc_navigation_event(scope, host_ptr, handle) {
             unsafe { &mut *host_ptr }.cancel_child_browsing_context_attribute_navigation(handle);
             return false;
         }
@@ -806,7 +805,7 @@ impl DocumentRuntime {
         if is_srcdoc {
             runtime.clear_child_browsing_context_cached_snapshot_for_navigation(handle);
         }
-        runtime.refresh_child_browsing_context_and_queue_ready_work(scope, handle);
+        runtime.refresh_child_browsing_context_and_queue_ready_work(scope, handle, srcdoc_set);
         if is_srcdoc {
             runtime.sync_existing_child_browsing_context_window_state(scope, handle);
         } else if is_navigation_attribute
