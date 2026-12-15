@@ -126,7 +126,7 @@ pub(super) fn prepare_break<'s>(
             // Delete selected wrappers with their contents. Preserve the typing
             // style separately so the new paragraph needs no empty wrappers.
             typing_styles =
-                EditingInlineStyleOverrides::for_replacement(runtime, document, host, bounds);
+                EditingInlineStyleOverrides::for_replacement(runtime, document, host, bounds, None);
             bounds[0] = expand_rich_replacement_boundary(
                 runtime.dom_host(),
                 bounds[0],
