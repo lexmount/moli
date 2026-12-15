@@ -379,6 +379,11 @@ impl PageVm {
                 .navigate_top_level_from_browser(target)
                 .map(RendererPageReply::ViewportNavigation),
             #[cfg(feature = "molio")]
+            RendererPageCommand::OpenViewportResource { url, initiator } => self
+                .vm_mut()
+                .open_viewport_resource(url, initiator)
+                .map(RendererPageReply::ViewportNavigation),
+            #[cfg(feature = "molio")]
             RendererPageCommand::ReadViewportEditor => Ok(RendererPageReply::ViewportEditor(self.read_viewport_state())),
             #[cfg(feature = "molio")]
             RendererPageCommand::ReadViewportSelection(document) => self

@@ -229,6 +229,15 @@ impl Page {
         self.start_page_command(RendererPageCommand::NavigateViewport(target))
     }
 
+    /// Open a link or image in a fresh tab with its source Document's request context.
+    pub fn start_viewport_resource_navigation(
+        &self,
+        url: url::Url,
+        initiator: super::RendererNavigationInitiator,
+    ) -> Result<PendingPageCommand> {
+        self.start_page_command(RendererPageCommand::OpenViewportResource { url, initiator })
+    }
+
     pub fn finish_viewport_navigation(&mut self, completion: CompletedPageCommand) -> Result<bool> {
         match self.finish_page_command(completion) {
             RendererPageReply::ViewportNavigation(navigated) => Ok(navigated),

@@ -13,6 +13,32 @@ impl ScriptVm {
         })
     }
 
+    #[cfg(feature = "molio")]
+    pub(crate) fn open_viewport_resource(
+        &mut self,
+        url: url::Url,
+        initiator: crate::runtime::RendererNavigationInitiator,
+    ) -> Result<bool> {
+        self.with_default_context_scope(|scope, host| {
+            // The new tab has an independent initial Document and no opener.
+            // Use the source captured at the hit, just like a modified click.
+            let window = scope.get_current_context().global(scope);
+            crate::context_bootstrap::queue_related_popup_navigation(
+                scope,
+                window,
+                url,
+                false,
+                crate::native_bridge::LocationNavigationSource::Document {
+                    initiator,
+                    initial_document_environment: None,
+                },
+                None,
+                true,
+            );
+            Ok(unsafe { &*host }.has_pending_location_navigation())
+        })
+    }
+
     pub(crate) fn navigate_child_browsing_context_frame_to_url(
         &mut self,
         frame_id: &str,

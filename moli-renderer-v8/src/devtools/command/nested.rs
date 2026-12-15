@@ -93,6 +93,7 @@ impl RendererPageCommand {
             | Self::DispatchViewportWheel(..)
             | Self::SetViewportPointerPosition { .. }
             | Self::NavigateViewport(..)
+            | Self::OpenViewportResource { .. }
             | Self::TraverseViewportHistory(..)
             | Self::ReadViewportEditor
             | Self::ReadViewportSelection(..)

@@ -44,7 +44,7 @@ impl EditTarget {
 enum Command {
     History(i64),
     Reload(TabId),
-    OpenBackground(String),
+    OpenBackground(url::Url, moli_core::page::RendererNavigationInitiator),
     Download(Box<RendererPendingDownloadActivation>),
     SavePage(RendererDocumentLifecycleIdentity, PageFormat),
     CopyAddress(String),
@@ -146,13 +146,13 @@ impl ContextMenu {
             _ => false,
         };
         self.separate();
-        if can_open {
+        if can_open && let Some(source) = &resource.initiator {
             let open = if image {
                 "Open image in new tab"
             } else {
                 "Open link in new tab"
             };
-            self.item(open, Command::OpenBackground(url.to_string()));
+            self.item(open, Command::OpenBackground(url.clone(), source.clone()));
         }
         let copy = if image {
             "Copy image address"
@@ -373,9 +373,11 @@ impl BrowserWindow {
                         .send(TabCommand::Navigate(tab.state.pending_url.clone()));
                 }
             }
-            Command::OpenBackground(url) => match self.host.open_tab() {
+            Command::OpenBackground(url, initiator) => match self.host.open_tab() {
                 Ok(connection) => {
-                    let _ = connection.commands.send(TabCommand::Navigate(Some(url)));
+                    let _ = connection
+                        .commands
+                        .send(TabCommand::OpenResource(url, initiator));
                     self.attach_tab(
                         connection,
                         RendererPopupDisposition::Background,

@@ -673,3 +673,60 @@ fn opening_a_relative_file_link_leaves_the_original_tab_selected() -> Result<()>
     })?;
     Ok(())
 }
+
+#[test]
+fn background_tabs_keep_the_link_and_image_referrer_policies() -> Result<()> {
+    use axum::{
+        Router,
+        http::HeaderMap,
+        response::{Html, IntoResponse},
+        routing::get,
+    };
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let origin = format!("http://{}/", listener.local_addr()?);
+    let source = format!("{origin}source?part=1");
+    let app = Router::new()
+        .route("/source", get(async || Html(r#"<title>Ready</title>
+            <a href="/landing" referrerpolicy="origin">
+            <img src="/picture" width="160" height="80" referrerpolicy="unsafe-url"></a>"#)))
+        .fallback(async |headers: HeaderMap| {
+            if headers.get("sec-fetch-dest").is_some_and(|dest| dest == "image") {
+                return (
+                    [("Content-Type", "image/svg+xml"), ("Cache-Control", "no-store")],
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"/>"#,
+                ).into_response();
+            }
+            let referer = headers.get("referer").and_then(|value| value.to_str().ok()).unwrap_or_default();
+            Html(format!("<title>Loaded|{referer}|</title><script>document.title += document.referrer</script>")).into_response()
+        });
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+    let (browser, mut cx) = open_url(source.clone(), None)?;
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(30.), px(20.));
+    for (index, item, path, expected) in [
+        (1, "context-item-0", "landing", &origin),
+        (2, "context-item-3", "picture", &source),
+    ] {
+        open_menu(&browser, &mut cx, position)?;
+        let command = cx.debug_bounds(item).unwrap().center();
+        cx.simulate_click(command, Default::default());
+        wait_for_browser(&browser, &mut cx, "resource did not open", |view| {
+            view.tabs
+                .get(index)
+                .is_some_and(|tab| tab.title().starts_with("Loaded|"))
+        })?;
+        browser.update(&mut cx, |view, _, _| {
+            assert_eq!(view.current().unwrap().url(), source);
+            let tab = &view.tabs[index];
+            assert_eq!(tab.url(), format!("{origin}{path}"));
+            assert_eq!(tab.title(), format!("Loaded|{expected}|{expected}"));
+        })?;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    server.abort();
+    Ok(())
+}

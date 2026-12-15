@@ -5101,6 +5101,11 @@ pub enum RendererPageCommand {
     #[cfg(feature = "molio")]
     NavigateViewport(Option<String>),
     #[cfg(feature = "molio")]
+    OpenViewportResource {
+        url: url::Url,
+        initiator: RendererNavigationInitiator,
+    },
+    #[cfg(feature = "molio")]
     TraverseViewportHistory(i64),
     #[cfg(feature = "molio")]
     ReadViewportEditor,
