@@ -42,6 +42,8 @@ pub struct StoragePartitionState {
     service_worker_resource_store: ServiceWorkerResourceStore,
     http_cache: moli_fetch::HttpCacheStore,
     disk_pool: Option<DiskPool>,
+    // Private partitions inherit the scratch policy, never the persistent databases.
+    require_disk_pool: bool,
     sqlite_runtime: parking_lot::Mutex<Option<moli_sqlite::Runtime>>,
     // Drop after storage handles: temporary disk backing has partition scope,
     // while an explicit profile keeps its files after the partition closes.
@@ -98,7 +100,7 @@ impl StoragePartitionState {
     pub fn open(profile_dir: Option<&Path>) -> Result<Self> {
         let profile = profile_dir.map(BrowserProfile::open).transpose()?;
         let directory = Self::create_temporary_directory(profile_dir)?;
-        Self::initialize(profile.map(Arc::new), directory)
+        Self::initialize(profile.map(Arc::new), directory, profile_dir.is_some())
     }
 
     /// Give a private browsing context its own disposable databases and pool
@@ -109,7 +111,8 @@ impl StoragePartitionState {
             .path()
             .parent()
             .context("missing parent of partition directory")?;
-        Self::initialize(None, Self::create_temporary_directory(Some(parent))?)
+        let directory = Self::create_temporary_directory(Some(parent))?;
+        Self::initialize(None, directory, self.require_disk_pool)
     }
 
     fn create_temporary_directory(parent: Option<&Path>) -> Result<tempfile::TempDir> {
@@ -130,14 +133,15 @@ impl StoragePartitionState {
     fn initialize(
         profile: Option<Arc<BrowserProfile>>,
         temporary_directory: tempfile::TempDir,
+        require_disk_pool: bool,
     ) -> Result<Self> {
-        let sqlite_runtime = moli_sqlite::Runtime::new()?;
         let disk_pool = DiskPool::new_in(temporary_directory.path(), None);
-        let disk_pool = if profile.is_some() {
+        let disk_pool = if require_disk_pool {
             Some(disk_pool.context("failed to create profile disk pool")?)
         } else {
             disk_pool.ok()
         };
+        let sqlite_runtime = moli_sqlite::Runtime::new()?;
         let (root, lifetime) = match &profile {
             Some(profile) => (
                 profile.default_partition().partition_root(),
@@ -274,6 +278,7 @@ impl StoragePartitionState {
             service_worker_resource_store,
             http_cache: moli_fetch::HttpCacheStore::new(http_cache_root),
             disk_pool,
+            require_disk_pool,
             profile,
             sqlite_runtime: parking_lot::Mutex::new(Some(sqlite_runtime)),
             temporary_directory,
@@ -767,6 +772,21 @@ mod tests {
         drop(partition);
         assert!(!first.exists());
         assert!(sentinel.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn profile_private_partition_requires_a_disk_pool_even_without_persistence() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let partition = StoragePartitionState::open(Some(profile.path()))?;
+        let private = partition.new_ephemeral_partition()?;
+        // Lose the scratch directory between allocating it and opening the anonymous
+        // file. This works even when the test user can bypass file permissions.
+        let directory = tempfile::tempdir_in(profile.path())?;
+        fs::remove_dir(directory.path())?;
+        let error = StoragePartitionState::initialize(None, directory, private.require_disk_pool)
+            .expect_err("a profile must not silently lose disk backing");
+        assert_eq!(error.to_string(), "failed to create profile disk pool");
         Ok(())
     }
 
