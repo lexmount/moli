@@ -5,13 +5,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-v8 = "152.2.0"
+v8.workspace = true
 
 [target.'cfg(all(target_os = "ios", target_arch = "aarch64", any(target_abi = "", target_abi = "sim")))'.dependencies]
-v8 = { version = "152.2.0", features = ["v8_enable_pointer_compression"] }
+v8 = { workspace = true, features = ["v8_enable_pointer_compression"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-v8 = { version = "152.2.0", features = ["v8_enable_pointer_compression"] }
+v8 = { workspace = true, features = ["v8_enable_pointer_compression"] }
 
 [lints]
 workspace = true
