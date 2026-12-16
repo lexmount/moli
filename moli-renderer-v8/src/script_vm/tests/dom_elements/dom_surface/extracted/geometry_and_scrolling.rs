@@ -1446,3 +1446,33 @@ fn element_scroll_methods_leave_a_detached_element_at_zero() {
         r#"{"protoScroll":"function","protoScrollTo":"function","protoScrollBy":"function","first":[0,0],"second":[0,0],"third":[0,0],"fourth":[0,0],"fifth":[0,0],"enumerable":false}"#
     );
 }
+
+#[test]
+fn borrowed_geometry_calls_create_rectangles_in_the_receiver_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-geometry-calls-create-rectangles-in-the-receiver-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const box = owner.document.body.appendChild(owner.document.createElement('div'));
+            box.textContent = 'line';
+            const range = owner.document.createRange();
+            range.selectNodeContents(box);
+            for (const [proto, target] of [[caller.Element.prototype, box], [caller.Range.prototype, range]]) {
+              const rect = proto.getBoundingClientRect.call(target);
+              const list = proto.getClientRects.call(target);
+              if (!(rect instanceof owner.DOMRect) || !(list instanceof owner.DOMRectList)) return false;
+              for (let i = 0; i < list.length; i++) {
+                if (!(list.item(i) instanceof owner.DOMRect)) return false;
+              }
+            }
+            const empty = caller.Range.prototype.getClientRects.call(owner.document.createRange());
+            if (empty.length !== 0 || !(empty instanceof owner.DOMRectList)) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

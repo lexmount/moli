@@ -38,9 +38,9 @@ fn throw_layout_error(scope: &mut v8::PinScope<'_, '_>, error: moli_layout::Layo
     scope.throw_exception(exception);
 }
 
-pub(in crate::native_bridge) fn node_get_bounding_client_rect_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+pub(in crate::native_bridge) fn node_get_bounding_client_rect_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
@@ -65,15 +65,19 @@ pub(in crate::native_bridge) fn node_get_bounding_client_rect_callback(
             return;
         }
     };
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let value = client_rect_object(scope, rect)
         .map(Into::into)
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(value);
 }
 
-pub(in crate::native_bridge) fn node_get_client_rects_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+pub(in crate::native_bridge) fn node_get_client_rects_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
@@ -91,5 +95,9 @@ pub(in crate::native_bridge) fn node_get_client_rects_callback(
             return;
         }
     };
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     rv.set(client_rect_list(scope, rects).into());
 }
