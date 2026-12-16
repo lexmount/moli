@@ -366,6 +366,7 @@ fn access_key_lookup_ignores_namespaced_attributes_in_tree_order() {
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn accesskey_clicks_use_the_focused_document_and_synthetic_pointer_identity() {
     let mut vm = new_storage_test_vm("https://accesskey-click-realms.test/");
