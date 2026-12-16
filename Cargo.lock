@@ -3111,7 +3111,7 @@ dependencies = [
 [[package]]
 name = "gpui-ce"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3188,7 +3188,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_apple"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "anyhow",
  "block",
@@ -3214,7 +3214,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_collections"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "gpui_ce_util",
  "indexmap",
@@ -3224,7 +3224,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_derive_refineable"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3234,7 +3234,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_linux"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3283,7 +3283,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_macos"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -3335,7 +3335,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_macros"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -3346,7 +3346,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_media"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "anyhow",
  "bindgen 0.72.1",
@@ -3360,7 +3360,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_parley"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "anyhow",
  "fontique 0.12.0",
@@ -3374,7 +3374,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_platform"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "console_error_panic_hook",
  "gpui-ce",
@@ -3388,7 +3388,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_refineable"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "gpui_ce_derive_refineable",
 ]
@@ -3396,7 +3396,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_render"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "anyhow",
  "gpui-ce",
@@ -3413,7 +3413,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_scheduler"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "async-task",
  "backtrace",
@@ -3428,7 +3428,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_shared_string"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "schemars",
  "serde",
@@ -3438,7 +3438,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_sum_tree"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "heapless",
  "log",
@@ -3449,7 +3449,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_util"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "anyhow",
  "log",
@@ -3459,7 +3459,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_web"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3484,7 +3484,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_wgpu"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "anyhow",
  "core-foundation",
@@ -3516,7 +3516,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_windows"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=36aec801fe5b8c1ab1935e0482e70f3709df9f0e#36aec801fe5b8c1ab1935e0482e70f3709df9f0e"
+source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
