@@ -530,7 +530,7 @@ fn native_drag_source(
     while let Some(handle) = current {
         if let Some(element) = host.node(handle).and_then(Node::as_element) {
             let is_image = element.is_html_element("img");
-            let is_link = element.is_html_element("a") && element.has_attribute_ns("", "href");
+            let is_link = element.is_html_element("a") && element.has_attribute("href");
             if element.is_draggable() {
                 candidate = Some((
                     handle,

@@ -1207,7 +1207,7 @@ fn qualified_name_matches_foreign_attribute(
     runtime
         .dom_host()
         .dom()
-        .find_attribute(handle, name)
+        .find_attribute_by_qualified_name(handle, name)
         .is_some_and(|attr| !attr.namespace().is_empty())
 }
 
@@ -1371,7 +1371,7 @@ pub(super) fn attribute_property_getter_from_object_or_detached<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, name)
+        .get_attribute(handle, name)
         .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
@@ -1391,7 +1391,7 @@ pub(super) fn nullable_attribute_property_getter_from_object_or_detached<'s>(
     };
     let Some(value) = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, name)
+        .get_attribute(handle, name)
     else {
         rv.set_null();
         return;
@@ -1463,7 +1463,7 @@ pub(super) fn boolean_attribute_property_getter_from_object_or_detached<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, name),
+            .has_attribute(handle, name),
     );
 }
 

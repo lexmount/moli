@@ -55,7 +55,7 @@ fn initial_custom_element_state_for_identity(
     if is_valid_custom_element_name(local_name)
         || attributes
             .iter()
-            .any(|attribute| attribute.name_matches("is"))
+            .any(|attribute| attribute.namespace().is_empty() && attribute.local_name() == "is")
     {
         CustomElementState::Undefined
     } else {
@@ -228,7 +228,7 @@ impl Element {
         // On a menulist, adding or removing an explicit auto keeps the panel open.
         if local_name == "popover"
             && self.popover_open()
-            && self.popover_state_for_attribute(self.attribute_ns("", "popover"))
+            && self.popover_state_for_attribute(self.attribute("popover"))
                 != self.popover_state_for_attribute(next)
         {
             self.set_popover_open(false);
@@ -247,7 +247,13 @@ impl Element {
         &self.attributes
     }
 
-    pub fn find_attribute(&self, name: &str) -> Option<&Attribute> {
+    pub fn find_attribute(&self, local_name: &str) -> Option<&Attribute> {
+        self.find_attribute_ns("", local_name)
+    }
+
+    /// DOM name-based operations match the first qualified name in attribute
+    /// order, including unprefixed attributes in foreign namespaces.
+    pub fn find_attribute_by_qualified_name(&self, name: &str) -> Option<&Attribute> {
         self.attributes
             .iter()
             .find(|attribute| attribute.name_matches(name))
@@ -279,8 +285,15 @@ impl Element {
             .find(|attribute| attribute.namespace().is_empty() && attribute.local_name() == "style")
     }
 
-    pub fn attribute(&self, name: &str) -> Option<&str> {
-        self.find_attribute(name).map(Attribute::value)
+    /// Content attributes are identified by their exact local name in the
+    /// null namespace, even when a foreign attribute has the same spelling.
+    pub fn attribute(&self, local_name: &str) -> Option<&str> {
+        self.find_attribute(local_name).map(Attribute::value)
+    }
+
+    pub fn attribute_by_qualified_name(&self, name: &str) -> Option<&str> {
+        self.find_attribute_by_qualified_name(name)
+            .map(Attribute::value)
     }
 
     pub fn attribute_ns(&self, namespace: &str, local_name: &str) -> Option<&str> {
@@ -293,7 +306,7 @@ impl Element {
         self.attribute_ns(Attribute::XML_NAMESPACE, "lang")
             .or_else(|| {
                 if self.supports_language_attribute(None) {
-                    self.attribute_ns("", "lang")
+                    self.attribute("lang")
                 } else {
                     None
                 }
@@ -312,8 +325,8 @@ impl Element {
         }
     }
 
-    pub fn has_attribute(&self, name: &str) -> bool {
-        self.find_attribute(name).is_some()
+    pub fn has_attribute(&self, local_name: &str) -> bool {
+        self.find_attribute(local_name).is_some()
     }
 
     pub fn has_attribute_ns(&self, namespace: &str, local_name: &str) -> bool {
@@ -363,7 +376,7 @@ impl Element {
         if self.namespace() != "http://www.w3.org/1999/xhtml" {
             return false;
         }
-        if let Some(value) = self.attribute_ns("", "draggable") {
+        if let Some(value) = self.attribute("draggable") {
             if value.eq_ignore_ascii_case("true") {
                 return true;
             }
@@ -371,8 +384,7 @@ impl Element {
                 return false;
             }
         }
-        self.is_html_element("img")
-            || (self.is_html_element("a") && self.has_attribute_ns("", "href"))
+        self.is_html_element("img") || (self.is_html_element("a") && self.has_attribute("href"))
     }
 
     pub fn is_svg_element(&self, local_name: &str) -> bool {
@@ -458,7 +470,7 @@ impl Element {
 
     pub fn script_source_attribute(&self) -> Option<&str> {
         match self.namespace.as_ref() {
-            "http://www.w3.org/1999/xhtml" => self.attribute_ns("", "src"),
+            "http://www.w3.org/1999/xhtml" => self.attribute("src"),
             moli_svg::SVG_NAMESPACE => self.svg_href(),
             _ => None,
         }
@@ -594,7 +606,7 @@ impl Element {
     }
 
     pub fn input_type(&self) -> InputType {
-        InputType::from_attribute_value(self.attribute_ns("", "type"))
+        InputType::from_attribute_value(self.attribute("type"))
     }
 
     pub fn button_type_state(&self) -> ButtonTypeState {
@@ -605,7 +617,7 @@ impl Element {
         if self.is_html_input()
             && self.input_type().is_checkable()
             && !self.input_value_dirty()
-            && self.attribute_ns("", "value").is_none()
+            && self.attribute("value").is_none()
         {
             return "on".to_owned();
         }
@@ -709,11 +721,11 @@ impl Element {
             self.input_type(),
             value,
             InputValueSanitizationContext {
-                multiple: self.has_attribute_ns("", "multiple"),
-                min: self.attribute_ns("", "min"),
-                max: self.attribute_ns("", "max"),
-                step: self.attribute_ns("", "step"),
-                value_attribute: self.attribute_ns("", "value"),
+                multiple: self.has_attribute("multiple"),
+                min: self.attribute("min"),
+                max: self.attribute("max"),
+                step: self.attribute("step"),
+                value_attribute: self.attribute("value"),
             },
         )
     }
@@ -722,10 +734,7 @@ impl Element {
         if !self.is_html_input() || self.input_value_dirty() {
             return false;
         }
-        let source = self
-            .attribute_ns("", "value")
-            .unwrap_or_default()
-            .to_owned();
+        let source = self.attribute("value").unwrap_or_default().to_owned();
         let value = self.sanitized_input_value(&source);
         self.control_state_mut()
             .set_input_value_with_dirty(&value, false)
@@ -1070,7 +1079,7 @@ impl Element {
             && self
                 .control_state()
                 .media_muted()
-                .unwrap_or_else(|| self.has_attribute_ns("", "muted"))
+                .unwrap_or_else(|| self.has_attribute("muted"))
     }
 
     pub fn set_media_muted(&mut self, muted: bool) -> bool {
@@ -1332,7 +1341,7 @@ impl Element {
     }
 
     pub fn option_value(&self, dom: &NativeDom, handle: NativeNodeId) -> String {
-        self.attribute_ns("", "value")
+        self.attribute("value")
             .map(str::to_owned)
             .unwrap_or_else(|| self.option_text(dom, handle))
     }
@@ -1342,7 +1351,7 @@ impl Element {
     }
 
     pub fn option_label(&self, dom: &NativeDom, handle: NativeNodeId) -> String {
-        self.attribute_ns("", "label")
+        self.attribute("label")
             .map(str::to_owned)
             .unwrap_or_else(|| self.option_text(dom, handle))
     }
@@ -1397,10 +1406,10 @@ impl Element {
         } else {
             self.input_type()
         };
-        let input_multiple = self.is_html_input() && self.has_attribute_ns("", "multiple");
+        let input_multiple = self.is_html_input() && self.has_attribute("multiple");
         let range_attribute = |name| {
             (input_type == InputType::Range)
-                .then(|| self.attribute_ns("", name).map(str::to_owned))
+                .then(|| self.attribute(name).map(str::to_owned))
                 .flatten()
         };
         let input_min = range_attribute("min");

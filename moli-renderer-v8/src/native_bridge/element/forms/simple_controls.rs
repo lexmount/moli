@@ -78,7 +78,7 @@ fn button_boolean_attribute_getter<'s>(
     rv.set_bool(
         unsafe { &*runtime_ptr }
             .dom_host()
-            .has_attribute_ns(handle, None, attribute),
+            .has_attribute(handle, attribute),
     );
 }
 
@@ -210,7 +210,7 @@ pub(in crate::native_bridge) fn fieldset_disabled_getter_function<'s>(
     rv.set_bool(
         unsafe { &*runtime_ptr }
             .dom_host()
-            .has_attribute_ns(handle, None, "disabled"),
+            .has_attribute(handle, "disabled"),
     );
 }
 
@@ -236,7 +236,7 @@ pub(in crate::native_bridge) fn fieldset_disabled_setter_function<'s>(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .is_some_and(|element| element.has_attribute_ns("", "disabled"))
+        .is_some_and(|element| element.has_attribute("disabled"))
         && runtime
             .active_element_handle()
             .is_some_and(|active| node_contains(runtime, handle, active))
@@ -650,12 +650,12 @@ fn meter_values_for_receiver<'s>(
 }
 
 fn meter_values(runtime: &PageScriptHost, handle: DomHandle) -> MeterElementValues {
-    let value = runtime.dom_host().get_attribute_ns(handle, None, "value");
-    let min = runtime.dom_host().get_attribute_ns(handle, None, "min");
-    let max = runtime.dom_host().get_attribute_ns(handle, None, "max");
-    let low = runtime.dom_host().get_attribute_ns(handle, None, "low");
-    let high = runtime.dom_host().get_attribute_ns(handle, None, "high");
-    let optimum = runtime.dom_host().get_attribute_ns(handle, None, "optimum");
+    let value = runtime.dom_host().get_attribute(handle, "value");
+    let min = runtime.dom_host().get_attribute(handle, "min");
+    let max = runtime.dom_host().get_attribute(handle, "max");
+    let low = runtime.dom_host().get_attribute(handle, "low");
+    let high = runtime.dom_host().get_attribute(handle, "high");
+    let optimum = runtime.dom_host().get_attribute(handle, "optimum");
     meter_element_values(
         value.as_deref(),
         min.as_deref(),
@@ -676,8 +676,8 @@ fn progress_values_for_receiver<'s>(
 }
 
 fn progress_values(runtime: &PageScriptHost, handle: DomHandle) -> ProgressElementValues {
-    let value = runtime.dom_host().get_attribute_ns(handle, None, "value");
-    let max = runtime.dom_host().get_attribute_ns(handle, None, "max");
+    let value = runtime.dom_host().get_attribute(handle, "value");
+    let max = runtime.dom_host().get_attribute(handle, "max");
     progress_element_values(value.as_deref(), max.as_deref())
 }
 
@@ -780,7 +780,7 @@ pub(in crate::native_bridge) fn button_form_action_getter_function<'s>(
     let runtime = unsafe { &*runtime_ptr };
     let value = runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "formaction")
+        .get_attribute(handle, "formaction")
         .filter(|value| !value.is_empty())
         .map(|_| resolve_url_like_attribute(runtime, handle, "formaction"))
         .unwrap_or_else(|| runtime.document_url().to_string());
@@ -818,7 +818,7 @@ pub(in crate::native_bridge) fn button_form_enctype_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "formenctype")
+        .get_attribute(handle, "formenctype")
         .map(|value| normalized_form_enctype(&value))
         .unwrap_or("");
     if let Some(value) = v8_string(scope, value) {
@@ -855,7 +855,7 @@ pub(in crate::native_bridge) fn button_form_method_getter_function<'s>(
     };
     let method = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "formmethod")
+        .get_attribute(handle, "formmethod")
         .map(|value| normalized_form_method(&value))
         .unwrap_or("");
     if let Some(value) = v8_string(scope, method) {
@@ -892,7 +892,7 @@ pub(in crate::native_bridge) fn button_form_target_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "formtarget")
+        .get_attribute(handle, "formtarget")
         .unwrap_or_default();
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
@@ -926,11 +926,11 @@ pub(in crate::native_bridge) fn button_form_no_validate_getter_function<'s>(
         rv.set_undefined();
         return;
     };
-    rv.set_bool(unsafe { &*runtime_ptr }.dom_host().has_attribute_ns(
-        handle,
-        None,
-        "formnovalidate",
-    ));
+    rv.set_bool(
+        unsafe { &*runtime_ptr }
+            .dom_host()
+            .has_attribute(handle, "formnovalidate"),
+    );
 }
 
 pub(in crate::native_bridge) fn button_form_no_validate_setter_function<'s>(
@@ -1256,7 +1256,7 @@ pub(in crate::native_bridge) fn button_command_getter_function<'s>(
     let command = normalized_button_command(
         unsafe { &*runtime_ptr }
             .dom_host()
-            .get_attribute_ns(handle, None, "command"),
+            .get_attribute(handle, "command"),
     );
     let Some(command) = v8_string(scope, &command) else {
         rv.set_empty_string();

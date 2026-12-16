@@ -105,7 +105,7 @@ pub(crate) fn form_control_is_effectively_disabled(
             && (dom
                 .node(handle)
                 .and_then(Node::as_element)
-                .is_some_and(|element| element.has_attribute_ns("", "disabled"))
+                .is_some_and(|element| element.has_attribute("disabled"))
                 || dom.disabled_fieldset_ancestor(handle).is_some()))
 }
 

@@ -101,12 +101,7 @@ pub(super) fn element_drag_data(runtime: &PageScriptHost, source: DomHandle) -> 
             "text/uri-list",
             link_url.as_ref().unwrap_or(&image_url).to_string(),
         );
-        uri.title = Some(
-            element
-                .attribute_ns("", "alt")
-                .unwrap_or_default()
-                .to_owned(),
-        );
+        uri.title = Some(element.attribute("alt").unwrap_or_default().to_owned());
         data.items.push(uri);
         if let Some(html) = element_html(runtime, source) {
             data.items.push(string_item("text/html", html));
@@ -143,10 +138,7 @@ fn resolved_attribute_url(
     attribute: &str,
 ) -> Option<url::Url> {
     let host = runtime.dom_host();
-    let value = host
-        .node(source)?
-        .as_element()?
-        .attribute_ns("", attribute)?;
+    let value = host.node(source)?.as_element()?.attribute(attribute)?;
     let document = host.owner_document_handle(source)?;
     runtime
         .document_base_url_for_handle(document)

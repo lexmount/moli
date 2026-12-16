@@ -66,7 +66,7 @@ fn target_element(runtime: &PageScriptHost, animation: DomHandle) -> Option<DomH
         return None;
     }
     let href = dom
-        .get_attribute_ns(animation, None, "href")
+        .get_attribute(animation, "href")
         .or_else(|| dom.get_attribute_ns(animation, Some("http://www.w3.org/1999/xlink"), "href"))
         .unwrap_or_default();
     let target = if href.is_empty() {

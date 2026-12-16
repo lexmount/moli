@@ -1115,7 +1115,7 @@ fn populate_inline_style_attribute_for_resolution(
     };
     let Some(attribute) = host
         .dom()
-        .find_attribute_ns(node, None, "style")
+        .find_attribute(node, "style")
         .and_then(moli_dom::native::Attribute::cssom_style)
     else {
         engine.dom_adapter.clear_inline_style_attribute(node);

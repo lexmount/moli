@@ -26,9 +26,7 @@ pub(crate) fn dispatch_unchanged_attribute_changed_callback(
     name: &str,
 ) {
     if observes_attribute_change(host_ptr, handle, name) {
-        let value = unsafe { &*host_ptr }
-            .dom_host()
-            .get_attribute_ns(handle, None, name);
+        let value = unsafe { &*host_ptr }.dom_host().get_attribute(handle, name);
         dispatch_attribute_changed_callback(
             scope,
             host_ptr,

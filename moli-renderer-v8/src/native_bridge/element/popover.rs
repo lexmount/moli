@@ -23,7 +23,7 @@ pub(super) fn effective_popover_state(
     handle: DomHandle,
 ) -> Option<&'static str> {
     let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
-    element.popover_state_for_attribute(element.attribute_ns("", "popover"))
+    element.popover_state_for_attribute(element.attribute("popover"))
 }
 
 fn is_manual_popover(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -188,7 +188,7 @@ fn autofocus_popover_descendant(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .is_some_and(|element| element.has_attribute_ns("", "autofocus"))
+        .is_some_and(|element| element.has_attribute("autofocus"))
     {
         focus_element(scope, runtime_ptr, handle);
         return;
@@ -210,7 +210,7 @@ fn first_light_tree_autofocus_descendant(
             .dom_host()
             .node(handle)
             .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute_ns("", "autofocus"))
+            .is_some_and(|element| element.has_attribute("autofocus"))
             && is_focusable(runtime, handle)
         {
             return Some(handle);
@@ -374,7 +374,7 @@ pub(in crate::native_bridge) fn node_popover_getter_function<'s>(
     }
     let Some(value) = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, "popover")
+        .get_attribute(handle, "popover")
     else {
         rv.set_null();
         return;
@@ -493,7 +493,7 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
 pub(super) fn popover_target_action(runtime: &PageScriptHost, invoker: DomHandle) -> &'static str {
     match runtime
         .dom_host()
-        .get_attribute_ns(invoker, None, "popovertargetaction")
+        .get_attribute(invoker, "popovertargetaction")
         .as_deref()
     {
         Some(value) if value.eq_ignore_ascii_case("show") => "show",
@@ -508,10 +508,7 @@ pub(crate) fn perform_popover_invoker_default_action(
     invoker: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let Some(target_id) = runtime
-        .dom_host()
-        .get_attribute_ns(invoker, None, "popovertarget")
-    else {
+    let Some(target_id) = runtime.dom_host().get_attribute(invoker, "popovertarget") else {
         return false;
     };
     let action = popover_target_action(runtime, invoker);

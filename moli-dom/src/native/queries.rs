@@ -124,7 +124,7 @@ impl NativeDom {
         if !option.is_html_option() {
             return false;
         }
-        if option.has_attribute_ns("", "disabled") {
+        if option.has_attribute("disabled") {
             return true;
         }
 
@@ -137,7 +137,7 @@ impl NativeDom {
             match option_disabled_ancestor_step(
                 element.namespace(),
                 element.local_name(),
-                element.has_attribute_ns("", "disabled"),
+                element.has_attribute("disabled"),
             ) {
                 OptionDisabledAncestorStep::Continue => {}
                 OptionDisabledAncestorStep::Disabled(disabled) => return disabled,
@@ -152,7 +152,7 @@ impl NativeDom {
         let Some(select) = self.node(select_id).and_then(Node::as_element) else {
             return Vec::new();
         };
-        if select.has_attribute_ns("", "multiple") {
+        if select.has_attribute("multiple") {
             return options
                 .into_iter()
                 .filter(|option_id| {
@@ -184,7 +184,7 @@ impl NativeDom {
 
     pub fn select_placeholder_label_option(&self, select_id: NativeNodeId) -> Option<NativeNodeId> {
         let select = self.node(select_id)?.as_element()?;
-        if !select.has_attribute_ns("", "required") || select_display_size(select) != 1 {
+        if !select.has_attribute("required") || select_display_size(select) != 1 {
             return None;
         }
         let first = *self.select_option_elements(select_id).first()?;
@@ -314,10 +314,10 @@ impl NativeDom {
 
 pub(crate) fn select_display_size(select: &Element) -> u32 {
     select
-        .attribute_ns("", "size")
+        .attribute("size")
         .and_then(parse_html_non_negative_integer)
         .unwrap_or_else(|| {
-            if select.has_attribute_ns("", "multiple") {
+            if select.has_attribute("multiple") {
                 4
             } else {
                 1

@@ -219,14 +219,11 @@ impl QueryElement<'_> {
             append_html_direction_declaration(*self, &mut block);
             append_html_text_alignment_declaration(*self, &mut block);
             if element.local_name() == "font" {
-                if let Some(color) = element
-                    .attribute_ns("", "color")
-                    .and_then(parse_html_legacy_color)
-                {
+                if let Some(color) = element.attribute("color").and_then(parse_html_legacy_color) {
                     append_parsed_presentation_declaration(*self, "color", &color, &mut block);
                 }
                 if let Some(size) = element
-                    .attribute_ns("", "size")
+                    .attribute("size")
                     .and_then(parse_html_legacy_font_size)
                 {
                     block.push(
@@ -241,7 +238,7 @@ impl QueryElement<'_> {
                 append_html_table_presentation_declarations(*self, &mut block);
             }
             if html_presentation_attribute_applies(element, "frameborder")
-                && let Some(value) = element.attribute_ns("", "frameborder")
+                && let Some(value) = element.attribute("frameborder")
                 && parse_html_integer_prefix(value).unwrap_or(0) == 0
             {
                 append_parsed_presentation_declaration(*self, "border-width", "0", &mut block);
@@ -295,7 +292,7 @@ fn append_html_text_alignment_declaration(
     let Some(legacy_block_alignment) = html_block_alignment(native.local_name()) else {
         return;
     };
-    let Some(value) = native.attribute_ns("", "align") else {
+    let Some(value) = native.attribute("align") else {
         return;
     };
 
@@ -324,7 +321,7 @@ fn append_html_embedded_dimension_declarations(
 ) {
     let dimensions = ["width", "height"].map(|attribute| {
         element
-            .attribute_ns("", attribute)
+            .attribute(attribute)
             .and_then(|value| parse_html_dimension(value, true, true))
     });
     // Both absolute dimension attributes also map to `aspect-ratio: auto w/h`.
@@ -384,7 +381,7 @@ fn append_html_table_presentation_declarations(
         if !html_presentation_attribute_applies(native, name) {
             return None;
         }
-        parse_html_dimension(native.attribute_ns("", name)?, true, allow_zero)
+        parse_html_dimension(native.attribute(name)?, true, allow_zero)
     };
     append_html_dimension_declarations(
         [dimension("width", is_column), dimension("height", !is_cell)],
@@ -393,7 +390,7 @@ fn append_html_table_presentation_declarations(
 
     if local_name == "table" {
         if let Some(spacing) = native
-            .attribute_ns("", "cellspacing")
+            .attribute("cellspacing")
             .filter(|value| !value.is_empty())
             .and_then(|value| parse_html_dimension(value, false, true))
         {
@@ -405,10 +402,7 @@ fn append_html_table_presentation_declarations(
             );
         }
 
-        if let Some(vertical_align) = native
-            .attribute_ns("", "valign")
-            .filter(|value| !value.is_empty())
-        {
+        if let Some(vertical_align) = native.attribute("valign").filter(|value| !value.is_empty()) {
             append_parsed_presentation_declaration(
                 element,
                 "vertical-align",
@@ -420,7 +414,7 @@ fn append_html_table_presentation_declarations(
 
     if html_presentation_attribute_applies(native, "bgcolor")
         && let Some(color) = native
-            .attribute_ns("", "bgcolor")
+            .attribute("bgcolor")
             .and_then(parse_html_legacy_color)
     {
         append_parsed_presentation_declaration(element, "background-color", &color, block);
@@ -440,7 +434,7 @@ fn append_html_table_part_alignment_declarations(
     block: &mut PropertyDeclarationBlock,
 ) {
     let native = element.element();
-    if let Some(vertical_align) = native.attribute_ns("", "valign") {
+    if let Some(vertical_align) = native.attribute("valign") {
         let vertical_align = match vertical_align.to_ascii_lowercase().as_str() {
             "top" => "top",
             "middle" => "middle",
@@ -451,7 +445,7 @@ fn append_html_table_part_alignment_declarations(
         append_parsed_presentation_declaration(element, "vertical-align", vertical_align, block);
     }
 
-    if let Some(text_align) = native.attribute_ns("", "align") {
+    if let Some(text_align) = native.attribute("align") {
         let text_align = match text_align.to_ascii_lowercase().as_str() {
             "middle" | "center" => "-moz-center",
             "absmiddle" => "center",
@@ -682,7 +676,7 @@ fn hex_byte(high: u8, low: u8) -> u8 {
 
 fn append_root_svg_size_declarations(element: &Element, block: &mut PropertyDeclarationBlock) {
     for (attribute, is_width) in [("width", true), ("height", false)] {
-        let Some(value) = element.attribute_ns("", attribute) else {
+        let Some(value) = element.attribute(attribute) else {
             continue;
         };
         let Some(size) = parse_svg_size_attribute(value) else {
@@ -803,7 +797,7 @@ fn append_html_table_cell_padding_declarations(
         };
         let native = current.element();
         if native.namespace() == HTML_NAMESPACE && native.local_name() == "table" {
-            break parse_html_table_cell_padding(native.attribute_ns("", "cellpadding"));
+            break parse_html_table_cell_padding(native.attribute("cellpadding"));
         }
         ancestor = current.parent_element();
     };

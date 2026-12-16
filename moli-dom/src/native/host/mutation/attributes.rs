@@ -114,12 +114,7 @@ impl DomHost {
         let attribute = self
             .node(handle)
             .and_then(Node::as_element)
-            .and_then(|element| {
-                element
-                    .attributes()
-                    .iter()
-                    .find(|attribute| attribute.name_matches(&normalized_name))
-            });
+            .and_then(|element| element.find_attribute_by_qualified_name(&normalized_name));
         Some(match attribute {
             Some(attribute) => AttributeBeforeMutation {
                 local_name: attribute.local_name().to_owned(),
@@ -146,10 +141,7 @@ impl DomHost {
         let before = text.map(|_| AttributeBeforeMutation {
             local_name: "style".to_owned(),
             namespace: None,
-            prior_value: self
-                .dom
-                .get_attribute_ns(handle, None, "style")
-                .map(Arc::from),
+            prior_value: self.dom.get_attribute(handle, "style").map(Arc::from),
         });
         let Some(element) = self
             .node_mut(handle)
@@ -304,8 +296,26 @@ impl DomHost {
         true
     }
 
-    pub fn get_attribute(&self, handle: DomHandle, name: &str) -> Option<String> {
-        self.dom.get_attribute(handle, name)
+    /// Read a content attribute. DOM methods taking a qualified name use
+    /// `attribute_by_qualified_name` instead.
+    pub fn get_attribute(&self, handle: DomHandle, local_name: &str) -> Option<String> {
+        self.dom.get_attribute(handle, local_name)
+    }
+
+    pub fn has_attribute(&self, handle: DomHandle, local_name: &str) -> bool {
+        self.dom.has_attribute(handle, local_name)
+    }
+
+    pub fn attribute_by_qualified_name(&self, handle: DomHandle, name: &str) -> Option<&str> {
+        self.dom
+            .find_attribute_by_qualified_name(handle, name)
+            .map(|attribute| attribute.value())
+    }
+
+    pub fn has_attribute_by_qualified_name(&self, handle: DomHandle, name: &str) -> bool {
+        self.dom
+            .find_attribute_by_qualified_name(handle, name)
+            .is_some()
     }
 
     pub fn get_attribute_ns(
@@ -545,11 +555,7 @@ impl DomHost {
             }
             _ => return None,
         };
-        if self
-            .node(select)?
-            .as_element()?
-            .has_attribute_ns("", "multiple")
-        {
+        if self.node(select)?.as_element()?.has_attribute("multiple") {
             return None;
         }
         self.select_selected_option_elements(select)
@@ -581,7 +587,7 @@ impl DomHost {
         if self
             .node(select)
             .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute_ns("", "multiple"))
+            .is_some_and(|element| element.has_attribute("multiple"))
         {
             return;
         }
@@ -965,6 +971,45 @@ impl DomHost {
 mod tests {
     use super::*;
     use crate::native::NativeDom;
+
+    #[test]
+    fn content_and_qualified_name_lookups_keep_distinct_attribute_identities() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let input = host.create_element("input");
+        let ns = Some("urn:other");
+        host.set_attribute_ns(input, ns, None, "id", "foreign");
+        host.set_attribute_ns(input, ns, Some("x"), "title", "prefixed");
+        assert!(!host.has_attribute(input, "id"));
+        assert_eq!(host.get_attribute(input, "id"), None);
+        assert!(host.has_attribute_by_qualified_name(input, "ID"));
+        assert_eq!(
+            host.attribute_by_qualified_name(input, "X:Title"),
+            Some("prefixed")
+        );
+        assert_eq!(host.get_attribute(input, "x:title"), None);
+
+        host.set_attribute_ns(input, None, None, "id", "local");
+        let element = host.element(input).unwrap();
+        assert_eq!(element.id(), Some("local"));
+        assert_eq!(element.attribute_by_qualified_name("id"), Some("foreign"));
+        assert_eq!(host.get_attribute(input, "id").as_deref(), Some("local"));
+        assert_eq!(
+            host.attribute_by_qualified_name(input, "ID"),
+            Some("foreign")
+        );
+
+        host.set_attribute(input, "ID", "updated");
+        assert_eq!(
+            host.get_attribute_ns(input, ns, "id").as_deref(),
+            Some("updated")
+        );
+        assert_eq!(host.element(input).unwrap().id(), Some("local"));
+        host.remove_attribute(input, "ID");
+        assert_eq!(host.attribute_by_qualified_name(input, "ID"), Some("local"));
+        assert!(host.has_attribute(input, "id"));
+    }
 
     #[test]
     fn changed_attribute_effects_use_the_actual_attribute_identity() {

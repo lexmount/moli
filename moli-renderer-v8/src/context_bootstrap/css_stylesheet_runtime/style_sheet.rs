@@ -547,7 +547,7 @@ pub(crate) fn css_style_sheet_title_getter_callback<'s>(
         let dom = unsafe { &*host }.dom_host();
         let owner = dom.node(handle)?.as_element()?;
         owner
-            .attribute_ns("", "title")
+            .attribute("title")
             .filter(|title| !title.is_empty())
             .map(str::to_owned)
     });

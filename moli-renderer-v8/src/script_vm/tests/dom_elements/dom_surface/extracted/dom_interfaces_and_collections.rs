@@ -3182,6 +3182,45 @@ fn svg_href_animated_string_prefers_href_and_falls_back_to_xlink_href() {
 }
 
 #[test]
+fn qualified_dom_methods_and_html_control_state_use_distinct_attributes() {
+    let mut vm = new_storage_html_test_vm("https://attribute-lookup.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const doc of [document, document.implementation.createHTMLDocument("")]) {
+            const input = doc.createElement("input");
+            const ns = "urn:other";
+            input.setAttributeNS(ns, "required", "foreign");
+            input.setAttributeNS(ns, "placeholder", "foreign");
+            if (!input.hasAttribute("REQUIRED") || input.required ||
+                input.validity.valueMissing || input.placeholder !== "") return "foreign only";
+
+            input.required = true;
+            input.placeholder = "local";
+            if (!input.required || !input.validity.valueMissing || input.placeholder !== "local" ||
+                input.getAttribute("PLACEHOLDER") !== "foreign" ||
+                input.getAttributeNode("placeholder").namespaceURI !== ns) return "coexisting";
+
+            input.setAttribute("PLACEHOLDER", "changed");
+            if (input.getAttributeNS(ns, "placeholder") !== "changed" ||
+                input.placeholder !== "local") return "qualified write";
+            if (!input.toggleAttribute("REQUIRED", true) ||
+                input.getAttributeNS(ns, "required") !== "foreign") return "forced toggle";
+            if (input.toggleAttribute("REQUIRED") || input.hasAttributeNS(ns, "required") ||
+                !input.required) return "toggle";
+            input.removeAttribute("PLACEHOLDER");
+            if (input.getAttribute("placeholder") !== "local") return "qualified removal";
+          }
+          return "ok";
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn reflected_writes_leave_foreign_attributes_and_report_local_mutations() {
     let mut vm = new_storage_html_test_vm(
         "https://reflected-writes-leave-foreign-attributes-and-report-local-mutations.test/",

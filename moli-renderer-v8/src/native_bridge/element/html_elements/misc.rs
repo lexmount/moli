@@ -53,7 +53,7 @@ fn meta_string_getter<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, attribute)
+        .get_attribute(handle, attribute)
         .unwrap_or_default();
     if let Some(value) = crate::util::v8_string(scope, &value) {
         rv.set(value.into());

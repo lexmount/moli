@@ -1,7 +1,7 @@
 use crate::util::v8_string;
 
 use super::super::super::{callback_arg_dom_handle, callback_arg_string, runtime_ptr_from_object};
-use super::super::{element_attribute, update_iframe_snapshot_navigation};
+use super::super::update_iframe_snapshot_navigation;
 
 pub(in crate::native_bridge) fn bridge_get_attribute_callback(
     scope: &mut v8::PinScope<'_, '_>,
@@ -22,11 +22,14 @@ pub(in crate::native_bridge) fn bridge_get_attribute_callback(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let Some(value) = element_attribute(runtime, handle, &name) else {
+    let Some(value) = runtime
+        .dom_host()
+        .attribute_by_qualified_name(handle, &name)
+    else {
         rv.set_null();
         return;
     };
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = v8_string(scope, value) else {
         rv.set_null();
         return;
     };

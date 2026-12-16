@@ -30,7 +30,7 @@ fn attribute_value(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .and_then(|element| element.attribute(normalized_name))
+        .and_then(|element| element.attribute_by_qualified_name(normalized_name))
         .map(str::to_owned)
 }
 
@@ -58,7 +58,9 @@ pub(crate) fn mutate_live_element_attribute_for_inspector(
                 .dom_host()
                 .normalized_attribute_name(handle, &name)
                 .unwrap_or_else(|| name.clone());
-            let old_value = element.attribute(&normalized_name).map(str::to_owned);
+            let old_value = element
+                .attribute_by_qualified_name(&normalized_name)
+                .map(str::to_owned);
             let updates_iframe_navigation =
                 normalized_name == "src" && element.is_html_element("iframe");
 
@@ -91,7 +93,9 @@ pub(crate) fn mutate_live_element_attribute_for_inspector(
                 .dom_host()
                 .normalized_attribute_name(handle, &name)
                 .unwrap_or_else(|| name.clone());
-            let old_value = element.attribute(&normalized_name).map(str::to_owned);
+            let old_value = element
+                .attribute_by_qualified_name(&normalized_name)
+                .map(str::to_owned);
             let attr_cache_target =
                 attribute_target_for_remove_name(unsafe { &*runtime_ptr }, handle, &name);
 

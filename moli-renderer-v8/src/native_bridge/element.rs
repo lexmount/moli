@@ -959,7 +959,7 @@ fn element_id_getter_function<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, "id")
+        .get_attribute(handle, "id")
         .unwrap_or_default();
     set_element_string_return_value(scope, &mut rv, &value);
 }
@@ -995,7 +995,7 @@ fn element_class_name_getter_function<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, "class")
+        .get_attribute(handle, "class")
         .unwrap_or_default();
     set_element_string_return_value(scope, &mut rv, &value);
 }
@@ -1825,11 +1825,7 @@ fn aria_element_by_id_including_disconnected(
     let mut stack = vec![root];
     while let Some(candidate) = stack.pop() {
         if node_is_element(runtime, candidate)
-            && runtime
-                .dom_host()
-                .get_attribute_ns(candidate, None, "id")
-                .as_deref()
-                == Some(id)
+            && runtime.dom_host().get_attribute(candidate, "id").as_deref() == Some(id)
         {
             return Some(candidate);
         }
@@ -1843,9 +1839,7 @@ fn aria_element_reference_content_handles(
     owner: DomHandle,
     attribute: &str,
 ) -> Option<Vec<DomHandle>> {
-    let value = runtime
-        .dom_host()
-        .get_attribute_ns(owner, None, attribute)?;
+    let value = runtime.dom_host().get_attribute(owner, attribute)?;
     if aria_element_reference_is_singular(attribute) {
         return Some(
             aria_element_by_id_including_disconnected(runtime, owner, &value)
@@ -2143,11 +2137,7 @@ fn element_by_id_including_disconnected(
         .collect::<Vec<_>>();
     while let Some(candidate) = stack.pop() {
         if node_is_element(runtime, candidate)
-            && runtime
-                .dom_host()
-                .get_attribute_ns(candidate, None, "id")
-                .as_deref()
-                == Some(id)
+            && runtime.dom_host().get_attribute(candidate, "id").as_deref() == Some(id)
         {
             return Some(candidate);
         }
@@ -2167,9 +2157,7 @@ pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
     {
         Some(references) => references.into_iter().next()?,
         None => {
-            let id = runtime
-                .dom_host()
-                .get_attribute_ns(owner, None, attribute)?;
+            let id = runtime.dom_host().get_attribute(owner, attribute)?;
             element_by_id_including_disconnected(runtime, owner, &id)?
         }
     };

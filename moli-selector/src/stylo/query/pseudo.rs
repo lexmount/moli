@@ -22,7 +22,7 @@ impl<'a> QueryElement<'a> {
             state |= ElementState::DEFINED;
         }
         if element.hyperlink_href().is_some()
-            || (element.is_html_element("link") && element.has_attribute_ns("", "href"))
+            || (element.is_html_element("link") && element.has_attribute("href"))
         {
             state |= ElementState::UNVISITED;
         }
@@ -566,7 +566,7 @@ enum SpecifiedDirectionality {
 }
 
 fn specified_directionality(element: &Element) -> SpecifiedDirectionality {
-    match element.attribute_ns("", "dir") {
+    match element.attribute("dir") {
         Some(dir) if dir.eq_ignore_ascii_case("ltr") => {
             SpecifiedDirectionality::Fixed(CssDirection::Ltr)
         }

@@ -873,12 +873,7 @@ impl DocumentRuntime {
         reaction_policy: AttributeChangedReactionPolicy,
     ) -> bool {
         let started = dom_binding_timing_started();
-        if self
-            .dom_host
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute(name))
-        {
+        if self.dom_host.has_attribute_by_qualified_name(handle, name) {
             unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
         }
         let state = style_state_impact_for_attribute_mutation(&self.dom_host, handle, None, name);
@@ -888,24 +883,13 @@ impl DocumentRuntime {
         );
         let attr_target = self
             .dom_host
-            .normalized_attribute_name(handle, name)
-            .and_then(|name| {
-                self.dom_host
-                    .node(handle)
-                    .and_then(Node::as_element)
-                    .and_then(|element| {
-                        element
-                            .attributes()
-                            .iter()
-                            .find(|attribute| attribute.name_matches(&name))
-                    })
-                    .map(|attribute| {
-                        (
-                            (!attribute.namespace().is_empty())
-                                .then(|| attribute.namespace().to_owned()),
-                            attribute.local_name().to_owned(),
-                        )
-                    })
+            .dom()
+            .find_attribute_by_qualified_name(handle, name)
+            .map(|attribute| {
+                (
+                    (!attribute.namespace().is_empty()).then(|| attribute.namespace().to_owned()),
+                    attribute.local_name().to_owned(),
+                )
             });
         if let Some((namespace, local_name)) = &attr_target {
             crate::native_bridge::document::detach_cached_attr_for_removal(

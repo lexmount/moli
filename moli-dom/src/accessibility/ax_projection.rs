@@ -361,7 +361,7 @@ fn ax_aria_hidden(element: &Element) -> bool {
         return false;
     }
     element
-        .attribute_ns("", "aria-hidden")
+        .attribute("aria-hidden")
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
 }
 

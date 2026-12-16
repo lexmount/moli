@@ -146,7 +146,7 @@ fn media_unsigned_long_attribute_getter<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, attribute)
+        .get_attribute(handle, attribute)
         .and_then(|value| parse_unsigned_long_prefix(&value))
         .filter(|value| *value <= i32::MAX as u32)
         .unwrap_or(0);

@@ -164,8 +164,8 @@ impl NativeDom {
             .and_then(Node::as_element)
             .is_some_and(|element| {
                 element.is_html_element("base")
-                    && (element.attribute_ns("", "href").is_some()
-                        || element.attribute_ns("", "target").is_some())
+                    && (element.attribute("href").is_some()
+                        || element.attribute("target").is_some())
             })
     }
 
@@ -204,12 +204,12 @@ impl NativeDom {
             };
             if element.is_html_element("base") {
                 if href.is_none()
-                    && let Some(value) = element.attribute_ns("", "href")
+                    && let Some(value) = element.attribute("href")
                 {
                     href = Some(value.to_owned());
                 }
                 if target.is_none()
-                    && let Some(value) = element.attribute_ns("", "target")
+                    && let Some(value) = element.attribute("target")
                 {
                     target = Some(value.to_owned());
                 }

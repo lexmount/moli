@@ -155,14 +155,14 @@ pub(crate) fn canvas_dimension_value<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, name);
+        .get_attribute(handle, name);
     parse_canvas_dimension(value.as_deref(), default)
 }
 
 pub(crate) fn canvas_dimensions(element: &Element) -> (u32, u32) {
     (
-        parse_canvas_dimension(element.attribute_ns("", "width"), 300),
-        parse_canvas_dimension(element.attribute_ns("", "height"), 150),
+        parse_canvas_dimension(element.attribute("width"), 300),
+        parse_canvas_dimension(element.attribute("height"), 150),
     )
 }
 

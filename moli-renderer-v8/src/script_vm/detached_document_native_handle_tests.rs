@@ -742,10 +742,11 @@ fn detached_attribute_mutations_sync_to_native_handle() {
         Some("two".to_owned())
     );
     assert_eq!(
-        dom_host.get_attribute(handle, "a:flag"),
-        Some("two".to_owned())
+        dom_host.attribute_by_qualified_name(handle, "a:flag"),
+        Some("two")
     );
-    assert_eq!(dom_host.get_attribute(handle, "b:flag"), None);
+    assert_eq!(dom_host.attribute_by_qualified_name(handle, "b:flag"), None);
+    assert_eq!(dom_host.get_attribute(handle, "flag"), None);
     assert_eq!(dom_host.get_attribute(handle, "data-temp"), None);
 }
 
@@ -953,10 +954,11 @@ fn detached_attribute_writes_use_native_handle_after_state_drift() {
         Some("plain".to_owned())
     );
     assert_eq!(
-        dom_host.get_attribute(handle, "a:flag"),
-        Some("new".to_owned())
+        dom_host.attribute_by_qualified_name(handle, "a:flag"),
+        Some("new")
     );
-    assert_eq!(dom_host.get_attribute(handle, "b:flag"), None);
+    assert_eq!(dom_host.attribute_by_qualified_name(handle, "b:flag"), None);
+    assert_eq!(dom_host.get_attribute(handle, "flag"), None);
     assert_eq!(
         dom_host.get_attribute_ns(handle, Some("urn:set"), "flag"),
         Some("new".to_owned())
