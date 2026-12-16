@@ -433,7 +433,7 @@ fn validate_resource_budget(
     Ok(())
 }
 
-fn capture_bounds(surface: PaintCaptureSurface) -> Result<Rect, PaintError> {
+pub(crate) fn capture_bounds(surface: PaintCaptureSurface) -> Result<Rect, PaintError> {
     if !surface.css_width.is_finite()
         || !surface.css_height.is_finite()
         || surface.css_width <= 0.0
