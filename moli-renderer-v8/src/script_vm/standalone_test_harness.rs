@@ -83,6 +83,27 @@ enum StandaloneResourceExecution {
     Networked,
 }
 
+#[cfg(feature = "devtools")]
+impl ScriptVm {
+    /// Let a standalone VM emit DevTools command output without a Page owner.
+    pub(crate) fn bind_page_command_output_for_test(&mut self, page_id: crate::PageId) {
+        use crate::runtime::{RendererOutputStreamIdentity, RendererTurnOutputJournal};
+
+        assert!(self.renderer_page_script_environment.is_none());
+        let journal = RendererTurnOutputJournal::new(
+            RendererOutputStreamIdentity::new_page_for_protocol_test(page_id),
+        );
+        self.renderer_page_script_environment = Some(super::RendererPageScriptEnvironment::new(
+            page_id.as_u64(),
+            self.renderer_document_isolate.clone(),
+            self.page_inspector.isolate_backend_handle(),
+            crate::page_task_queue::PageRuntimeTaskSource::new(None),
+            journal,
+            self.page_window_identity(),
+        ));
+    }
+}
+
 impl ScriptVmDefaultWorldBootstrap {
     pub(crate) fn standalone_from_dom_host_for_test(
         bootstrap_dom_host: DomHost,
