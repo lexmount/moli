@@ -1344,7 +1344,9 @@ fn perform_option_click_default_action(
         .dom_host()
         .select_selected_option_elements(select_handle)
         .contains(&handle);
-    let is_multiple = element_has_attribute(runtime, select_handle, "multiple");
+    let is_multiple = runtime
+        .dom_host()
+        .has_attribute_ns(select_handle, None, "multiple");
     let mut changed = false;
     {
         let runtime = unsafe { &mut *runtime_ptr };
