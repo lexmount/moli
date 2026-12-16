@@ -56,14 +56,19 @@ struct BoxOverrides {
     align_content: Option<AlignContent>,
 }
 
-/// Used values for one shared grid axis, scoped to a numeric layout pass.
-#[derive(Default, PartialEq)]
+/// Used values for one grid axis, scoped to a numeric layout pass.
+#[derive(PartialEq)]
 pub(crate) struct GridTracks {
-    pub(crate) sizes: Vec<f32>,
+    pub(crate) template: GridTrackList,
     pub(crate) implicit: Vec<taffy::TrackSizingFunction>,
     pub(crate) names: Vec<Vec<Atom>>,
-    /// Set only for a subgrid inheriting this axis from its parent.
-    pub(crate) inherited_gap: Option<f32>,
+}
+
+#[derive(PartialEq)]
+pub(crate) enum GridTrackList {
+    Inherited { sizes: Vec<f32>, gap: f32 },
+    Fixed(Vec<f32>),
+    AutoFit(Vec<taffy::GridTemplateComponent<Atom>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -373,6 +378,14 @@ impl NumericStyle {
         self.overrides_mut().grid_area = placement;
     }
 
+    pub(crate) fn set_grid_placement(&mut self, axis: taffy::AbsoluteAxis, placement: (i16, u16)) {
+        let area = &mut self.overrides_mut().grid_area;
+        match axis {
+            taffy::AbsoluteAxis::Horizontal => area.width = Some(placement),
+            taffy::AbsoluteAxis::Vertical => area.height = Some(placement),
+        }
+    }
+
     pub(crate) fn set_margin(&mut self, margin: Rect<LengthPercentageAuto>) {
         self.overrides_mut().margin = Some(margin);
     }
@@ -382,7 +395,7 @@ impl NumericStyle {
 
         // An inherited axis fills its entire grid area. A parent with
         // resolved tracks still uses its own authored size and alignment.
-        if tracks.inherited_gap.is_some() {
+        if matches!(tracks.template, GridTrackList::Inherited { .. }) {
             let view = self.view();
             let mut size = view.size();
             let mut min = view.min_size();
@@ -548,15 +561,19 @@ impl<'a> LayoutStyleView<'a> {
         self.overrides?.grid_tracks.width.as_deref()
     }
 
-    pub(crate) fn inherited_axes(&self) -> Size<bool> {
+    pub(crate) fn inherited_track_counts(&self) -> Size<Option<u16>> {
         Size {
-            width: self
-                .grid_columns()
-                .is_some_and(|tracks| tracks.inherited_gap.is_some()),
-            height: self
-                .grid_rows()
-                .is_some_and(|tracks| tracks.inherited_gap.is_some()),
+            width: self.grid_columns(),
+            height: self.grid_rows(),
         }
+        .map(|tracks| match &tracks?.template {
+            GridTrackList::Inherited { sizes, .. } => Some(sizes.len() as u16),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn inherited_axes(&self) -> Size<bool> {
+        self.inherited_track_counts().map(|count| count.is_some())
     }
 
     pub(crate) fn display(&self) -> Display {
@@ -954,7 +971,12 @@ impl OofItemStyle for LayoutStyleView<'_> {
 
 fn grid_track_placement((start, span): (i16, u16)) -> Line<GridPlacement<Atom>> {
     Line {
-        start: taffy::style_helpers::line(start),
+        // Line zero denotes an automatic start in Taffy's grid coordinates.
+        start: if start == 0 {
+            GridPlacement::Auto
+        } else {
+            taffy::style_helpers::line(start)
+        },
         end: taffy::style_helpers::span(span),
     }
 }

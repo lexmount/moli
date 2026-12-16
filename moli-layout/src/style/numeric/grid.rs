@@ -179,6 +179,26 @@ impl<'a> Iterator for TemplateTracks<'a> {
 impl ExactSizeIterator for TemplateTracks<'_> {}
 
 impl GridTracks {
+    fn template(&self) -> TemplateTracks<'_> {
+        match &self.template {
+            GridTrackList::Inherited { sizes, .. } | GridTrackList::Fixed(sizes) => {
+                TemplateTracks::Resolved(sizes.iter())
+            }
+            GridTrackList::AutoFit(template) => TemplateTracks::Explicit(
+                template
+                    .iter()
+                    .map(taffy::GridTemplateComponent::as_component_ref),
+            ),
+        }
+    }
+
+    fn inherited_gap(&self) -> Option<LengthPercentage> {
+        match self.template {
+            GridTrackList::Inherited { gap, .. } => Some(LengthPercentage::length(gap)),
+            _ => None,
+        }
+    }
+
     fn line_names(&self) -> <ExplicitGrid as GridContainerStyle>::TemplateLineNames<'_> {
         self.names.iter().map(|names| names.iter())
     }
@@ -218,7 +238,7 @@ impl GridContainerStyle for LayoutStyleView<'_> {
 
     fn grid_template_rows(&self) -> Option<Self::TemplateTrackList<'_>> {
         if let Some(rows) = self.grid_rows() {
-            return Some(TemplateTracks::Resolved(rows.sizes.iter()));
+            return Some(rows.template());
         }
         if let Some(computed) = &self.computed {
             computed.grid_template_rows().map(TemplateTracks::Computed)
@@ -231,7 +251,7 @@ impl GridContainerStyle for LayoutStyleView<'_> {
 
     fn grid_template_columns(&self) -> Option<Self::TemplateTrackList<'_>> {
         if let Some(columns) = self.grid_columns() {
-            return Some(TemplateTracks::Resolved(columns.sizes.iter()));
+            return Some(columns.template());
         }
         if let Some(computed) = &self.computed {
             computed
@@ -350,12 +370,12 @@ impl GridContainerStyle for LayoutStyleView<'_> {
         Size {
             width: self
                 .grid_columns()
-                .and_then(|axis| axis.inherited_gap)
-                .map_or(gap.width, LengthPercentage::length),
+                .and_then(GridTracks::inherited_gap)
+                .unwrap_or(gap.width),
             height: self
                 .grid_rows()
-                .and_then(|axis| axis.inherited_gap)
-                .map_or(gap.height, LengthPercentage::length),
+                .and_then(GridTracks::inherited_gap)
+                .unwrap_or(gap.height),
         }
     }
     fn align_content(&self) -> AlignContent {

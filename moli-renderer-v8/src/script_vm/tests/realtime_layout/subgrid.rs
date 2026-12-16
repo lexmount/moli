@@ -340,3 +340,172 @@ fn subgrid_padding_contributes_even_with_an_empty_edge_track() {
     vm.eval("document.querySelector('i').remove()").unwrap();
     assert_eq!(vm.eval(measure).unwrap(), "10px 10px");
 }
+
+#[test]
+fn subgrid_row_sizing_measures_siblings_with_their_resolved_columns() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          main { display: grid; width: 300px; grid-template: auto auto / repeat(3, 100px) }
+          section { display: grid; grid-area: 1 / 1 / 2 / 3; grid-template-columns: subgrid }
+          aside { display: grid; grid-area: 1 / 3 / 3 / 4; grid-template-rows: subgrid }
+          b { height: 10px }
+        </style>
+        <main>
+          <section><i style="height:20px"></i><i style="height:40px"></i></section>
+          <aside><b></b><b></b></aside>
+        </main>"#,
+    );
+    let measure = r#"JSON.stringify([
+        getComputedStyle(document.querySelector('main')).gridTemplateRows,
+        ...Array.from(document.querySelectorAll('i,b'), el => el.getBoundingClientRect().top)
+    ])"#;
+    assert_eq!(vm.eval(measure).unwrap(), r#"["40px 10px",0,0,0,40]"#);
+    vm.eval("document.querySelector('i').style.height = '50px'")
+        .unwrap();
+    assert_eq!(vm.eval(measure).unwrap(), r#"["50px 10px",0,0,0,50]"#);
+}
+
+#[test]
+fn subgrid_limits_auto_spans_before_placing_later_items() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          main { display: grid; width: 200px; grid-template-columns: 100px 100px }
+          section { display: grid; grid-column: 1/-1; grid-template-columns: subgrid;
+                    grid-auto-rows: 20px }
+          i:first-child { grid-column: span 3 }
+        </style>
+        <main><section><i></i><i></i><i></i><i></i></section></main>"#,
+    );
+    let measure = r#"JSON.stringify(Array.from(document.querySelectorAll('i'), el => {
+        const r = el.getBoundingClientRect();
+        return [r.left, r.top, r.width, r.height];
+    }))"#;
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        "[[0,0,200,20],[0,20,100,20],[100,20,100,20],[0,40,100,20]]"
+    );
+    vm.eval("document.querySelector('main').style.cssText = 'grid-template:100px 100px / 60px'; document.querySelector('section').style.cssText = 'grid-column:auto; grid-row:1/-1; grid-template:subgrid / none; grid-auto-flow:column; grid-auto-columns:20px'; document.querySelector('i').style.cssText = 'grid-column:auto; grid-row:auto / span 3'").unwrap();
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        "[[0,0,20,200],[20,0,20,100],[20,100,20,100],[40,0,20,100]]"
+    );
+}
+
+#[test]
+fn subgrid_keeps_collapsed_auto_fit_gutters_distinct_from_zero_sized_tracks() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          main { display: grid; width: 320px; grid-template-columns: repeat(auto-fit, 100px);
+                 column-gap: 10px }
+          section { display: grid; grid-column: 2; grid-template-columns: subgrid }
+        </style>
+        <main><section><i></i></section></main>"#,
+    );
+    let measure = r#"JSON.stringify([
+        getComputedStyle(document.querySelector('main')).gridTemplateColumns,
+        ...Array.from(document.querySelectorAll('section,i,b'), el => {
+            const rect = el.getBoundingClientRect();
+            return [rect.left, rect.width];
+        })
+    ])"#;
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        r#"["0px 100px 0px",[0,100],[0,100]]"#
+    );
+    vm.eval("document.querySelector('main').style.gridTemplateColumns = '0px 100px 0px'")
+        .unwrap();
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        r#"["0px 100px 0px",[10,100],[10,100]]"#
+    );
+    vm.eval("const m = document.querySelector('main'); m.style.cssText = 'width:540px; grid-template-columns:repeat(auto-fit,minmax(100px,1fr))'; m.appendChild(document.createElement('b')).style.gridColumn = '4'").unwrap();
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        r#"["0px 265px 0px 265px 0px",[0,265],[0,265],[275,265]]"#
+    );
+    // Replaying the authored auto-fit here would stretch the already
+    // resolved content width of the subgrid a second time.
+    vm.eval("document.querySelector('main').style.gridTemplateColumns = 'repeat(auto-fit,minmax(100px,auto))'; document.querySelector('i').style.width = '190px'").unwrap();
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        r#"["0px 310px 0px 220px 0px",[0,310],[0,190],[320,220]]"#
+    );
+}
+
+#[test]
+fn subgrid_nested_row_sizing_keeps_the_inherited_column_gap() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          main { display: grid; grid-template-columns: 100px 100px; column-gap: 20px }
+          section { display: grid; grid-column: 1/-1; grid-template: auto auto auto / subgrid }
+          i { width: 100%; aspect-ratio: 1; grid-column: 1/-1; grid-row: 1 }
+          aside { display: grid; grid-row: 2/4; grid-column: 1; grid-template-rows: subgrid }
+          b { height: 10px }
+        </style>
+        <main><section><i></i><aside><b></b><b></b></aside></section></main>"#,
+    );
+    let measure = r#"JSON.stringify([
+        document.querySelector('section').getBoundingClientRect().height,
+        document.querySelector('i').getBoundingClientRect().bottom,
+        document.querySelector('aside').getBoundingClientRect().top,
+        document.querySelector('b:last-child').getBoundingClientRect().top
+    ])"#;
+    assert_eq!(vm.eval(measure).unwrap(), "[240,220,220,230]");
+    vm.eval("document.querySelector('main').style.columnGap = '40px'")
+        .unwrap();
+    assert_eq!(vm.eval(measure).unwrap(), "[260,240,240,250]");
+}
+
+#[test]
+fn subgrid_empty_edges_contribute_over_each_nearest_occupied_span() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          main { display: grid; grid-template-rows: 5px auto auto 5px }
+          section { display: grid; grid-row: 1/-1; grid-template-rows: subgrid;
+                    padding: 10px 0 30px }
+          i { height: 20px }
+        </style>
+        <main><section><i style="grid-row:2"></i><i style="grid-row:3"></i></section></main>"#,
+    );
+    let measure = r#"getComputedStyle(document.querySelector('main')).gridTemplateRows"#;
+    assert_eq!(vm.eval(measure).unwrap(), "5px 25px 45px 5px");
+    vm.eval("document.querySelector('section').style.padding = '30px 0 10px'")
+        .unwrap();
+    assert_eq!(vm.eval(measure).unwrap(), "5px 45px 25px 5px");
+    vm.eval("document.querySelector('main').style.gridTemplateRows = 'repeat(4,auto)'")
+        .unwrap();
+    assert_eq!(vm.eval(measure).unwrap(), "30px 20px 20px 10px");
+}
+
+#[test]
+fn subgrid_keeps_names_inside_and_outside_collapsed_repetitions() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          main { display: grid; width: 340px; column-gap: 5px;
+                 grid-template-columns: [aa] 30px [ab] repeat(auto-fit, [s] 90px [e]) [cd] 20px [ee] }
+          section { display: grid; grid-column: s 2; grid-template-columns: subgrid }
+          b { grid-column: cd / ee }
+        </style>
+        <main><section><i></i></section><b></b></main>"#,
+    );
+    let measure = r#"JSON.stringify([
+        getComputedStyle(document.querySelector('main')).gridTemplateColumns,
+        document.querySelector('i').getBoundingClientRect().left,
+        document.querySelector('b').getBoundingClientRect().left
+    ])"#;
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        r#"["[aa] 30px [ab s] 0px [e s] 90px [e s] 0px [e cd] 20px [ee]",35,130]"#
+    );
+}

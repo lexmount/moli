@@ -7,10 +7,10 @@ use crate::style::{GridTracks, NumericStyle};
 use AbsoluteAxis::{Horizontal, Vertical};
 mod tracks;
 use taffy::{
-    BoxGenerationMode, DetailedGridItemsInfo, DetailedGridTracksInfo, GridItemStyle,
+    BoxGenerationMode, DetailedGridItemsInfo, DetailedGridTracksInfo, GridItemStyle, GridPlacement,
     LengthPercentageAuto,
 };
-use tracks::{SharedAxis, clamp_to_explicit, resolved_tracks};
+use tracks::{SharedAxis, clamp_to_explicit, freeze_tracks};
 
 type GridInfo = DetailedGridInfo<Atom>;
 type AxisInfo = DetailedGridTracksInfo<Atom>;
@@ -50,9 +50,17 @@ fn pin(style: &mut NumericStyle, area: Area, grid: &GridInfo) {
     style.set_grid_area(placement.map(Some));
 }
 
+// A measurement can project the same source box into more than one span.
+// Taffy addresses these entries by index (root at zero). Only the source
+// box's real handle ever enters recursive layout or the world's caches.
+struct ProbeNode {
+    source: LayoutBoxId,
+    style: NumericStyle,
+    contribution: Option<Area>,
+}
+
 pub(super) struct GridProbe {
-    pub(super) items: Vec<LayoutBoxId>,
-    pub(super) styles: Styles,
+    nodes: Vec<ProbeNode>,
     pub(super) details: Option<GridInfo>,
     // Final child inputs from the local grid, including stretch, margins and
     // the percentage basis. Project only the axis being sized into the parent.
@@ -72,16 +80,31 @@ struct Placement {
 }
 
 impl GridProbe {
-    fn new(measure: Option<AbsoluteAxis>) -> Self {
+    fn new(source: LayoutBoxId, style: NumericStyle, measure: Option<AbsoluteAxis>) -> Self {
         Self {
-            items: Vec::new(),
-            styles: Styles::new(),
+            nodes: vec![ProbeNode {
+                source,
+                style,
+                contribution: None,
+            }],
             details: None,
             cells: HashMap::new(),
             constraints: HashMap::new(),
             indefinite: HashSet::new(),
             measure,
         }
+    }
+
+    pub(super) fn children(&self) -> std::ops::Range<usize> {
+        1..self.nodes.len()
+    }
+
+    pub(super) fn source(&self, node: NodeId) -> NodeId {
+        self.nodes[usize::from(node)].source.to_taffy()
+    }
+
+    pub(super) fn style(&self, node: NodeId) -> LayoutStyleView<'_> {
+        self.nodes[usize::from(node)].style.view()
     }
 
     pub(super) fn prepare(&mut self, node: NodeId, inputs: &mut LayoutInput) -> bool {
@@ -122,21 +145,20 @@ impl GridProbe {
     fn run<N: Copy + Debug + Eq + Hash>(
         &mut self,
         world: &mut LayoutWorld<N>,
-        id: LayoutBoxId,
         inputs: LayoutInput,
     ) -> Option<Placement> {
         compute_grid_layout(
             &mut FullMeasurementTree::for_grid(world, self),
-            id.to_taffy(),
+            NodeId::new(0),
             LayoutInput {
                 run_mode: RunMode::PerformLayout,
                 ..inputs
             },
         );
         let info = self.details.take()?;
-        (self.items.len() == info.items.len()).then_some(Placement {
-            rtl: world.boxes[id].style.numeric().direction().is_rtl(),
-            items: std::mem::take(&mut self.items),
+        (self.children().len() == info.items.len()).then(|| Placement {
+            rtl: self.nodes[0].style.view().direction().is_rtl(),
+            items: self.nodes[1..].iter().map(|node| node.source).collect(),
             info,
             indefinite: std::mem::take(&mut self.indefinite),
             cells: std::mem::take(&mut self.cells),
@@ -152,66 +174,77 @@ impl GridProbe {
     ) -> Option<Placement> {
         // Columns are resolved first. Before that pass there is no definite
         // width for measuring row content, so only collect the placements.
-        let mut probe = Self::new((independent == Horizontal).then_some(Horizontal));
-        let shared = style.view().inherited_axes();
-        probe.styles.insert(id, style);
+        let limits = style.view().inherited_track_counts();
+        let mut probe = Self::new(id, style, (independent == Horizontal).then_some(Horizontal));
         for &child in &world.boxes[id].layout_children {
-            let item = world.boxes[child].style.numeric();
-            if item.box_generation_mode() != BoxGenerationMode::None
-                && !item.position().is_out_of_flow()
+            let mut item = world.boxes[child].style.numeric.clone();
+            if item.view().box_generation_mode() == BoxGenerationMode::None
+                || item.view().position().is_out_of_flow()
             {
-                probe.items.push(child);
+                continue;
             }
+            // Bound an automatic span before it can grow the implicit grid
+            // and change the placement cursor for all subsequent items.
+            for axis in [Horizontal, Vertical] {
+                let Some(limit) = limits.get_abs(axis) else {
+                    continue;
+                };
+                let placement = item.view().grid_placement(axis);
+                if !placement.is_definite()
+                    && let (GridPlacement::Span(n), _) | (_, GridPlacement::Span(n)) =
+                        (placement.start, placement.end)
+                    && n > limit
+                {
+                    item.set_grid_placement(axis, (0, limit));
+                }
+            }
+            probe.nodes.push(ProbeNode {
+                source: child,
+                style: item,
+                contribution: None,
+            });
         }
-        let placed = probe.run(world, id, inputs)?;
-        let overflow = shared.zip_map(axes(&placed.info), |shared, tracks| {
-            shared && tracks.positions.len() > usize::from(tracks.explicit_tracks)
-        });
-        if !overflow.width && !overflow.height {
-            return Some(placed);
-        }
-
+        let placed = probe.run(world, inputs)?;
         // Distinct line references can clamp to the same track. Feed only
         // those definite positions back to Taffy so that auto-placement on
         // the other axis accounts for their actual occupancy.
-        for (&child, item) in placed.items.iter().zip(&placed.info.items) {
-            let style = &world.boxes[child].style;
-            let numeric = style.numeric();
-            let spans = area(item);
-            let clamp = |span, tracks: &AxisInfo| {
+        let mut changed = false;
+        for axis in [Horizontal, Vertical] {
+            let tracks = axes(&placed.info).get_abs(axis);
+            if limits.get_abs(axis).is_none()
+                || tracks.positions.len() == usize::from(tracks.explicit_tracks)
+            {
+                continue;
+            }
+            for (node, item) in probe.nodes[1..].iter_mut().zip(&placed.info.items) {
+                let span = area(item).get_abs(axis);
                 let bounded = clamp_to_explicit(span, tracks);
-                (bounded != span).then_some((
-                    (bounded.start - tracks.negative_implicit_tracks + 1) as i16,
-                    bounded.end - bounded.start,
-                ))
-            };
-            let width = if overflow.width && numeric.grid_column().is_definite() {
-                clamp(spans.width, &placed.info.columns)
-            } else {
-                None
-            };
-            let height = if overflow.height && numeric.grid_row().is_definite() {
-                clamp(spans.height, &placed.info.rows)
-            } else {
-                None
-            };
-            if width.is_some() || height.is_some() {
-                let mut adjusted = style.numeric.clone();
-                adjusted.set_grid_area(Size { width, height });
-                probe.styles.insert(child, adjusted);
+                if span != bounded && node.style.view().grid_placement(axis).is_definite() {
+                    node.style.set_grid_placement(
+                        axis,
+                        (
+                            (bounded.start - tracks.negative_implicit_tracks + 1) as i16,
+                            bounded.end - bounded.start,
+                        ),
+                    );
+                    changed = true;
+                }
             }
         }
-        if probe.styles.len() == 1 {
-            return Some(placed);
+        if changed {
+            probe.run(world, inputs)
+        } else {
+            Some(placed)
         }
-        probe.items = placed.items;
-        probe.run(world, id, inputs)
     }
 
     fn add(&mut self, id: LayoutBoxId, mut style: NumericStyle, area: Area, parent: &GridInfo) {
         pin(&mut style, area, parent);
-        self.items.push(id);
-        self.styles.insert(id, style);
+        self.nodes.push(ProbeNode {
+            source: id,
+            style,
+            contribution: Some(area),
+        });
     }
 }
 
@@ -222,10 +255,118 @@ struct AxisSizing<'a> {
     root: &'a GridInfo,
     sizing: GridProbe,
     shared: Vec<SharedAxis>,
-    styles: &'a mut Styles,
+    styles: Styles,
+}
+
+fn with_span(mut area: Area, axis: AbsoluteAxis, span: Line<u16>) -> Area {
+    match axis {
+        Horizontal => area.width = span,
+        Vertical => area.height = span,
+    }
+    area
+}
+
+fn inflate(style: &mut NumericStyle, axis: AbsoluteAxis, basis: Option<f32>, extra: Line<f32>) {
+    let mut margin = style
+        .view()
+        .margin()
+        .resolve_or_zero(basis, resolve_stylo_calc_value);
+    match axis {
+        Horizontal => {
+            margin.left += extra.start;
+            margin.right += extra.end;
+        }
+        Vertical => {
+            margin.top += extra.start;
+            margin.bottom += extra.end;
+        }
+    }
+    style.set_margin(margin.map(LengthPercentageAuto::length));
 }
 
 impl AxisSizing<'_> {
+    // CSS Grid 2 §9. Extend each span at the nearest occupied track out to
+    // the empty edge. Taffy takes the largest contribution for equal spans.
+    // These aliases share their source's local measurement constraints.
+    fn empty_edges(&mut self, grid: &SharedAxis, occupied: Line<u16>, first: usize) {
+        let start = occupied.start > grid.span.start && grid.edges.start != 0.0;
+        let end = occupied.end < grid.span.end && grid.edges.end != 0.0;
+        if !start && !end {
+            return;
+        }
+        // Only visit the original contributions, never the aliases just added.
+        for i in first..self.sizing.nodes.len() {
+            let Some(area) = self.sizing.nodes[i].contribution else {
+                continue;
+            };
+            let span = area.get_abs(self.axis);
+            let mut extend = |span, extra| {
+                let node = &self.sizing.nodes[i];
+                let mut style = node.style.clone();
+                inflate(&mut style, self.axis, None, extra);
+                self.sizing.add(
+                    node.source,
+                    style,
+                    with_span(area, self.axis, span),
+                    self.root,
+                );
+            };
+            if start && span.start == occupied.start {
+                extend(
+                    Line {
+                        start: grid.span.start,
+                        ..span
+                    },
+                    Line {
+                        start: grid.edges.start,
+                        end: 0.0,
+                    },
+                );
+            }
+            if end && span.end == occupied.end {
+                extend(
+                    Line {
+                        end: grid.span.end,
+                        ..span
+                    },
+                    Line {
+                        start: 0.0,
+                        end: grid.edges.end,
+                    },
+                );
+            }
+        }
+    }
+
+    fn empty_subgrid(&mut self, grid: &SharedAxis, area: Area) {
+        if grid.span.end - grid.span.start > 1 {
+            for (start, inset) in [
+                (grid.span.start, grid.edges.start),
+                (grid.span.end - 1, grid.edges.end),
+            ] {
+                if inset > 0.0 {
+                    let track = Line {
+                        start,
+                        end: start + 1,
+                    };
+                    self.spacer(grid.id, with_span(area, self.axis, track), inset);
+                }
+            }
+        }
+        self.spacer(grid.id, area, grid.edges.sum());
+    }
+
+    fn spacer(&mut self, id: LayoutBoxId, area: Area, length: f32) {
+        let mut size = Size::ZERO;
+        match self.axis {
+            Horizontal => size.width = length.max(0.0),
+            Vertical => size.height = length.max(0.0),
+        }
+        let mut placeholder = NumericStyle::initial(None, Display::Block, false);
+        placeholder.set_size(size.map(Dimension::length));
+        self.sizing.add(id, placeholder, area, self.root);
+    }
+
     fn collect<N: Copy + Debug + Eq + Hash>(
         &mut self,
         world: &mut LayoutWorld<N>,
@@ -251,20 +392,7 @@ impl AxisSizing<'_> {
         let Some(shared) = style.subgrid_axes().filter(|axes| axes.get_abs(axis)) else {
             let mut item = self.styles.get(&id).unwrap_or(&style.numeric).clone();
             if ancestor.is_some() {
-                let mut margin = numeric
-                    .margin()
-                    .resolve_or_zero(cell.parent_size.width, resolve_stylo_calc_value);
-                match axis {
-                    Horizontal => {
-                        margin.left += extra.start;
-                        margin.right += extra.end;
-                    }
-                    Vertical => {
-                        margin.top += extra.start;
-                        margin.bottom += extra.end;
-                    }
-                }
-                item.set_margin(margin.map(LengthPercentageAuto::length));
+                inflate(&mut item, axis, cell.parent_size.width, extra);
                 self.sizing.constraints.insert(id, cell);
             }
             self.sizing.add(id, item, projected, self.root);
@@ -304,24 +432,17 @@ impl AxisSizing<'_> {
         }
         let local = GridProbe::place(world, id, local_inputs, local_style, cross)?;
         if intrinsic_repeat {
-            self.styles
+            let style = self
+                .styles
                 .entry(id)
-                .or_insert_with(|| world.boxes[id].style.numeric.clone())
-                .set_grid_tracks(cross, resolved_tracks(axes(&local.info).get_abs(cross)));
+                .or_insert_with(|| world.boxes[id].style.numeric.clone());
+            freeze_tracks(style, cross, axes(&local.info).get_abs(cross));
         }
-        // Preserve the entire occupied span for auto-fit. The subgrid acts
-        // as an empty box on this axis. Its contents contribute separately.
-        let mut size = Size::ZERO;
-        if local.items.is_empty() {
-            match axis {
-                Horizontal => size.width = grid.edges.sum().max(0.0),
-                Vertical => size.height = grid.edges.sum().max(0.0),
-            }
-        }
-        let mut placeholder = NumericStyle::initial(None, Display::Block, false);
-        placeholder.set_size(size.map(Dimension::length));
-        let mut leading = grid.edges.start != 0.0;
-        let mut trailing = grid.edges.end != 0.0;
+        let first = self.sizing.nodes.len();
+        let mut occupied = Line {
+            start: span.end,
+            end: span.start,
+        };
         for (&child, item) in local.items.iter().zip(&local.info.items) {
             let mut child_area = area(item);
             if shared.width {
@@ -337,43 +458,47 @@ impl AxisSizing<'_> {
             pin(style, child_area, &local.info);
             let origin = axes(&local.info).get_abs(axis).negative_implicit_tracks;
             let child_span = grid.project(child_area.get_abs(axis).map(|i| i - origin));
-            leading &= child_span.start > span.start;
-            trailing &= child_span.end < span.end;
-            let mapped = match axis {
-                Horizontal => Size {
-                    width: child_span,
-                    ..projected
-                },
-                Vertical => Size {
-                    height: child_span,
-                    ..projected
-                },
-            };
-            self.collect(world, &local, child, child_area, mapped, Some(&grid))?;
+            occupied.start = occupied.start.min(child_span.start);
+            occupied.end = occupied.end.max(child_span.end);
+            self.collect(
+                world,
+                &local,
+                child,
+                child_area,
+                with_span(projected, axis, child_span),
+                Some(&grid),
+            )?;
         }
-        // Where no item touches an outer edge its inset cannot be charged
-        // to an item directly. Keep the aggregate intrinsic contribution
-        // across the span so Taffy can distribute it over the empty tracks.
-        if (leading || trailing) && !local.items.is_empty() {
-            placeholder = world.boxes[id].style.numeric.clone();
-            placeholder.set_size(Size::auto());
-            placeholder.set_min_size(Size::auto());
-            placeholder.set_max_size(Size::auto());
+        // Keep the entire subgrid occupied for auto-fit, independent of the
+        // projected descendants that contribute intrinsic sizes.
+        if local.items.is_empty() {
+            self.empty_subgrid(&grid, projected);
+        } else {
+            self.empty_edges(&grid, occupied, first);
+            self.spacer(id, projected, 0.0);
         }
-        self.sizing.add(id, placeholder, projected, self.root);
         self.shared.push(grid);
         Some(())
     }
 }
 
 impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
-    fn subgrid_styles(
+    fn swap_grid_styles(&mut self, root: LayoutBoxId, styles: &mut Styles) {
+        for (&item, style) in styles {
+            if item != root && self.boxes[item].style.display().is_grid_container() {
+                self.clear_layout_caches(item);
+            }
+            std::mem::swap(&mut self.boxes[item].style.numeric, style);
+        }
+    }
+
+    fn resolve_subgrid_axes(
         &mut self,
         id: LayoutBoxId,
         inputs: LayoutInput,
         axes_to_size: Size<bool>,
-    ) -> Option<Styles> {
-        let mut styles = Styles::new();
+        originals: &mut Styles,
+    ) -> Option<()> {
         let cross = if axes_to_size.width {
             Vertical
         } else {
@@ -390,12 +515,16 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             if !axes_to_size.get_abs(axis) {
                 continue;
             }
+            let mut root = self.boxes[id].style.numeric.clone();
+            if axis == Vertical && !axes_to_size.width {
+                freeze_tracks(&mut root, Horizontal, &parent.info.columns);
+            }
             let mut plan = AxisSizing {
                 axis,
                 root: &parent.info,
-                sizing: GridProbe::new(Some(axis)),
+                sizing: GridProbe::new(id, root, Some(axis)),
                 shared: Vec::new(),
-                styles: &mut styles,
+                styles: Styles::new(),
             };
             for (&child, item) in parent.items.iter().zip(&parent.info.items) {
                 let area = area(item);
@@ -404,14 +533,8 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             if plan.shared.is_empty() {
                 continue;
             }
-            if axis == Vertical {
-                // Row contributions must not redistribute the columns that
-                // supplied the local widths for auto-repeat and line breaking.
-                let mut fixed = self.boxes[id].style.numeric.clone();
-                fixed.set_grid_tracks(Horizontal, resolved_tracks(&parent.info.columns));
-                plan.sizing.styles.insert(id, fixed);
-            }
-            let resolved = plan.sizing.run(self, id, inputs)?;
+            let resolved = plan.sizing.run(self, inputs)?;
+            let mut styles = plan.styles;
             let tracks = axes(&resolved.info).get_abs(axis);
             for grid in plan.shared {
                 let style = styles
@@ -419,17 +542,27 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                     .or_insert_with(|| self.boxes[grid.id].style.numeric.clone());
                 style.set_grid_tracks(axis, grid.tracks(tracks));
             }
-            styles
+            let style = styles
                 .entry(id)
-                .or_insert_with(|| self.boxes[id].style.numeric.clone())
-                .set_grid_tracks(axis, resolved_tracks(tracks));
+                .or_insert_with(|| self.boxes[id].style.numeric.clone());
+            freeze_tracks(style, axis, tracks);
+            // Recursive measurements read the world directly. Publish each
+            // axis before measuring the next one, including pinned children.
+            self.swap_grid_styles(id, &mut styles);
+            if originals.is_empty() {
+                *originals = styles;
+            } else {
+                for (item, previous) in styles {
+                    originals.entry(item).or_insert(previous);
+                }
+            }
             if axis == Horizontal {
                 parent.info.columns = resolved.info.columns;
                 parent.cells = resolved.cells;
                 parent.indefinite = resolved.indefinite;
             }
         }
-        Some(styles)
+        Some(())
     }
 
     pub(super) fn layout_grid(
@@ -475,18 +608,19 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
 
         // Pass-local placement and track overrides aren't part of Taffy's cache key.
         let outer = self.complete_measurements.take();
-        let mut styles = self.subgrid_styles(id, inputs, shared).unwrap_or_default();
-        let swap = |world: &mut Self, styles: &mut Styles| {
-            for (&item, style) in styles.iter_mut() {
-                if item != id && world.boxes[item].style.display().is_grid_container() {
-                    world.clear_layout_caches(item);
-                }
-                std::mem::swap(&mut world.boxes[item].style.numeric, style);
-            }
+        let mut originals = Styles::new();
+        let result = if self
+            .resolve_subgrid_axes(id, inputs, shared, &mut originals)
+            .is_some()
+        {
+            let result = layout(self);
+            self.swap_grid_styles(id, &mut originals);
+            result
+        } else {
+            // A failed row probe can already have installed column overrides.
+            self.swap_grid_styles(id, &mut originals);
+            layout(self)
         };
-        swap(self, &mut styles);
-        let result = layout(self);
-        swap(self, &mut styles);
         self.complete_measurements = outer;
         result
     }
