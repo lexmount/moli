@@ -104,9 +104,9 @@ async fn history_traversal_retirement_reentry_preserves_reattached_frame_and_sib
         .unwrap();
     let snapshot = r#"JSON.stringify([
         history.state, sibling.contentWindow.history.state,
-        frame.isConnected, frame.contentWindow.history.state, log
+        frame.isConnected, frame.contentWindow.history.state, history.length, log
     ])"#;
-    let expected = r#"[1,"from-error",true,"successor",["abort","error","committed:AbortError","finished:AbortError"]]"#;
+    let expected = r#"[1,"from-error",true,"successor",4,["abort","error","committed:AbortError","finished:AbortError"]]"#;
     assert_eq!(vm.eval(snapshot).unwrap(), expected);
     assert!(
         vm._context_host

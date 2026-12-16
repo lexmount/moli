@@ -2747,7 +2747,7 @@ impl CdpConnection {
                 .runtime_slot_mut()
                 .supersede_buffered_navigation();
         }
-        target_owner.record_session_history_update(&url, update.update);
+        target_owner.record_session_history_update(&url, update.update.clone());
         target_owner
             .target_mut()
             .navigation_history

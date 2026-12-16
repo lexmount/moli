@@ -1,7 +1,135 @@
 use super::*;
 
 #[test]
-fn child_joint_history_pushes_accumulate_across_distinct_frames() {
+fn joint_history_refresh_and_resync_prune_disconnected_frames_only() {
+    for resync in [false, true] {
+        for disconnected in [false, true] {
+            let mut vm = new_storage_test_vm("https://joint-history.test/");
+            assert_eq!(
+                vm.eval(
+                    r#"
+                const frame = document.createElement('iframe');
+                document.appendChild(frame);
+                frame.contentWindow.history.pushState('child', '');
+                history.length
+            "#
+                )
+                .unwrap(),
+                "2"
+            );
+            let document = vm.document_runtime.document_handle();
+            let frame = vm
+                ._context_host
+                .borrow()
+                .child_browsing_context_handles_in_document_order()[0];
+            // Bypass JS mutation follow-ups to exercise both registry fallbacks.
+            let _disabled = if disconnected {
+                assert!(
+                    vm.document_runtime
+                        .dom_host_mut()
+                        .remove_child(document, frame)
+                );
+                None
+            } else {
+                Some(
+                    vm._context_host
+                        .borrow()
+                        .disable_subframe_loading_for_document_subtree(document),
+                )
+            };
+            vm.with_default_context_scope(|scope, host_ptr| {
+                let host = unsafe { &mut *host_ptr };
+                if resync {
+                    host.resync_child_browsing_contexts(scope);
+                } else {
+                    host.refresh_child_browsing_context(scope, frame);
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                vm.eval("history.length").unwrap(),
+                if disconnected { "1" } else { "2" },
+                "resync={resync}, disconnected={disconnected}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn joint_history_removal_rebases_a_queued_back_to_the_surviving_step() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://joint-history.test/", &loader);
+    assert_eq!(
+        vm.eval(
+            r#"
+            const container = document.createElement('div');
+            const frame = document.createElement('iframe');
+            const sibling = document.createElement('iframe');
+            container.append(frame);
+            (document.body || document.documentElement || document).append(container, sibling);
+            const nested = frame.contentDocument.createElement('iframe');
+            frame.contentDocument.body.append(nested);
+            history.replaceState('start', '');
+            frame.contentWindow.history.pushState('child', '');
+            sibling.contentWindow.history.pushState('sibling', '');
+            nested.contentWindow.history.pushState('nested', '');
+            history.pushState('end', '');
+            globalThis.pops = [];
+            onpopstate = e => pops.push(e.state);
+            const before = history.length;
+            history.back();
+            container.remove();
+            [before, history.length, sibling.contentWindow.history.length].join('|')
+        "#
+        )
+        .unwrap(),
+        "5|3|3"
+    );
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("[history.state, sibling.contentWindow.history.state, pops].join('|')")
+            .unwrap(),
+        "start|sibling|start"
+    );
+    vm.eval("history.forward()").unwrap();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("[history.state, history.length, pops].join('|')")
+            .unwrap(),
+        "end|3|start,end"
+    );
+}
+
+#[test]
+fn joint_history_popup_child_removal_leaves_opener_untouched() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://joint-history.test/opener");
+    let result = vm
+        .eval(
+            r#"
+        history.pushState('opener', '');
+        const popup = window.open('about:blank');
+        const frame = popup.document.createElement('iframe');
+        popup.document.body.append(frame);
+        frame.contentWindow.history.pushState('popup-child', '');
+        const before = [history.length, popup.history.length];
+        frame.remove();
+        const after = [history.length, popup.history.length, history.state];
+        popup.close();
+        [...before, ...after].join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "2|2|2|1|opener");
+}
+
+#[test]
+fn child_joint_history_pushes_drop_steps_from_removed_frames() {
     let mut vm = new_storage_test_vm("https://joint-child-length.test/page.html");
 
     vm.exec(
@@ -54,6 +182,6 @@ globalThis.__secondJointLengthFrame = second;
 "#,
         )
         .expect("second child history push should evaluate"),
-        "2|3|3"
+        "1|2|2"
     );
 }
