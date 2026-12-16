@@ -447,3 +447,44 @@ fn selection_handlers_respect_windowless_scripting_state() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn gamepad_handler_replacement_retains_position_until_removed() {
+    let mut vm = new_storage_html_test_vm("https://gamepad-listener-order.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            for (const w of [window, frame.contentWindow]) {
+                for (const type of ['gamepadconnected', 'gamepaddisconnected']) {
+                    const key = 'on' + type;
+                    const calls = [];
+                    const before = () => calls.push('before');
+                    const after = () => calls.push('after');
+                    const handler = function (event) {
+                        calls.push(this === w && event.currentTarget === w ? 'handler' : 'wrong window');
+                        return false;
+                    };
+                    w.addEventListener(type, before);
+                    w[key] = () => calls.push('replaced');
+                    w.addEventListener(type, after);
+                    w[key] = handler;
+                    if (w[key] !== handler || (w !== window && window[key] !== null)) return key + ' owner';
+                    const dispatch = () => w.dispatchEvent(new w.Event(type, {cancelable: true}));
+                    if (dispatch() || calls.join() !== 'before,handler,after') return key + ' replace ' + calls;
+                    calls.length = 0;
+                    w[key] = null;
+                    if (!dispatch() || calls.join() !== 'before,after') return key + ' clear ' + calls;
+                    calls.length = 0;
+                    w[key] = handler;
+                    if (dispatch() || calls.join() !== 'before,after,handler') return key + ' reinstall ' + calls;
+                    w[key] = null;
+                    w.removeEventListener(type, before);
+                    w.removeEventListener(type, after);
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
