@@ -1060,7 +1060,13 @@ pub(super) fn svg_text_positioning_list_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = args.this();
+    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
+        return;
+    };
+    let Some(context) = receiver.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, receiver, slot) {
         if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
             sync_svg_animated_value_list_from_owner_attribute(scope, object, receiver, name, kind);
