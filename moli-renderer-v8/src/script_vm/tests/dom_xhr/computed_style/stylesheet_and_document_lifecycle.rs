@@ -2328,3 +2328,33 @@ fn child_parser_quirks_mode_does_not_mutate_the_top_document() {
 
     assert_eq!(result, "CSS1Compat|BackCompat");
 }
+
+#[test]
+fn borrowed_stylesheets_accessors_keep_document_and_shadow_lists_in_their_own_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-stylesheets-accessors-keep-document-and-shadow-lists-in-their-own-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          const get = (type, key, receiver) => Object.getOwnPropertyDescriptor(type.prototype, key).get.call(receiver);
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const doc = owner.document;
+            const host = doc.body.appendChild(doc.createElement('div'));
+            const root = host.attachShadow({mode: 'open'});
+            for (const [target, type, parent] of [[doc, caller.Document, doc.head], [root, caller.ShadowRoot, root]]) {
+              const list = get(type, 'styleSheets', target);
+              if (!(list instanceof owner.StyleSheetList) || list instanceof caller.StyleSheetList) return false;
+              const length = list.length;
+              const style = doc.createElement('style');
+              style.textContent = 'div { color: red }';
+              parent.appendChild(style);
+              if (list !== target.styleSheets || list.length !== length + 1) return false;
+              if (list.item(length) !== style.sheet) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

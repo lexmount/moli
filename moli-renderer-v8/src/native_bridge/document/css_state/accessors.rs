@@ -335,6 +335,10 @@ fn get_document_style_sheets_for_receiver<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, receiver) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let holder = receiver;
     let slot = v8str(scope, STYLE_SHEETS_SLOT);
     if let Some(existing) = holder.get(scope, slot.into())
