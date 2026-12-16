@@ -32,6 +32,18 @@ impl Segment {
             Curve::Linear { from, to, end } => from + (to - from) * (elapsed / (end - self.start)),
         }
     }
+
+    fn sample_at(self, frame: f64) -> f64 {
+        if let Curve::Linear { from, to, end } = self.curve {
+            // A ramp supplied as a PCM input rounds before the offset is added.
+            let fraction = (frame - self.start) / (end - self.start);
+            let increment = ((to - from) * fraction) as f32;
+            if increment.is_finite() {
+                return from + f64::from(increment);
+            }
+        }
+        self.value_at(frame)
+    }
 }
 
 fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec<Segment> {
@@ -148,7 +160,7 @@ impl Param {
         }
         self.value = self
             .segment
-            .value_at(frame)
+            .sample_at(frame)
             .clamp(*self.limits.start(), *self.limits.end()) as f32;
     }
 
@@ -177,5 +189,48 @@ impl Param {
 
     pub(super) fn current_value(&self) -> f32 {
         self.current_value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ramp(from: f32, to: f32, k_rate: bool) -> Param {
+        Param::with_automation(
+            from,
+            vec![AutomationEvent {
+                time: 2000.0,
+                value: to,
+                kind: AutomationKind::LinearRamp {
+                    initial_value: f64::from(from),
+                },
+            }],
+            1.0,
+            f64::MIN..=f64::MAX,
+            k_rate,
+        )
+    }
+
+    #[test]
+    fn linear_ramps_match_pcm_increments_for_both_automation_rates() {
+        for k_rate in [false, true] {
+            let mut reference = ramp(1.0, 2.0, k_rate);
+            let mut input = ramp(0.0, 1.0, false);
+            for start in (0..2000).step_by(128) {
+                reference.begin_quantum(start);
+                for frame in start..(start + 128).min(2000) {
+                    let sample = if k_rate { start } else { frame };
+                    assert_eq!(reference.at(frame), 1.0 + input.at(sample), "frame {frame}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_linear_ramps_keep_finite_samples_when_the_increment_overflows_f32() {
+        let mut param = ramp(-f32::MAX, f32::MAX, false);
+        assert_eq!(param.at(1500), f32::MAX / 2.0);
+        assert_eq!(param.at(2000), f32::MAX);
     }
 }
