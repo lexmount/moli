@@ -364,7 +364,7 @@ fn image_selected_source_candidate(
             srcset,
             src,
             element.attribute("sizes"),
-            image_auto_source_size(runtime, handle),
+            || image_auto_source_size(runtime, handle),
             image_allows_auto_sizes(runtime, handle),
             image_selection_viewport(runtime, handle),
         )
@@ -411,7 +411,7 @@ fn image_selected_picture_source(
                 source
                     .attribute("sizes")
                     .or_else(|| image_element.attribute("sizes")),
-                image_auto_source_size(runtime, handle),
+                || image_auto_source_size(runtime, handle),
                 image_allows_auto_sizes(runtime, handle),
                 image_selection_viewport(runtime, handle),
             )
@@ -821,7 +821,7 @@ fn selected_srcset_candidate(
     srcset: &str,
     default_src: Option<&str>,
     sizes: Option<&str>,
-    auto_source_size: Option<f64>,
+    auto_source_size: impl FnOnce() -> Option<f64>,
     allows_auto_sizes: bool,
     viewport: ImageSelectionViewport,
 ) -> Option<SelectedImageSource> {
@@ -940,41 +940,29 @@ fn parse_srcset_candidates(input: &str) -> Vec<SrcsetCandidate> {
 
 fn source_size_for_sizes_attribute(
     sizes: Option<&str>,
-    auto_source_size: Option<f64>,
+    auto_source_size: impl FnOnce() -> Option<f64>,
     allows_auto_sizes: bool,
     viewport: ImageSelectionViewport,
 ) -> f64 {
     let Some(sizes) = sizes else {
         return viewport.width;
     };
+    if allows_auto_sizes {
+        let mut parser = cssparser::Parser::new(sizes);
+        if parser.expect_ident_matching("auto").is_ok()
+            && (parser.is_exhausted() || parser.expect_comma().is_ok())
+        {
+            // Measuring the parent can reenter style resolution.
+            return auto_source_size().unwrap_or(300.0).max(1.0);
+        }
+    }
     sizes
         .split(',')
-        .enumerate()
-        .find_map(|(index, component)| {
-            parse_source_size_component(
-                component.trim(),
-                auto_source_size,
-                allows_auto_sizes && index == 0,
-                viewport,
-            )
-        })
+        .find_map(|component| parse_source_size_component(component.trim(), viewport))
         .unwrap_or(viewport.width)
 }
 
-fn parse_source_size_component(
-    component: &str,
-    auto_source_size: Option<f64>,
-    allows_auto_sizes: bool,
-    viewport: ImageSelectionViewport,
-) -> Option<f64> {
-    if allows_auto_sizes
-        && component
-            .trim_start()
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("auto"))
-    {
-        return Some(auto_source_size.unwrap_or(300.0).max(1.0));
-    }
+fn parse_source_size_component(component: &str, viewport: ImageSelectionViewport) -> Option<f64> {
     if component.trim_start().starts_with("(max-width") {
         return None;
     }
@@ -1218,7 +1206,7 @@ mod tests {
     };
 
     fn select(srcset: &str, sizes: Option<&str>) -> Option<String> {
-        selected_srcset_candidate(srcset, None, sizes, None, false, TEST_VIEWPORT)
+        selected_srcset_candidate(srcset, None, sizes, || None, false, TEST_VIEWPORT)
             .map(|candidate| candidate.url)
     }
 
@@ -1310,7 +1298,7 @@ mod tests {
                 srcset,
                 Some("default.png"),
                 Some("1000px"),
-                None,
+                || None,
                 false,
                 viewport,
             )
@@ -1321,13 +1309,51 @@ mod tests {
     }
 
     #[test]
+    fn srcset_skips_unneeded_auto_size_measurements() {
+        for (srcset, sizes, eligible) in [
+            ("image.png 2x", Some("auto"), true),
+            ("image.png 50w", None, true),
+            ("image.png 50w", Some("auto, 100vw"), false),
+            ("image.png 50w", Some("100vw"), true),
+            ("image.png 50w", Some("autofoo, 100vw"), true),
+            ("image.png 50w", Some("auto 10px, 100vw"), true),
+        ] {
+            let selected = selected_srcset_candidate(
+                srcset,
+                None,
+                sizes,
+                || panic!("unexpected auto size measurement for {srcset} with {sizes:?}"),
+                eligible,
+                TEST_VIEWPORT,
+            );
+            assert_eq!(selected.unwrap().url, "image.png");
+        }
+        let candidates = "small.png 50w, large.png 100w";
+        for (sizes, expected) in [
+            (" /* comment */ AuTo, 100vw", "small.png"),
+            ("autofoo, 100vw", "large.png"),
+        ] {
+            let selected = selected_srcset_candidate(
+                candidates,
+                None,
+                Some(sizes),
+                || Some(10.0),
+                true,
+                TEST_VIEWPORT,
+            )
+            .unwrap();
+            assert_eq!(selected.url, expected);
+        }
+    }
+
+    #[test]
     fn srcset_sizes_auto_uses_only_leading_auto_component() {
         assert_eq!(
             selected_srcset_candidate(
                 "small.png 50w, large.png 51w",
                 None,
                 Some("auto, 100vw"),
-                Some(10.0),
+                || Some(10.0),
                 true,
                 TEST_VIEWPORT,
             )
@@ -1340,7 +1366,7 @@ mod tests {
                 "small.png 50w, large.png 51w",
                 None,
                 Some("(max-width: 0px) 10px, auto"),
-                Some(10.0),
+                || Some(10.0),
                 true,
                 TEST_VIEWPORT,
             )
@@ -1360,7 +1386,7 @@ mod tests {
             "normal.png 1x, retina.png 2x",
             None,
             None,
-            None,
+            || None,
             false,
             high_dpr,
         )
@@ -1376,7 +1402,7 @@ mod tests {
             "image.png 256w",
             None,
             Some("0px"),
-            None,
+            || None,
             false,
             TEST_VIEWPORT,
         )
