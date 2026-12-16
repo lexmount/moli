@@ -2,6 +2,7 @@ use moli_input::InputModifiers;
 use moli_layout::{LayoutError, LayoutPoint, LayoutTextControlCaret};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::text_boundaries::{WordMovement, grapheme_boundary, line_boundary, word_boundary};
 use super::{InputDocument, InputPosition, current_selection_state};
 use crate::{
     document_runtime::DomHandle,
@@ -365,7 +366,14 @@ pub(super) fn move_text_control_selection(
     } else {
         match unit {
             KeyboardMovementUnit::Grapheme => grapheme_boundary(&value, focus, forward),
-            KeyboardMovementUnit::Word => word_boundary(&value, focus, forward),
+            KeyboardMovementUnit::Word => {
+                let mode = if cfg!(target_os = "windows") {
+                    WordMovement::SkipTrailingSpaces
+                } else {
+                    WordMovement::StopAtEnd
+                };
+                word_boundary(&value, focus, forward, mode)
+            }
             KeyboardMovementUnit::Line => line_boundary(&value, focus, forward),
             KeyboardMovementUnit::Value if forward => value_units.len() as u32,
             KeyboardMovementUnit::Value => 0,
@@ -395,91 +403,4 @@ pub(super) fn move_text_control_selection(
         anchor.max(next),
         direction,
     );
-}
-
-fn grapheme_boundary(value: &str, offset: u32, forward: bool) -> u32 {
-    let mut end = 0;
-    for grapheme in value.graphemes(true) {
-        let start = end;
-        end += grapheme.encode_utf16().count() as u32;
-        if forward && end > offset {
-            return end;
-        }
-        if !forward && end >= offset {
-            return start;
-        }
-    }
-    end
-}
-
-fn keyboard_word_segments(value: &str) -> impl Iterator<Item = &str> {
-    let mut words = value.split_word_bounds();
-    let mut rest = "";
-    std::iter::from_fn(move || {
-        if rest.is_empty() {
-            rest = words.next()?;
-        }
-        // Unicode word breaks keep "abc.def" and "a:b" together. Browser
-        // navigation stops at these separators but preserves decimal numbers.
-        let end = match rest
-            .match_indices(['.', ':'])
-            .find(|&(i, _)| !rest[..i].ends_with(char::is_numeric))
-        {
-            Some((0, _)) => rest.graphemes(true).next()?.len(),
-            Some((i, _)) => i,
-            None => rest.len(),
-        };
-        let (segment, remaining) = rest.split_at(end);
-        rest = remaining;
-        Some(segment)
-    })
-}
-
-fn word_boundary(value: &str, offset: u32, forward: bool) -> u32 {
-    let is_symbol = |s: &str| !s.chars().any(|c| c.is_alphanumeric() || c.is_whitespace());
-    let mut end = 0;
-    let mut previous_word = 0;
-    let mut segments = keyboard_word_segments(value).peekable();
-    while let Some(segment) = segments.next() {
-        let start = end;
-        end += segment.encode_utf16().count() as u32;
-        if !forward && start >= offset {
-            break;
-        }
-        if segment.trim().is_empty() {
-            continue;
-        }
-        // Adjacent punctuation and emoji form one stop. A space separates
-        // two such runs even on platforms that advance past trailing spaces.
-        if is_symbol(segment) {
-            while let Some(next) = segments.next_if(|next| is_symbol(next)) {
-                end += next.encode_utf16().count() as u32;
-            }
-        }
-        if forward {
-            let boundary = if cfg!(target_os = "windows") {
-                start
-            } else {
-                end
-            };
-            if boundary > offset {
-                return boundary;
-            }
-        } else {
-            previous_word = start;
-        }
-    }
-    if forward { end } else { previous_word }
-}
-
-fn line_boundary(value: &str, offset: u32, forward: bool) -> u32 {
-    let mut start = 0;
-    for line in value.split('\n') {
-        let end = start + line.encode_utf16().count() as u32;
-        if offset <= end {
-            return if forward { end } else { start };
-        }
-        start = end + 1;
-    }
-    start.saturating_sub(1)
 }
