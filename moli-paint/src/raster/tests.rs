@@ -732,6 +732,7 @@ fn svg_pattern_repeats_a_single_clipped_period_with_transparent_spacing() {
     let svg = native_svg_scene(
         br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
             <rect width="2" height="4" fill="red"/><rect x="2" width="2" height="2" fill="blue"/>
+            <circle cx="3" cy="3" r="0.875" fill="lime" fill-opacity="0.5"/>
         </svg>"##,
         4.0,
         4.0,
@@ -793,6 +794,95 @@ fn svg_pattern_repeats_a_single_clipped_period_with_transparent_spacing() {
             "{dpr}x {x:?} {source_rect:?} {transform:?}"
         );
     }
+}
+
+#[cfg(feature = "molio")]
+fn filtered_svg_pattern() -> PaintSnapshot {
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let svg = native_svg_scene(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="512">
+            <filter id="offset" filterUnits="userSpaceOnUse" x="0" y="0" width="1536" height="512">
+                <feOffset dx="1"/>
+            </filter>
+            <rect x="30" width="1" height="512" filter="url(#offset)"/>
+            <circle cx="75" cy="50" r="20.5" fill="red" fill-opacity="0.5"/>
+        </svg>"##,
+        1536.0,
+        512.0,
+    );
+    assert!(svg.requires_raster_tiles());
+    let mut frame = snapshot(1920, 1080, 1.0);
+    let id = frame.add_svg_image(svg);
+    frame.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+        source: PaintTileSource::Svg(id, LayoutSize::new(1536.0, 512.0)),
+        source_rect: PaintRect::new(0.0, 0.0, 1536.0, 512.0),
+        grid: PaintTileGrid {
+            x: PaintTileAxis::new(0.0, 1536.0, 1536.0, 2),
+            y: PaintTileAxis::new(0.0, 512.0, 512.0, 3),
+            coverage: PaintRect::new(0.0, 0.0, 1920.0, 1080.0),
+            snap_tiles: true,
+        },
+        transform: PaintTransform2D::IDENTITY,
+    })));
+
+    frame
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn svg_pattern_filtered_band_matches_full_paint_with_a_cold_or_warm_cache() {
+    let mut frame = filtered_svg_pattern();
+    let mut warm = RasterCache::default();
+    let full = warm.raster_snapshot(&frame).unwrap();
+    assert_eq!(pixel(&full, 31, 100), [0, 0, 0, 255]);
+    for (state, cache) in [("warm", &mut warm), ("cold", &mut RasterCache::default())] {
+        let mut pixels = full.rgba.clone();
+        cache
+            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 0..256)
+            .unwrap();
+        assert!(
+            pixels == full.rgba,
+            "band changed pixels with a {state} cache"
+        );
+    }
+
+    // A genuinely small capture can use the bounded fallback. A tile left
+    // over from the larger surface must not change its sampling.
+    frame.surface = PaintCaptureSurface::new(64.0, 64.0, 1.0);
+    let small = raster_snapshot(&frame).unwrap();
+    assert!(warm.raster_snapshot(&frame).unwrap().rgba == small.rgba);
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn svg_pattern_band_matches_full_paint_when_earlier_images_fill_the_cache() {
+    let mut frame = filtered_svg_pattern();
+    let pattern = frame.fragments.pop().unwrap();
+    // These images occupy the cache during a full paint but are culled
+    // when painting just the top band.
+    let image = frame.add_svg_image(native_svg_scene(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#,
+        1.0,
+        1.0,
+    ));
+    for width in 1..=svg_image::MAX_ENTRIES {
+        frame.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+            image,
+            destination: PaintRect::new(0.0, 900.0, width as f32, 1.0),
+            transform: PaintTransform2D::IDENTITY,
+        }));
+    }
+    frame.push_fragment(pattern);
+
+    let mut cache = RasterCache::default();
+    let full = cache.raster_snapshot(&frame).unwrap();
+    assert_eq!(pixel(&full, 31, 100), [0, 0, 0, 255]);
+    let mut pixels = full.rgba.clone();
+    cache
+        .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 0..256)
+        .unwrap();
+    assert!(pixels == full.rgba);
 }
 
 #[cfg(feature = "molio")]

@@ -19,7 +19,7 @@ use super::{
     image::{raster_brush, svg_scene_snapshot},
 };
 use crate::geometry::{device_transform, to_backend_rect};
-use crate::raster::{RasterPaintResources, paint_fragment_stream};
+use crate::raster::{RasterPaintResources, capture_bounds, paint_fragment_stream};
 use crate::{PaintError, raster_buffer_layout};
 
 pub(crate) const MAX_VECTOR_TILES: usize = 4096;
@@ -91,11 +91,6 @@ pub(super) fn paint_tiles(
         return Ok(());
     }
 
-    let local = inverse.transform_rect_bbox(visible).intersect(coverage);
-    let columns = grid.x.visible_tiles(local.x0, local.x1);
-    let rows = grid.y.visible_tiles(local.y0, local.y1);
-    let tile_count = columns.len().saturating_mul(rows.len());
-    let densely_repeated = tile_count > MAX_VECTOR_TILES;
     let svg = match tiles.source {
         PaintTileSource::Svg(id, viewport) => {
             let Some(resource) = snapshot.svg_image(id) else {
@@ -105,21 +100,41 @@ pub(super) fn paint_tiles(
         }
         _ => None,
     };
+    let tile_ranges = |bounds| {
+        let local = inverse.transform_rect_bbox(bounds).intersect(coverage);
+        (
+            grid.x.visible_tiles(local.x0, local.x1),
+            grid.y.visible_tiles(local.y0, local.y1),
+        )
+    };
+    // A damage band must choose the same resolution and sampler as the full
+    // paint, even if another stream has evicted the period in the meantime.
+    let pattern_bounds = if svg.is_some() && resources.svg_images.is_some() {
+        // Preserve the extra input requested by a surrounding filter.
+        device_coverage.intersect(capture_bounds(snapshot.surface)?.union(input))
+    } else {
+        visible
+    };
+    let (columns, rows) = tile_ranges(pattern_bounds);
+    let densely_repeated = columns.len().saturating_mul(rows.len()) > MAX_VECTOR_TILES;
+
     // Record a single period in tile-local coordinates. Only the brush
     // moves when the pattern scrolls. A spaced repeat includes transparent
     // pixels after the cropped content, even when only one gap is visible.
     if let Some((svg, viewport)) = svg
-        && let Some(cache) = resources.svg_images.as_deref_mut()
+        && resources.svg_images.is_some()
         && (grid.x.axis.count > 1 || grid.y.axis.count > 1)
         && svg.clips_viewport()
         && let [a, 0.0, 0.0, d, x, y] = transform.as_coeffs()
-        && let Some((left, width, pitch_x)) = grid.x.repeat_span(columns.clone(), a, x)
-        && let Some((top, height, pitch_y)) = grid.y.repeat_span(rows.clone(), d, y)
+        && let Some((left, width, pitch_x)) = grid.x.repeat_span(columns, a, x)
+        && let Some((top, height, pitch_y)) = grid.y.repeat_span(rows, d, y)
+        // Decide whether a whole period is worthwhile before looking it up.
+        && f64::from(pitch_x) * f64::from(pitch_y) <= pattern_bounds.area()
     {
         let target = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
         let placement = svg_tile_transform(svg, viewport, source_transform(source, target));
         if let Some(image) =
-            cache.rasterize(svg, [pitch_x, pitch_y], [width, height], placement, visible)
+            resources.svg_pattern(svg, [pitch_x, pitch_y], [width, height], placement)
         {
             let brush = raster_brush(
                 &image,
@@ -204,6 +219,7 @@ pub(super) fn paint_tiles(
         }
         return Ok(());
     }
+    let (columns, rows) = tile_ranges(visible);
     for row in rows {
         let (top, bottom) = grid.y.edges(row);
         for column in columns.clone() {

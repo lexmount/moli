@@ -23,7 +23,7 @@ use crate::{
 // One budget for all streams on the raster worker. Bound the number of
 // entries too, since an image can be as small as a single pixel.
 const MAX_BYTES: usize = crate::MAX_TRANSIENT_RASTER_BYTES / 16;
-const MAX_ENTRIES: usize = 512;
+pub(super) const MAX_ENTRIES: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SvgRasterKey {
@@ -54,6 +54,24 @@ pub struct RasterCache {
     images: LinkedHashMap<SvgRasterKey, RasterizedSvg>,
     bytes: usize,
     paint: u64,
+}
+
+impl RasterPaintResources<'_> {
+    pub(crate) fn svg_pattern(
+        &mut self,
+        svg: &Arc<SvgPaintScene>,
+        size: [u32; 2],
+        content: [u32; 2],
+        placement: LayoutTransform2D,
+    ) -> Option<Arc<RgbaImage>> {
+        self.svg_images.as_deref_mut()?.rasterize(
+            svg,
+            size,
+            content,
+            placement,
+            Some(&mut self.remaining_bytes),
+        )
+    }
 }
 
 impl RasterCache {
@@ -112,13 +130,7 @@ impl RasterCache {
             f64::from(width) / viewport.width(),
             f64::from(height) / viewport.height(),
         );
-        let Some(raster) = self.rasterize(
-            svg,
-            dimensions,
-            dimensions,
-            placement,
-            Rect::new(x, y, right, bottom),
-        ) else {
+        let Some(raster) = self.rasterize(svg, dimensions, dimensions, placement, None) else {
             return false;
         };
         let brush = raster_brush(
@@ -131,13 +143,13 @@ impl RasterCache {
         true
     }
 
-    pub(crate) fn rasterize(
+    fn rasterize(
         &mut self,
         svg: &Arc<SvgPaintScene>,
         size: [u32; 2],
         content: [u32; 2],
         placement: LayoutTransform2D,
-        visible: Rect,
+        transient_bytes: Option<&mut usize>,
     ) -> Option<Arc<RgbaImage>> {
         let key = SvgRasterKey {
             scene: Arc::as_ptr(svg).addr(),
@@ -149,16 +161,18 @@ impl RasterCache {
             hit.paint = self.paint;
             return hit.pixels.clone();
         }
-        // Reuse a warm tile for a damage band, but don't rasterize an
-        // entire background for a sliver of an otherwise offscreen image.
-        if f64::from(size[0]) * f64::from(size[1]) > visible.area() {
-            return None;
-        }
         let bytes = (size[0] as usize)
             .checked_mul(size[1] as usize)?
             .checked_mul(4)?;
-        if !self.make_room(bytes) {
+        if bytes == 0 || bytes > MAX_BYTES {
             return None;
+        }
+        let retain = self.make_room(bytes);
+        if !retain {
+            // A band can skip earlier images that filled the cache on a full
+            // paint. Render the same period against the transient budget.
+            let remaining = transient_bytes?;
+            *remaining = remaining.checked_sub(bytes)?;
         }
         let mut tile = PaintSnapshot::new(
             PaintViewport::new(size[0], size[1], 1.0),
@@ -177,6 +191,9 @@ impl RasterCache {
             tile.push_fragment(PaintFragment::PopLayer);
         }
         let pixels = super::raster_snapshot(&tile).ok().map(Arc::new);
+        if !retain {
+            return pixels;
+        }
         let entry = RasterizedSvg {
             scene: Arc::downgrade(svg),
             pixels: pixels.clone(),
@@ -188,9 +205,6 @@ impl RasterCache {
     }
 
     fn make_room(&mut self, bytes: usize) -> bool {
-        if bytes == 0 || bytes > MAX_BYTES {
-            return false;
-        }
         while self.bytes + bytes > MAX_BYTES || self.images.len() >= MAX_ENTRIES {
             // The current scene may still hold the pixels of any image it
             // used. Evicting those entries would not reclaim their memory.
@@ -226,13 +240,7 @@ mod tests {
         let tile = |cache: &mut RasterCache, size: u32| {
             let placement = LayoutTransform2D::scale(f64::from(size) / 2.0, 1.0);
             let image = cache
-                .rasterize(
-                    &svg,
-                    [size, 2],
-                    [size, 2],
-                    placement,
-                    Rect::new(0.0, 0.0, 4.0, 2.0),
-                )
+                .rasterize(&svg, [size, 2], [size, 2], placement, None)
                 .unwrap();
             Arc::downgrade(&image)
         };
