@@ -1757,6 +1757,32 @@ fn html_track_element_constants_are_declared_on_constructor_and_prototype() {
 }
 
 #[test]
+fn text_track_metadata_follows_unqualified_owner_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-track-owner-attributes.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const element = document.createElement('track');
+          for (const [name, value] of Object.entries({kind: 'metadata', label: 'other', srclang: 'ru', id: 'foreign'})) {
+            element.setAttributeNS('urn:other', name, value);
+          }
+          const track = element.track;
+          const read = () => [track.kind, track.label, track.language, track.id].join('|');
+          if (read() !== 'subtitles|||') return false;
+          for (const [name, value] of Object.entries({kind: 'captions', label: 'English', srclang: 'en', id: 'english'})) {
+            element.setAttributeNS(null, name, value);
+          }
+          if (read() !== 'captions|English|en|english') return false;
+          element.removeAttributeNS(null, 'kind');
+          return element.track === track && read() === 'subtitles|English|en|english';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn element_text_track_kind_uses_the_current_attribute_and_its_missing_default() {
     let mut vm = new_storage_test_vm("https://text-track-kind.test/");
     let kinds = vm
