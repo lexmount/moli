@@ -692,6 +692,28 @@ async fn realtime_nested_tap_samples(callback: &str, mutation: &str) -> serde_js
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn touch_compat_release_does_not_cross_a_retired_frame() {
+    let mut vm = captured_child_vm(false, false).await;
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        outside.style.width = outside.style.height = '200px';
+        captured.onmousedown = () => { events.push('down'); frame.remove(); };
+        document.onmouseup = document.onclick = e => events.push(e.type);
+        "#,
+    )
+    .unwrap();
+    for event in ["touchstart", "touchend"] {
+        vm.dispatch_touch_event_at_point(130.0, 90.0, event, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("events.flat().join(' ')").unwrap(),
+        "pointerdown captured 30 30 pointerup captured 30 30 down"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_nested_tap_refreshes_coordinates_after_partial_layout() {
     for (callback, expected) in [
         (

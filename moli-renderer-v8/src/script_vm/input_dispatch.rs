@@ -149,8 +149,12 @@ impl InputDocument {
         })
     }
 
-    fn contains(self, runtime: &PageScriptHost, target: DomHandle) -> bool {
+    fn is_current(self, runtime: &PageScriptHost) -> bool {
         runtime.input_document_for_owner(self.owner) == Some(self.handle)
+    }
+
+    fn contains(self, runtime: &PageScriptHost, target: DomHandle) -> bool {
+        self.is_current(runtime)
             && runtime.dom_host().is_connected(target)
             && runtime.dom_host().owner_document_handle(target) == Some(self.handle)
     }
