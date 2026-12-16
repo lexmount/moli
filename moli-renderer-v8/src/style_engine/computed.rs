@@ -859,25 +859,34 @@ fn record_screen_restyle<E: TElement>(
             if !element.as_node().is_in_document() {
                 return Some(ServoRestyleDamage::empty());
             }
-            // Text is laid out with its parent's refreshed style. Only
-            // element descendants need to recascade their own styles.
-            if (child_hint.will_recascade_subtree()
+            // The ancestor effect handles opacity. A leaf's text uses its
+            // parent's refreshed brush, so a decoration flag change only
+            // needs a full recascade when it propagates to child elements.
+            let changed_flags = old_primary.zip(new_primary).map_or_else(
+                ComputedValueFlags::empty,
+                |(old, new)| {
+                    (old.flags ^ new.flags).maybe_inherited()
+                        - ComputedValueFlags::IS_IN_OPACITY_ZERO_SUBTREE
+                },
+            );
+            if (child_hint.will_recascade_subtree() || !changed_flags.is_empty())
                 && element
                     .traversal_children()
-                    .any(|child| child.as_element().is_some()))
-                || old_primary.zip(new_primary).is_some_and(|(old, new)| {
-                    // Opacity-zero ancestry still propagates in Stylo. It is
-                    // represented by the ancestor effect in the paint tree.
-                    let layout_flags = |style: &ComputedValues| {
-                        (style.flags - ComputedValueFlags::IS_IN_OPACITY_ZERO_SUBTREE)
-                            .maybe_inherited()
-                    };
-                    layout_flags(old) != layout_flags(new)
-                })
+                    .any(|child| child.as_element().is_some())
             {
                 return None;
             }
             let mut damage = data.damage | layout_damage_for_style_change(old_primary, new_primary);
+            if !changed_flags.is_empty() {
+                if changed_flags != ComputedValueFlags::HAS_TEXT_DECORATION_LINES
+                    || damage != ServoRestyleDamage::RECALCULATE_OVERFLOW
+                    || !previous.pseudos.is_empty()
+                    || !data.styles.pseudos.is_empty()
+                {
+                    return None;
+                }
+                damage = leaf_underline_damage::<E>(old_primary?, new_primary?)?;
+            }
             for (old, new) in previous
                 .pseudos
                 .as_array()
@@ -888,6 +897,25 @@ fn record_screen_restyle<E: TElement>(
             }
             Some(damage)
         })
+}
+
+/// An underline only changes ink. Ask Stylo about
+/// everything else so a simultaneous transform still refreshes geometry.
+/// The retained brush separately checks ink bounds and selection.
+fn leaf_underline_damage<E: TElement>(
+    old: &ComputedValues,
+    new: &ComputedValues,
+) -> Option<ServoRestyleDamage> {
+    use style::values::computed::TextDecorationLine;
+
+    let line = new.clone_text_decoration_line();
+    if (old.clone_text_decoration_line() ^ line) != TextDecorationLine::UNDERLINE {
+        return None;
+    }
+    let mut baseline = old.clone();
+    baseline.mutate_text().set_text_decoration_line(line);
+    let other = ServoRestyleDamage::compute_style_difference::<E>(&baseline, new);
+    Some(other.damage | ServoRestyleDamage::REPAINT)
 }
 
 fn with_lazily_resolved_pseudo_style<R>(

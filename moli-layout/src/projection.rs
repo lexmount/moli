@@ -459,19 +459,27 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         project: impl FnOnce(&LayoutWorld<N>) -> Option<T>,
     ) -> Option<T> {
+        use crate::{LayoutBoxKind, LayoutElementCategory, LayoutTableRole};
+
         let world = &mut self.world;
         let mut replacements = HashMap::new();
         for (source, computed) in styles {
             let &id = world.source_mapping.get(&source)?;
             let old = &world.boxes[id];
-            if old.element_semantics.as_ref().is_none_or(|element| {
-                element.namespace != crate::LayoutNamespace::Html
-                    || element.category != crate::LayoutElementCategory::Generic
-            }) || crate::table::is_table_root(old.kind)
-                || old.kind.is_internal_table_box()
-                || old.kind == crate::LayoutBoxKind::TableCaption
-            {
+            let element = old.element_semantics.as_ref()?;
+            if element.namespace != crate::LayoutNamespace::Html {
                 return None;
+            }
+            // Separate-border rows paint from their own style. Collapsed
+            // borders also retain the winning row colors in the table grid.
+            match (element.category, old.kind) {
+                (LayoutElementCategory::Table(LayoutTableRole::Row), LayoutBoxKind::TableRow)
+                    if !old.collapsed_table_border_part => {}
+                (LayoutElementCategory::Generic, kind)
+                    if !crate::table::is_table_root(kind)
+                        && !kind.is_internal_table_box()
+                        && kind != LayoutBoxKind::TableCaption => {}
+                _ => return None,
             }
             let next = crate::ResolvedLayoutStyle::from_stylo(computed);
             if !old.style.can_repaint_with(&next) {
@@ -495,14 +503,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let mut brush_updates = Vec::new();
         let mut text_styles = Vec::new();
         for (index, layout_box) in world.boxes.values().enumerate() {
-            if layout_box.kind == crate::LayoutBoxKind::Text
+            if layout_box.kind == LayoutBoxKind::Text
                 && let Some(parent) = layout_box.structural_parent
                 && let Some(style) = replacements.get(&parent)
             {
                 text_styles.push((index, crate::ResolvedLayoutStyle::text_leaf_from(style)));
             }
             if layout_box.source.is_none()
-                && layout_box.kind != crate::LayoutBoxKind::Text
+                && layout_box.kind != LayoutBoxKind::Text
                 && layout_box
                     .owner
                     .and_then(|node| world.source_mapping.get(&node))
@@ -541,10 +549,17 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 if &current == original {
                     continue;
                 }
-                let mut colors_only = original.clone();
-                colors_only.color = current.color;
-                colors_only.decoration.color = current.decoration.color;
-                if colors_only != current || inline.selection.is_some() {
+                let mut repaint = original.clone();
+                repaint.color = current.color;
+                repaint.decoration.color = current.decoration.color;
+                // A normal underline fits the retained line's glyph guard.
+                // Custom offsets and thicknesses need fresh ink bounds.
+                if current.decoration.underline_offset.is_none()
+                    && current.decoration.thickness.is_none()
+                {
+                    repaint.decoration.underline = current.decoration.underline;
+                }
+                if repaint != current || inline.selection.is_some() {
                     return None;
                 }
                 match brushes.binary_search_by_key(&slot, |(index, _)| *index) {
