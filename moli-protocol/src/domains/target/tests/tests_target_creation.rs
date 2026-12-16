@@ -1917,6 +1917,103 @@ async fn call_function_on_window_open_self_navigates_current_target_without_popu
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn popup_target_history_prunes_removed_iframe_steps_without_changing_opener() {
+    async fn history(ctx: &mut TestContext, id: u64, session: &str) -> Value {
+        ctx.process_async(json!({
+            "id": id, "method": "Page.getNavigationHistory", "sessionId": session
+        }))
+        .await;
+        let response = take_response_by_id(ctx, id);
+        assert!(response["error"].is_null(), "{response}");
+        response["result"].clone()
+    }
+
+    let mut ctx = TestContext::new();
+    let opener = create_attached_page_session_async(&mut ctx, 1, 2, 3, 4, 5).await;
+    let opener_before = history(&mut ctx, 6, &opener.session_id).await;
+    ctx.take_all();
+    ctx.process_async(json!({
+        "id": 7, "method": "Runtime.evaluate", "sessionId": opener.session_id,
+        "params": {"expression": "window.open('about:blank', '_blank') !== null"}
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 7)["result"]["result"]["value"],
+        true
+    );
+    let popup = popup_target_id_for_url(&ctx.take_all(), "about:blank");
+    ctx.process_async(json!({
+        "id": 8, "method": "Target.attachToTarget", "params": {"targetId": popup, "flatten": true}
+    }))
+    .await;
+    let attached = take_response_by_id(&mut ctx, 8);
+    let session = attached["result"]["sessionId"].as_str().unwrap();
+    // Give the iframe a tuple origin for pushState. The initial about:blank
+    // popup would inherit the test opener's opaque origin.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/popup", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/popup",
+            get(|| async { axum::response::Html("<body>popup") }),
+        );
+        axum::serve(listener, app).await.unwrap();
+    });
+    ctx.navigate_with_page_events(json!({
+        "id": 9, "method": "Page.navigate", "sessionId": session, "params": {"url": url}
+    }))
+    .await;
+    let navigation = take_response_by_id(&mut ctx, 9);
+    assert!(navigation["error"].is_null(), "{navigation}");
+    crate::testing::wait_until_message(&mut ctx, Some(session), "popup DOM ready", |message| {
+        message["method"] == "Page.domContentEventFired" && message["sessionId"] == session
+    })
+    .await;
+    let initial = history(&mut ctx, 10, session).await;
+    let entries = initial["entries"].as_array().unwrap();
+    let popup_entry = entries.last().expect("committed popup entry");
+    assert_eq!(popup_entry["url"], url);
+    let initial_length = entries.len();
+    for (id, expression, length) in [
+        (
+            11,
+            r#"
+            const frame = document.createElement('iframe');
+            document.body.append(frame);
+            frame.contentWindow.history.pushState('child', '');
+            history.length
+        "#,
+            initial_length + 1,
+        ),
+        (
+            13,
+            "document.querySelector('iframe').remove(); history.length",
+            initial_length,
+        ),
+    ] {
+        ctx.process_async(json!({
+            "id": id, "method": "Runtime.evaluate", "sessionId": session,
+            "params": {"expression": expression, "returnByValue": true}
+        }))
+        .await;
+        let result = take_response_by_id(&mut ctx, id);
+        assert_eq!(result["result"]["result"]["value"], length, "{result}");
+        let current = history(&mut ctx, id + 1, session).await;
+        assert_eq!(current["currentIndex"], length - 1, "{current}");
+        assert_eq!(current["entries"].as_array().unwrap().len(), length);
+        assert_eq!(
+            current["entries"][initial_length - 1]["id"],
+            popup_entry["id"]
+        );
+    }
+    assert_eq!(
+        history(&mut ctx, 15, &opener.session_id).await,
+        opener_before
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn popup_initial_navigation_replaces_internal_blank_history_entry() {
     let mut ctx = TestContext::new();
     ctx.enable_background_navigation_scheduler_for_test();
