@@ -361,14 +361,28 @@ pub(crate) fn delete_editable_selection(
             || runtime.dom_host().first_child(right).is_none()
             || has_inline_before_child_block(runtime, host, right)
     });
-    // When the surviving line belongs to a list, reverse the join to prune
-    // only the empty branch. Anchor the caret before removing that branch.
-    let (other_blocks, caret_range) = if !order.is_eq()
+    // Deleting the only line of an item container leaves the following
+    // content in place. Anchor the caret there before removing the container.
+    let (other_blocks, caret_range) = if forward
+        && order.is_eq()
+        && let Some([left, _]) = other_blocks
+        && let Some((parent, container)) = empty_item_container_before(runtime, host, left, to)
+        && [parent, container, left, to.container]
+            .into_iter()
+            .all(|node| is_editable(runtime, node))
+    {
+        let retained = new_editing_range(scope, document, to, to)?;
+        unsafe { &mut *runtime_ptr }
+            .remove_child(scope, runtime_ptr, parent, container)
+            .then_some(())?;
+        (None, retained)
+    } else if !order.is_eq()
         && let Some([left, right]) = other_blocks
         && keep_list_line(runtime.dom_host(), host, [left, right], source, forward)
         && is_editable(runtime, left)
         && is_editable(runtime, right)
     {
+        // Reverse the join to prune only the empty branch before a list line.
         removed_line_content |= runtime.dom_host().first_child(right).is_none();
         let point = Boundary {
             container: right,
@@ -1630,6 +1644,34 @@ fn ignorable_line_edge(
                     .iter()
                     .all(|&unit| collapses_white_space(collapse, unit))
             })
+}
+
+fn empty_item_container_before(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    item: DomHandle,
+    next: Boundary,
+) -> Option<(DomHandle, DomHandle)> {
+    let dom = runtime.dom_host();
+    let container = dom.parent_node(item)?;
+    if next.offset != 0
+        || item == host
+        || container == host
+        || dom.first_child(item).is_some()
+        || !dom.child_handles(container).eq([item])
+        || dom.shadow_root_handle(container).is_some()
+        || dom.shadow_root_handle(item).is_some()
+        || !dom
+            .dom()
+            .contains(dom.next_sibling(container)?, next.container)
+        || !ComputedStyleRead::new(runtime, container)
+            .computed_values()?
+            .clone_display()
+            .is_item_container()
+    {
+        return None;
+    }
+    Some((dom.parent_node(container)?, container))
 }
 
 fn keep_list_line(
