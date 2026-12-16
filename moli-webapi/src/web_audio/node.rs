@@ -331,7 +331,7 @@ fn set_channel_count<'s>(
         );
         return false;
     }
-    if value > 32 || (has_stereo_channel_limit(scope, node) && value > 2) {
+    if value > format::MAX_CHANNEL_COUNT || (has_stereo_channel_limit(scope, node) && value > 2) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
