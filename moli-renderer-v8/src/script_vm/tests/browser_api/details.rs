@@ -86,6 +86,37 @@ async fn details_toggle_events_are_queued_coalesced_and_include_parser_changes()
 }
 
 #[test]
+fn details_group_membership_ignores_foreign_name_and_open() {
+    let mut vm = new_parsed_test_vm(
+        "https://details-exclusive-groups.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const one = document.createElement('details');
+          const two = document.createElement('details');
+          one.setAttribute('name', 'group');
+          two.setAttributeNS('urn:other', 'name', 'group');
+          document.body.append(one, two);
+          one.open = true;
+          two.open = true;
+          if (!one.open || !two.open) return false;
+          two.setAttributeNS(null, 'name', 'group');
+          if (!one.open || two.open) return false;
+          one.open = false;
+          one.setAttributeNS('urn:other', 'open', '');
+          two.open = true;
+          return two.open && one.hasAttributeNS('urn:other', 'open');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn details_name_groups_enforce_exclusivity_within_each_tree_root() {
     let mut vm = new_storage_test_vm("https://details-name-groups.test/");
 
