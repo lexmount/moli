@@ -32,7 +32,7 @@ use super::super::super::PageScriptHost;
 use super::super::details_dialog::run_dialog_command_steps;
 use super::super::forms::{
     apply_input_step, dispatch_form_reset_event,
-    normalized_button_command, number_step_direction,
+    normalized_button_command, number_step_direction, popover_command_action,
     reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
@@ -1524,7 +1524,7 @@ fn perform_button_command_default_action(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    let (command, target) = {
+    let (command, target, popover_action) = {
         let runtime = unsafe { &*runtime_ptr };
         if !runtime.dom_host().is_html_element_named(handle, "button") {
             return false;
@@ -1540,27 +1540,20 @@ fn perform_button_command_default_action(
         else {
             return false;
         };
+        let popover_action = popover_command_action(&command);
         let compatible = if super::super::media::MediaCommand::from_keyword(&command).is_some() {
             target_element.is_html_media()
         } else if number_step_direction(&command).is_some() {
             target_element.is_html_input() && target_element.input_type() == InputType::Number
-        } else if command.starts_with("--") {
-            true
+        } else if popover_action.is_some() {
+            target_element.namespace() == "http://www.w3.org/1999/xhtml"
         } else {
-            match command.as_str() {
-                "show-popover" | "hide-popover" | "toggle-popover" => {
-                    target_element.namespace() == "http://www.w3.org/1999/xhtml"
-                }
-                "show-modal" | "close" | "request-close" => {
-                    target_element.is_html_element("dialog")
-                }
-                _ => false,
-            }
+            command.starts_with("--") || target_element.is_html_element("dialog")
         };
         if !compatible {
             return false;
         }
-        (command, target)
+        (command, target, popover_action)
     };
     let Some(source) = node_wrapper_from_handle(scope, handle) else {
         return false;
@@ -1597,13 +1590,9 @@ fn perform_button_command_default_action(
     }
     if matches!(command.as_str(), "show-modal" | "close" | "request-close") {
         run_dialog_command_steps(scope, runtime_ptr, target, handle, &command);
-    } else if super::super::popover::effective_popover_state(runtime, target).is_some() {
-        let action = match command.as_str() {
-            "show-popover" => "show",
-            "hide-popover" => "hide",
-            "toggle-popover" => "toggle",
-            _ => return true,
-        };
+    } else if let Some(action) = popover_action
+        && super::super::popover::effective_popover_state(runtime, target).is_some()
+    {
         super::super::popover::apply_popover_invoker_action(
             scope,
             runtime_ptr,
