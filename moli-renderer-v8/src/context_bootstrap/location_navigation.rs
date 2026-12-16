@@ -69,8 +69,8 @@ struct LocationNavigationOptions<'s> {
     user_initiated: bool,
     from_address_bar: bool,
     dispatch_child_navigate_event_for_all_kinds: bool,
-    // Browser, refresh and element navigations choose their history behavior.
-    // Only Location assignments use automatic same-URL replacement.
+    // Location uses automatic history handling. Browser, refresh and
+    // Navigation API callers have already chosen their history behavior.
     auto_history: bool,
     explicit_navigation_initiator: Option<crate::runtime::RendererNavigationInitiator>,
     download_source_document: Option<crate::document_runtime::DomHandle>,
@@ -477,8 +477,8 @@ pub(crate) fn navigate_location_object_with_child_navigate_event<'s>(
         kind,
         raw_target,
         LocationNavigationOptions {
-            auto_history: true,
             dispatch_child_navigate_event_for_all_kinds: true,
+            auto_history: true,
             ..Default::default()
         },
     );
@@ -683,9 +683,11 @@ fn navigate_location_object_with_options<'s>(
         return;
     }
     let popup_id = crate::native_bridge::lightweight_popup_id_from_window(scope, owner);
-    let kind = if kind == LocationNavigationKind::Assign
+    // Replacing an entry and replacing a Document are separate decisions.
+    // An automatic same-URL navigation replaces the entry in either case.
+    let replace_same_url = kind == LocationNavigationKind::Assign
         && exact_same_href
-        && popup_id.map_or(auto_history, |popup_id| {
+        && popup_id.map_or(auto_history && source_can_access_target, |popup_id| {
             context_host_ptr_from_global_bridge(scope).is_some_and(|host_ptr| {
                 let host = unsafe { &*host_ptr };
                 host.window_scopes_have_same_origin(
@@ -693,13 +695,16 @@ fn navigate_location_object_with_options<'s>(
                     crate::native_bridge::OwnerDispatchScope::LightweightPopup(popup_id),
                 )
             })
-        }) {
+        });
+    let kind = if replace_same_url {
         LocationNavigationKind::Replace
     } else {
         kind
     };
+    // The hash setter filters equivalent fragments before navigation. Full
+    // URL assignments and fragment references still navigate to the anchor
+    // when the resolved URL exactly matches the current one.
     if !matches!(kind, LocationNavigationKind::Reload)
-        && (popup_id.is_none() || resolved.fragment().is_some())
         && is_same_document_fragment_navigation(current_url.as_ref(), &resolved)
     {
         let popup_document_owner = popup_id.and_then(|popup_id| {
@@ -740,8 +745,6 @@ fn navigate_location_object_with_options<'s>(
                             .lightweight_popup_current_document_is_initial_empty(popup_id)
                     })
                 });
-        // The hash setter filters equivalent fragments. A full Location
-        // assignment still visits the anchor, replacing the current entry.
         let effective_kind = match kind {
             LocationNavigationKind::Assign if replaces_initial_about_blank => {
                 LocationNavigationKind::Replace
@@ -1058,6 +1061,7 @@ fn navigate_location_object_with_options<'s>(
             kind
         };
         if (matches!(kind, LocationNavigationKind::Assign)
+            || replace_same_url
             || dispatch_child_navigate_event_for_all_kinds)
             && source_can_access_target
             && !is_javascript_url
