@@ -80,6 +80,37 @@ async fn media_cue_state_and_list_updates_ignore_author_getters() {
 }
 
 #[test]
+fn borrowed_track_apis_create_objects_in_the_receiver_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-track-apis-create-objects-in-the-receiver-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const video = owner.document.createElement('video');
+            const element = owner.document.createElement('track');
+            const mediaProto = caller.HTMLMediaElement.prototype;
+            const list = Object.getOwnPropertyDescriptor(mediaProto, 'textTracks').get.call(video);
+            if (!(list instanceof owner.TextTrackList) || list !== video.textTracks) return false;
+            const track = Object.getOwnPropertyDescriptor(caller.HTMLTrackElement.prototype, 'track').get.call(element);
+            if (!(track instanceof owner.TextTrack) || track !== element.track) return false;
+            const manual = mediaProto.addTextTrack.call(video, 'subtitles', 'manual', 'en');
+            if (!(manual instanceof owner.TextTrack) || list[0] !== manual) return false;
+            try {
+              mediaProto.addTextTrack.call(video, 'invalid');
+              return false;
+            } catch (error) {
+              if (!(error instanceof caller.TypeError)) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn media_cue_updates_use_the_receiver_across_frame_realms() {
     let mut vm = new_parsed_test_vm(
         "https://media-cue-realms.test/",
