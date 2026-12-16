@@ -4,6 +4,79 @@ const JOINT_HISTORY_TRAVERSAL: &str =
     include_str!("../../../tests/fixtures/joint-history-traversal.js");
 
 #[tokio::test]
+async fn queued_child_history_deltas_load_only_the_surviving_document() {
+    let paths = [
+        "/one", "/two", "/three", "/one", "/three", "/two", "/end", "/two",
+    ];
+    let server = StaticHttpServer::spawn(paths.len()).await;
+    let base = server.base_url().origin().ascii_serialization();
+    let loader = static_http_loader([]);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader(&format!("{base}/parent"), &loader);
+    vm.eval(r#"
+        const child = document.createElement('iframe'), loads = [];
+        const path = () => child.contentWindow.location.pathname + child.contentWindow.location.hash;
+        child.onload = () => loads.push(path());
+        child.src = '/one';
+        (document.body || document.documentElement || document).appendChild(child);
+    "#).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads.length)",
+        "1",
+        "initial child load",
+    )
+    .await;
+    let load = async |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+                      action: &str,
+                      count: usize| {
+        let current = vm.eval("path()").unwrap();
+        vm.eval(&format!(
+            "(({{history, location}}) => {{ {action} }})(child.contentWindow)"
+        ))
+        .unwrap();
+        assert_eq!(vm.eval("path()").unwrap(), current, "{action}");
+        advance_page_task_executor_until_eval_equals(
+            vm,
+            &loader,
+            "String(loads.length)",
+            &count.to_string(),
+            action,
+        )
+        .await;
+        assert_eq!(
+            vm.eval("loads.at(-1)").unwrap(),
+            paths[count - 1],
+            "{action}"
+        );
+    };
+    load(&mut vm, "location.assign('/two')", 2).await;
+    load(&mut vm, "location.assign('/three')", 3).await;
+    // Forward is out of range when queued, but valid after Back.
+    vm.eval("child.contentWindow.history.back(); child.contentWindow.history.forward()")
+        .unwrap();
+    for _ in 0..2 {
+        assert!(
+            vm.run_one_history_traversal_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+        assert_eq!(vm.eval("path() + '|' + loads.length").unwrap(), "/three|3");
+    }
+    load(&mut vm, "history.back(); history.back()", 4).await;
+    load(&mut vm, "history.forward(); history.forward()", 5).await;
+    load(&mut vm, "history.back(); history.go(-50)", 6).await;
+    // Going back twice from /end crosses into /two#middle and traverses
+    // within that document before its first load event.
+    vm.eval("child.contentWindow.history.pushState(null, '', '#middle')")
+        .unwrap();
+    load(&mut vm, "location.assign('/end')", 7).await;
+    load(&mut vm, "history.back(); history.back()", 8).await;
+    assert_eq!(server.finish_targets().await, paths);
+}
+
+#[tokio::test]
 async fn joint_history_callbacks_preserve_event_order_and_target_realms() {
     let script = include_str!("../../../tests/fixtures/joint-history-event-order.js");
     for initiator in ["first", "last", "top"] {

@@ -9,6 +9,9 @@ use super::navigation_result::{
     navigation_rejected_dom_exception_result, track_cross_document_traversal_navigation,
 };
 use super::navigation_seed::history_entry_seed_for_traversal;
+use super::navigation_traversal_plan::{
+    HistoryDeltaTraversalPlan, JointTraversalPlan, history_delta_traversal_target,
+};
 use super::navigation_window::{navigation_document_is_live, window_navigation_for_holder};
 use super::navigation_window::{window_history_for_holder, window_task_target_for_runtime_owner};
 use super::*;
@@ -155,9 +158,6 @@ fn apply_history_traversal_by_delta(
     let Some(history) = window_history_for_holder(scope, owner) else {
         return;
     };
-    use super::navigation_traversal_plan::{
-        HistoryDeltaTraversalPlan, history_delta_traversal_target,
-    };
     let target = match history_delta_traversal_target(scope, history, delta, Some(from)) {
         Some(HistoryDeltaTraversalPlan::Traverse(target)) => target,
         Some(HistoryDeltaTraversalPlan::Denied) => return,
@@ -179,7 +179,50 @@ fn apply_history_traversal_by_delta(
             return;
         }
     };
+    // A second queued delta can supersede an iframe load before the new
+    // Document becomes active. Advance the shared cursor without replacing
+    // the Window that owns the next task. Opposite deltas can land back on
+    // the live step without needing a load at all.
+    if (target.core.delta() == 0 && target.targets.is_empty())
+        || host
+            .following_history_delta(exact_target)
+            .is_some_and(|next| supersedes_child_document_load(scope, history, &target, next))
+    {
+        let binding = super::session_history::binding(scope, host, owner);
+        host.commit_active_history_delta_position(binding.popup, target.step());
+        return;
+    }
     super::session_history_traversal::apply_step(scope, host, exact_target, target.step(), None);
+}
+
+fn supersedes_child_document_load<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    history: v8::Local<'s, v8::Object>,
+    current: &JointTraversalPlan<'s>,
+    delta: i64,
+) -> bool {
+    let [change] = current.core.changes() else {
+        return false;
+    };
+    let (Some(from), Some(to)) = (&change.from, &change.to) else {
+        return false;
+    };
+    // Same-document steps have observable events. Leave root navigations
+    // and changes spanning multiple frames to the normal commit barrier.
+    if change.context == moli_session_history::SessionHistoryContextId::ROOT
+        || from.document == to.document
+    {
+        return false;
+    }
+    let Some(HistoryDeltaTraversalPlan::Traverse(next)) =
+        history_delta_traversal_target(scope, history, delta, Some(current.step()))
+    else {
+        return false;
+    };
+    next.core
+        .changes()
+        .iter()
+        .all(|other| other.context == change.context)
 }
 
 fn traversal_target_entry<'s>(
