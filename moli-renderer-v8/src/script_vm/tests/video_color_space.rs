@@ -79,3 +79,26 @@ async fn video_color_space_clone_rejection_preserves_message_ports_and_indexed_d
         "[]"
     );
 }
+
+#[test]
+fn video_color_space_to_json_returns_independent_ordered_snapshots() {
+    let mut vm = new_storage_html_test_vm("https://video-color-snapshot.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            const color = new VideoColorSpace({ fullRange: false, primaries: 'bt709' });
+            const serialize = other.VideoColorSpace.prototype.toJSON;
+            const first = serialize.call(color);
+            first.fullRange = true;
+            delete first.primaries;
+            Object.freeze(first);
+            const second = serialize.call(color);
+            if (first === second || second.fullRange !== false || second.primaries !== 'bt709') return 'alias';
+            if (second.matrix !== null || second.transfer !== null) return 'defaults';
+            if (color.fullRange !== false || color.primaries !== 'bt709') return 'native state';
+            if (Object.keys(second).join() !== 'fullRange,matrix,primaries,transfer') return 'order';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
