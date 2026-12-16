@@ -237,6 +237,15 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
     ) -> Option<FrameDocumentClassicScriptSchedulerWork> {
+        self.refresh_child_browsing_context_internal(scope, handle, false)
+    }
+
+    fn refresh_child_browsing_context_internal(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+        srcdoc_set: bool,
+    ) -> Option<FrameDocumentClassicScriptSchedulerWork> {
         // Reinsertion from an abort/navigateerror handler creates a new Window.
         // Finish only the retiring context before installing its successor.
         if self
@@ -250,9 +259,16 @@ impl PageScriptHost {
             Some(attribute_bootstrap) => {
                 let existing = self.child_browsing_contexts.get(&handle).cloned();
                 let is_new = existing.is_none();
-                let attribute_bootstrap_changed = existing
-                    .as_ref()
-                    .is_some_and(|entry| entry.attribute_bootstrap_changed(&attribute_bootstrap));
+                // Setting srcdoc navigates even if its markup is unchanged. Rediscovering
+                // the same frame or refreshing its name must keep the live Document.
+                let is_srcdoc = matches!(
+                    attribute_bootstrap,
+                    ChildBrowsingContextBootstrap::Srcdoc { .. }
+                );
+                let attribute_bootstrap_changed = existing.as_ref().is_some_and(|entry| {
+                    (srcdoc_set && is_srcdoc)
+                        || entry.attribute_bootstrap_changed(&attribute_bootstrap)
+                });
                 let frame_id = existing
                     .as_ref()
                     .map(|entry| entry.frame_id().to_owned())
@@ -273,12 +289,10 @@ impl PageScriptHost {
                     if let Some(url) =
                         Self::child_browsing_context_navigation_entry_url(&attribute_bootstrap)
                     {
-                        let appends_committed_srcdoc_navigation = matches!(
-                            attribute_bootstrap,
-                            ChildBrowsingContextBootstrap::Srcdoc { .. }
-                        ) && existing
-                            .as_ref()
-                            .is_some_and(|entry| !entry.has_uncommitted_navigation_seed());
+                        let appends_committed_srcdoc_navigation = is_srcdoc
+                            && existing
+                                .as_ref()
+                                .is_some_and(|entry| !entry.has_uncommitted_navigation_seed());
                         if appends_committed_srcdoc_navigation {
                             Self::apply_child_browsing_context_navigation_to_entry_seed(
                                 &mut seed, &url,
@@ -1097,8 +1111,10 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
+        srcdoc_set: bool,
     ) {
-        if let Some(work) = self.refresh_child_browsing_context(scope, handle) {
+        if let Some(work) = self.refresh_child_browsing_context_internal(scope, handle, srcdoc_set)
+        {
             self.push_child_document_script_ready_input(work);
         }
     }
