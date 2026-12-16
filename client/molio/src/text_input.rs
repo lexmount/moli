@@ -59,6 +59,16 @@ impl MoliTextInputBridge {
         Some(sequence)
     }
 
+    pub fn paste(&mut self, text: Option<&str>) -> Option<u64> {
+        self.document?;
+        let editor = self.editor.as_mut()?;
+        // Even an empty paste can change the editor in keydown or paste
+        // listeners. Chain the next edit to the renderer's actual result.
+        let (sequence, _) = self.edits.reserve();
+        predict_paste(editor, text.unwrap_or_default());
+        Some(sequence)
+    }
+
     pub fn edit(&mut self, action: RendererViewportEditAction) -> Option<RendererViewportEdit> {
         let document = self.document?;
         let editor = self.editor.as_mut()?;
@@ -84,10 +94,7 @@ impl MoliTextInputBridge {
                 commit_text(editor, &replacement, text);
             }
             RendererViewportEditAction::Cut { .. } => predict_cut(editor),
-            RendererViewportEditAction::Paste { text } => {
-                let replacement = replacement_range(editor, &None);
-                commit_text(editor, &replacement, text);
-            }
+            RendererViewportEditAction::Paste { text } => predict_paste(editor, text),
             RendererViewportEditAction::Finish | RendererViewportEditAction::Cancel => {
                 editor.marked = None
             }
@@ -141,6 +148,13 @@ fn predict_cut(editor: &mut RendererViewportEditor) {
     if editor.marked.is_none() && !editor.password && !editor.selection.is_empty() {
         let selection = editor.selection.clone();
         commit_text(editor, &selection, "");
+    }
+}
+
+fn predict_paste(editor: &mut RendererViewportEditor, text: &str) {
+    if !text.is_empty() {
+        let replacement = replacement_range(editor, &None);
+        commit_text(editor, &replacement, text);
     }
 }
 

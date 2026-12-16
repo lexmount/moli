@@ -732,14 +732,7 @@ impl MoliSurface {
             };
             let action = if shortcut == "v" {
                 let text = cx.read_from_clipboard().and_then(|item| item.text());
-                let sequence = text
-                    .as_ref()
-                    .filter(|text| !text.is_empty())
-                    .and_then(|text| {
-                        self.text_input
-                            .edit(RendererViewportEditAction::Paste { text: text.clone() })
-                            .map(|edit| edit.sequence)
-                    });
+                let sequence = self.text_input.paste(text.as_deref());
                 ClipboardAction::Paste { text, sequence }
             } else {
                 let (reply, text) = oneshot::channel();
@@ -1177,6 +1170,15 @@ mod tests {
 
     #[test]
     fn cut_during_preedit_keeps_escape_routed_to_composition_cancel() -> anyhow::Result<()> {
+        check_preedit_shortcut("x")
+    }
+
+    #[test]
+    fn empty_paste_during_preedit_keeps_escape_routed_to_cancel() -> anyhow::Result<()> {
+        check_preedit_shortcut("v")
+    }
+
+    fn check_preedit_shortcut(key: &str) -> anyhow::Result<()> {
         let mut app = TestAppContext::single();
         let handle = app.open_window(size(px(160.), px(120.)), MoliSurface::new);
         let mut cx = VisualTestContext::from_window(handle.into(), &app);
@@ -1203,22 +1205,31 @@ mod tests {
         })?;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-            "cmd-x"
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
         } else {
-            "ctrl-x"
-        });
+            "ctrl"
+        };
+        cx.simulate_keystrokes(&format!("{modifier}-{key}"));
         handle.update(&mut cx, |surface, _, _| {
             assert_eq!(surface.text_input.editor(), Some(&editor));
         })?;
-        // Escape can arrive before the renderer acknowledges the cut.
+        // Escape can arrive before the renderer acknowledges the shortcut.
         cx.simulate_keystrokes("escape");
         let mut commands = std::iter::from_fn(|| received.try_recv().ok());
         let sequence = commands.find_map(|command| match command {
             TabCommand::Clipboard {
                 action: ClipboardAction::Cut { sequence, .. },
                 ..
-            } => sequence,
+            } if key == "x" => sequence,
+            TabCommand::Clipboard {
+                action:
+                    ClipboardAction::Paste {
+                        text: None,
+                        sequence,
+                    },
+                ..
+            } if key == "v" => sequence,
             _ => None,
         });
         assert!(sequence.is_some());
