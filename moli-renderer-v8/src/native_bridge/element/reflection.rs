@@ -269,6 +269,11 @@ pub(super) enum DomStringReflection {
     TableWidth,
     TrackLabel,
     UlType,
+    SvgAnchorDownload,
+    SvgAnchorRel,
+    SvgAnchorHreflang,
+    SvgAnchorType,
+    SvgAnchorReferrerPolicy,
     SvgMarkerOrient,
     Count,
 }
@@ -833,6 +838,26 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
             DomStringReflectionDescriptor::new("HTMLUListElement", "type", "type"),
         ),
         (
+            DomStringReflection::SvgAnchorDownload,
+            DomStringReflectionDescriptor::new("SVGAElement", "download", "download"),
+        ),
+        (
+            DomStringReflection::SvgAnchorRel,
+            DomStringReflectionDescriptor::new("SVGAElement", "rel", "rel"),
+        ),
+        (
+            DomStringReflection::SvgAnchorHreflang,
+            DomStringReflectionDescriptor::new("SVGAElement", "hreflang", "hreflang"),
+        ),
+        (
+            DomStringReflection::SvgAnchorType,
+            DomStringReflectionDescriptor::new("SVGAElement", "type", "type"),
+        ),
+        (
+            DomStringReflection::SvgAnchorReferrerPolicy,
+            DomStringReflectionDescriptor::new("SVGAElement", "referrerpolicy", "referrerPolicy"),
+        ),
+        (
             DomStringReflection::SvgMarkerOrient,
             DomStringReflectionDescriptor::new("SVGMarkerElement", "orient", "orient"),
         ),
@@ -870,6 +895,7 @@ pub(super) enum UsvStringReflection {
     ModCite,
     ObjectCodeBase,
     ObjectData,
+    SvgAnchorPing,
     QuoteCite,
     Count,
 }
@@ -902,6 +928,10 @@ const USV_STRING_REFLECTION_DESCRIPTORS: &[(UsvStringReflection, ReflectedAttrib
     (
         UsvStringReflection::ObjectData,
         ReflectedAttributeDescriptor::new("HTMLObjectElement", "data", "data"),
+    ),
+    (
+        UsvStringReflection::SvgAnchorPing,
+        ReflectedAttributeDescriptor::new("SVGAElement", "ping", "ping"),
     ),
     (
         UsvStringReflection::QuoteCite,

@@ -1332,6 +1332,40 @@ fn retained_svg_points_do_not_overwrite_replaced_or_removed_coordinates() {
 }
 
 #[test]
+fn svg_anchor_metadata_uses_dom_string_and_usv_string_reflection() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-anchor-metadata-uses-dom-string-and-usv-string-reflection.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const anchor = document.createElementNS('http://www.w3.org/2000/svg', 'a');
+          for (const name of ['download', 'rel', 'hreflang', 'type']) {
+            const descriptor = Object.getOwnPropertyDescriptor(SVGAElement.prototype, name);
+            if (!descriptor || !descriptor.enumerable) return false;
+            anchor[name] = '\ud83c\udf31MiXeD';
+            if (anchor.getAttribute(name) !== '\ud83c\udf31MiXeD' || anchor[name] !== '\ud83c\udf31MiXeD') return false;
+            anchor.removeAttribute(name);
+            if (anchor[name] !== '') return false;
+            let converted = false;
+            try {
+              descriptor.set.call({}, {toString() { converted = true; return 'bad'; }});
+              return false;
+            } catch (error) {
+              if (!(error instanceof TypeError) || converted) return false;
+            }
+          }
+          anchor.ping = '\ud800 /two';
+          if (anchor.getAttribute('ping') !== '\ufffd /two' || anchor.ping !== '\ufffd /two') return false;
+          anchor.referrerPolicy = 'ORIGIN';
+          if (anchor.referrerPolicy !== 'origin' || anchor.getAttribute('referrerpolicy') !== 'ORIGIN') return false;
+          anchor.referrerPolicy = 'unknown';
+          return anchor.referrerPolicy === '';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_animated_boolean_reflects_preserve_alpha() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-boolean.test/",
