@@ -130,6 +130,29 @@ fn focus_callbacks_can_redirect_or_cancel_a_transition() {
 }
 
 #[test]
+fn dialog_autofocus_skips_foreign_attributes() {
+    let mut vm = new_parsed_test_vm("https://dialog-autofocus.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const dialog = document.createElement('dialog');
+          const first = document.createElement('input');
+          const second = document.createElement('input');
+          first.setAttributeNS('urn:other', 'autofocus', '');
+          second.autofocus = true;
+          dialog.append(first, second);
+          document.body.append(dialog);
+          dialog.showModal();
+          return document.activeElement === second;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn blur_callbacks_keep_focus_within_on_common_flat_tree_ancestors() {
     let mut vm = new_storage_html_test_vm("https://example.com/");
     let result = vm

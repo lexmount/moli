@@ -189,7 +189,7 @@ fn autofocus_popover_descendant(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .is_some_and(|element| element.has_attribute("autofocus"))
+        .is_some_and(|element| element.has_attribute_ns("", "autofocus"))
     {
         focus_element(scope, runtime_ptr, handle);
         return;
@@ -211,7 +211,7 @@ fn first_light_tree_autofocus_descendant(
             .dom_host()
             .node(handle)
             .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute("autofocus"))
+            .is_some_and(|element| element.has_attribute_ns("", "autofocus"))
             && is_focusable(runtime, handle)
         {
             return Some(handle);

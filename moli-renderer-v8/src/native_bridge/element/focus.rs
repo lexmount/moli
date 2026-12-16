@@ -293,7 +293,7 @@ fn first_delegates_focus_descendant(
             .dom_host()
             .node(handle)
             .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute("autofocus"));
+            .is_some_and(|element| element.has_attribute_ns("", "autofocus"));
         if (!autofocus_only || autofocus) && is_focusable(runtime, handle) {
             return Some(handle);
         }
@@ -376,7 +376,7 @@ fn first_autofocus_candidate(runtime: &PageScriptHost) -> Option<DomHandle> {
             stack.extend(children);
             continue;
         };
-        if element.has_attribute("autofocus") && is_focusable(runtime, handle) {
+        if element.has_attribute_ns("", "autofocus") && is_focusable(runtime, handle) {
             return Some(handle);
         }
         let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();

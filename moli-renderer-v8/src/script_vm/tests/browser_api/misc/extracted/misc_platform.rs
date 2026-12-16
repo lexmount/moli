@@ -244,6 +244,33 @@ fn moving_open_popover_between_documents_clears_internal_open_state() {
     assert_eq!(result, "true|false|true");
 }
 #[test]
+fn popover_autofocus_skips_foreign_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://autofocus-candidates.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const panel = document.createElement('div');
+          panel.popover = 'manual';
+          const first = document.createElement('input');
+          const second = document.createElement('input');
+          first.setAttributeNS('urn:other', 'autofocus', '');
+          second.autofocus = true;
+          panel.append(first, second);
+          document.body.append(panel);
+          panel.showPopover();
+          return document.activeElement === second;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn showing_autofocus_popover_uses_focus_delegation() {
     let mut vm = new_storage_test_vm("https://popover-autofocus-delegates.test/");
 
