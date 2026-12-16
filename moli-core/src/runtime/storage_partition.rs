@@ -292,6 +292,11 @@ impl StoragePartitionState {
         self.cookie_store.clone()
     }
 
+    /// Root for transient files owned by this partition. Removed when the partition drops.
+    pub fn temporary_directory(&self) -> &Path {
+        self.temporary_directory.path()
+    }
+
     /// Anonymous backing shared by resource runtimes and body captures in this partition.
     pub fn disk_pool(&self) -> Option<DiskPool> {
         self.disk_pool.clone()

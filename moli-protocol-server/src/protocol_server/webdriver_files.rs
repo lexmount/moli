@@ -2,7 +2,6 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -27,8 +26,8 @@ pub(super) async fn selected_files_from_paths(
 
 pub(super) fn uploaded_file_from_base64_zip(
     base64_zip: &str,
-    session_id: &str,
-) -> Result<std::path::PathBuf, String> {
+    parent: &Path,
+) -> Result<PathBuf, String> {
     let compact = compact_base64_upload_payload(base64_zip, MAX_UPLOAD_BASE64_CHARS)?;
     let zip_data = BASE64_STANDARD
         .decode(compact)
@@ -37,8 +36,7 @@ pub(super) fn uploaded_file_from_base64_zip(
         return Err(format!("ZIP archive too large: {} bytes", zip_data.len()));
     }
     let entry = sole_zip_file_entry(&zip_data)?;
-    let directory = unique_upload_directory(session_id);
-    fs::create_dir_all(&directory)
+    let directory = create_transfer_directory(parent)
         .map_err(|error| format!("unable to create upload directory: {error}"))?;
     let path = directory.join(entry.name);
     if let Err(error) = fs::write(&path, entry.bytes) {
@@ -64,16 +62,10 @@ pub(super) fn downloadable_file_bytes(file_path: &Path) -> Result<Vec<u8>, Strin
     read_file_bytes_with_limit(file_path, MAX_DOWNLOAD_BYTES)
 }
 
-pub(super) fn unique_download_directory(session_id: &str) -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "moli-webdriver-download-{}-{}-{nonce}",
-        std::process::id(),
-        sanitize_path_segment(session_id)
-    ))
+pub(super) fn create_transfer_directory(parent: &Path) -> std::io::Result<PathBuf> {
+    let directory = parent.join(format!("webdriver-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&directory)?;
+    Ok(directory)
 }
 
 fn read_file_bytes_with_limit(file_path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -267,28 +259,6 @@ fn safe_upload_file_name(name: &str) -> Result<String, String> {
     Ok(candidate.to_owned())
 }
 
-fn unique_upload_directory(session_id: &str) -> std::path::PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "moli-webdriver-upload-{}-{}-{nonce}",
-        std::process::id(),
-        sanitize_path_segment(session_id)
-    ))
-}
-
-fn sanitize_path_segment(value: &str) -> String {
-    value
-        .chars()
-        .map(|character| match character {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => character,
-            _ => '_',
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,8 +336,7 @@ mod tests {
 
     #[test]
     fn webdriver_download_file_reader_rejects_after_limit_without_full_read() {
-        let directory = unique_download_directory("download-reader-limit-test");
-        fs::create_dir_all(&directory).expect("test download directory should be created");
+        let directory = create_transfer_directory(&std::env::temp_dir()).unwrap();
         let path = directory.join("large.txt");
         fs::write(&path, b"abcdef").expect("test download file should be written");
 

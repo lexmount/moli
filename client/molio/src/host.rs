@@ -190,6 +190,7 @@ impl BrowserHost {
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let directory = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+            .or_else(|| profile.as_ref().map(|root| root.join("Downloads")))
             .unwrap_or_else(|| std::env::temp_dir().join("molio-downloads"));
         Self::start_host(
             profile,
