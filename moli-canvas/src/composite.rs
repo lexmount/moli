@@ -64,6 +64,30 @@ impl CompositeOperation {
         )
     }
 
+    /// Composite straight RGBA8 pixels and return straight RGBA8.
+    pub fn apply_rgba8(self, destination: [u8; 4], source: [u8; 4]) -> [u8; 4] {
+        if source[3] == 0 && !self.affects_transparent_source() {
+            return destination;
+        }
+        let premultiply = |pixel: [u8; 4]| {
+            let mut channels = pixel.map(|byte| f32::from(byte) / 255.0);
+            let alpha = channels[3];
+            for channel in &mut channels[..3] {
+                *channel *= alpha;
+            }
+            channels
+        };
+        let mut output = self.apply(premultiply(destination), premultiply(source));
+        let alpha = output[3];
+        if alpha == 0.0 {
+            return [0; 4];
+        }
+        for channel in &mut output[..3] {
+            *channel /= alpha;
+        }
+        output.map(|channel| (channel * 255.0).round_ties_even() as u8)
+    }
+
     /// Composite two premultiplied RGBA pixels and return premultiplied RGBA.
     pub fn apply(self, destination: [f32; 4], source: [f32; 4]) -> [f32; 4] {
         let sa = source[3];
@@ -209,6 +233,55 @@ fn set_sat(mut c: [f32; 3], target: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgba8_operations_match_chromium_reference_pixels() {
+        let samples = include_str!("composite_chromium_145.tsv")
+            .lines()
+            .filter(|row| !row.starts_with('#'));
+        let mut count = 0;
+        for row in samples {
+            let mut columns = row.split_ascii_whitespace();
+            let name = columns.next().unwrap();
+            let operation = CompositeOperation::parse(name).unwrap();
+            assert_eq!(operation.as_str(), name);
+            let mut pixel =
+                || -> [u8; 4] { std::array::from_fn(|_| columns.next().unwrap().parse().unwrap()) };
+            let source = pixel();
+            let destination = pixel();
+            let expected = pixel();
+            assert!(columns.next().is_none());
+            let actual = operation.apply_rgba8(destination, source);
+            // The browser quantizes intermediate premultiplied channels to bytes.
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(&a, b)| a.abs_diff(b) <= 3),
+                "{name}: {source:?} over {destination:?}: {actual:?} != {expected:?}"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 108);
+    }
+
+    #[test]
+    fn transparent_rgba8_input_respects_the_operation() {
+        let destination = [17, 33, 65, 1];
+        let transparent = [255, 0, 100, 0];
+        assert_eq!(
+            CompositeOperation::SourceOver.apply_rgba8(destination, transparent),
+            destination
+        );
+        assert_eq!(
+            CompositeOperation::Copy.apply_rgba8(destination, transparent),
+            [0; 4]
+        );
+        assert_eq!(
+            CompositeOperation::DestinationIn.apply_rgba8(destination, transparent),
+            [0; 4]
+        );
+    }
 
     fn close(actual: [f32; 4], expected: [f32; 4]) {
         for (a, b) in actual.into_iter().zip(expected) {
