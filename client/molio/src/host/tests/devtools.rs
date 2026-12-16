@@ -150,7 +150,7 @@ async fn devtools_reload_keeps_the_displayed_viewport_for_scripts_and_pointer_in
     let document = client.reload_displayed_tab(&tab).await?;
     assert_eq!(client.eval("window.initialSize").await?, json!([40, 30, 2]));
     tab.commands
-        .send(TabCommand::Pointer(RendererViewportPointerInput {
+        .send(TabCommand::pointer(RendererViewportPointerInput {
             document,
             viewport_revision: 1,
             event: "mousemove",
