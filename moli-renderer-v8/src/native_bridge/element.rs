@@ -736,8 +736,8 @@ pub(crate) use styles::{
     style_get_property_value_callback, style_item_callback, style_length_getter_callback,
     style_property_names_from_object, style_property_value_from_object,
     style_remove_property_callback, style_set_property_callback,
-    style_typed_easing_values_from_object, style_typed_numeric_values_from_object,
-    style_typed_paint_order_value_from_object,
+    style_typed_component_value_from_object, style_typed_easing_values_from_object,
+    style_typed_numeric_values_from_object,
 };
 pub(super) use styles::{
     build_style_wrapper_template, node_style_getter_function, node_style_setter_function,

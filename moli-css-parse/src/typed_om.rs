@@ -164,8 +164,8 @@ pub fn parse_typed_style_value(
     .ok()?;
     let mut block = PropertyDeclarationBlock::new();
     block.extend(declarations.drain(), Importance::Normal);
-    if id.longhand_id() == Some(LonghandId::PaintOrder)
-        && let Some(value) = paint_order_value_from_block(&block)
+    if let Some(longhand) = explicit_component_longhand(property)
+        && let Some(value) = typed_component_value_from_block(&block, longhand)
     {
         return Some(value);
     }
@@ -227,29 +227,54 @@ pub fn parse_typed_style_value(
     })
 }
 
-pub(crate) fn paint_order_value_from_block(
-    block: &PropertyDeclarationBlock,
-) -> Option<ParsedTypedStyleValue> {
-    let (declaration, _) = block.get(PropertyDeclarationId::Longhand(LonghandId::PaintOrder))?;
-    typed_paint_order_value(declaration)
+/// These properties can serialize a pair and a single keyword identically.
+/// Read their components from the declaration before CSSOM shortens the value.
+pub fn explicit_component_longhand(property: &str) -> Option<LonghandId> {
+    if property.eq_ignore_ascii_case("paint-order") {
+        Some(LonghandId::PaintOrder)
+    } else if property.eq_ignore_ascii_case("scroll-snap-type") {
+        Some(LonghandId::ScrollSnapType)
+    } else {
+        None
+    }
 }
 
-/// Reify a native paint-order declaration while retaining explicit list components.
-pub fn typed_paint_order_value(declaration: &PropertyDeclaration) -> Option<ParsedTypedStyleValue> {
-    let PropertyDeclaration::PaintOrder(order) = declaration else {
-        return None;
-    };
-    let css_text = order.to_css_string();
-    let values = order.to_typed_value_list().map(TypedStyleValueList::Native);
-    let declaration_text = values
-        .is_none()
-        .then(|| order.specified_components_to_css_string())
-        .filter(|text| *text != css_text);
-    Some(ParsedTypedStyleValue {
-        css_text,
-        values,
-        declaration_text,
-    })
+pub(crate) fn typed_component_value_from_block(
+    block: &PropertyDeclarationBlock,
+    longhand: LonghandId,
+) -> Option<ParsedTypedStyleValue> {
+    let (declaration, _) = block.get(PropertyDeclarationId::Longhand(longhand))?;
+    typed_component_value(declaration)
+}
+
+/// Keep the full component list for copies of an opaque Typed OM value.
+pub fn typed_component_value(declaration: &PropertyDeclaration) -> Option<ParsedTypedStyleValue> {
+    fn reify<T: ToCss + ToTyped>(
+        value: &T,
+        components: impl FnOnce() -> String,
+    ) -> ParsedTypedStyleValue {
+        let css_text = value.to_css_string();
+        let values = value.to_typed_value_list().map(TypedStyleValueList::Native);
+        let declaration_text = values
+            .is_none()
+            .then(components)
+            .filter(|text| *text != css_text);
+        ParsedTypedStyleValue {
+            css_text,
+            values,
+            declaration_text,
+        }
+    }
+
+    match declaration {
+        PropertyDeclaration::PaintOrder(value) => {
+            Some(reify(value, || value.specified_components_to_css_string()))
+        }
+        PropertyDeclaration::ScrollSnapType(value) => {
+            Some(reify(value, || value.specified_components_to_css_string()))
+        }
+        _ => None,
+    }
 }
 
 // These declarations' serialized forms preserve the distinction between a

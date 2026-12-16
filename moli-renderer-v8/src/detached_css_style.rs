@@ -1897,17 +1897,18 @@ pub(crate) fn css_declaration_typed_easing_values<'s>(
     with_rule_style_declarations(scope, rule, |block| block.typed_easing_values(name))?
 }
 
-pub(crate) fn css_declaration_typed_paint_order_value<'s>(
+pub(crate) fn css_declaration_typed_component_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
+    longhand: style::properties::LonghandId,
 ) -> Option<moli_css_parse::ParsedTypedStyleValue> {
     if crate::native_bridge::element::is_live_style_declaration_object(scope, style) {
-        return crate::native_bridge::element::style_typed_paint_order_value_from_object(
-            scope, style,
+        return crate::native_bridge::element::style_typed_component_value_from_object(
+            scope, style, longhand,
         );
     }
     let rule = style_rule_owner(scope, style)?;
-    with_rule_style_declarations(scope, rule, |block| block.typed_paint_order_value())?
+    with_rule_style_declarations(scope, rule, |block| block.typed_component_value(longhand))?
 }
 
 pub(crate) fn set_typed_css_declaration_property<'s>(

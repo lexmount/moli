@@ -116,8 +116,8 @@ pub use typed_declaration::{
 };
 pub use typed_om::{
     ParsedTypedStyleValue, TypedEasingValue, TypedImageValue, TypedStyleValueList,
-    computed_typed_style_value_list, is_svg_stroke_length, parse_typed_style_value,
-    reify_unparsed_style_value, typed_paint_order_value,
+    computed_typed_style_value_list, explicit_component_longhand, is_svg_stroke_length,
+    parse_typed_style_value, reify_unparsed_style_value, typed_component_value,
 };
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,

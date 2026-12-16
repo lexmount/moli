@@ -374,9 +374,9 @@ fn style_values_for_property<'s>(
     };
     if !native_bridge::element::style_declaration_is_computed(scope, style) {
         crate::style_engine::ensure_stylo_browser_compat_prefs();
-        if property == "paint-order"
+        if let Some(longhand) = moli_css_parse::explicit_component_longhand(property)
             && let Some(parsed) =
-                detached_css_style::css_declaration_typed_paint_order_value(scope, style)
+                detached_css_style::css_declaration_typed_component_value(scope, style, longhand)
         {
             return values::from_parsed(scope, property, &text, parsed, None);
         }

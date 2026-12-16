@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use style::properties::PropertyId;
+use style::properties::{LonghandId, PropertyId};
 
 use crate::CssDeclarationBlock;
 
@@ -64,9 +64,14 @@ pub enum CssDeclaredNumericValue {
 pub type CssDeclaredNumericValues = Vec<Option<CssDeclaredNumericValue>>;
 
 impl CssDeclarationBlock {
-    /// Read paint-order before CSSOM serialization shortens its list.
-    pub fn typed_paint_order_value(&self) -> Option<crate::ParsedTypedStyleValue> {
-        self.with_declarations(crate::typed_om::paint_order_value_from_block)
+    /// Read explicit components before CSSOM serialization shortens their list.
+    pub fn typed_component_value(
+        &self,
+        longhand: LonghandId,
+    ) -> Option<crate::ParsedTypedStyleValue> {
+        self.with_declarations(|block| {
+            crate::typed_om::typed_component_value_from_block(block, longhand)
+        })
     }
 
     pub fn has_typed_numeric_values(&self) -> bool {
