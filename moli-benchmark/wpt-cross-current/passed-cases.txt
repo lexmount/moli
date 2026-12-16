@@ -3886,6 +3886,7 @@ css/css-typed-om/the-stylepropertymap/properties/border-width.html
 css/css-typed-om/the-stylepropertymap/properties/bottom.html
 css/css-typed-om/the-stylepropertymap/properties/box-shadow.html
 css/css-typed-om/the-stylepropertymap/properties/box-sizing.html
+css/css-typed-om/the-stylepropertymap/properties/break.html
 css/css-typed-om/the-stylepropertymap/properties/caption-side.html
 css/css-typed-om/the-stylepropertymap/properties/caret-color.html
 css/css-typed-om/the-stylepropertymap/properties/center-coordinate.html
