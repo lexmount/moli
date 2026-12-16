@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
+prepare_v8_python "$work" "$(command -v python3)"
 if [[ ! -d "$src/.git" ]]; then
-    git clone --depth 1 --branch v152.2.0 https://github.com/denoland/rusty_v8.git "$src"
+    git clone --depth 1 --branch "v$v8_version" https://github.com/denoland/rusty_v8.git "$src"
 fi
 cd "$src"
-[[ $(git rev-parse HEAD) == 2768994f664e8a6e3aba27503606c58339136e2a ]]
+[[ $(git rev-parse HEAD) == "$rusty_commit" ]]
 git submodule update --init --recursive --depth 1 --jobs 8
-[[ $(git -C v8 rev-parse HEAD) == c4ca1eccb90c5464d826b7713dc27178a53b0cfe ]]
+[[ $(git -C v8 rev-parse HEAD) == "$v8_commit" ]]
 # Standalone rusty_v8 omits the Android gclient checkouts and args file.
 # Pull the two GN dependencies from this V8 revision's DEPS.
 checkout_dependency() {
@@ -39,13 +40,13 @@ printf 'android_ndk_version = "28.2.13676358"\n' > build/config/gclient_args.gni
 patch="$repo/moli-headless/android/external-ndk.patch"
 if ! git apply --reverse --check "$patch" 2>/dev/null; then git apply "$patch"; fi
 for name in binding.cc binding.hpp; do
-    file="$repo/vendor/v8-152.2.0/src/$name"
+    file="$repo/vendor/v8-$v8_version/src/$name"
     cmp -s "$file" "src/$name" || cp "$file" "src/$name"
 done
 
 # Use the same Chromium compiler for V8 and Moli's C++ extensions.
 if [[ -z ${CLANG_BASE_PATH:-} ]]; then
-    export CLANG_BASE_PATH="$work/clang"
+    export CLANG_BASE_PATH="$work/clang-$v8_version"
     if [[ ! -x "$CLANG_BASE_PATH/bin/clang" ]]; then
         mkdir -p "$CLANG_BASE_PATH"
         curl -fsSL --retry 3 https://storage.googleapis.com/chromium-browser-clang/Linux_x64/clang-llvmorg-23-init-19482-g53d18800-1.tar.xz -o "$work/clang.tar.xz"
@@ -53,7 +54,7 @@ if [[ -z ${CLANG_BASE_PATH:-} ]]; then
         tar -xJf "$work/clang.tar.xz" -C "$CLANG_BASE_PATH"
     fi
 fi
-export CARGO_TARGET_DIR="${MOLI_ANDROID_V8_TARGET_DIR:-$work/v8-target}" V8_FROM_SOURCE=1
+export CARGO_TARGET_DIR="${MOLI_ANDROID_V8_TARGET_DIR:-$work/v8-target-$v8_version}" V8_FROM_SOURCE=1
 export MOLI_ANDROID_CLANG_ARGS="--target=$target$api --sysroot=$tool/sysroot -resource-dir=$("$CLANG_BASE_PATH/bin/clang" -print-resource-dir)"
 export GN_ARGS="v8_target_cpu=\"$cpu\" target_cpu=\"$cpu\" target_os=\"android\" default_min_sdk_version=$api android_ndk_api_level=$api symbol_level=0 v8_monolithic_for_shared_library=true"
 cargo build --locked --release --target "$target"

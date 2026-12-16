@@ -3,16 +3,15 @@ set -euo pipefail
 work=${MOLI_IOS_BUILD_DIR:-"${TMPDIR:-/tmp}/moli-ios"}
 ios=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$ios/../.." && pwd)
-rusty_commit=2768994f664e8a6e3aba27503606c58339136e2a
-v8_commit=c4ca1eccb90c5464d826b7713dc27178a53b0cfe
+source "$repo/scripts/v8-version.sh"
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || { echo 'Apple Silicon and Xcode required' >&2; exit 1; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 source "$ios/target.sh" "${1:-device}"
-source="$work/rusty_v8"
+source="$work/rusty_v8-$v8_version"
 if [[ ! -d "$source/.git" ]]; then
-    git clone --depth 1 --branch v152.2.0 https://github.com/denoland/rusty_v8.git "$source"
+    git clone --depth 1 --branch "v$v8_version" https://github.com/denoland/rusty_v8.git "$source"
 fi
 cd "$source"
 [[ $(git rev-parse HEAD) == "$rusty_commit" ]]
@@ -41,10 +40,7 @@ python=$(command -v "${PYTHON:-python3}")
 if [[ "$python" == /usr/bin/python3 ]]; then
     python="$developer_dir/usr/bin/python3"
 fi
-mkdir -p "$work/host-tools/bin"
-ln -sfn "$python" "$work/host-tools/bin/python3"
-export PATH="$work/host-tools/bin:$PATH"
-export PYTHON="$work/host-tools/bin/python3"
+prepare_v8_python "$work" "$python"
 export LIBCLANG_PATH=${LIBCLANG_PATH:-"$developer_dir/Toolchains/XcodeDefault.xctoolchain/usr/lib"}
 if [[ -z ${CLANG_BASE_PATH:-} ]]; then
     clang_version=$(PYTHONPATH=tools/clang/scripts PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -c 'from update import PACKAGE_VERSION; print(PACKAGE_VERSION)')
@@ -63,7 +59,7 @@ fi
 # configured proxy, unlike the upstream Python HTTPSConnection downloader.
 fetch_tool() {
     local package=$1 version=$2 tool=$3
-    local dir="$work/host-tools/$tool" api instance url
+    local dir="$work/host-tools/$v8_version/$tool" api instance url
     [[ -x "$dir/$tool" ]] && return 0
     api=https://chrome-infra-packages.appspot.com/_ah/api/repo/v1
     mkdir -p "$dir"
@@ -79,11 +75,11 @@ fetch_tool() {
 }
 if [[ -z ${GN:-} ]]; then
     fetch_tool gn/gn/mac-arm64 git_revision:641ace93dd9560e75e7add0d08f77b446fbb3b78 gn
-    export GN="$work/host-tools/gn/gn"
+    export GN="$work/host-tools/$v8_version/gn/gn"
 fi
 if [[ -z ${NINJA:-} ]]; then
     fetch_tool infra/3pp/tools/ninja/mac-arm64 version:3@1.12.1.chromium.4 ninja
-    export NINJA="$work/host-tools/ninja/ninja"
+    export NINJA="$work/host-tools/$v8_version/ninja/ninja"
 fi
 # The Chromium host Rust toolchain is distinct from the Cargo toolchain.
 read -r chromium_rust_url chromium_rust_sha < <(
@@ -106,11 +102,11 @@ if [[ ! -f "$chromium_rust/.rusty_v8_version" ]] ||
 fi
 
 for name in binding.cc binding.hpp; do
-    vendored="$repo/vendor/v8-152.2.0/src/$name"
+    vendored="$repo/vendor/v8-$v8_version/src/$name"
     cmp -s "$vendored" "src/$name" || cp "$vendored" "src/$name"
 done
 
-export CARGO_TARGET_DIR="$work/v8-target"
+export CARGO_TARGET_DIR="$work/v8-target-$v8_version"
 export V8_FROM_SOURCE=1
 export PRINT_GN_ARGS=1
 export GN_ARGS='target_os="ios" target_environment="'"$platform"'" ios_deployment_target="14.0" ios_enable_code_signing=false symbol_level=0 use_lld=false cppgc_enable_caged_heap=false v8_jitless=true v8_enable_pointer_compression_shared_cage=true v8_enable_31bit_smis_on_64bit_arch=true v8_use_external_startup_data=false v8_enable_webassembly=true v8_enable_drumbrake=true v8_enable_drumbrake_tracing=true v8_drumbrake_bounds_checks=true v8_enable_sparkplug=false v8_enable_maglev=false v8_enable_turbofan=false'
@@ -200,7 +196,7 @@ grep 'Snapshot::DefaultSnapshotBlob()' "$work/v8-symbols.log"
 ) > binding-source.sha256
 shasum -a 256 binding-source.sha256 librusty_v8.a src_binding.rs args.gn cxx-defines.txt effective-gn-args.txt > SHA256SUMS
 {
-    printf 'Moli %s\nrusty_v8 152.2.0 %s\nV8 15.2.124.1 %s\n' "$(git -C "$repo" rev-parse HEAD)" "$rusty_commit" "$v8_commit"
+    printf 'Moli %s\nrusty_v8 %s %s\nV8 15.2.124.1 %s\n' "$(git -C "$repo" rev-parse HEAD)" "$v8_version" "$rusty_commit" "$v8_commit"
     xcodebuild -version
     xcrun --sdk "$sdk" --show-sdk-version
     cargo -V

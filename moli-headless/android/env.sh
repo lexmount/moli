@@ -1,6 +1,7 @@
 # Sourced by the two Android build steps.
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$repo"
+source "$repo/scripts/v8-version.sh"
 [[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'Use a Linux x86-64 build host' >&2; exit 1; }
 case ${1:-} in
     arm64-v8a) target=aarch64-linux-android; cpu=arm64; machine=AArch64 ;;
@@ -17,7 +18,7 @@ tool="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
 work=${MOLI_ANDROID_BUILD_DIR:-"$repo/target/headless-android"}
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
-src="$work/rusty_v8"
+src="$work/rusty_v8-$v8_version"
 v8="$work/v8/$abi"
 export RUSTUP_TOOLCHAIN=$(cat rust-toolchain)
 key=${target//-/_}
