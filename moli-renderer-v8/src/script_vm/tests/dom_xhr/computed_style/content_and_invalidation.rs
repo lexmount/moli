@@ -894,6 +894,55 @@ fn computed_style_exposes_non_inherited_touch_action() {
 }
 
 #[test]
+fn directional_touch_action_round_trips_through_cssom_and_typed_om() {
+    let mut vm = new_parsed_test_vm(
+        "https://touch-action-directions.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const prop = "touch-action";
+  const el = document.body.appendChild(document.createElement("div"));
+  const declared = el.attributeStyleMap;
+  const computed = el.computedStyleMap();
+  const axes = [["pan-x", "pan-left", "pan-right"], ["pan-y", "pan-up", "pan-down"]];
+  for (const axis of axes) {
+    for (const direction of axis) {
+      declared.set(prop, new CSSKeywordValue(direction));
+      for (const value of [CSSStyleValue.parse(prop, direction), declared.get(prop), computed.get(prop)]) {
+        if (!(value instanceof CSSKeywordValue) || value.value !== direction)
+          return "keyword " + direction;
+      }
+      for (const other of [...axis, "none", "auto", "manipulation"]) {
+        const invalid = direction + " " + other;
+        el.style.touchAction = invalid;
+        if (CSS.supports(prop, invalid) || el.style.touchAction !== direction)
+          return "conflicting " + invalid;
+      }
+    }
+  }
+  for (const horizontal of axes[0]) {
+    for (const vertical of axes[1]) {
+      const expected = horizontal + " " + vertical + " pinch-zoom";
+      el.style.touchAction = vertical + " pinch-zoom " + horizontal;
+      const compound = declared.get(prop);
+      if (compound?.constructor !== CSSStyleValue || String(compound) !== expected)
+        return "compound " + expected;
+      const canonical = horizontal === "pan-x" && vertical === "pan-y" ? "manipulation" : expected;
+      if (getComputedStyle(el).touchAction !== canonical)
+        return "computed " + expected;
+      declared.delete(prop);
+      declared.set(prop, compound);
+      if (el.style.touchAction !== expected) return "round trip " + expected;
+    }
+  }
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn style_element_type_attribute_uses_raw_exact_css_match() {
     let mut vm = new_parsed_test_vm(
         "https://style-type-attribute.test/",
