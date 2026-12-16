@@ -20,6 +20,8 @@ Right-click a page, link, image, selection, text field, tab or the address bar f
 
 Molio's clipboard supports plain text. If a selection includes an image or another embedded object, **Cut** leaves both the selection and the clipboard intact unless the page handles the cut itself. Select just the text to cut it.
 
+Spread two fingers on the trackpad to magnify the page around the pointer up to 4×. Pinch inward to return to the original view. Scroll with two fingers to pan while magnified. This keeps the page layout and the menu's zoom level unchanged. Press Ctrl+0 (Cmd+0 on macOS) to reset both kinds of zoom. Interactive pages can handle the gesture themselves by canceling the Ctrl+wheel event.
+
 Right-click a blank area of the page and choose **Save as Markdown** or **Save as PDF** to export the current document to Downloads. Markdown includes live page content. PDF uses the page's print styles, backgrounds and CSS page size. Molio names the file after the page title and adds a number if the name is already in use.
 
 The GPUI-CE window displays software frames from Moli's Realtime renderer. The raster worker writes into GPUI-allocated BGRA buffers, and the window uploads each completed frame by borrowing its pixels. The UI and platform crates are pinned to the same Git revision. Tabs have independent navigation history, zoom, and focus state. The page surface accepts keyboard, mouse, composition input, text clipboard shortcuts, and dropped files.

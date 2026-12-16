@@ -56,7 +56,8 @@ pub use moli_renderer_v8::{
     RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
     RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
     RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
-    RendererViewportPointerInput, RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererViewportWheelPhase,
 };
 
 /// ACE page tasks executed on the renderer owner thread.

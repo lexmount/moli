@@ -18,7 +18,7 @@ use moli_core::{
     RendererOwnerAction, RendererViewportClipboard, RendererViewportClipboardResult,
     RendererViewportClipboardSource as ClipboardSource, RendererViewportContextMenu,
     RendererViewportEdit, RendererViewportEditor, RendererViewportNavigation,
-    RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportWheelInput,
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
         RendererDraggedFile, RendererPageWindowIdentity, RendererPopupActivationParts,
@@ -162,6 +162,11 @@ pub enum TabCommand {
         viewport_revision: u64,
     },
     Wheel(RendererViewportWheelInput),
+    Pinch {
+        document: RendererDocumentLifecycleIdentity,
+        viewport_revision: u64,
+        pinch: RendererViewportPinch,
+    },
     Key(KeyInput),
     InsertText(String),
     Edit(RendererViewportEdit),
@@ -187,9 +192,53 @@ impl TabCommand {
         }
     }
 
-    fn superseded_by(&self, next: &Self) -> bool {
+    fn coalesce_into(&self, next: &mut Self) -> bool {
         match (self, next) {
             (Self::Viewport { .. }, Self::Viewport { .. }) => true,
+            (
+                Self::Pinch {
+                    document,
+                    viewport_revision,
+                    pinch: previous,
+                },
+                Self::Pinch {
+                    document: next_document,
+                    viewport_revision: next_revision,
+                    pinch: next,
+                },
+            ) if document == next_document && viewport_revision == next_revision => {
+                // Preserve the cancelable first sample, direction reversals at
+                // scale limits, and changes of focal point.
+                let RendererViewportPinch::Update {
+                    position,
+                    scale_delta,
+                    modifiers,
+                    first: false,
+                } = *previous
+                else {
+                    return false;
+                };
+                let RendererViewportPinch::Update {
+                    position: point,
+                    scale_delta: factor,
+                    modifiers: keys,
+                    first: false,
+                } = next
+                else {
+                    return false;
+                };
+                let combined = scale_delta * *factor;
+                if position != *point
+                    || modifiers != *keys
+                    || (scale_delta > 1.) != (*factor > 1.)
+                    || !combined.is_finite()
+                    || combined <= 0.
+                {
+                    return false;
+                }
+                *factor = combined;
+                true
+            }
             (
                 Self::Pointer {
                     input: previous, ..
@@ -788,8 +837,8 @@ async fn run_tab(
                 }
             } => {
                 let Some(mut command) = command else { break };
-                while let Ok(next) = tab.commands.try_recv() {
-                    if command.superseded_by(&next) {
+                while let Ok(mut next) = tab.commands.try_recv() {
+                    if command.coalesce_into(&mut next) {
                         command = next;
                     } else {
                         queued = Some(next);
@@ -934,6 +983,11 @@ async fn run_tab(
                     }
                     TabCommand::Wheel(input) if activity.visible || input.phase.is_terminal() => {
                         page.enqueue_viewport_wheel(input)
+                    }
+                    // The private DevTools frontend manages its own zoom.
+                    TabCommand::Pinch { document, viewport_revision, pinch }
+                        if target_id.is_some() && (activity.visible || pinch == RendererViewportPinch::End) => {
+                        page.dispatch_viewport_pinch(document, viewport_revision, pinch).await
                     }
                     TabCommand::Key(input) if activity.focused => {
                         let enter = input.event == "keydown"

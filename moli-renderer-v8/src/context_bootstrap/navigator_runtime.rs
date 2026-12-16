@@ -46,4 +46,4 @@ pub(super) use self::window_state::{
 };
 
 pub(crate) use self::screen::dispatch_screen_orientation_change;
-pub(crate) use self::visual_viewport::dispatch_window_visual_viewport_resize;
+pub(crate) use self::visual_viewport::dispatch_window_visual_viewport_event;

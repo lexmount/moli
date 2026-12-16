@@ -190,6 +190,21 @@ impl std::fmt::Debug for RendererPageNavigationState {
     }
 }
 
+/// A trackpad gesture in the displayed viewport, independent of page zoom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RendererViewportPinch {
+    Update {
+        /// Position on the surface in CSS pixels before pinch magnification.
+        position: (f64, f64),
+        /// Multiplicative scale relative to the preceding sample.
+        scale_delta: f64,
+        modifiers: u8,
+        first: bool,
+    },
+    End,
+    Reset,
+}
+
 /// Pointer input in CSS pixels for the displayed document and viewport.
 #[derive(Clone, Copy, Debug)]
 pub struct RendererViewportPointerInput {

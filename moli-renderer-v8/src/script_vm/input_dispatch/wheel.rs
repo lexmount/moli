@@ -60,7 +60,10 @@ impl ScriptVm {
                     return self
                         .finish_input_event_dispatch_turn(Ok(input_dispatch_outcome(false)));
                 };
-                if prepared.scroll_target.is_none() && input.delta != (0.0, 0.0) {
+                if options.scroll_target.is_none()
+                    && prepared.scroll_target.is_none()
+                    && input.delta != (0.0, 0.0)
+                {
                     prepared.scroll_target = Some(select_wheel_scroll_target(
                         &self._context_host.borrow(),
                         target,
@@ -87,7 +90,11 @@ impl ScriptVm {
             input.modifiers,
             options.intercept_drags,
             options.completion,
-            Some((hit, prepared)),
+            Some(WheelDispatch {
+                hit,
+                prepared,
+                override_target: options.scroll_target,
+            }),
         )
     }
 

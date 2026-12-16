@@ -5094,6 +5094,12 @@ pub enum RendererPageCommand {
     #[cfg(feature = "molio")]
     DispatchViewportWheel(super::RendererViewportWheelInput),
     #[cfg(feature = "molio")]
+    DispatchViewportPinch {
+        document: RendererDocumentLifecycleIdentity,
+        viewport_revision: u64,
+        pinch: super::RendererViewportPinch,
+    },
+    #[cfg(feature = "molio")]
     SetViewportPointerPosition {
         viewport_revision: u64,
         position: Option<(f64, f64)>,

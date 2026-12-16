@@ -133,7 +133,20 @@ fn scroll_wheel_target(
     node: LayoutScrollInput<DomHandle>,
     (delta_x, delta_y): (f64, f64),
 ) -> bool {
-    let (x, y) = wheel_scroll_position(unsafe { &*runtime_ptr }, node);
+    let runtime = unsafe { &*runtime_ptr };
+    let (x, y) = wheel_scroll_position(runtime, node);
+    // Let nested scroll boxes and subframes consume their own gestures. At
+    // the root, pan the visual viewport first and scroll only the remainder.
+    #[cfg(feature = "molio")]
+    let (delta_x, delta_y, panned) =
+        if node.is_viewport && runtime.dom_host().document_element_handle() == Some(node.source) {
+            let rest = runtime.pan_visual_viewport((delta_x, delta_y));
+            (rest.0, rest.1, rest != (delta_x, delta_y))
+        } else {
+            (delta_x, delta_y, false)
+        };
+    #[cfg(not(feature = "molio"))]
+    let panned = false;
     let apply = |current: f64, delta: f64, minimum: f32, maximum: f32, allowed| {
         if allowed {
             (current + delta).clamp(f64::from(minimum), f64::from(maximum))
@@ -156,7 +169,7 @@ fn scroll_wheel_target(
         node.allows_user_scroll[1],
     );
     if target_x == x && target_y == y {
-        return false;
+        return panned;
     }
     if node.is_viewport {
         apply_observable_window_scroll(scope, runtime_ptr, node.source, target_x, target_y, x, y)
@@ -168,10 +181,17 @@ fn scroll_wheel_target(
 /// The scroller selected for both axes of one wheel transaction.
 /// Keep this selection at a boundary and after the scroller is removed.
 #[derive(Clone, Debug)]
-pub(crate) struct WheelScrollTarget(Option<LatchedScrollBox>);
+pub(crate) enum WheelScrollTarget {
+    Scroll(Option<LatchedScrollBox>),
+    #[cfg(feature = "molio")]
+    Pinch {
+        position: (f64, f64),
+        scale_delta: f64,
+    },
+}
 
 #[derive(Clone, Debug)]
-struct LatchedScrollBox {
+pub(crate) struct LatchedScrollBox {
     source: DomHandle,
     document: DomHandle,
     owner: WindowDocumentTaskTarget,
@@ -185,7 +205,7 @@ pub(crate) fn select_wheel_scroll_target(
     delta_y: f64,
 ) -> Result<WheelScrollTarget, LayoutError> {
     let target = select_wheel_scroll_input(runtime, handle, wheel_delta(delta_x, delta_y))?;
-    Ok(WheelScrollTarget(target.and_then(|node| {
+    Ok(WheelScrollTarget::Scroll(target.and_then(|node| {
         let source = node.source;
         let document = runtime.dom_host().owner_document_handle(source)?;
         let owner = runtime.input_owner_for_document(document)?;
@@ -205,8 +225,24 @@ pub(crate) fn perform_latched_wheel_scroll_default_action(
     delta_x: f64,
     delta_y: f64,
 ) -> Result<bool, LayoutError> {
-    let Some(target) = &target.0 else {
-        return Ok(false);
+    let target = match target {
+        WheelScrollTarget::Scroll(Some(target)) => target,
+        WheelScrollTarget::Scroll(None) => return Ok(false),
+        #[cfg(feature = "molio")]
+        WheelScrollTarget::Pinch {
+            position,
+            scale_delta,
+        } => {
+            let runtime = unsafe { &*runtime_ptr };
+            let old = runtime.pinch_zoom();
+            let rest = runtime.magnify_viewport(*position, *scale_delta);
+            if rest != (0., 0.)
+                && let Some(root) = runtime.dom_host().document_element_handle()
+            {
+                perform_wheel_scroll_default_action(scope, runtime_ptr, root, rest.0, rest.1)?;
+            }
+            return Ok(old != unsafe { &*runtime_ptr }.pinch_zoom());
+        }
     };
     if !target.alive.get() {
         return Ok(false);

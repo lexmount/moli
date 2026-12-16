@@ -509,7 +509,7 @@ pub(crate) use self::navigator_runtime::{
     set_window_navigator_identity,
 };
 pub(crate) use self::navigator_runtime::{
-    dispatch_screen_orientation_change, dispatch_window_visual_viewport_resize,
+    dispatch_screen_orientation_change, dispatch_window_visual_viewport_event,
     notify_geolocation_override_changed,
 };
 pub(crate) use self::notification_runtime::{

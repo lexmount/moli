@@ -905,6 +905,8 @@ impl PageScriptHost {
         }
         let children = self.snapshot_child_viewports();
         self.install_viewport_surface(surface);
+        #[cfg(feature = "molio")]
+        self.constrain_pinch_zoom();
         self.sample_root_viewport_change(previous, children);
         true
     }

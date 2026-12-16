@@ -401,12 +401,16 @@ impl PageVm {
             visual_state_for_rendered_frame(visual_state_before, visual_state_after);
         visual_state.post_layout_work_deferred = debugger_paused;
         let realtime = self.layout_configuration.policy.is_realtime();
+        #[cfg(feature = "molio")]
+        let default_scale = self.vm().pinch_zoom().scale;
+        #[cfg(not(feature = "molio"))]
+        let default_scale = 1.;
         let job = RendererScreencastFrameRasterJob {
             capture,
             viewport_size: surface.visible_size(),
             page_scale_factor: surface
                 .mobile_viewport()
-                .map_or(1.0, |viewport| viewport.scale),
+                .map_or(default_scale, |viewport| viewport.scale),
             visual_state,
             format: request.format,
             quality: request.quality,
@@ -461,6 +465,10 @@ impl PageVm {
                 None,
             )
         };
+        #[cfg(feature = "molio")]
+        if !is_print && paint_capture.region == PaintCaptureRegion::Viewport {
+            paint_capture.region = self.vm().pinch_zoom().capture(viewport);
+        }
         let layout_started = profile_enabled.then(Instant::now);
         #[cfg(feature = "devtools")]
         let reusable = if paint_session.is_some()

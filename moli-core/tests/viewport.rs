@@ -5,8 +5,8 @@ use moli_core::{
     LayoutPolicy, RendererPageNavigationState, RendererViewportClipboard,
     RendererViewportClipboardAction as Clipboard,
     RendererViewportClipboardResult as ClipboardResult, RendererViewportCursor,
-    RendererViewportCursorKind as Cursor, RendererViewportFrame, RendererViewportPointerInput,
-    RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererViewportCursorKind as Cursor, RendererViewportFrame, RendererViewportPinch as Pinch,
+    RendererViewportPointerInput, RendererViewportWheelInput, RendererViewportWheelPhase,
     page::{PageInputExt, ViewportBuffers, ViewportFrames, ViewportOutput},
     protocol_types::{DocumentActivity, ViewportSurface},
     runtime::{Browser, BrowserConfig},
@@ -410,6 +410,234 @@ async fn viewport_cursor_follows_scroll_document_and_viewport_without_a_mouse_mo
         )
         .await?["value"],
         false
+    );
+    Ok(())
+}
+
+fn pinch(scale_delta: f64) -> Pinch {
+    Pinch::Update {
+        position: (60., 40.),
+        scale_delta,
+        modifiers: 0,
+        first: true,
+    }
+}
+
+#[tokio::test]
+async fn viewport_pinch_projects_pixels_input_and_scroll_without_reflow() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser.fetch(&html_url(r#"<!doctype html>
+        <body style="margin:0;height:1000px">
+        <div id="target" style="position:fixed;left:95px;top:65px;width:10px;height:10px;background:red"></div>
+        <script>
+        window.hit = null;
+        addEventListener('mousedown', e => hit = [e.target.id, e.clientX, e.clientY]);
+        </script>"#)).await?;
+    let surface = ViewportSurface {
+        inner_width: 200,
+        inner_height: 160,
+        device_pixel_ratio: 2.,
+        ..ViewportSurface::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    let initial = frame(&mut frames, |f| f.snapshot.is_some()).await?;
+    let document = initial.document;
+    page.evaluate_runtime_expression_async(
+        r#"
+        window.events = [];
+        addEventListener("resize", () => events.push("window"));
+        visualViewport.addEventListener("resize", () => events.push("resize"));
+        visualViewport.addEventListener("scroll", () => events.push("scroll"));
+        window.metrics = () => JSON.stringify([innerWidth, innerHeight, devicePixelRatio,
+            visualViewport.scale, visualViewport.width, visualViewport.height,
+            visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.pageTop, scrollY]);
+        "#,
+    )
+    .await?;
+    page.dispatch_viewport_pinch(document, 1, pinch(2.)).await?;
+    page.dispatch_viewport_pinch(document, 1, Pinch::End)
+        .await?;
+    let zoomed = frame(&mut frames, |f| {
+        f.snapshot
+            .as_ref()
+            .is_some_and(|s| s.viewport_to_surface.coefficients == [2., 0., 0., 2., -60., -40.])
+    })
+    .await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("metrics()").await?["value"],
+        "[200,160,2,2,100,80,30,20,20,0]"
+    );
+    assert_eq!(
+        page.evaluate_runtime_expression_async("events.join(',')")
+            .await?["value"],
+        "resize,scroll"
+    );
+
+    let raster = moli_paint::raster_snapshot(zoomed.snapshot.as_ref().unwrap())?;
+    assert_eq!((raster.width, raster.height), (400, 320));
+    let pixel = |x: usize, y: usize| &raster.rgba[(y * 400 + x) * 4..][..4];
+    assert_eq!(pixel(280, 200), [255, 0, 0, 255]);
+    assert_eq!(pixel(200, 140), [255; 4]);
+    for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+        page.dispatch_viewport_pointer(RendererViewportPointerInput {
+            document,
+            viewport_revision: 1,
+            position: (140., 100.),
+            event,
+            button: 0,
+            buttons,
+            click_count: 1,
+            modifiers: 0,
+        })
+        .await?;
+    }
+    assert_eq!(
+        page.evaluate_runtime_expression_async("JSON.stringify(hit)")
+            .await?["value"],
+        r#"["target",100,70]"#
+    );
+
+    // At 2x, 160 display pixels move 80 CSS pixels. Only 60 fit below
+    // the current visual viewport, leaving 20 for the root scroller.
+    page.enqueue_viewport_wheel(RendererViewportWheelInput {
+        document,
+        viewport_revision: 1,
+        position: (10., 10.),
+        buttons: 0,
+        delta: (160., 160.),
+        modifiers: 0,
+        phase: RendererViewportWheelPhase::Started,
+        precise: true,
+    })?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("metrics()").await?["value"],
+        "[200,160,2,2,100,80,100,80,100,20]"
+    );
+    page.dispatch_viewport_pinch(document, 1, pinch(0.5))
+        .await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("metrics()").await?["value"],
+        "[200,160,2,1,200,160,0,0,80,80]"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_pinch_keeps_nested_scrolling_and_can_pan_a_fixed_page() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser.fetch(&html_url(r#"<!doctype html>
+        <style>body { margin: 0; overflow: hidden }</style>
+        <div id="box" style="width:80px;height:60px;overflow:auto"><div style="height:500px"></div></div>
+        <script>
+        window.readPosition = () => JSON.stringify([document.getElementById("box").scrollTop,
+            visualViewport.offsetLeft, visualViewport.offsetTop, scrollY]);
+        </script>"#)).await?;
+    let surface = ViewportSurface {
+        inner_width: 200,
+        inner_height: 160,
+        ..Default::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    let document = frame(&mut frames, |f| f.snapshot.is_some()).await?.document;
+    page.dispatch_viewport_pinch(document, 1, pinch(2.)).await?;
+    page.dispatch_viewport_pinch(document, 1, Pinch::End)
+        .await?;
+    let wheel = RendererViewportWheelInput {
+        document,
+        viewport_revision: 1,
+        position: (30., 20.),
+        buttons: 0,
+        delta: (0., 40.),
+        modifiers: 0,
+        phase: RendererViewportWheelPhase::Started,
+        precise: true,
+    };
+    page.enqueue_viewport_wheel(wheel)?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("readPosition()")
+            .await?["value"],
+        "[20,30,20,0]"
+    );
+    page.enqueue_viewport_wheel(RendererViewportWheelInput {
+        position: (160., 120.),
+        delta: (40., 40.),
+        ..wheel
+    })?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("readPosition()")
+            .await?["value"],
+        "[20,50,40,0]"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_pinch_respects_cancellation_limits_and_document_lifetime() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            r#"<!doctype html><body style="height:1000px">
+        <script>
+        window.wheels = [];
+        addEventListener("wheel", e => {
+            wheels.push([e.ctrlKey, e.cancelable, e.clientX, e.clientY, Math.round(e.deltaY)]);
+            if (wheels.length === 1) e.preventDefault();
+        }, {passive:false});
+        </script>"#,
+        ))
+        .await?;
+    let surface = ViewportSurface {
+        inner_width: 200,
+        inner_height: 160,
+        ..Default::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    let document = frame(&mut frames, |f| f.snapshot.is_some()).await?.document;
+    page.dispatch_viewport_pinch(document, 0, pinch(2.)).await?;
+    for invalid in [0., f64::NAN, f64::INFINITY, -1.] {
+        page.dispatch_viewport_pinch(document, 1, pinch(invalid))
+            .await?;
+    }
+    page.dispatch_viewport_pinch(document, 1, pinch(2.)).await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async(
+            "JSON.stringify([wheels, visualViewport.scale, scrollY])"
+        )
+        .await?["value"],
+        "[[[true,true,60,40,-69]],1,0]"
+    );
+    page.dispatch_viewport_pinch(document, 1, Pinch::End)
+        .await?;
+    page.dispatch_viewport_pinch(document, 1, pinch(9.)).await?;
+    page.dispatch_viewport_pinch(document, 1, Pinch::End)
+        .await?;
+    let mut frames = page.subscribe_viewport_frames(surface, 2).await?;
+    frame(&mut frames, |f| f.snapshot.is_some()).await?;
+    const SCALE: &str = "visualViewport.scale";
+    assert_eq!(
+        page.evaluate_runtime_expression_async(SCALE).await?["value"],
+        4
+    );
+    page.dispatch_viewport_pinch(document, 2, Pinch::Reset)
+        .await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async(SCALE).await?["value"],
+        1
+    );
+    page.dispatch_viewport_pinch(document, 2, pinch(2.)).await?;
+    let pending = page.start_viewport_navigation(Some(html_url("<p>Replacement</p>")))?;
+    assert!(page.finish_viewport_navigation(pending.wait().await?)?);
+    frame(&mut frames, |f| {
+        f.document != document && f.snapshot.is_some()
+    })
+    .await?;
+    page.dispatch_viewport_pinch(document, 2, pinch(2.)).await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async(SCALE).await?["value"],
+        1
     );
     Ok(())
 }
