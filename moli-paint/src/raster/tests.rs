@@ -978,6 +978,9 @@ fn raster_cache_shares_multiple_patterns_across_frames_but_keys_crops_and_sizes(
     for stale in [first, resized, crop] {
         assert!(stale.upgrade().is_none());
     }
+    assert!(other.upgrade().is_some());
+    drop(cache);
+    assert!(other.upgrade().is_none());
 }
 
 #[test]

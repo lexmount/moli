@@ -162,6 +162,113 @@ async fn wait_for_css_image(
 }
 
 #[test]
+fn lazy_captures_release_svg_scenes_and_rasters_between_frames() {
+    use crate::runtime::RendererDevToolsPageReply;
+
+    run_page_vm_large_stack_async_test("lazy-svg-capture", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let (mut page, _, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.test/lazy-svg-capture").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Lazy;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Lazy);
+        page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 40,
+            inner_height: 40,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))
+        .unwrap();
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="2" height="4" fill="red"/></svg>"#;
+        let url = format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg)
+        );
+        page.vm_mut()
+            .eval(&format!(
+                "document.body.style.cssText = 'margin:0;background:white url({url}) repeat'"
+            ))
+            .unwrap();
+        let viewport = moli_layout::PaintViewport::new(40, 40, 1.0);
+        page.vm_mut()
+            .screenshot_layout_snapshot(viewport)
+            .unwrap()
+            .expect("initial layout");
+        wait_for_css_image(&mut page, &loader, &mut wake, &url).await;
+
+        let session = RendererScreencastPaintSession::default();
+        for _ in 0..3 {
+            // The decoded resource shares this scene by viewport while the
+            // snapshot is alive. Each cached raster holds a weak key to it.
+            let snapshot = page
+                .vm_mut()
+                .screenshot_layout_snapshot(viewport)
+                .unwrap()
+                .unwrap();
+            let svg = &snapshot.svg_images[0].image;
+            let scene = Arc::downgrade(svg);
+            let baseline = Arc::weak_count(svg);
+
+            // A live cache holds one raster for the entire 10 by 10 grid.
+            let mut cache = moli_paint::RasterCache::default();
+            let expected = cache.raster_snapshot(&snapshot).unwrap();
+            assert_eq!(Arc::weak_count(svg), baseline + 1);
+            drop(cache);
+            assert_eq!(Arc::weak_count(svg), baseline);
+
+            let check_released = |page: &PageVm| {
+                assert_eq!(
+                    scene.strong_count(),
+                    1,
+                    "only the reference snapshot owns the scene"
+                );
+                assert_eq!(
+                    Arc::weak_count(svg),
+                    baseline,
+                    "a raster key survived capture"
+                );
+                assert!(!page.vm().has_screencast_paint_for_test());
+                assert!(!session.has_raster_stream_for_test());
+            };
+            let RendererCaptureScreenshotReply::Captured(image) = page
+                .capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())
+                .unwrap()
+            else {
+                panic!("expected a screenshot");
+            };
+            check_released(&page);
+
+            // The convenience capture helper also finishes worker jobs inline.
+            // Inspect the dispatch result before any such job can be consumed.
+            let RendererDevToolsPageReply::CaptureScreencastFrame(Reply::Captured(frame)) = page
+                .dispatch_screencast_frame(crate::runtime::RendererCaptureScreencastFrameRequest {
+                    paint_session: Some(session.clone()),
+                    ..viewport_screencast_request(None)
+                })
+                .unwrap()
+            else {
+                panic!("Lazy screencasts must finish on the page owner");
+            };
+            check_released(&page);
+            drop(snapshot);
+            assert!(scene.upgrade().is_none());
+
+            assert_eq!(&expected.rgba[36 * 4..37 * 4], &[255, 0, 0, 255]);
+            assert_eq!(
+                moli_image::decode_png(&image.bytes).unwrap().rgba,
+                expected.rgba
+            );
+            assert_eq!(
+                moli_image::decode_png(&frame.image.bytes).unwrap().rgba,
+                expected.rgba
+            );
+        }
+    });
+}
+
+#[test]
 fn realtime_css_images_load_during_rendering_and_repaint_with_retained_layout() {
     use crate::runtime::tests::spawn_owner_wake_gated_binary_server_with_content_type;
     use std::time::Duration;
