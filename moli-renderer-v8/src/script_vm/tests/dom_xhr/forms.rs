@@ -4007,6 +4007,29 @@ fn anchor_download_click_returns_pending_download_without_navigation() {
 }
 
 #[test]
+fn anchor_download_activation_uses_only_the_html_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-download.test/",
+        r#"<!doctype html><a id="link" href="/file.txt">download</a>"#,
+    );
+    vm.eval("link.setAttributeNS('urn:other', 'download', 'foreign.txt'); link.click()")
+        .unwrap();
+    assert!(vm.take_pending_download_activations().is_empty());
+    assert!(vm.take_pending_location_navigation_with_seed().is_some());
+
+    for (name, expected) in [("saved.txt", Some("saved.txt")), ("", None)] {
+        vm.eval(&format!(
+            "link.setAttributeNS(null, 'download', '{name}'); link.click()"
+        ))
+        .unwrap();
+        let downloads = vm.take_pending_download_activations();
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].suggested_filename.as_deref(), expected);
+        assert!(vm.take_pending_location_navigation_with_seed().is_none());
+    }
+}
+
+#[test]
 fn anchor_download_synthetic_click_records_pending_download_without_navigation() {
     let mut vm = new_parsed_test_vm(
         "https://anchor-download-synthetic-click.test/path/index.html",
