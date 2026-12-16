@@ -581,6 +581,13 @@ async def run_layout_screenshot_group(
                 pass
         await client.websocket.close()
 
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.connect_over_cdp(endpoint, timeout=10_000)
+        try:
+            await _check_image_replacement(browser, fixture, results, "lazy" if is_moli else "chromium")
+        finally:
+            await browser.close()
+
     if is_moli:
         await _run_default_mock_boundary(fixture, results)
         await _run_realtime_playwright_screenshot(fixture, results)
@@ -670,11 +677,91 @@ async def _run_realtime_playwright_screenshot(
         async with async_playwright() as playwright:
             browser = await playwright.chromium.connect_over_cdp(endpoint, timeout=10_000)
             try:
+                await _check_image_replacement(browser, fixture, results, "realtime")
                 await _check_screenshot_after_blocked_iframe(browser, fixture, results)
             finally:
                 await browser.close()
     finally:
         await stop_browser(serve)
+
+
+async def _check_image_replacement(
+    browser: Any,
+    fixture: str,
+    results: list[dict[str, Any]],
+    engine: str,
+) -> None:
+    # Both PNGs are 34x24. A size change could hide a missed paint invalidation.
+    red = (
+        "iVBORw0KGgoAAAANSUhEUgAAACIAAAAYCAIAAAAQxLheAAAAJUlEQVR4nGN4FeZMB8Qwas2o"
+        "NaPWjFozas2oNaPWjFozag1pCABGYdHNacFJlwAAAABJRU5ErkJggg=="
+    )
+    green = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAACIAAAAYCAIAAAAQxLheAAAAJElEQVR4nGNg2MJADzRqzag1"
+        "o9aMWjNqzag1o9aMWjNqDWkIAM72Pd+s0S9SAAAAAElFTkSuQmCC"
+    )
+    image = f'<img id="image" src="data:image/png;base64,{red}">'
+    embedded = (
+        '<svg width="100" height="100"><g><foreignObject width="100" height="100">'
+        f'{image}</foreignObject></g></svg>'
+    )
+    # Exercise each tree in isolation. Repainting an ordinary image must
+    # not incidentally refresh an otherwise stale embedded SVG snapshot.
+    for tree, markup in (("html", image), ("foreignObject", embedded)):
+        case = f"image_replacement_{engine}_{tree}"
+        context = await browser.new_context(viewport={"width": 160, "height": 100})
+        requested = asyncio.Event()
+        release = asyncio.Event()
+        try:
+            page = await context.new_page()
+            cdp = await new_cdp_session(context, page)
+
+            async def hold_replacement(route: Any) -> None:
+                requested.set()
+                await release.wait()
+                await route.fulfill(content_type="image/png", body=green)
+
+            async def pixel() -> tuple[int, int, int, int]:
+                shot = await cdp.send("Page.captureScreenshot", {"format": "png"})
+                return decode_png(base64.b64decode(shot["data"])).pixel(4, 4)
+
+            async def serve_image_page(route: Any) -> None:
+                await route.fulfill(
+                    content_type="text/html",
+                    body="<!doctype html><style>body{margin:0}img,svg{display:block}</style>" + markup,
+                )
+
+            url = f"{fixture}/{case}"
+            await page.route(url, serve_image_page)
+            await page.route(f"{fixture}/replacement.png", hold_replacement)
+            await page.goto(url, timeout=10_000)
+            before = await pixel()
+            assert_equal(before, (234, 86, 67, 255), f"{case} initial image")
+            await page.evaluate("""() => {
+                const img = document.getElementById("image");
+                window.replacement = new Promise((resolve, reject) => {
+                    img.onload = () => resolve(img.naturalWidth);
+                    img.onerror = () => reject(new Error("replacement failed"));
+                });
+                img.src = "/replacement.png";
+            }""")
+            await asyncio.wait_for(requested.wait(), timeout=5)
+            width = await page.evaluate("""() => {
+                document.body.style.width = "161px";
+                void document.body.offsetWidth;
+                return document.getElementById("image").getBoundingClientRect().width;
+            }""")
+            assert_equal(width, 34, "retained image width during outer layout")
+            assert_equal(await pixel(), before, "retained pixels while replacement is blocked")
+            release.set()
+            loaded = await asyncio.wait_for(page.evaluate("window.replacement"), timeout=5)
+            assert_equal(loaded, 34, "replacement load width")
+            after = await pixel()
+            assert_equal(after, (0, 180, 0, 255), f"{case} same-size pixels after load")
+            record(results, case, {"before": before, "after": after})
+        finally:
+            release.set()
+            await context.close()
 
 
 async def _check_screenshot_after_blocked_iframe(
