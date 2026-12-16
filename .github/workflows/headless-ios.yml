@@ -81,6 +81,9 @@ jobs:
           client="$MOLI_IOS_BUILD_DIR/headless-smoke-simulator"
           codesign --force --sign - "$client"
           xcrun simctl spawn "$device" "$client"
+          cache=$(mktemp -d "$MOLI_IOS_BUILD_DIR/app-cache.XXXXXX")
+          xcrun simctl spawn "$device" "$client" "$cache"
+          rmdir "$cache"
       - uses: ./.github/actions/upload-artifact-with-retry
         with:
           name: moli-headless-ios
