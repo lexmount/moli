@@ -47,8 +47,8 @@ struct BoxOverrides {
     min_size: Option<Size<LengthPercentageAuto>>,
     max_size: Option<Size<LengthPercentageAuto>>,
     padding: Option<Rect<LengthPercentage>>,
-    grid_area: Option<[(i16, u16); 2]>,
-    table_cell: bool,
+    grid_area: Size<Option<(i16, u16)>>,
+    margin: Option<Rect<LengthPercentageAuto>>,
     grid_tracks: Size<Option<Rc<GridTracks>>>,
     border: Option<Rect<LengthPercentage>>,
     flex_direction: Option<FlexDirection>,
@@ -62,7 +62,8 @@ pub(crate) struct GridTracks {
     pub(crate) sizes: Vec<f32>,
     pub(crate) implicit: Vec<taffy::TrackSizingFunction>,
     pub(crate) names: Vec<Vec<Atom>>,
-    pub(crate) gap: Option<f32>,
+    /// Set only for a subgrid inheriting this axis from its parent.
+    pub(crate) inherited_gap: Option<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -240,7 +241,7 @@ impl NumericStyle {
         Self(StyleStorage::Plain(StyleSource::Computed(computed, style)))
     }
 
-    pub(super) fn initial(
+    pub(crate) fn initial(
         inherited: Option<ServoArc<ComputedValues>>,
         display: Display,
         is_table: bool,
@@ -361,29 +362,67 @@ impl NumericStyle {
     }
 
     pub(crate) fn set_table_cell_tracks(&mut self, rows: (i16, u16), columns: (i16, u16)) {
-        self.set_grid_area(rows, columns);
-        self.overrides_mut().table_cell = true;
+        self.set_grid_area(Size {
+            width: Some(columns),
+            height: Some(rows),
+        });
+        self.set_margin(Rect::ZERO.map(taffy::style_helpers::length));
     }
 
-    pub(crate) fn set_grid_area(&mut self, rows: (i16, u16), columns: (i16, u16)) {
-        self.overrides_mut().grid_area = Some([rows, columns]);
+    pub(crate) fn set_grid_area(&mut self, placement: Size<Option<(i16, u16)>>) {
+        self.overrides_mut().grid_area = placement;
     }
 
-    pub(crate) fn set_grid_tracks(&mut self, tracks: Size<Option<GridTracks>>) {
-        let current = &mut self.overrides_mut().grid_tracks;
-        if let Some(columns) = tracks.width {
-            current.width = Some(Rc::new(columns));
+    pub(crate) fn set_margin(&mut self, margin: Rect<LengthPercentageAuto>) {
+        self.overrides_mut().margin = Some(margin);
+    }
+
+    pub(crate) fn set_grid_tracks(&mut self, axis: taffy::AbsoluteAxis, tracks: GridTracks) {
+        use taffy::AbsoluteAxis::{Horizontal, Vertical};
+
+        // An inherited axis fills its entire grid area. A parent with
+        // resolved tracks still uses its own authored size and alignment.
+        if tracks.inherited_gap.is_some() {
+            let view = self.view();
+            let mut size = view.size();
+            let mut min = view.min_size();
+            let mut max = view.max_size();
+            let mut margin = view.margin();
+            let zero_auto = |value: &mut LengthPercentageAuto| {
+                if value.is_auto() {
+                    *value = LengthPercentageAuto::length(0.0);
+                }
+            };
+            match axis {
+                Horizontal => {
+                    size.width = Dimension::auto();
+                    min.width = LengthPercentageAuto::auto();
+                    max.width = LengthPercentageAuto::auto();
+                    zero_auto(&mut margin.left);
+                    zero_auto(&mut margin.right);
+                }
+                Vertical => {
+                    size.height = Dimension::auto();
+                    min.height = LengthPercentageAuto::auto();
+                    max.height = LengthPercentageAuto::auto();
+                    zero_auto(&mut margin.top);
+                    zero_auto(&mut margin.bottom);
+                }
+            }
+            self.set_size(size);
+            self.set_min_size(min);
+            self.set_max_size(max);
+            self.set_margin(margin);
         }
-        if let Some(rows) = tracks.height {
-            current.height = Some(Rc::new(rows));
+        let current = &mut self.overrides_mut().grid_tracks;
+        match axis {
+            Horizontal => current.width = Some(Rc::new(tracks)),
+            Vertical => current.height = Some(Rc::new(tracks)),
         }
     }
 
     pub(crate) fn set_table_cell_rows(&mut self, rows: (i16, u16)) {
-        self.overrides_mut()
-            .grid_area
-            .as_mut()
-            .expect("table cell tracks")[0] = rows;
+        self.overrides_mut().grid_area.height = Some(rows);
     }
 
     pub(crate) fn apply_table_cell_sizing(&mut self, writing_mode: taffy::WritingMode) {
@@ -507,6 +546,17 @@ impl<'a> LayoutStyleView<'a> {
 
     fn grid_columns(&self) -> Option<&GridTracks> {
         self.overrides?.grid_tracks.width.as_deref()
+    }
+
+    pub(crate) fn inherited_axes(&self) -> Size<bool> {
+        Size {
+            width: self
+                .grid_columns()
+                .is_some_and(|tracks| tracks.inherited_gap.is_some()),
+            height: self
+                .grid_rows()
+                .is_some_and(|tracks| tracks.inherited_gap.is_some()),
+        }
     }
 
     pub(crate) fn display(&self) -> Display {
@@ -712,8 +762,8 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn margin(&self) -> Rect<LengthPercentageAuto> {
-        if self.overrides.is_some_and(|style| style.table_cell) {
-            return Rect::ZERO.map(taffy::style_helpers::length);
+        if let Some(margin) = self.overrides.and_then(|style| style.margin) {
+            return margin;
         }
         let mut margin = self.css_or(CoreStyle::margin, |style| style.margin);
         if self.adjustments.has(BoxAdjustments::ZERO_TOP_MARGIN) {
@@ -849,7 +899,7 @@ impl FlexboxItemStyle for LayoutStyleView<'_> {
 
 impl GridItemStyle for LayoutStyleView<'_> {
     fn grid_row(&self) -> Line<GridPlacement<Atom>> {
-        if let Some([rows, _]) = self.overrides.and_then(|style| style.grid_area) {
+        if let Some(rows) = self.overrides.and_then(|style| style.grid_area.height) {
             return grid_track_placement(rows);
         }
         self.computed.as_ref().map_or_else(
@@ -859,7 +909,7 @@ impl GridItemStyle for LayoutStyleView<'_> {
     }
 
     fn grid_column(&self) -> Line<GridPlacement<Atom>> {
-        if let Some([_, columns]) = self.overrides.and_then(|style| style.grid_area) {
+        if let Some(columns) = self.overrides.and_then(|style| style.grid_area.width) {
             return grid_track_placement(columns);
         }
         self.computed.as_ref().map_or_else(
@@ -869,10 +919,18 @@ impl GridItemStyle for LayoutStyleView<'_> {
     }
 
     fn align_self(&self) -> Option<AlignSelf> {
-        self.align_self()
+        if self.inherited_axes().height {
+            Some(AlignSelf::STRETCH)
+        } else {
+            self.align_self()
+        }
     }
     fn justify_self(&self) -> Option<AlignSelf> {
-        self.justify_self()
+        if self.inherited_axes().width {
+            Some(AlignSelf::STRETCH)
+        } else {
+            self.justify_self()
+        }
     }
 }
 
