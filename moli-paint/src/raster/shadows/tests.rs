@@ -405,7 +405,7 @@ fn embedded_svg_tile_uses_the_parent_raster_budget() {
                 bounds,
                 clips_overflow: true,
                 clip: None,
-                snapshot: Arc::new(embedded),
+                snapshot: Some(Arc::new(embedded)),
                 opacity: 1.0,
                 blend: PaintBlendMode::Normal,
             }),

@@ -6,27 +6,55 @@ use std::sync::{
 
 #[tokio::test]
 async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
+    use moli_page_types::LayoutPolicy;
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        for embedded in [false, true] {
+            check_replacement_at_limit(policy, embedded, false).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn foreign_object_image_in_an_external_capture_stays_charged_until_release() {
+    use moli_page_types::LayoutPolicy;
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        check_replacement_at_limit(policy, true, true).await;
+    }
+}
+
+async fn check_replacement_at_limit(
+    policy: moli_page_types::LayoutPolicy,
+    embedded: bool,
+    keep_capture: bool,
+) {
     use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
 
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
     let mut vm =
         new_storage_page_task_executor_test_vm_with_loader("https://image-budget.test/", &loader);
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.set_layout_policy(policy);
     vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
     let budget = vm._context_host.borrow().image_decode_budget_for_test();
     let occupied = budget
         .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
         .unwrap();
+    if embedded {
+        vm.eval(FOREIGN_OBJECT_IMAGE).unwrap();
+    } else {
+        vm.eval("globalThis.image = new Image(); document.body.append(image)")
+            .unwrap();
+    }
     vm.eval(
-        "globalThis.image = new Image(); document.body.append(image);
-        globalThis.events = []; image.onload = image.onerror = e => events.push(e.type)",
+        "image.style.cssText = 'display:block;width:16px;height:16px';
+         globalThis.events = []; image.onload = image.onerror = e => events.push(e.type)",
     )
     .unwrap();
     let viewport = {
         let host = vm._context_host.borrow();
         host.layout_viewport_for_document(host.document_handle())
     };
+    let mut capture = None;
     for (name, color) in [("red", [255, 0, 0, 255]), ("green", [0, 255, 0, 255])] {
         vm.eval(&format!("image.src = '{name}.png'")).unwrap();
         let pending = vm.take_pending_subresource_fetch_infos();
@@ -49,14 +77,37 @@ async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
             );
         }
         run_next_image_event_task(&mut vm, &loader, name).await;
-        assert_eq!(vm.eval("events.join()").unwrap(), "load", "{name}");
+        if let Some(snapshot) = capture.take() {
+            assert_eq!(vm.eval("events.join()").unwrap(), "error", "{policy:?}");
+            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+            let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
+            assert!(painted.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+            drop(snapshot);
+            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES - 4);
+            break;
+        }
+        assert_eq!(
+            vm.eval("events.join()").unwrap(),
+            "load",
+            "{policy:?}, embedded={embedded}, {name}"
+        );
         vm.eval("events.length = 0").unwrap();
         assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
         let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
-        assert_eq!(snapshot.images[0].image.rgba, color);
+        let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
+        assert!(
+            painted.rgba.as_chunks::<4>().0.contains(&color),
+            "{policy:?}, embedded={embedded}, {name}"
+        );
+        if keep_capture {
+            capture = Some(snapshot);
+        }
     }
     drop(occupied);
     vm.eval("image.removeAttribute('src')").unwrap();
+    if embedded {
+        vm.publish_layout_for_test().unwrap();
+    }
     assert_eq!(budget.counters().2, 0);
 }
 

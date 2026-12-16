@@ -812,7 +812,8 @@ impl super::PageScriptHost {
             // bytes again. In-flight captures keep their own charge.
             self.document_layout_state
                 .borrow_mut()
-                .discard_full_screen_paint();
+                .latest_layout
+                .discard_image_paint();
             return self.image_resources.service_budget_request(&identity);
         }
         let Some(inbox) = self
