@@ -5,6 +5,7 @@ use super::*;
 use crate::util::serialize_v8_array;
 use crate::web_api_interfaces;
 use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
+use moli_webapi::svg_values::matrix::SvgMatrixOwnerHooks;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
@@ -3271,25 +3272,18 @@ pub(super) fn svg_transform_getter<'s>(
             rv.set(v8::Number::new(scope, value).into());
         }
         "matrix" => {
-            let Some(matrix) = get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT)
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            else {
-                return;
-            };
-            moli_webapi::svg_values::matrix::bind_svg_matrix_owner(
-                scope,
-                matrix,
-                transform,
-                moli_webapi::svg_values::matrix::SvgMatrixOwnerHooks {
-                    can_write: prepare_transform_matrix_write,
-                    commit_write: commit_transform_matrix_write,
-                },
-            );
-            rv.set(matrix.into());
+            if let Some(matrix) = get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT) {
+                rv.set(matrix);
+            }
         }
         _ => rv.set_undefined(),
     }
 }
+
+pub(super) const TRANSFORM_MATRIX_OWNER_HOOKS: SvgMatrixOwnerHooks = SvgMatrixOwnerHooks {
+    can_write: prepare_transform_matrix_write,
+    commit_write: commit_transform_matrix_write,
+};
 
 fn prepare_transform_matrix_write<'s>(
     scope: &mut v8::PinScope<'s, '_>,

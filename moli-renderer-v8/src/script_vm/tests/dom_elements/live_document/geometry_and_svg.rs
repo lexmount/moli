@@ -143,8 +143,14 @@ fn svg_transform_insertion_copies_owned_items_but_adopts_detached_items() {
             if (b.getAttribute("transform") !== before || copy.angle !== 47) return false;
             copy.setScale(4, 5);
             if (item.matrix.e !== 12 || b.getAttribute("transform") === before) return false;
+            const matrix = item.matrix;
             const removed = left.removeItem(0);
             if (right.appendItem(removed) !== removed) return false;
+            const leftValue = a.getAttribute("transform");
+            matrix.e = 31;
+            const saved = b.cloneNode(false).transform.baseVal;
+            if (removed.matrix !== matrix || a.getAttribute("transform") !== leftValue ||
+                saved.getItem(saved.numberOfItems - 1).matrix.e !== 31 || copy.matrix.e !== 0) return false;
           }
           return true;
         })()
