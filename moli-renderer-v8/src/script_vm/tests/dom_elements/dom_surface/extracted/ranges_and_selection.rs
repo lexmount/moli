@@ -213,6 +213,24 @@ fn selection_collapses_to_removed_editing_host_position() {
     );
 }
 #[test]
+fn default_paragraph_separator_is_per_document() {
+    let mut vm =
+        new_storage_html_test_vm("https://default-paragraph-separator-is-per-document.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const key = 'defaultParagraphSeparator';
+          if (!document.queryCommandSupported(key) || !document.queryCommandEnabled(key)) return false;
+          if (document.queryCommandValue(key) !== 'div' || !document.execCommand(key, false, 'P')) return false;
+          document.execCommand(key, false, 'invalid');
+          const child = document.body.appendChild(document.createElement('iframe')).contentDocument;
+          if (document.queryCommandValue(key) !== 'p' || child.queryCommandValue(key) !== 'div') return false;
+          return document.execCommand(key, false, 'DIV') && document.queryCommandValue(key) === 'div';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_collapse_focuses_contenteditable_editing_host() {
     let mut vm = new_storage_test_vm("https://selection-contenteditable-collapse.test/");
 

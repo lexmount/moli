@@ -20,6 +20,7 @@ use std::sync::Arc;
 use document::DocumentKind;
 pub use document::{
     Document, DocumentFragment, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
+    ParagraphSeparator,
 };
 pub use element::{
     Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgElementRef,
