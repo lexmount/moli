@@ -7671,6 +7671,9 @@ html/semantics/embedded-content/the-img-element/picture-loading-lazy.html
 html/semantics/embedded-content/the-img-element/remove-element-and-scroll.html
 html/semantics/embedded-content/the-img-element/scrolling-below-viewport-image-lazy-loading-in-iframe.html
 html/semantics/embedded-content/the-img-element/sizes/implicit-sizes-ignores-width.html
+html/semantics/embedded-content/the-img-element/sizes/parse-a-sizes-attribute-display-none.html
+html/semantics/embedded-content/the-img-element/sizes/parse-a-sizes-attribute-standards-mode.html
+html/semantics/embedded-content/the-img-element/sizes/parse-a-sizes-attribute-width-1000px.html
 html/semantics/embedded-content/the-img-element/sizes/sizes-auto-resize-observer-removes-auto.html
 html/semantics/embedded-content/the-img-element/srcset/avoid-reload-on-resize.html
 html/semantics/embedded-content/the-img-element/srcset/parse-a-srcset-attribute.html
