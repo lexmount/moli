@@ -41,7 +41,15 @@ fn wait_for(
 // widget. No installed browser, test-only script injection or fixed sleeps.
 #[test]
 fn docked_frontend_runs_on_a_private_moli_surface() -> Result<()> {
-    let (host, events) = BrowserHost::start(None, Some(60), None)?;
+    let profile = tempfile::tempdir()?;
+    let (host, events) = BrowserHost::start(Some(profile.path().to_owned()), Some(60), None)?;
+    let partitions = || {
+        std::fs::read_dir(profile.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with("moli-storage-"))
+            .count()
+    };
     let mut app = TestAppContext::single();
     app.update(browser::bind_keys);
     let (created, panes) = std::sync::mpsc::channel();
@@ -61,6 +69,7 @@ fn docked_frontend_runs_on_a_private_moli_surface() -> Result<()> {
     wait_for(&mut cx, "inspected tab", |cx| {
         cx.window_title().as_deref() == Some("Inspect · molio")
     })?;
+    let before = partitions();
     cx.simulate_keystrokes("f12");
     let pane = panes.try_recv()?;
     let events = Rc::new(RefCell::new((None, None)));
@@ -77,6 +86,11 @@ fn docked_frontend_runs_on_a_private_moli_surface() -> Result<()> {
         dock == Some(DockSide::Right)
             && slot.is_some_and(|s| s.x == 0 && s.width > 0 && s.width < 1200)
     })?;
+    assert_eq!(
+        partitions(),
+        before + 1,
+        "the inspector owns a private partition under the profile"
+    );
     assert!(pane.update_in(&mut cx, |view, window, _| view.focus.is_focused(window)));
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
