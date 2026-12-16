@@ -338,8 +338,6 @@ def compare_mode(observed: dict[str, Any], oracle: dict[str, Any], disabled: boo
     expected = json.loads(json.dumps(oracle))
     differences: dict[str, str] = {}
     if is_moli_browser():
-        expected['sandbox-frame']['target']['urlOrigin'] = 'null'
-        differences['sandbox-frame'] = 'Existing sandbox Location.origin uses the document opaque origin.'
         if disabled:
             expected['resource-timing'] = [309,9,9]
             differences['resource-timing'] = 'Moli retains network byte sizes authorized by TAO; the pinned disabled Chromium loader reports zero sizes.'
