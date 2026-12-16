@@ -1017,9 +1017,7 @@ pub(super) struct ScriptVm {
     #[cfg(feature = "devtools")]
     active_drag_session: Option<ActiveDragSession>,
     #[cfg(feature = "devtools")]
-    pending_drag_gesture: Option<PendingDragGesture>,
-    #[cfg(feature = "devtools")]
-    text_control_mouse_selection: Option<input_dispatch::TextControlMouseSelection>,
+    primary_mouse_gesture: Option<input_dispatch::PrimaryMouseGesture>,
     promise_reject_dispatch: PromiseRejectDispatchSlot,
     next_internal_runtime_evaluate_call_id: i32,
     pending_internal_runtime_evaluates:
@@ -1132,7 +1130,7 @@ pub(super) struct ActiveDragSession {
 #[derive(Clone, Copy)]
 pub(super) struct PendingDragGesture {
     pub handle: DomHandle,
-    deferred_caret: Option<crate::context_bootstrap::PendingSelectionCollapse>,
+    deferred_caret: Option<input_dispatch::PendingSelectionCollapse>,
     position: input_dispatch::InputPosition,
     pub x: f64,
     pub y: f64,
@@ -2584,9 +2582,7 @@ impl ScriptVmDefaultWorldBootstrap {
             #[cfg(feature = "devtools")]
             active_drag_session: None,
             #[cfg(feature = "devtools")]
-            pending_drag_gesture: None,
-            #[cfg(feature = "devtools")]
-            text_control_mouse_selection: None,
+            primary_mouse_gesture: None,
             promise_reject_dispatch,
             next_internal_runtime_evaluate_call_id: 1,
             pending_internal_runtime_evaluates: HashMap::new(),

@@ -28,7 +28,7 @@ pub(in crate::script_vm) struct TextControlMouseSelection {
 #[derive(Clone, Copy)]
 struct PendingControlCollapse {
     point: LayoutPoint,
-    selection: (u32, u32),
+    revision: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,7 @@ impl TextControlMouseSelection {
         position: InputPosition,
         click_count: i32,
         modifiers: InputModifiers,
-        untouched_range: Option<(u32, u32)>,
+        revision_before_focus: Option<u64>,
     ) -> Result<Option<Self>, LayoutError> {
         let runtime = unsafe { &*host };
         if !is_active_text_editor(runtime, control) {
@@ -118,12 +118,18 @@ impl TextControlMouseSelection {
         };
         // Preserve ranges set during focus through both press and release.
         let plain_press = granularity == SelectionGranularity::Character && !extend;
-        let selected_on_focus = plain_press && start < end && untouched_range != Some((start, end));
+        let Some(revision) = runtime.control_selection_revision(control) else {
+            return Ok(None);
+        };
+        // Focus may claim even an unchanged range. Once pressed, only an
+        // actual change (including direction) cancels the pending collapse.
+        let selected_on_focus =
+            plain_press && start < end && revision_before_focus != Some(revision);
         let pending_collapse =
             (plain_press && !selected_on_focus && start < end && (start..=end).contains(&offset))
                 .then(|| PendingControlCollapse {
                     point: position.layout_point(),
-                    selection: (start, end),
+                    revision,
                 });
         if !selected_on_focus && pending_collapse.is_none() {
             let focus = if granularity == SelectionGranularity::Character {
@@ -194,8 +200,7 @@ impl TextControlMouseSelection {
         }
         // As in contenteditable, mouseup may move the selection or reflow
         // the text under the pointer. The press anchor is only for dragging.
-        let (start, end, _) = current_selection_state(runtime, self.control);
-        if (start, end) == press.selection
+        if runtime.control_selection_revision(self.control) == Some(press.revision)
             && let Some((_, caret)) = caret_hit(runtime, self.control, self.document, position)?
         {
             let offset = caret.offset as u32;
