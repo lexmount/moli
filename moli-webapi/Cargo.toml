@@ -18,7 +18,7 @@ encoding_rs = "0.8"
 parking_lot = "0.12"
 moli-websocket-types = { path = "../moli-types/moli-websocket-types" }
 moli-indexeddb-types = { path = "../moli-types/moli-indexeddb-types" }
-base64 = "0.22"
+base64 = "0.23.1"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-time = { path = "../moli-time" }
 moli-web-mime = { path = "../moli-web-mime" }

@@ -10,7 +10,7 @@ test-support = ["dep:rcgen", "dep:openssl", "dep:tokio-tungstenite", "dep:tokio-
 [dependencies]
 moli-websocket-types = { path = "../moli-types/moli-websocket-types" }
 moli-header-field = { path = "../moli-header-field" }
-base64 = "0.22"
+base64 = "0.23.1"
 moli-curl = { path = "../moli-curl" }
 moli-crypto = { path = "../moli-crypto" }
 moli-file-api = { path = "../moli-file-api" }

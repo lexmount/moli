@@ -4,7 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use flate2::read::DeflateDecoder;
 use moli_core::page::SelectedFile;
 use moli_protocol::automation::{DevToolsError, DevToolsErrorKind};
@@ -29,8 +28,7 @@ pub(super) fn uploaded_file_from_base64_zip(
     parent: &Path,
 ) -> Result<PathBuf, String> {
     let compact = compact_base64_upload_payload(base64_zip, MAX_UPLOAD_BASE64_CHARS)?;
-    let zip_data = BASE64_STANDARD
-        .decode(compact)
+    let zip_data = moli_base64::decode(compact)
         .map_err(|error| format!("unable to decode 'file': {error}"))?;
     if zip_data.len() > MAX_UPLOAD_ZIP_ARCHIVE_BYTES {
         return Err(format!("ZIP archive too large: {} bytes", zip_data.len()));
@@ -55,7 +53,7 @@ pub(super) fn downloadable_file_zip_base64(
     }
     let name = safe_upload_file_name(file_name)?;
     let zip = stored_zip_single_file(&name, bytes)?;
-    Ok(BASE64_STANDARD.encode(zip))
+    Ok(moli_base64::encode(zip))
 }
 
 pub(super) fn downloadable_file_bytes(file_path: &Path) -> Result<Vec<u8>, String> {
@@ -262,6 +260,7 @@ fn safe_upload_file_name(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 
     fn zip_local_file_entry(
         compression: u16,

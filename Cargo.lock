@@ -4881,12 +4881,13 @@ version = "1.1.32"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cidr",
  "clap",
  "futures-util",
  "libc",
  "lopdf",
+ "moli-base64",
  "moli-browser-profile",
  "moli-cookie-cache",
  "moli-cookie-import",
@@ -4932,6 +4933,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-base64"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+]
+
+[[package]]
 name = "moli-bounded-buffer"
 version = "0.1.0"
 dependencies = [
@@ -4969,8 +4977,9 @@ dependencies = [
 name = "moli-canvas"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "font8x8",
+ "moli-base64",
  "moli-image",
  "moli-web-mime",
  "strum 0.28.0",
@@ -5033,7 +5042,7 @@ name = "moli-cookie-import"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "moli-browser-profile",
  "moli-cookie-cache",
  "moli-cookie-db",
@@ -5133,7 +5142,7 @@ dependencies = [
 name = "moli-csp"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "content-security-policy",
  "moli-crypto",
  "moli-header-field",
@@ -5161,7 +5170,7 @@ name = "moli-curl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cidr",
  "crossbeam-channel",
  "curl",
@@ -5303,10 +5312,10 @@ dependencies = [
 name = "moli-file-api"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "bytes",
  "encoding_rs",
  "getrandom 0.3.4",
+ "moli-base64",
  "moli-disk-pool",
  "moli-web-mime",
  "parking_lot",
@@ -5634,7 +5643,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "chromiumoxide_cdp",
  "data-url",
@@ -5642,6 +5651,7 @@ dependencies = [
  "http",
  "indexmap",
  "lopdf",
+ "moli-base64",
  "moli-bounded-buffer",
  "moli-browser-profile",
  "moli-cookie-jar",
@@ -5718,9 +5728,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "futures-util",
+ "moli-base64",
  "moli-bounded-json",
  "moli-browser-profile",
  "moli-cookie-jar",
@@ -5755,9 +5766,9 @@ dependencies = [
 name = "moli-protocol-webdriver-bidi"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "bytes",
  "icu_locale_core",
+ "moli-base64",
  "moli-header-field",
  "moli-protocol",
  "serde_json",
@@ -5780,7 +5791,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "app_units",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "crossbeam-channel",
  "cssparser",
@@ -5800,6 +5811,7 @@ dependencies = [
  "lopdf",
  "markup5ever",
  "moli-action-window",
+ "moli-base64",
  "moli-broadcast-channel",
  "moli-browser-profile",
  "moli-canvas",
@@ -6196,7 +6208,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "moli-crypto",
  "url",
 ]
@@ -6235,7 +6247,7 @@ name = "moli-webapi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "brotlic",
  "cssparser",
  "encoding_rs",
@@ -6292,7 +6304,7 @@ dependencies = [
 name = "moli-webcrypto"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed448-goldilocks",
  "moli-crypto",
  "openssl",
@@ -6348,7 +6360,7 @@ dependencies = [
 name = "moli-websocket"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "http",
  "moli-crypto",

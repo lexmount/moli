@@ -1,4 +1,3 @@
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use moli_inspector_json::InspectorJson;
 use moli_protocol_cdp_defs::LocalCdpEvent;
 use serde_json::{Value, json};
@@ -1926,7 +1925,7 @@ fn cdp_result_payload_from_devtools_result(result: AutomationResult) -> Value {
             "defaultPrompt": result.default_prompt,
         }),
         AutomationResult::CaptureScreenshot(result) => json!({
-            "data": BASE64_STANDARD.encode(result.bytes.as_ref()),
+            "data": moli_base64::encode(result.bytes.as_ref()),
         }),
     }
 }

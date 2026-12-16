@@ -185,7 +185,7 @@ pub(super) fn try_start_page_capture_snapshot_command(
 pub(super) fn build_mhtml_snapshot(url: &str, html: &str) -> String {
     let boundary = "----MultipartBoundary--moli";
     let content_location = sanitize_mhtml_header_value(url);
-    let encoded_html = BASE64_STANDARD.encode(html.as_bytes());
+    let encoded_html = moli_base64::encode(html.as_bytes());
     format!(
         concat!(
             "Snapshot-Content-Location: {content_location}\r\n",

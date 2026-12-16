@@ -4,6 +4,7 @@ members = [
     "moli",
     "moli-action-window",
     "moli-audio",
+    "moli-base64",
     "moli-bounded-buffer",
     "moli-bounded-json",
     "moli-broadcast-channel",

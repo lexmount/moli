@@ -14,7 +14,7 @@ test-support = []
 moli-inspector-json = { path = "../moli-inspector-json" }
 anyhow = "1.0.100"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-base64 = "0.22"
+base64 = "0.23.1"
 bytes = "1"
 indexmap = "2.14.2"
 moli-bounded-buffer = { path = "../moli-bounded-buffer" }
@@ -25,6 +25,7 @@ moli-header-field = { path = "../moli-header-field" }
 moli-page-types = { path = "../moli-types/moli-page-types" }
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-cookie-jar = { path = "../moli-cookie-jar" }
+moli-base64 = { path = "../moli-base64" }
 moli-encoding = { path = "../moli-encoding" }
 moli-protocol-cdp = { path = "../moli-protocol-cdp" }
 moli-protocol-cdp-defs = { path = "../moli-protocol-cdp-defs" }

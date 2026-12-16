@@ -7,7 +7,7 @@ description = "Web Bot Auth HTTP message signatures for Moli"
 
 [dependencies]
 anyhow = "1.0.100"
-base64 = "0.22"
+base64 = "0.23.1"
 moli-crypto = { path = "../moli-crypto" }
 url = "2.5.7"
 

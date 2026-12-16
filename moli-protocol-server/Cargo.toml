@@ -12,7 +12,7 @@ ace-protocol = ["moli-protocol/ace-protocol"]
 moli-inspector-json = { path = "../moli-inspector-json" }
 anyhow = "1.0.100"
 axum = { version = "0.8.6", features = ["ws"] }
-base64 = "0.22"
+moli-base64 = { path = "../moli-base64" }
 flate2 = "1.1.9"
 futures-util = "0.3.31"
 moli-bounded-json = { path = "../moli-bounded-json" }
@@ -40,6 +40,7 @@ url = "2.5.7"
 uuid = { version = "1.23.1", default-features = false, features = ["v4"] }
 
 [dev-dependencies]
+base64 = "0.23.1"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-protocol = { path = "../moli-protocol", features = ["test-support"] }
 moli-test-support = { path = "../moli-test-support" }
