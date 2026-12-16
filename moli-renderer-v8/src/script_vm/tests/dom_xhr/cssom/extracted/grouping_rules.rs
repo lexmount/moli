@@ -533,3 +533,34 @@ fn css_grouping_rule_insert_rule_rejects_invalid_or_disallowed_rules() {
         "SyntaxError|HierarchyRequestError|HierarchyRequestError|0|2|true"
     );
 }
+
+#[test]
+fn css_rule_lists_use_their_owning_rule_or_stylesheet_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://css-rule-lists-use-their-owning-rule-or-stylesheet-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          const get = (type, key, receiver) => Object.getOwnPropertyDescriptor(type.prototype, key).get.call(receiver);
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const sheet = new owner.CSSStyleSheet();
+            sheet.replaceSync('@media screen { p { color: red } } div { color: green }');
+            const top = sheet.cssRules;
+            const group = top[0];
+            const rule = top[1];
+            for (const [type, target] of [
+              [caller.CSSStyleSheet, sheet], [caller.CSSGroupingRule, group], [caller.CSSStyleRule, rule]
+            ]) {
+              const list = get(type, 'cssRules', target);
+              if (!(list instanceof owner.CSSRuleList) || list instanceof caller.CSSRuleList) return false;
+              if (list !== target.cssRules || list !== get(type, 'cssRules', target)) return false;
+              if (list.length && !(list.item(0) instanceof owner.CSSRule)) return false;
+            }
+            if (top !== sheet.cssRules || group.cssRules[0].parentRule !== group) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
