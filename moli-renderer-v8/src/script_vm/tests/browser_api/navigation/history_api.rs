@@ -493,6 +493,85 @@ fn location_hash_reassignment_compares_the_encoded_fragment() {
 }
 
 #[test]
+fn location_navigates_to_the_current_fragment_without_adding_history() {
+    for (fragment, reference) in [("#te%3Cst", "#te<st"), ("#", "#")] {
+        let url = format!("https://repeat-fragment.test/index.html{fragment}");
+        let mut vm = new_storage_test_vm(&url);
+        let result = vm
+            .eval(&format!(
+                r#"
+                (() => {{
+                  const original = document;
+                  const length = history.length;
+                  const events = [];
+                  navigation.onnavigate = event => events.push([
+                    event.navigationType, event.destination.sameDocument, event.hashChange
+                  ]);
+                  location.hash = {reference:?};
+                  location.href = location.href;
+                  location.assign({reference:?});
+                  location.replace({reference:?});
+                  return JSON.stringify([location.href, document === original,
+                    history.length - length, events]);
+                }})()
+                "#
+            ))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+            serde_json::json!([
+                url,
+                true,
+                0,
+                [
+                    ["replace", true, false],
+                    ["replace", true, false],
+                    ["replace", true, false]
+                ]
+            ]),
+        );
+        assert!(vm.take_pending_location_navigation_with_seed().is_none());
+    }
+}
+
+#[tokio::test]
+async fn assigning_the_current_srcdoc_fragment_keeps_the_loaded_document() {
+    let mut vm = new_parsed_test_vm("https://repeat-fragment.test/", "<!doctype html><body>");
+    vm.eval(
+        r#"
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<p>child</p>';
+        document.body.append(frame);
+    "#,
+    )
+    .unwrap();
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "srcdoc fragment").await;
+    let result = vm.eval(r#"
+        (() => {
+          const child = frame.contentWindow;
+          const original = child.document;
+          child.location.hash = "te<st";
+          const length = child.history.length;
+          const events = [];
+          child.navigation.onnavigate = event => events.push([
+            event.navigationType, event.destination.sameDocument, event.hashChange
+          ]);
+          child.location.href = "about:srcdoc#te<st";
+          child.location.assign("about:srcdoc#te%3Cst");
+          return JSON.stringify([child.document === original, child.history.length - length, events]);
+        })()
+    "#).unwrap();
+    assert_eq!(
+        result,
+        r#"[true,0,[["replace",true,false],["replace",true,false]]]"#
+    );
+    assert!(
+        !vm.run_child_frame_task_source_once_for_test(ChildFrameSemanticTurnKind::NavigationCommit)
+            .await
+    );
+}
+
+#[test]
 fn location_hash_empty_and_absent_fragments_are_equal_for_assignment() {
     for (initial, value) in [("", ""), ("", "#"), ("#", ""), ("#", "#")] {
         let href = format!("https://location-hash-noop.test/index.html{initial}");
