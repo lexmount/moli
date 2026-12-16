@@ -1477,3 +1477,32 @@ fn processing_instruction_validates_the_original_target_code_units() {
         r#"[["p","data","InvalidCharacterError"],["p","data","InvalidCharacterError"]]"#,
     );
 }
+
+#[test]
+fn title_text_preserves_direct_child_utf16_and_converts_before_replacement() {
+    let mut vm = new_storage_html_test_vm(
+        "https://title-text-preserves-direct-child-utf16-and-converts-before-replacement.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            const title = doc.createElement('title');
+            doc.head.appendChild(title);
+            const nested = doc.createElement('span');
+            nested.textContent = 'ignored';
+            title.append(doc.createTextNode('\uD800a'), nested, doc.createComment('skip'), doc.createTextNode('b\uDC00'));
+            if (title.text !== '\uD800ab\uDC00') return false;
+            title.text = 'c\uD800d\uDC00';
+            if (title.childNodes.length !== 1 || title.firstChild.data !== title.text ||
+                title.text !== 'c\uD800d\uDC00') return false;
+            const before = title.firstChild;
+            try { title.text = Symbol(); return false; }
+            catch (error) { if (!(error instanceof TypeError) || title.firstChild !== before) return false; }
+            title.text = '';
+            if (title.firstChild !== null || title.text !== '') return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
