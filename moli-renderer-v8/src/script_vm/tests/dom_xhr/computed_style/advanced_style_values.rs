@@ -1417,6 +1417,49 @@ fn language_mutations_use_only_xml_and_supported_null_namespaces() {
 }
 
 #[test]
+fn filter_urls_round_trip_through_cssom_and_typed_om() {
+    let mut vm = new_parsed_test_vm("https://filter.test/css/page.html", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const source = document.createElement('div');
+  const target = document.body.appendChild(document.createElement('div'));
+  for (const prop of ['filter', 'backdrop-filter']) {
+    const input = 'url(filters.svg#mask) blur(4px) url(#local)';
+    const specified = 'url("filters.svg#mask") blur(4px) url("#local")';
+    const computed = 'url("https://filter.test/css/filters.svg#mask") blur(4px) url("#local")';
+    if (!CSS.supports(prop, input)) return prop + ' unsupported';
+    source.style.setProperty(prop, input);
+    const value = source.attributeStyleMap.get(prop);
+    if (value?.constructor !== CSSStyleValue || String(value) !== specified)
+      return prop + ' specified: ' + value;
+
+    target.attributeStyleMap.set(prop, value);
+    const copy = target.attributeStyleMap.getAll(prop);
+    if (copy.length !== 1 || String(copy[0]) !== specified)
+      return prop + ' copied: ' + copy;
+    const resolved = getComputedStyle(target).getPropertyValue(prop);
+    const typed = target.computedStyleMap().get(prop);
+    if (resolved !== computed || String(typed) !== computed)
+      return prop + ' computed: ' + resolved + ' / ' + typed;
+
+    target.attributeStyleMap.set(prop, CSSStyleValue.parse(prop, 'url(#only)'));
+    for (const invalid of ['url(bad url)', 'url(#only) none', 'url(#only) unknown()']) {
+      target.style.setProperty(prop, invalid);
+      if (CSS.supports(prop, invalid) || target.style.getPropertyValue(prop) !== 'url("#only")')
+        return prop + ' accepted ' + invalid;
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("evaluate filter URL lists");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_generic_presentation_attributes_apply_to_every_svg_element() {
     let mut vm = new_parsed_test_vm(
         "https://svg-generic-presentation-attributes.test/",

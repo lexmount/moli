@@ -162,13 +162,13 @@ curl = { git = "https://github.com/lexmount/curl-rust", rev = "9b1ce6195cda2221a
 curl-sys = { path = "vendor/curl-sys-0.4.91" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
 v8 = { git = "https://github.com/lexmount/moli_v8", rev = "27a997600d83574f6a90a05674ffa7f1b3c77b4c" }
-selectors = { git = "https://github.com/lexmount/stylo", rev = "6160029ef18fcb45f056e69cbb74fb7678283f2e" }
-servo_arc = { git = "https://github.com/lexmount/stylo", rev = "6160029ef18fcb45f056e69cbb74fb7678283f2e" }
-stylo = { git = "https://github.com/lexmount/stylo", rev = "6160029ef18fcb45f056e69cbb74fb7678283f2e" }
-stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "6160029ef18fcb45f056e69cbb74fb7678283f2e" }
-stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "6160029ef18fcb45f056e69cbb74fb7678283f2e" }
-stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "6160029ef18fcb45f056e69cbb74fb7678283f2e" }
-stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "6160029ef18fcb45f056e69cbb74fb7678283f2e" }
+selectors = { git = "https://github.com/lexmount/stylo", rev = "cdfc8452ff5f94e49fa6dc6d543ecd5fd9663682" }
+servo_arc = { git = "https://github.com/lexmount/stylo", rev = "cdfc8452ff5f94e49fa6dc6d543ecd5fd9663682" }
+stylo = { git = "https://github.com/lexmount/stylo", rev = "cdfc8452ff5f94e49fa6dc6d543ecd5fd9663682" }
+stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "cdfc8452ff5f94e49fa6dc6d543ecd5fd9663682" }
+stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "cdfc8452ff5f94e49fa6dc6d543ecd5fd9663682" }
+stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "cdfc8452ff5f94e49fa6dc6d543ecd5fd9663682" }
+stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "cdfc8452ff5f94e49fa6dc6d543ecd5fd9663682" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
 taffy = { git = "https://github.com/lexmount/taffy", rev = "c6f6be84f57c55cf7f7559b7b1d6786b8c27ccad" }
 
