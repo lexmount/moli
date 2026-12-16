@@ -573,6 +573,29 @@ impl PageScriptHost {
         std::mem::replace(&mut self.history_queue.active_delta_position, position)
     }
 
+    // Only look ahead within the current sequence of relative History calls.
+    // The following task keeps its own execution context and queue slot.
+    pub(crate) fn following_history_delta(&self, target: WindowTaskTarget) -> Option<i64> {
+        let queue = &self.history_queue;
+        let active = queue.active_delta_position.as_ref()?;
+        // Each traversable routes only its head task. Later requests wait
+        // here until that task completes or releases its commit barrier.
+        let popup = active.borrow().popup;
+        let (_, queued) = queue
+            .deferred_traversals
+            .iter()
+            .find(|(root, _)| *root == popup)?;
+        let PendingHistoryTraversalAction::ByDelta {
+            target: next,
+            delta,
+            position,
+        } = &queued.action
+        else {
+            return None;
+        };
+        (*next == target && Rc::ptr_eq(active, position)).then_some(*delta)
+    }
+
     pub(crate) fn commit_active_history_delta_position(
         &mut self,
         popup: Option<u64>,
