@@ -3339,32 +3339,11 @@ pub(super) fn svg_transform_set_matrix_callback<'s>(
     rv.set_undefined();
 }
 
-fn require_svg_svg_element_receiver<'s>(
+pub(super) fn svg_factory_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
-    member: &str,
-) -> bool {
-    let Ok((runtime_ptr, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    else {
-        webidl::throw_type_error(
-            scope,
-            &format!("SVGSVGElement.{member} called on incompatible receiver."),
-        );
-        return false;
-    };
-    let is_svg_element = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(|node| node.as_element())
-        .is_some_and(|element| element.is_svg_element("svg"));
-    if !is_svg_element {
-        webidl::throw_type_error(
-            scope,
-            &format!("SVGSVGElement.{member} called on incompatible receiver."),
-        );
-    }
-    is_svg_element
+) -> Option<v8::Local<'s, v8::Context>> {
+    moli_webapi_declare::web_api_object_target(scope, receiver)?.get_creation_context(scope)
 }
 
 pub(super) fn svg_svg_element_create_number_callback<'s>(
@@ -3372,9 +3351,11 @@ pub(super) fn svg_svg_element_create_number_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, args.this(), "createSVGNumber") {
-        rv.set(build_svg_number(scope, 0.0).into());
-    }
+    let Some(context) = svg_factory_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    rv.set(build_svg_number(scope, 0.0).into());
 }
 
 pub(super) fn svg_svg_element_create_length_callback<'s>(
@@ -3382,9 +3363,11 @@ pub(super) fn svg_svg_element_create_length_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, args.this(), "createSVGLength") {
-        rv.set(build_svg_length(scope, 0.0).into());
-    }
+    let Some(context) = svg_factory_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    rv.set(build_svg_length(scope, 0.0).into());
 }
 
 pub(super) fn svg_svg_element_create_matrix_callback<'s>(
@@ -3392,9 +3375,11 @@ pub(super) fn svg_svg_element_create_matrix_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, args.this(), "createSVGMatrix") {
-        rv.set(super::super::geometry_runtime::build_dom_matrix_identity_object(scope).into());
-    }
+    let Some(context) = svg_factory_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    rv.set(super::super::geometry_runtime::build_dom_matrix_identity_object(scope).into());
 }
 
 pub(super) fn svg_svg_element_create_angle_callback<'s>(
@@ -3402,9 +3387,11 @@ pub(super) fn svg_svg_element_create_angle_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, args.this(), "createSVGAngle") {
-        rv.set(build_svg_angle(scope).into());
-    }
+    let Some(context) = svg_factory_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    rv.set(build_svg_angle(scope).into());
 }
 
 pub(super) fn svg_svg_element_create_point_callback<'s>(
@@ -3412,9 +3399,11 @@ pub(super) fn svg_svg_element_create_point_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, args.this(), "createSVGPoint") {
-        rv.set(super::super::geometry_runtime::build_svg_point_object(scope).into());
-    }
+    let Some(context) = svg_factory_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    rv.set(super::super::geometry_runtime::build_svg_point_object(scope).into());
 }
 
 pub(super) fn svg_svg_element_deselect_all_callback<'s>(
@@ -3476,9 +3465,10 @@ pub(super) fn svg_svg_element_create_transform_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_svg_element_receiver(scope, args.this(), "createSVGTransform") {
+    let Some(context) = svg_factory_context(scope, args.this()) else {
         return;
-    }
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     rv.set(
         build_svg_transform(scope, SvgTransform::matrix(SvgMatrixComponents::identity())).into(),
     );
@@ -3489,14 +3479,15 @@ pub(super) fn svg_svg_element_create_transform_from_matrix_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_svg_element_receiver(scope, args.this(), "createSVGTransformFromMatrix") {
-        return;
-    }
     let Some(components) =
         svg_dom_matrix_2d_init_arg(scope, &args, "SVGSVGElement.createSVGTransformFromMatrix")
     else {
         return;
     };
+    let Some(context) = svg_factory_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     rv.set(build_svg_transform(scope, SvgTransform::matrix(components)).into());
 }
 
