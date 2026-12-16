@@ -9,16 +9,20 @@ Each ZIP contains a C header, a stripped shared library in
    ABI directories to `app/src/main/jniLibs/` and include
    `include/moli_headless.h` in the native binding. Use a single compatible
    `libc++_shared.so` per ABI in the APK.
-2. Link the JNI bridge with `libmoli_headless.so`. The library exports
-   [the C API](../README.md). The embedding app owns the mapping to Kotlin
-   types and coroutine cancellation.
+2. Link the JNI bridge with `libmoli_headless.so` and check
+   `moli_headless_abi_version()` against `MOLI_HEADLESS_ABI_VERSION` before use.
+   The embedding app maps [the C API](../README.md) to Kotlin types and
+   coroutine cancellation.
 3. Declare `android.permission.INTERNET`. Pass an absolute path to the
    application's writable cache directory in `temporary_root` and provide an
    app-managed CA bundle in PEM format via `ca_bundle` for HTTPS. Ensure both
    files and directories are accessible to the app process. Keep certificate
-   verification enabled.
-4. Render on a worker thread. Call `moli_headless_cancel` from the cancel
-   handler, wait for the worker and copy all output before releasing the job.
+   verification enabled. The library creates a separate profile under the
+   supplied cache directory for each job and removes it when the browser
+   closes.
+4. Call `moli_headless_render(job, &request, sizeof request)` on a worker
+   thread. Call `moli_headless_cancel` from the cancel handler, wait for the
+   worker and copy all output before releasing the job.
 
 ## Reproduce the libraries
 

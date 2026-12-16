@@ -103,4 +103,7 @@ jobs:
           done
           adb shell mkdir -p /data/local/tmp/moli
           adb push headless-smoke jniLibs/x86_64/*.so /data/local/tmp/moli/
-          adb shell 'cd /data/local/tmp/moli && chmod +x headless-smoke && LD_LIBRARY_PATH=$PWD ./headless-smoke "$PWD"'
+          adb shell 'cd /data/local/tmp/moli && chmod +x headless-smoke &&
+            mkdir app-cache &&
+            LD_LIBRARY_PATH=$PWD ./headless-smoke "$PWD/app-cache" &&
+            rmdir app-cache'
