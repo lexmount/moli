@@ -119,6 +119,12 @@ impl<T> TimerScheduler<T> {
         true
     }
 
+    /// Remove a queued payload and release its resources immediately.
+    /// An already running interval remains eligible for rescheduling.
+    pub fn remove_pending(&mut self, id: TimerId) -> bool {
+        self.pending.contains_key(&id) && self.cancel(id)
+    }
+
     pub fn cancel_matching<F>(&mut self, mut predicate: F) -> usize
     where
         F: FnMut(&T) -> bool,
@@ -479,6 +485,42 @@ mod tests {
         assert_eq!(ready.payload, "kept");
         scheduler.finish_running(ready.id);
         assert!(scheduler.take_next_ready().is_none());
+    }
+
+    #[test]
+    fn pending_removal_releases_payloads_and_updates_both_queues() {
+        use std::rc::Rc;
+        let now = Instant::now();
+        let mut scheduler = TimerScheduler::default();
+        let payload = Rc::new(());
+        let ready = scheduler.schedule_after(payload.clone(), 0, now);
+        let delayed = scheduler.schedule_after(payload.clone(), 7, now);
+        assert!(scheduler.remove_pending(ready));
+        assert!(!scheduler.remove_pending(ready));
+        assert_eq!(Rc::strong_count(&payload), 2);
+        assert!(!scheduler.has_ready_timer());
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(now + Duration::from_millis(7))
+        );
+        assert!(scheduler.remove_pending(delayed));
+        assert_eq!(Rc::strong_count(&payload), 1);
+        assert_eq!(scheduler.pending_count(), 0);
+        assert_eq!(scheduler.next_deadline(), None);
+    }
+
+    #[test]
+    fn late_pending_removal_does_not_cancel_interval_rearming() {
+        let now = Instant::now();
+        let mut scheduler = TimerScheduler::default();
+        let id = scheduler.schedule_after("tick", 0, now);
+        let ready = scheduler.take_next_ready().unwrap();
+        assert!(!scheduler.remove_pending(id));
+        let next = now + Duration::from_millis(10);
+        assert!(scheduler.reschedule_running_at(ready.id, ready.payload, 10, next));
+        assert_eq!(scheduler.next_deadline(), Some(next));
+        assert!(scheduler.remove_pending(id));
+        assert_eq!(scheduler.next_deadline(), None);
     }
 
     #[test]
